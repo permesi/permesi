@@ -141,6 +141,50 @@ async fn ineligible_cooldown_and_capacity_share_the_same_request_envelope() -> R
     Ok(())
 }
 
+/// Throttling an otherwise valid reset must preserve the link and permit retry after the window.
+#[tokio::test]
+async fn reset_start_preserves_valid_link_at_account_limit() -> Result<()> {
+    let fixture = Fixture::new([31; 32]).await?;
+    let token = fixture.token().await?;
+    let password = test_password();
+    fixture.upload(&token, &password).await?;
+    let limiter =
+        "UPDATE auth_rate_limits SET attempts=50 WHERE action='login' AND dimension='account'";
+    assert_eq!(
+        sqlx::query(limiter)
+            .execute(&fixture.db.pool)
+            .await?
+            .rows_affected(),
+        1
+    );
+    let before = protected::snapshot(&fixture).await?;
+    let mut rng = ChaCha20Rng::from_seed([32; 32]);
+    let request = ClientRegistration::<OpaqueSuite>::start(&mut rng, &password)?
+        .message
+        .serialize();
+    empty(
+        fixture
+            .call(
+                START,
+                json!({"token":token, "registration_request":STANDARD.encode(request)}),
+            )
+            .await?,
+        StatusCode::TOO_MANY_REQUESTS,
+    )
+    .await?;
+    anyhow::ensure!(
+        protected::snapshot(&fixture).await? == before,
+        "throttling changed protected state"
+    );
+    sqlx::query(
+        "UPDATE auth_rate_limits SET expires_at=now() WHERE action='login' AND dimension='account'",
+    )
+    .execute(&fixture.db.pool)
+    .await?;
+    fixture.upload(&token, &password).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn rejected_and_rolled_back_resets_preserve_established_and_pending_state() -> Result<()> {
     let f = Fixture::new([21; 32]).await?;

@@ -183,11 +183,7 @@ pub(crate) async fn start(
         .await
         .denial_status()
     {
-        return Err(if status == StatusCode::TOO_MANY_REQUESTS {
-            StatusCode::BAD_REQUEST
-        } else {
-            status
-        });
+        return Err(status);
     }
     if current()
         .await

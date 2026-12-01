@@ -187,6 +187,9 @@ the signed artifacts.
 
 ### Fixed
 
+- Password reset keeps a valid link usable when the account’s login budget is
+  exhausted. The browser can retry after the rate-limit window.
+
 - Startup rejects a frontend base URL too long to fit a sealed authentication link.
 
 - Signup rejects addresses the SMTP envelope cannot carry. Recovery requests for
