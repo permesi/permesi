@@ -651,6 +651,41 @@ class StageTools(unittest.TestCase):
         self.assertNotEqual(self.stage("prove").returncode, 0)
 
 
+class FreshPackage(unittest.TestCase):
+    """Run the package harness's shell helpers with isolated, synthetic inputs."""
+
+    script = (ROOT / "scripts/test-email-fresh-package").read_text()
+
+    def helper(self, name):
+        return re.search(rf"^{name}\(\) \{{.*?^\}}$", self.script, re.M | re.S).group()
+
+    def test_tofu_keeps_only_the_validated_provider_config(self):
+        command = """
+set -eu
+tofu_work=$PWD scratch=$PWD bao_addr=test operator_token=test
+permesi_owner_pw=test1 genesis_owner_pw=test2
+tofu() { [[ $TF_CLI_CONFIG_FILE == /fixture/provider.rc && ! -v TF_CLI_ARGS && ! -v TF_LOG ]]; }
+"""
+        subprocess.run(["bash", "-c", command + self.helper("tofu_run") + "\ntofu_run init"],
+                       env={"PATH": os.defpath, "PERMESI_FRESH_PACKAGE_TOFU_CLI_CONFIG": "/fixture/provider.rc",
+                            "TF_CLI_CONFIG_FILE": "/wrong", "TF_CLI_ARGS": "-wrong", "TF_LOG": "TRACE"},
+                       check=True)
+
+    def test_oracle_first_event_survives_a_pipeline(self):
+        command = """
+set -eu -o pipefail
+die() { exit 1; }
+fixture() { echo '{"event":"signed_up","email":"fixture"}'; read -r reply; }
+runner=bash
+ORACLE_ARGV=(-c "$(declare -f fixture); fixture")
+"""
+        subprocess.run(["bash", "-c", command + self.helper("oracle_read") + "\n"
+                        + self.helper("start_oracle") + "\nstart_oracle\n" + """value=$(oracle_read signed_up | jq -er .email)
+[[ $value == fixture ]]
+echo quit >&"${ORACLE[1]}"
+"""], check=True, timeout=5)
+
+
 class MailpitOwnership(unittest.TestCase):
     """Exercise the Just guard against inspect records for two checkouts and an engine failure."""
 

@@ -862,9 +862,16 @@ signup_only() {
   jq -rs 'map(select(.event == "signed_up")) | if length == 1 then .[0].email else error("no single signup") end' <<<"$out"
 }
 
+# Bash closes the coprocess descriptors in pipelines. Keep an ordinary read descriptor
+# so jq can consume the same oracle's events throughout the browser-binding ceremony.
+start_oracle() {
+  coproc ORACLE { exec "$runner" "${ORACLE_ARGV[@]}"; }
+  exec {oracle_output}<&"${ORACLE[0]}"
+}
+
 oracle_read() { # event -> prints the matching JSON line
   local line event
-  while IFS= read -r -t 240 -u "${ORACLE[0]}" line; do
+  while IFS= read -r -t 240 -u "$oracle_output" line; do
     event=$(jq -r '.event // empty' <<<"$line") || die 'the oracle emitted a line that is not JSON'
     if [[ "$event" == "$1" ]]; then
       printf '%s\n' "$line"
@@ -1086,11 +1093,11 @@ cp -r "$root/openbao/contrib/opentofu/policies" "$tofu_work/policies"
 tofu_run() {
   (
     cd "$tofu_work"
-    local v
+    local v provider_config=$PERMESI_FRESH_PACKAGE_TOFU_CLI_CONFIG
     for v in $(compgen -e); do
       case $v in PATH | HOME | LC_ALL | TMPDIR) ;; *) unset "$v" ;; esac
     done
-    export HOME="$scratch/home" TF_IN_AUTOMATION=1 TF_CLI_CONFIG_FILE="$PERMESI_FRESH_PACKAGE_TOFU_CLI_CONFIG"
+    export HOME="$scratch/home" TF_IN_AUTOMATION=1 TF_CLI_CONFIG_FILE="$provider_config"
     export BAO_ADDR="$bao_addr" BAO_TOKEN="$operator_token" BAO_CACERT="$scratch/bao-ca.pem"
     export VAULT_ADDR="$bao_addr" VAULT_TOKEN="$operator_token" VAULT_CACERT="$scratch/bao-ca.pem"
     export TF_VAR_database_host=fp-db TF_VAR_database_port=5432 TF_VAR_database_sslmode=verify-full
@@ -1212,7 +1219,7 @@ permesi_port=$(published_port permesi 8443)
 
 stage=signup
 oracle_argv
-coproc ORACLE { exec "$runner" "${ORACLE_ARGV[@]}"; }
+start_oracle
 email=$(oracle_read signed_up | jq -r '.email')
 [[ -n "$email" && "$email" != null ]] || die 'the oracle reported no recipient'
 read -r committed outbox_id verifier_id <<<"$(pending_state "$email")"
