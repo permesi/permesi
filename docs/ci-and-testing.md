@@ -43,7 +43,7 @@ Those three recipes are thin wrappers over `scripts/email-qualification.py`, whi
 
 - The `Test` workflow's `Format` job runs `scripts/test-email-qualification.py`, the checker's own unit tests.
 - Its `Integration Tests` job runs the `Required mail qualification` step (`email-qualification.py run required`) before the broad integration selector and uploads a redacted counts-only receipt.
-- Its `Mail browser` job builds the candidate frontend for the fixture origins, then runs `just test-email-dev-stack oidc-prefixed` and `just test-email-dev-stack reset` on a hosted runner. Each log is checked against an exact receipt (one passed case, no external attempts) and the redacted receipts are uploaded.
+- Its `Mail browser` job builds the candidate frontend for the fixture origins, then runs `just test-email-dev-stack oidc-prefixed` and `just test-email-dev-stack reset` on a hosted runner. Each log is checked against an exact receipt (one passed case, no external attempts) and the redacted receipts are uploaded. If startup fails, the job prints the innermost recognized failing Just recipe and keeps the raw service output private.
 - The `Coverage` workflow runs an unfiltered `cargo llvm-cov`, then `email-qualification.py verify-log required` checks that the same run executed the required mail targets.
 
 A green job means its counted cases ran in that run. The recipes above run only against fixtures, so they say nothing about a real relay or inbox.

@@ -126,7 +126,7 @@ def workflow_errors(test, coverage, recipes, core, others=()):
         errors.append("mail-browser must be the hosted job named Mail browser")
     for needle in ("./.github/actions/ensure-browser-runtime", "./.github/actions/ensure-container-runtime",
                    "node-version: 24", "wasm32-unknown-unknown", "just@1.58.0", "scripts/install-trunk",
-                   "npm ci", 'verify-browser oidc-prefixed "${log}"', 'verify-browser reset "${log}"',
+                   "cargo install --locked --version 8.5.3 cargo-watch", "npm ci", 'verify-browser oidc-prefixed "${log}"', 'verify-browser reset "${log}"',
                    '--receipt "${RUNNER_TEMP}/mail-browser/oidc-prefixed.json"',
                    '--receipt "${RUNNER_TEMP}/mail-browser/reset.json"'):
         if needle not in browser:
@@ -651,6 +651,16 @@ class StageTools(unittest.TestCase):
         self.assertNotEqual(self.stage("prove").returncode, 0)
 
 
+class StartupDiagnostic(unittest.TestCase):
+    def test_first_known_failure_identifies_the_recipe_without_private_output(self):
+        lines = ["opaque diagnostic with private content",
+                 "error: recipe `untrusted-name` failed on line 10 with exit code 1",
+                 "error: recipe `postgres-wait` failed on line 40 with exit code 1",
+                 "error: recipe `postgres` failed on line 35 with exit code 1"]
+        self.assertEqual(Q.failed_start_recipe(lines), "postgres-wait")
+        self.assertEqual(Q.failed_start_recipe(lines[:2]), "unknown")
+
+
 class Workflows(unittest.TestCase):
     TEST = (ROOT / ".github/workflows/test.yml").read_text()
     COVERAGE = (ROOT / ".github/workflows/coverage.yml").read_text()
@@ -678,6 +688,7 @@ class Workflows(unittest.TestCase):
                 (BROAD, "cargo test --locked --workspace --test integration_server --no-fail-fast"),
                 ("cargo test --locked ${{ matrix.packages }} --lib --bins\n", "cargo test --locked ${{ matrix.packages }} --lib\n"),
                 ("      - name: Install Frontend Dependencies\n        working-directory: apps/web\n        run: npm ci\n\n", ""),
+                ("cargo install --locked --version 8.5.3 cargo-watch", ""),
                 (matrix_step, ""),
                 ("          tofu_wrapper: false\n\n      - name: Stage offline", "          tofu_wrapper: true\n\n      - name: Stage offline"),
                 ("      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2\n        with:\n          tofu_version: 1.13.10\n          tofu_wrapper: false\n\n      - name: Stage", "      - name: Stage"),

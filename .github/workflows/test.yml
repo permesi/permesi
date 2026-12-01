@@ -287,6 +287,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y zsh socat rsync tmux libnss3-tools jq
+          cargo install --locked --version 8.5.3 cargo-watch
           # Hosted images may restrict unprivileged user namespaces. The stack still fails
           # closed in its own preflight when isolation is unavailable.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true

@@ -32,8 +32,8 @@ TARGETS = {
     "email_reliability": (
         "outage_signup", "outage_reset", "restart_pending", "recover_dead_worker",
         "dual_replica_claim", "lost_positive_reply", "crash_after_positive_before_ack",
-        "expiry_and_revocation", "undetermined_551_preserves_original",
-        "undetermined_550_preserves_original", "atomic_rollback_and_capacity",
+        "expiry_and_revocation", "stage_scoped_551_disposition",
+        "stage_scoped_550_disposition", "atomic_rollback_and_capacity",
         "relay_outage_iam_ready", "retry_past_removed_attempt_limits",
         "delayed_rcpt_success_preserves_original", "backlog_recovery_under_load",
     ),
@@ -154,6 +154,19 @@ def verify_listing(output, targets, only=None):
         if listed != sorted(wanted_cases(target, only)):
             errors.append(f"{target}: listed cases differ from the contract")
     return errors
+
+
+def failed_start_recipe(lines):
+    """Identify the first failing startup recipe without disclosing child process output."""
+    known = {"_dev-session", "_prebuild", "_mailpit-guard", "setup-network", "mailpit",
+             "postgres", "postgres-wait", "openbao-persist", "openbao-wait", "openbao-init",
+             "openbao-unseal", "openbao-tofu-apply", "dev-tls-certs", "jaeger", "haproxy-start",
+             "dev-start-infra", "dev-envrc"}
+    for line in lines:
+        match = re.match(r"^error: [Rr]ecipe `([a-z_-]+)` failed\b", line)
+        if match and match[1] in known:
+            return match[1]
+    return "unknown"
 
 
 def verify_browser(case, text, sha256):
@@ -307,6 +320,8 @@ def main(argv=None):
     browser.add_argument("log", type=Path)
     browser.add_argument("--sha256", required=True)
     browser.add_argument("--receipt")
+    startup = commands.add_parser("start-failure", help="identify the failing dev stack recipe")
+    startup.add_argument("log", type=Path)
     args = parser.parse_args(argv)
     match args.action:
         case "run":
@@ -324,6 +339,10 @@ def main(argv=None):
                 args.log.read_text(errors="replace"), GROUPS[args.group], names=True)
             if not errors and args.receipt:
                 write_receipt(args.receipt, group_record(args.group, None, (), ROOT))
+        case "start-failure":
+            with args.log.open(errors="replace") as handle:
+                print(json.dumps({"start_recipe": failed_start_recipe(handle)}))
+            errors = []
         case "verify-browser":
             errors = verify_browser(args.case, args.log.read_text(errors="replace"), args.sha256)
             if not errors and args.receipt:

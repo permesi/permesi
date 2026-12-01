@@ -47,7 +47,7 @@ if [[ "$mode" == origins ]]; then
   fixture_origins
   exit 0
 fi
-for command in certutil chromium curl git ip jq node openssl podman rsync socat ss tmux unshare; do
+for command in cargo-watch certutil chromium curl git ip jq node openssl podman rsync socat ss tmux unshare; do
   command -v "$command" >/dev/null || { echo "Missing fixture prerequisite: $command" >&2; exit 2; }
 done
 source_root="$(git rev-parse --show-toplevel)"
@@ -203,11 +203,20 @@ if [[ "$mode" != dev ]]; then
     { echo 'Built Pages redirect rules differ.' >&2; exit 1; }
 fi
 
+# Keep startup output private. Nested just failures name the innermost recipe first.
+start_stack() {
+  local rc
+  timeout "$1" just --color never start >"$base/start.log" 2>&1 || {
+    rc=$?
+    python3 scripts/email-qualification.py start-failure "$base/start.log"
+    return "$rc"
+  }
+}
 stage=start
-timeout 300s just start >"$base/start.log" 2>&1
+start_stack 300s
 stage=mailpit-inspect; mailpit_before="$(podman inspect --format '{{.Id}}' permesi-mailpit)"
 if [[ "$mode" == dev ]]; then stage=start
-  timeout 45s just start >/dev/null 2>&1
+  start_stack 45s
   [[ "$(podman inspect --format '{{.Id}}' permesi-mailpit)" == "$mailpit_before" ]]
 fi
 
