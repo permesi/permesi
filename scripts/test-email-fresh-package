@@ -1085,13 +1085,16 @@ operator_token=$(openssl rand -hex 24)
 printf 'BAO_DEV_ROOT_TOKEN_ID=%s\n' "$operator_token" >"$scratch/bao.env"
 printf 'header = "X-Vault-Token: %s"\n' "$operator_token" >"$scratch/operator.curl"
 publish_dir fx-bao ca.pem=ca.pem
-launch run bao --detach --network "$net" --network-alias fp-bao \
+launch run bao --detach --network "$net" --network-alias fp-bao --hostname fp-bao \
   --publish 127.0.0.1::8200 --env-file "$scratch/bao.env" -e SSL_CERT_FILE=/fixture/ca.pem \
   --mount "type=bind,src=$scratch/fx-bao,dst=/fixture,ro" --entrypoint sh "$BAO_IMAGE" -c \
-  'mkdir -p /tmp/tls && exec bao server -dev -dev-tls -dev-tls-cert-dir=/tmp/tls -dev-tls-san=fp-bao -dev-listen-address=0.0.0.0:8200'
+  'mkdir -p /tmp/tls && exec bao server -dev -dev-tls -dev-tls-cert-dir=/tmp/tls -dev-listen-address=0.0.0.0:8200'
 bao_port=$(published_port bao 8200)
 bao_addr="https://localhost:$bao_port"
 wait_for 'the OpenBao CA' 60 pm cp "${OWNED[bao]}:/tmp/tls/vault-ca.pem" "$scratch/bao-ca.pem"
+pm cp "${OWNED[bao]}:/tmp/tls/vault-cert.pem" "$scratch/bao-cert.pem"
+openssl verify -CAfile "$scratch/bao-ca.pem" -verify_hostname fp-bao "$scratch/bao-cert.pem" >/dev/null ||
+  die 'the OpenBao listener certificate does not verify for the service DNS name'
 wait_for 'OpenBao health' 60 curl --silent --noproxy '*' --max-time 3 --cacert "$scratch/bao-ca.pem" -f -o /dev/null "$bao_addr/v1/sys/health"
 cat "$scratch/bao-ca.pem" >>"$scratch/trust.pem"
 
