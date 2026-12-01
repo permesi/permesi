@@ -455,9 +455,9 @@ list_run_containers() {
 # unexpected answer is a cleanup failure, never an empty result.
 release_resources() {
   [[ -n "$LABEL" ]] || { network_removed=1; return 0; }
-  local id label entry volume info target
+  local id label entry volume info
   local -A listed=() created=() removed=()
-  for entry in ${CREATED[@]+"${CREATED[@]}"}; do created[${entry#*=}]=1; done
+  for entry in ${CREATED[@]+"${CREATED[@]}"}; do created[${entry#*=}]=${entry%%=*}; done
   for entry in ${REMOVED[@]+"${REMOVED[@]}"}; do removed[${entry#*=}]=1; done
   if ! list_run_containers; then
     cleanup_failed=1
@@ -471,15 +471,22 @@ release_resources() {
       fi
     done
     for id in "${!listed[@]}"; do
-      if [[ -z "${created[$id]+set}" ]]; then CLEAN_NOTES+=("container $id carries this run's label but was never recorded"); fi
+      if [[ -z "${created[$id]+set}" ]]; then
+        cleanup_failed=1
+        CLEAN_NOTES+=("container $id carries this run's label but was never recorded; not removed")
+        continue
+      fi
       if ! label=$(owner_label "$id" 2>/dev/null) || [[ "$label" != "$run_id" ]]; then
         cleanup_failed=1
         CLEAN_NOTES+=("label of $id unreadable or foreign; not removed")
         continue
       fi
-      track_volumes "$id" || CLEAN_NOTES+=("volumes of $id are unresolved")
+      if ! track_volumes "$id"; then
+        CLEAN_NOTES+=("volumes of $id are unresolved; not removed")
+        continue
+      fi
       if pm rm --force --time 5 --volumes "$id" >/dev/null 2>&1; then
-        REMOVED+=("cleanup=$id")
+        REMOVED+=("${created[$id]}=$id")
       else
         cleanup_failed=1
         CLEAN_NOTES+=("removing $id failed")
@@ -519,13 +526,11 @@ release_resources() {
       if ! info=$(pm network inspect --format '{{.ID}}|{{index .Labels "'"$LABEL_KEY"'"}}' "$net" 2>/dev/null); then
         cleanup_failed=1
         CLEAN_NOTES+=('the run network could not be inspected; not removed')
-      elif [[ "${info#*|}" != "$run_id" || ( -n "$NET_ID" && "${info%%|*}" != "$NET_ID" ) ]]; then
+      elif [[ ! "$NET_ID" =~ ^[0-9a-f]{64}$ || "$info" != "$NET_ID|$run_id" ]]; then
         cleanup_failed=1
         CLEAN_NOTES+=('the network named for this run does not carry its label and recorded ID; not removed')
       else
-        target=$net
-        if [[ "${info%%|*}" =~ ^[0-9a-f]{64}$ ]]; then target=${info%%|*}; fi
-        pm network rm "$target" >/dev/null 2>&1 || {
+        pm network rm "$NET_ID" >/dev/null 2>&1 || {
           cleanup_failed=1
           CLEAN_NOTES+=('removing the run network failed')
         }
@@ -989,8 +994,10 @@ print(json.dumps(module.identity(module.Path(sys.argv[2]), [module.Path(p) for p
 source_before=$(identity | jq -r '.tree_sha256') || die 'cannot hash the source tree'
 # The ordinary recipes, unchanged, in the shell the preflight already proved uses this engine and store.
 (cd "$root" && just image-permesi image-genesis) || die 'building the candidate images failed'
-(cd "$root" && cargo build --locked -p permesi-oauth-scenario) || die 'building the protocol oracle failed'
-runner="$root/target/debug/permesi-oauth-scenario"
+runner=$(cd "$root" && cargo build --locked -p permesi-oauth-scenario --bin permesi-oauth-scenario \
+  --message-format=json-render-diagnostics | jq -ser '
+    [.[] | select(.reason == "compiler-artifact" and .target.name == "permesi-oauth-scenario" and .target.kind == ["bin"]) | .executable]
+    | select(length == 1) | .[0] | strings') || die 'building or identifying the protocol oracle failed'
 [[ -x "$runner" ]] || die 'the protocol oracle was not built'
 built=$(identity "$root/dist-bin/permesi" "$root/dist-bin/genesis" "$runner") || die 'cannot hash the built binaries'
 [[ "$(jq -r '.tree_sha256' <<<"$built")" == "$source_before" ]] || die 'the source tree changed while building'

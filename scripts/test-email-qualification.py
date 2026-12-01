@@ -651,6 +651,53 @@ class StageTools(unittest.TestCase):
         self.assertNotEqual(self.stage("prove").returncode, 0)
 
 
+class PackageIdentity(unittest.TestCase):
+    """A package run can use only its freshly built oracle and its recorded engine objects."""
+
+    script = (ROOT / "scripts/test-email-fresh-package").read_text()
+
+    def test_alternate_cargo_target_uses_the_emitted_oracle(self):
+        build = self.script.split("# The ordinary recipes", 1)[1].split("\n", 1)[1].split("built=$(identity", 1)[0]
+        with tempfile.TemporaryDirectory() as root:
+            stale = Path(root) / "target/debug/permesi-oauth-scenario"
+            fresh = Path(root) / "alternate/debug/permesi-oauth-scenario"
+            for file in (stale, fresh):
+                file.parent.mkdir(parents=True)
+                file.touch(mode=0o700)
+            artifact = {"reason": "compiler-artifact", "target": {"kind": ["bin"], "name": fresh.name},
+                        "executable": str(fresh)}
+            env = {"PATH": os.defpath, "root": root, "fresh": str(fresh), "artifact": json.dumps(artifact)}
+            prelude = 'set -eu -o pipefail\njust() { :; }\ncargo() { echo "$artifact"; }\ndie() { exit 2; }\n'
+            result = subprocess.run(["bash", "-c", prelude + build + '[[ "$runner" == "$fresh" ]]'], env=env)
+            self.assertEqual(result.returncode, 0)
+
+    def test_teardown_requires_recorded_ids_and_accounts_for_each_removed_container(self):
+        release = re.search(r"^release_resources\(\) \{.*?^\}$", self.script, re.M | re.S).group()
+        prelude = """
+set -eu
+LABEL=label run_id=run net=network NET_ID= cleanup_failed=0
+a=$(printf %064d 1) b=$(printf %064d 2) other=$(printf %064d 3)
+CREATED=("db=$a" "genesis=$b")
+REMOVED=() CLEAN_NOTES=() CLEAN_REMAINING=() OWNED_VOLUMES=() CLEAN_UNRESOLVED=()
+list_run_containers() { LISTED_IDS=("$a" "$b" "$other"); }
+owner_label() { echo run; }
+track_volumes() { :; }
+object_rc() { if [[ $1 == network ]]; then echo 0; else echo 1; fi; }
+pm() {
+  if [[ "$1 $2" == 'network inspect' ]]; then echo "$other|run"
+  elif [[ $1 == rm || "$1 $2" == 'network rm' ]]; then echo "${!#}" >>"$mutations"; fi
+}
+"""
+        with tempfile.TemporaryDirectory() as scratch:
+            changes = Path(scratch) / "mutations"
+            result = subprocess.run(["bash", "-c", prelude + release + '\nrelease_resources\nprintf "%s\\n" "${REMOVED[@]}"'],
+                                    env={"PATH": os.defpath, "mutations": str(changes)}, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            a, b = (str(i).zfill(64) for i in [1, 2])
+            self.assertCountEqual(changes.read_text().splitlines(), [a, b])
+            self.assertCountEqual(result.stdout.splitlines(), [f"db={a}", f"genesis={b}"])
+
+
 class FreshPackage(unittest.TestCase):
     """Run the package harness's shell helpers with isolated, synthetic inputs."""
 
