@@ -651,6 +651,41 @@ class StageTools(unittest.TestCase):
         self.assertNotEqual(self.stage("prove").returncode, 0)
 
 
+class MailpitOwnership(unittest.TestCase):
+    """Exercise the Just guard against inspect records for two checkouts and an engine failure."""
+
+    def test_guard_binds_the_capture_to_this_checkout_and_image_command(self):
+        env_args = re.search(r'^mailpit_env := "([^"]+)"', (ROOT / ".justfile").read_text(), re.M)[1].split()
+        container = {"Id": "1" * 64, "Path": "/mailpit", "Args": ["/mailpit"],
+                     "Config": {"Labels": {"io.permesi.stack": "dev", "io.permesi.dev-root": str(ROOT)},
+                                "Env": env_args},
+                     "ImageName": "docker.io/axllent/mailpit:v1.34.0",
+                     "NetworkSettings": {"Networks": {"permesi-net": {}}}, "Mounts": [],
+                     "HostConfig": {"PortBindings": {f"{p}/tcp": [{"HostIp": "127.0.0.1", "HostPort": p}]
+                                                     for p in ("1025", "8025")}}}
+        with tempfile.TemporaryDirectory() as scratch:
+            tool = Path(scratch) / "podman"
+            tool.write_text('#!/bin/sh\ncase "$1 $2" in "container exists") exit "$EXISTS";; '
+                            '"container inspect") cat "$INSPECT";; *) exit 125;; esac\n')
+            tool.chmod(0o700)
+            record = Path(scratch) / "inspect"
+            def guard(exists=0):
+                record.write_text(json.dumps([container]))
+                return subprocess.run(["sh", str(ROOT / ".justfiles/mailpit-guard.sh"), "permesi-mailpit",
+                                       str(ROOT), container["ImageName"], "permesi-net", *env_args], capture_output=True,
+                                      text=True, env=dict(os.environ, EXISTS=str(exists), INSPECT=str(record),
+                                                          PATH=f"{scratch}:{os.environ['PATH']}"))
+            self.assertNotEqual(guard(125).returncode, 0)
+            self.assertEqual(guard(1).stdout.strip(), "absent")
+            self.assertEqual(guard().stdout.strip(), container["Id"])
+            container["Config"]["Labels"]["io.permesi.dev-root"] += "-other"
+            self.assertNotEqual(guard().returncode, 0)
+            container["Config"]["Labels"]["io.permesi.dev-root"] = str(ROOT)
+            container["Path"] = "/another-command"
+            container["Args"] = [container["Path"]]
+            self.assertNotEqual(guard().returncode, 0)
+
+
 class StartupDiagnostic(unittest.TestCase):
     def test_first_known_failure_identifies_the_recipe_without_private_output(self):
         lines = ["opaque diagnostic with private content",

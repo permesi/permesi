@@ -249,7 +249,7 @@ elif [[ "$mode" == reset ]]; then
     'cd /usr/share/nginx/html; sha256sum -c - >/dev/null' <"$base/build.manifest"
   podman inspect --format '{"packaged_image":"{{.Image}}","dist_verified":true}' permesi-email-web
   stage=reset-fixture
-  [[ "$(just --quiet _mailpit-guard)" == owned ]]
+  [[ "$(just --quiet _mailpit-guard)" == "$mailpit_before" ]]
   [[ "$(podman inspect --format '{{.State.Running}}' permesi-mailpit)" == true ]]
   printf '%s\n' "$$" >"$base/reset-owner"
 fi

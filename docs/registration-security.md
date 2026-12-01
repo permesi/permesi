@@ -179,7 +179,13 @@ a literal loopback IP as host, at least one `--signup-development-domain`, no CA
 file and no credential source. It exists for private capture in development.
 `just mailpit` starts a capture-only Mailpit (SMTP `127.0.0.1:1025`, UI and API
 `http://127.0.0.1:8025`), and `just start` points the services at it. Mailpit only
-captures; it never delivers, and no production package, unit or image depends on it.
+keeps captured messages until its retention limit or restart. Inspect messages in the UI
+or through the REST API under `/api/v1/`. Native metrics are available at `/metrics`.
+`just dev-start-infra` starts this same sink. Use `just mailpit-stop` and
+`just mailpit-restart` for its lifecycle. These recipes check the checkout label,
+image, capture configuration and loopback port bindings before acting on a container
+ID. If an older or different checkout owns the name, inspect the container and
+stop it from its owning environment. The shipped sink never forwards messages.
 `just signup-verify-url <recipient>` opens the newest verification message for an
 exact synthetic recipient in the Mailpit UI. Follow the link in the browser that
 started the signup, because activation needs that browser (see

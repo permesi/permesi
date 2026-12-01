@@ -152,36 +152,13 @@ jaeger-stop:
 # loopback ports whatever PERMESI_BIND_ADDR says, because captured mail must never leave
 # the machine, and it keeps messages in memory only, so a restart empties the inbox.
 # Nothing here relays, forwards or calls webhooks. The recipes touch a container named
-# {{mailpit_ctr}} only after proving from the live container (not its name or label)
+# {{mailpit_ctr}} only after checking the checkout label and verifying
 # that its image, network, MP_* options, command, mounts and published ports are exactly
 # what `just mailpit` creates; anything else is refused and left running.
 
-# Print `absent`, or `owned` for our container; exit 1 for a same-named foreign one.
+# Use the inspected ID for every subsequent operation, so a concurrent replacement is safe.
 _mailpit-guard:
-  #!/usr/bin/env zsh
-  set -euo pipefail
-  if ! podman container exists {{mailpit_ctr}}; then
-    print absent
-    exit 0
-  fi
-  want_env="$(printf '%s\n' {{mailpit_env}} | sort | jq -R . | jq -sc .)"
-  owned="$(podman container inspect {{mailpit_ctr}} | jq -r --arg image '{{mailpit_image}}' --arg net '{{net}}' --argjson env "$want_env" '
-    .[0] as $c
-    | ($c.Config.Labels["io.permesi.stack"] == "dev")
-      and ($c.ImageName == $image)
-      and (($c.Config.Env // [] | map(select(startswith("MP_"))) | sort) == $env)
-      and (($c.NetworkSettings.Networks // {} | keys) == [$net])
-      and (($c.Mounts // []) == [])
-      and (($c.Args // []) == [$c.Path])
-      and (($c.HostConfig.PortBindings // {} | with_entries(.value |= map([.HostIp, .HostPort])))
-        == {"1025/tcp": [["127.0.0.1", "1025"]], "8025/tcp": [["127.0.0.1", "8025"]]})
-  ')"
-  if [[ "$owned" != "true" ]]; then
-    echo "A container named {{mailpit_ctr}} exists that this checkout did not create (image, network, options or ports differ)." >&2
-    echo "Left untouched. Inspect it with: podman inspect {{mailpit_ctr}}; stop it yourself if it is yours." >&2
-    exit 1
-  fi
-  print owned
+  @sh "{{root}}/.justfiles/mailpit-guard.sh" "{{mailpit_ctr}}" "{{root}}" "{{mailpit_image}}" "{{net}}" {{mailpit_env}}
 
 # Idempotent: a healthy owned container is reused (same container ID), an unhealthy or
 # stopped owned one is recreated, a foreign one or a busy port is a deterministic error.
@@ -193,7 +170,7 @@ mailpit: setup-network
   wait_ready() {
     local _
     for _ in {1..50}; do
-      if podman healthcheck run {{mailpit_ctr}} >/dev/null 2>&1 \
+      if podman healthcheck run "$1" >/dev/null 2>&1 \
         && curl -fsS --max-time 2 -o /dev/null http://127.0.0.1:8025/api/v1/info 2>/dev/null; then
         return 0
       fi
@@ -210,13 +187,14 @@ mailpit: setup-network
   }
   # A plain assignment, so the guard's refusal of a foreign container aborts the recipe.
   state="$(just --quiet _mailpit-guard)"
-  if [[ "$state" == "owned" ]]; then
-    if [[ -n "$(podman ps -q --filter 'name=^{{mailpit_ctr}}$')" ]] && wait_ready; then
+  if [[ "$state" != "absent" ]]; then
+    running="$(podman ps -q --filter "id=$state")"
+    if [[ -n "$running" ]] && wait_ready "$state"; then
       echo "{{mailpit_ctr}} already running and healthy"
       exit 0
     fi
     echo "{{mailpit_ctr}} is not healthy; recreating it."
-    podman rm --force {{mailpit_ctr}} >/dev/null
+    podman rm --force "$state" >/dev/null
   fi
   for p in 1025 8025; do
     if port_busy "$p"; then
@@ -229,9 +207,9 @@ mailpit: setup-network
   for kv in {{mailpit_env}}; do
     env_args+=(-e "$kv")
   done
-  if ! podman run --rm -d --name {{mailpit_ctr}} \
+  if ! state="$(podman run --rm -d --name {{mailpit_ctr}} \
       --network {{net}} \
-      --label {{stack_label}} \
+      --label {{stack_label}} --label "io.permesi.dev-root={{root}}" \
       -p 127.0.0.1:1025:1025 \
       -p 127.0.0.1:8025:8025 \
       "${env_args[@]}" \
@@ -239,18 +217,14 @@ mailpit: setup-network
       --health-interval disable \
       --health-timeout 3s \
       --health-retries 3 \
-      {{mailpit_image}} >/dev/null; then
-    # A lost port race can leave a created container behind; remove it only when it is ours.
-    if [[ "$(just --quiet _mailpit-guard 2>/dev/null || true)" == "owned" ]]; then
-      podman rm --force {{mailpit_ctr}} >/dev/null 2>&1 || true
-    fi
+      {{mailpit_image}})"; then
     echo "Could not start {{mailpit_ctr}} (a host port may have been taken meanwhile)." >&2
     exit 1
   fi
-  if ! wait_ready; then
+  if ! wait_ready "$state"; then
     echo "{{mailpit_ctr}} did not become ready within 25s:" >&2
-    podman logs --tail 20 {{mailpit_ctr}} >&2 || true
-    podman rm --force {{mailpit_ctr}} >/dev/null 2>&1 || true
+    podman logs --tail 20 "$state" >&2 || true
+    podman rm --force "$state" >/dev/null 2>&1 || true
     exit 1
   fi
   echo "{{mailpit_ctr}} ready: SMTP 127.0.0.1:1025, UI and API http://127.0.0.1:8025"
@@ -265,8 +239,8 @@ mailpit-stop:
     echo "{{mailpit_ctr}} is not running"
     exit 0
   fi
-  podman stop --time 5 {{mailpit_ctr}} >/dev/null
-  podman rm --force --ignore {{mailpit_ctr}} >/dev/null
+  podman stop --time 5 "$state" >/dev/null
+  podman rm --force --ignore "$state" >/dev/null
   echo "Stopped {{mailpit_ctr}}"
 
 [doc("Restart Mailpit and empty its inbox, without touching PostgreSQL or OpenBao")]
