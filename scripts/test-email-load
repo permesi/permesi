@@ -15,10 +15,12 @@
 # files are never replaced or removed: a directory that already holds either name is refused.
 #
 # PERMESI_EMAIL_LOAD_CANDIDATE names the source under test as `snapshot-sha256:<64 hex>` (an
-# integrated snapshot digest) or `git:<40 hex>` (a verified clean commit). When unset, a clean
+# input manifest digest) or `git:<40 hex>` (a verified clean commit). When unset, a clean
 # checkout supplies `git:<HEAD>`; a dirty one is refused. The run passes only if the report names
 # that exact identity, every gate passed, the named case ran once, and the reported binaries
-# still hash to the reported digests.
+# still hash to the reported digests. In a source-only archive, set CARGO_TARGET_DIR and the
+# report directory outside the archive so produced artifacts do not change its snapshot identity.
+# Compute the snapshot with python3 -B scripts/email-qualification.py load-id snapshot-sha256.
 set -euo pipefail
 umask 077
 
@@ -182,18 +184,19 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
 candidate="${PERMESI_EMAIL_LOAD_CANDIDATE:-}"
-if [[ -z "$candidate" ]]; then
-  if head="$(git rev-parse HEAD 2>/dev/null)" && [[ -z "$(git status --porcelain 2>/dev/null)" ]]; then
-    candidate="git:$head"
-  else
-    echo "Set PERMESI_EMAIL_LOAD_CANDIDATE to snapshot-sha256:<digest> or git:<commit>: the checkout is not a clean commit." >&2
-    exit 2
-  fi
-fi
-valid_identity "$candidate" || {
-  echo "PERMESI_EMAIL_LOAD_CANDIDATE is not snapshot-sha256:<64 hex> or git:<40 hex>." >&2
+if [[ -n "$candidate" ]] && ! valid_identity "$candidate"; then
+  echo "Invalid PERMESI_EMAIL_LOAD_CANDIDATE." >&2
   exit 2
-}
+fi
+kind="${candidate%%:*}"
+kind="${kind:-git}"
+source_id() { python3 -B -I scripts/email-qualification.py load-id "$kind"; }
+actual=$(source_id) || exit 2
+candidate="${candidate:-$actual}"
+if [[ "$actual" != "$candidate" ]]; then
+  echo "Requested load identity does not match the source." >&2
+  exit 2
+fi
 
 out="${PERMESI_EMAIL_LOAD_OUT:-$(mktemp -d)}"
 claim_outputs "$out"
@@ -213,5 +216,9 @@ grep -Eq '^test result: ok\. 1 passed; 0 failed' "$log" || {
   echo "backlog_recovery_under_load did not execute and pass exactly once." >&2
   exit 1
 }
+if ! actual=$(source_id) || [[ "$actual" != "$candidate" ]]; then
+  echo "Load source identity changed during the run." >&2
+  exit 1
+fi
 verify_report "$report" "$mode" "$candidate"
 echo "report: $report"

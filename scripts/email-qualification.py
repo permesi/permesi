@@ -15,6 +15,7 @@ identity, never copied from logs, so they hold counts, names and hashes only.
 """
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -195,12 +196,53 @@ def verify_browser(case, text, sha256):
     return errors
 
 
-def identity(root, binaries):
-    """Source digest of the tracked and unignored files plus the exact fixture binaries."""
+def git_source_files(root):
+    """Tracked working-tree paths and unignored untracked paths, in byte order."""
     listing = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "-co", "--exclude-standard"],
                              check=True, capture_output=True).stdout
+    return sorted(set(filter(None, listing.split(b"\0"))))
+
+
+def load_identity(root, kind):
+    """Bind load evidence to a clean commit or the path/mode/size/content snapshot manifest."""
+    root = Path(root).resolve()
+    top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"], capture_output=True)
+    checkout = top.returncode == 0 and Path(os.fsdecode(top.stdout.rstrip(b"\n"))).resolve() == root
+    if kind == "git":
+        if not checkout or subprocess.check_output(
+                ["git", "-c", "core.filemode=true", "status", "--porcelain", "--untracked-files=all"], cwd=root):
+            raise ValueError("git identity requires a clean Git worktree")
+        return "git:" + subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    if checkout:
+        paths = git_source_files(root)
+    else:
+        # Source-only archives have no Git ignore rules. Every materialized entry is an input.
+        if (root / ".git").exists():
+            raise ValueError("cannot verify the Git worktree")
+        paths = sorted(os.fsencode(p.relative_to(root)) for p in root.rglob("*") if p.is_symlink() or not p.is_dir())
+    entries = []
+    for relative in paths:
+        path = root / os.fsdecode(relative)
+        if not path.resolve().is_relative_to(root):
+            raise ValueError("snapshot path resolves outside the source tree")
+        if path.is_symlink():
+            mode, data = "120000", os.fsencode(os.readlink(path))
+        elif path.is_file():
+            mode = "100755" if path.stat().st_mode & 0o111 else "100644"
+            data = path.read_bytes()
+        elif not path.exists():
+            continue  # A tracked file deleted from the worktree has no materialized entry.
+        else:
+            raise ValueError("unsupported snapshot entry")
+        entries.append([base64.b64encode(relative).decode("ascii"), mode, len(data), hashlib.sha256(data).hexdigest()])
+    manifest = json.dumps(entries, separators=(",", ":")).encode("ascii")
+    return "snapshot-sha256:" + hashlib.sha256(manifest).hexdigest()
+
+
+def identity(root, binaries):
+    """Source digest of the tracked and unignored files plus the exact fixture binaries."""
     tree = hashlib.sha256()
-    for relative in sorted(filter(None, listing.split(b"\0"))):
+    for relative in git_source_files(root):
         path = root / os.fsdecode(relative)
         if path.is_file() and not relative.startswith(b".omo/"):
             tree.update(relative + b"\0" + hashlib.sha256(path.read_bytes()).digest())
@@ -322,6 +364,8 @@ def main(argv=None):
     browser.add_argument("--receipt")
     startup = commands.add_parser("start-failure", help="identify the failing dev stack recipe")
     startup.add_argument("log", type=Path)
+    load_id = commands.add_parser("load-id", help="compute the load witness source identity")
+    load_id.add_argument("kind", choices=["git", "snapshot-sha256"])
     args = parser.parse_args(argv)
     match args.action:
         case "run":
@@ -339,6 +383,12 @@ def main(argv=None):
                 args.log.read_text(errors="replace"), GROUPS[args.group], names=True)
             if not errors and args.receipt:
                 write_receipt(args.receipt, group_record(args.group, None, (), ROOT))
+        case "load-id":
+            try:
+                print(load_identity(ROOT, args.kind))
+            except (ValueError, OSError, subprocess.CalledProcessError) as error:
+                raise SystemExit(f"Cannot verify load source ({type(error).__name__})") from None
+            errors = []
         case "start-failure":
             with args.log.open(errors="replace") as handle:
                 print(json.dumps({"start_recipe": failed_start_recipe(handle)}))

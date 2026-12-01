@@ -46,6 +46,13 @@ Those three recipes are thin wrappers over `scripts/email-qualification.py`, whi
 - Its `Mail browser` job builds the candidate frontend for the fixture origins, then runs `just test-email-dev-stack oidc-prefixed` and `just test-email-dev-stack reset` on a hosted runner. Each log is checked against an exact receipt (one passed case, no external attempts) and the redacted receipts are uploaded. If startup fails, the job prints the innermost recognized failing Just recipe and keeps the raw service output private.
 - The `Coverage` workflow runs an unfiltered `cargo llvm-cov`, then `email-qualification.py verify-log required` checks that the same run executed the required mail targets.
 
+Load qualification compares the source identity before building and after the workload. A
+`git:` identity requires a clean worktree at that commit. For a dirty checkout or a
+source-only archive, compute `PERMESI_EMAIL_LOAD_CANDIDATE` with
+`python3 -B scripts/email-qualification.py load-id snapshot-sha256`. The snapshot covers
+each input path, executable bit, size and content digest. Keep the Cargo target and load
+report outside the source directory when qualifying an archive.
+
 A green job means its counted cases ran in that run. The recipes above run only against fixtures, so they say nothing about a real relay or inbox.
 
 ## Fixture Runtime Profiling

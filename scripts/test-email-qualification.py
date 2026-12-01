@@ -770,6 +770,69 @@ class StartupDiagnostic(unittest.TestCase):
         self.assertEqual(Q.failed_start_recipe(lines[:2]), "unknown")
 
 
+class LoadIdentity(unittest.TestCase):
+    """Verify source binding before cargo and after a successful simulated workload."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.repo = self.base / "source"
+        scripts = self.repo / "scripts"
+        scripts.mkdir(parents=True)
+        self.wrapper = scripts / "test-email-load"
+        shutil.copy(ROOT / "scripts/test-email-load", self.wrapper)
+        shutil.copy(HELPER, scripts / HELPER.name)
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
+        subprocess.run(["git", "add", "."], cwd=self.repo, check=True)
+        subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.test",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "Fixture"], cwd=self.repo, check=True)
+        self.marker = self.base / "called"
+        cargo = self.base / "cargo"
+        cargo.write_text('#!/bin/sh\ntouch "$MARKER"\necho drift >> scripts/test-email-load\n'
+                         'echo "test result: ok. 1 passed; 0 failed"\n')
+        cargo.chmod(0o700)
+
+    def run_wrapper(self, candidate):
+        return subprocess.run(["bash", str(self.wrapper)], cwd=self.repo, capture_output=True, text=True,
+                              env=os.environ | {"PATH": f"{self.base}:{os.environ['PATH']}",
+                                                "MARKER": str(self.marker),
+                                                "PERMESI_EMAIL_LOAD_CANDIDATE": candidate,
+                                                "PERMESI_EMAIL_LOAD_OUT": str(self.base / "report")})
+
+    def test_supplied_stale_identities_fail_before_cargo(self):
+        for candidate in ("git:" + "0" * 40, "snapshot-sha256:" + "0" * 64):
+            with self.subTest(candidate=candidate):
+                self.assertNotEqual(self.run_wrapper(candidate).returncode, 0)
+                self.assertFalse(self.marker.exists(), "stale identity reached cargo")
+
+    def test_snapshot_identifies_archived_bytes_paths_and_executable_modes(self):
+        snapshot = Q.load_identity(self.repo, "snapshot-sha256")
+        archive = self.base / "archive"
+        shutil.copytree(self.repo, archive, ignore=shutil.ignore_patterns(".git"))
+        self.assertEqual(Q.load_identity(archive, "snapshot-sha256"), snapshot)
+        with self.assertRaises(ValueError):
+            Q.load_identity(archive, "git")
+        source = archive / "scripts" / HELPER.name
+        source.chmod(source.stat().st_mode ^ 0o111)
+        self.assertNotEqual(Q.load_identity(archive, "snapshot-sha256"), snapshot)
+        source.chmod(source.stat().st_mode ^ 0o111)
+        source.rename(source.with_suffix(".renamed"))
+        self.assertNotEqual(Q.load_identity(archive, "snapshot-sha256"), snapshot)
+
+    def test_supplied_snapshot_detects_source_drift_after_cargo(self):
+        result = self.run_wrapper(Q.load_identity(self.repo, "snapshot-sha256"))
+        self.assertTrue(self.marker.exists())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("source identity changed", result.stderr)
+
+    def test_dirty_source_during_build_fails_before_report_verification(self):
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        result = self.run_wrapper("git:" + head)
+        self.assertTrue(self.marker.exists())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("source identity changed", result.stderr)
+
 class Workflows(unittest.TestCase):
     TEST = (ROOT / ".github/workflows/test.yml").read_text()
     COVERAGE = (ROOT / ".github/workflows/coverage.yml").read_text()
