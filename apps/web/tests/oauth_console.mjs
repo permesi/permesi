@@ -182,12 +182,35 @@ try {
  const evaluate=async(expression)=>{const result=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true,userGesture:true});if(result.exceptionDetails)throw Error(JSON.stringify(result.exceptionDetails));return result.result.value;};
  // Runs a page function with serialized arguments, so values never become part of generated code.
  const evaluateWith=async(fn,...args)=>{const scope=await call('Runtime.evaluate',{expression:'globalThis'});const result=await call('Runtime.callFunctionOn',{objectId:scope.result.objectId,functionDeclaration:String(fn),arguments:args.map(value=>({value})),returnByValue:true,awaitPromise:true,userGesture:true});if(result.exceptionDetails)throw Error(JSON.stringify(result.exceptionDetails));return result.result.value;};
- const wait=async(expression)=>{for(let i=0;i<100;i++){if(await evaluate(`(()=>{try{return Boolean(${expression});}catch{return false;}})()`))return;await delay(150);}throw Error(`Timeout: ${expression}\n${await evaluate('document.body.innerText')}`);};
+ async function poll(expression, description) {
+   for (let i = 0; i < 100; i++) {
+     if (await evaluate(expression)) return;
+     await delay(150);
+   }
+   throw Error(`Timeout: ${description}\n${await evaluate('document.body.innerText')}`);
+ }
+ const wait = expression => poll(`(()=>{try{return Boolean(${expression});}catch{return false;}})()`, expression);
  const control=text=>`(()=>{const scope=document.querySelector('dialog[open]')||document;return [...scope.querySelectorAll('a,button,summary')].find(e=>{const label=e.cloneNode(true);label.querySelectorAll('[aria-hidden=true]').forEach(node=>node.remove());return e.getClientRects().length&&!e.disabled&&(e.getAttribute('aria-label')===${JSON.stringify(text)}||label.textContent.trim()===${JSON.stringify(text)});});})()`;
- const click=async(text)=>{await wait(control(text));return evaluate(`(()=>{const e=${control(text)};if(!e)throw Error('Missing enabled control '+${JSON.stringify(text)});e.click();})()`);};
+ const click = text => poll(`(() => {
+   const element = ${control(text)};
+   if (!element) return false;
+   element.click();
+   return true;
+ })()`, `enabled control ${text}`);
  const fill=async(id,value)=>{await wait(`document.getElementById(${JSON.stringify(id)}) && !document.getElementById(${JSON.stringify(id)}).disabled`);return evaluate(`(()=>{const e=document.getElementById(${JSON.stringify(id)});if(!e)throw Error('Missing input');const proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);};
  const goto=async(p)=>{await call('Page.navigate',{url:origin+p});};
  await call('Runtime.enable');await call('Page.enable');await call('Page.bringToFront');
+ // A control replaced by a render between browser commands must be clicked in the turn that found it.
+ await evaluateWith(() => {
+   const button = document.createElement('button');
+   button.textContent = 'Transient fixture control';
+   button.onclick = () => { document.body.dataset.clicked = 'yes'; };
+   const rects = button.getClientRects.bind(button);
+   button.getClientRects = () => { queueMicrotask(() => button.remove()); return rects(); };
+   document.body.append(button);
+ });
+ await click('Transient fixture control');
+ assert.equal(await evaluate('document.body.dataset.clicked'), 'yes');
  await call('Page.addScriptToEvaluateOnNewDocument',{source:"localStorage.setItem('permesi_logged_in','true');"});
  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  const captureMetadata=async(name)=>{
