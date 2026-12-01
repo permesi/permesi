@@ -180,7 +180,7 @@ async fn queue_metrics_expose_retained_admission_pressure() -> Result<()> {
             tokio::task::yield_now().await;
         }
     };
-    let (_, result) = tokio::join!(monitor, async {
+    let ((), result) = tokio::join!(monitor, async {
         let checked = tokio::time::timeout(Duration::from_secs(3), inspect).await;
         stop.cancel();
         checked
