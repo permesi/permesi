@@ -671,6 +671,29 @@ tofu() { [[ $TF_CLI_CONFIG_FILE == /fixture/provider.rc && ! -v TF_CLI_ARGS && !
                             "TF_CLI_CONFIG_FILE": "/wrong", "TF_CLI_ARGS": "-wrong", "TF_LOG": "TRACE"},
                        check=True)
 
+    def test_unrelated_setup_failure_never_proves_a_package_refusal(self):
+        prelude = """
+set -eu -o pipefail
+die() { exit 1; }
+pass() { :; }
+catalog() { echo unchanged; }
+run_snippet() { echo 'unrelated failure' >&2; return 1; }
+neg_port=1 neg_admin=fixture
+start_service() { :; }
+service_alive() { return 1; }
+declare -A OWNED=([test]=fixture)
+pm() { if [[ $1 == inspect ]]; then echo 'exited 1'; else echo 'unrelated failure'; fi; }
+"""
+        for helper, call in [
+            ("refused_bootstrap", "refused_bootstrap equal_owner_password equal equal admin"),
+            ("refuses_to_boot", "refuses_to_boot permesi test image 'invalid email key'"),
+        ]:
+            with self.subTest(helper=helper), tempfile.TemporaryDirectory() as scratch:
+                result = subprocess.run(["bash", "-c", prelude + self.helper(helper) + "\n" + call],
+                                        env={"PATH": os.defpath, "scratch": scratch}, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(b"unrelated failure", result.stderr)
+
     def test_oracle_first_event_survives_a_pipeline(self):
         command = """
 set -eu -o pipefail

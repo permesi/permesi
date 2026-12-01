@@ -691,10 +691,18 @@ run_snippet() { # snippet admin-password permesi-owner genesis-owner ('@unset' l
 }
 
 refused_bootstrap() { # case-name permesi-owner genesis-owner admin-password
-  local before after status=0
+  local before after status=0 expected
+  case "$1" in
+    missing_owner_password|empty_owner_password) expected='set both owner passwords first' ;;
+    equal_owner_password|placeholder_owner_password) expected='Distinct nonempty non-placeholder database owner passwords are required' ;;
+    wrong_admin_password) expected='password authentication failed for user "postgres"' ;;
+    *) die 'unknown bootstrap refusal' ;;
+  esac
   before=$(catalog "$neg_port" "$neg_admin") || die 'cannot read the scratch cluster catalog'
-  run_snippet "$scratch/neg-snippet.sh" "$4" "$2" "$3" >/dev/null 2>&1 || status=$?
+  run_snippet "$scratch/neg-snippet.sh" "$4" "$2" "$3" >"$scratch/refusal.log" 2>&1 || status=$?
   ((status != 0)) || die "the bootstrap accepted the $1 input"
+  grep -Fq -- "$expected" "$scratch/refusal.log" || die "bootstrap failed outside the $1 guard"
+  rm "$scratch/refusal.log"
   after=$(catalog "$neg_port" "$neg_admin") || die 'cannot re-read the scratch cluster catalog'
   [[ "$before" == "$after" ]] || die "the refused $1 bootstrap changed the fresh cluster"
   pass "bootstrap_refuses_$1"
@@ -805,7 +813,7 @@ service_ready() { # role
 
 # Invalid configuration must make the same launch route that just booted cleanly exit nonzero
 # without its liveness endpoint ever answering. Callers run a known-good boot first.
-refuses_to_boot() { # service role image-id
+refuses_to_boot() { # service role image-id expected-diagnostic
   start_service "$1" "$2" "$3"
   local start=$SECONDS state
   while :; do
@@ -817,6 +825,8 @@ refuses_to_boot() { # service role image-id
     sleep 0.5
   done
   [[ "${state#exited }" != 0 ]] || die "$1 exited cleanly on invalid configuration"
+  pm logs "${OWNED[$2]}" 2>&1 | grep -F -- "$4" >/dev/null ||
+    die "$1 exited without the expected configuration refusal"
 }
 
 start_relay() { # certificate-basename (the DNS alias is always fp-relay)
@@ -1201,12 +1211,12 @@ remove_owned permesi-control
 
 stage=boot-refusals
 bao_must '200|204' DELETE secret/permesi/metadata/email-outbox
-refuses_to_boot permesi permesi-nokey "${IMAGE_ID[permesi]}"
+refuses_to_boot permesi permesi-nokey "${IMAGE_ID[permesi]}" "outbox key read failed"
 remove_owned permesi-nokey
 pass boot_refuses_missing_outbox_key
 printf '{"data":{"active_kid":"fp1","keys":{"fp1":"not-a-32-byte-key"}}}' >"$scratch/outbox-bad.json"
 bao_must 200 POST secret/permesi/data/email-outbox "$scratch/outbox-bad.json"
-refuses_to_boot permesi permesi-badkey "${IMAGE_ID[permesi]}"
+refuses_to_boot permesi permesi-badkey "${IMAGE_ID[permesi]}" "invalid email key"
 remove_owned permesi-badkey
 pass boot_refuses_malformed_outbox_key
 bao_must 200 POST secret/permesi/data/email-outbox "$scratch/outbox-good.json"
