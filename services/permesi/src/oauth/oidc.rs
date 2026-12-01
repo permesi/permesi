@@ -66,11 +66,14 @@ impl OAuthState {
         }
     }
 
-    /// Cap exchanges at one fewer than the service pool's capacity.
+    /// Reserve a connection for other work in a multi-connection pool.
+    /// A pool with one connection still permits a single exchange.
     pub(super) fn try_exchange_slot(&self, pool: &sqlx::PgPool) -> Option<SemaphorePermit<'_>> {
         let capacity = usize::try_from(pool.options().get_max_connections()).ok()?;
         self.exchange_slots
-            .get_or_init(|| Semaphore::new(capacity.saturating_sub(1).min(Semaphore::MAX_PERMITS)))
+            .get_or_init(|| {
+                Semaphore::new(capacity.saturating_sub(1).clamp(1, Semaphore::MAX_PERMITS))
+            })
             .try_acquire()
             .ok()
     }

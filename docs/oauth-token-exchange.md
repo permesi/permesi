@@ -93,10 +93,10 @@ binary, using the existing operator workflow; repository tests change only fresh
 
 Each replica resolves signing metadata before checking out the exchange transaction.
 Actual signing still runs inside the transaction so a refusal preserves the original
-code or refresh token. Concurrent exchanges use at most the pool capacity minus one.
-The remaining connection is available to other database operations. An exhausted
-exchange budget returns OAuth `temporarily_unavailable`. Enabling OIDC requires a
-pool of at least two connections per replica.
+code or refresh token. With two or more connections per replica, concurrent exchanges
+use at most the pool capacity minus one. The remaining connection is available to
+other database operations. A single-connection pool can run one exchange at a time.
+An exhausted exchange budget returns OAuth `temporarily_unavailable`.
 
 Discovery advertises `/token`, `/revoke`, `client_secret_basic` and public `none`,
 the authorization-code and refresh-token grants, and S256. Trusted authorization responses, including errors,
