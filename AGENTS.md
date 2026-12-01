@@ -36,12 +36,14 @@ Style:
 - Do not use checklist-style labels repeated on every item (for example, repeated "Purpose / Context / Rationale / Security / ...").
 
 Module-level docs (`//!`):
+- Document every externally reachable Rust library module, including the crate root.
 - Must describe the end-to-end flow and responsibilities.
 - Must explain why the design exists (trade-offs, constraints, invariants).
 - Must highlight security/trust boundaries where relevant.
 - For protocol or multi-step flows, include a short "Flow Overview" section.
 
 Item-level docs (`///`):
+- Document externally reachable Rust library items. Open with a short summary sentence.
 - Concise by default (1–5 lines).
 - Focus on non-obvious behavior, invariants, and side effects.
 - Expand only when the item is security-critical, protocol-related, or correctness-sensitive.
@@ -67,10 +69,11 @@ Authorization helper rule:
 - Dev: `just start` (starts infra + services in a `permesi-dev` Herdr workspace, falling back to a `tmux` session named `permesi`; `PERMESI_MUX` forces a choice; backends run over HTTPS/TLS, matching production/k8s). `just infra` starts only the infra for running services in your own terminals, `just attach` reattaches, and `just logs <service>` reads a pane without attaching. Use `just start-socket` for the opt-in same-host Unix-socket flow; `just start-http` is an alias of `just start`. Run `just doctor` on a new host; for a stack on a remote VM, `scripts/dev-remote --start <vm>` (run on the laptop) pushes a laptop-issued TLS cert, forwards `PERMESI_HTTPS_PORT` and starts the session.
 - Just entrypoint is `.justfile`; recipe modules are split under `.justfiles/*.just` and imported from `.justfile`.
 - Local mail: `just mailpit` starts the private capture-only sink (never part of a production package); `just signup-verify-url <recipient>` opens the newest verification message for an exact synthetic recipient in its UI and does not print the link. Delivery and link rules are in `docs/registration-security.md`.
-- Tests: `cargo test --workspace`
+- Tests: `cargo test --locked --workspace` and `cargo test --locked --workspace --all-features`.
+  Use the fixture setup in [CI and testing](docs/ci-and-testing.md) for suites that depend on services.
 - Lint/format gates (run after any change):
   - `cargo fmt --all -- --check`
-  - `cargo clippy --all-targets --all-features`
+  - `cargo clippy --locked --all-targets --all-features -- -D warnings`
   - `cargo clippy --locked -p permesi_web --target wasm32-unknown-unknown --all-targets --all-features -- -D warnings` (install the target with `just web-setup`)
 
 OpenAPI regeneration:
@@ -88,22 +91,25 @@ Container builds (local):
 ## Coding Style & Naming Conventions
 - Rust 2024 edition; defaults to `rustfmt`.
 - Use native `async fn` in traits (stable since Rust 1.75); do not add or use the `async-trait` crate. When dynamic dispatch would make a native async trait object-unsafe, prefer a concrete type or enum when practical.
-- Clippy is strict (`all` + `pedantic` deny). Avoid `unwrap`, `expect`, and panics; prefer `?` and typed errors.
+- Clippy is strict (`all` and `pedantic` are denied). Follow the workspace prohibitions on production `unwrap`, `expect`, and explicit panics. Use `?` and typed errors.
 - Do not add `#[allow(...)]` in production code; only acceptable inside test modules when needed.
+- Prefer safe Rust. When `unsafe` is necessary, explain why and put a `// SAFETY:` comment by each block or impl stating how its safety requirements are met. Document caller obligations in a `# Safety` section on unsafe functions and traits.
 - File/module names `snake_case`; types `UpperCamelCase`; constants `SCREAMING_SNAKE_CASE`.
 - Keep functions small; prefer explicit structs over loose maps; use builder-style constructors for configs where appropriate.
+- Give each public API item one canonical path. Prefer a named enum when a public `bool` parameter would hide a mode or policy choice.
 - Keep production modules and test suites focused on one responsibility. Routes compose views; ceremony, persistence and authorization logic stay in their existing owning layers. Split mixed responsibilities when touching large modules, preserving behavior and visibility boundaries.
-- Use size as a review signal rather than a rigid file-length quota. Avoid unnecessary wrappers or tiny files, and do not suppress complexity or line-count lints to accommodate growing components.
+- Use file size as a review signal for mixed responsibilities. Extract a crate only when it has an independent purpose and a clear dependency boundary. Avoid unnecessary wrappers or tiny files, and do not suppress complexity or line-count lints to accommodate growing components.
 - Group imports from the same crate/namespace (e.g., `use std::{...};`) rather than many single-line imports.
 
 ## Frontend UX Conventions
 - Clickable text or icon-only controls must include `cursor-pointer` and a visible hover state so users get a clear affordance.
 
 ## Testing Guidelines
-- Tests live alongside code via `#[cfg(test)]` modules; mirror the public API shape.
+- Keep unit tests next to the code in `#[cfg(test)]` modules. Use integration or browser tests for behavior that depends on the real entry point or crosses a service boundary.
 - Name tests `<unit>_<behavior>` (e.g., `admission_token_rejects_expired()`).
 - Cover edge cases around token validation (`exp`, `aud`, `iss`), PASERK keyset loading, and rate/risk controls.
-- Add regression tests with every bug fix.
+- Add a regression test with every bug fix. Verify that it fails on the old behavior and passes with the fix. Assert an observable outcome or invariant independently of the implementation.
+- For durable workflows, exercise retry, restart recovery, and concurrent ownership where they can affect committed state.
 - For security-sensitive changes, cover relevant malformed, missing, expired, replayed, mismatched, unauthorized and cross-tenant inputs. Assert the actual rejection and unchanged protected state; a skipped dependency, empty test filter or setup failure does not establish security coverage.
 
 ## OpenBao Bootstrap (OpenTofu)
@@ -121,6 +127,8 @@ Container builds (local):
 - Use short, plain imperative commit subjects. Never use conventional prefixes such as `feat:`, `chore:`, `fix:`, `docs:` or scoped variants.
 - PRs should state problem, approach, and impact; link issues when available.
 - Include evidence of validation (commands run, screenshots/logs for CLI output if relevant) and note OpenAPI or SQL updates.
+- Report passed, failed, skipped, and blocked checks separately. For CI changes, confirm the required checks still run on pull requests.
+- For read-only audits, run builds and fixtures in a disposable checkout at the audited commit.
 - Keep diffs minimal; update docs when behavior or endpoints change.
 - Record changes an operator, integrator or contributor has to know about in `CHANGELOG.md`, in the section of the version being prepared: anything breaking under **Breaking**, then Added, Changed, Fixed or Security. Describe the effect, not the commit; internal refactors and test-only changes do not need an entry.
 
