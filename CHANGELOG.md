@@ -187,6 +187,10 @@ the signed artifacts.
 
 ### Fixed
 
+- Genesis and Permesi pick up listener certificate replacements that arrive during
+  startup. Both services check the mounted bundle once per second to accommodate
+  short-lived leaves reissued close to expiry.
+
 - Replicas starting together on a fresh database use the same TOTP encryption key.
   MFA enrollment can start and finish on different replicas.
 

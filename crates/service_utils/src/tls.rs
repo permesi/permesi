@@ -3,7 +3,9 @@
 //! Loads OpenBao-issued certificates from disk and builds a rustls server config that
 //! always enforces HTTPS. The CA bundle is also loaded at startup to fail closed if
 //! runtime trust material is missing. Mixed PEM bundles are parsed in one pass so
-//! certificate order is preserved and multiple private keys are rejected.
+//! certificate order is preserved and multiple private keys are rejected. The watcher
+//! checks the current bundle on its first tick and polls once per second so a replacement
+//! rendered shortly before expiry can reach new TLS connections.
 
 use anyhow::{Context, Result, anyhow};
 use reqwest::Certificate;
@@ -244,7 +246,7 @@ fn load_server_config_from(paths: &TlsPaths) -> Result<ServerConfig> {
         cert_key: shared_cert_key.clone(),
     });
 
-    spawn_watcher(shared_cert_key, paths.clone(), Duration::from_secs(10));
+    spawn_watcher(shared_cert_key, paths.clone(), Duration::from_secs(1));
 
     let _ca = load_root_store(paths.pem_bundle_path())?;
 
@@ -261,27 +263,25 @@ fn load_cert_key_pair(
     load_bundle(paths.pem_bundle_path())
 }
 
+/// Track the last successful reload. The first tick rereads the bundle
+/// because the Agent may already have replaced the file seen by the startup loader.
 fn spawn_watcher(target: Arc<RwLock<Arc<CertifiedKey>>>, paths: TlsPaths, poll_interval: Duration) {
     tokio::spawn(async move {
         let mut interval = interval(poll_interval);
-        let mut last_modified = std::time::SystemTime::UNIX_EPOCH;
-
-        // Initialize timestamps
-        if let Ok(m) = tokio::fs::metadata(paths.pem_bundle_path()).await {
-            #[allow(clippy::collapsible_if)]
-            if let Ok(t) = m.modified() {
-                last_modified = t;
-            }
-        }
+        let mut last_modified = None;
 
         loop {
             interval.tick().await;
 
             match tokio::fs::metadata(paths.pem_bundle_path()).await {
                 Ok(m) => {
-                    let modified = m.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                    let modified = m.modified().ok();
+                    // A projected volume can switch to a new inode with the same timestamp.
+                    #[cfg(unix)]
+                    let modified =
+                        modified.map(|time| (time, std::os::unix::fs::MetadataExt::ino(&m)));
 
-                    if modified > last_modified {
+                    if modified.is_none() || modified != last_modified {
                         let paths_clone = paths.clone();
                         // Offload blocking file I/O to a dedicated thread
                         match tokio::task::spawn_blocking(move || load_cert_key_pair(&paths_clone))
@@ -516,9 +516,9 @@ mod tests {
         assert!(load_root_store(&path).is_err());
     }
 
+    /// A replacement between initial load and watcher startup must reach the listener.
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
-    async fn test_tls_watcher_reloads() {
+    async fn tls_watcher_loads_the_leaf_replaced_during_startup() {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let dir = std::env::temp_dir().join(format!("utils-tls-watcher-test-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -546,24 +546,18 @@ mod tests {
         let mut bundle2 = updated_cert.signing_key.serialize_pem();
         bundle2.push_str(&updated_cert.cert.pem());
 
-        // Ensure filesystem timestamp changes
-        tokio::time::sleep(Duration::from_millis(1100)).await;
-        std::fs::write(&bundle_path, &bundle2).unwrap();
-
-        // Wait for reload
-        let mut reloaded = false;
-        for _ in 0..20 {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            let current = cert_key.read().unwrap();
-            // Checking if it reloaded by looking at the cert chain (very simplified)
-            if current.cert.len() == 1 {
-                // In a real test we'd parse the cert but here we just check if it's different from initial
-                // Actually rcgen's self-signed certs will be different.
-                reloaded = true;
-                break;
+        // The current-thread runtime cannot start the spawned watcher until the first await.
+        let next = dir.join("next.pem");
+        std::fs::write(&next, bundle2).unwrap();
+        std::fs::rename(next, &bundle_path).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(2), async {
+            while cert_key.read().unwrap().cert.first() != Some(updated_cert.cert.der()) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        }
-        assert!(reloaded, "TLS certificate was not reloaded by watcher");
+        })
+        .await;
+        std::fs::remove_dir_all(dir).unwrap();
+        result.expect("the resolver must adopt the replacement leaf without a second rotation");
     }
 
     #[test]
