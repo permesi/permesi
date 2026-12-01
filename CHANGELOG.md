@@ -118,8 +118,9 @@ the signed artifacts.
   - Relay credentials are read from the OpenBao KV record `smtp`
     (`PERMESI_SMTP_CREDENTIAL_SOURCE=openbao`), and the new key ring record
     `email-outbox` must exist before the service starts.
-  - Delivery has no attempt limit. A failed or refused attempt is retried with the
-    original link, expiry and Message-ID until the link expires or is revoked.
+  - Retryable failures reuse the original link, expiry and Message-ID with no
+    attempt limit while the link remains valid and unused. A permanent refusal
+    of the message or its recipient ends the job and erases the sealed payload.
   - `db/sql/00_init.sql` stops on an older outbox layout and there is no migration.
     Provision a fresh database, and give every replica the same mail settings,
     including `PERMESI_EMAIL_OUTBOX_PENDING_CAP` and `PERMESI_EMAIL_OUTBOX_RETAINED_CAP`.
