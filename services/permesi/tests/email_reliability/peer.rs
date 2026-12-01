@@ -4,8 +4,8 @@
 //! submit its unchanged envelope and DATA to Mailpit on a separate short-lived
 //! connection. Mailpit's own idle budget cannot time out the candidate session.
 
-use anyhow::{Context, Result, ensure};
-use std::net::{Ipv4Addr, SocketAddr};
+use anyhow::{Result, ensure};
+use std::net::Ipv4Addr;
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::{TcpListener, TcpStream},
@@ -20,13 +20,6 @@ pub(super) struct Relay {
 }
 
 impl Relay {
-    /// Restores only the address initially configured in the served replica.
-    pub(super) async fn bind(address: SocketAddr) -> Result<TcpListener> {
-        TcpListener::bind(address)
-            .await
-            .context("Cannot restore the original relay address")
-    }
-
     /// Completes the greeting and MAIL exchange, then returns on the exact recipient command.
     /// The candidate has not received its RCPT reply yet and PIPELINING is not advertised.
     pub(super) async fn await_rcpt(listener: &TcpListener, email: &str) -> Result<Self> {

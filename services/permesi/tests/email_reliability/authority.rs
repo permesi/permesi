@@ -15,7 +15,7 @@ mod reset;
 mod smtp;
 
 use super::{
-    fixture::{FRONTEND, Fixture, ServeOptions, Served, SmtpTls, loopback_address},
+    fixture::{FRONTEND, Fixture, ServeOptions, Served, SmtpTls},
     peer::Relay,
     signup::Signup,
 };
@@ -23,26 +23,30 @@ use anyhow::{Context, Result, ensure};
 use job::{Booking, Job, Purpose};
 use mailbox::{capture, redeem_signup, token};
 use std::{io::ErrorKind, net::SocketAddr};
-use test_support::mailpit::{CapturedMessage, synthetic_recipient};
+use test_support::{
+    mailpit::{CapturedMessage, synthetic_recipient},
+    relay::OfflineRelay,
+};
 use tokio::{
     net::{TcpListener, TcpStream},
-    time::{Duration, timeout},
+    time::{Duration, Instant, timeout, timeout_at},
 };
 
+const CASE_BUDGET: Duration = Duration::from_secs(320);
 const WINDOW: Duration = Duration::from_secs(85);
 
 /// Exercises one signup issued during an actual relay outage through single-use redemption.
 #[tokio::test]
 async fn outage_signup() -> Result<()> {
-    run(ServeOptions::default(), async |fixture, app, address| {
-        refused_address(address).await?;
+    run(ServeOptions::default(), async |fixture, app, endpoint| {
+        refused_address(endpoint.address()?).await?;
         let email = synthetic_recipient();
         let signup = Signup::register(app, &fixture.admission, (&email, None)).await?;
         let booking = fixture.booking(&email, Purpose::Signup);
         let original = booking.observe().await?;
         let idle = negative(booking, &original, 1).await?;
         attempt_counts(app, Purpose::Signup, "operational", 1).await?;
-        let listener = Relay::bind(address).await?;
+        let listener = endpoint.listen()?;
         booking.make_due(&idle, None).await?;
         let (_, captured) = deliver(fixture, booking, (&listener, &original, 2)).await?;
         redeem_signup(booking, &original, signup, &captured).await
@@ -55,14 +59,7 @@ async fn outage_signup() -> Result<()> {
 /// The reset request remains opaque and the first recovered mail rotates the real OPAQUE password.
 #[tokio::test]
 async fn outage_reset() -> Result<()> {
-    run(
-        ServeOptions {
-            reset_enabled: true,
-            ..ServeOptions::default()
-        },
-        reset::outage,
-    )
-    .await?;
+    with_fixture(reset::outage).await?;
     println!(
         "outage_reset: selected=1 passed=1 refused=1 reset_capture=1 redeemed=1 replay=400 rotated=1 cleanup=true"
     );
@@ -90,8 +87,8 @@ async fn expiry_and_revocation() -> Result<()> {
 #[tokio::test]
 async fn stage_scoped_550_disposition() -> Result<()> {
     for stage in [smtp::Reject::Mail550, smtp::Reject::Rcpt550] {
-        run(ServeOptions::default(), async |fixture, app, address| {
-            smtp::disposition(fixture, app, (address, stage, None)).await
+        run(ServeOptions::default(), async |fixture, app, endpoint| {
+            smtp::disposition(fixture, app, (endpoint, stage, None)).await
         })
         .await?;
     }
@@ -113,8 +110,8 @@ async fn stage_scoped_551_disposition() -> Result<()> {
                 },
                 ..ServeOptions::default()
             },
-            async |fixture, app, address| {
-                smtp::disposition(fixture, app, (address, stage, Some(&tls))).await
+            async |fixture, app, endpoint| {
+                smtp::disposition(fixture, app, (endpoint, stage, Some(&tls))).await
             },
         )
         .await?;
@@ -139,38 +136,53 @@ async fn retry_past_removed_attempt_limits() -> Result<()> {
 /// Bounds the owned fixture and scenario; explicitly reaps both even after a scenario failure.
 async fn run(
     options: ServeOptions<'_>,
-    exercise: impl AsyncFnOnce(&Fixture, &Served, SocketAddr) -> Result<()>,
+    exercise: impl AsyncFnOnce(&Fixture, &Served, OfflineRelay) -> Result<()>,
 ) -> Result<()> {
-    let address = loopback_address()?;
+    with_fixture(async |fixture| {
+        serve_case(fixture, options, Instant::now() + CASE_BUDGET, exercise).await
+    })
+    .await
+}
+
+/// Reaps the dependencies after all the candidate processes in one case exit.
+async fn with_fixture(exercise: impl AsyncFnOnce(&Fixture) -> Result<()>) -> Result<()> {
     let fixture = timeout(Duration::from_secs(120), Fixture::start())
         .await
         .context("Owned authority fixtures did not start")??;
-    let result = async {
-        let app = fixture
-            .serve_with(
-                address,
-                ServeOptions {
-                    email_metrics: true,
-                    ..options
-                },
-            )
-            .await?;
-        let verdict = timeout(Duration::from_secs(320), async {
-            tokio::select! {
-                result = app.monitor_health() => result,
-                result = exercise(&fixture, &app, address) => result,
-            }
-        })
-        .await
-        .context("Authority case exceeded its budget");
-        let stopped = app.stop().await;
-        verdict??;
-        stopped
-    }
-    .await;
+    let result = exercise(&fixture).await;
     let removed = Box::pin(fixture.close()).await;
     result?;
     removed
+}
+
+/// Runs one monitored candidate against a reserved relay, then reaps it even on failure.
+async fn serve_case(
+    fixture: &Fixture,
+    options: ServeOptions<'_>,
+    deadline: Instant,
+    exercise: impl AsyncFnOnce(&Fixture, &Served, OfflineRelay) -> Result<()>,
+) -> Result<()> {
+    let relay = OfflineRelay::reserve()?;
+    let app = fixture
+        .serve_with(
+            relay.address()?,
+            ServeOptions {
+                email_metrics: true,
+                ..options
+            },
+        )
+        .await?;
+    let verdict = timeout_at(deadline, async {
+        tokio::select! {
+            result = app.monitor_health() => result,
+            result = exercise(fixture, &app, relay) => result,
+        }
+    })
+    .await
+    .context("Authority case exceeded its budget");
+    let stopped = app.stop().await;
+    verdict??;
+    stopped
 }
 
 impl Fixture {
@@ -232,7 +244,7 @@ async fn attempt_counts(app: &Served, purpose: Purpose, outcome: &str, count: u6
             .parse::<u64>()?;
         ensure!(
             actual == expected,
-            "Wrong outcome or durable retry count: {family}/{value}"
+            "Wrong outcome or durable retry count: {family}/{value} expected {expected}, observed {actual}"
         );
     }
     Ok(())

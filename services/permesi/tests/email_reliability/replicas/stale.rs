@@ -6,12 +6,12 @@
 use super::{
     super::{
         delivery::observe,
-        fixture::{Fixture, ServeOptions, loopback_address},
-        peer::Relay,
+        fixture::{Fixture, ServeOptions},
     },
     AckLock, ClaimGate, Identity, assert_captures, profile, settle,
 };
 use anyhow::{Context, Result, ensure};
+use test_support::relay::OfflineRelay;
 use tokio::time::{Duration, interval, timeout};
 
 #[derive(Clone, Copy)]
@@ -30,8 +30,8 @@ pub(super) async fn reject_completions(fixture: &Fixture) -> Result<()> {
 
 /// Uses fresh processes and separate endpoints to attribute both SMTP attempts to their owners.
 async fn reject_one(fixture: &Fixture, reply: PreviousReply) -> Result<()> {
-    let primary = Relay::bind(loopback_address()?).await?;
-    let secondary = Relay::bind(loopback_address()?).await?;
+    let primary = OfflineRelay::reserve()?.listen()?;
+    let secondary = OfflineRelay::reserve()?.listen()?;
     // The first DATA socket must outlive the standby's bounded 30s startup and handoff.
     let options = ServeOptions {
         send_seconds: 45,

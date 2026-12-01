@@ -4,26 +4,29 @@
 //! conversation; then hold an already-preflighted job and revoke before its submission.
 
 use super::{
-    Booking, Fixture, Job, Purpose, Relay, Served, Signup, WINDOW, capture, negative,
+    Booking, Fixture, Job, OfflineRelay, Purpose, Relay, Served, Signup, WINDOW, capture, negative,
     refused_address, smtp, token,
 };
 use anyhow::{Context, Result, ensure};
 use reqwest::StatusCode;
-use std::net::SocketAddr;
 use test_support::mailpit::synthetic_recipient;
 use tokio::{net::TcpListener, time::timeout};
 
 /// Both preflight cases stay in IAM's normal routing and outbox worker; the stale wire case
 /// passes the actual captured link to the exact original signup binding after revocation.
-pub(super) async fn exercise(fixture: &Fixture, app: &Served, address: SocketAddr) -> Result<()> {
-    expire_pending(fixture, app, address).await?;
-    revoke_pending(fixture, app, address).await?;
-    revoke_in_flight(fixture, app, address).await
+pub(super) async fn exercise(fixture: &Fixture, app: &Served, relay: OfflineRelay) -> Result<()> {
+    let listener = expire_pending(fixture, app, relay).await?;
+    revoke_pending(fixture, app, &listener).await?;
+    revoke_in_flight(fixture, app, &listener).await
 }
 
 /// Lets the unmodified issued verifier expire naturally on the observed database clock.
-async fn expire_pending(fixture: &Fixture, app: &Served, address: SocketAddr) -> Result<()> {
-    refused_address(address).await?;
+async fn expire_pending(
+    fixture: &Fixture,
+    app: &Served,
+    relay: OfflineRelay,
+) -> Result<TcpListener> {
+    refused_address(relay.address()?).await?;
     let email = synthetic_recipient();
     let _signup = Signup::register(app, &fixture.admission, (&email, None)).await?;
     let booking = fixture.booking(&email, Purpose::Signup);
@@ -41,7 +44,7 @@ async fn expire_pending(fixture: &Fixture, app: &Served, address: SocketAddr) ->
         parked.rows_affected() == 1,
         "Could not park the isolated retry at its original deadline"
     );
-    let listener = Relay::bind(address).await?;
+    let listener = relay.listen()?;
     let retired = timeout(
         WINDOW,
         no_smtp_while_retiring(booking, &original, (&listener, "expired")),
@@ -59,23 +62,22 @@ async fn expire_pending(fixture: &Fixture, app: &Served, address: SocketAddr) ->
         fixture.mail.messages_to(&email).await?.is_empty(),
         "Expired authority reached Mailpit"
     );
-    Ok(())
+    Ok(listener)
 }
 
 /// Fence a still-in-window but revoked capability at the worker's actual preflight boundary.
-async fn revoke_pending(fixture: &Fixture, app: &Served, address: SocketAddr) -> Result<()> {
-    let listener = Relay::bind(address).await?;
+async fn revoke_pending(fixture: &Fixture, app: &Served, listener: &TcpListener) -> Result<()> {
     let email = synthetic_recipient();
     let _signup = Signup::register(app, &fixture.admission, (&email, None)).await?;
     let booking = fixture.booking(&email, Purpose::Signup);
     let original = booking.observe().await?;
     // A transient MAIL refusal has no relay-wide cooldown, so revocation and natural expiry
     // cannot race across the 60s real validity window.
-    smtp::transient(&listener, &email).await?;
+    smtp::transient(listener, &email).await?;
     let idle = negative(booking, &original, 1).await?;
     revoke(booking, &idle).await?;
     booking.make_due(&idle, None).await?;
-    let retired = no_smtp_while_retiring(booking, &original, (&listener, "cancelled")).await?;
+    let retired = no_smtp_while_retiring(booking, &original, (listener, "cancelled")).await?;
     ensure!(
         !retired.authority.expired
             && !retired.authority.active
@@ -91,13 +93,12 @@ async fn revoke_pending(fixture: &Fixture, app: &Served, address: SocketAddr) ->
 }
 
 /// Uses an actual SMTP command barrier to put revocation strictly after preflight.
-async fn revoke_in_flight(fixture: &Fixture, app: &Served, address: SocketAddr) -> Result<()> {
-    let listener = Relay::bind(address).await?;
+async fn revoke_in_flight(fixture: &Fixture, app: &Served, listener: &TcpListener) -> Result<()> {
     let email = synthetic_recipient();
     let signup = Signup::register(app, &fixture.admission, (&email, None)).await?;
     let booking = fixture.booking(&email, Purpose::Signup);
     let original = booking.observe().await?;
-    let mut relay = timeout(WINDOW, Relay::await_rcpt(&listener, &email))
+    let mut relay = timeout(WINDOW, Relay::await_rcpt(listener, &email))
         .await
         .context("No SMTP RCPT barrier for live in-flight authority")??;
     let live = booking.observe().await?;

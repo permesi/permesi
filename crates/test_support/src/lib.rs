@@ -5,6 +5,7 @@ pub mod mailpit;
 pub mod openbao;
 pub mod ownership;
 pub mod postgres;
+pub mod relay;
 pub mod runtime;
 pub mod sql;
 

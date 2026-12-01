@@ -1,11 +1,11 @@
 //! Uses a real native OPAQUE reset and verifies the changed credential by login.
 //!
-//! Flow Overview: activate the signup, remove the relay before reset issuance,
+//! Flow Overview: activate the signup, start the reset candidate with its relay offline,
 //! redeem the original Mailpit capability anonymously, and prove one-time rotation.
 
 use super::{
-    Fixture, Purpose, Relay, Served, WINDOW, attempt_counts, deliver, negative, redeem_signup,
-    refused_address, token,
+    CASE_BUDGET, Fixture, OfflineRelay, Purpose, ServeOptions, Served, WINDOW, attempt_counts,
+    deliver, negative, redeem_signup, refused_address, serve_case, token,
 };
 use crate::signup::{Signup, Suite, admission, identifiers, native_post};
 use anyhow::{Context, Result, ensure};
@@ -22,33 +22,71 @@ use rand::{
 use reqwest::{StatusCode, header::SET_COOKIE};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::net::SocketAddr;
 
 const RESET_START: &str = "/v1/auth/opaque/password-reset/start";
 const RESET_FINISH: &str = "/v1/auth/opaque/password-reset/finish";
 
 /// One request during the closed relay window must later rotate the original account.
-pub(super) async fn outage(fixture: &Fixture, app: &Served, address: SocketAddr) -> Result<()> {
+pub(super) async fn outage(fixture: &Fixture) -> Result<()> {
     let email = test_support::mailpit::synthetic_recipient();
     let mut old_password = [0; 32];
     let mut new_password = [0; 32];
     getrandom::fill(&mut old_password)?;
     getrandom::fill(&mut new_password)?;
 
-    let listener = Relay::bind(address).await?;
-    let signup =
-        Signup::register_with(app, &fixture.admission, ((&email, None), &old_password)).await?;
-    let booking = fixture.booking(&email, Purpose::Signup);
-    let original = booking.observe().await?;
-    let (mut relay, captured) = deliver(fixture, booking, (&listener, &original, 1)).await?;
-    redeem_signup(booking, &original, signup, &captured).await?;
-    drop(listener);
-    tokio::time::timeout(WINDOW, relay.finish())
-        .await
-        .context("Signup relay session did not retire before reset outage")??;
-    drop(relay);
+    let deadline = tokio::time::Instant::now() + CASE_BUDGET;
+    // Finish the real signup with its own relay before starting the reset candidate.
+    serve_case(
+        fixture,
+        ServeOptions::default(),
+        deadline,
+        async |fixture, app, endpoint| {
+            let listener = endpoint.listen()?;
+            let signup =
+                Signup::register_with(app, &fixture.admission, ((&email, None), &old_password))
+                    .await?;
+            let booking = fixture.booking(&email, Purpose::Signup);
+            let original = booking.observe().await?;
+            let (mut relay, captured) =
+                deliver(fixture, booking, (&listener, &original, 1)).await?;
+            redeem_signup(booking, &original, signup, &captured).await?;
+            tokio::time::timeout(WINDOW, relay.finish())
+                .await
+                .context("Signup relay session did not retire before reset outage")??;
+            Ok(())
+        },
+    )
+    .await?;
+    let options = ServeOptions {
+        reset_enabled: true,
+        ..ServeOptions::default()
+    };
+    serve_case(
+        fixture,
+        options,
+        deadline,
+        async |fixture, app, endpoint| {
+            issue_and_redeem(
+                fixture,
+                app,
+                endpoint,
+                (&email, &old_password, &new_password),
+            )
+            .await
+        },
+    )
+    .await
+}
 
-    refused_address(address).await?;
+/// Issue the original reset while its relay refuses connections, then restore that same endpoint.
+async fn issue_and_redeem(
+    fixture: &Fixture,
+    app: &Served,
+    endpoint: OfflineRelay,
+    credentials: (&str, &[u8], &[u8]),
+) -> Result<()> {
+    let (email, old_password, new_password) = credentials;
+    refused_address(endpoint.address()?).await?;
     let request = post(
         fixture,
         app,
@@ -62,20 +100,20 @@ pub(super) async fn outage(fixture: &Fixture, app: &Served, address: SocketAddr)
             && request.bytes().await?.is_empty(),
         "Reset request was not opaque 204 without a cookie"
     );
-    let booking = fixture.booking(&email, Purpose::Reset);
+    let booking = fixture.booking(email, Purpose::Reset);
     let original = booking.observe().await?;
     let idle = negative(booking, &original, 1).await?;
     attempt_counts(app, Purpose::Reset, "operational", 1).await?;
-    let listener = Relay::bind(address).await?;
+    let listener = endpoint.listen()?;
     booking.make_due(&idle, None).await?;
     let (_, captured) = deliver(fixture, booking, (&listener, &original, 2)).await?;
     replace(
         fixture,
         app,
         (
-            &email,
+            email,
             token(&captured, Purpose::Reset, &original)?,
-            &new_password,
+            new_password,
         ),
     )
     .await?;
@@ -86,11 +124,11 @@ pub(super) async fn outage(fixture: &Fixture, app: &Served, address: SocketAddr)
         "Reset did not consume the original authority"
     );
     ensure!(
-        !login(fixture, app, (&email, &old_password)).await?,
+        !login(fixture, app, (email, old_password)).await?,
         "Former OPAQUE password still works"
     );
     ensure!(
-        login(fixture, app, (&email, &new_password)).await?,
+        login(fixture, app, (email, new_password)).await?,
         "Replacement OPAQUE password did not log in"
     );
     Ok(())

@@ -2,15 +2,15 @@
 //!
 //! The topology is the existing served fixture, used unchanged: this module only
 //! starts it twice and pairs every replica with a relay address. An address with a
-//! sink bound is an available relay; the same address left unbound is an outage
-//! that the candidate observes as refused connections, and restoring it binds the
+//! sink bound is an available relay; an exclusively bound, non-listening socket creates an outage
+//! that the candidate observes as refused connections, and restoring it enables the
 //! very address the replica was configured with.
 
 use super::relay::{Closed, Sink};
-use crate::fixture::{Fixture, ServeOptions, Served, loopback_address};
+use crate::fixture::{Fixture, ServeOptions, Served};
 use anyhow::{Context, Result, anyhow};
-use std::{net::SocketAddr, sync::Arc};
-use test_support::postgres::PostgresConfig;
+use std::sync::Arc;
+use test_support::{postgres::PostgresConfig, relay::OfflineRelay};
 use tokio::{
     sync::Barrier,
     time::{Duration, timeout},
@@ -30,7 +30,7 @@ const FIXTURE_BUDGET: Duration = Duration::from_mins(3);
 pub(super) struct Cluster {
     pub(super) fixture: Fixture,
     pub(super) apps: Arc<Vec<Served>>,
-    addresses: [SocketAddr; REPLICAS],
+    offline: Vec<OfflineRelay>,
     sinks: Vec<Sink>,
 }
 
@@ -45,10 +45,10 @@ impl Cluster {
         .await
         .context("Owned fixture startup exceeded its budget")??;
         match assemble(&fixture).await {
-            Ok((apps, addresses)) => Ok(Self {
+            Ok((apps, offline)) => Ok(Self {
                 fixture,
                 apps: Arc::new(apps),
-                addresses,
+                offline,
                 sinks: Vec::new(),
             }),
             Err(error) => Box::pin(fixture.close()).await.and(Err(error)),
@@ -56,10 +56,10 @@ impl Cluster {
     }
 
     /// Binds every configured relay address; replicas see the same endpoint come back.
-    pub(super) async fn restore(&mut self, first_connections: Option<Arc<Barrier>>) -> Result<()> {
-        for address in self.addresses {
+    pub(super) fn restore(&mut self, first_connections: Option<&Arc<Barrier>>) -> Result<()> {
+        for relay in self.offline.drain(..) {
             self.sinks
-                .push(Sink::bind(address, first_connections.clone()).await?);
+                .push(Sink::start(relay.listen()?, first_connections.cloned()));
         }
         Ok(())
     }
@@ -90,8 +90,10 @@ impl Cluster {
     }
 }
 
-async fn assemble(fixture: &Fixture) -> Result<(Vec<Served>, [SocketAddr; REPLICAS])> {
-    let addresses = [loopback_address()?, loopback_address()?];
+async fn assemble(fixture: &Fixture) -> Result<(Vec<Served>, Vec<OfflineRelay>)> {
+    let offline = (0..REPLICAS)
+        .map(|_| OfflineRelay::reserve())
+        .collect::<Result<Vec<_>, _>>()?;
     let options = ServeOptions {
         max_connections: Some(POOL_MAX),
         rate_limit_attempts: Some(RATE_LIMIT_ATTEMPTS),
@@ -99,8 +101,8 @@ async fn assemble(fixture: &Fixture) -> Result<(Vec<Served>, [SocketAddr; REPLIC
         ..ServeOptions::default()
     };
     let mut apps = Vec::new();
-    for address in addresses {
-        apps.push(fixture.serve_with(address, options).await?);
+    for relay in &offline {
+        apps.push(fixture.serve_with(relay.address()?, options).await?);
     }
-    Ok((apps, addresses))
+    Ok((apps, offline))
 }

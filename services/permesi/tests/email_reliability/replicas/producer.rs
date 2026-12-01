@@ -6,8 +6,7 @@
 use super::{
     super::{
         delivery::observe,
-        fixture::{Fixture, OutboxCapacity, ServeOptions, Served, loopback_address},
-        peer::Relay,
+        fixture::{Fixture, OutboxCapacity, ServeOptions, Served},
         wait_for_refusal,
     },
     ClaimGate, Identity, assert_captures, profile, settle,
@@ -16,11 +15,12 @@ use anyhow::{Context, Result, ensure};
 use reqwest::{StatusCode, header::SET_COOKIE};
 use serde_json::Value;
 use std::io::ErrorKind;
+use test_support::relay::OfflineRelay;
 use tokio::net::TcpStream;
 
 /// Requires rollback even when the inserts succeeded and only the actual commit fails.
 pub(super) async fn rollback_and_capacity(fixture: &Fixture) -> Result<()> {
-    let listener = Relay::bind(loopback_address()?).await?;
+    let listener = OfflineRelay::reserve()?.listen()?;
     let address = listener.local_addr()?;
     let options = ServeOptions {
         capacity: Some(OutboxCapacity {
@@ -87,9 +87,10 @@ pub(super) async fn rollback_and_capacity(fixture: &Fixture) -> Result<()> {
 /// Renews access for an unrelated active account using real OPAQUE and serves OIDC keys
 /// while a second identity's original verification is pending after genuine refusal.
 pub(super) async fn iam_during_outage(fixture: &Fixture) -> Result<()> {
-    let listener = Relay::bind(loopback_address()?).await?;
-    let address = listener.local_addr()?;
-    let app = fixture.serve_with(address, profile()).await?;
+    let listener = OfflineRelay::reserve()?.listen()?;
+    let app = fixture
+        .serve_with(listener.local_addr()?, profile())
+        .await?;
     let account = Identity::new()?;
     let binding = account.register(&app, fixture).await?;
     let original = observe(&fixture.pool, &account.email).await?;
@@ -102,6 +103,8 @@ pub(super) async fn iam_during_outage(fixture: &Fixture) -> Result<()> {
         ..profile()
     };
     app.stop().await?;
+    let endpoint = OfflineRelay::reserve()?;
+    let address = endpoint.address()?;
     let app = fixture.serve_with(address, options).await?;
 
     let queued = Identity::new()?;
@@ -142,7 +145,7 @@ pub(super) async fn iam_during_outage(fixture: &Fixture) -> Result<()> {
         still_pending.is_pending(),
         "Relay refusal did not preserve the original live job"
     );
-    let listener = Relay::bind(address).await?;
+    let listener = endpoint.listen()?;
     let gate = ClaimGate::open(fixture, &listener, (&queued.email, &original)).await?;
     settle(fixture, &listener, gate, (&app, &binding)).await?;
     assert_captures(fixture, &queued.email, 1).await?;

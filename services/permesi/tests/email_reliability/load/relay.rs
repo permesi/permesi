@@ -3,17 +3,14 @@
 //! Flow Overview: each served replica is configured with its own sink address, so
 //! the connection and in-flight gauges of one sink are exactly that replica's
 //! socket and send peaks. A sink only exists while the relay is "up"; an outage is
-//! the same address left unbound, so the candidate sees real refused connections.
+//! the same address reserved without listening, so the candidate sees real refused connections.
 //! Accepted recipients and Message-IDs stay in memory for exact set comparison with
 //! the outbox and are never printed.
 
 use anyhow::{Context, Result, ensure};
-use std::{
-    net::SocketAddr,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering::Relaxed},
-    },
+use std::sync::{
+    Arc, Mutex, PoisonError,
+    atomic::{AtomicU64, Ordering::Relaxed},
 };
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
@@ -86,17 +83,11 @@ pub(super) struct Sink {
 }
 
 impl Sink {
-    /// Binds the exact address a replica was configured with before it was restored.
-    pub(super) async fn bind(
-        address: SocketAddr,
-        first_connection: Option<Arc<Barrier>>,
-    ) -> Result<Self> {
-        let listener = TcpListener::bind(address)
-            .await
-            .context("Cannot bind the load relay address")?;
+    /// Accepts on the socket reserved for this replica at startup.
+    pub(super) fn start(listener: TcpListener, first_connection: Option<Arc<Barrier>>) -> Self {
         let shared = Arc::new(Shared::default());
         let task = tokio::spawn(accept(listener, Arc::clone(&shared), first_connection));
-        Ok(Self { shared, task })
+        Self { shared, task }
     }
 
     /// Stops accepting, drops every open session and returns only after the address is free.

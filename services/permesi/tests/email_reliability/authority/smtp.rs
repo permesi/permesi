@@ -9,11 +9,11 @@ mod tls;
 pub(super) use tls::Tls;
 
 use super::{
-    Fixture, Purpose, Relay, Served, Signup, WINDOW, attempt_counts, deliver, negative,
+    Fixture, OfflineRelay, Purpose, Served, Signup, WINDOW, attempt_counts, deliver, negative,
     redeem_signup,
 };
 use anyhow::{Context, Result, ensure};
-use std::{io::ErrorKind, net::SocketAddr};
+use std::io::ErrorKind;
 use test_support::mailpit::synthetic_recipient;
 use tokio::{
     io::{
@@ -52,10 +52,10 @@ impl Reject {
 pub(super) async fn disposition(
     fixture: &Fixture,
     app: &Served,
-    case: (SocketAddr, Reject, Option<&Tls>),
+    case: (OfflineRelay, Reject, Option<&Tls>),
 ) -> Result<()> {
-    let (address, stage, tls) = case;
-    let listener = Relay::bind(address).await?;
+    let (relay, stage, tls) = case;
+    let listener = relay.listen()?;
     let email = synthetic_recipient();
     let signup = Signup::register(app, &fixture.admission, (&email, None)).await?;
     let booking = fixture.booking(&email, Purpose::Signup);
@@ -100,8 +100,6 @@ pub(super) async fn disposition(
         fixture.mail.messages_to(&email).await?.is_empty(),
         "Negative attempt reached Mailpit"
     );
-    drop(listener);
-    let listener = Relay::bind(address).await?;
     booking.make_due(&idle, None).await?;
     let captured = if let Some(tls) = tls {
         tls.deliver(fixture, booking, (&listener, &original))
@@ -126,9 +124,9 @@ pub(super) async fn disposition(
 pub(super) async fn retry_limits(
     fixture: &Fixture,
     app: &Served,
-    address: SocketAddr,
+    relay: OfflineRelay,
 ) -> Result<()> {
-    let listener = Relay::bind(address).await?;
+    let listener = relay.listen()?;
     let email = synthetic_recipient();
     let signup = Signup::register(app, &fixture.admission, (&email, None)).await?;
     let booking = fixture.booking(&email, Purpose::Signup);

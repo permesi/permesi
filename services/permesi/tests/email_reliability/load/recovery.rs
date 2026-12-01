@@ -116,9 +116,7 @@ async fn drain(cluster: &mut Cluster, seed: u64, originals: &[String]) -> Result
     // Each worker can independently cool down for up to a minute after a refusal. Hold
     // the first greeting of each restored sink until both workers have a real leased job.
     // A stopped worker still fails the test, even if its sibling could drain the backlog.
-    cluster
-        .restore(Some(Arc::new(tokio::sync::Barrier::new(REPLICAS))))
-        .await?;
+    cluster.restore(Some(&Arc::new(tokio::sync::Barrier::new(REPLICAS))))?;
     let restored = Instant::now();
     let load = workload::run(
         &cluster.apps,

@@ -510,8 +510,8 @@ fn reserve_metrics(https_port: u16, relay_port: u16) -> Result<TcpListener> {
     bail!("Cannot reserve a distinct candidate metrics port");
 }
 
-/// Picks an ephemeral address and returns it unbound for a child or outage peer to own.
-pub(in super::super) fn loopback_address() -> Result<SocketAddr> {
+/// Picks an ephemeral HTTPS address for the child to bind.
+fn loopback_address() -> Result<SocketAddr> {
     Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?)
 }
 

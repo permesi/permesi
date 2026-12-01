@@ -26,7 +26,7 @@ use uuid::Uuid;
 pub(super) const ADMISSION_ISSUER: &str = "https://admission.permesi.test";
 #[path = "served.rs"]
 mod served;
-pub(super) use served::{FRONTEND, SEND_SECONDS, Served, loopback_address};
+pub(super) use served::{FRONTEND, SEND_SECONDS, Served};
 const OIDC_KEY: &str = "oidc-signing";
 
 /// Overrides only candidate flags required by owned reliability scenarios.

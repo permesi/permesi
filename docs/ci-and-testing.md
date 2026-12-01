@@ -35,7 +35,7 @@ Mail delivery is qualified against owned fixtures only: a private Mailpit captur
 
 - `just test-email-mailpit signup|resend|reset|all`: real signup, resend and reset against an owned Mailpit.
 - `just test-email-dev-stack [dev|reset|oidc-prefixed]`: the development startup in an isolated snapshot, with the captured link clicked in the original browser.
-- `just test-email-reliability`: outage, restart, replica and recovery cases.
+- `just test-email-reliability`: outage, restart, replica and recovery cases. During an outage the fixture holds a bound loopback socket, so connections get a real refusal and parallel suites cannot take the port. Recovery enables the listener on that socket.
 - `just test-email-fresh-deploy`: fresh-schema restart and invalid-input cases.
 - `just test-email-load compare`: idle versus relay-outage load on the same candidate.
 

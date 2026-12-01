@@ -2,7 +2,7 @@
 //!
 //! Flow Overview: every run owns a fresh database and two fresh replicas, so no run
 //! inherits another's table growth. A pair shares one seed and one recipient schedule;
-//! only the relay differs (a sink bound, or the same addresses left unbound). Pairs
+//! only the relay differs (a sink bound, or the same addresses reserved without listening). Pairs
 //! alternate which state goes first so run order cannot masquerade as an outage effect.
 //! The regression rule is fixed here, before any measurement, and is not tuned afterwards.
 
@@ -65,10 +65,7 @@ pub(super) async fn run(state: State, round: usize, seed: u64) -> Result<Run> {
 async fn measure(cluster: &mut Cluster, state: State, round: usize, seed: u64) -> Result<Run> {
     let pool = cluster.fixture.pool.clone();
     if state == State::Idle {
-        cluster
-            .restore(None)
-            .await
-            .context(Stage("relay_restore"))?;
+        cluster.restore(None).context(Stage("relay_restore"))?;
     }
     let claim = plan::claim_sql().context(Stage("claim_source"))?;
     let watch = Watch::start(&pool, Arc::clone(&cluster.apps), &claim)

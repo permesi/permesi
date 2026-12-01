@@ -23,11 +23,11 @@ mod signup;
 
 use anyhow::{Context, Result, ensure};
 use delivery::{Delivery, observe};
-use fixture::{Fixture, SEND_SECONDS, Served, loopback_address};
+use fixture::{Fixture, SEND_SECONDS, Served};
 use peer::Relay;
 use sqlx::PgPool;
-use std::{io::ErrorKind, net::SocketAddr};
-use test_support::mailpit::synthetic_recipient;
+use std::io::ErrorKind;
+use test_support::{mailpit::synthetic_recipient, relay::OfflineRelay};
 use tokio::{
     net::{TcpListener, TcpStream},
     time::{Duration, Instant, interval, sleep_until, timeout, timeout_at},
@@ -45,8 +45,8 @@ async fn delayed_rcpt_success_preserves_original() -> Result<()> {
     let fixture = timeout(Duration::from_secs(120), Fixture::start())
         .await
         .context("Owned fixture startup exceeded its budget")??;
-    let address = loopback_address()?;
-    let app = fixture.serve(address).await?;
+    let relay = OfflineRelay::reserve()?;
+    let app = fixture.serve(relay.address()?).await?;
     let mut browser = if app.browser_ca().is_some() {
         Some(chromium::Browser::start(&app).await?)
     } else {
@@ -55,7 +55,7 @@ async fn delayed_rcpt_success_preserves_original() -> Result<()> {
     let verdict = timeout(CASE_BUDGET, async {
         tokio::select! {
             result = app.monitor_health() => result,
-            result = delayed_success(&fixture, &app, (address, browser.as_mut())) => result,
+            result = delayed_success(&fixture, &app, (relay, browser.as_mut())) => result,
         }
     })
     .await
@@ -87,9 +87,9 @@ async fn delayed_rcpt_success_preserves_original() -> Result<()> {
 async fn delayed_success(
     fixture: &Fixture,
     app: &Served,
-    scenario: (SocketAddr, Option<&mut chromium::Browser>),
+    scenario: (OfflineRelay, Option<&mut chromium::Browser>),
 ) -> Result<()> {
-    let (address, browser) = scenario;
+    let (relay, browser) = scenario;
     let email = synthetic_recipient();
     let signup = signup::Signup::register(app, &fixture.admission, (&email, browser)).await?;
     let original = observe(&fixture.pool, &email).await?;
@@ -98,7 +98,7 @@ async fn delayed_success(
         "Signup did not create a pending protected verifier"
     );
     let outage = wait_for_refusal(&fixture.pool, &email, &original).await?;
-    let error = TcpStream::connect(address)
+    let error = TcpStream::connect(relay.address()?)
         .await
         .err()
         .context("Relay accepted a connection during the outage")?;
@@ -107,7 +107,7 @@ async fn delayed_success(
         "Expected an actual refused relay connection"
     );
     app.healthy().await?;
-    let listener = Relay::bind(address).await?;
+    let listener = relay.listen()?;
     let mut relay = timeout(RESTORED_RCPT_BUDGET, Relay::await_rcpt(&listener, &email))
         .await
         .context("No observed RCPT on the restored original endpoint")??;

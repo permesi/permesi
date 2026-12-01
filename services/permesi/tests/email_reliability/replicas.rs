@@ -14,13 +14,13 @@ mod stale;
 
 use super::{
     delivery::observe,
-    fixture::{Fixture, ServeOptions, Served, loopback_address},
-    peer::Relay,
+    fixture::{Fixture, ServeOptions, Served},
     wait_for_acceptance, wait_for_refusal,
 };
 use anyhow::{Context, Result, ensure};
 use barriers::{AckLock, ClaimGate, copy_without_reply, idle_database, wait_for_negative};
 use identity::{Binding, Identity};
+use test_support::relay::OfflineRelay;
 use tokio::{
     net::TcpListener,
     time::{Duration, timeout},
@@ -58,7 +58,8 @@ async fn run(name: &str, case: impl AsyncFnOnce(&Fixture) -> Result<()>) -> Resu
 #[tokio::test]
 async fn restart_pending() -> Result<()> {
     run("restart_pending", async |fixture| {
-        let address = loopback_address()?;
+        let endpoint = OfflineRelay::reserve()?;
+        let address = endpoint.address()?;
         let first = fixture.serve_with(address, profile()).await?;
         let identity = Identity::new()?;
         let binding = identity.register(&first, fixture).await?;
@@ -76,7 +77,7 @@ async fn restart_pending() -> Result<()> {
             persisted.is_pending() && persisted.claim.is_none(),
             "Restart lost pending intent"
         );
-        let listener = Relay::bind(address).await?;
+        let listener = endpoint.listen()?;
         let second = fixture.serve_with(address, options).await?;
         let gate = ClaimGate::open(fixture, &listener, (email, &original)).await?;
         ensure!(
@@ -116,7 +117,7 @@ enum CrashPoint {
 
 /// Preserves its original binding across a verified kill and exact-lease recovery.
 async fn abandoned(fixture: &Fixture, point: CrashPoint) -> Result<()> {
-    let listener = Relay::bind(loopback_address()?).await?;
+    let listener = OfflineRelay::reserve()?.listen()?;
     let address = listener.local_addr()?;
     let first = fixture.serve_with(address, profile()).await?;
     let identity = Identity::new()?;
@@ -170,7 +171,7 @@ async fn abandoned(fixture: &Fixture, point: CrashPoint) -> Result<()> {
 #[tokio::test]
 async fn dual_replica_claim() -> Result<()> {
     run("dual_replica_claim", async |fixture| {
-        let listener = Relay::bind(loopback_address()?).await?;
+        let listener = OfflineRelay::reserve()?.listen()?;
         let address = listener.local_addr()?;
         let (a, b) = tokio::try_join!(
             fixture.serve_with(address, profile()),
@@ -205,7 +206,7 @@ async fn dual_replica_claim() -> Result<()> {
 #[tokio::test]
 async fn lost_positive_reply() -> Result<()> {
     run("lost_positive_reply", async |fixture| {
-        let listener = Relay::bind(loopback_address()?).await?;
+        let listener = OfflineRelay::reserve()?.listen()?;
         let app = fixture
             .serve_with(listener.local_addr()?, profile())
             .await?;
