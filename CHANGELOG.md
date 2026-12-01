@@ -187,6 +187,9 @@ the signed artifacts.
 
 ### Fixed
 
+- Signup rejects addresses the SMTP envelope cannot carry. Recovery requests for
+  malformed addresses follow the same response and capacity rules as unknown accounts.
+
 - An operator elevation works on every replica and survives a restart. It was a
   token signed with a key each process generated at start, so behind more than one
   replica the infrastructure status page failed whenever a request reached a

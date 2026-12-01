@@ -827,10 +827,7 @@ pub(super) async fn enqueue_resend_verification(
         let mut tx = super::operations::begin(pool, config.registration().timeout_ms)
             .await
             .context("begin resend transaction")?;
-        if !email
-            .rsplit_once('@')
-            .is_some_and(|(_, domain)| config.registration().permits_delivery_domain(domain))
-        {
+        if config.registration().delivery_domain(email).is_none() {
             return Ok(ResendOutcome::Noop);
         }
         let slots = crate::api::email::producer::Slots::reserve(&mut tx).await?;

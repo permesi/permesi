@@ -31,8 +31,9 @@ is not a reputation judgment about other domains. See
 [IANA example domains](https://www.iana.org/help/example-domains) and
 [RFC 2606](https://www.rfc-editor.org/rfc/rfc2606.html).
 
-Signup validates domain labels, rejects trailing dots and address literals, and
-bounds the normalized email to 255 bytes. International domain names must use ASCII
+Signup, resend and recovery use the SMTP envelope parser before creating a verifier
+or inserting a message. The delivery policy validates DNS labels,
+rejects trailing dots and address literals, and bounds the normalized email to 255 bytes. International domain names must use ASCII
 A-labels. Existing OPAQUE email normalization and login identifiers are unchanged;
 new registration eligibility does not disable existing users. Both signup endpoints
 apply policy independently, including a direct finish request, and persistence checks

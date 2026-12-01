@@ -82,28 +82,27 @@ impl Policy {
 
     /// Authorizes only new registration, never authentication, membership or delegated scopes.
     pub(crate) fn permits(&self, email: &str) -> bool {
-        if self.mode == Mode::Closed || email.len() > 255 || !super::utils::valid_email(email) {
-            return false;
-        }
-        let Some((_, domain)) = email.rsplit_once('@') else {
-            return false;
-        };
-        let Ok(domain) = parse_domain(domain) else {
-            return false;
-        };
-        if !self.permits_delivery_domain(&domain) {
-            return false;
-        }
-        self.mode == Mode::Public || self.allowed.contains(&domain)
+        self.mode != Mode::Closed
+            && self
+                .delivery_domain(email)
+                .is_some_and(|domain| self.mode == Mode::Public || self.allowed.contains(&domain))
     }
 
-    /// Restricts a capture sandbox to exactly its listed domains; production denies reserved namespaces.
-    pub(crate) fn permits_delivery_domain(&self, domain: &str) -> bool {
-        if self.development.is_empty() {
-            !reserved(domain)
-        } else {
-            self.development.iter().any(|d| d == domain)
+    /// Returns the canonical DNS domain of an address the SMTP transport can deliver to.
+    /// Capture accepts only explicitly configured development domains. Production excludes
+    /// reserved namespaces. Existing-account recovery is independent of new-signup mode.
+    pub(crate) fn delivery_domain(&self, email: &str) -> Option<String> {
+        if email.len() > 255 || !super::utils::valid_email(email) {
+            return None;
         }
+        let mailbox = email.parse::<lettre::Address>().ok()?;
+        let domain = parse_domain(mailbox.domain()).ok()?;
+        let allowed = if self.development.is_empty() {
+            !reserved(&domain)
+        } else {
+            self.development.contains(&domain)
+        };
+        allowed.then_some(domain)
     }
     pub(crate) fn sandbox(&self) -> bool {
         !self.development.is_empty()

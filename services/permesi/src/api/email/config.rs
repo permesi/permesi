@@ -154,9 +154,7 @@ impl DeliveryConfig {
         }
     }
     pub(super) fn permits_recipient(&self, address: &str) -> bool {
-        address
-            .rsplit_once('@')
-            .is_some_and(|(_, domain)| self.policy.permits_delivery_domain(domain))
+        self.policy.delivery_domain(address).is_some()
     }
     /// Require an explicit transport and bounded deadlines. Only literal loopback in a
     /// restricted sandbox can use plaintext; chain and hostname checks cannot be disabled.

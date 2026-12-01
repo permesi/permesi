@@ -119,6 +119,24 @@ async fn signup_rejects_ninety_two_synthetic_accounts_without_side_effects() -> 
     Ok(())
 }
 
+/// A syntactically invalid SMTP local part must never acquire a verifier or an outbox slot.
+#[tokio::test]
+async fn signup_rejects_unrenderable_recipient_before_persistence() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let recipient = "name..withdots@example.test";
+    assert!(recipient.parse::<lettre::Address>().is_err());
+    let result =
+        insert_user_and_verification(&db.pool, recipient, &opaque_test_record()?, &auth_config())
+            .await?;
+    assert!(matches!(result, SignupOutcome::Rejected));
+    let changed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM users) OR EXISTS(SELECT FROM email_verification_tokens)
+         OR EXISTS(SELECT FROM email_outbox) OR EXISTS(SELECT FROM email_outbox_slot WHERE holder IS NOT NULL)"
+    ).fetch_one(&db.pool).await?;
+    assert!(!changed);
+    Ok(())
+}
+
 /// Same-user resends serialize while unrelated accounts still activate and deadlines roll back.
 #[tokio::test]
 async fn verification_lock_wait_is_bounded_and_other_accounts_progress() -> Result<()> {

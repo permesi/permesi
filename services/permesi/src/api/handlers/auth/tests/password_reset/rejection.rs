@@ -72,6 +72,7 @@ async fn ineligible_cooldown_and_capacity_share_the_same_request_envelope() -> R
         "absent@example.test",
         EMAIL,
         "not an email",
+        "nul\0@example.test",
     ];
     for email in addresses {
         anyhow::ensure!(

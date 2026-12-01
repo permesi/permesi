@@ -9,7 +9,7 @@ use crate::api::{
         AuthConfig, ResetWindow, operations,
         registration::bounded,
         storage::rotate_password_and_clear_sessions_on,
-        utils::{generate_verification_token, hash_verification_token, valid_email},
+        utils::{generate_verification_token, hash_verification_token},
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -27,14 +27,16 @@ pub(super) async fn request(
     bounded(timeout, async {
         let mut tx = operations::begin(pool, timeout).await?;
         let slots = Slots::reserve(&mut tx).await?;
+        // NULL cannot match a user. Keep the same indexed lookup for malformed subjects,
+        // including a JSON NUL that PostgreSQL cannot represent in a text parameter.
+        let lookup = config.registration().delivery_domain(email).map(|_| email);
         let account: Option<(Uuid, String, Uuid)> = sqlx::query_as(
             "SELECT id,email::text,authorization_revision FROM users WHERE email=$1 AND status='active'
              AND email_verified_at IS NOT NULL FOR NO KEY UPDATE")
-            .bind(email).fetch_optional(&mut *tx).await?;
+            .bind(lookup).fetch_optional(&mut *tx).await?;
         let mut enqueued = None;
         if let Some((user, recipient, revision)) = account
-            && valid_email(&recipient)
-            && recipient.rsplit_once('@').is_some_and(|(_,d)|config.registration().permits_delivery_domain(d))
+            && config.registration().delivery_domain(&recipient).is_some()
             && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM password_reset_tokens WHERE user_id=$1 AND created_at>clock_timestamp()-$2*INTERVAL '1 second')")
                 .bind(user).bind(window.cooldown).fetch_one(&mut *tx).await?
         {
