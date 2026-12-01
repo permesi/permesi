@@ -55,6 +55,7 @@ pub(crate) use rate_limit::RateLimitAction;
 pub(crate) use rate_limit::RateLimitDecision;
 pub use rate_limit::{RateLimitConfig, RateLimiter, SubjectKey};
 pub(crate) use session_kind::SessionKind;
+pub use state::ResetWindow;
 pub use state::{AuthConfig, AuthState, OpaqueState};
 #[cfg(test)]
 pub(crate) use utils::generate_session_token;

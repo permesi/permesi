@@ -1,25 +1,33 @@
-//! Outbox regressions use real PostgreSQL and independently owned worker leases.
+//! Real database leases, authority checks, and authenticated delivery. No test assumes SMTP acceptance from a row alone.
 use super::*;
-
-/// Outbox-only mode must never deliver, consume or falsely acknowledge an email.
-#[tokio::test]
-async fn outbox_worker_stops_when_cancelled() -> Result<()> {
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .connect_lazy("postgres://invalid@127.0.0.1:1/invalid")?;
-    let cancel = CancellationToken::new();
-    let worker = spawn_outbox_worker(
-        pool,
-        DeliveryConfig::default(),
-        EmailWorkerConfig::new(),
-        cancel.clone(),
-    )?;
-    cancel.cancel();
-    tokio::time::timeout(Duration::from_secs(5), worker).await??;
-    Ok(())
-}
-
+use sqlx::Row as _;
+use uuid::Uuid;
+mod metadata;
+mod refusal;
 mod smtp;
 
+/// Read a real worker's metrics through the private route, never by inspecting its counters.
+async fn metric_samples(metrics: &Arc<EmailMetrics>) -> Result<String> {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use tower::ServiceExt as _;
+    let response = metrics
+        .router()
+        .oneshot(Request::get("/metrics").body(Body::empty())?)
+        .await?;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    Ok(String::from_utf8(
+        to_bytes(response.into_body(), 16 * 1024).await?.to_vec(),
+    )?)
+}
+
+fn metric_sample<'a>(body: &'a str, name: &str) -> Result<&'a str> {
+    body.lines()
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+        .with_context(|| format!("missing metric {name}"))
+}
 /// Fresh owned database; unavailable dependencies fail these security regressions explicitly.
 async fn database() -> Result<(test_support::postgres::PostgresContainer, PgPool)> {
     use sqlx::Connection as _;
@@ -40,187 +48,144 @@ async fn database() -> Result<(test_support::postgres::PostgresContainer, PgPool
         .max_connections(5)
         .connect(&postgres.admin_dsn())
         .await?;
+    fixtures::initialize(&pool).await?;
     Ok((postgres, pool))
 }
 
-/// Uses a private fake capability in memory; no message content is printed or written to test artifacts.
-async fn enqueue(pool: &PgPool) -> Result<()> {
-    sqlx::query("INSERT INTO email_outbox(to_email,template,payload_json) VALUES('recipient@example.test','verify_email','{\"email\":\"recipient@example.test\",\"verify_url\":\"https://permesi.test/verify-email#token=private-test-capability\"}'::jsonb)").execute(pool).await?;
-    Ok(())
+/// The test writer uses the production slot/AEAD transaction with independent fixture authority.
+async fn enqueue(pool: &PgPool) -> Result<Uuid> {
+    let mut tx = pool.begin().await?;
+    let slots = producer::Slots::reserve(&mut tx).await?;
+    let user:Uuid=sqlx::query_scalar("INSERT INTO users(email,opaque_registration_record) VALUES('recipient@example.test','a'::bytea) RETURNING id").fetch_one(&mut *tx).await?;
+    let (id,revision,deadline)=sqlx::query_as("INSERT INTO email_verification_tokens(user_id,token_hash,expires_at) VALUES($1,sha256(uuidv4()::text::bytea),now()+interval '1 hour') RETURNING id,(SELECT authorization_revision FROM users WHERE id=$1),expires_at").bind(user).fetch_one(&mut *tx).await?;
+    slots
+        .enqueue(
+            &mut tx,
+            &fixtures::writer(),
+            producer::Capability {
+                purpose: payload::Purpose::Verification,
+                user,
+                id,
+                revision,
+                deadline,
+                recipient: "recipient@example.test",
+                link: "https://permesi.test/verify-email#token=private-test-capability",
+            },
+        )
+        .await?;
+    tx.commit().await?;
+    Ok(id)
 }
 
-/// Claims commit before delivery; a second process sees the lease and can still lock the outbox row.
+/// Crashes leave sealed mail and its slots intact; reclaimed mail cannot be acknowledged by a stale worker.
 #[tokio::test]
-async fn outbox_claims_do_not_hold_locks_during_delivery() -> Result<()> {
-    let (postgres, pool) = database().await?;
-    let independent_pool = sqlx::PgPool::connect(&postgres.admin_dsn()).await?;
+async fn expired_lease_recovers_after_one_hundred_attempts_then_erases_authority() -> Result<()> {
+    let (_pg, pool) = database().await?;
     enqueue(&pool).await?;
-    let delivery = DeliveryConfig::default();
-    let config = EmailWorkerConfig::new();
-    let (a, b) = tokio::join!(
-        storage::claim(&pool, &delivery, &config),
-        storage::claim(&independent_pool, &delivery, &config)
-    );
-    let claims: Vec<_> = [a?, b?].into_iter().flatten().collect();
-    assert_eq!(claims.len(), 1);
-    let claim = claims.first().context("claim")?;
-    let mut independent = pool.begin().await?;
-    sqlx::query("SELECT id FROM email_outbox WHERE id=$1 FOR UPDATE NOWAIT")
-        .bind(claim.id)
-        .execute(&mut *independent)
-        .await?;
-    independent.rollback().await?;
-    assert!(storage::complete(&pool, &delivery, &config, claim, true).await?);
-    assert!(!storage::complete(&pool, &delivery, &config, claim, true).await?);
-    let status: String = sqlx::query_scalar("SELECT status::text FROM email_outbox")
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(status, "sent");
-    Ok(())
-}
-
-/// A crash abandons a lease, never the queue; the stale process cannot acknowledge a replacement.
-#[tokio::test]
-async fn outbox_expired_lease_recovery_rejects_stale_worker() -> Result<()> {
-    let (postgres, pool) = database().await?;
-    let replacement_pool = sqlx::PgPool::connect(&postgres.admin_dsn()).await?;
-    enqueue(&pool).await?;
-    let delivery = DeliveryConfig::default();
-    let config = EmailWorkerConfig::new();
-    let old = storage::claim(&pool, &delivery, &config)
-        .await?
-        .context("old claim")?;
-    sqlx::query("UPDATE email_outbox SET claim_expires_at=clock_timestamp()-INTERVAL '1 second'")
+    let d = fixtures::delivery(1)?;
+    let cfg = EmailWorkerConfig::new();
+    sqlx::query("UPDATE email_outbox SET attempts=100")
         .execute(&pool)
         .await?;
-    assert!(!storage::complete(&pool, &delivery, &config, &old, true).await?);
-    let new = storage::claim(&replacement_pool, &delivery, &config)
-        .await?
-        .context("replacement claim")?;
-    assert_ne!(old.lease, new.lease);
-    assert_eq!(new.attempts, 2);
-    assert!(!storage::complete(&pool, &delivery, &config, &old, false).await?);
-    assert!(storage::complete(&pool, &delivery, &config, &new, false).await?);
-    let row: (String, bool, String) =
-        sqlx::query_as("SELECT status::text,sent_at IS NULL,last_error FROM email_outbox")
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(row, ("pending".into(), true, "smtp_delivery_failed".into()));
-    Ok(())
-}
-
-/// The verification link is a live capability. It stays in the outbox only while a
-/// delivery can still need it, and is erased when the row is delivered or given up on.
-#[tokio::test]
-async fn outbox_erases_the_link_once_a_message_is_delivered_or_abandoned() -> Result<()> {
-    let (_postgres, pool) = database().await?;
-    let delivery = DeliveryConfig::default();
-    let payload = || {
-        sqlx::query_as::<_, (String, bool, String)>(
-            "SELECT status::text,payload_json ? 'verify_url',payload_json::text FROM email_outbox",
+    let (a, b) = tokio::join!(storage::claim(&pool, &d), storage::claim(&pool, &d));
+    let mut receipts = [a?, b?].into_iter().flatten();
+    let old = receipts.next().context("claim")?;
+    assert!(receipts.next().is_none());
+    assert_eq!(old.attempts, 101);
+    let mut unlocked = pool.begin().await?;
+    sqlx::query("SELECT id FROM email_outbox FOR UPDATE NOWAIT")
+        .execute(&mut *unlocked)
+        .await?;
+    unlocked.rollback().await?;
+    sqlx::query("UPDATE email_outbox SET claim_expires_at=clock_timestamp()-interval '1 second'")
+        .execute(&pool)
+        .await?;
+    assert!(!storage::complete(&pool, &d, &cfg, &old, Ok(())).await?);
+    let next = storage::claim(&pool, &d).await?.context("replacement")?;
+    assert_ne!(old.lease, next.lease);
+    assert_eq!(old.identity.message_id, next.identity.message_id);
+    let transient = Err(transport::RelayFailure::Transient.into());
+    assert!(!storage::complete(&pool, &d, &cfg, &old, transient).await?);
+    assert_eq!(
+        storage::preflight(&pool, &d, &next).await?,
+        storage::Preflight::Ready
+    );
+    assert!(storage::complete(&pool, &d, &cfg, &next, transient).await?);
+    let sealed:bool=sqlx::query_scalar("SELECT status='pending' AND attempts=102 AND key_id IS NOT NULL AND next_attempt_at>now() FROM email_outbox").fetch_one(&pool).await?;
+    assert!(sealed);
+    sqlx::query("UPDATE email_outbox SET next_attempt_at=now()")
+        .execute(&pool)
+        .await?;
+    let last = storage::claim(&pool, &d).await?.context("last")?;
+    assert!(storage::complete(&pool, &d, &cfg, &last, Ok(())).await?);
+    assert!(!storage::complete(&pool, &d, &cfg, &last, Ok(())).await?);
+    let r=sqlx::query("SELECT sealed_payload IS NULL AND verification_id IS NULL AND key_id IS NULL AND outcome='smtp_accepted' AS erased,(SELECT count(*) FROM email_outbox_slot WHERE holder IS NOT NULL) AS held FROM email_outbox").fetch_one(&pool).await?;
+    assert!(r.get::<bool, _>("erased"));
+    assert_eq!(r.get::<i64, _>("held"), 1);
+    sqlx::query("UPDATE email_outbox SET created_at=now()-interval '9 days',terminal_at=now()-interval '8 days'").execute(&pool).await?;
+    sqlx::query("SELECT maintain_email_outbox()")
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM email_outbox_slot WHERE holder IS NOT NULL"
         )
         .fetch_one(&pool)
-    };
-    let reset = || sqlx::query("DELETE FROM email_outbox").execute(&pool);
-
-    // Delivered.
-    enqueue(&pool).await?;
-    let config = EmailWorkerConfig::new();
-    let claim = storage::claim(&pool, &delivery, &config)
-        .await?
-        .context("claim")?;
-    assert!(
-        claim
-            .message
-            .payload_json
-            .contains("private-test-capability")
+        .await?,
+        0
     );
-    assert!(
-        payload().await?.1,
-        "a claimed message still carries its link"
-    );
-    assert!(storage::complete(&pool, &delivery, &config, &claim, true).await?);
-    assert_eq!(payload().await?, ("sent".into(), false, "{}".into()));
-
-    // A failed attempt that will be retried keeps the link; the last one erases it.
-    reset().await?;
-    enqueue(&pool).await?;
-    let config = EmailWorkerConfig::new().with_max_attempts(2);
-    let first = storage::claim(&pool, &delivery, &config)
-        .await?
-        .context("first")?;
-    assert!(storage::complete(&pool, &delivery, &config, &first, false).await?);
-    let (status, has_link, _) = payload().await?;
-    assert_eq!((status.as_str(), has_link), ("pending", true));
-    sqlx::query("UPDATE email_outbox SET next_attempt_at=clock_timestamp()")
-        .execute(&pool)
-        .await?;
-    let last = storage::claim(&pool, &delivery, &config)
-        .await?
-        .context("last")?;
-    assert!(storage::complete(&pool, &delivery, &config, &last, false).await?);
-    assert_eq!(payload().await?, ("failed".into(), false, "{}".into()));
-
-    // A worker that crashed on its final attempt is retired by the next claim.
-    reset().await?;
-    enqueue(&pool).await?;
-    let config = EmailWorkerConfig::new().with_max_attempts(1);
-    let _ = storage::claim(&pool, &delivery, &config)
-        .await?
-        .context("crashed")?;
-    sqlx::query("UPDATE email_outbox SET claim_expires_at=clock_timestamp()-INTERVAL '1 second'")
-        .execute(&pool)
-        .await?;
-    assert!(storage::claim(&pool, &delivery, &config).await?.is_none());
-    assert_eq!(payload().await?, ("failed".into(), false, "{}".into()));
     Ok(())
 }
-
-/// Crashes count toward the configured attempt budget instead of creating an infinite retry loop.
+/// Lost authority never becomes sendable, even with a valid lease and a different live sibling verifier.
 #[tokio::test]
-async fn outbox_crashed_final_attempt_is_retired() -> Result<()> {
-    let (_postgres, pool) = database().await?;
-    enqueue(&pool).await?;
-    let delivery = DeliveryConfig::default();
-    let config = EmailWorkerConfig::new().with_max_attempts(1);
-    let _ = storage::claim(&pool, &delivery, &config)
-        .await?
-        .context("claim")?;
-    sqlx::query("UPDATE email_outbox SET claim_expires_at=clock_timestamp()-INTERVAL '1 second'")
-        .execute(&pool)
-        .await?;
-    assert!(storage::claim(&pool, &delivery, &config).await?.is_none());
-    let row: (String, bool, bool) =
-        sqlx::query_as("SELECT status::text,sent_at IS NULL,claim_id IS NULL FROM email_outbox")
+async fn only_exact_live_verifier_and_current_identity_authorize_delivery() -> Result<()> {
+    let (_pg, pool) = database().await?;
+    let d = fixtures::delivery(1)?;
+    for (mutation, preflight, outcome) in [
+        (
+            "UPDATE email_verification_tokens SET consumed_at=now()",
+            storage::Preflight::RetiredCancelled,
+            "cancelled",
+        ),
+        (
+            "DELETE FROM email_verification_tokens",
+            storage::Preflight::RetiredCancelled,
+            "cancelled",
+        ),
+        (
+            "UPDATE users SET authorization_revision=uuidv4()",
+            storage::Preflight::RetiredCancelled,
+            "cancelled",
+        ),
+        (
+            "UPDATE users SET email='other@example.test'",
+            storage::Preflight::RetiredCancelled,
+            "cancelled",
+        ),
+        (
+            "UPDATE email_verification_tokens SET created_at=now()-interval '2 hours',expires_at=now()-interval '1 hour'",
+            storage::Preflight::RetiredExpired,
+            "expired",
+        ),
+    ] {
+        enqueue(&pool).await?;
+        let claim = storage::claim(&pool, &d).await?.context("claim")?;
+        sqlx::query(sqlx::AssertSqlSafe(mutation))
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO email_verification_tokens(user_id,token_hash,expires_at) SELECT id,sha256(uuidv4()::text::bytea),now()+interval '1 hour' FROM users").execute(&pool).await?;
+        assert_eq!(storage::preflight(&pool, &d, &claim).await?, preflight);
+        let code: String = sqlx::query_scalar("SELECT outcome FROM email_outbox")
             .fetch_one(&pool)
             .await?;
-    assert_eq!(row, ("failed".into(), true, true));
-    Ok(())
-}
-
-/// Outbox mode never acknowledges messages and configuration never exposes SMTP credentials.
-#[tokio::test]
-async fn outbox_only_mode_keeps_messages_pending() -> Result<()> {
-    let (_postgres, pool) = database().await?;
-    enqueue(&pool).await?;
-    let cancel = CancellationToken::new();
-    let worker = spawn_outbox_worker(
-        pool.clone(),
-        DeliveryConfig::default(),
-        EmailWorkerConfig::new(),
-        cancel.clone(),
-    )?;
-    tokio::task::yield_now().await;
-    cancel.cancel();
-    worker.await?;
-    let row: (String, i32, bool) =
-        sqlx::query_as("SELECT status::text,attempts,claim_id IS NULL FROM email_outbox")
-            .fetch_one(&pool)
+        assert_eq!(code, outcome);
+        sqlx::query("DELETE FROM email_outbox")
+            .execute(&pool)
             .await?;
-    assert_eq!(row, ("pending".into(), 0, true));
+        sqlx::query("DELETE FROM users").execute(&pool).await?;
+    }
     Ok(())
 }
-
 /// In-memory trace capture never writes the synthetic capability to an artifact.
 #[derive(Clone)]
 struct TraceSink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
@@ -268,14 +233,15 @@ async fn outbox_runtime_login_and_schema_reapplication_preserve_claims() -> Resu
     .fetch_one(&pool)
     .await?;
     assert!(!privileged);
+    fixtures::initialize(&pool).await?;
     enqueue(&pool).await?;
-    let delivery = DeliveryConfig::default();
+    let delivery = fixtures::delivery(1)?;
     let config = EmailWorkerConfig::new();
-    let receipt = storage::claim(&pool, &delivery, &config)
+    let receipt = storage::claim(&pool, &delivery)
         .await?
         .context("runtime claim")?;
     postgres.bootstrap().await?;
-    assert!(storage::complete(&pool, &delivery, &config, &receipt, true).await?);
+    assert!(storage::complete(&pool, &delivery, &config, &receipt, Ok(())).await?);
     let status: String = sqlx::query_scalar("SELECT status::text FROM email_outbox")
         .fetch_one(&pool)
         .await?;

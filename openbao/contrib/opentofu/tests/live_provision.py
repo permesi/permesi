@@ -1,7 +1,9 @@
 """Provision a throwaway OpenBao and PostgreSQL from zero with this module, then check
 what the services rely on: encrypted state without root passwords, AppRole and cert
 auth, dynamic database credentials, Transit, PKI and quotas, the refusals between
-the two services, and that OpenBao's root rotation leaves later applies empty."""
+the two services, and that OpenBao's root rotation leaves later applies empty.
+PostgreSQL initializes via the canonical SQL with SCRAM and ephemeral owner
+inputs. OpenTofu uses the same inputs, and diagnostics report only safe fields."""
 import argparse
 import base64
 import json
@@ -14,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import Final, Literal
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import uuid
@@ -24,6 +27,7 @@ REPO = MODULE.parents[2]
 ID = "permesi-test-e2e-" + uuid.uuid4().hex[:8]
 NET, PG, BAO = ID + "-net", ID + "-pg", ID + "-bao"
 ROOT = secrets.token_hex(24)
+RETIRED_PASSWORD: Final = "change-me"
 RESULTS = []
 
 
@@ -53,10 +57,44 @@ class Bao:
             return e.code, {"errors": body[:300]}
 
 
-def psql_login(user, password, db):
-    r = subprocess.run(["podman", "exec", "-e", "PGPASSWORD=" + password, PG, "psql", "-h", PG,
-                        "-U", user, "-d", db, "-tAc", "select current_user"], text=True, capture_output=True)
-    return r.returncode == 0 and r.stdout.strip() == user
+def psql_login(user: str, password: str, db: str) -> Literal["accepted", "refused", "unavailable"]:
+    """Classify an authenticated TCP probe without reporting raw server output."""
+    env = dict(os.environ, PGUSER=user, PGPASSWORD=password)
+    r = subprocess.run(["podman", "exec", "-e", "PGUSER", "-e", "PGPASSWORD",
+                        "-e", "LC_ALL=C", "-e", "PGCONNECT_TIMEOUT=2", PG, "psql", "-w", "-X",
+                        "-h", "127.0.0.1", "-d", db, "-tAc", "select session_user"],
+                       env=env, text=True, capture_output=True, timeout=5)
+    if r.returncode == 0 and r.stdout.strip() == user:
+        return "accepted"
+    if r.returncode == 2 and "password authentication failed" in r.stderr:
+        return "refused"
+    return "unavailable"
+
+
+def start_postgres(image: str) -> dict[str, str]:
+    """Start the canonical bootstrap with isolated SCRAM inputs; return only owner inputs."""
+    admin, permesi, genesis = (secrets.token_hex(32) for _ in range(3))
+    owners = {"permesi": permesi, "genesis": genesis}
+    env = dict(os.environ, POSTGRES_PASSWORD=admin, PERMESI_DB_OWNER_PASSWORD=permesi,
+               GENESIS_DB_OWNER_PASSWORD=genesis)
+    init = Path(__file__).with_name("live_postgres_init.sh")
+    run(["podman", "run", "-d", "--rm", "--name", PG, "--network", NET, "--pull=never",
+         "-e", "POSTGRES_PASSWORD", "-e", "PERMESI_DB_OWNER_PASSWORD", "-e", "GENESIS_DB_OWNER_PASSWORD",
+         "-e", "POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256",
+         "-e", "POSTGRES_HOST_AUTH_METHOD=scram-sha-256", "-e", "PGDATA=/var/lib/postgresql/data/19",
+         "-v", f"{REPO}/db/sql:/db/sql:ro",
+         "-v", f"{init}:/docker-entrypoint-initdb.d/00-live-postgres.sh:ro", image], env=env)
+    deadline = time.monotonic() + 60
+    while psql_login("postgres", admin, "postgres") != "accepted":
+        if time.monotonic() >= deadline:
+            raise SystemExit("postgres bootstrap did not reach authenticated readiness")
+        time.sleep(.5)
+    for svc, password in owners.items():
+        check(f"{svc} bootstrap owner authenticates with its supplied password",
+              psql_login(f"openbao_{svc}", password, svc) == "accepted")
+        check(f"{svc} bootstrap owner refuses the retired placeholder",
+              psql_login(f"openbao_{svc}", RETIRED_PASSWORD, svc) == "refused")
+    return owners
 
 
 def main():
@@ -67,28 +105,21 @@ def main():
     work_root = Path(tempfile.mkdtemp(prefix="permesi-e2e-"))
     try:
         run(["podman", "network", "create", NET])
-        run(["podman", "run", "-d", "--rm", "--name", PG, "--network", NET, "-e", "POSTGRES_PASSWORD=" + secrets.token_hex(8),
-             "-e", "PGDATA=/var/lib/postgresql/data/19", "-v", f"{REPO}/db/sql:/db/sql:ro",
-             "-v", f"{REPO}/db/sql/container-entrypoint.sql:/docker-entrypoint-initdb.d/00_init.sql:ro", args.postgres_image])
+        owner_passwords = start_postgres(args.postgres_image)
+        if not all(ok for _, ok in RESULTS):
+            return
+        # The dev server's startup banner contains its synthetic root token.
         run(["podman", "run", "-d", "--rm", "--name", BAO, "--network", NET, "-p", "127.0.0.1::8200",
-             "-e", "BAO_DEV_ROOT_TOKEN_ID=" + ROOT, "--entrypoint", "sh", args.openbao_image, "-c",
+             "--pull=never", "-e", "BAO_DEV_ROOT_TOKEN_ID", "--entrypoint", "sh", args.openbao_image, "-c",
              "mkdir -p /tmp/tls && exec bao server -dev -dev-tls -dev-tls-cert-dir=/tmp/tls"
-             " -dev-listen-address=0.0.0.0:8200"])
-        for _ in range(120):
-            r = subprocess.run(["podman", "exec", PG, "psql", "-U", "postgres", "-h", "127.0.0.1", "-tAc",
-                                "select count(*) from pg_database where datname in ('permesi','genesis')"],
-                               text=True, capture_output=True)
-            if r.returncode == 0 and r.stdout.strip() == "2":
-                break
-            time.sleep(.5)
-        else:
-            raise SystemExit("postgres bootstrap did not finish")
-        time.sleep(1)
+             " -dev-listen-address=0.0.0.0:8200 >/dev/null 2>&1"], env=dict(os.environ, BAO_DEV_ROOT_TOKEN_ID=ROOT))
         ca = work_root / "ca.pem"
         for _ in range(40):
             if subprocess.run(["podman", "cp", f"{BAO}:/tmp/tls/vault-ca.pem", str(ca)], capture_output=True).returncode == 0:
                 break
             time.sleep(.25)
+        else:
+            raise SystemExit("OpenBao dev TLS CA was not ready")
         addr = "https://" + run(["podman", "port", BAO, "8200/tcp"]).stdout.strip()
         bao = Bao(addr, str(ca))
         for _ in range(40):
@@ -98,12 +129,14 @@ def main():
             except OSError:
                 pass
             time.sleep(.25)
+        else:
+            raise SystemExit("OpenBao did not reach TLS readiness")
 
         env = {k: v for k, v in os.environ.items() if not k.startswith(("TF_", "VAULT_", "BAO_"))}
         env.update({"VAULT_ADDR": addr, "VAULT_TOKEN": ROOT, "VAULT_CACERT": str(ca),
                     "BAO_ADDR": addr, "BAO_TOKEN": ROOT, "BAO_CACERT": str(ca),
-                    "TF_VAR_database_host": PG, "TF_VAR_database_sslmode": "disable",
-                    "TF_VAR_permesi_database_password": "change-me", "TF_VAR_genesis_database_password": "change-me"})
+                    "TF_VAR_database_host": PG, "TF_VAR_database_sslmode": "disable"})
+        env.update({f"TF_VAR_{svc}_database_password": password for svc, password in owner_passwords.items()})
         # As `just openbao` does: dev mode's secret/ mount shadows secret/permesi.
         bao.call("DELETE", "sys/mounts/secret")
         # As `just openbao-tofu-apply` does: the state key exists before the first init.
@@ -121,9 +154,11 @@ def main():
         tofu = lambda *a, **kw: subprocess.run(["tofu", *a, "-no-color"], cwd=work, env=env, text=True,
                                                capture_output=True, **kw)
         r = tofu("init", "-input=false", "-lockfile=readonly")
-        check("tofu init with the committed lock file", r.returncode == 0, r.stderr[-400:])
+        check("tofu init with the committed lock file", r.returncode == 0, f"rc={r.returncode}")
+        if r.returncode:
+            return
         r = tofu("apply", "-auto-approve", "-input=false")
-        check("fresh apply from zero", r.returncode == 0, (r.stdout + r.stderr)[-1500:])
+        check("fresh apply from zero", r.returncode == 0, f"rc={r.returncode}")
         if r.returncode:
             return
 
@@ -135,19 +170,21 @@ def main():
             resources = json.loads(r.stdout).get("values", {}).get("root_module", {}).get("resources", [])
             connections = [x for x in resources if x["type"] == "vault_database_secret_backend_connection"]
         stored = [c["values"]["postgresql"][0].get(k) for c in connections for k in ("password", "password_wo")]
-        ok = len(connections) == 2 and not any(stored) and "change-me" not in r.stdout
+        ok = (r.returncode == 0 and len(connections) == 2 and not any(stored)
+              and all(password not in r.stdout for password in owner_passwords.values()))
         check("decrypted state holds both connections and no root password", ok, f"rc={r.returncode} n={len(connections)}")
         r = tofu("plan", "-input=false", "-out=saved.tfplan")
         plan = (work / "saved.tfplan").read_bytes() if (work / "saved.tfplan").exists() else b""
         shown_plan = tofu("show", "-json", "saved.tfplan") if plan else None
         ok = (r.returncode == 0 and plan and not plan.startswith(b"PK") and b"opaque_server_seed" not in plan
-              and shown_plan.returncode == 0)
-        check("saved plan is encrypted and still readable with a token", ok, f"rc={r.returncode} head={plan[:2]!r}")
+              and shown_plan.returncode == 0
+              and all(password not in shown_plan.stdout for password in owner_passwords.values()))
+        check("saved plan is encrypted, readable with a token, and omits owner passwords", ok, f"rc={r.returncode}")
         noenv = {k: v for k, v in env.items() if k not in ("BAO_TOKEN", "VAULT_TOKEN")}
         r = subprocess.run(["tofu", "output", "-json"], cwd=work, env=noenv, text=True, capture_output=True)
         check("state cannot be read without an OpenBao token", r.returncode != 0)
         r = tofu("plan", "-input=false", "-detailed-exitcode")
-        check("second plan is empty", r.returncode == 0, r.stdout[-800:])
+        check("second plan is empty", r.returncode == 0, f"rc={r.returncode}")
 
         outputs = json.loads(tofu("output", "-json").stdout)
         tokens = {}
@@ -156,7 +193,7 @@ def main():
             st, login = bao.call("POST", "auth/approle/login", token=None,
                                  body={"role_id": outputs[f"{svc}_role_id"]["value"], "secret_id": sid})
             ok = st == 200 and login["auth"]["policies"] == [svc]
-            check(f"{svc} AppRole login yields only the {svc} policy", ok, str(login.get("auth", {}).get("policies")))
+            check(f"{svc} AppRole login yields only the {svc} policy", ok, str(st))
             tokens[svc] = login["auth"]["client_token"] if st == 200 else ""
             st, _ = bao.call("POST", "auth/approle/login", token=None,
                              body={"role_id": outputs[f"{svc}_role_id"]["value"], "secret_id": sid})
@@ -171,7 +208,7 @@ def main():
         leases = {}
         for svc, db in (("permesi", "permesi"), ("genesis", "genesis")):
             st, creds = bao.call("GET", f"database/creds/{svc}", token=tokens[svc])
-            ok = st == 200 and psql_login(creds["data"]["username"], creds["data"]["password"], db)
+            ok = st == 200 and psql_login(creds["data"]["username"], creds["data"]["password"], db) == "accepted"
             check(f"{svc} dynamic database credentials log in to {db}", ok, str(st))
             leases[svc] = creds.get("lease_id", "") if st == 200 else ""
         # A stolen service token must not be able to keep another service's database
@@ -198,7 +235,7 @@ def main():
 
         msg = base64.b64encode(b"admission").decode()
         st, sig = bao.call("POST", "transit/genesis/sign/genesis-signing", token=tokens["genesis"], body={"input": msg, "key_version": 1})
-        check("genesis signs with the Ed25519 admission key", st == 200 and sig["data"]["signature"].startswith("vault:v1:"), str(sig))
+        check("genesis signs with the Ed25519 admission key", st == 200 and sig["data"]["signature"].startswith("vault:v1:"), str(st))
         check("permesi cannot sign admission tokens", bao.call("POST", "transit/genesis/sign/genesis-signing", token=tokens["permesi"], body={"input": msg, "key_version": 1})[0] == 403)
         st, _ = bao.call("POST", "transit/permesi/sign/oidc-signing", token=tokens["permesi"], body={"input": msg})
         check("permesi signs with the OIDC key", st == 200)
@@ -242,24 +279,25 @@ def main():
                 # OpenBao answers 500 for a key-usage mismatch; what matters is the refusal reason.
                 st, login = cert_login(f"{svc}-runtime", f"{svc}-agent")
                 refused = st != 200 and "incompatible key usage" in str(login)
-                check(f"{svc} runtime certificate is refused by cert auth (server-only)", refused, f"{st} {login}")
+                check(f"{svc} runtime certificate is refused by cert auth (server-only)", refused, str(st))
 
         st, q = bao.call("GET", "sys/quotas/rate-limit/genesis-approle")
         check("genesis AppRole quota is in place", st == 200 and q["data"]["role"] == "genesis")
 
         for svc in ("permesi", "genesis"):
-            st, body = bao.call("POST", f"database/rotate-root/{svc}")
-            check(f"OpenBao rotates the {svc} root password", st in (200, 204), f"{st} {body}")
+            st, _ = bao.call("POST", f"database/rotate-root/{svc}")
+            check(f"OpenBao rotates the {svc} root password", st in (200, 204), str(st))
         r = tofu("plan", "-input=false", "-detailed-exitcode")
-        check("plan stays empty after OpenBao rotates the root passwords", r.returncode == 0, r.stdout[-800:])
+        check("plan stays empty after OpenBao rotates the root passwords", r.returncode == 0, f"rc={r.returncode}")
         r = tofu("apply", "-auto-approve", "-input=false")
         ok = r.returncode == 0 and "0 added, 0 changed, 0 destroyed" in r.stdout
-        check("re-apply after rotation changes nothing", ok, (r.stdout + r.stderr)[-600:])
+        check("re-apply after rotation changes nothing", ok, f"rc={r.returncode}")
         for svc in ("permesi", "genesis"):
             st, creds = bao.call("GET", f"database/creds/{svc}", token=tokens[svc])
             check(f"{svc} credentials still work after rotation and re-apply",
-                  st == 200 and psql_login(creds["data"]["username"], creds["data"]["password"], svc))
-        check("rotated root password is no longer change-me", not psql_login("openbao_permesi", "change-me", "permesi"))
+                  st == 200 and psql_login(creds["data"]["username"], creds["data"]["password"], svc) == "accepted")
+            check(f"{svc} rotated owner refuses its initial password",
+                  psql_login(f"openbao_{svc}", owner_passwords[svc], svc) == "refused")
     finally:
         subprocess.run(["podman", "rm", "-f", PG, BAO], capture_output=True)
         subprocess.run(["podman", "network", "rm", NET], capture_output=True)

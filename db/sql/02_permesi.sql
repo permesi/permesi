@@ -1018,36 +1018,153 @@ CREATE INDEX IF NOT EXISTS email_verification_tokens_user_id_idx
 CREATE INDEX IF NOT EXISTS email_verification_tokens_expires_at_idx
     ON email_verification_tokens (expires_at);
 
-CREATE TABLE IF NOT EXISTS email_outbox (
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash BYTEA NOT NULL UNIQUE CHECK (octet_length(token_hash)=32),
+    user_revision UUID NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at>created_at),
+    consumed_at TIMESTAMPTZ CHECK (consumed_at>=created_at)
+);
+CREATE INDEX IF NOT EXISTS password_reset_tokens_user_idx ON password_reset_tokens(user_id,created_at DESC);
+CREATE INDEX IF NOT EXISTS password_reset_tokens_expiry_idx ON password_reset_tokens(expires_at);
+
+CREATE TABLE IF NOT EXISTS email_outbox (
+    id UUID PRIMARY KEY,
     to_email CITEXT NOT NULL
         CHECK (to_email::text = LOWER(TRIM(to_email::text)))
         CHECK (to_email <> '')
         CHECK (char_length(to_email) <= 255),
-    template TEXT NOT NULL,
-    payload_json JSONB NOT NULL,
+    purpose TEXT NOT NULL CHECK (purpose IN ('verify_email','password_reset')),
+    user_id UUID NOT NULL,
+    user_revision UUID NOT NULL,
+    verification_id UUID,
+    reset_id UUID,
+    deliver_by TIMESTAMPTZ NOT NULL,
+    message_id TEXT NOT NULL UNIQUE CHECK (octet_length(message_id) BETWEEN 5 AND 320),
+    sealed_payload BYTEA CHECK (octet_length(sealed_payload) BETWEEN 42 AND 8192),
+    key_id TEXT CHECK (key_id ~ '^[a-zA-Z0-9_-]{1,64}$'),
     status email_outbox_status NOT NULL DEFAULT 'pending',
-    attempts INTEGER NOT NULL DEFAULT 0
-        CHECK (attempts >= 0 AND attempts <= 100),
-    last_error TEXT,
+    attempts BIGINT NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    outcome TEXT CHECK (outcome IN ('smtp_accepted','expired','cancelled')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    sent_at TIMESTAMPTZ
-        CHECK (sent_at IS NULL OR sent_at >= created_at)
+    terminal_at TIMESTAMPTZ CHECK (terminal_at >= created_at),
+    claim_id UUID,
+    claim_expires_at TIMESTAMPTZ,
+    CHECK ((claim_id IS NULL) = (claim_expires_at IS NULL)),
+    CHECK (claim_id IS NULL OR status='pending'),
+    CHECK (
+        (status='pending' AND ((purpose='verify_email' AND verification_id IS NOT NULL AND reset_id IS NULL)
+                               OR (purpose='password_reset' AND reset_id IS NOT NULL AND verification_id IS NULL))
+         AND sealed_payload IS NOT NULL
+         AND key_id IS NOT NULL AND outcome IS NULL AND terminal_at IS NULL)
+        OR (status<>'pending' AND verification_id IS NULL AND reset_id IS NULL AND sealed_payload IS NULL
+            AND key_id IS NULL AND terminal_at IS NOT NULL AND outcome IS NOT NULL
+            AND ((status='sent' AND outcome='smtp_accepted')
+                 OR (status='failed' AND outcome IN ('expired','cancelled'))))
+    )
 );
 
--- Short-lived worker leases avoid holding SQL locks during SMTP network operations.
-ALTER TABLE email_outbox ADD COLUMN IF NOT EXISTS claim_id UUID;
-ALTER TABLE email_outbox ADD COLUMN IF NOT EXISTS claim_expires_at TIMESTAMPTZ;
-ALTER TABLE email_outbox DROP CONSTRAINT IF EXISTS email_outbox_claim_pair;
-ALTER TABLE email_outbox ADD CONSTRAINT email_outbox_claim_pair CHECK (
-    (claim_id IS NULL AND claim_expires_at IS NULL)
-    OR (claim_id IS NOT NULL AND claim_expires_at IS NOT NULL AND status='pending')
+CREATE INDEX IF NOT EXISTS email_outbox_due_idx ON email_outbox (next_attempt_at,id) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS email_outbox_expiry_idx ON email_outbox (deliver_by,id) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS email_outbox_terminal_idx ON email_outbox (terminal_at,id) WHERE terminal_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS email_outbox_user_idx ON email_outbox (user_id) WHERE status='pending';
+
+CREATE TABLE IF NOT EXISTS email_outbox_policy (
+    singleton BOOLEAN PRIMARY KEY DEFAULT true CHECK (singleton),
+    pending_cap INTEGER NOT NULL CHECK (pending_cap >= 1),
+    retained_cap INTEGER NOT NULL CHECK (retained_cap BETWEEN pending_cap AND 20000)
 );
 
-CREATE INDEX IF NOT EXISTS email_outbox_status_idx ON email_outbox (status);
-CREATE INDEX IF NOT EXISTS email_outbox_next_attempt_idx ON email_outbox (status, next_attempt_at);
-CREATE INDEX IF NOT EXISTS email_outbox_created_at_idx ON email_outbox (created_at);
+-- The job can be inserted after slot reservation but must exist at commit.
+CREATE TABLE IF NOT EXISTS email_outbox_slot (
+    kind TEXT NOT NULL CHECK (kind IN ('pending','retained')),
+    slot_no INTEGER NOT NULL CHECK (slot_no BETWEEN 1 AND 20000),
+    holder UUID REFERENCES email_outbox(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED,
+    PRIMARY KEY(kind,slot_no),
+    UNIQUE(kind,holder)
+);
+CREATE INDEX IF NOT EXISTS email_outbox_free_idx ON email_outbox_slot(kind,slot_no) WHERE holder IS NULL;
+INSERT INTO email_outbox_slot(kind,slot_no)
+SELECT kind,slot_no FROM (VALUES ('retained'),('pending')) AS kinds(kind)
+CROSS JOIN generate_series(1,20000) AS slots(slot_no) ON CONFLICT DO NOTHING;
+
+-- Lock, but don't assign, both slots before resolving the account. No-op
+-- transactions can commit without inserting a job or leaking a reservation.
+CREATE OR REPLACE FUNCTION reserve_email_slots()
+RETURNS TABLE(retained integer,pending integer)
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+DECLARE policy email_outbox_policy%ROWTYPE;
+BEGIN
+    SELECT * INTO STRICT policy FROM email_outbox_policy WHERE singleton;
+    SELECT slot_no INTO retained FROM email_outbox_slot
+        WHERE kind='retained' AND holder IS NULL AND slot_no<=policy.retained_cap
+        ORDER BY slot_no LIMIT 1 FOR UPDATE SKIP LOCKED;
+    IF retained IS NOT NULL THEN
+        SELECT slot_no INTO pending FROM email_outbox_slot
+            WHERE kind='pending' AND holder IS NULL AND slot_no<=policy.pending_cap
+            ORDER BY slot_no LIMIT 1 FOR UPDATE SKIP LOCKED;
+    END IF;
+    IF pending IS NULL THEN RAISE EXCEPTION 'Email admission unavailable'; END IF;
+    RETURN NEXT;
+END $$;
+
+-- Identity/token rows can legitimately disappear. The outbox does not cascade
+-- away with them: a missing match is revoked authority, never permission to send.
+CREATE OR REPLACE VIEW email_live_capability AS
+SELECT e.id FROM email_outbox e
+JOIN users u ON u.id=e.user_id AND u.email=e.to_email AND u.authorization_revision=e.user_revision
+JOIN email_verification_tokens t ON t.id=e.verification_id AND t.user_id=u.id
+WHERE e.purpose='verify_email' AND e.status='pending' AND u.status='pending_verification'
+AND t.consumed_at IS NULL AND LEAST(t.expires_at,e.deliver_by)>clock_timestamp()
+UNION ALL
+SELECT e.id FROM email_outbox e
+JOIN users u ON u.id=e.user_id AND u.email=e.to_email AND u.authorization_revision=e.user_revision
+JOIN password_reset_tokens t ON t.id=e.reset_id AND t.user_id=u.id AND t.user_revision=e.user_revision
+WHERE e.purpose='password_reset' AND e.status='pending' AND u.status='active' AND u.email_verified_at IS NOT NULL
+AND t.consumed_at IS NULL AND t.expires_at=e.deliver_by AND t.expires_at>clock_timestamp();
+
+CREATE OR REPLACE FUNCTION retire_email_job()
+RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+    NEW.claim_id=NULL;
+    NEW.claim_expires_at=NULL;
+    NEW.sealed_payload=NULL;
+    NEW.key_id=NULL;
+    NEW.verification_id=NULL;
+    NEW.reset_id=NULL;
+    NEW.terminal_at=clock_timestamp();
+    UPDATE email_outbox_slot SET holder=NULL WHERE kind='pending' AND holder=NEW.id;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER email_terminal BEFORE UPDATE OF status ON email_outbox
+FOR EACH ROW WHEN (OLD.status='pending' AND NEW.status<>'pending')
+EXECUTE FUNCTION retire_email_job();
+
+CREATE OR REPLACE FUNCTION maintain_email_outbox()
+RETURNS TABLE(verification bigint,password_reset bigint)
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+    WITH expired AS (
+        SELECT id FROM email_outbox WHERE status='pending' AND deliver_by<=clock_timestamp()
+        ORDER BY deliver_by,id LIMIT 100 FOR UPDATE SKIP LOCKED
+    ), transitioned AS (
+        UPDATE email_outbox e SET status='failed',outcome='expired'
+        FROM expired WHERE expired.id=e.id
+        RETURNING e.purpose
+    )
+    SELECT count(*) FILTER (WHERE purpose='verify_email'),
+           count(*) FILTER (WHERE purpose='password_reset')
+    INTO verification,password_reset FROM transitioned;
+    WITH purge AS (
+        SELECT id FROM email_outbox WHERE terminal_at<clock_timestamp()-INTERVAL '7 days'
+        ORDER BY terminal_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+    )
+    DELETE FROM email_outbox e USING purge WHERE purge.id=e.id;
+    RETURN NEXT;
+END $$;
 
 -- Authentication rate limits are shared by every Permesi replica. Subjects are
 -- HMAC-SHA256 tags of normalized IP/account/request identifiers, never raw identifiers.
@@ -1055,17 +1172,13 @@ CREATE TABLE IF NOT EXISTS auth_rate_limits (
     dimension TEXT NOT NULL CHECK (dimension IN ('ip', 'account')),
     subject_hash BYTEA NOT NULL CHECK (octet_length(subject_hash) = 32),
     action TEXT NOT NULL CHECK (action IN (
+        'password_reset_request','password_reset_start','password_reset_finish',
         'signup', 'login','reauthenticate','passkey_login','webauthn_enrollment','mfa_verification', 'verify_email', 'resend_verification', 'mfa_recovery', 'authorize', 'token_exchange','token_revocation','userinfo','jwks_refresh', 'client_credentials_management','client_credentials_revocation'
     )),
     attempts BIGINT NOT NULL CHECK (attempts > 0),
     expires_at TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (dimension, subject_hash, action)
 );
-
--- Keep action policy current when upgrading an existing database.
-ALTER TABLE auth_rate_limits DROP CONSTRAINT IF EXISTS auth_rate_limits_action_check;
-ALTER TABLE auth_rate_limits ADD CONSTRAINT auth_rate_limits_action_check
-    CHECK (action IN ('signup','login','reauthenticate','passkey_login','webauthn_enrollment','mfa_verification','verify_email','resend_verification','mfa_recovery','authorize','token_exchange','token_revocation','userinfo','jwks_refresh','client_credentials_management','client_credentials_revocation'));
 
 CREATE INDEX IF NOT EXISTS auth_rate_limits_expires_at_idx ON auth_rate_limits (expires_at);
 
@@ -1095,6 +1208,8 @@ BEGIN
     DELETE FROM user_mfa_bootstrap_sessions WHERE expires_at < NOW();
     DELETE FROM user_mfa_challenge_sessions WHERE expires_at < NOW();
     DELETE FROM email_verification_tokens WHERE expires_at < NOW() - INTERVAL '7 days';
+    DELETE FROM password_reset_tokens WHERE expires_at < NOW() - INTERVAL '7 days';
+    PERFORM maintain_email_outbox();
     DELETE FROM admin_attempts WHERE created_at < NOW() - INTERVAL '24 hours';
     DELETE FROM auth_rate_limits WHERE expires_at < NOW();
     DELETE FROM oauth_refresh_families WHERE expires_at < NOW() - INTERVAL '7 days';
@@ -1294,6 +1409,12 @@ BEGIN
         EXECUTE pg_catalog.format('GRANT CONNECT, TEMPORARY ON DATABASE %I TO permesi_runtime',current_database());
         GRANT USAGE ON TYPE user_status,email_outbox_status,environment_tier,org_membership_status TO permesi_runtime;
         GRANT SELECT ON ALL TABLES IN SCHEMA public TO permesi_runtime;
+        GRANT UPDATE(holder) ON email_outbox_slot TO permesi_runtime;
+        GRANT INSERT, UPDATE(consumed_at) ON password_reset_tokens TO permesi_runtime;
+        GRANT INSERT ON email_outbox_policy TO permesi_runtime;
+        GRANT DELETE ON email_outbox TO permesi_runtime;
+        REVOKE ALL ON FUNCTION reserve_email_slots(),maintain_email_outbox(),retire_email_job() FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION reserve_email_slots(),maintain_email_outbox() TO permesi_runtime;
         GRANT INSERT, UPDATE ON TABLE
             users,user_roles,organizations,org_memberships,org_roles,org_member_roles,
             projects,environments,applications,oauth_clients,oauth_client_redirect_uris,

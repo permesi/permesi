@@ -162,31 +162,17 @@ impl Runtime {
         report: &mut Report,
     ) -> Result<Owned> {
         let options = inputs.options;
-        self.engine.create_network().await?;
-        println!("Starting disposable PostgreSQL and OpenBao.");
-        self.infra = Some(
-            Infrastructure::start(&mut self.engine, &self.private, options.readiness_seconds)
-                .await?,
-        );
-        let infra = self
-            .infra
-            .as_ref()
-            .ok_or_else(|| Failure::harness("Infrastructure state missing."))?;
-        let tls = Tls::new(&self.private)?;
-        let topology = Topology::new(&self.private.0, options.replicas)?;
-        self.gateway =
-            Some(Gateway::start(&tls, inputs.web, &topology, options.request_seconds).await?);
+        let (tls, policy) = self
+            .start_services(options, inputs.binaries, Some(inputs.web))
+            .await?;
         let gateway = self
             .gateway
             .as_ref()
             .ok_or_else(|| Failure::harness("Issuer state missing."))?;
-        println!(
-            "Starting real Genesis and {} Permesi replicas.",
-            options.replicas
-        );
-        let policy =
-            self.services
-                .start(inputs.binaries, &topology, infra, &gateway.origin, options)?;
+        let infra = self
+            .infra
+            .as_ref()
+            .ok_or_else(|| Failure::harness("Infrastructure state missing."))?;
         report.record_rate_budgets(&policy);
         self.resource =
             Some(start_resource(&tls, gateway, &policy.oauth, options.request_seconds).await?);
@@ -197,7 +183,6 @@ impl Runtime {
                 .ok_or_else(|| Failure::harness("Resource server state missing."))?
                 .origin,
         )?;
-        self.services.ready().await?;
         start_browser(
             &mut self.engine,
             &mut self.browser,
@@ -215,7 +200,7 @@ impl Runtime {
             Api::anonymous(gateway.origin.clone(), tls.client(options.request_seconds)?);
         println!("Registering and authenticating real fixture accounts.");
         let (owner, api, outsider) =
-            fixture_actors(browser, &anonymous, &infra.pool, &gateway.callback).await?;
+            fixture_actors(browser, &anonymous, &infra.mail, &gateway.callback).await?;
         Ok(Owned {
             tls,
             policy,
@@ -223,6 +208,80 @@ impl Runtime {
             api,
             outsider,
         })
+    }
+
+    /// Starts the owned backend stack; a browser-free fixture has no web assets.
+    async fn start_services(
+        &mut self,
+        options: &Options,
+        binaries: [&Path; 2],
+        web: Option<&Path>,
+    ) -> Result<(Tls, Policy)> {
+        self.engine.create_network().await?;
+        println!("Starting disposable PostgreSQL, OpenBao and Mailpit.");
+        self.infra = Some(
+            Infrastructure::start(&mut self.engine, &self.private, options.readiness_seconds)
+                .await?,
+        );
+        let infra = self
+            .infra
+            .as_ref()
+            .ok_or_else(|| Failure::harness("Infrastructure state missing."))?;
+        let tls = Tls::new(&self.private)?;
+        let topology = if options.mailpit.reset {
+            Topology::mailpit_reset(&self.private.0)?
+        } else {
+            Topology::new(&self.private.0, options.replicas)?
+        };
+        self.gateway = Some(Gateway::start(&tls, web, &topology, options.request_seconds).await?);
+        let gateway = self
+            .gateway
+            .as_ref()
+            .ok_or_else(|| Failure::harness("Issuer state missing."))?;
+        println!(
+            "Starting real Genesis and {} Permesi replicas.",
+            topology.replicas.len()
+        );
+        let policy = self
+            .services
+            .start(binaries, &topology, infra, &gateway.origin, options)?;
+        self.services.ready().await?;
+        Ok((tls, policy))
+    }
+
+    /// Runs one counted email contract against the owned API and capture, never a browser.
+    pub async fn mailpit_auth(&mut self, options: &Options, binaries: [&Path; 2]) -> Result<()> {
+        self.engine.teardown = Some(crate::podman::teardown::Teardown::default());
+        self.engine.ignore_image_volumes = true;
+        let (tls, _) = self.start_services(options, binaries, None).await?;
+        let gateway = self
+            .gateway
+            .as_ref()
+            .ok_or_else(|| Failure::harness("Issuer state missing."))?;
+        let infra = self
+            .infra
+            .as_ref()
+            .ok_or_else(|| Failure::harness("Infrastructure state missing."))?;
+        let api = Api::anonymous(gateway.origin.clone(), tls.client(options.request_seconds)?);
+        if options.mailpit.reset {
+            crate::mailpit_reset::assert_reset(&api, infra).await
+        } else if options.mailpit.resend {
+            crate::mailpit_resend::assert_resend(&api, gateway, infra).await
+        } else {
+            crate::mailpit_signup::assert_signup(&api, infra).await
+        }
+    }
+
+    /// Wraps the unchanged cleanup with Mailpit-only evidence; receipt failures do not mask case failures.
+    pub async fn mailpit_cleanup(&mut self, options: &Options) -> Vec<Failure> {
+        let mut audit = self.engine.teardown.take().unwrap_or_default();
+        audit.capture(&self.engine).await;
+        let errors = self.cleanup(options.cleanup_seconds).await;
+        audit.finish(&self.engine, errors.is_empty()).await;
+        if audit.write(&options.report_dir).is_err() {
+            eprintln!("Cannot publish Mailpit teardown receipt.");
+        }
+        errors
     }
 
     /// Attempts every resource cleanup independently; failed process stops do not prevent container removal.
@@ -294,12 +353,12 @@ impl Runtime {
 async fn fixture_actors(
     browser: &mut Browser,
     anonymous: &Api,
-    pool: &sqlx::PgPool,
+    mail: &test_support::mailpit::MailpitCapture,
     callback: &str,
 ) -> Result<(Actor, Api, Api)> {
-    let owner = Actor::signup(anonymous, pool).await?;
+    let owner = Actor::signup(anonymous, mail).await?;
     let api = owner.login(browser, anonymous, callback, "owner").await?;
-    let outsider = Actor::signup(anonymous, pool).await?;
+    let outsider = Actor::signup(anonymous, mail).await?;
     let outsider = outsider
         .login(browser, anonymous, callback, "outsider")
         .await?;
@@ -449,7 +508,7 @@ pub async fn repetition(
 }
 
 /// SIGINT/SIGTERM cancel scenario work while preserving the separate cleanup phase.
-async fn interrupted() {
+pub(crate) async fn interrupted() {
     let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
     else {
         std::future::pending::<()>().await;

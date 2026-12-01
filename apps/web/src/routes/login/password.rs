@@ -15,10 +15,11 @@ use crate::{
         token,
         types::{OpaqueLoginFinishRequest, OpaqueLoginStartRequest},
     },
+    routes::paths,
 };
 use base64::Engine;
 use leptos::{ev::SubmitEvent, prelude::*};
-use leptos_router::hooks::use_navigate;
+use leptos_router::{components::A, hooks::use_navigate};
 use opaque_ke::{ClientLogin, ClientLoginFinishParameters, CredentialResponse};
 
 #[derive(Clone)]
@@ -196,6 +197,8 @@ fn format_error(err: &AppError) -> String {
 }
 
 /// Shows password input only when the owning form enables password sign-in.
+/// The recovery link follows the submit button so it never sits between the password
+/// and the action in keyboard order; it only navigates and carries no account data.
 #[component]
 fn PasswordFields(
     set_password: WriteSignal<String>,
@@ -227,6 +230,15 @@ fn PasswordFields(
         >
             "Continue with password"
         </Button>
+        <p>
+            <A
+                href={paths::FORGOT_PASSWORD}
+                {..}
+                class="inline-block py-3 text-sm font-medium text-slate-600 underline decoration-slate-300 underline-offset-4 transition hover:text-slate-900 cursor-pointer"
+            >
+                "Forgot password?"
+            </A>
+        </p>
     </div> }
 }
 

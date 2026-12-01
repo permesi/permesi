@@ -8,8 +8,34 @@ pub mod tls;
 
 /// Whole-operation persistence deadline for signup, verification and resend.
 pub(crate) const DEFAULT_REGISTRATION_TIMEOUT_MS: i64 = 1000;
-/// Lease budget exceeds the default network and finalization deadlines.
-pub(crate) const DEFAULT_EMAIL_LEASE_SECONDS: i64 = 60;
+
+/// Configure the explicit reset opt-in and its bounded lifetime and cooldown.
+fn with_password_reset_args(command: Command) -> Command {
+    command
+        .arg(
+            Arg::new("password-reset-enabled")
+                .long("password-reset-enabled")
+                .env("PERMESI_PASSWORD_RESET_ENABLED")
+                .default_value("false")
+                .num_args(0..=1)
+                .default_missing_value("true")
+                .value_parser(clap::value_parser!(bool)),
+        )
+        .arg(
+            Arg::new("password-reset-ttl-seconds")
+                .long("password-reset-ttl-seconds")
+                .env("PERMESI_PASSWORD_RESET_TTL_SECONDS")
+                .default_value("900")
+                .value_parser(clap::value_parser!(i64).range(60..=3600)),
+        )
+        .arg(
+            Arg::new("password-reset-cooldown-seconds")
+                .long("password-reset-cooldown-seconds")
+                .env("PERMESI_PASSWORD_RESET_COOLDOWN_SECONDS")
+                .default_value("60")
+                .value_parser(clap::value_parser!(i64).range(1..=600)),
+        )
+}
 
 /// Defines signup admission and explicit outbox/SMTP delivery without runtime environment reads.
 pub(crate) fn with_registration_args(mut command: clap::Command) -> clap::Command {
@@ -37,42 +63,61 @@ pub(crate) fn with_registration_args(mut command: clap::Command) -> clap::Comman
                 .value_parser(crate::api::handlers::auth::registration::parse_domain),
         );
     }
-    command = command.arg(
-        Arg::new("email-delivery")
-            .long("email-delivery")
-            .env("PERMESI_EMAIL_DELIVERY")
-            .default_value("outbox")
-            .value_parser(["outbox", "smtp"]),
-    );
     for (name, env) in [
         ("smtp-host", "PERMESI_SMTP_HOST"),
         ("smtp-from", "PERMESI_SMTP_FROM"),
-        ("smtp-username", "PERMESI_SMTP_USERNAME"),
-        ("smtp-password", "PERMESI_SMTP_PASSWORD"),
+        ("smtp-ca-pem-file", "PERMESI_SMTP_CA_PEM_FILE"),
     ] {
         command = command.arg(Arg::new(name).long(name).env(env).hide_env_values(true));
     }
-    command
+    with_password_reset_args(command)
+        .arg(email_metrics_arg())
+        .arg(
+            Arg::new("smtp-allow-local-plaintext")
+                .long("smtp-allow-local-plaintext")
+                .env("PERMESI_SMTP_ALLOW_LOCAL_PLAINTEXT")
+                .default_value("false")
+                .value_parser(clap::value_parser!(bool)),
+        )
+        .arg(
+            Arg::new("email-outbox-pending-cap")
+                .long("email-outbox-pending-cap")
+                .env("PERMESI_EMAIL_OUTBOX_PENDING_CAP")
+                .default_value("10000")
+                .value_parser(clap::value_parser!(i32).range(1..=20000)),
+        )
+        .arg(
+            Arg::new("email-outbox-retained-cap")
+                .long("email-outbox-retained-cap")
+                .env("PERMESI_EMAIL_OUTBOX_RETAINED_CAP")
+                .default_value("20000")
+                .value_parser(clap::value_parser!(i32).range(1..=20000)),
+        )
         .arg(
             Arg::new("smtp-port")
                 .long("smtp-port")
                 .env("PERMESI_SMTP_PORT")
-                .default_value("465")
                 .value_parser(clap::value_parser!(u16).range(1..)),
         )
         .arg(
             Arg::new("smtp-tls")
                 .long("smtp-tls")
                 .env("PERMESI_SMTP_TLS")
-                .default_value("implicit")
-                .value_parser(["implicit", "starttls"]),
+                .value_parser(["implicit", "starttls", "none"]),
+        )
+        .arg(
+            Arg::new("smtp-credential-source")
+                .long("smtp-credential-source")
+                .env("PERMESI_SMTP_CREDENTIAL_SOURCE")
+                .default_value("none")
+                .value_parser(["none", "openbao"]),
         )
         .arg(
             Arg::new("smtp-timeout-seconds")
                 .long("smtp-timeout-seconds")
                 .env("PERMESI_SMTP_TIMEOUT_SECONDS")
                 .default_value("10")
-                .value_parser(clap::value_parser!(u64).range(1..=60)),
+                .value_parser(clap::value_parser!(u64).range(1..=300)),
         )
         .arg(
             Arg::new("email-lease-seconds")
@@ -88,6 +133,18 @@ pub(crate) fn with_registration_args(mut command: clap::Command) -> clap::Comman
                 .default_value("1000")
                 .value_parser(clap::value_parser!(i64).range(1..=10000)),
         )
+}
+
+/// Offer an explicit private scrape socket without enabling it by default.
+fn email_metrics_arg() -> Arg {
+    Arg::new("email-metrics-addr")
+        .long("email-metrics-addr")
+        .env("PERMESI_EMAIL_METRICS_ADDR")
+        .help("Serve email metrics separately on loopback (off when unset, 127.0.0.1:9899 with a bare flag)")
+        .value_name("IP:PORT")
+        .num_args(0..=1)
+        .default_missing_value("127.0.0.1:9899")
+        .value_parser(clap::value_parser!(std::net::SocketAddr))
 }
 
 /// Default per-lock/per-statement deadline for shared OPAQUE exchange transactions.

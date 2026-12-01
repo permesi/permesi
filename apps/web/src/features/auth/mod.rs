@@ -6,6 +6,8 @@ pub(crate) mod client;
 
 mod guards;
 
+pub(crate) mod link_token;
+
 pub(crate) mod opaque;
 
 pub(crate) mod state;

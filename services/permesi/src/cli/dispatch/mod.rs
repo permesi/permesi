@@ -3,12 +3,43 @@
 //! This module parses validated CLI arguments and maps them to the appropriate
 //! action, such as starting the API server with its full configuration state.
 
+use crate::api::email_metrics::{EmailMetricsAddr, InvalidEmailMetricsAddr};
 use crate::cli::actions::{Action, server::Args};
 use crate::cli::commands::{admission, auth, database, openbao, tls};
 use anyhow::{Context, Result, anyhow};
 
 #[cfg(test)]
 mod native_tests;
+
+/// Map a supplied CLI or environment address into the private listener's validated type.
+fn email_metrics_addr(
+    matches: &clap::ArgMatches,
+) -> Result<Option<EmailMetricsAddr>, InvalidEmailMetricsAddr> {
+    matches
+        .get_one::<std::net::SocketAddr>("email-metrics-addr")
+        .copied()
+        .map(EmailMetricsAddr::try_from)
+        .transpose()
+}
+
+/// Validate the complete reset policy even if disabled; only explicit opt-in grants a window.
+fn password_reset_policy(
+    matches: &clap::ArgMatches,
+) -> Result<Option<crate::api::handlers::auth::ResetWindow>> {
+    let ttl = *matches
+        .get_one::<i64>("password-reset-ttl-seconds")
+        .context("missing reset TTL")?;
+    let cooldown = *matches
+        .get_one::<i64>("password-reset-cooldown-seconds")
+        .context("missing reset cooldown")?;
+    anyhow::ensure!(
+        (60..=3600).contains(&ttl) && (1..=600).contains(&cooldown) && cooldown < ttl,
+        "invalid password reset cooldown or TTL"
+    );
+    Ok(matches
+        .get_flag("password-reset-enabled")
+        .then_some(crate::api::handlers::auth::ResetWindow { ttl, cooldown }))
+}
 
 /// Normalize an OpenBao mount path received from CLI/env.
 ///
@@ -43,8 +74,9 @@ fn passkey_config(
     options: &auth::Options,
 ) -> Result<crate::webauthn::PasskeyConfig> {
     // Revalidate clap settings and resolve implicit RP/origin defaults from trusted auth configuration.
-    let base_auth = crate::api::handlers::auth::AuthConfig::new(options.frontend_base_url.clone())
-        .with_cors_allowed_origins(options.cors_allowed_origins.clone());
+    let base_auth =
+        crate::api::handlers::auth::AuthConfig::from_frontend(options.frontend_urls.clone())
+            .with_cors_allowed_origins(options.cors_allowed_origins.clone());
     crate::webauthn::PasskeyConfig::new(
         matches
             .get_one::<String>("passkeys-rp-id")
@@ -367,7 +399,6 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
     let passkeys = passkey_config(matches, &auth_opts)?;
     let mfa_challenge_max_attempts = mfa_challenge_limit(matches)?;
     let tls_opts = tls::Options::parse(matches)?;
-    let socket_path = matches.get_one::<String>("socket-path").cloned();
 
     let db_pool = database::parse(matches)?;
     let database = database::connection_target(matches, &dsn)?;
@@ -376,6 +407,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
     let tenant_mutations = tenant_mutation_policy(matches)?;
 
     let registration = crate::api::handlers::auth::registration::Policy::from_matches(matches)?;
+    auth_opts.check_mail_bounds()?;
     let email_delivery = crate::api::email::DeliveryConfig::from_matches(matches)?;
     let (admission_refresh, admission_max_age) = admission_timing(matches)?;
     let admission_iat_leeway = admission_iat_leeway(matches)?;
@@ -385,8 +417,9 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
 
         registration,
         email_delivery,
+        email_metrics_addr: email_metrics_addr(matches)?,
         port,
-        socket_path,
+        socket_path: matches.get_one::<String>("socket-path").cloned(),
         dsn,
         database,
         db_pool,
@@ -405,14 +438,14 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         admission_issuer: admission_opts.issuer,
         admission_audience: admission_opts.audience,
         tls_pem_bundle: tls_opts.map(|o| o.pem_bundle),
-        frontend_base_url: auth_opts.frontend_base_url,
+        frontend_urls: auth_opts.frontend_urls,
         cors_allowed_origins: auth_opts.cors_allowed_origins,
         email_token_ttl_seconds: auth_opts.email_token_ttl_seconds,
         email_resend_cooldown_seconds: auth_opts.email_resend_cooldown_seconds,
+        password_reset: password_reset_policy(matches)?,
         session_ttl_seconds: auth_opts.session_ttl_seconds,
         email_outbox_poll_seconds: auth_opts.email_outbox.poll_seconds,
         email_outbox_batch_size: auth_opts.email_outbox.batch_size,
-        email_outbox_max_attempts: auth_opts.email_outbox.max_attempts,
         email_outbox_backoff_base_seconds: auth_opts.email_outbox.backoff_base_seconds,
         email_outbox_backoff_max_seconds: auth_opts.email_outbox.backoff_max_seconds,
         passkeys,
@@ -437,15 +470,147 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
 }
 
 #[cfg(test)]
+fn smtp_fixture_command() -> clap::Command {
+    crate::cli::commands::new()
+        .mut_arg("smtp-host", |a| {
+            a.env(None::<&str>).default_value("127.0.0.1")
+        })
+        .mut_arg("smtp-port", |a| a.env(None::<&str>).default_value("465"))
+        .mut_arg("smtp-from", |a| {
+            a.env(None::<&str>).default_value("fixture@permesi.test")
+        })
+        .mut_arg("smtp-tls", |a| {
+            a.env(None::<&str>).default_value("implicit")
+        })
+        .mut_arg("smtp-credential-source", |a| a.env(None::<&str>))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn email_metrics_dispatch_is_opt_in_and_loopback_only() -> Result<()> {
+        let command = smtp_fixture_command()
+            .mut_arg("email-metrics-addr", |arg| arg.env(None::<&str>))
+            .mut_arg("tls-pem-bundle", |arg| arg.env(None::<&str>));
+        let base = [
+            "permesi",
+            "--dsn",
+            "postgres://localhost/app",
+            "--socket-path",
+            "/tmp/permesi-dispatch-only.sock",
+            "--openbao-url",
+            "/tmp/permesi-dispatch-only-agent.sock",
+        ];
+        for (option, value) in [
+            (vec![], None),
+            (vec!["--email-metrics-addr"], Some("127.0.0.1:9899")),
+            (
+                vec!["--email-metrics-addr", "127.0.0.1:9900"],
+                Some("127.0.0.1:9900"),
+            ),
+            (
+                vec!["--email-metrics-addr", "[::1]:9900"],
+                Some("[::1]:9900"),
+            ),
+        ] {
+            let matches = command
+                .clone()
+                .try_get_matches_from(base.into_iter().chain(option))?;
+            let Action::Server(args) = handler(&matches)?;
+            let expected = value
+                .map(str::parse::<std::net::SocketAddr>)
+                .transpose()?
+                .map(crate::api::email_metrics::EmailMetricsAddr::try_from)
+                .transpose()?;
+            assert_eq!(args.email_metrics_addr, expected);
+        }
+        for rejected in ["0.0.0.0:9899", "[::]:9899", "127.0.0.1:0", "[::1]:0"] {
+            let matches = command
+                .clone()
+                .try_get_matches_from(base.into_iter().chain(["--email-metrics-addr", rejected]))?;
+            assert!(handler(&matches).is_err(), "accepted {rejected}");
+        }
+        assert!(
+            command
+                .try_get_matches_from(
+                    base.into_iter()
+                        .chain(["--email-metrics-addr", "localhost:9899"]),
+                )
+                .is_err()
+        );
+        Ok(())
+    }
+
+    /// Operators cannot combine the workload's SMTP credentials with even valid local plaintext.
+    #[test]
+    fn smtp_credentials_require_tls_in_dispatch() -> Result<()> {
+        let base = [
+            "permesi",
+            "--dsn",
+            "postgres://localhost/app",
+            "--tls-pem-bundle",
+            "bundle",
+            "--openbao-url",
+            "https://openbao:8200",
+            "--openbao-role-id",
+            "role",
+            "--openbao-secret-id",
+            "secret",
+            "--signup-mode",
+            "restricted",
+            "--signup-allowed-domain",
+            "permesi.test",
+            "--signup-development-domain",
+            "permesi.test",
+            "--smtp-allow-local-plaintext",
+            "true",
+        ];
+        let command = smtp_fixture_command();
+        let default = command
+            .clone()
+            .try_get_matches_from(base.into_iter().chain(["--smtp-tls", "none"]))?;
+        assert_eq!(
+            default
+                .get_one::<String>("smtp-credential-source")
+                .map(String::as_str),
+            Some("none")
+        );
+        handler(&default)?;
+
+        for tls in ["implicit", "starttls", "none"] {
+            let matches = command
+                .clone()
+                .try_get_matches_from(base.into_iter().chain([
+                    "--smtp-tls",
+                    tls,
+                    "--smtp-credential-source",
+                    "openbao",
+                ]))?;
+            if tls == "none" {
+                let result = handler(&matches);
+                assert!(
+                    matches!(result, Err(error) if error.to_string() == "SMTP credentials require TLS")
+                );
+            } else {
+                handler(&matches)?;
+            }
+        }
+        assert!(
+            command
+                .try_get_matches_from(base.into_iter().chain(["--smtp-credential-source", "env"]))
+                .is_err()
+        );
+        Ok(())
+    }
 
     /// With a request timeout at or below the token endpoint's deadline the generic
     /// timeout answered first, without the OAuth error format or its cache headers.
     #[test]
     fn request_timeout_must_exceed_the_token_endpoint_deadline() {
         let start = |extra: &[&str]| {
-            let matches = crate::cli::commands::new().try_get_matches_from(
+            let matches = smtp_fixture_command().try_get_matches_from(
                 [
                     "permesi",
                     "--tls-pem-bundle",
@@ -573,7 +738,7 @@ mod tests {
     #[test]
     fn opt_out_variables_are_read_by_value_not_by_presence() {
         let start = || {
-            crate::cli::commands::new()
+            smtp_fixture_command()
                 .try_get_matches_from([
                     "permesi",
                     "--tls-pem-bundle",
@@ -625,7 +790,7 @@ mod tests {
         const OPENBAO_NOTICE: &str = "--openbao-allow-insecure-http";
         const DATABASE_NOTICE: &str = "--db-allow-unverified-tls";
         let start = |openbao: &str, dsn: &str| {
-            let matches = crate::cli::commands::new().try_get_matches_from([
+            let matches = smtp_fixture_command().try_get_matches_from([
                 "permesi",
                 "--tls-pem-bundle",
                 "bundle",
@@ -677,7 +842,7 @@ mod tests {
     #[test]
     fn startup_refuses_clear_text_openbao_and_unverified_database_connections() {
         fn start(openbao: &str, dsn: &str, extra: &[&str]) -> Result<(), String> {
-            let matches = crate::cli::commands::new()
+            let matches = smtp_fixture_command()
                 .try_get_matches_from(
                     [
                         "permesi",
@@ -793,14 +958,14 @@ mod tests {
         ];
         for value in ["0", "21"] {
             assert!(
-                crate::cli::commands::new()
+                smtp_fixture_command()
                     .try_get_matches_from(
                         base.into_iter()
                             .chain(["--mfa-challenge-max-attempts", value])
                     )
                     .is_err()
             );
-            let matches = crate::cli::commands::new()
+            let matches = smtp_fixture_command()
                 .mut_arg("mfa-challenge-max-attempts", |arg| {
                     arg.value_parser(clap::value_parser!(i32))
                 })
@@ -837,11 +1002,11 @@ mod tests {
                     let Action::Server(args) = handler(matches)?;
                     Ok(args.admission_iat_leeway)
                 };
-                let matches = crate::cli::commands::new().try_get_matches_from(base)?;
+                let matches = smtp_fixture_command().try_get_matches_from(base)?;
                 assert_eq!(admission_iat_leeway(&matches)?, 5);
                 assert_eq!(dispatched(&matches)?, 5);
                 for (value, expected) in [("0", 0), ("7", 7), ("30", 30)] {
-                    let matches = crate::cli::commands::new().try_get_matches_from(
+                    let matches = smtp_fixture_command().try_get_matches_from(
                         base.into_iter()
                             .chain(["--admission-iat-leeway-seconds", value]),
                     )?;
@@ -850,7 +1015,7 @@ mod tests {
                 }
                 for value in ["-1", "31", "60", "abc"] {
                     assert!(
-                        crate::cli::commands::new()
+                        smtp_fixture_command()
                             .try_get_matches_from(
                                 base.into_iter()
                                     .chain(["--admission-iat-leeway-seconds", value])
@@ -860,7 +1025,7 @@ mod tests {
                     );
                 }
                 for value in ["-1", "31"] {
-                    let matches = crate::cli::commands::new()
+                    let matches = smtp_fixture_command()
                         .mut_arg("admission-iat-leeway-seconds", |arg| {
                             arg.value_parser(clap::value_parser!(i64))
                                 .allow_negative_numbers(true)
@@ -912,13 +1077,9 @@ mod tests {
                         "--tenant-mutation-timeout-ms",
                         total,
                     ]);
-                    assert!(
-                        crate::cli::commands::new()
-                            .try_get_matches_from(args)
-                            .is_err()
-                    );
+                    assert!(smtp_fixture_command().try_get_matches_from(args).is_err());
                     // Programmatic matches can bypass clap's range validators; dispatch cannot.
-                    let matches = crate::cli::commands::new()
+                    let matches = smtp_fixture_command()
                         .mut_arg("tenant-lock-timeout-ms", |arg| {
                             arg.value_parser(clap::value_parser!(i64))
                         })
@@ -934,7 +1095,7 @@ mod tests {
                     assert!(handler(&matches).is_err());
                 }
                 let matches =
-                    crate::cli::commands::new().try_get_matches_from(base.into_iter().chain([
+                    smtp_fixture_command().try_get_matches_from(base.into_iter().chain([
                         "--tenant-lock-timeout-ms",
                         "1000",
                         "--tenant-mutation-timeout-ms",
@@ -943,12 +1104,8 @@ mod tests {
                 assert!(handler(&matches).is_err());
                 for attempts in ["0", "129"] {
                     let args = base.into_iter().chain(["--tenant-slug-attempts", attempts]);
-                    assert!(
-                        crate::cli::commands::new()
-                            .try_get_matches_from(args)
-                            .is_err()
-                    );
-                    let matches = crate::cli::commands::new()
+                    assert!(smtp_fixture_command().try_get_matches_from(args).is_err());
+                    let matches = smtp_fixture_command()
                         .mut_arg("tenant-slug-attempts", |arg| {
                             arg.value_parser(clap::value_parser!(u16))
                         })
@@ -957,7 +1114,7 @@ mod tests {
                         )?;
                     assert!(handler(&matches).is_err());
                 }
-                let matches = crate::cli::commands::new().try_get_matches_from(base)?;
+                let matches = smtp_fixture_command().try_get_matches_from(base)?;
                 assert!(handler(&matches).is_ok());
                 Ok(())
             },
@@ -966,7 +1123,7 @@ mod tests {
 
     #[test]
     fn openbao_mounts_are_normalized_in_dispatch() {
-        let command = crate::cli::commands::new();
+        let command = smtp_fixture_command();
         let matches = command.get_matches_from(vec![
             "permesi",
             "--dsn",
@@ -995,7 +1152,7 @@ mod tests {
 
     #[test]
     fn empty_transit_mount_is_rejected() {
-        let command = crate::cli::commands::new();
+        let command = smtp_fixture_command();
         let matches = command.get_matches_from(vec![
             "permesi",
             "--dsn",

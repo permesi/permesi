@@ -13,6 +13,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::time::Duration;
+use test_support::mailpit::{self, MailpitCapture};
 use uuid::Uuid;
 
 pub const POSTGRES_IMAGE: &str = "docker.io/library/postgres:19.0";
@@ -40,6 +41,8 @@ pub struct Infrastructure {
     pub openbao_url: String,
     pub permesi_role: AppRole,
     pub genesis_role: AppRole,
+    pub mail: MailpitCapture,
+    pub smtp_port: u16,
 }
 
 impl Infrastructure {
@@ -55,22 +58,48 @@ impl Infrastructure {
             "postgres.env",
             format!("POSTGRES_PASSWORD={password}\n").as_bytes(),
         )?;
-        let (postgres_name, pg_port) = engine
-            .container("postgres", POSTGRES_IMAGE, &postgres_env, 5432)
+        let (postgres_name, pg_ports) = engine
+            .container("postgres", POSTGRES_IMAGE, &postgres_env, &[5432])
             .await?;
         let openbao_env = files.write(
             "openbao.env",
             format!("BAO_DEV_ROOT_TOKEN_ID={root_token}\nBAO_DEV_LISTEN_ADDRESS=0.0.0.0:8200\n")
                 .as_bytes(),
         )?;
-        let (_, openbao_port) = engine
-            .container("openbao", OPENBAO_IMAGE, &openbao_env, 8200)
+        let (_, openbao_ports) = engine
+            .container("openbao", OPENBAO_IMAGE, &openbao_env, &[8200])
             .await?;
+        let ([pg_port], [openbao_port]) = (pg_ports.as_slice(), openbao_ports.as_slice()) else {
+            return Err(Failure::infrastructure(
+                "Missing database or OpenBao listener.",
+            ));
+        };
+        let mail_env = files.write(
+            "mailpit.env",
+            mailpit::OPTIONS
+                .map(|(key, value)| format!("{key}={value}\n"))
+                .concat()
+                .as_bytes(),
+        )?;
+        let (_, mail_ports) = engine
+            .container(
+                "mailpit",
+                &mailpit::image_ref(),
+                &mail_env,
+                &[mailpit::SMTP_PORT, mailpit::API_PORT],
+            )
+            .await?;
+        let [smtp_port, mail_port] = mail_ports.as_slice() else {
+            return Err(Failure::infrastructure("Missing private mail listeners."));
+        };
+        let mail = MailpitCapture::connect(*mail_port)
+            .await
+            .safe("Mail capture did not become ready.")?;
         let genesis_admin =
             format!("postgres://postgres:{password}@127.0.0.1:{pg_port}/postgres?sslmode=disable");
         let mut connection = wait_postgres(&genesis_admin, ready_seconds).await?;
         let (genesis_password, openbao_password) =
-            bootstrap_service_schemas(&mut connection, &password, pg_port).await?;
+            bootstrap_service_schemas(&mut connection, &password, *pg_port).await?;
         let admin_dsn =
             format!("postgres://postgres:{password}@127.0.0.1:{pg_port}/permesi?sslmode=disable");
         let pool = PgPool::connect(&admin_dsn)
@@ -108,6 +137,8 @@ impl Infrastructure {
             openbao_url: format!("{openbao_base}/v1/auth/approle/login"),
             permesi_role,
             genesis_role,
+            mail,
+            smtp_port: *smtp_port,
         })
     }
 
@@ -340,6 +371,11 @@ impl OpenBao {
             json!({"data":{"opaque_server_seed":random()?, "mfa_recovery_pepper":random()?}}),
         )
         .await?;
+        self.post(
+            "secret/permesi/data/email-outbox",
+            json!({"data":{"active_kid":"scenario","keys":{"scenario":random()?}}}),
+        )
+        .await?;
         self.database("genesis", postgres_name, "genesis", "openbao_genesis", password, json!([
             "CREATE ROLE \"{{name}}\" WITH LOGIN PASSWORD '{{password}}' VALID UNTIL '{{expiration}}';",
             "GRANT genesis_runtime TO \"{{name}}\";"
@@ -348,7 +384,7 @@ impl OpenBao {
             "CREATE ROLE \"{{name}}\" WITH LOGIN PASSWORD '{{password}}' VALID UNTIL '{{expiration}}';", "GRANT permesi_runtime TO \"{{name}}\";"
         ])).await?;
         let genesis_role = self.role("genesis", "path \"transit/genesis/keys/genesis-signing\" { capabilities=[\"read\"] }\npath \"transit/genesis/sign/genesis-signing\" { capabilities=[\"update\"] }").await?;
-        let permesi_role = self.role("permesi", "path \"secret/permesi/data/admission-authority\" { capabilities=[\"read\"] }\npath \"secret/permesi/data/config\" { capabilities=[\"read\"] }\npath \"transit/permesi/keys/oidc-signing\" { capabilities=[\"read\"] }\npath \"transit/permesi/sign/oidc-signing\" { capabilities=[\"update\"] }\npath \"transit/permesi/datakey/plaintext/totp\" { capabilities=[\"update\"] }\npath \"transit/permesi/decrypt/totp\" { capabilities=[\"update\"] }").await?;
+        let permesi_role = self.role("permesi", "path \"secret/permesi/data/admission-authority\" { capabilities=[\"read\"] }\npath \"secret/permesi/data/config\" { capabilities=[\"read\"] }\npath \"secret/permesi/data/email-outbox\" { capabilities=[\"read\"] }\npath \"transit/permesi/keys/oidc-signing\" { capabilities=[\"read\"] }\npath \"transit/permesi/sign/oidc-signing\" { capabilities=[\"update\"] }\npath \"transit/permesi/datakey/plaintext/totp\" { capabilities=[\"update\"] }\npath \"transit/permesi/decrypt/totp\" { capabilities=[\"update\"] }").await?;
         Ok((genesis_role, permesi_role))
     }
 

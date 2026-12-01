@@ -1,4 +1,8 @@
-use clap::{Arg, ArgMatches, Command};
+use clap::{
+    Arg, ArgMatches, Command,
+    builder::{StringValueParser, TypedValueParser},
+};
+use url::Url;
 
 pub const ARG_FRONTEND_BASE_URL: &str = "frontend-base-url";
 pub const ARG_CORS_ALLOWED_ORIGINS: &str = "cors-allowed-origins";
@@ -8,7 +12,6 @@ pub const ARG_SESSION_TTL: &str = "session-ttl-seconds";
 
 pub const ARG_EMAIL_OUTBOX_POLL: &str = "email-outbox-poll-seconds";
 pub const ARG_EMAIL_OUTBOX_BATCH: &str = "email-outbox-batch-size";
-pub const ARG_EMAIL_OUTBOX_MAX_ATTEMPTS: &str = "email-outbox-max-attempts";
 pub const ARG_EMAIL_OUTBOX_BACKOFF_BASE: &str = "email-outbox-backoff-base-seconds";
 pub const ARG_EMAIL_OUTBOX_BACKOFF_MAX: &str = "email-outbox-backoff-max-seconds";
 
@@ -26,11 +29,68 @@ pub const ARG_PLATFORM_ADMIN_TTL: &str = "platform-admin-ttl-seconds";
 pub const PLATFORM_ADMIN_TTL_RANGE: std::ops::RangeInclusive<i64> = 1..=46_800;
 pub const ARG_PLATFORM_RECENT_AUTH: &str = "platform-recent-auth-seconds";
 
+/// Trusted frontend origin and the separately validated base for email links.
+#[derive(Debug, Clone)]
+pub struct FrontendUrls {
+    mail_base: String,
+    origin: String,
+    host: String,
+}
+
+impl FrontendUrls {
+    /// Validate the raw prefix before URL parsing could normalize it away.
+    pub(crate) fn parse(value: String) -> anyhow::Result<Self> {
+        const ORIGIN_ERROR: &str = "frontend base must start with an exact canonical HTTPS origin";
+        let authority_and_path = value
+            .strip_prefix("https://")
+            .ok_or_else(|| anyhow::anyhow!(ORIGIN_ERROR))?;
+        let mut authority = authority_and_path;
+        if let Some((raw_authority, path)) = authority_and_path.split_once('/') {
+            anyhow::ensure!(
+                path.split('/').all(|segment| {
+                    !matches!(segment, "" | "." | "..")
+                        && segment
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte))
+                }),
+                "frontend base path must have nonempty unreserved segments without a trailing slash"
+            );
+            authority = raw_authority;
+        }
+        let parsed = Url::parse(&format!("https://{authority}"))
+            .map_err(|_| anyhow::anyhow!(ORIGIN_ERROR))?;
+        let origin = parsed.origin().ascii_serialization();
+        anyhow::ensure!(
+            origin.strip_prefix("https://") == Some(authority),
+            ORIGIN_ERROR
+        );
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| anyhow::anyhow!(ORIGIN_ERROR))?;
+        Ok(Self {
+            mail_base: value,
+            origin,
+            host: host.to_owned(),
+        })
+    }
+
+    pub(crate) fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    pub(crate) fn host(&self) -> &str {
+        &self.host
+    }
+
+    pub(crate) fn mail_base(&self) -> &str {
+        &self.mail_base
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct EmailOutboxOptions {
     pub poll_seconds: u64,
     pub batch_size: usize,
-    pub max_attempts: u32,
     pub backoff_base_seconds: u64,
     pub backoff_max_seconds: u64,
 }
@@ -57,7 +117,7 @@ pub struct AdminOptions {
 
 #[derive(Debug, Clone)]
 pub struct Options {
-    pub frontend_base_url: String,
+    pub frontend_urls: FrontendUrls,
     pub cors_allowed_origins: Vec<String>,
     pub email_token_ttl_seconds: i64,
     pub email_resend_cooldown_seconds: i64,
@@ -70,13 +130,23 @@ pub struct Options {
 }
 
 impl Options {
+    /// Require compatible cooldown, TTL and retry windows across the independently parsed flags.
+    pub(crate) fn check_mail_bounds(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.email_resend_cooldown_seconds < self.email_token_ttl_seconds
+                && self.email_outbox.backoff_base_seconds <= self.email_outbox.backoff_max_seconds
+                && (1..=100).contains(&self.email_outbox.batch_size),
+            "invalid email cooldown, backoff or batch policy"
+        );
+        Ok(())
+    }
     /// Parse auth arguments from matches.
     ///
     /// # Errors
-    /// Returns an error if required arguments are missing.
+    /// Returns an error if the dispatch matches do not contain a validated frontend base.
     pub fn parse(matches: &ArgMatches) -> anyhow::Result<Self> {
-        let frontend_base_url = matches
-            .get_one::<String>(ARG_FRONTEND_BASE_URL)
+        let frontend_urls = matches
+            .try_get_one::<FrontendUrls>(ARG_FRONTEND_BASE_URL)?
             .cloned()
             .ok_or_else(|| {
                 anyhow::anyhow!("missing required argument: --{ARG_FRONTEND_BASE_URL}")
@@ -92,7 +162,7 @@ impl Options {
             });
 
         Ok(Self {
-            frontend_base_url,
+            frontend_urls,
             cors_allowed_origins,
             email_token_ttl_seconds: matches
                 .get_one::<i64>(ARG_EMAIL_TOKEN_TTL)
@@ -115,10 +185,6 @@ impl Options {
                     .get_one::<usize>(ARG_EMAIL_OUTBOX_BATCH)
                     .copied()
                     .unwrap_or(10),
-                max_attempts: matches
-                    .get_one::<u32>(ARG_EMAIL_OUTBOX_MAX_ATTEMPTS)
-                    .copied()
-                    .unwrap_or(5),
                 backoff_base_seconds: matches
                     .get_one::<u64>(ARG_EMAIL_OUTBOX_BACKOFF_BASE)
                     .copied()
@@ -206,9 +272,10 @@ fn with_auth_email_args(command: Command) -> Command {
         .arg(
             Arg::new(ARG_FRONTEND_BASE_URL)
                 .long(ARG_FRONTEND_BASE_URL)
-                .help("Frontend base URL used for verification links")
+                .help("Exact HTTPS frontend origin with an optional slash-separated mail-link prefix (unreserved characters, no trailing slash)")
                 .env("PERMESI_FRONTEND_BASE_URL")
-                .default_value("https://permesi.dev"),
+                .default_value("https://permesi.dev")
+                .value_parser(StringValueParser::new().try_map(FrontendUrls::parse)),
         )
         .arg(
             Arg::new(ARG_CORS_ALLOWED_ORIGINS)
@@ -222,7 +289,7 @@ fn with_auth_email_args(command: Command) -> Command {
                 .help("Email verification token TTL in seconds")
                 .env("PERMESI_EMAIL_TOKEN_TTL_SECONDS")
                 .default_value("1800")
-                .value_parser(clap::value_parser!(i64)),
+                .value_parser(clap::value_parser!(i64).range(60..=86400)),
         )
         .arg(
             Arg::new(ARG_EMAIL_RESEND_COOLDOWN)
@@ -230,7 +297,7 @@ fn with_auth_email_args(command: Command) -> Command {
                 .help("Cooldown before resending verification emails")
                 .env("PERMESI_EMAIL_RESEND_COOLDOWN_SECONDS")
                 .default_value("60")
-                .value_parser(clap::value_parser!(i64)),
+                .value_parser(clap::value_parser!(i64).range(1..=3600)),
         )
         .arg(
             Arg::new(ARG_SESSION_TTL)
@@ -250,7 +317,7 @@ fn with_auth_outbox_args(command: Command) -> Command {
                 .help("Email outbox poll interval in seconds")
                 .env("PERMESI_EMAIL_OUTBOX_POLL_SECONDS")
                 .default_value("5")
-                .value_parser(clap::value_parser!(u64)),
+                .value_parser(clap::value_parser!(u64).range(1..=30)),
         )
         .arg(
             Arg::new(ARG_EMAIL_OUTBOX_BATCH)
@@ -261,20 +328,12 @@ fn with_auth_outbox_args(command: Command) -> Command {
                 .value_parser(clap::value_parser!(usize)),
         )
         .arg(
-            Arg::new(ARG_EMAIL_OUTBOX_MAX_ATTEMPTS)
-                .long(ARG_EMAIL_OUTBOX_MAX_ATTEMPTS)
-                .help("Max attempts before marking an email as failed")
-                .env("PERMESI_EMAIL_OUTBOX_MAX_ATTEMPTS")
-                .default_value("5")
-                .value_parser(clap::value_parser!(u32)),
-        )
-        .arg(
             Arg::new(ARG_EMAIL_OUTBOX_BACKOFF_BASE)
                 .long(ARG_EMAIL_OUTBOX_BACKOFF_BASE)
                 .help("Base delay for email outbox retry backoff")
                 .env("PERMESI_EMAIL_OUTBOX_BACKOFF_BASE_SECONDS")
                 .default_value("5")
-                .value_parser(clap::value_parser!(u64)),
+                .value_parser(clap::value_parser!(u64).range(1..=60)),
         )
         .arg(
             Arg::new(ARG_EMAIL_OUTBOX_BACKOFF_MAX)
@@ -282,7 +341,7 @@ fn with_auth_outbox_args(command: Command) -> Command {
                 .help("Max delay for email outbox retry backoff")
                 .env("PERMESI_EMAIL_OUTBOX_BACKOFF_MAX_SECONDS")
                 .default_value("300")
-                .value_parser(clap::value_parser!(u64)),
+                .value_parser(clap::value_parser!(u64).range(1..=300)),
         )
 }
 
@@ -503,7 +562,6 @@ mod tests {
             ARG_SESSION_TTL,
             ARG_EMAIL_OUTBOX_POLL,
             ARG_EMAIL_OUTBOX_BATCH,
-            ARG_EMAIL_OUTBOX_MAX_ATTEMPTS,
             ARG_EMAIL_OUTBOX_BACKOFF_BASE,
             ARG_EMAIL_OUTBOX_BACKOFF_MAX,
             ARG_OPAQUE_SERVER_ID,

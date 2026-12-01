@@ -62,13 +62,6 @@ impl Policy {
             "allowed domains require restricted signup"
         );
         ensure!(
-            development.is_empty()
-                || matches
-                    .get_one::<String>("email-delivery")
-                    .is_some_and(|v| v == "outbox"),
-            "development domains require outbox delivery"
-        );
-        ensure!(
             development.iter().all(|v| reserved(v)),
             "development exceptions must be reserved domains"
         );
@@ -98,10 +91,22 @@ impl Policy {
         let Ok(domain) = parse_domain(domain) else {
             return false;
         };
-        if reserved(&domain) && !self.development.contains(&domain) {
+        if !self.permits_delivery_domain(&domain) {
             return false;
         }
         self.mode == Mode::Public || self.allowed.contains(&domain)
+    }
+
+    /// Restricts a capture sandbox to exactly its listed domains; production denies reserved namespaces.
+    pub(crate) fn permits_delivery_domain(&self, domain: &str) -> bool {
+        if self.development.is_empty() {
+            !reserved(domain)
+        } else {
+            self.development.iter().any(|d| d == domain)
+        }
+    }
+    pub(crate) fn sandbox(&self) -> bool {
+        !self.development.is_empty()
     }
 
     /// Explicit local-test policy; production construction never installs exceptions implicitly.
@@ -231,15 +236,26 @@ mod configuration_tests {
         assert!(restricted.permits("a@permesi.dev"));
         assert!(!restricted.permits("a@sub.permesi.dev"));
         assert!(!restricted.permits("a@permesi.dev.attacker.tld"));
-        assert!(
-            parse(&[
-                "test",
-                "--signup-development-domain",
-                "example.com",
-                "--email-delivery",
-                "smtp"
-            ])
-            .is_err()
+        let retired = crate::cli::commands::auth::with_args(clap::Command::new("test"))
+            .mut_args(|arg| arg.env(None::<&str>));
+        retired.clone().try_get_matches_from([
+            "test",
+            "--signup-development-domain",
+            "example.com",
+        ])?;
+        assert_eq!(
+            retired
+                .try_get_matches_from([
+                    "test",
+                    "--signup-development-domain",
+                    "example.com",
+                    "--email-delivery",
+                    "smtp",
+                ])
+                .err()
+                .context("retired delivery accepted")?
+                .kind(),
+            clap::error::ErrorKind::UnknownArgument
         );
         assert!(parse(&["test", "--signup-development-domain", "permesi.dev"]).is_err());
         let development = parse(&["test", "--signup-development-domain", "example.com"])?;

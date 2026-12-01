@@ -1,4 +1,8 @@
-use crate::{api, cli::globals::GlobalArgs, openbao};
+use crate::{
+    api,
+    cli::{commands::auth::FrontendUrls, globals::GlobalArgs},
+    openbao,
+};
 use anyhow::{Context, Result, anyhow};
 use secrecy::{ExposeSecret, SecretString};
 use service_utils::database::PoolConfig;
@@ -12,6 +16,7 @@ pub struct Args {
 
     pub registration: crate::api::handlers::auth::registration::Policy,
     pub email_delivery: api::email::DeliveryConfig,
+    pub(crate) email_metrics_addr: Option<api::email_metrics::EmailMetricsAddr>,
     pub auth_operations: crate::api::handlers::auth::operations::OperationsConfig,
     pub port: u16,
     pub socket_path: Option<String>,
@@ -34,14 +39,14 @@ pub struct Args {
     pub admission_issuer: Option<String>,
     pub admission_audience: Option<String>,
     pub tls_pem_bundle: Option<String>,
-    pub frontend_base_url: String,
+    pub frontend_urls: FrontendUrls,
     pub cors_allowed_origins: Vec<String>,
     pub email_token_ttl_seconds: i64,
     pub email_resend_cooldown_seconds: i64,
+    pub password_reset: Option<api::handlers::auth::ResetWindow>,
     pub session_ttl_seconds: i64,
     pub email_outbox_poll_seconds: u64,
     pub email_outbox_batch_size: usize,
-    pub email_outbox_max_attempts: u32,
     pub email_outbox_backoff_base_seconds: u64,
     pub email_outbox_backoff_max_seconds: u64,
     pub passkeys: crate::webauthn::PasskeyConfig,
@@ -183,26 +188,28 @@ fn start_admission_verifier(
 }
 
 fn build_app_config(args: &Args, openbao_addr: String) -> api::AppConfig {
-    let auth_config = api::handlers::auth::AuthConfig::new(args.frontend_base_url.clone())
-        .with_registration(args.registration.clone())
-        .with_operations(args.auth_operations.clone())
-        .with_cors_allowed_origins(args.cors_allowed_origins.clone())
-        .with_email_token_ttl_seconds(args.email_token_ttl_seconds)
-        .with_resend_cooldown_seconds(args.email_resend_cooldown_seconds)
-        .with_session_ttl_seconds(args.session_ttl_seconds)
-        .with_passkeys(args.passkeys.clone())
-        .with_mfa_challenge_max_attempts(args.mfa_challenge_max_attempts)
-        .with_mfa_required(args.mfa_required)
-        .with_opaque_server_id(args.opaque_server_id.clone())
-        .with_opaque_login_ttl_seconds(args.opaque_login_ttl_seconds)
-        .with_opaque_exchange_timeout_ms(args.opaque_exchange_timeout_ms)
-        .with_auth_max_pending_states(args.auth_max_pending_states)
-        .with_rate_limit(
-            args.auth_rate_limit_window_seconds,
-            args.auth_rate_limit_ip_attempts,
-            args.auth_rate_limit_account_attempts,
-        );
+    let mut auth_config =
+        api::handlers::auth::AuthConfig::from_frontend(args.frontend_urls.clone())
+            .with_registration(args.registration.clone())
+            .with_operations(args.auth_operations.clone())
+            .with_cors_allowed_origins(args.cors_allowed_origins.clone())
+            .with_email_token_ttl_seconds(args.email_token_ttl_seconds)
+            .with_resend_cooldown_seconds(args.email_resend_cooldown_seconds)
+            .with_session_ttl_seconds(args.session_ttl_seconds)
+            .with_passkeys(args.passkeys.clone())
+            .with_mfa_challenge_max_attempts(args.mfa_challenge_max_attempts)
+            .with_mfa_required(args.mfa_required)
+            .with_opaque_server_id(args.opaque_server_id.clone())
+            .with_opaque_login_ttl_seconds(args.opaque_login_ttl_seconds)
+            .with_opaque_exchange_timeout_ms(args.opaque_exchange_timeout_ms)
+            .with_auth_max_pending_states(args.auth_max_pending_states)
+            .with_rate_limit(
+                args.auth_rate_limit_window_seconds,
+                args.auth_rate_limit_ip_attempts,
+                args.auth_rate_limit_account_attempts,
+            );
 
+    auth_config.password_reset = args.password_reset;
     let admin_config = api::handlers::auth::AdminConfig::new(openbao_addr)
         .with_openbao_policy("permesi-operators".to_string())
         .with_admin_ttl_seconds(args.platform_admin_ttl_seconds)
@@ -211,7 +218,6 @@ fn build_app_config(args: &Args, openbao_addr: String) -> api::AppConfig {
     let email_config = api::email::EmailWorkerConfig::new()
         .with_poll_interval_seconds(args.email_outbox_poll_seconds)
         .with_batch_size(args.email_outbox_batch_size)
-        .with_max_attempts(args.email_outbox_max_attempts)
         .with_backoff_base_seconds(args.email_outbox_backoff_base_seconds)
         .with_backoff_max_seconds(args.email_outbox_backoff_max_seconds);
 
@@ -227,6 +233,7 @@ fn build_app_config(args: &Args, openbao_addr: String) -> api::AppConfig {
         admin: admin_config,
         email: email_config,
         email_delivery: args.email_delivery.clone(),
+        email_metrics_addr: args.email_metrics_addr,
         kv: kv_config,
         database: args.db_pool,
         http: args.http,
@@ -293,7 +300,7 @@ fn log_startup_args(args: &Args, issuer: &str, audience: &str, openbao_addr: &st
         ),
         ("admission_issuer", issuer.to_string()),
         ("admission_audience", audience.to_string()),
-        ("frontend_base_url", args.frontend_base_url.clone()),
+        ("frontend_origin", args.frontend_urls.origin().to_owned()),
         ("cors_allowed_origins", args.cors_allowed_origins.join(", ")),
         (
             "email_token_ttl_seconds",
@@ -315,10 +322,6 @@ fn log_startup_args(args: &Args, issuer: &str, audience: &str, openbao_addr: &st
         (
             "email_outbox_batch_size",
             args.email_outbox_batch_size.to_string(),
-        ),
-        (
-            "email_outbox_max_attempts",
-            args.email_outbox_max_attempts.to_string(),
         ),
         (
             "email_outbox_backoff_base_seconds",
@@ -557,7 +560,8 @@ mod tests {
             public_limits: service_utils::work_limit::Limits::new(20, 20, 5)?,
             protocol_limits: service_utils::work_limit::Limits::new(20, 20, 5)?,
             registration: crate::api::handlers::auth::registration::Policy::default(),
-            email_delivery: api::email::DeliveryConfig::default(),
+            email_delivery: api::email::fixtures::delivery(1)?,
+            email_metrics_addr: None,
             port: 8080,
             socket_path: None,
             dsn: "postgres://user:pass@localhost:5432/db".to_string(),
@@ -593,14 +597,14 @@ mod tests {
             admission_issuer: None,
             admission_audience: None,
             tls_pem_bundle: None,
-            frontend_base_url: "https://permesi.example.com".to_string(),
+            frontend_urls: FrontendUrls::parse("https://permesi.example.com".to_owned())?,
             cors_allowed_origins: vec![],
             email_token_ttl_seconds: 300,
             email_resend_cooldown_seconds: 60,
+            password_reset: None,
             session_ttl_seconds: 3600,
             email_outbox_poll_seconds: 10,
             email_outbox_batch_size: 100,
-            email_outbox_max_attempts: 3,
             email_outbox_backoff_base_seconds: 2,
             email_outbox_backoff_max_seconds: 60,
             passkeys: crate::webauthn::PasskeyConfig::new(

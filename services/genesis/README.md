@@ -219,8 +219,8 @@ Schema lives in `db/sql/01_genesis.sql`:
 - `clients(id, name, uuid, is_reserved)` maps a stable client UUID to a small integer id; by default
   clients are reserved and must be explicitly marked non-reserved for production use
 - `tokens(id uuidv7, client_id, created_at, ip_address, country, user_agent, metadata)` stores minted token IDs plus request metadata; `metadata` is JSONB for dynamic fields
-The schema can optionally seed a `__test_only__` client marked non-reserved for local testing.
-For production, leave the seed disabled (the default).
+
+Neither the schema nor the canonical bootstrap seeds the non-reserved `__test_only__` client.
 
 Load the schema with (only if you did not run `db/sql/00_init.sql`):
 
@@ -228,27 +228,29 @@ Load the schema with (only if you did not run `db/sql/00_init.sql`):
 psql "$GENESIS_DSN" -v ON_ERROR_STOP=1 -f db/sql/01_genesis.sql
 ```
 
-OpenBao-managed DB credentials require bootstrap roles and grants. The canonical SQL for those roles
-lives in `db/sql/00_init.sql`; it also applies the Genesis schema and the dev seed client. For
-production, update the passwords and remove the seed include before running it, or apply the
-schema directly as shown above.
+OpenBao-managed DB credentials require bootstrap roles and grants. In production, run the
+canonical `db/sql/00_init.sql` unchanged, supplying distinct `PERMESI_DB_OWNER_PASSWORD` and
+`GENESIS_DB_OWNER_PASSWORD` and a protected passfile as described in
+[SETUP](../../SETUP.md#3-database-configuration-postgres-19). It applies the Genesis schema
+without loading a seed. Applying the schema directly does not provision the bootstrap roles
+or grants.
 
-If you want the test-only seed client (the dev default in `db/sql/00_init.sql`), apply the seed
-file after the schema:
+For a disposable local development or test database only, explicitly apply the seed file after
+the schema:
 
 ```sh
 psql "$GENESIS_DSN" -v ON_ERROR_STOP=1 -f db/sql/seed_test_client.sql
 ```
 
-That file `\ir`-includes `db/sql/partitioning.sql`, which defines the partition maintenance
+`db/sql/01_genesis.sql` includes `db/sql/partitioning.sql`, which defines the partition maintenance
 function. Scheduling is centralized in `db/sql/cron_jobs.sql` (run against `postgres`).
 
 `TOKEN_EXPIRATION` is currently 120 seconds.
 
 Production bootstrap:
 
-- Apply `db/sql/01_genesis.sql` (idempotent base schema) unless you already ran `db/sql/00_init.sql`.
-  It includes `partitioning.sql`, which defines the rollover function.
+- Run the [canonical bootstrap](../../SETUP.md#3-database-configuration-postgres-19) on the fresh
+  installation; do not apply the test seed.
 - Register pg_cron jobs via `db/sql/cron_jobs.sql` (see `SETUP.md`).
 
 `db/sql/` is the single source of truth for dev, containers, and bare-metal production schemas.
@@ -291,14 +293,13 @@ Why this approach:
 pg_cron setup (one-time):
 
 - See `SETUP.md` for the canonical `pg_cron` setup steps.
-- Run `db/sql/partitioning.sql` in the `genesis` database.
 - Register cron jobs via `db/sql/cron_jobs.sql` (run against `postgres`).
 - Verify the job exists (in `postgres`): `SELECT * FROM cron.job WHERE jobname = 'genesis_tokens_rollover';`
 
 Production checklist:
 
-- Apply `db/sql/01_genesis.sql`.
-- Apply `db/sql/partitioning.sql`.
+- Run the [canonical bootstrap](../../SETUP.md#3-database-configuration-postgres-19) unchanged to
+  provision both databases, roles, and schemas, including the partition maintenance functions.
 - Verify partitions exist: `\dt tokens_*` (psql) or query `pg_inherits`.
 - Drop the default partition once rollover is active:
   `DROP TABLE IF EXISTS tokens_default;`

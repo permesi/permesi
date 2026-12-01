@@ -58,23 +58,29 @@ genesis-token:
   print(json.dumps(output, indent=2, sort_keys=True))
   PY
 
-signup-verify-url:
+# Open the private capture UI, not the capability. The original browser follows the link.
+[doc("Open the newest verification email for an exact synthetic recipient in private Mailpit")]
+signup-verify-url recipient:
   #!/usr/bin/env zsh
   set -euo pipefail
-  base="${PERMESI_FRONTEND_BASE_URL:-}"
-  if [[ -n "$base" ]]; then
-    base_escaped="${base//\'/\'\'}"
-    url="$(
-      podman exec -i postgres-permesi psql -U postgres -d permesi -Atc \
-        "select payload_json->>'verify_url' from email_outbox where payload_json->>'verify_url' like '${base_escaped}%' order by created_at desc limit 1;"
-    )"
-    if [[ -n "$url" ]]; then
-      printf '%s\n' "$url"
-      exit 0
-    fi
+  recipient={{quote(recipient)}}
+  if [[ ! "${recipient:l}" =~ '^[a-z0-9._+-]+@[a-z0-9.-]+\.(test|example|invalid|localhost)$' ]]; then
+    echo "Expected a plain synthetic address in a reserved development domain." >&2
+    exit 1
   fi
-  podman exec -i postgres-permesi psql -U postgres -d permesi -Atc \
-    "select payload_json->>'verify_url' from email_outbox where payload_json ? 'verify_url' and payload_json->>'verify_url' <> '' order by created_at desc limit 1;"
+  api="http://127.0.0.1:8025/api/v1"
+  # Mailpit's `to:` search is a substring match, so keep only an exact, case-insensitive hit.
+  id="$(curl -fsS --max-time 5 --get --data-urlencode "query=to:\"${recipient}\"" "${api}/search" \
+    | jq -r --arg r "${recipient:l}" '[.messages[] | select(.Subject == "Verify your Permesi email address" and any(.To[]?; (.Address | ascii_downcase) == $r))][0].ID // empty')"
+  if [[ ! "$id" =~ '^[A-Za-z0-9_-]+$' ]]; then
+    echo "No matching verification email in private Mailpit. Check that signup and Mailpit are running." >&2
+    exit 1
+  fi
+  if command -v xdg-open >/dev/null; then
+    xdg-open "http://127.0.0.1:8025/view/${id}" >/dev/null
+  else
+    open "http://127.0.0.1:8025/view/${id}" >/dev/null
+  fi
 
 genesis-it: dev-start-infra
   #!/usr/bin/env zsh
@@ -113,6 +119,28 @@ genesis-it: dev-start-infra
     exit 1
   fi
   cargo test -p genesis --test integration_token -- --ignored
+
+[doc("Submit one synthetic message to an operator-authorized mailbox (never run in CI)")]
+test-smtp-external:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  if [[ ${PERMESI_SMTP_EXTERNAL_TEST:-} != 1 ]]; then
+    echo 'Set PERMESI_SMTP_EXTERNAL_TEST=1 to opt in.' >&2
+    exit 1
+  fi
+  if [[ -z ${PERMESI_SMTP_EXTERNAL_TEST_RECIPIENT:-} ]]; then
+    echo 'Set PERMESI_SMTP_EXTERNAL_TEST_RECIPIENT to one bare mailbox.' >&2
+    exit 1
+  fi
+  if ! result=$(cargo test --locked -p permesi --test smtp_external -- --ignored --exact operator_smtp_smoke --format terse); then
+    printf '%s\n' "$result" >&2
+    exit 1
+  fi
+  if [[ $result != *'test result: ok. 1 passed; 0 failed; 0 ignored;'* ]]; then
+    echo 'Expected exactly one executed operator smoke.' >&2
+    exit 1
+  fi
+  echo 'SMTP relay accepted one synthetic message; inbox delivery was not checked.'
 
 # ----------------------
 # Container images (podman)

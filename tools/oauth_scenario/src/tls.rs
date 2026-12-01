@@ -8,7 +8,11 @@ use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
 };
-use std::{net::TcpListener, path::PathBuf, time::Duration};
+use std::{
+    net::TcpListener,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 /// Paths stay private; only the public CA is mounted into the isolated browser.
 pub struct Tls {
@@ -58,17 +62,21 @@ impl Tls {
 
     /// Disables proxy inheritance and trusts only the run CA, keeping redirects under scenario control.
     pub fn client(&self, seconds: u64) -> Result<reqwest::Client> {
-        let ca =
-            reqwest::Certificate::from_pem(&std::fs::read(&self.ca).safe("Cannot read test CA.")?)
-                .safe("Cannot parse test CA.")?;
-        reqwest::Client::builder()
-            .tls_certs_only([ca])
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(seconds))
-            .build()
-            .safe("Cannot configure verified HTTPS client.")
+        client_trusting(&self.ca, seconds)
     }
+}
+
+/// Verified HTTPS client that trusts only the CA in `ca`, never the system store, with no redirects.
+pub fn client_trusting(ca: &Path, seconds: u64) -> Result<reqwest::Client> {
+    let ca = reqwest::Certificate::from_pem(&std::fs::read(ca).safe("Cannot read test CA.")?)
+        .safe("Cannot parse test CA.")?;
+    reqwest::Client::builder()
+        .tls_certs_only([ca])
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(seconds))
+        .build()
+        .safe("Cannot configure verified HTTPS client.")
 }
 
 /// Reserves a loopback listener rather than checking then reopening an ephemeral port.

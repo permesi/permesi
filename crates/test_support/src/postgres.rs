@@ -3,13 +3,15 @@
 //! Flow Overview: start an owned container, wait for PostgreSQL, then apply the
 //! repository's psql includes. Administrator ownership checks and actual owner
 //! schema sessions remain separate; setup errors never count as successful coverage.
+//! A fixture keeps its synthetic owner credentials across reapplications. Each
+//! bootstrap uses a disposable passfile for TCP and leaves Genesis unseeded.
 //! Startup slots remain held until the published TCP endpoint responds, limiting
 //! fixture bursts that otherwise overwhelm a shared CI container host.
 
 use anyhow::{Context, Result, ensure};
 use sqlx::{Connection, PgConnection};
 use std::{
-    fmt::Write as _,
+    fmt,
     sync::{Arc, OnceLock},
 };
 use testcontainers::{
@@ -20,6 +22,7 @@ use tokio::{
     sync::{Mutex, OwnedSemaphorePermit, Semaphore},
     time::{Duration, Instant, sleep, timeout},
 };
+use uuid::Uuid;
 
 use crate::container::{start_with_port_retry, with_loopback_port};
 
@@ -97,7 +100,6 @@ fn bootstrap_failure_location(stderr: &[u8]) -> Option<String> {
             "02_permesi.sql",
             "bootstrap_ownership.sql",
             "partitioning.sql",
-            "seed_test_client.sql",
             "verify_permesi.sql",
         ]
         .contains(&name)
@@ -119,13 +121,26 @@ fn bootstrap_failure_location(stderr: &[u8]) -> Option<String> {
     })
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PostgresConfig {
     image: String,
     tag: String,
     user: String,
     password: String,
     db_name: String,
+}
+
+impl fmt::Debug for PostgresConfig {
+    /// Prints only the non-credential fixture configuration.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PostgresConfig")
+            .field("image", &self.image)
+            .field("tag", &self.tag)
+            .field("user", &self.user)
+            .field("db_name", &self.db_name)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PostgresConfig {
@@ -165,13 +180,25 @@ impl Default for PostgresConfig {
     }
 }
 
-#[derive(Debug)]
 pub struct PostgresContainer {
     container: ContainerAsync<GenericImage>,
     host_port: u16,
     container_name: String,
     config: PostgresConfig,
+    permesi_owner_password: String,
+    genesis_owner_password: String,
     startup_permit: Mutex<Option<OwnedSemaphorePermit>>,
+}
+
+impl fmt::Debug for PostgresContainer {
+    /// Omits credentials and container request metadata.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PostgresContainer")
+            .field("container_name", &self.container_name)
+            .field("host_port", &self.host_port)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PostgresContainer {
@@ -186,57 +213,29 @@ impl PostgresContainer {
             .context("Postgres fixture removal failed")
     }
 
-    /// Runs the canonical psql bootstrap inside this owned container, including relative includes.
+    /// Runs the unseeded canonical bootstrap over TCP inside the owned container.
+    /// A private passfile hosts the administrator and owner reconnect credentials.
     ///
     /// # Errors
     /// Fails on any schema, ownership or grant error; no database setup failure is a skip.
     /// Diagnostics expose only verified policy messages or allow-listed SQL locations and SQLSTATE.
     pub async fn bootstrap(&self) -> Result<()> {
-        let files = [
-            ("00_init.sql", include_str!("../../../db/sql/00_init.sql")),
-            (
-                "01_genesis.sql",
-                include_str!("../../../db/sql/01_genesis.sql"),
-            ),
-            (
-                "02_permesi.sql",
-                include_str!("../../../db/sql/02_permesi.sql"),
-            ),
-            (
-                "bootstrap_ownership.sql",
-                include_str!("../../../db/sql/bootstrap_ownership.sql"),
-            ),
-            (
-                "partitioning.sql",
-                include_str!("../../../db/sql/partitioning.sql"),
-            ),
-            (
-                "seed_test_client.sql",
-                include_str!("../../../db/sql/seed_test_client.sql"),
-            ),
-            (
-                "verify_permesi.sql",
-                include_str!("../../../db/sql/verify_permesi.sql"),
-            ),
-        ];
-        let mut script = String::from("set -eu\numask 077\nmkdir -p /tmp/permesi-bootstrap\n");
-        for (name, sql) in files {
-            writeln!(
-                script,
-                "cat > /tmp/permesi-bootstrap/{name} <<'PERMESI_SQL_END'\n{sql}\nPERMESI_SQL_END"
-            )?;
-        }
-        script.push_str("psql -X --no-password -U \"$BOOTSTRAP_USER\" -d postgres -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -f /tmp/permesi-bootstrap/00_init.sql >/dev/null\n");
-        let mut execution = self
-            .container
-            .exec(
-                ExecCommand::new(["sh", "-c", script.as_str()]).with_env_vars([
-                    ("BOOTSTRAP_USER", self.user()),
-                    ("PGPASSWORD", self.password()),
-                ]),
-            )
-            .await
-            .context("Canonical database bootstrap failed")?;
+        ensure!(
+            ![self.user(), self.password()]
+                .iter()
+                .any(|value| value.contains(['\r', '\n'])),
+            "Postgres fixture login cannot contain passfile line breaks"
+        );
+        let command = ExecCommand::new(["sh", "-c", include_str!("postgres_bootstrap.sh")])
+            .with_env_vars([
+                ("BOOTSTRAP_USER", self.user()),
+                ("BOOTSTRAP_PASSWORD", self.password()),
+                ("PERMESI_DB_OWNER_PASSWORD", &self.permesi_owner_password),
+                ("GENESIS_DB_OWNER_PASSWORD", &self.genesis_owner_password),
+            ]);
+        let mut execution = self.container.exec(command).await.map_err(|_| {
+            anyhow::anyhow!("Could not start canonical database bootstrap in fixture")
+        })?;
         // An initial exec exit code does not establish that bootstrap completed.
         // Drain the attached stream before checking status; retain diagnostics privately.
         let _stdout = execution.stdout_to_vec().await?;
@@ -255,6 +254,13 @@ impl PostgresContainer {
                 .unwrap_or("unclassified diagnostic")
         );
         Ok(())
+    }
+
+    /// Returns the synthetic bootstrap passwords for Permesi, then Genesis.
+    /// Fixture callers that authenticate these owners must reuse, not rotate, them.
+    #[must_use]
+    pub fn bootstrap_owner_passwords(&self) -> (&str, &str) {
+        (&self.permesi_owner_password, &self.genesis_owner_password)
     }
 
     /// Start a Postgres container in the specified network.
@@ -322,11 +328,20 @@ impl PostgresContainer {
             )
         })?;
 
+        let permesi_owner_password = Uuid::new_v4().simple().to_string();
+        let genesis_owner_password = loop {
+            let candidate = Uuid::new_v4().simple().to_string();
+            if candidate != permesi_owner_password {
+                break candidate;
+            }
+        };
         Ok(Self {
             container,
             host_port,
             container_name,
             config,
+            permesi_owner_password,
+            genesis_owner_password,
             startup_permit: Mutex::new(Some(startup_permit)),
         })
     }
@@ -448,8 +463,41 @@ pub(crate) fn fixture_request(
         ))
         .with_env_var("POSTGRES_USER", &config.user)
         .with_env_var("POSTGRES_PASSWORD", &config.password)
+        // The image only appends its host rule; initdb's loopback rules come first.
+        .with_env_var("POSTGRES_INITDB_ARGS", "--auth-host=scram-sha-256")
+        .with_env_var("POSTGRES_HOST_AUTH_METHOD", "scram-sha-256")
         .with_env_var("POSTGRES_DB", &config.db_name)
         .with_container_name(container_name);
+    let files = [
+        ("00_init.sql", include_str!("../../../db/sql/00_init.sql")),
+        (
+            "01_genesis.sql",
+            include_str!("../../../db/sql/01_genesis.sql"),
+        ),
+        (
+            "02_permesi.sql",
+            include_str!("../../../db/sql/02_permesi.sql"),
+        ),
+        (
+            "bootstrap_ownership.sql",
+            include_str!("../../../db/sql/bootstrap_ownership.sql"),
+        ),
+        (
+            "partitioning.sql",
+            include_str!("../../../db/sql/partitioning.sql"),
+        ),
+        (
+            "verify_permesi.sql",
+            include_str!("../../../db/sql/verify_permesi.sql"),
+        ),
+    ];
+    // Transfer files through the image archive API, never through a size-limited exec argument.
+    let image = files.into_iter().fold(image, |req, (name, sql)| {
+        req.with_copy_to(
+            format!("/tmp/permesi-bootstrap/{name}"),
+            sql.as_bytes().to_vec(),
+        )
+    });
     let image = with_loopback_port(image, POSTGRES_PORT);
     if network != "bridge" && network != "default" {
         image.with_network(network)
@@ -461,6 +509,51 @@ pub(crate) fn fixture_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::postgres::PgConnectOptions;
+
+    /// Proves that reapplication keeps both owner logins working without seeding Genesis.
+    #[tokio::test]
+    async fn bootstrap_reapplies_with_authenticated_owners_and_no_seed() -> Result<()> {
+        let postgres = PostgresContainer::start("bridge").await?;
+        postgres.wait_until_ready().await?;
+        postgres.bootstrap().await?;
+        postgres.bootstrap().await?;
+
+        let (permesi_password, genesis_password) = postgres.bootstrap_owner_passwords();
+        for (database, role, password) in [
+            ("permesi", "openbao_permesi", permesi_password),
+            ("genesis", "openbao_genesis", genesis_password),
+        ] {
+            let options = PgConnectOptions::new()
+                .host("127.0.0.1")
+                .port(postgres.host_port())
+                .database(database)
+                .username(role);
+            let mut owner = PgConnection::connect_with(&options.clone().password(password)).await?;
+            let identity: String = sqlx::query_scalar("SELECT session_user::text")
+                .fetch_one(&mut owner)
+                .await?;
+            ensure!(identity == role, "Unexpected owner session identity");
+            ensure!(
+                matches!(
+                    PgConnection::connect_with(&options.password("change-me")).await,
+                    Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("28P01")
+                ),
+                "Postgres did not refuse the placeholder password"
+            );
+            if database == "genesis" {
+                let seed_exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT FROM public.clients WHERE id=0 OR name='__test_only__'
+                      OR uuid='00000000-0000-0000-0000-000000000000')",
+                )
+                .fetch_one(&mut owner)
+                .await?;
+                ensure!(!seed_exists, "Canonical bootstrap seeded a test client");
+            }
+            owner.close().await?;
+        }
+        postgres.remove().await
+    }
 
     #[tokio::test]
     async fn postgres_startup_limit_queues_a_fifth_fixture_until_a_slot_is_released() -> Result<()>

@@ -12,6 +12,7 @@
 //! - `/`: Dashboard (Home)
 //! - `/login` / `/signup`: Authentication flows.
 //! - `/verify-email`: Token consumption and resend logic.
+//! - `/forgot-password` / `/reset-password`: Request a reset link and use one; neither signs in.
 //! - `/users` / `/users/:id`: User management.
 //! - `/admin/claim`: Administrative elevation (operator step-up).
 //!

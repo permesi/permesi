@@ -1,12 +1,15 @@
--- Postgres init for local dev.
+-- Canonical PostgreSQL bootstrap for fresh and current-format clusters.
 --
--- This file is executed via a shim in `/docker-entrypoint-initdb.d/` (so it runs on first init),
--- and also executed explicitly by the `just db-bootstrap` recipe (so it's safe to re-run).
+-- Start as the cluster administrator; apply application SQL as separately
+-- authenticated database owners.
 --
 -- `CREATE DATABASE` can't run inside a transaction block, so we use `psql`'s `\gexec` to
 -- conditionally emit and execute the statement.
 
 \set ON_ERROR_STOP on
+\set ECHO none
+\set ECHO_HIDDEN off
+\set SHOW_CONTEXT never
 \set bootstrap_admin :USER
 SET search_path = pg_catalog, pg_temp;
 DO $$ BEGIN
@@ -18,29 +21,80 @@ END $$;
 -- Guard against concurrent init runs (entrypoint + `just postgres`).
 SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtext('permesi-initdb')::bigint);
 
--- -----------------------------------------------------------------------------
--- OpenBao database root users (dev defaults).
---
--- OpenBao's Postgres database secrets engine needs a non-superuser "root" user per
--- database connection to create/revoke short-lived roles.
---
--- Local/dev runs with `trust` auth (see `.justfile`), so these passwords are not
--- security-sensitive. In production, create equivalent roles with strong
--- passwords and do not rely on this dev bootstrap.
--- -----------------------------------------------------------------------------
-SELECT pg_catalog.format(
-    'CREATE ROLE %I WITH LOGIN PASSWORD %L CREATEROLE',
-    'openbao_permesi',
-    'change-me'
-)
-WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openbao_permesi')\gexec
+-- Check an existing database before bootstrap changes cluster roles or either
+-- service database. Only inspect catalogs, never execute owner-defined code.
+SELECT EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname='permesi') AS inspect_permesi \gset
+\if :inspect_permesi
+\connect permesi :bootstrap_admin
+SET search_path = pg_catalog, pg_temp;
+DO $$ BEGIN
+    IF to_regclass('public.email_outbox') IS NOT NULL AND (
+        EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.email_outbox')
+                AND attname='payload_json' AND NOT attisdropped)
+        OR NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.email_outbox')
+                       AND attname='sealed_payload' AND atttypid='bytea'::regtype AND NOT attisdropped)
+    ) THEN
+        RAISE EXCEPTION 'Unsupported email outbox layout: provision a fresh database';
+    END IF;
+END $$;
+\connect postgres :bootstrap_admin
+SET search_path = pg_catalog, pg_temp;
+SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtext('permesi-initdb')::bigint);
+\endif
 
-SELECT pg_catalog.format(
-    'CREATE ROLE %I WITH LOGIN PASSWORD %L CREATEROLE',
-    'openbao_genesis',
-    'change-me'
-)
-WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openbao_genesis')\gexec
+-- Clear any caller-supplied psql values; \getenv leaves its target unchanged
+-- when the environment variable is missing. Bind the pair, never paste it into
+-- query text, and use SQL literal quoting for dynamic CREATE ROLE.
+\set permesi_owner_password
+\set genesis_owner_password
+\getenv permesi_owner_password PERMESI_DB_OWNER_PASSWORD
+\getenv genesis_owner_password GENESIS_DB_OWNER_PASSWORD
+BEGIN;
+SET LOCAL log_statement = 'none';
+SET LOCAL log_min_duration_statement = -1;
+SET LOCAL log_min_duration_sample = -1;
+SET LOCAL log_transaction_sample_rate = 0;
+SET LOCAL log_parameter_max_length = 0;
+SET LOCAL log_parameter_max_length_on_error = 0;
+SET LOCAL log_min_error_statement = 'panic';
+SET LOCAL log_min_messages = 'panic';
+SET LOCAL password_encryption = 'scram-sha-256';
+SELECT pg_catalog.set_config('permesi_bootstrap.permesi_owner_password', $1, true) IS NOT NULL
+   AND pg_catalog.set_config('permesi_bootstrap.genesis_owner_password', $2, true) IS NOT NULL
+    AS bootstrap_inputs_loaded
+\bind :permesi_owner_password :genesis_owner_password
+\gset
+\unset permesi_owner_password
+\unset genesis_owner_password
+\unset bootstrap_inputs_loaded
+DO $$
+DECLARE
+    permesi_password text := pg_catalog.current_setting('permesi_bootstrap.permesi_owner_password');
+    genesis_password text := pg_catalog.current_setting('permesi_bootstrap.genesis_owner_password');
+BEGIN
+    IF pg_catalog.lower(pg_catalog.btrim(permesi_password)) IN ('', 'change-me')
+        OR pg_catalog.lower(pg_catalog.btrim(genesis_password)) IN ('', 'change-me')
+        OR permesi_password = genesis_password THEN
+        RAISE EXCEPTION USING ERRCODE = '22023',
+            MESSAGE = 'Distinct nonempty non-placeholder database owner passwords are required';
+    END IF;
+
+    -- Existing passwords are managed separately; bootstrap is not rotation.
+    BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openbao_permesi') THEN
+            EXECUTE pg_catalog.format('CREATE ROLE openbao_permesi WITH LOGIN PASSWORD %L CREATEROLE',
+                                      permesi_password);
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openbao_genesis') THEN
+            EXECUTE pg_catalog.format('CREATE ROLE openbao_genesis WITH LOGIN PASSWORD %L CREATEROLE',
+                                      genesis_password);
+        END IF;
+    EXCEPTION WHEN OTHERS THEN
+        -- Dynamic SQL may be in the original diagnostic. Keep only its code.
+        RAISE EXCEPTION USING ERRCODE = SQLSTATE, MESSAGE = 'Database owner role creation failed';
+    END;
+END $$;
+COMMIT;
 
 -- Validate roles before any membership or database-ownership mutation.
 SELECT pg_catalog.format('CREATE ROLE %I NOLOGIN', 'genesis_runtime')
@@ -104,7 +158,6 @@ SET search_path = public, pg_temp;
 BEGIN;
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('genesis-schema-bootstrap')::bigint);
 \ir 01_genesis.sql
-\ir seed_test_client.sql
 COMMIT;
 
 \connect genesis :bootstrap_admin

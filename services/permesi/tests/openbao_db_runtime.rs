@@ -14,7 +14,7 @@
 //!    - Data remains persistent across credential rotations.
 
 use anyhow::{Context, Result, bail, ensure};
-use sqlx::{Connection, PgConnection};
+use sqlx::{Connection, PgConnection, postgres::PgConnectOptions};
 use test_support::{
     TestNetwork,
     openbao::{DatabaseConfig, OpenBaoContainer},
@@ -32,12 +32,11 @@ async fn openbao_runtime_roles_survive_revocation() -> Result<()> {
     let network = TestNetwork::new("openbao-db-runtime");
     let postgres = PostgresContainer::start(network.name()).await?;
     postgres.wait_until_ready().await?;
-    // Per-run passwords for OpenBao's root connection roles; never fixed literals.
-    let permesi_root_password = Uuid::new_v4().simple().to_string();
-    let genesis_root_password = Uuid::new_v4().simple().to_string();
-    bootstrap_database(&postgres, &permesi_root_password, &genesis_root_password).await?;
+    let (permesi_root_password, genesis_root_password) = postgres.bootstrap_owner_passwords();
+    postgres.bootstrap().await?;
+    seed_genesis_client(&postgres, genesis_root_password).await?;
     // Reapplication must preserve narrow refresh authority, not restore broad bootstrap grants.
-    bootstrap_permesi(&postgres).await?;
+    postgres.bootstrap().await?;
 
     let openbao = OpenBaoContainer::start(network.name()).await?;
     openbao
@@ -47,7 +46,7 @@ async fn openbao_runtime_roles_survive_revocation() -> Result<()> {
     let permesi_config = DatabaseConfig::new(
         postgres.openbao_connection_url_for_db("permesi"),
         "openbao_permesi",
-        permesi_root_password.as_str(),
+        permesi_root_password,
         vec!["permesi".to_string()],
     );
     openbao
@@ -57,7 +56,7 @@ async fn openbao_runtime_roles_survive_revocation() -> Result<()> {
     let genesis_config = DatabaseConfig::new(
         postgres.openbao_connection_url_for_db("genesis"),
         "openbao_genesis",
-        genesis_root_password.as_str(),
+        genesis_root_password,
         vec!["genesis".to_string()],
     );
     openbao
@@ -344,34 +343,21 @@ async fn verify_genesis_runtime(
     Ok(())
 }
 
-/// Tests the actual psql bootstrap; OpenBao connection passwords are replaced with per-run entropy.
-async fn bootstrap_database(
-    postgres: &PostgresContainer,
-    permesi_password: &str,
-    genesis_password: &str,
-) -> Result<()> {
-    postgres.bootstrap().await?;
-    let mut admin = PgConnection::connect(&postgres.admin_dsn()).await?;
-    for (role, password) in [
-        ("openbao_permesi", permesi_password),
-        ("openbao_genesis", genesis_password),
-    ] {
-        ensure!(
-            password.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "Invalid fixture password"
-        );
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "ALTER ROLE {role} PASSWORD '{password}'"
-        )))
-        .execute(&mut admin)
+/// Adds the client required by the runtime token receipt test, as the Genesis owner.
+async fn seed_genesis_client(postgres: &PostgresContainer, password: &str) -> Result<()> {
+    let mut owner = PgConnection::connect_with(
+        &PgConnectOptions::new()
+            .host("127.0.0.1")
+            .port(postgres.host_port())
+            .database("genesis")
+            .username("openbao_genesis")
+            .password(password),
+    )
+    .await?;
+    sqlx::raw_sql(include_str!("../../../db/sql/seed_test_client.sql"))
+        .execute(&mut owner)
         .await?;
-    }
     Ok(())
-}
-
-/// Reapplies the same transactional ownership and privilege policy used by local bootstrap.
-async fn bootstrap_permesi(postgres: &PostgresContainer) -> Result<()> {
-    postgres.bootstrap().await
 }
 
 async fn assert_role_dropped(postgres: &PostgresContainer, role: &str) -> Result<()> {

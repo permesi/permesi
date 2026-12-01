@@ -6,13 +6,12 @@
 # `terraform.tfvars` (gitignored).
 
 database_host               = "postgres-permesi"
-# For TLS, use "require", "verify-ca", or "verify-full" (recommended for production).
-# When using verify-ca/verify-full, ensure the Postgres CA cert is available to OpenBao.
-database_sslmode            = "disable"
+# Use "verify-full" (the default) in production; ensure the Postgres CA cert is available
+# to OpenBao. The local dev recipe sets "disable" for its plain-TCP container itself.
+# The database passwords are never set here: pass them through TF_VAR_* (see README.md).
+database_sslmode            = "verify-full"
 permesi_database_username   = "openbao_permesi"
-permesi_database_password   = "change-me"
 genesis_database_username   = "openbao_genesis"
-genesis_database_password   = "change-me"
 
 # PKI URL placeholders (override in production).
 pki_root_issuing_certificates_url = "https://openbao.example.invalid/v1/pki-root/ca"

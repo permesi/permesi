@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# Run the durable-email load and backlog witness on the current candidate.
+#
+#   test-email-load            100-job recovery across two replicas (the default; the same named
+#                              case also runs, in this mode, from the unfiltered email_reliability
+#                              target)
+#   test-email-load compare    the same recovery plus 3 paired idle and relay-outage workloads of
+#                              50 real signups each, from one fixed seed
+#   test-email-load selftest   fast offline controls for this wrapper; no containers, no cargo
+#
+# The witness starts its own PostgreSQL, OpenBao and Mailpit through the existing served
+# fixture and contacts nothing else. Output goes to $PERMESI_EMAIL_LOAD_OUT (default: a new
+# private temporary directory) as 9-workload.json (counts, aggregates, plans and provenance,
+# never recipients, tokens, Message-IDs or SQL values) and 9-email-reliability.log. Existing
+# files are never replaced or removed: a directory that already holds either name is refused.
+#
+# PERMESI_EMAIL_LOAD_CANDIDATE names the source under test as `snapshot-sha256:<64 hex>` (an
+# integrated snapshot digest) or `git:<40 hex>` (a verified clean commit). When unset, a clean
+# checkout supplies `git:<HEAD>`; a dirty one is refused. The run passes only if the report names
+# that exact identity, every gate passed, the named case ran once, and the reported binaries
+# still hash to the reported digests.
+set -euo pipefail
+umask 077
+
+readonly IDENTITY='^(snapshot-sha256:[0-9a-f]{64}|git:[0-9a-f]{40})$'
+readonly REPORT_NAME=9-workload.json LOG_NAME=9-email-reliability.log
+
+valid_identity() { [[ "$1" =~ $IDENTITY ]]; }
+
+# Creates the output directory when absent; refuses one it does not own or that already holds a
+# result. Nothing is deleted, truncated or replaced.
+claim_outputs() {
+  local out="$1"
+  if [[ -e "$out" || -L "$out" ]]; then
+    if [[ -L "$out" || ! -d "$out" || ! -O "$out" ]]; then
+      echo "Output path is not a directory owned by this user." >&2
+      return 2
+    fi
+    if [[ -e "$out/$REPORT_NAME" || -L "$out/$REPORT_NAME" || -e "$out/$LOG_NAME" || -L "$out/$LOG_NAME" ]]; then
+      echo "Output directory already holds a load result; choose a new directory." >&2
+      return 2
+    fi
+  else
+    mkdir -p -m 700 -- "$out"
+  fi
+}
+
+# Exits nonzero unless the report is a passing, complete record of exactly this candidate.
+verify_report() {
+  python3 -I - "$1" "$2" "$3" <<'PY'
+import hashlib, json, re, sys
+
+path, mode, candidate = sys.argv[1:4]
+
+
+def reject(why):
+    sys.exit(f"Load report rejected: {why}")
+
+
+identity = re.compile(r"(snapshot-sha256:[0-9a-f]{64}|git:[0-9a-f]{40})")
+if not identity.fullmatch(candidate):
+    reject("requested candidate identity is not canonical")
+try:
+    with open(path, encoding="utf-8") as handle:
+        report = json.load(handle)
+    provenance = report["provenance"]
+    if provenance["candidate"] != candidate:
+        reject("report names a different candidate")
+    binaries = provenance["binaries"]
+    if set(binaries) != {"permesi", "test"}:
+        reject("binary hashes are missing")
+    for name, entry in binaries.items():
+        with open(entry["path"], "rb") as binary:
+            if hashlib.sha256(binary.read()).hexdigest() != entry["sha256"]:
+                reject(f"{name} binary no longer matches its reported hash")
+    gates = report["gates"]
+    failed = sorted(name for name, passed in gates.items() if passed is not True)
+    if not gates or failed:
+        reject(f"gates failed: {failed}")
+    if report["verdict"] != "pass" or report["mode"] != mode or report["case"] != "backlog_recovery_under_load":
+        reject("verdict, mode or case differs")
+    if report["recovery"]["jobs"] != 100 or len(report["recovery"]["relays"]) != 2:
+        reject("the 100-job two-replica recovery is incomplete")
+    if mode == "compare":
+        pairs = report["comparison"]["pairs"]
+        if len(report["runs"]) != 3 or len(pairs) != 3:
+            reject("the three paired runs are incomplete")
+except (KeyError, TypeError, OSError, ValueError) as error:
+    reject(f"malformed report ({type(error).__name__})")
+print(f"test-email-load {mode}: gates={len(gates)} verdict=pass candidate={candidate}")
+PY
+}
+
+selftest() {
+  local tmp good variants rc
+  tmp="$(mktemp -d)"
+  good="git:$(printf 'a%.0s' {1..40})"
+  # Identity grammar: canonical forms only; nothing is relabelled.
+  for bad in "" unset invalid "git:abc" "snapshot-sha256:xyz" "git:$(printf 'A%.0s' {1..40})" "git:$(printf 'a%.0s' {1..40})+dirty"; do
+    ! valid_identity "$bad" || { echo "selftest: accepted identity '$bad'" >&2; return 1; }
+  done
+  valid_identity "$good" && valid_identity "snapshot-sha256:$(printf 'b%.0s' {1..64})" || { echo "selftest: rejected a canonical identity" >&2; return 1; }
+  # No clobber: an existing result is refused and left byte-identical.
+  mkdir "$tmp/held"
+  echo keep >"$tmp/held/$REPORT_NAME"
+  if claim_outputs "$tmp/held" 2>/dev/null; then echo "selftest: reused a held directory" >&2; return 1; fi
+  [[ "$(<"$tmp/held/$REPORT_NAME")" == keep ]] || { echo "selftest: touched an existing result" >&2; return 1; }
+  claim_outputs "$tmp/fresh" && [[ "$(stat -c %a "$tmp/fresh")" == 700 ]] || { echo "selftest: fresh directory not private" >&2; return 1; }
+  # Verifier: a synthetic passing report is accepted, every defect below is rejected.
+  python3 -I - "$tmp" "$good" >/dev/null <<'PY'
+import hashlib, json, sys
+
+tmp, candidate = sys.argv[1:3]
+payload = b"binary"
+digest = hashlib.sha256(payload).hexdigest()
+for name in ("permesi", "test"):
+    with open(f"{tmp}/{name}.bin", "wb") as binary:
+        binary.write(payload)
+
+
+def report(**changes):
+    body = {
+        "case": "backlog_recovery_under_load", "mode": "compare", "verdict": "pass",
+        "gates": {"a": True}, "recovery": {"jobs": 100, "relays": [{}, {}]},
+        "runs": [{}, {}, {}], "comparison": {"pairs": [{}, {}, {}]},
+        "provenance": {"candidate": candidate, "binaries": {
+            "permesi": {"path": f"{tmp}/permesi.bin", "sha256": digest},
+            "test": {"path": f"{tmp}/test.bin", "sha256": digest}}},
+    }
+    for key, value in changes.items():
+        target = body
+        *path, leaf = key.split(".")
+        for step in path:
+            target = target[step]
+        target[leaf] = value
+    return body
+
+
+variants = {
+    "ok": report(),
+    "other-candidate": report(**{"provenance.candidate": "git:" + "b" * 40}),
+    "invalid-candidate": report(**{"provenance.candidate": "invalid"}),
+    "unset-candidate": report(**{"provenance.candidate": "unset"}),
+    "failed-gate": report(gates={"a": True, "b": False}),
+    "no-gates": report(gates={}),
+    "wrong-mode": report(mode="recovery"),
+    "two-pairs": report(runs=[{}, {}]),
+    "short-recovery": report(**{"recovery.jobs": 99}),
+    "bad-hash": report(**{"provenance.binaries.test.sha256": "0" * 64}),
+}
+for name, body in variants.items():
+    with open(f"{tmp}/{name}.json", "w", encoding="utf-8") as handle:
+        json.dump(body, handle)
+print(" ".join(variants))
+PY
+  variants="ok other-candidate invalid-candidate unset-candidate failed-gate no-gates wrong-mode two-pairs short-recovery bad-hash"
+  for name in $variants; do
+    rc=0
+    verify_report "$tmp/$name.json" compare "$good" >/dev/null 2>&1 || rc=$?
+    if [[ "$name" == ok && "$rc" != 0 ]] || [[ "$name" != ok && "$rc" == 0 ]]; then
+      echo "selftest: verifier verdict wrong for '$name'" >&2
+      return 1
+    fi
+  done
+  rm -rf -- "$tmp"
+  echo "test-email-load selftest: identity, no-clobber and report verification controls passed"
+}
+
+mode="${1:-recovery}"
+case "$mode" in
+  recovery | compare) ;;
+  selftest)
+    selftest
+    exit
+    ;;
+  *)
+    echo "Usage: test-email-load [recovery|compare|selftest]" >&2
+    exit 2
+    ;;
+esac
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+candidate="${PERMESI_EMAIL_LOAD_CANDIDATE:-}"
+if [[ -z "$candidate" ]]; then
+  if head="$(git rev-parse HEAD 2>/dev/null)" && [[ -z "$(git status --porcelain 2>/dev/null)" ]]; then
+    candidate="git:$head"
+  else
+    echo "Set PERMESI_EMAIL_LOAD_CANDIDATE to snapshot-sha256:<digest> or git:<commit>: the checkout is not a clean commit." >&2
+    exit 2
+  fi
+fi
+valid_identity "$candidate" || {
+  echo "PERMESI_EMAIL_LOAD_CANDIDATE is not snapshot-sha256:<64 hex> or git:<40 hex>." >&2
+  exit 2
+}
+
+out="${PERMESI_EMAIL_LOAD_OUT:-$(mktemp -d)}"
+claim_outputs "$out"
+report="$out/$REPORT_NAME"
+log="$out/$LOG_NAME"
+(
+  set -o noclobber
+  : >"$log"
+)
+export PERMESI_EMAIL_LOAD_CANDIDATE="$candidate" PERMESI_EMAIL_LOAD_MODE="$mode" PERMESI_EMAIL_LOAD_REPORT="$report"
+
+cargo test --locked -p permesi --test email_reliability \
+  load::backlog_recovery_under_load -- --exact --nocapture 2>&1 | tee "$log"
+
+# Exactly one selected case must have run and passed; a filter that matched nothing is a failure.
+grep -Eq '^test result: ok\. 1 passed; 0 failed' "$log" || {
+  echo "backlog_recovery_under_load did not execute and pass exactly once." >&2
+  exit 1
+}
+verify_report "$report" "$mode" "$candidate"
+echo "report: $report"

@@ -15,6 +15,19 @@ the signed artifacts.
 
 ### Breaking
 
+- The database bootstrap has no default owner passwords and loads no test client.
+  `db/sql/00_init.sql` no longer ships the `change-me` placeholder and no longer
+  seeds the all-zero Genesis test client. Run it unchanged as the cluster
+  administrator with distinct, nonempty `PERMESI_DB_OWNER_PASSWORD` and
+  `GENESIS_DB_OWNER_PASSWORD` in the process environment, plus a mode-0600 libpq
+  passfile with entries for the administrator and both owners, because the script
+  reconnects as each. Missing, empty, equal or placeholder values are rejected
+  before anything changes. The same two values are OpenTofu's
+  `permesi_database_password` and `genesis_database_password`. The runnable
+  invocation is in `SETUP.md`. Development stacks generate a random pair per
+  checkout and seed the test client explicitly; existing dev data without the owner
+  file is refused, not migrated.
+
 - Both services refuse to start with an OpenBao address or a database DSN whose
   connection can be read or impersonated on the network.
   - A plain `http://` OpenBao address is accepted only when it stays on the
@@ -94,8 +107,42 @@ the signed artifacts.
   and more than 13 hours produced elevations that were rejected on first use. The
   server now refuses to start with such a value.
 
+- Mail delivery now runs on a sealed durable outbox and needs a fresh database.
+  - `--email-delivery`, `--email-outbox-max-attempts`, `--smtp-username` and
+    `--smtp-password` (and their `PERMESI_*` variables) are removed, with no alias or
+    compatibility mode. SMTP is always configured: `PERMESI_SMTP_HOST`,
+    `PERMESI_SMTP_PORT`, `PERMESI_SMTP_FROM` and `PERMESI_SMTP_TLS` are required, and
+    startup fails without them. The relay certificate chain and host name are always
+    verified; `implicit` and `starttls` are the production choices, and `none` is
+    accepted only for loopback capture in a development sandbox.
+  - Relay credentials are read from the OpenBao KV record `smtp`
+    (`PERMESI_SMTP_CREDENTIAL_SOURCE=openbao`), and the new key ring record
+    `email-outbox` must exist before the service starts.
+  - Delivery has no attempt limit. A failed or refused attempt is retried with the
+    original link, expiry and Message-ID until the link expires or is revoked.
+  - `db/sql/00_init.sql` stops on an older outbox layout and there is no migration.
+    Provision a fresh database, and give every replica the same mail settings,
+    including `PERMESI_EMAIL_OUTBOX_PENDING_CAP` and `PERMESI_EMAIL_OUTBOX_RETAINED_CAP`.
+
+### Added
+
+- Mailbox password reset is off by default. Set `PERMESI_PASSWORD_RESET_ENABLED=true`
+  to let verified active accounts replace their OPAQUE credential without granting
+  a session or removing enrolled MFA. `PERMESI_PASSWORD_RESET_TTL_SECONDS` and
+  `PERMESI_PASSWORD_RESET_COOLDOWN_SECONDS` control link lifetime and request cooldown.
+- `PERMESI_EMAIL_METRICS_ADDR` optionally serves bounded email delivery metrics on a
+  separate loopback listener (`127.0.0.1:9899` when given without a value). Shared
+  queue gauges aggregate with `max`, event counters with `sum(rate(...))`.
+- `PERMESI_FRONTEND_BASE_URL` accepts an optional path prefix that only mail links
+  use; the OAuth origin is unchanged. The bundled frontend answers
+  `/console/verify-email` and `/console/reset-password` with a `308` to
+  `/verify-email` and `/reset-password`, in the OCI image and in the Pages
+  `_redirects`. A front door with another prefix needs the same two exact rules.
+
 ### Changed
 
+- `just signup-verify-url` takes a synthetic recipient and opens the newest
+  verification message in the private Mailpit UI instead of reading the database.
 - Every push to `develop` now starts `Qualify published images` against the
   `:develop` images it has just pushed, with both containment profiles and the
   charts on `permesi-helm`'s `main`. It is a separate run of about 25 minutes and
@@ -210,8 +257,9 @@ the signed artifacts.
 ### Security
 
 - The email outbox erases a message's payload, which holds the verification link,
-  as soon as the message is delivered or given up on. Delivered rows previously
-  kept a usable link for as long as the row existed.
+  as soon as the message is delivered or given up on, and holds it only as
+  authenticated ciphertext until then. Delivered rows previously kept a usable link
+  for as long as the row existed.
 - Startup diagnostics no longer carry OpenBao or database credentials. The
   startup configuration block shows `openbao_role_id_set` in place of the AppRole
   RoleID, shows the OpenBao address without userinfo or query string, and shows

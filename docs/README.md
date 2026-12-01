@@ -22,8 +22,8 @@ This directory holds the engineering, security, protocol, and operational docume
 - [Shared OPAQUE Exchanges](opaque-exchanges.md) — Cross-replica password login and reauthentication backed by AEAD-sealed PostgreSQL state (`opaque_exchanges`).
 - [Shared WebAuthn Ceremonies](webauthn-exchanges.md) — Cross-replica passkey registration/discoverable login and hardware security-key MFA backed by sealed PostgreSQL state (`webauthn_exchanges`).
 - [Password & MFA Session Lifecycle](mfa-lifecycle.md) — Atomic session/proof/refresh revocation on password rotation and recovery, factor completion guards, 10-minute recency checks, and primary-login MFA challenge lockouts.
-- [Registration & Verification Security](registration-security.md) — Public/restricted/closed signup admission, reserved-domain denial, atomic pending-only verification, and outbox / TLS SMTP delivery.
-- [Authentication Admission & Operations](authentication-operations.md) — Cluster-wide pending-state quotas, per-subject HMAC caps, transport/proxy IP trust, 429/503 responses, outcome tracing, and XChaCha20-Poly1305 key lifetime policy.
+- [Registration & Verification Security](registration-security.md) — Public/restricted/closed signup admission, reserved-domain denial, atomic pending-only verification, and the sealed durable outbox with verified-TLS SMTP delivery.
+- [Authentication Admission & Operations](authentication-operations.md) — Cluster-wide pending-state quotas, per-subject HMAC caps, transport/proxy IP trust, 429/503 responses, outcome tracing, private email delivery metrics, and XChaCha20-Poly1305 key lifetime policy.
 
 ## OAuth 2.0 & OpenID Connect
 

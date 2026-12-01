@@ -16,7 +16,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use opaque_ke::{
     CipherSuite, ClientLogin, ClientLoginFinishParameters, ClientRegistration,
     ClientRegistrationFinishParameters, CredentialResponse, Identifiers, RegistrationResponse,
-    key_exchange::tripledh::TripleDh,
+    errors::ProtocolError, key_exchange::tripledh::TripleDh,
 };
 use rand::{
     SeedableRng as _,
@@ -26,9 +26,21 @@ use reqwest::{Method, StatusCode};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use test_support::mailpit::{CapturedMessage, MailpitCapture};
 use url::Url;
 use uuid::Uuid;
+
+/// Explicit admission and link endpoints of the packaged services under test.
+///
+/// Scenario cases leave this unset: they reach Genesis through the gateway with the
+/// fixture's nil client. The package gate names a real client, the Genesis origin and
+/// the frontend origin its mailed links must carry, so nothing else changes.
+#[derive(Clone)]
+pub struct Admission {
+    pub genesis_origin: String,
+    pub client_id: Uuid,
+    pub link_origin: String,
+}
 
 /// Cookie-backed client restricted to the generated issuer origin; no automatic redirects.
 #[derive(Clone)]
@@ -37,6 +49,7 @@ pub struct Api {
     pub client: reqwest::Client,
     cookie: SecretString,
     pub user_id: Option<Uuid>,
+    admission: Option<Admission>,
 }
 
 impl Api {
@@ -68,6 +81,24 @@ impl Api {
             client,
             cookie: SecretString::from(String::new()),
             user_id: None,
+            admission: None,
+        }
+    }
+
+    /// The origin mailed links must carry: the named frontend of a packaged deployment, else the issuer.
+    pub(crate) fn link_origin(&self) -> &str {
+        self.admission
+            .as_ref()
+            .map_or(self.origin.as_str(), |admission| {
+                admission.link_origin.as_str()
+            })
+    }
+
+    /// Anonymous client for a packaged deployment with an explicit client and Genesis origin.
+    pub fn packaged(origin: String, client: reqwest::Client, admission: Admission) -> Self {
+        Self {
+            admission: Some(admission),
+            ..Self::anonymous(origin, client)
         }
     }
 
@@ -89,6 +120,13 @@ impl Api {
 
     /// Verify a cookie actually issued by the native OPAQUE endpoint against the session API.
     pub async fn authenticated_response(&self, response: &reqwest::Response) -> Result<Self> {
+        let mut authenticated = self.session_from_login(response)?;
+        authenticated.verify_full_session().await?;
+        Ok(authenticated)
+    }
+
+    /// Retain an issued session cookie without asserting full authority; MFA can issue a limited cookie.
+    pub(crate) fn session_from_login(&self, response: &reqwest::Response) -> Result<Self> {
         check(
             response.status() == StatusCode::NO_CONTENT,
             "Native OPAQUE login did not succeed.",
@@ -102,30 +140,42 @@ impl Api {
             .ok_or_else(|| {
                 Failure::assertion("Native OPAQUE login did not issue its session cookie.")
             })?;
-        self.authenticate_cookie(cookie).await
+        Ok(self.with_session_cookie(cookie))
     }
 
     /// Accept only a verified full session; browser/native response data alone confers no authority.
     async fn authenticate_cookie(&self, cookie: &str) -> Result<Self> {
-        let mut authenticated = Self {
+        let mut authenticated = self.with_session_cookie(cookie);
+        authenticated.verify_full_session().await?;
+        Ok(authenticated)
+    }
+
+    /// Keep a session proof in memory and attach it only to the verified issuer.
+    fn with_session_cookie(&self, cookie: &str) -> Self {
+        Self {
             origin: self.origin.clone(),
             client: self.client.clone(),
             cookie: SecretString::from(format!("permesi_session={cookie}")),
             user_id: None,
-        };
-        let session: Value = authenticated
+            admission: self.admission.clone(),
+        }
+    }
+
+    /// Populate user identity only after the server reports full session authority.
+    async fn verify_full_session(&mut self) -> Result<()> {
+        let session: Value = self
             .json(Method::GET, "/v1/auth/session", None, StatusCode::OK)
             .await?;
         check(
             session.get("session_kind").and_then(Value::as_str) == Some("full"),
             "Real login did not establish a full session.",
         )?;
-        authenticated.user_id = Some(
+        self.user_id = Some(
             text_field(&session, "user_id")?
                 .parse()
                 .safe("Invalid authenticated user identity.")?,
         );
-        Ok(authenticated)
+        Ok(())
     }
 
     /// Sends one request without retries. A relative management path cannot exfiltrate cookies.
@@ -213,14 +263,19 @@ impl Api {
     }
 
     /// Fetch one real Genesis token; it stays in memory and is never a diagnostic.
-    async fn admission_token(&self) -> Result<SecretString> {
+    pub(crate) async fn admission_token(&self) -> Result<SecretString> {
+        let url = self.admission.as_ref().map_or_else(
+            || format!("{}/admission/token?client_id={}", self.origin, Uuid::nil()),
+            |admission| {
+                format!(
+                    "{}/token?client_id={}",
+                    admission.genesis_origin, admission.client_id
+                )
+            },
+        );
         let token: Value = self
             .client
-            .get(format!(
-                "{}/admission/token?client_id={}",
-                self.origin,
-                Uuid::nil()
-            ))
+            .get(url)
             .send()
             .await
             .safe("Admission token request failed.")?
@@ -302,6 +357,12 @@ pub(crate) struct Verification {
 }
 
 impl Verification {
+    /// Compares only the expected non-authorizing digest with the persisted verifier.
+    pub(crate) fn token_hash(&self) -> Vec<u8> {
+        use sha2::{Digest as _, Sha256};
+        Sha256::digest(self.token.expose_secret().as_bytes()).to_vec()
+    }
+
     /// Opens the link in the browser that registered.
     pub(crate) async fn open(&self, api: &Api) -> Result<reqwest::Response> {
         api.auth_response_as(
@@ -333,6 +394,17 @@ pub struct Actor {
 impl Actor {
     /// Start a native proof on the selected real replica; no protocol state is seeded in SQL.
     pub async fn password_proof(&self, api: &Api, flow: PasswordFlow) -> Result<PasswordProof> {
+        self.try_password_proof(api, flow)
+            .await?
+            .ok_or_else(|| Failure::assertion("Cannot complete OPAQUE client proof."))
+    }
+
+    /// Distinguish a wrong password from a transport failure or malformed server response.
+    pub(crate) async fn try_password_proof(
+        &self,
+        api: &Api,
+        flow: PasswordFlow,
+    ) -> Result<Option<PasswordProof>> {
         let mut rng =
             StdRng::try_from_rng(&mut SysRng).safe("Cannot initialize OPAQUE randomness.")?;
         let client =
@@ -357,31 +429,42 @@ impl Actor {
         let response = CredentialResponse::<Suite>::deserialize(&bytes)
             .safe("Invalid OPAQUE credential response.")?;
         let ksf = argon2::Argon2::default();
-        let finish = client
-            .state
-            .finish(
-                &mut rng,
-                self.password.expose_secret().as_bytes(),
-                response,
-                ClientLoginFinishParameters::new(
-                    None,
-                    Identifiers {
-                        client: Some(self.email.as_bytes()),
-                        server: Some(b"api.permesi.dev"),
-                    },
-                    Some(&ksf),
-                ),
-            )
-            .safe("Cannot complete OPAQUE client proof.")?;
-        Ok(PasswordProof {
+        let finish = match client.state.finish(
+            &mut rng,
+            self.password.expose_secret().as_bytes(),
+            response,
+            ClientLoginFinishParameters::new(
+                None,
+                Identifiers {
+                    client: Some(self.email.as_bytes()),
+                    server: Some(b"api.permesi.dev"),
+                },
+                Some(&ksf),
+            ),
+        ) {
+            Ok(finish) => finish,
+            Err(ProtocolError::InvalidLoginError) => return Ok(None),
+            Err(_) => return Err(Failure::harness("Cannot complete OPAQUE client proof.")),
+        };
+        Ok(Some(PasswordProof {
             id,
             email: self.email.clone(),
             finalization: SecretString::from(STANDARD.encode(finish.message.serialize())),
             flow,
-        })
+        }))
     }
-    /// Registers a pending account and reads its capability only from the owned test outbox.
-    pub(crate) async fn pending_signup(api: &Api, pool: &PgPool) -> Result<(Self, Verification)> {
+    /// Registers a pending account and obtains its capability from the owned capture inbox.
+    pub(crate) async fn pending_signup(
+        api: &Api,
+        mail: &MailpitCapture,
+    ) -> Result<(Self, Verification)> {
+        let (actor, binding) = Self::register(api).await?;
+        let verification = actor.capture_verification(api, mail, binding).await?;
+        Ok((actor, verification))
+    }
+
+    /// Obtains a real pending account and retains its original binding only in memory.
+    pub(crate) async fn register(api: &Api) -> Result<(Self, SecretString)> {
         let email = format!("scenario-{}@example.test", Uuid::new_v4().simple());
         let password = random()?;
         let mut rng =
@@ -420,34 +503,73 @@ impl Actor {
             .find(|pair| pair.starts_with("permesi_signup="))
             .map(str::to_owned)
             .ok_or_else(|| Failure::assertion("Signup finish set no browser binding."))?;
-        let outbox: String = sqlx::query_scalar("SELECT payload_json::text FROM email_outbox WHERE to_email=$1 ORDER BY created_at DESC LIMIT 1").bind(&email).fetch_one(pool).await.safe("Cannot read isolated verification outbox.")?;
-        let outbox: Value =
-            serde_json::from_str(&outbox).safe("Invalid isolated outbox payload.")?;
-        let verify_url = text_field(&outbox, "verify_url")?;
-        let url = Url::parse(&verify_url).safe("Invalid isolated verification URL.")?;
-        check(
-            url.origin().ascii_serialization() == api.origin,
-            "Verification URL escaped the isolated issuer.",
-        )?;
-        let token = url::form_urlencoded::parse(url.fragment().unwrap_or("").as_bytes())
-            .find(|(key, _)| key == "token")
-            .map(|(_, value)| value.into_owned())
-            .ok_or_else(|| Failure::harness("Verification capability missing."))?;
         Ok((
             Self {
                 email,
                 password: SecretString::from(password),
             },
-            Verification {
-                token: SecretString::from(token),
-                binding: SecretString::from(binding),
-            },
+            SecretString::from(binding),
         ))
     }
 
+    /// Validates the capture before using its capability; errors never print the body.
+    pub(crate) async fn capture_verification(
+        &self,
+        api: &Api,
+        mail: &MailpitCapture,
+        binding: SecretString,
+    ) -> Result<Verification> {
+        let captured = mail
+            .wait_for_message(&self.email)
+            .await
+            .safe("Cannot capture signup mail.")?;
+        self.verification_from_capture(api, &captured, binding)
+    }
+
+    /// Validates the exact envelope and trusted link before creating an in-memory proof.
+    pub(crate) fn verification_from_capture(
+        &self,
+        api: &Api,
+        captured: &CapturedMessage,
+        binding: SecretString,
+    ) -> Result<Verification> {
+        check(
+            captured.recipients().eq([self.email.as_str()])
+                && captured
+                    .from
+                    .as_ref()
+                    .is_some_and(|sender| sender.address == "no-reply@example.test")
+                && captured.subject == "Verify your Permesi email address",
+            "Unexpected verification envelope, sender or subject.",
+        )?;
+        let url = captured
+            .text
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("https://"))
+            .ok_or_else(|| Failure::assertion("Captured verification link is missing."))
+            .and_then(|line| Url::parse(line).safe("Invalid isolated verification URL."))?;
+        check(
+            url.origin().ascii_serialization() == api.link_origin()
+                && url.path() == "/verify-email"
+                && url.query().is_none()
+                && url.username().is_empty()
+                && url.password().is_none(),
+            "Verification URL escaped the isolated issuer.",
+        )?;
+        let token = url::form_urlencoded::parse(url.fragment().unwrap_or("").as_bytes())
+            .find(|(key, value)| key == "token" && !value.is_empty())
+            .map(|(_, value)| value.into_owned())
+            .ok_or_else(|| Failure::harness("Verification capability missing."))?;
+        Ok(Verification {
+            token: SecretString::from(token),
+            binding,
+        })
+    }
+
     /// Verifies the mailbox capability through the real HTTP endpoint before any login.
-    pub async fn signup(api: &Api, pool: &PgPool) -> Result<Self> {
-        let (actor, verification) = Self::pending_signup(api, pool).await?;
+    pub async fn signup(api: &Api, mail: &MailpitCapture) -> Result<Self> {
+        let (actor, verification) = Self::pending_signup(api, mail).await?;
         check(
             verification.open(api).await?.status() == StatusCode::NO_CONTENT,
             "Email verification returned an unexpected status.",
@@ -518,7 +640,7 @@ impl PasswordProof {
     }
 }
 
-struct Suite;
+pub(crate) struct Suite;
 impl CipherSuite for Suite {
     type OprfCs = opaque_ke::Ristretto255;
     type KeyExchange = TripleDh<opaque_ke::Ristretto255, sha2::Sha512>;

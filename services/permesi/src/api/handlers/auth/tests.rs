@@ -5,6 +5,8 @@ mod mfa_lifecycle;
 mod opaque_compatibility;
 mod opaque_exchange;
 mod password_lifecycle;
+mod password_reset;
+mod producer_job_linkage;
 mod registration;
 mod tenant_deletion;
 mod webauthn_exchange;
@@ -19,7 +21,7 @@ use super::{
         enqueue_resend_verification, insert_user_and_verification, insert_verification_records,
     },
     utils::{
-        build_verify_url, decode_base64_field, generate_session_token, generate_verification_token,
+        decode_base64_field, generate_session_token, generate_verification_token,
         hash_session_token, hash_verification_token, normalize_email, valid_email,
     },
     zero_token::{ZeroTokenError, zero_token_error_response},
@@ -94,25 +96,28 @@ struct TestDb {
 
 impl TestDb {
     async fn new() -> Result<Option<Self>> {
-        if let Err(err) = runtime::ensure_container_runtime() {
-            eprintln!("Skipping integration test: {err}");
-            return Ok(None);
-        }
+        Self::with_connections(5).await.map(Some)
+    }
+
+    /// Pin pool size when a test observes per-session state rather than database-wide state.
+    async fn with_connections(connections: u32) -> Result<Self> {
+        runtime::ensure_container_runtime()?;
 
         let postgres = PostgresContainer::start("bridge").await?;
         postgres.wait_until_ready().await?;
         apply_schema(&postgres).await?;
 
         let pool = PgPoolOptions::new()
-            .max_connections(5)
+            .max_connections(connections)
             .connect(&postgres.admin_dsn())
             .await
             .context("failed to connect test pool")?;
 
-        Ok(Some(Self {
+        crate::api::email::fixtures::initialize(&pool).await?;
+        Ok(Self {
             _postgres: postgres,
             pool,
-        }))
+        })
     }
 }
 
@@ -128,7 +133,9 @@ async fn apply_schema(postgres: &PostgresContainer) -> Result<()> {
 }
 
 fn auth_config() -> AuthConfig {
-    AuthConfig::new("https://permesi.dev".to_string())
+    let mut config = AuthConfig::new("https://permesi.dev".to_string());
+    config.mail_writer = Some(crate::api::email::fixtures::writer());
+    config
         .with_registration(super::registration::Policy::development())
         .with_email_token_ttl_seconds(60)
         .with_resend_cooldown_seconds(300)
@@ -143,12 +150,6 @@ fn normalize_email_trims_and_lowercases() {
 fn valid_email_accepts_basic_format() {
     assert!(valid_email("a@example.com"));
     assert!(!valid_email("not-an-email"));
-}
-
-#[test]
-fn build_verify_url_trims_trailing_slash() {
-    let url = build_verify_url("https://permesi.dev/", "token");
-    assert_eq!(url, "https://permesi.dev/verify-email#token=token");
 }
 
 #[test]
@@ -290,7 +291,8 @@ async fn issue_verification_token(
     config: &AuthConfig,
 ) -> Result<String> {
     let mut tx = pool.begin().await.context("begin token transaction")?;
-    let token = insert_verification_records(&mut tx, user_id, email, config).await?;
+    let slots = crate::api::email::producer::Slots::reserve(&mut tx).await?;
+    let (token, _) = insert_verification_records(&mut tx, user_id, email, config, slots).await?;
     tx.commit().await.context("commit token transaction")?;
     Ok(token)
 }
@@ -570,10 +572,7 @@ fn auth_state() -> Arc<AuthState> {
 }
 
 fn auth_state_with_pending_limit(max_pending_logins: usize) -> Arc<AuthState> {
-    let config = AuthConfig::new("https://permesi.dev".to_string())
-        .with_registration(super::registration::Policy::development())
-        .with_email_token_ttl_seconds(60)
-        .with_resend_cooldown_seconds(300);
+    let config = auth_config();
     let opaque_state = OpaqueState::from_seed(
         [0u8; 32],
         "api.permesi.dev".to_string(),
@@ -633,6 +632,22 @@ fn opaque_router(
         .route(
             "/v1/auth/opaque/reauth/start",
             post(super::opaque::reauth::opaque_reauth_start),
+        )
+        .route(
+            "/v1/auth/opaque/password-reset/request",
+            post(super::opaque::reset::request),
+        )
+        .route(
+            "/v1/auth/opaque/password-reset/start",
+            post(super::opaque::reset::start),
+        )
+        .route(
+            "/v1/auth/opaque/password-reset/finish",
+            post(super::opaque::reset::finish),
+        )
+        .route(
+            "/v1/auth/opaque/password/finish",
+            post(super::opaque::password::opaque_password_finish),
         )
         .route(
             "/v1/auth/opaque/reauth/finish",
@@ -775,14 +790,7 @@ async fn run_opaque_signup(
 
 /// The newest undelivered verification link for an address, as the mailbox would receive it.
 async fn latest_verification_token(pool: &PgPool, email: &str) -> Result<String> {
-    let url: String = sqlx::query_scalar(
-        "SELECT payload_json->>'verify_url' FROM email_outbox WHERE to_email=$1 AND template='verify_email' AND status='pending' ORDER BY created_at DESC LIMIT 1",
-    )
-    .bind(email)
-    .fetch_one(pool)
-    .await?;
-    let (_, token) = url.split_once("#token=").context("verification link")?;
-    Ok(token.to_owned())
+    crate::api::email::fixtures::captured_token(pool, email).await
 }
 
 /// Opens a verification link in a browser holding `cookie` (or none).

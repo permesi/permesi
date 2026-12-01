@@ -5,11 +5,16 @@
 //! TCP engines and Docker sockets are rejected before resources are created.
 
 use crate::{
-    error::{Result, Safe, check},
+    error::{Failure, Result, Safe, check},
     process::output,
 };
 use std::path::Path;
 use tokio::process::Command;
+
+pub mod teardown;
+
+#[cfg(test)]
+mod tests;
 
 /// Explicit local-engine selector; no command relies on inherited container context.
 pub struct Podman {
@@ -17,6 +22,9 @@ pub struct Podman {
     pub run_id: String,
     pub network: String,
     pub names: Vec<String>,
+    pub teardown: Option<teardown::Teardown>,
+    /// Set only by the native Mailpit flow; its containers keep their writable layer but create no image-VOLUME anonymous volumes.
+    pub ignore_image_volumes: bool,
 }
 
 impl Podman {
@@ -34,6 +42,8 @@ impl Podman {
             run_id,
             socket,
             names: Vec::new(),
+            teardown: None,
+            ignore_image_volumes: false,
         };
         let info = output(engine.command().args(["info", "--format", "json"]), 10).await?;
         let info: serde_json::Value =
@@ -61,8 +71,11 @@ impl Podman {
     }
 
     /// Creates the exact per-run network. An existing name is never adopted or removed.
-    pub async fn create_network(&self) -> Result<()> {
-        output(
+    pub async fn create_network(&mut self) -> Result<()> {
+        if let Some(teardown) = &mut self.teardown {
+            teardown.network_started();
+        }
+        let created = output(
             self.command().args([
                 "network",
                 "create",
@@ -73,7 +86,27 @@ impl Podman {
             20,
         )
         .await?;
+        if let Some(teardown) = &mut self.teardown {
+            teardown.network_created(&created, &self.network);
+        }
         Ok(())
+    }
+
+    /// Builds the detached run argv; the opt-in flag only changes how image VOLUME declarations are materialized.
+    fn run_command(&self, name: &str, env_file: &Path, image: &str, ports: &[u16]) -> Command {
+        let mut command = self.command();
+        command.args(["run", "--detach", "--log-driver=none"]);
+        command.args(["--name", name, "--label"]);
+        command.arg(format!("io.permesi.scenario={}", self.run_id));
+        command.args(["--network", &self.network]);
+        if self.ignore_image_volumes {
+            command.arg("--image-volume=ignore");
+        }
+        for port in ports {
+            command.args(["--publish", &format!("127.0.0.1::{port}")]);
+        }
+        command.arg("--env-file").arg(env_file).arg(image);
+        command
     }
 
     /// Records ownership before startup so cancellation can remove a partially started container.
@@ -82,43 +115,32 @@ impl Podman {
         suffix: &str,
         image: &str,
         env_file: &Path,
-        port: u16,
-    ) -> Result<(String, u16)> {
+        ports: &[u16],
+    ) -> Result<(String, Vec<u16>)> {
         let name = format!("ps-{}-{suffix}", self.run_id);
         self.names.push(name.clone());
-        output(
-            self.command()
-                .args([
-                    "run",
-                    "--detach",
-                    "--log-driver=none",
-                    "--name",
-                    &name,
-                    "--label",
-                    &format!("io.permesi.scenario={}", self.run_id),
-                    "--network",
-                    &self.network,
-                    "--publish",
-                    &format!("127.0.0.1::{port}"),
-                    "--env-file",
-                ])
-                .arg(env_file)
-                .arg(image),
-            180,
-        )
-        .await?;
-        let mapping = output(
-            self.command().args(["port", &name, &format!("{port}/tcp")]),
-            10,
-        )
-        .await?;
-        let mapping = std::str::from_utf8(&mapping)
-            .safe("Invalid local port mapping.")?
-            .trim();
-        let number = mapping.strip_prefix("127.0.0.1:").ok_or_else(|| {
-            crate::error::Failure::infrastructure("Container port is not loopback-only.")
-        })?;
-        Ok((name, number.parse().safe("Invalid container port.")?))
+        if let Some(teardown) = &mut self.teardown {
+            teardown.container_started(suffix);
+        }
+        let created = output(&mut self.run_command(&name, env_file, image, ports), 180).await?;
+        if let Some(teardown) = &mut self.teardown {
+            teardown.container_created(suffix, &created);
+        }
+        let mut mapped = Vec::with_capacity(ports.len());
+        for port in ports {
+            let mapping = output(
+                self.command().args(["port", &name, &format!("{port}/tcp")]),
+                10,
+            )
+            .await?;
+            let number = std::str::from_utf8(&mapping)
+                .safe("Invalid local port mapping.")?
+                .trim()
+                .strip_prefix("127.0.0.1:")
+                .ok_or_else(|| Failure::infrastructure("Container port is not loopback-only."))?;
+            mapped.push(number.parse().safe("Invalid container port.")?);
+        }
+        Ok((name, mapped))
     }
 
     /// Ensures an image exists; pull/build failures are infrastructure failures, never skips.
@@ -214,8 +236,8 @@ impl Podman {
         errors
     }
 
-    /// Confirms existence and matching ownership before removal; an occupied foreign name is never adopted.
-    async fn remove_owned(&self, kind: &str, name: &str, seconds: u64) -> Result<()> {
+    /// Reads only the status from a bounded exact-object lookup on the selected engine.
+    async fn exists(&self, kind: &str, name: &str, seconds: u64) -> Result<Option<i32>> {
         let status = tokio::time::timeout(
             std::time::Duration::from_secs(seconds),
             self.command()
@@ -228,10 +250,16 @@ impl Podman {
         .await
         .safe("Ownership check exceeded its deadline.")?
         .safe("Cannot inspect resource existence.")?;
-        if status.code() == Some(1) {
+        Ok(status.code())
+    }
+
+    /// Confirms existence and matching ownership before removal; an occupied foreign name is never adopted.
+    async fn remove_owned(&self, kind: &str, name: &str, seconds: u64) -> Result<()> {
+        let code = self.exists(kind, name, seconds).await?;
+        if code == Some(1) {
             return Ok(());
         }
-        check(status.success(), "Cannot establish resource ownership.")?;
+        check(code == Some(0), "Cannot establish resource ownership.")?;
         let template = if kind == "network" {
             "{{index .Labels \"io.permesi.scenario\"}}"
         } else {

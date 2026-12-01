@@ -1,7 +1,9 @@
 mod container;
 pub mod genesis;
 pub mod logs;
+pub mod mailpit;
 pub mod openbao;
+pub mod ownership;
 pub mod postgres;
 pub mod runtime;
 pub mod sql;

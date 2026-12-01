@@ -1,70 +1,259 @@
-//! SMTP delivery is an external side effect and always runs after outbox claim commit.
-//! Only the exact server-owned verification template is rendered; provider errors are opaque.
-use super::{EmailMessage, config::SmtpSettings};
+//! The worker owns one SMTP session at most. A deadline-bound attempt takes that session,
+//! establishes the configured TLS policy on new connections, and returns the session only
+//! after a positive final DATA reply. Dropping the attempt or idle owner closes the socket.
+//! Relay status has no proven command scope, and provider text never leaves lettre.
+pub(super) mod smoke;
+
+use super::{
+    config::{Security, SmtpSettings},
+    metrics::{AttemptOutcome, AttemptTiming, EmailMetrics},
+    storage::Claim,
+};
 use anyhow::{Result, anyhow};
 use lettre::{
-    AsyncSmtpTransport, AsyncTransport as _, Message, Tokio1Executor,
-    transport::smtp::authentication::Credentials,
+    Message,
+    transport::smtp::{
+        authentication::DEFAULT_MECHANISMS,
+        client::{AsyncSmtpConnection, CertificateStore, TlsParameters},
+        extension::ClientId,
+    },
 };
-use secrecy::ExposeSecret as _;
+use std::time::{Duration, Instant as MonotonicInstant};
+use tokio::time::{self, Instant};
 
-/// Concrete transport avoids dynamic async traits and keeps secret-bearing configuration private.
+const IDLE_LIFETIME: Duration = Duration::from_secs(60);
+
+/// Fixed attempt disposition; provider text, including forwarding suggestions, never leaves lettre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(super) enum Failure {
+    #[error(transparent)]
+    Relay(#[from] RelayFailure),
+    #[error("email_key_unavailable")]
+    MissingKey,
+    #[error("email_envelope_quarantined")]
+    Quarantine,
+}
+
+/// Only results observable through a real SMTP invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(super) enum RelayFailure {
+    #[error("smtp_transient")]
+    Transient,
+    #[error("smtp_operational")]
+    Operational,
+    #[error("smtp_refused_scope_unknown")]
+    Refused,
+    #[error("smtp_ambiguous")]
+    Ambiguous,
+}
+impl RelayFailure {
+    fn from_smtp(e: &lettre::transport::smtp::Error) -> Self {
+        match e.status().map(u16::from) {
+            Some(400..=499) => Self::Transient,
+            Some(530 | 534 | 535 | 538) => Self::Operational,
+            Some(500..=599) => Self::Refused,
+            _ if e.is_tls() => Self::Operational,
+            _ => {
+                let mut cause = std::error::Error::source(e);
+                while let Some(err) = cause {
+                    if err.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                        io.kind() == std::io::ErrorKind::ConnectionRefused
+                            || io
+                                .get_ref()
+                                .and_then(
+                                    <dyn std::error::Error + Send + Sync>::downcast_ref::<
+                                        rustls::Error,
+                                    >,
+                                )
+                                .is_some()
+                    }) {
+                        return Self::Operational;
+                    }
+                    cause = err.source();
+                }
+                Self::Ambiguous
+            }
+        }
+    }
+}
+
+/// Constructed only on first poll; dropping it before a relay result records interruption.
+struct Attempt<'a> {
+    claim: &'a Claim,
+    metrics: &'a EmailMetrics,
+    started: MonotonicInstant,
+    outcome: AttemptOutcome,
+}
+
+impl Drop for Attempt<'_> {
+    fn drop(&mut self) {
+        self.metrics.attempt(
+            self.claim.identity.purpose,
+            self.outcome,
+            AttemptTiming {
+                age_at_start: self.claim.queue_age.saturating_add(
+                    self.started
+                        .saturating_duration_since(self.claim.claimed_at),
+                ),
+                elapsed: self.started.elapsed(),
+            },
+        );
+        let job_id = self.claim.identity.id;
+        let attempt_id = self.claim.lease;
+        let outcome = match self.outcome {
+            AttemptOutcome::Accepted => {
+                tracing::info!(%job_id, %attempt_id, outcome = "smtp_final_reply_positive", "email delivery attempt");
+                return;
+            }
+            AttemptOutcome::Transient => "smtp_transient",
+            AttemptOutcome::UnknownScopeRejection => "smtp_refused_scope_unknown",
+            AttemptOutcome::Ambiguous => "smtp_ambiguous",
+            AttemptOutcome::Operational => "smtp_operational",
+            AttemptOutcome::Interrupted => "smtp_interrupted",
+        };
+        tracing::warn!(%job_id, %attempt_id, outcome, "email delivery attempt");
+    }
+}
+enum SecurityMode {
+    Local,
+    Implicit(TlsParameters),
+    StartTls(TlsParameters),
+}
+
 pub(super) struct Sender {
-    pub(super) transport: AsyncSmtpTransport<Tokio1Executor>,
-    pub(super) settings: SmtpSettings,
+    settings: SmtpSettings,
+    security: SecurityMode,
+    idle: Option<AsyncSmtpConnection>,
+    expires_at: Instant,
 }
 impl Sender {
-    /// Requires either TLS-on-connect or mandatory STARTTLS; certificate checks are never disabled.
+    /// Prepares strict TLS settings without contacting the relay.
     pub(super) fn new(settings: SmtpSettings) -> Result<Self> {
-        let builder = if settings.starttls {
-            AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&settings.host)
-        } else {
-            AsyncSmtpTransport::<Tokio1Executor>::relay(&settings.host)
-        }
-        .map_err(|_| anyhow!("SMTP TLS configuration failed"))?;
-        let mut builder = builder.port(settings.port).timeout(Some(settings.timeout));
-        if let (Some(username), Some(password)) = (&settings.username, &settings.password) {
-            builder = builder.credentials(Credentials::new(
-                username.expose_secret().to_owned(),
-                password.expose_secret().to_owned(),
-            ));
-        }
+        let tls = || {
+            let mut builder = TlsParameters::builder(settings.host.clone())
+                .certificate_store(CertificateStore::WebpkiRoots);
+            if let Some(cert) = settings.ca.clone() {
+                builder = builder.add_root_certificate(cert);
+            }
+            builder
+                .build_rustls()
+                .map_err(|_| anyhow!("invalid SMTP TLS parameters"))
+        };
+        let security = match settings.security {
+            Security::Local => SecurityMode::Local,
+            Security::Implicit => SecurityMode::Implicit(tls()?),
+            Security::StartTls => SecurityMode::StartTls(tls()?),
+        };
         Ok(Self {
-            transport: builder.build(),
             settings,
+            security,
+            idle: None,
+            expires_at: Instant::now(),
         })
     }
 
-    /// Renders and sends without logging identifiers, links, payloads or provider error text.
-    pub(super) async fn send(&self, message: &EmailMessage) -> Result<()> {
-        let email = self.render(message)?;
-        tokio::time::timeout(self.settings.timeout, self.transport.send(email))
-            .await
-            .map_err(|_| anyhow!("smtp_timeout"))?
-            .map_err(|_| anyhow!("smtp_delivery_failed"))?;
+    /// On STARTTLS, lettre upgrades the socket and issues EHLO again before we can authenticate.
+    async fn connect(&self) -> Result<AsyncSmtpConnection, RelayFailure> {
+        let hello = ClientId::default();
+        let implicit = match &self.security {
+            SecurityMode::Implicit(params) => Some(params.clone()),
+            SecurityMode::Local | SecurityMode::StartTls(_) => None,
+        };
+        let mut connection = AsyncSmtpConnection::connect_tokio1(
+            (self.settings.host.as_str(), self.settings.port),
+            Some(self.settings.timeout),
+            &hello,
+            implicit,
+            None,
+        )
+        .await
+        .map_err(|err| RelayFailure::from_smtp(&err))?;
+        if let SecurityMode::StartTls(params) = &self.security {
+            if !connection.can_starttls() {
+                return Err(RelayFailure::Operational);
+            }
+            connection
+                .starttls(params.clone(), &hello)
+                .await
+                .map_err(|err| RelayFailure::from_smtp(&err))?;
+        }
+        if connection.is_encrypted()
+            && let Some(credentials) = self.settings.credentials()
+        {
+            let reply = connection
+                .auth(DEFAULT_MECHANISMS, credentials)
+                .await
+                .map_err(|err| {
+                    if err.is_client() {
+                        RelayFailure::Operational
+                    } else {
+                        RelayFailure::from_smtp(&err)
+                    }
+                })?;
+            if !reply.has_code(235) {
+                return Err(RelayFailure::Ambiguous);
+            }
+        }
+        Ok(connection)
+    }
+
+    /// Cancelling this future directly drops the socket, including during lettre's error cleanup.
+    /// A positive end-of-DATA response is accepted without waiting for QUIT.
+    pub(super) async fn send(&mut self, mail: Message) -> Result<(), RelayFailure> {
+        let idle = self
+            .idle
+            .take()
+            .filter(|_| Instant::now() < self.expires_at);
+        let sender = &*self;
+        let connection = time::timeout(self.settings.timeout, async move {
+            let mut connection = match idle {
+                Some(connection) => connection,
+                None => sender.connect().await?,
+            };
+            connection
+                .send(mail.envelope(), &mail.formatted())
+                .await
+                .map_err(|err| RelayFailure::from_smtp(&err))?;
+            Ok((!connection.has_broken()).then_some(connection))
+        })
+        .await
+        .map_err(|_| RelayFailure::Ambiguous)??;
+        self.idle = connection;
+        self.expires_at = Instant::now() + IDLE_LIFETIME;
         Ok(())
     }
 
-    /// Only generated verification templates reach SMTP; unrecognized payloads fail closed.
-    fn render(&self, message: &EmailMessage) -> Result<Message> {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Verification {
-            email: String,
-            verify_url: String,
+    /// Observe a real poll of delivery, before the worker attempts a durable acknowledgement.
+    pub(super) async fn submit(
+        &mut self,
+        mail: Message,
+        claim: &Claim,
+        metrics: &EmailMetrics,
+    ) -> Result<(), RelayFailure> {
+        let mut attempt = Attempt {
+            claim,
+            metrics,
+            started: MonotonicInstant::now(),
+            outcome: AttemptOutcome::Interrupted,
+        };
+        let result = self.send(mail).await;
+        attempt.outcome = match result {
+            Ok(()) => AttemptOutcome::Accepted,
+            Err(RelayFailure::Transient) => AttemptOutcome::Transient,
+            Err(RelayFailure::Refused) => AttemptOutcome::UnknownScopeRejection,
+            Err(RelayFailure::Operational) => AttemptOutcome::Operational,
+            Err(RelayFailure::Ambiguous) => AttemptOutcome::Ambiguous,
+        };
+        result
+    }
+
+    /// Close expired idle sockets even during a long retry cooldown without delaying the next poll.
+    pub(super) async fn wait(&mut self, duration: Duration) {
+        let next_poll = Instant::now() + duration;
+        if self.idle.is_some() && self.expires_at <= next_poll {
+            time::sleep_until(self.expires_at).await;
+            self.idle = None;
         }
-        if message.template != "verify_email" {
-            return Err(anyhow!("invalid_email_template"));
-        }
-        let payload: Verification = serde_json::from_str(&message.payload_json)
-            .map_err(|_| anyhow!("invalid_email_payload"))?;
-        if payload.email != message.to_email {
-            return Err(anyhow!("invalid_email_recipient"));
-        }
-        Message::builder().from(self.settings.from.clone())
-            .to(message.to_email.parse().map_err(|_| anyhow!("invalid_email_recipient"))?)
-            .subject("Verify your Permesi email address")
-            .body(format!("Verify your email address using this link:\n\n{}\n\nIf you did not request this account, ignore this email.", payload.verify_url))
-            .map_err(|_| anyhow!("invalid_email_message"))
+        time::sleep_until(next_poll).await;
     }
 }

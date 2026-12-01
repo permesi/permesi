@@ -17,7 +17,11 @@ mod identity;
 mod infrastructure;
 mod interop;
 mod journal;
+mod mailpit_resend;
+mod mailpit_reset;
+mod mailpit_signup;
 mod manifest;
+mod package_signup;
 mod podman;
 mod process;
 mod registry;
@@ -58,7 +62,14 @@ async fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    match run(&options).await {
+    let result = if options.mailpit.signup || options.mailpit.resend || options.mailpit.reset {
+        mailpit_signup::run(&options).await.map(|()| true)
+    } else if options.package.gate {
+        package_signup::run(&options).await.map(|()| true)
+    } else {
+        run(&options).await
+    };
+    match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {

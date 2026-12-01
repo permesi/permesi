@@ -1,63 +1,161 @@
-//! Durable outbox claims keep SMTP outside transactions and coordinate every replica.
+//! Fence sealed outbox work against its exact live lease and capability.
 //!
-//! Flow Overview: a short SKIP LOCKED transaction leases one eligible row and commits.
-//! After delivery, a second transaction conditionally acknowledges only that live lease.
-//! Crashed workers lose their claim on expiry; SMTP acceptance before a crash may duplicate
-//! an email on retry, but can never duplicate verification authority.
-use super::{DeliveryConfig, EmailMessage, EmailWorkerConfig};
-use anyhow::Result;
+//! Flow Overview: claim, preflight and maintenance expose observations only after commit.
+//! SMTP runs outside those transactions; completion is a separate live-lease CAS.
+use super::{DeliveryConfig, EmailWorkerConfig, payload::Identity};
+use anyhow::{Context, Result};
 use sqlx::{PgPool, Row};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-/// Private lease receipt; no recipient or message content is Debug-printable.
 pub(super) struct Claim {
-    pub(super) id: Uuid,
-    pub(super) lease: Uuid,
-    pub(super) attempts: i32,
-    pub(super) message: EmailMessage,
+    pub identity: Identity,
+    pub lease: Uuid,
+    pub attempts: i64,
+    pub kid: String,
+    pub sealed: Vec<u8>,
+    /// Age on the database clock when the lease was assigned.
+    pub queue_age: Duration,
+    /// Monotonic point captured on receipt of the database sample, before commit.
+    pub claimed_at: Instant,
+    /// The replaced claim was still present but its lease had expired.
+    pub recovered: bool,
 }
 
-/// Claims only one row, committing before the caller starts network delivery.
-pub(super) async fn claim(
-    pool: &PgPool,
-    delivery: &DeliveryConfig,
-    config: &EmailWorkerConfig,
-) -> Result<Option<Claim>> {
+/// The result of a positively acknowledged preflight transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Preflight {
+    Ready,
+    NotReady,
+    RetiredExpired,
+    RetiredCancelled,
+}
+
+/// Worker-observed expiry transitions, excluding purges and external maintenance.
+pub(super) struct ExpiredCounts {
+    pub verification: u64,
+    pub password_reset: u64,
+}
+
+/// Run a bounded maintenance pass and expose its tallies only after commit.
+pub(super) async fn maintain(pool: &PgPool, delivery: &DeliveryConfig) -> Result<ExpiredCounts> {
     super::bounded(delivery, async {
-        let mut tx = crate::api::handlers::auth::operations::begin(pool, delivery.database_timeout_ms).await?;
-        sqlx::query("UPDATE email_outbox SET status='failed',payload_json = '{}'::jsonb,last_error='delivery_attempts_exhausted',claim_id=NULL,claim_expires_at=NULL WHERE status='pending' AND attempts >= $1 AND (claim_expires_at IS NULL OR claim_expires_at<=clock_timestamp())")
-            .bind(i32::try_from(config.max_attempts())?).execute(&mut *tx).await?;
-        let lease = Uuid::new_v4();
-        let row = sqlx::query("WITH candidate AS (SELECT id FROM email_outbox WHERE status='pending' AND attempts<$1 AND next_attempt_at<=clock_timestamp() AND (claim_expires_at IS NULL OR claim_expires_at<=clock_timestamp()) ORDER BY next_attempt_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED) UPDATE email_outbox e SET claim_id=$2,claim_expires_at=clock_timestamp()+$3*INTERVAL '1 second',attempts=e.attempts+1 FROM candidate c WHERE e.id=c.id RETURNING e.id,e.attempts,e.to_email::text,e.template,e.payload_json::text")
-            .bind(i32::try_from(config.max_attempts())?).bind(lease).bind(delivery.lease_seconds).fetch_optional(&mut *tx).await?;
+        let mut tx =
+            crate::api::handlers::auth::operations::begin(pool, delivery.database_timeout_ms)
+                .await?;
+        let (verification, password_reset): (i64, i64) = sqlx::query_as(
+            "SELECT verification, password_reset FROM public.maintain_email_outbox()",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        let counts = ExpiredCounts {
+            verification: u64::try_from(verification)?,
+            password_reset: u64::try_from(password_reset)?,
+        };
         tx.commit().await?;
-        Ok(row.map(|row| Claim {
-            id: row.get("id"), lease, attempts: row.get("attempts"),
-            message: EmailMessage { to_email: row.get("to_email"), template: row.get("template"), payload_json: row.get("payload_json") }
-        }))
+        Ok(counts)
+    })
+    .await
+}
+/// A lost commit acknowledgement cannot authorize a send.
+pub(super) async fn claim(pool: &PgPool, delivery: &DeliveryConfig) -> Result<Option<Claim>> {
+    super::bounded(delivery,async {
+        let mut tx=crate::api::handlers::auth::operations::begin(pool,delivery.database_timeout_ms).await?;
+        let lease=Uuid::new_v4();
+        let row=sqlx::query(
+            "WITH candidate AS (
+                 SELECT id,claim_id IS NOT NULL AS recovered
+                 FROM email_outbox
+                 WHERE status='pending' AND next_attempt_at<=clock_timestamp()
+                   AND (claim_expires_at IS NULL OR claim_expires_at<=clock_timestamp())
+                 ORDER BY next_attempt_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+             )
+             UPDATE email_outbox e SET
+                 claim_id=$1,claim_expires_at=clock_timestamp()+$2*INTERVAL '1 second',
+                 attempts=CASE WHEN attempts<9223372036854775807 THEN attempts+1 ELSE attempts END
+             FROM candidate WHERE e.id=candidate.id
+             RETURNING e.id,e.user_id,e.user_revision,e.purpose,
+                 COALESCE(e.verification_id,e.reset_id) AS verifier,e.to_email::text,e.message_id,
+                 (extract(epoch FROM e.deliver_by)*1000000)::bigint AS deadline,
+                 e.attempts,e.key_id,e.sealed_payload,candidate.recovered,
+                 least(9223372036854775807, greatest(0,
+                     (extract(epoch FROM clock_timestamp())-extract(epoch FROM e.created_at))*1000000
+                 ))::bigint AS age_us",
+        )
+        .bind(lease)
+        .bind(delivery.lease_seconds)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let claimed_at = Instant::now();
+        let claim = row.map(|r| {
+            let purpose = match r.try_get::<&str,_>("purpose")? {
+                "verify_email" => super::payload::Purpose::Verification,
+                "password_reset" => super::payload::Purpose::PasswordReset,
+                _ => anyhow::bail!("unsupported mail purpose"),
+            };
+            Ok(Claim {
+                identity: Identity {
+                    purpose,id:r.try_get("id")?,user:r.try_get("user_id")?,
+                    revision:r.try_get("user_revision")?,verifier:r.try_get("verifier")?,
+                    recipient:r.try_get("to_email")?,message_id:r.try_get("message_id")?,
+                    deadline_us:r.try_get("deadline")?,
+                },
+                lease,attempts:r.try_get("attempts")?,kid:r.try_get("key_id")?,
+                sealed:r.try_get("sealed_payload")?,
+                queue_age: Duration::from_micros(u64::try_from(r.try_get::<i64,_>("age_us")?)?),
+                claimed_at,recovered:r.try_get("recovered")?,
+            })
+        }).transpose()?;
+        tx.commit().await?;
+        Ok(claim)
     }).await
 }
-
-/// Records only fixed diagnostic codes and refuses stale-worker results after expiry/reclaim.
-/// A row that reaches `sent` or `failed` is never read for delivery again, so its payload,
-/// which holds the verification link, is erased in the same statement. Only a row that
-/// stays `pending` for a retry keeps it. The statements write `payload_json = ` with spaces
-/// on purpose: sqlx can log statement text, and the delivery tests treat `payload_json=`
-/// in a log as a leaked field.
+/// Deadline and authority are checked on the database clock after composition. A short lease
+/// is not an expired token. Final SQL can retire revoked/expired work without an SMTP call.
+pub(super) async fn preflight(pool: &PgPool, d: &DeliveryConfig, c: &Claim) -> Result<Preflight> {
+    super::bounded(d,async {
+      let budget_ms=i64::try_from(d.smtp.timeout.as_millis())? + d.database_timeout_ms + 1000;
+      let mut tx=crate::api::handlers::auth::operations::begin(pool,d.database_timeout_ms).await?;
+      let row=sqlx::query("SELECT EXISTS(SELECT FROM email_live_capability v WHERE v.id=e.id) AS live, deliver_by<=clock_timestamp() OR EXISTS(SELECT FROM email_verification_tokens t WHERE t.id=e.verification_id AND t.expires_at<=clock_timestamp()) OR EXISTS(SELECT FROM password_reset_tokens t WHERE t.id=e.reset_id AND t.expires_at<=clock_timestamp()) AS expired,claim_expires_at>clock_timestamp()+$3*INTERVAL '1 millisecond' AS budget FROM email_outbox e WHERE e.id=$1 AND e.status='pending' AND e.claim_id=$2 AND e.claim_expires_at>clock_timestamp() AND e.purpose=$12 AND COALESCE(e.verification_id,e.reset_id)=$4 AND e.user_id=$5 AND e.user_revision=$6 AND e.to_email::text=$7 AND e.message_id=$8 AND (extract(epoch FROM e.deliver_by)*1000000)::bigint=$9 AND e.key_id=$10 AND e.sealed_payload=$11 FOR UPDATE").bind(c.identity.id).bind(c.lease).bind(budget_ms).bind(c.identity.verifier).bind(c.identity.user).bind(c.identity.revision).bind(&c.identity.recipient).bind(&c.identity.message_id).bind(c.identity.deadline_us).bind(&c.kid).bind(&c.sealed).bind(c.identity.purpose.name()).fetch_optional(&mut *tx).await?;
+      let outcome = match row {
+          None => Preflight::NotReady,
+          Some(row) if row.try_get::<bool, _>("live")? && d.permits_recipient(&c.identity.recipient) => {
+              if row.try_get("budget")? { Preflight::Ready } else { Preflight::NotReady }
+          }
+          Some(row) => {
+              let (code, retired) = if row.try_get::<bool, _>("expired")? {
+                  ("expired", Preflight::RetiredExpired)
+              } else {
+                  ("cancelled", Preflight::RetiredCancelled)
+              };
+              let updated = sqlx::query(
+                  "UPDATE email_outbox SET status='failed',outcome=$3
+                   WHERE id=$1 AND claim_id=$2 AND status='pending' AND claim_expires_at>clock_timestamp()",
+              )
+              .bind(c.identity.id)
+              .bind(c.lease)
+              .bind(code)
+              .execute(&mut *tx)
+              .await?;
+              if updated.rows_affected() == 1 { retired } else { Preflight::NotReady }
+          }
+      };
+      tx.commit().await?;
+      Ok(outcome)
+    }).await
+}
+/// A negative or ambiguous SMTP outcome only moves the due time; it never mints authority.
 pub(super) async fn complete(
     pool: &PgPool,
-    delivery: &DeliveryConfig,
+    d: &DeliveryConfig,
     config: &EmailWorkerConfig,
-    claim: &Claim,
-    sent: bool,
+    c: &Claim,
+    outcome: Result<(), super::transport::Failure>,
 ) -> Result<bool> {
-    super::bounded(delivery, async {
-        let mut tx = crate::api::handlers::auth::operations::begin(pool, delivery.database_timeout_ms).await?;
-        let status = if sent { "sent" } else if u32::try_from(claim.attempts)? >= config.max_attempts() { "failed" } else { "pending" };
-        let delay_ms = i64::try_from(super::backoff_delay(u32::try_from(claim.attempts)?, config.backoff_base(), config.backoff_max()).as_millis())?;
-        let result = sqlx::query("UPDATE email_outbox SET status=$3::email_outbox_status,payload_json = CASE WHEN $3 IN ('sent','failed') THEN '{}'::jsonb ELSE payload_json END,sent_at=CASE WHEN $4 THEN clock_timestamp() ELSE NULL END,last_error=CASE WHEN $4 THEN NULL ELSE 'smtp_delivery_failed' END,next_attempt_at=clock_timestamp()+$5*INTERVAL '1 millisecond',claim_id=NULL,claim_expires_at=NULL WHERE id=$1 AND claim_id=$2 AND status='pending' AND claim_expires_at>clock_timestamp()")
-            .bind(claim.id).bind(claim.lease).bind(status).bind(sent).bind(delay_ms).execute(&mut *tx).await?;
-        tx.commit().await?;
-        Ok(result.rows_affected() == 1)
-    }).await
+    super::bounded(d,async {
+    let mut tx=crate::api::handlers::auth::operations::begin(pool,d.database_timeout_ms).await?;
+    let delay=i64::try_from(super::backoff_delay(u32::try_from(c.attempts).unwrap_or(u32::MAX),config.backoff_base(),config.backoff_max()).as_millis()).context("invalid backoff")?;
+    let r=sqlx::query("UPDATE email_outbox SET status=CASE WHEN $3 THEN 'sent'::email_outbox_status ELSE status END,outcome=CASE WHEN $3 THEN 'smtp_accepted' END,claim_id=NULL,claim_expires_at=NULL,next_attempt_at=CASE WHEN $5 THEN deliver_by ELSE clock_timestamp()+$4*INTERVAL '1 millisecond' END WHERE id=$1 AND claim_id=$2 AND status='pending' AND claim_expires_at>clock_timestamp()").bind(c.identity.id).bind(c.lease).bind(outcome.is_ok()).bind(delay).bind(outcome==Err(super::transport::Failure::Quarantine)).execute(&mut *tx).await?;
+    tx.commit().await?; Ok(r.rows_affected()==1)
+ }).await
 }

@@ -42,10 +42,11 @@ remain indistinguishable. Browser-supplied status, roles and verification claims
 are rejected, and registration never creates tenant membership or delegated consent.
 
 For isolated development only, `--signup-development-domain example.test`
-(`PERMESI_SIGNUP_DEVELOPMENT_DOMAINS`) permits that exact reserved domain with
-`--email-delivery outbox`. Exceptions must be reserved domains and cannot be used
-with SMTP. The isolated runner explicitly selects outbox mode and `example.test`;
-production defaults never infer exceptions from environment names or debug builds.
+(`PERMESI_SIGNUP_DEVELOPMENT_DOMAINS`) permits that exact reserved domain and limits
+delivery to exactly the listed domains while any exception is set. Exceptions must be
+reserved domains. Together with the loopback capture transport under
+[Email delivery](#local-capture) this is the only sandbox; production defaults never
+infer exceptions from environment names or debug builds.
 
 The existing PostgreSQL IP/account request budgets still apply: defaults are 100
 requests per IP/action and 10 per account/action per 600 seconds. Signup start and
@@ -60,8 +61,8 @@ signup analytics and pending-account retention remain separate roadmap items.
 Anyone can start a signup for an address they do not control, and the mailed link
 only proves that whoever opens it reads that mailbox. If the link alone activated
 the account, the first registrant would choose the password that the mailbox owner
-turns on by clicking, and Permesi has no email-based password reset to take such an
-account back. Two rules close this.
+turns on by clicking. Optional mailbox password reset applies only to active,
+verified accounts; it does not authorize a pending signup. Two rules protect activation.
 
 A signup for an address whose account is still pending replaces that account's
 registration record, retires its outstanding links and queued verification mail,
@@ -93,7 +94,7 @@ mutating token state. Only `pending_verification` may become `active`. Disabled
 accounts remain disabled, expired/replayed capabilities fail closed and successful
 activation retires every sibling link. Database wall-clock time is checked after
 lock acquisition, so waiting cannot extend a link's validity. The token table holds
-only the hash; the protected outbox necessarily contains the link for delivery,
+only the hash; the sealed outbox necessarily holds the link for delivery,
 and only until then: a row that is delivered or abandoned has its payload erased
 in the statement that records the outcome.
 Neither is a public account-management interface.
@@ -118,63 +119,158 @@ SQL details; resend retains opaque 204 for ordinary unknown-account/cooldown cas
 
 ## Email delivery
 
-`--email-delivery` (`PERMESI_EMAIL_DELIVERY`) defaults to `outbox`: messages stay
-pending, no worker acknowledges delivery and no verification link is logged. For
-local development, `just signup-verify-url` explicitly reads the latest link from
-the local database; open it in the browser that signed up. Do not expose this privileged inspection helper to clients.
-Public production onboarding requires a configured mail transport and an actual
-mailbox verification; outbox acceptance alone never establishes mailbox control.
+Signup, resend and reset requests write their mail to one sealed outbox row in the
+same PostgreSQL transaction that creates the account state and the one-time link. A
+worker in each replica sends it afterwards, so a relay outage never fails the
+request and never loses the original link. Mail settings are required: there is no
+default relay and no delivery mode to switch.
 
-Use `--email-delivery smtp` with the following operator-owned configuration:
-
-| Option | Environment variable | Default |
+| Option | Environment variable | Notes |
 | --- | --- | --- |
-| `--smtp-host` | `PERMESI_SMTP_HOST` | Required in SMTP mode |
-| `--smtp-from` | `PERMESI_SMTP_FROM` | Required in SMTP mode |
-| `--smtp-port` | `PERMESI_SMTP_PORT` | `465` |
-| `--smtp-tls` | `PERMESI_SMTP_TLS` | `implicit` |
-| `--smtp-username` | `PERMESI_SMTP_USERNAME` | Optional, paired with password |
-| `--smtp-password` | `PERMESI_SMTP_PASSWORD` | Optional, paired with username |
-| `--smtp-timeout-seconds` | `PERMESI_SMTP_TIMEOUT_SECONDS` | `10` (1–60) |
-| `--email-lease-seconds` | `PERMESI_EMAIL_LEASE_SECONDS` | `60` (5–600) |
+| `--smtp-host` | `PERMESI_SMTP_HOST` | Required |
+| `--smtp-port` | `PERMESI_SMTP_PORT` | Required |
+| `--smtp-from` | `PERMESI_SMTP_FROM` | Required sender mailbox with a valid domain |
+| `--smtp-tls` | `PERMESI_SMTP_TLS` | Required: `implicit`, `starttls` or `none` (local capture only) |
+| `--smtp-ca-pem-file` | `PERMESI_SMTP_CA_PEM_FILE` | Optional private CA, added to the public roots |
+| `--smtp-credential-source` | `PERMESI_SMTP_CREDENTIAL_SOURCE` | `none` (default) or `openbao` |
+| `--smtp-timeout-seconds` | `PERMESI_SMTP_TIMEOUT_SECONDS` | `10` (1 to 300) |
+| `--email-lease-seconds` | `PERMESI_EMAIL_LEASE_SECONDS` | `60` (5 to 600) |
+| `--email-outbox-pending-cap` | `PERMESI_EMAIL_OUTBOX_PENDING_CAP` | `10000` (1 to 20000) |
+| `--email-outbox-retained-cap` | `PERMESI_EMAIL_OUTBOX_RETAINED_CAP` | `20000` (1 to 20000, at least the pending cap) |
 
-For a provider using STARTTLS submission, configure `PERMESI_EMAIL_DELIVERY=smtp`,
-`PERMESI_SMTP_HOST` and `PERMESI_SMTP_FROM`, together with
-`PERMESI_SMTP_TLS=starttls` and `PERMESI_SMTP_PORT=587`. Inject the paired
-`PERMESI_SMTP_USERNAME`/`PERMESI_SMTP_PASSWORD` through your secret manager.
-The implicit TLS default instead uses port 465. These settings configure the
-existing instance; no mail infrastructure is provisioned automatically.
+The lease must exceed the send deadline plus two database phase budgets
+(`--auth-registration-timeout-ms`) plus one second. The first replica to start fixes
+the two caps in PostgreSQL; a replica configured with different values refuses to
+start, so set them identically everywhere. The worker flags (poll interval, batch
+size, backoff) are listed in the [service README](../services/permesi/README.md#email-outbox-worker-flags).
 
-SMTP supports TLS on connection or mandatory `starttls`; neither certificate-check
-bypasses nor opportunistic plaintext fallback are supported. Use environment/secret
-injection for credentials rather than putting passwords on a command line. Unpaired
-or empty credentials, inconsistent delivery settings and invalid lease/deadline
-ordering fail startup. The lease must exceed the send deadline plus two database
-phase budgets. SMTP uses the standard public certificate roots.
+Normal QA uses owned local fixtures. The separately authorized
+[operator SMTP smoke](smtp-external-smoke.md) sends one synthetic message to check external
+relay acceptance, not inbox delivery.
 
-Workers claim one eligible row using `SKIP LOCKED`, increment its attempt count,
-record a random claim identifier and expiration, and commit before network delivery.
-They release the connection as well as database locks before SMTP. A second short
-transaction acknowledges only the same still-live claim. Crashed workers lose their
-lease; expired attempts remain subject to the configured retry limit. Stale results
-cannot overwrite a replacement worker's claim. Delivery failure records a fixed
-reason, leaves mail unsent and uses existing bounded backoff/retry settings.
+### TLS, credentials and keys
 
-SMTP acceptance and PostgreSQL acknowledgement cannot form one atomic transaction.
-A crash between them may duplicate an email. This is at-least-once delivery, while
-the contained verification capability remains single-use across replicas. No row
-is marked sent merely because a development stub accepted it.
+Choose `implicit` TLS or mandatory `starttls` and set the port your relay documents.
+The relay's certificate chain and host name are always verified against the public
+roots plus the optional CA file. There is no option to skip verification and no
+fallback to plaintext after a failed STARTTLS.
 
-## Upgrade and application responsibilities
+With `--smtp-credential-source openbao` the worker reads the KV v2 record `smtp`
+(fields `username` and `password`) from the same KV mount as the configuration
+secret, using its own OpenBao identity, once at startup. Credentials are used only
+after TLS is verified and never travel on a command line or in an environment
+variable. The sealing key ring is a separate record, `email-outbox`, holding
+`active_kid` and a `keys` map of 1 to 32 base64 keys of 32 bytes each; the OPAQUE
+seed is not reused. Grant the workload read access to those two records and nothing
+broader.
 
-Apply the schema before starting the new workers. Replace every old replica/worker
-before enabling SMTP or relying on the new signup/verification policy; mixed old
-workers do not honor outbox leases and may still log verification payloads. Keep
-SMTP disabled during that transition. Review access to prior logs and invalidate
-previously logged, unused verification capabilities through controlled maintenance,
-then resend links using the secure delivery configuration. Existing rows marked
-sent by the legacy logging stub are not evidence of mailbox delivery. This change
-does not modify a live deployment or automatically rewrite existing user accounts.
+Startup validates the settings, the CA file, the key ring, the credentials and the
+capacity policy, and it never contacts the relay. Invalid or missing input stops
+the process before it listens. A valid configuration with a relay that is down,
+refuses connections or fails TLS still starts: readiness, login and every other
+route are unaffected, and mail waits in the outbox (see
+[email delivery metrics](authentication-operations.md#email-delivery-metrics)).
+
+### Local capture
+
+`--smtp-tls none` is accepted only together with `--smtp-allow-local-plaintext=true`,
+a literal loopback IP as host, at least one `--signup-development-domain`, no CA
+file and no credential source. It exists for private capture in development.
+`just mailpit` starts a capture-only Mailpit (SMTP `127.0.0.1:1025`, UI and API
+`http://127.0.0.1:8025`), and `just start` points the services at it. Mailpit only
+captures; it never delivers, and no production package, unit or image depends on it.
+`just signup-verify-url <recipient>` opens the newest verification message for an
+exact synthetic recipient in the Mailpit UI. Follow the link in the browser that
+started the signup, because activation needs that browser (see
+[Signup binding](#signup-binding)).
+
+### Retry, leases and expiry
+
+A worker claims one due row with `SKIP LOCKED`, stamps a random lease with an
+expiry, and commits before any network call. It then re-checks on the database
+clock that the link is still live, submits the stored message, and records the
+result with a compare-and-set on its own live lease. No lock or pooled connection
+is held during SMTP. A late result from a stale worker cannot overwrite a newer
+claim, and a crashed worker's lease expires so another replica takes the row.
+
+Retries keep the original authority. A refused, failed or timed out attempt only
+moves the next due time, using exponential backoff with jitter, and there is no
+attempt limit. Every retry sends the same sealed message with the same one-time
+token, expiry and Message-ID, and the user never resubmits. Plain `550` and `551`
+replies carry no proven scope, so they are retried too and never followed to a
+forwarding address. Retrying stops only when the link expires (verification
+`--email-token-ttl-seconds`, reset `--password-reset-ttl-seconds`) or its authority
+is revoked because the account changed, the link was used or a newer link replaced
+it. The row then turns terminal, its payload is erased, and the message is never
+sent. Capacity is reserved in the originating transaction, so a full pool refuses
+the request and evicts nothing.
+
+### Relay acceptance is not inbox delivery
+
+A job counts as done when the relay returns a positive final reply to `DATA`,
+recorded as `smtp_accepted`. That says nothing about the inbox, a spam folder or a
+later bounce. Acceptance and the PostgreSQL acknowledgement cannot be one atomic
+step, so a crash or lost reply between them can send the message again with the same
+Message-ID. Delivery is at least once while the link stays single-use. Mailbox
+control is established only when the link is actually used.
+
+### Sealing, retention and rotation
+
+The stored link is XChaCha20-Poly1305 ciphertext authenticated against the
+recipient, purpose, token, expiry and Message-ID, so a reader of the database alone
+cannot recover it. A terminal row (`smtp_accepted`, `expired` or `cancelled`) loses
+its payload and key id in the statement that records the outcome and is deleted after
+seven days. Erasure has limits: backups, WAL and replicas may still hold earlier
+ciphertext.
+
+To rotate, add a new key id to `keys`, switch `active_kid`, and keep older keys until
+the jobs sealed under them are gone, which takes at most one link lifetime. Every key
+in the ring is validated at startup. A job whose key id is missing is retried until
+it expires instead of being dropped. Destroying a key makes ciphertext sealed under
+it permanently unreadable, backups included, and strands unexpired jobs under that
+key until they expire.
+
+### Message links
+
+Each message is `multipart/alternative` with matching text and HTML links of the form
+`<base>/verify-email#token=...` or `<base>/reset-password#token=...`. Browsers never send the
+fragment to a server, so a scanner that only fetches the URL never sees the token. The
+page reads and clears it, and activation needs an explicit click that POSTs from the original
+browser; nothing posts automatically. Turn off open and click tracking for this
+sender at the relay: rewriting the link breaks the fragment and hands the one-time
+capability to a third party.
+
+`--frontend-base-url` is an exact HTTPS origin plus an optional prefix of slash
+separated segments made of letters, digits, `-`, `.`, `_` or `~`, with no trailing
+slash. Only link composition uses the prefix. CORS and OAuth origin checks keep using
+the bare origin, so a prefix never widens what the origin allows. The
+bundled frontend, in its OCI image (`nginx.conf`) and as a Cloudflare Pages
+deployment (`_redirects`), answers exactly `/console/verify-email` and
+`/console/reset-password` with a `308` to `/verify-email` and `/reset-password` on the
+same origin; the browser keeps the fragment. Use `https://<host>/console` as the base
+to rely on them. A self-hosted front door with another prefix, for example `/mail`,
+needs the same two exact rules and nothing broader:
+
+```nginx
+location = /mail/verify-email   { absolute_redirect off; return 308 /verify-email; }
+location = /mail/reset-password { absolute_redirect off; return 308 /reset-password; }
+```
+
+On Pages the equivalent lines are `/mail/verify-email /verify-email 308` and
+`/mail/reset-password /reset-password 308`. Do not use wildcard or pattern redirects
+and do not add the prefix to the registered OAuth redirect URIs.
+
+## Fresh deployments only
+
+This delivery design needs a fresh database. `db/sql/00_init.sql` stops with
+`Unsupported email outbox layout: provision a fresh database` when it finds an older
+outbox, and there is no migration, compatibility mode or alias for the removed
+`--email-delivery`, `--email-outbox-max-attempts`, `--smtp-username` and
+`--smtp-password` options. Provision the schema as described in [SETUP](../SETUP.md),
+write the `email-outbox` key ring and the optional `smtp` record to OpenBao, and
+start every replica with identical mail settings.
+
+## Application responsibilities
 
 Consuming APIs must validate access-token signature, algorithm, issuer, audience,
 type and expiration, then enforce the current operation's tenant/resource authority.
@@ -204,9 +300,31 @@ verified. Permesi does not issue a KYC or asset-ownership claim.
 
 PostgreSQL/HTTP integration tests in `services/permesi` cover reserved-domain denial, signup admission modes, pending-record replacement and the browser binding (a link never activates a record registered from another browser), disabled-account activation rejection, single-connection verification under rate limits, outbox lease claim/acknowledgement, and local TLS SMTP peers (certificate rejection, mandatory STARTTLS, and stalls). The isolated multi-replica scenario `authentication.registration_policy` exercises reserved-domain rejection, cross-replica verification with the binding (and its refusal without it), replay denial, and disabled-account protection.
 
-External mail provider deliverability, DNS authentication records (SPF/DKIM/DMARC), and production SMTP tuning are operator responsibilities. Outbox mode remains the default until SMTP is explicitly configured.
+External mail provider deliverability, DNS authentication records (SPF/DKIM/DMARC), and production SMTP tuning are operator responsibilities. The recipes that qualify mail delivery are listed in [CI and testing](ci-and-testing.md#email-qualification).
 
 ## Incident containment
+
+Password reset is off by default. To enable it, set `PERMESI_PASSWORD_RESET_ENABLED=true`.
+The TTL (`PERMESI_PASSWORD_RESET_TTL_SECONDS`) defaults to 900 seconds and accepts 60–3600.
+The cooldown (`PERMESI_PASSWORD_RESET_COOLDOWN_SECONDS`) defaults to 60 seconds and must be
+1–600 and shorter than the TTL. Set the same policy on every replica.
+
+The three POSTs under `/v1/auth/opaque/password-reset/` require Genesis admission.
+`request` accepts an email; an empty 204 does not confirm account existence or delivery.
+Only an active verified account receives a link, addressed to its stored mailbox.
+The fragment carries a single-use capability, not an account identifier. A later request
+after cooldown replaces the old capability. `start` takes the token and OPAQUE
+registration request; only an authorized start returns `registration_response` and
+the canonical `client_identifier` in a `no-store` response. Use those identifier bytes
+with the configured OPAQUE server identifier to complete registration. `finish` takes
+the same token and the registration record. Do not log or persist the token or response.
+
+A successful finish clears the session cookie and revokes existing sessions, pending
+proofs, unfinished MFA enrollments and refresh authority. It does not sign the user
+in, remove enrolled factors, change their MFA requirement, or regenerate recovery
+codes. Sign in with the new password and complete ordinary MFA. Offline JWT
+verification cannot observe the rotation: already-issued access tokens can remain
+acceptable to offline consumers until their existing expiry.
 
 The [operator account lifecycle](account-containment.md) complements registration
 prevention with auditable suspension and explicit recovery. It revokes durable

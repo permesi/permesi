@@ -29,7 +29,7 @@ async fn verification_never_reactivates_disabled_account() -> Result<()> {
     Ok(())
 }
 
-/// Different links for one account cannot each perform an activation transition.
+/// Activation with the original live link retires every sibling and erases pending mail.
 #[tokio::test]
 async fn verification_invalidates_sibling_links() -> Result<()> {
     let db = TestDb::new().await?.context("PostgreSQL is required")?;
@@ -37,11 +37,27 @@ async fn verification_invalidates_sibling_links() -> Result<()> {
     let email = "siblings@example.com";
     insert_user_and_verification(&db.pool, email, &opaque_test_record()?, &config).await?;
     let user = lookup_user_id(&db.pool, email).await?;
-    let first = issue_verification_token(&db.pool, user, email, &config).await?;
-    let second = issue_verification_token(&db.pool, user, email, &config).await?;
+    let (first, second) = (
+        issue_verification_token(&db.pool, user, email, &config).await?,
+        issue_verification_token(&db.pool, user, email, &config).await?,
+    );
     let mut tx = db.pool.begin().await?;
     assert!(consume_bound(&mut tx, &hash_verification_token(&first)).await?);
     tx.commit().await?;
+    let jobs: (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE status='failed' AND outcome='cancelled'
+            AND terminal_at IS NOT NULL AND verification_id IS NULL AND sealed_payload IS NULL
+            AND key_id IS NULL AND claim_id IS NULL AND claim_expires_at IS NULL)
+         FROM email_outbox WHERE user_id=$1",
+    )
+    .bind(user)
+    .fetch_one(&db.pool)
+    .await?;
+    assert_eq!(
+        jobs,
+        (3, 3),
+        "activation must retire and erase pending mail at commit"
+    );
     let mut tx = db.pool.begin().await?;
     assert!(!consume_bound(&mut tx, &hash_verification_token(&second)).await?);
     tx.commit().await?;
@@ -140,6 +156,64 @@ async fn verification_lock_wait_is_bounded_and_other_accounts_progress() -> Resu
         .fetch_one(&db.pool)
         .await?;
     assert_eq!(status, "pending_verification");
+    Ok(())
+}
+
+/// Locked first-cap slots must reject all otherwise admissible identities before user locks.
+#[tokio::test]
+async fn held_capacity_is_uniform_and_failed_commit_rolls_back_all_effects() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let config = auth_config();
+    let record = opaque_test_record()?;
+    sqlx::query("UPDATE email_outbox_policy SET retained_cap=1,pending_cap=1")
+        .execute(&db.pool)
+        .await?;
+    for (email, status) in [
+        ("pending@example.com", "pending_verification"),
+        ("disabled@example.com", "disabled"),
+        ("enabled@example.com", "active"),
+    ] {
+        sqlx::query("INSERT INTO users(email,opaque_registration_record,status,email_verified_at) VALUES($1,$2,$3::user_status,CASE WHEN $3='active' THEN now() END)").bind(email).bind(&record).bind(status).execute(&db.pool).await?;
+    }
+    let mut blocker = db.pool.begin().await?;
+    crate::api::email::producer::Slots::reserve(&mut blocker).await?;
+    sqlx::query("SELECT id FROM users FOR UPDATE")
+        .execute(&mut *blocker)
+        .await?;
+    for email in [
+        "pending@example.com",
+        "disabled@example.com",
+        "enabled@example.com",
+        "unknown@example.com",
+    ] {
+        let (signup, resend) = tokio::join!(
+            insert_user_and_verification(&db.pool, email, &record, &config),
+            enqueue_resend_verification(&db.pool, email, &config)
+        );
+        for error in [signup.err(), resend.err()] {
+            let err = error.context("expected capacity refusal")?;
+            let db_error = err
+                .downcast_ref::<sqlx::Error>()
+                .and_then(sqlx::Error::as_database_error)
+                .context("expected a database capacity rejection, not a timeout")?;
+            assert_eq!(db_error.message(), "Email admission unavailable");
+        }
+    }
+    blocker.rollback().await?;
+    sqlx::raw_sql("CREATE FUNCTION fail_email_commit() RETURNS trigger LANGUAGE plpgsql AS $fixture$ BEGIN RAISE EXCEPTION 'fixture commit failure'; END $fixture$; CREATE CONSTRAINT TRIGGER email_commit AFTER INSERT ON email_outbox DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_email_commit()").execute(&db.pool).await?;
+    let err = insert_user_and_verification(&db.pool, "unknown@example.com", &record, &config)
+        .await
+        .err()
+        .context("expected commit rejection")?;
+    assert_eq!(
+        err.downcast_ref::<sqlx::Error>()
+            .and_then(sqlx::Error::as_database_error)
+            .context("expected deferred rejection")?
+            .message(),
+        "fixture commit failure"
+    );
+    let counts:(i64,i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM users),(SELECT count(*) FROM email_verification_tokens),(SELECT count(*) FROM email_outbox),(SELECT count(*) FROM email_outbox_slot WHERE holder IS NOT NULL)").fetch_one(&db.pool).await?;
+    assert_eq!(counts, (3, 0, 0, 0));
     Ok(())
 }
 
@@ -476,6 +550,9 @@ async fn signup_link_activates_only_the_record_its_browser_registered() -> Resul
     .bind(email)
     .fetch_one(&db.pool)
     .await?;
-    assert_eq!(mail, 1, "no mail is queued for an active account");
+    assert_eq!(
+        mail, 0,
+        "the prior message was captured; an active account must not enqueue another"
+    );
     Ok(())
 }

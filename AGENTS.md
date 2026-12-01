@@ -23,7 +23,7 @@ These guidelines are mandatory for contributors and for any AI coding agent oper
   - `apps/web`: Leptos CSR frontend
   - `tools/oauth_scenario`: isolated OAuth integration runner
 - Workspace releases use a single shared version via `[workspace.package]`; tags apply to the full workspace state.
-- API artifacts live in `docs/openapi/*.json`; diagrams sit in `docs/architecture.mmd`.
+- API artifacts live in `docs/openapi/*.json`; diagrams sit in `docs/diagrams/` (D2 sources with rendered SVGs).
 - Each service keeps code under `src/` with `bin/` entrypoints, `cli/` utilities, and `openbao/` helpers.
 - SQL/schema assets live in `db/sql/`.
 - Frontend assets live under `apps/web` with `Trunk.toml` and `public/`; build output is static `dist/` (Cloudflare Pages).
@@ -66,7 +66,7 @@ Authorization helper rule:
 - Frontend: `just web` / `just web-build` / `just web-check`
 - Dev: `just start` (starts infra + services in a `permesi-dev` Herdr workspace, falling back to a `tmux` session named `permesi`; `PERMESI_MUX` forces a choice; backends run over HTTPS/TLS, matching production/k8s). `just infra` starts only the infra for running services in your own terminals, `just attach` reattaches, and `just logs <service>` reads a pane without attaching. Use `just start-socket` for the opt-in same-host Unix-socket flow; `just start-http` is an alias of `just start`. Run `just doctor` on a new host; for a stack on a remote VM, `scripts/dev-remote --start <vm>` (run on the laptop) pushes a laptop-issued TLS cert, forwards `PERMESI_HTTPS_PORT` and starts the session.
 - Just entrypoint is `.justfile`; recipe modules are split under `.justfiles/*.just` and imported from `.justfile`.
-- Verify link helper: `just signup-verify-url`
+- Local mail: `just mailpit` starts the private capture-only sink (never part of a production package); `just signup-verify-url <recipient>` opens the newest verification message for an exact synthetic recipient in its UI and does not print the link. Delivery and link rules are in `docs/registration-security.md`.
 - Tests: `cargo test --workspace`
 - Lint/format gates (run after any change):
   - `cargo fmt --all -- --check`

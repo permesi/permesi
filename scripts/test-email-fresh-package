@@ -1,0 +1,1290 @@
+#!/usr/bin/env bash
+# Fresh-package gate: the locally built Permesi and Genesis OCI candidates, started from an
+# empty password-authenticated PostgreSQL through the canonical SETUP bootstrap.
+#
+# Flow Overview
+#   1. Refuse to start unless the operator's existing environment already selects an isolated
+#      Podman store (this script never designs, creates or probes isolation) and supplies
+#      digest-pinned fixture images, the pinned Alpine base, an OpenTofu provider mirror and an
+#      empty evidence directory. The same `podman` and store must resolve in this shell and in
+#      the shell the `just` recipes use.
+#   2. Build the real `just image-permesi image-genesis` candidates, bind source, binary, image
+#      ID and manifest digest, and run only by image ID with `--pull=never`.
+#   3. Start PostgreSQL (TLS + SCRAM), prove every malformed bootstrap input leaves a second
+#      fresh cluster unchanged, then run the SETUP.md bootstrap block unchanged (only host, port
+#      and CA substituted) and `verify_permesi.sql`, check both owners and `change-me`.
+#   4. Start OpenBao (HTTPS), apply the shipped OpenTofu module, seed the outbox key ring, start
+#      Genesis, publish its admission key with `scripts/admission-authority`.
+#   5. Prove Genesis has no default client and refuses the zero and an unknown UUID, insert one
+#      explicit nonzero client as the Genesis owner, and admit it through the real endpoint.
+#   6. Permesi: a known-good boot first (the positive control), then the missing and malformed
+#      outbox key refusals through the same launch route, then the good boot again, with the
+#      relay absent. A real OPAQUE signup (the `permesi-oauth-scenario --package-signup` oracle)
+#      commits the pending verifier and sealed intent.
+#   7. Mandatory-STARTTLS relay with wrong CA, then wrong SAN: nothing is accepted. Then the
+#      correct relay at the same alias: the original link is captured, matches the committed
+#      verifier, the original job reaches `sent/smtp_accepted`, and the link is redeemed once
+#      (wrong browser refused, replay refused).
+#   8. Rotate the OpenBao database roots, check the running containers still match the
+#      candidate IDs, verify cleanup, then write redacted evidence last.
+#
+# Fail-closed: every step either records a named case or aborts. The run passes only if each case
+# in REQUIRED_CASES was recorded exactly once and this run's containers, anonymous volumes,
+# network and scratch directory are verifiably gone; anything else exits nonzero and the evidence
+# says `"passed": false` with the stage that stopped and what cleanup left behind. Evidence is
+# written once, last, only in run mode, only into an evidence directory that passed validation,
+# and never over an existing file: first a log that carries no verdict, then the JSON verdict as the
+# one final file, published atomically only after its read-back matched.
+#
+# Ownership: every container is named `<run id>-<role>`, labelled with the run ID, recorded by its
+# exact 64-hex ID, and only removed after its label is read back. DNS aliases stay the stable
+# `fp-*` names, scoped to this run's own network. Nothing unlabelled is ever removed.
+#
+# Not covered here: hosted CI, the OpenTofu/openapi/systemd/dev-remote gates, the packaged
+# frontend, the optional OpenBao-backed SMTP secret, and dependency exclusion.
+#
+# Usage: scripts/test-email-fresh-package [--list-cases | --check-environment]
+#   (no argument)        run the gate
+#   --list-cases         print the required case names; reads and writes nothing
+#   --check-environment  read-only checks: runs `podman info`, `podman image exists/inspect`,
+#                        `zsh -uc` probes, `rustc --print sysroot`, and reads the repository,
+#                        the Dockerfiles and the evidence directory's metadata; writes no file
+#                        anywhere (no scratch directory, no evidence) and starts nothing
+#
+# Required environment (no defaults, nothing is guessed). The Podman executable is the one the
+# operator's existing context already selects (`command -v podman`); no wrapper is generated.
+#   PERMESI_FRESH_PACKAGE_ISOLATION_VERIFIED=1   operator attests the engine below is the isolated one
+#   PERMESI_FRESH_PACKAGE_BUILD_INPUTS_VERIFIED=1  operator attests the Dockerfiles' `apk add` step is
+#                                                 served from that store's build cache or approved
+#                                                 repository input (not probeable here)
+#   PERMESI_FRESH_PACKAGE_STORE                  graph root `podman info` must report, verbatim, both in
+#                                                 this shell and in the `just` recipe shell
+#   PERMESI_FRESH_PACKAGE_EVIDENCE_DIR           absolute, existing, empty, 0700 directory you own
+#   PERMESI_FRESH_PACKAGE_TOFU_CLI_CONFIG        absolute OpenTofu CLI config with the lock-matched filesystem mirror
+#   PERMESI_FRESH_PACKAGE_POSTGRES_IMAGE, _OPENBAO_IMAGE, _MAILPIT_IMAGE
+#                                                 `<name from .justfile>@sha256:<digest>`, already in the store
+# Also required in the store and on the host: the Alpine base pinned in both service Dockerfiles,
+# `musl-gcc` and the `x86_64-unknown-linux-musl` Rust target (what `just image-binaries` needs).
+set -euo pipefail
+umask 077
+export LC_ALL=C
+
+prog=test-email-fresh-package
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+
+REQUIRED_CASES=(
+  operator_environment_verified
+  candidate_identity_bound
+  bootstrap_refuses_missing_owner_password
+  bootstrap_refuses_empty_owner_password
+  bootstrap_refuses_equal_owner_passwords
+  bootstrap_refuses_placeholder_owner_password
+  bootstrap_refuses_wrong_admin_password
+  canonical_bootstrap_from_setup
+  verify_permesi_as_owner
+  owner_logins_with_supplied_passwords
+  change_me_refused_for_both_owners
+  opentofu_apply_with_encrypted_state
+  no_default_client_rows
+  genesis_refuses_zero_client
+  genesis_refuses_unknown_client
+  explicit_client_inserted
+  genesis_admits_explicit_client
+  service_policy_isolation
+  old_flag_refused
+  old_outbox_schema_absent
+  no_embedded_private_key
+  boot_refuses_missing_outbox_key
+  boot_refuses_malformed_outbox_key
+  ready_with_relay_absent
+  signup_commits_pending_verifier_and_intent
+  relay_wrong_ca_accepts_nothing
+  relay_wrong_san_accepts_nothing
+  restored_relay_delivers_original_link
+  wrong_browser_refused
+  original_browser_activates
+  replay_refused
+  running_containers_match_candidate_ids
+  root_password_rotation_retires_supplied_passwords
+)
+
+case "${1:-}" in
+  --list-cases)
+    printf '%s\n' "${REQUIRED_CASES[@]}"
+    exit 0
+    ;;
+  --check-environment) mode=check ;;
+  '') mode=run ;;
+  *)
+    echo "usage: $prog [--list-cases | --check-environment]" >&2
+    exit 2
+    ;;
+esac
+
+stage=preflight
+scratch=
+scratch_base=
+evidence=
+evidence_validated=0
+run_id=
+net=
+LABEL=
+LABEL_KEY=org.permesi.fresh-package
+PODMAN=
+RELAY_ROLE=
+cleanup_failed=0
+scratch_removed=0
+network_removed=0
+NET_ID=
+NET_BEFORE=unchecked
+NET_AFTER=unchecked
+declare -a CASES_PASSED=() CREATED=() REMOVED=() CLEAN_NOTES=() CLEAN_REMAINING=() CLEAN_VOLUMES=()
+declare -a CLEAN_UNRESOLVED=() OWNED_VOLUMES=() LISTED_IDS=()
+declare -A IDENT=() OWNED=() ROLE_ID=() IMAGE_ID=() VOLUME_SEEN=()
+
+die() {
+  printf '%s: %s\n' "$prog" "$*" >&2
+  exit 1
+}
+
+pass() {
+  CASES_PASSED+=("$1")
+  printf 'PASS %s\n' "$1" >&2
+}
+
+# Polls a condition with a bounded deadline; the script has no unbounded waits.
+wait_for() {
+  local what=$1 limit=$2 start=$SECONDS
+  shift 2
+  until "$@"; do
+    ((SECONDS - start < limit)) || die "timed out waiting for $what"
+    sleep 0.5
+  done
+}
+
+pm() { "$PODMAN" "$@"; }
+
+# ---------------------------------------------------------------------------------------------
+# Operator environment (prerequisite, never created or repaired here; read-only)
+# ---------------------------------------------------------------------------------------------
+
+pinned_name() { sed -n "s/^$1 := \"\\(.*\\)\"\$/\\1/p" "$root/.justfile"; }
+
+verify_image() { # variable-name .justfile-variable
+  local ref=${!1:-} name
+  name=$(pinned_name "$2")
+  [[ -n "$name" ]] || die "cannot read $2 from .justfile"
+  [[ "$ref" =~ ^[a-z0-9./:_-]+@sha256:[0-9a-f]{64}$ && "${ref%@*}" == "$name" ]] ||
+    die "$1 must be $name@sha256:<digest>"
+  pm image exists "$ref" || die "$1 is not in the operator's store (this gate never pulls)"
+  [[ "$(pm image inspect --format '{{.Digest}}' "$ref")" == "${ref#*@}" ]] ||
+    die "$1 does not match its pinned digest"
+}
+
+alpine_ref() { # service -> the pinned Alpine reference of its certs stage
+  sed -n 's/^FROM \(docker\.io\/library\/alpine:[^ @]*@sha256:[0-9a-f]\{64\}\) AS certs$/\1/p' "$root/services/$1/Dockerfile"
+}
+
+verify_environment() {
+  local variable
+  for variable in ISOLATION_VERIFIED BUILD_INPUTS_VERIFIED STORE EVIDENCE_DIR TOFU_CLI_CONFIG \
+    POSTGRES_IMAGE OPENBAO_IMAGE MAILPIT_IMAGE; do
+    variable=PERMESI_FRESH_PACKAGE_$variable
+    [[ -n "${!variable:-}" ]] || die "required operator input $variable is not set"
+  done
+  [[ "$PERMESI_FRESH_PACKAGE_ISOLATION_VERIFIED" == 1 ]] ||
+    die 'PERMESI_FRESH_PACKAGE_ISOLATION_VERIFIED must be exactly 1 once the operator verified the engine'
+  [[ "$PERMESI_FRESH_PACKAGE_BUILD_INPUTS_VERIFIED" == 1 ]] ||
+    die 'PERMESI_FRESH_PACKAGE_BUILD_INPUTS_VERIFIED must be exactly 1 once the build inputs are in that store'
+  local tool
+  for tool in git just cargo rustc zsh podman jq curl openssl psql tofu bao python3 sha256sum grep sed awk stat find realpath musl-gcc; do
+    command -v "$tool" >/dev/null || die "missing prerequisite: $tool"
+  done
+  unset DOCKER_HOST CONTAINER_HOST CONTAINER_CONNECTION
+  local v
+  for v in $(compgen -v PG); do unset "$v"; done
+
+  # One engine and one store, in this shell and in the recipe shell `just` uses (`zsh -uc`).
+  PODMAN=$(command -v podman)
+  [[ "$PODMAN" == /* && -x "$PODMAN" ]] || die 'podman does not resolve to an absolute executable'
+  local info recipe_podman recipe_info
+  info=$(pm info --format '{{.Store.GraphRoot}}|{{.Store.RunRoot}}|{{.Host.ServiceIsRemote}}') ||
+    die 'podman info failed in this shell'
+  [[ "${info##*|}" == false ]] || die 'the engine is a remote service, refusing'
+  [[ "${info%%|*}" == "$PERMESI_FRESH_PACKAGE_STORE" ]] || die 'the engine does not report the attested graph root'
+  recipe_podman=$(zsh -uc 'command -v podman') || die 'podman does not resolve in the just recipe shell'
+  recipe_info=$(zsh -uc 'podman info --format "{{.Store.GraphRoot}}|{{.Store.RunRoot}}|{{.Host.ServiceIsRemote}}"') ||
+    die 'podman info failed in the just recipe shell'
+  [[ "$(realpath -- "$recipe_podman")" == "$(realpath -- "$PODMAN")" && "$recipe_info" == "$info" ]] ||
+    die 'the just recipe shell would use a different Podman executable or store than this preflight'
+
+  # What the unchanged recipes need: the pinned base already in the store (no accidental pull)
+  # and the musl toolchain the static binaries are built with.
+  local alpine genesis_alpine sysroot
+  alpine=$(alpine_ref permesi)
+  genesis_alpine=$(alpine_ref genesis)
+  [[ -n "$alpine" && "$alpine" == "$genesis_alpine" ]] || die 'the service Dockerfiles do not pin one Alpine certs base'
+  pm image exists "$alpine" || die "the pinned Alpine base $alpine is not in the store; the build would pull it"
+  sysroot=$(cd "$root" && rustc --print sysroot) || die 'rustc --print sysroot failed'
+  [[ -d "$sysroot/lib/rustlib/x86_64-unknown-linux-musl/lib" ]] ||
+    die 'the x86_64-unknown-linux-musl Rust target is not installed'
+
+  [[ "$PERMESI_FRESH_PACKAGE_TOFU_CLI_CONFIG" == /* && -f "$PERMESI_FRESH_PACKAGE_TOFU_CLI_CONFIG" ]] ||
+    die 'the OpenTofu CLI config must be an absolute file'
+  PG_IMAGE=$PERMESI_FRESH_PACKAGE_POSTGRES_IMAGE
+  BAO_IMAGE=$PERMESI_FRESH_PACKAGE_OPENBAO_IMAGE
+  MAILPIT_IMAGE=$PERMESI_FRESH_PACKAGE_MAILPIT_IMAGE
+  verify_image PG_IMAGE postgres_image
+  verify_image BAO_IMAGE openbao_image
+  verify_image MAILPIT_IMAGE mailpit_image
+  # The canonical bootstrap this gate runs must be the integrated one, not the pre-Wave-I dev script.
+  grep -q 'PERMESI_DB_OWNER_PASSWORD' "$root/db/sql/00_init.sql" &&
+    grep -q '^    DB_HOST=db.internal DB_PORT=5432 DB_CA=' "$root/SETUP.md" ||
+    die 'SETUP.md and db/sql/00_init.sql do not carry the canonical owner-password bootstrap (Wave I is not integrated)'
+
+  # Last: the evidence directory is only ever recorded once every check above and below passed.
+  local dir=$PERMESI_FRESH_PACKAGE_EVIDENCE_DIR listing
+  [[ "$dir" == /* && -d "$dir" && ! -L "$dir" && -O "$dir" ]] ||
+    die 'the evidence directory must be an absolute, existing directory you own'
+  [[ "$(stat -c %a -- "$dir")" == 700 ]] || die 'the evidence directory must be mode 0700'
+  listing=$(find "$dir" -mindepth 1 -print -quit) || die 'cannot list the evidence directory'
+  [[ -z "$listing" ]] || die 'the evidence directory must be empty'
+  evidence=$dir
+  evidence_validated=1
+}
+
+# ---------------------------------------------------------------------------------------------
+# Owned containers: run-scoped names, labels, exact IDs
+# ---------------------------------------------------------------------------------------------
+
+container_state() { # name -> present|absent; an engine error is fatal, never "absent"
+  local rc=0
+  pm container exists "$1" || rc=$?
+  case $rc in
+    0) echo present ;;
+    1) echo absent ;;
+    *) die "the engine could not answer whether $1 exists" ;;
+  esac
+}
+
+# Creates one container named after this run, labelled, never pulling, and records its full ID.
+launch() { # engine-subcommand(run|create) role engine-args...
+  local sub=$1 role=$2 name id
+  shift 2
+  name="$run_id-$role"
+  [[ -z "${OWNED[$role]+set}" ]] || die "role $role is already running"
+  [[ "$(container_state "$name")" == absent ]] || die "container $name already exists; leaving it alone"
+  id=$(pm "$sub" --pull=never --name "$name" --label "$LABEL" "$@") || die "podman $sub for $role failed"
+  [[ "$id" =~ ^[0-9a-f]{64}$ ]] || die "podman $sub for $role did not return a full container ID"
+  OWNED[$role]=$id
+  CREATED+=("$role=$id")
+}
+
+owner_label() { # id -> the run label the container carries
+  pm container inspect --format '{{index .Config.Labels "'"$LABEL_KEY"'"}}' "$1"
+}
+
+# Removes one of this run's containers after reading its label back; a container that does not
+# carry this run's label is never touched.
+remove_owned() { # role
+  local id=${OWNED[$1]:-} label
+  [[ -n "$id" ]] || return 0
+  label=$(owner_label "$id") || die "cannot read the label of $1 ($id)"
+  [[ "$label" == "$run_id" ]] || die "container $id is not owned by this run; refusing to remove it"
+  track_volumes "$id" || die "cannot resolve the volumes of $1 ($id); not removing it"
+  pm rm --force --time 2 --volumes "$id" >/dev/null || die "removing $1 ($id) failed"
+  REMOVED+=("$1=$id")
+  unset "OWNED[$1]"
+}
+
+published_port() { # role container-port
+  local out
+  out=$(pm port "${OWNED[$1]}" "$2/tcp" | head -n 1)
+  [[ "$out" =~ ^127\.0\.0\.1:([0-9]+)$ ]] || die "$1 is not published on loopback only"
+  printf '%s\n' "${BASH_REMATCH[1]}"
+}
+
+# ---------------------------------------------------------------------------------------------
+# Evidence and cleanup
+# ---------------------------------------------------------------------------------------------
+
+count_case() { # name -> how many times it was recorded
+  local n=0 c
+  for c in ${CASES_PASSED[@]+"${CASES_PASSED[@]}"}; do [[ "$c" == "$1" ]] && n=$((n + 1)); done
+  printf '%s\n' "$n"
+}
+
+cases_complete() {
+  local name
+  for name in "${REQUIRED_CASES[@]}"; do [[ "$(count_case "$name")" == 1 ]] || return 1; done
+  [[ "${#CASES_PASSED[@]}" == "${#REQUIRED_CASES[@]}" ]]
+}
+
+lines_json() { printf '%s\n' "$@" | jq -R -n '[inputs | select(length > 0)]'; }
+pairs_json() { printf '%s\n' "$@" | jq -R -n '[inputs | select(length > 0) | split("=") | {(.[0]): (.[1:] | join("="))}] | add // {}'; }
+
+# Writes one new file; refuses an existing file, a symlink, or a directory that no longer passes.
+write_new() { # path content
+  [[ ! -e "$1" && ! -L "$1" ]] || return 1
+  (
+    set -C
+    printf '%s\n' "$2" >"$1"
+  ) || return 1
+  [[ "$(cat -- "$1")" == "$2" ]]
+}
+
+# Publishes the one final verdict file: written under a partial name (no-clobber), read back, linked
+# into place without replacing anything, read back again. If the final cannot be proven identical it
+# is removed again, so a failed verification never leaves a receipt behind.
+publish_verdict() { # path content
+  local final=$1 content=$2 tmp="$1.partial-$run_id"
+  write_new "$tmp" "$content" || {
+    rm -f -- "$tmp"
+    return 1
+  }
+  ln -- "$tmp" "$final" || {
+    rm -f -- "$tmp"
+    return 1
+  }
+  if ! rm -f -- "$tmp" || [[ "$(cat -- "$final")" != "$content" ]]; then
+    rm -f -- "$final"
+    return 1
+  fi
+}
+
+# Redacted evidence only: names, counts, identities, cleanup state. No credential, token, link,
+# message, state or raw log ever reaches these files. Both documents are serialized and checked
+# before anything is written; the log (no verdict in it) goes first and the JSON verdict last.
+write_evidence() { # passed(true|false)
+  [[ "$mode" == run && "$evidence_validated" == 1 ]] || return 0
+  [[ -d "$evidence" && ! -L "$evidence" && -O "$evidence" && "$(stat -c %a -- "$evidence")" == 700 ]] || return 1
+  local passed=$1 name key json log cleaned=false
+  local -a missing=() identity=()
+  [[ "$cleanup_failed" == 0 && "$scratch_removed" == 1 && "$network_removed" == 1 ]] && cleaned=true
+  for name in "${REQUIRED_CASES[@]}"; do
+    [[ "$(count_case "$name")" == 1 ]] || missing+=("$name")
+  done
+  for key in "${!IDENT[@]}"; do identity+=("$key=${IDENT[$key]}"); done
+  json=$(jq -n --argjson passed "$passed" --arg stage "$stage" --arg run "$run_id" \
+    --argjson required "${#REQUIRED_CASES[@]}" \
+    --argjson cases "$(lines_json ${CASES_PASSED[@]+"${CASES_PASSED[@]}"})" \
+    --argjson missing "$(lines_json ${missing[@]+"${missing[@]}"})" \
+    --argjson identity "$(pairs_json ${identity[@]+"${identity[@]}"})" \
+    --argjson containers "$(pairs_json ${CREATED[@]+"${CREATED[@]}"})" \
+    --argjson removed "$(pairs_json ${REMOVED[@]+"${REMOVED[@]}"})" \
+    --argjson remaining "$(lines_json ${CLEAN_REMAINING[@]+"${CLEAN_REMAINING[@]}"})" \
+    --argjson volumes "$(lines_json ${OWNED_VOLUMES[@]+"${OWNED_VOLUMES[@]}"})" \
+    --argjson volumes_remaining "$(lines_json ${CLEAN_VOLUMES[@]+"${CLEAN_VOLUMES[@]}"})" \
+    --argjson unresolved "$(lines_json ${CLEAN_UNRESOLVED[@]+"${CLEAN_UNRESOLVED[@]}"})" \
+    --argjson notes "$(lines_json ${CLEAN_NOTES[@]+"${CLEAN_NOTES[@]}"})" \
+    --argjson cleaned "$cleaned" \
+    --argjson network_removed "$([[ "$network_removed" == 1 ]] && echo true || echo false)" \
+    --argjson scratch "$([[ "$scratch_removed" == 1 ]] && echo true || echo false)" \
+    --arg net_id "$NET_ID" --arg net_before "$NET_BEFORE" --arg net_after "$NET_AFTER" \
+    '{task: 10, gate: "fresh-package", passed: $passed, stopped_at: (if $passed then null else $stage end),
+      run_id: $run, required_cases: $required, executed_cases: ($cases | length),
+      cases: $cases, missing_cases: $missing, identity: $identity,
+      containers_created: $containers, containers_removed: $removed,
+      cleanup: {complete: $cleaned, containers_remaining: $remaining,
+                volumes_tracked: $volumes, volumes_remaining: $volumes_remaining, unresolved: $unresolved,
+                network: {id: $net_id, exists_before: $net_before, exists_after: $net_after, removed: $network_removed},
+                scratch_removed: $scratch, notes: $notes}}') || return 1
+  jq -e '.run_id and (.cases | type == "array") and (.passed | type == "boolean")' <<<"$json" >/dev/null || return 1
+  log=$({
+    for name in ${CASES_PASSED[@]+"${CASES_PASSED[@]}"}; do printf 'CASE %s\n' "$name"; done
+    printf 'STAGE stopped_at=%s cleanup_complete=%s\n' "$stage" "$cleaned"
+  }) || return 1
+  write_new "$evidence/10-deploy-checks.log" "$log" || return 1
+  publish_verdict "$evidence/10-fresh-deploy.json" "$json"
+}
+
+# `podman <kind> exists`: 0 (present), 1 (absent) or "error" for any other answer; never guessed.
+object_rc() { # kind(container|volume|network) name-or-id
+  local rc=0
+  pm "$1" exists "$2" >/dev/null 2>&1 || rc=$?
+  case $rc in 0 | 1) printf '%s\n' "$rc" ;; *) printf 'error\n' ;; esac
+}
+
+# Exact volume names of one container, one per line. Non-zero when the metadata is unreadable or a
+# name is not a plain volume name; the caller marks the container unresolved and never infers.
+container_volumes() { # id
+  local out name
+  out=$(pm container inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{"\n"}}{{end}}{{end}}' "$1" 2>/dev/null) ||
+    return 1
+  while IFS= read -r name; do
+    if [[ -z "$name" ]]; then continue; fi
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || return 1
+    printf '%s\n' "$name"
+  done <<<"$out"
+}
+
+# Records every volume of a container before it is removed, or marks that container unresolved.
+track_volumes() { # id
+  local out name
+  if ! out=$(container_volumes "$1"); then
+    CLEAN_UNRESOLVED+=("volumes-of:$1")
+    cleanup_failed=1
+    return 1
+  fi
+  while IFS= read -r name; do
+    if [[ -z "$name" || -n "${VOLUME_SEEN[$name]+set}" ]]; then continue; fi
+    VOLUME_SEEN[$name]=1
+    OWNED_VOLUMES+=("$name")
+  done <<<"$out"
+}
+
+# Complete, exact listing of this run's containers: stdout only, every non-blank line a full ID.
+# Sets LISTED_IDS; returns non-zero when the engine fails or prints anything else on stdout.
+list_run_containers() {
+  local out rc=0 errfile=/dev/null line
+  if [[ -n "$scratch" && -d "$scratch" ]]; then errfile="$scratch/ps.err"; fi
+  LISTED_IDS=()
+  out=$(pm ps --all --quiet --no-trunc --filter "label=$LABEL_KEY=$run_id" 2>"$errfile") || rc=$?
+  ((rc == 0)) || return 1
+  while IFS= read -r line; do
+    if [[ -z "${line//[[:space:]]/}" ]]; then continue; fi
+    [[ "$line" =~ ^[0-9a-f]{64}$ ]] || return 1
+    LISTED_IDS+=("$line")
+  done <<<"$out"
+}
+
+# Removes only what this run labelled and recorded, reading every label back first. Volumes are
+# collected before any removal and must be absent afterwards; the network is judged by its exact
+# name and ID; containers are cross-checked against the exact IDs stored at creation. A failed or
+# unexpected answer is a cleanup failure, never an empty result.
+release_resources() {
+  [[ -n "$LABEL" ]] || { network_removed=1; return 0; }
+  local id label entry volume info target
+  local -A listed=() created=() removed=()
+  for entry in ${CREATED[@]+"${CREATED[@]}"}; do created[${entry#*=}]=1; done
+  for entry in ${REMOVED[@]+"${REMOVED[@]}"}; do removed[${entry#*=}]=1; done
+  if ! list_run_containers; then
+    cleanup_failed=1
+    CLEAN_NOTES+=('the first container listing failed or printed an unexpected line')
+  else
+    for id in ${LISTED_IDS[@]+"${LISTED_IDS[@]}"}; do listed[$id]=1; done
+    for id in "${!created[@]}"; do
+      if [[ -z "${removed[$id]+set}" && -z "${listed[$id]+set}" ]]; then
+        cleanup_failed=1
+        CLEAN_NOTES+=("recorded container $id is neither removed nor listed")
+      fi
+    done
+    for id in "${!listed[@]}"; do
+      if [[ -z "${created[$id]+set}" ]]; then CLEAN_NOTES+=("container $id carries this run's label but was never recorded"); fi
+      if ! label=$(owner_label "$id" 2>/dev/null) || [[ "$label" != "$run_id" ]]; then
+        cleanup_failed=1
+        CLEAN_NOTES+=("label of $id unreadable or foreign; not removed")
+        continue
+      fi
+      track_volumes "$id" || CLEAN_NOTES+=("volumes of $id are unresolved")
+      if pm rm --force --time 5 --volumes "$id" >/dev/null 2>&1; then
+        REMOVED+=("cleanup=$id")
+      else
+        cleanup_failed=1
+        CLEAN_NOTES+=("removing $id failed")
+      fi
+    done
+  fi
+  for entry in ${CREATED[@]+"${CREATED[@]}"}; do
+    id=${entry#*=}
+    case "$(object_rc container "$id")" in
+      1) ;;
+      0) cleanup_failed=1; CLEAN_REMAINING+=("$id") ;;
+      *) cleanup_failed=1; CLEAN_UNRESOLVED+=("container:$id") ;;
+    esac
+  done
+  if ! list_run_containers; then
+    cleanup_failed=1
+    CLEAN_NOTES+=('the final container listing failed or printed an unexpected line')
+  elif ((${#LISTED_IDS[@]})); then
+    cleanup_failed=1
+    CLEAN_REMAINING+=("${LISTED_IDS[@]}")
+  fi
+  for volume in ${OWNED_VOLUMES[@]+"${OWNED_VOLUMES[@]}"}; do
+    case "$(object_rc volume "$volume")" in
+      1) ;;
+      0) cleanup_failed=1; CLEAN_VOLUMES+=("$volume") ;;
+      *) cleanup_failed=1; CLEAN_UNRESOLVED+=("volume:$volume") ;;
+    esac
+  done
+  if [[ -z "$net" ]]; then
+    network_removed=1
+    return 0
+  fi
+  NET_BEFORE=$(object_rc network "$net")
+  case "$NET_BEFORE" in
+    1) network_removed=1 ;;
+    0)
+      if ! info=$(pm network inspect --format '{{.ID}}|{{index .Labels "'"$LABEL_KEY"'"}}' "$net" 2>/dev/null); then
+        cleanup_failed=1
+        CLEAN_NOTES+=('the run network could not be inspected; not removed')
+      elif [[ "${info#*|}" != "$run_id" || ( -n "$NET_ID" && "${info%%|*}" != "$NET_ID" ) ]]; then
+        cleanup_failed=1
+        CLEAN_NOTES+=('the network named for this run does not carry its label and recorded ID; not removed')
+      else
+        target=$net
+        if [[ "${info%%|*}" =~ ^[0-9a-f]{64}$ ]]; then target=${info%%|*}; fi
+        pm network rm "$target" >/dev/null 2>&1 || {
+          cleanup_failed=1
+          CLEAN_NOTES+=('removing the run network failed')
+        }
+      fi
+      NET_AFTER=$(object_rc network "$net")
+      if [[ "$NET_AFTER" == 1 ]]; then
+        network_removed=1
+      else
+        cleanup_failed=1
+        CLEAN_NOTES+=('the exact network name still exists, or its state is unknown, after removal')
+      fi
+      ;;
+    *)
+      cleanup_failed=1
+      CLEAN_NOTES+=('whether the run network exists could not be determined')
+      ;;
+  esac
+}
+
+remove_scratch() {
+  if [[ -z "$scratch" ]]; then
+    scratch_removed=1
+  elif [[ "$scratch" == "$scratch_base"/fresh-package.* && -d "$scratch" && ! -L "$scratch" && -O "$scratch" ]]; then
+    if rm -rf -- "$scratch" && [[ ! -e "$scratch" ]]; then
+      scratch_removed=1
+    else
+      cleanup_failed=1
+      CLEAN_NOTES+=('scratch directory could not be removed (it holds private keys and passwords)')
+    fi
+  else
+    cleanup_failed=1
+    CLEAN_NOTES+=('scratch path failed its ownership check; left in place')
+  fi
+}
+
+# The exit path: reap, release, remove scratch, and only then decide and publish the verdict.
+cleanup() {
+  local status=$? passed=false
+  trap - EXIT INT TERM
+  set +e
+  if [[ -n "${ORACLE_PID:-}" ]]; then
+    kill "$ORACLE_PID" 2>/dev/null
+    wait "$ORACLE_PID" 2>/dev/null
+  fi
+  release_resources
+  remove_scratch
+  if ((status == 0)) && ((cleanup_failed == 0)) && cases_complete; then
+    passed=true
+    stage=passed
+  elif ((status == 0)); then
+    status=1
+  fi
+  if ! write_evidence "$passed"; then
+    echo "$prog: evidence was not written completely; this run is not a pass" >&2
+    status=1
+  fi
+  ((cleanup_failed == 0)) || echo "$prog: cleanup left resources behind (see the evidence cleanup section)" >&2
+  exit "$status"
+}
+
+# ---------------------------------------------------------------------------------------------
+# Certificates: one fixture CA for PostgreSQL and the services, separate CAs for the relay cases
+# ---------------------------------------------------------------------------------------------
+
+make_ca() { # name
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=fresh-package $1" \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign \
+    -keyout "$scratch/$1.key" -out "$scratch/$1.pem" 2>/dev/null
+}
+
+make_leaf() { # ca leaf-name subjectAltName
+  openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$2" -keyout "$scratch/$2.key" -out "$scratch/$2.csr" 2>/dev/null
+  openssl x509 -req -in "$scratch/$2.csr" -CA "$scratch/$1.pem" -CAkey "$scratch/$1.key" -CAcreateserial -days 1 \
+    -extfile <(printf 'subjectAltName=%s\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' "$3") \
+    -out "$scratch/$2.pem" 2>/dev/null
+}
+
+# A directory a container may read: public material and, where a listener needs it, its own key.
+publish_dir() { # directory file...
+  local directory=$1
+  shift
+  mkdir -p "$scratch/$directory"
+  chmod 0755 "$scratch/$directory"
+  local pair
+  for pair in "$@"; do
+    cp "$scratch/${pair%%=*}" "$scratch/$directory/${pair#*=}"
+    chmod 0644 "$scratch/$directory/${pair#*=}"
+  done
+}
+
+make_materials() {
+  make_ca fixture-ca
+  make_ca relay-ca
+  make_ca relay-evil-ca
+  make_leaf fixture-ca pg 'DNS:fp-db,DNS:fp-dbneg,DNS:localhost,IP:127.0.0.1'
+  make_leaf fixture-ca permesi 'DNS:fp-permesi,DNS:localhost,IP:127.0.0.1'
+  make_leaf fixture-ca genesis 'DNS:fp-genesis,DNS:localhost,IP:127.0.0.1'
+  make_leaf relay-ca relay 'DNS:fp-relay'
+  make_leaf relay-ca relay-san 'DNS:fp-relay-other'
+  make_leaf relay-evil-ca relay-evil 'DNS:fp-relay'
+  cp "$scratch/fixture-ca.pem" "$scratch/ca.pem"
+  local svc
+  for svc in permesi genesis; do
+    # Key, certificate, then CA: the bundle layout the services' TLS loader documents.
+    cat "$scratch/$svc.key" "$scratch/$svc.pem" "$scratch/fixture-ca.pem" >"$scratch/$svc.bundle.pem"
+  done
+}
+
+# ---------------------------------------------------------------------------------------------
+# PostgreSQL
+# ---------------------------------------------------------------------------------------------
+
+start_postgres() { # role password-file-basename (the DNS alias is fp-<role>)
+  launch run "$1" --detach --network "$net" --network-alias "fp-$1" \
+    --publish 127.0.0.1::5432 -e "POSTGRES_PASSWORD_FILE=/fixture/$2" -e PGDATA=/var/lib/postgresql/data/19 \
+    --mount "type=bind,src=$scratch/fx-pg,dst=/fixture,ro" --entrypoint sh "$PG_IMAGE" -c '
+      set -eu
+      install -d -m 0700 -o postgres -g postgres /var/lib/postgresql/tls
+      install -m 0600 -o postgres -g postgres /fixture/pg.key /var/lib/postgresql/tls/pg.key
+      install -m 0644 -o postgres -g postgres /fixture/pg.pem /var/lib/postgresql/tls/pg.pem
+      exec docker-entrypoint.sh postgres -c listen_addresses=* -c ssl=on \
+        -c ssl_cert_file=/var/lib/postgresql/tls/pg.pem -c ssl_key_file=/var/lib/postgresql/tls/pg.key \
+        -c password_encryption=scram-sha-256 -c password_expiration_warning_threshold=0'
+  wait_for "$1 to accept TCP connections" 120 pm exec "${OWNED[$1]}" pg_isready -h 127.0.0.1 -U postgres -q
+}
+
+# Role and database names as the cluster reports them, for before/after comparison.
+catalog() { # port admin-password
+  printf 'localhost:%s:*:postgres:%s\n' "$1" "$2" >"$scratch/catalog.pgpass"
+  PGPASSFILE="$scratch/catalog.pgpass" PGSSLMODE=verify-full PGSSLROOTCERT="$scratch/ca.pem" PGCONNECT_TIMEOUT=10 \
+    psql -X --no-password -h localhost -p "$1" -U postgres -d postgres -Atq -v ON_ERROR_STOP=1 \
+    -c "SELECT 'roles:' || string_agg(rolname, ',' ORDER BY rolname) FROM pg_roles
+        UNION ALL SELECT 'databases:' || string_agg(datname, ',' ORDER BY datname) FROM pg_database"
+}
+
+# The literal SETUP.md bootstrap block, site line through status line. Only the host, the port
+# and the CA path are substituted; each must occur exactly once or the extraction fails.
+make_snippet() { # host port ca output
+  python3 -B -I - "$root/SETUP.md" "$4" "$1" "$2" "$3" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+start = text.index("    DB_HOST=db.internal DB_PORT=5432 DB_CA=")
+marker = "    status=$?; [ \"$status\" -eq 0 ]"
+end = text.index("\n", text.index(marker, start)) + 1
+block = "".join(l[4:] if l.startswith("    ") else l for l in text[start:end].splitlines(True))
+for needle in ("db.internal", "DB_PORT=5432", "/etc/permesi/db-ca.pem"):
+    assert block.count(needle) == 1, needle
+block = block.replace("db.internal", sys.argv[3]).replace("DB_PORT=5432", "DB_PORT=" + sys.argv[4])
+block = block.replace("/etc/permesi/db-ca.pem", sys.argv[5])
+open(sys.argv[2], "w", encoding="utf-8").write(block)
+PY
+}
+
+# Runs the extracted block in the repository root; the administrator password arrives on stdin
+# exactly as the interactive prompt would read it, owner passwords through the environment.
+run_snippet() { # snippet admin-password permesi-owner genesis-owner ('@unset' leaves one out)
+  (
+    cd "$root"
+    unset PERMESI_DB_OWNER_PASSWORD GENESIS_DB_OWNER_PASSWORD
+    [[ "$3" == @unset ]] || export PERMESI_DB_OWNER_PASSWORD=$3
+    [[ "$4" == @unset ]] || export GENESIS_DB_OWNER_PASSWORD=$4
+    printf '%s\n' "$2" | TMPDIR="$scratch/tmpd" bash --noprofile --norc "$1"
+  )
+}
+
+refused_bootstrap() { # case-name permesi-owner genesis-owner admin-password
+  local before after status=0
+  before=$(catalog "$neg_port" "$neg_admin") || die 'cannot read the scratch cluster catalog'
+  run_snippet "$scratch/neg-snippet.sh" "$4" "$2" "$3" >/dev/null 2>&1 || status=$?
+  ((status != 0)) || die "the bootstrap accepted the $1 input"
+  after=$(catalog "$neg_port" "$neg_admin") || die 'cannot re-read the scratch cluster catalog'
+  [[ "$before" == "$after" ]] || die "the refused $1 bootstrap changed the fresh cluster"
+  pass "bootstrap_refuses_$1"
+}
+
+# psql as a service database owner, authenticated and TLS-verified, SQL on standard input.
+owner_sql() { # role database [psql args...]
+  local role=$1 database=$2
+  shift 2
+  PGPASSFILE="$scratch/owners.pgpass" PGSSLMODE=verify-full PGSSLROOTCERT="$scratch/ca.pem" PGCONNECT_TIMEOUT=10 \
+    psql -X --no-password -h localhost -p "$db_port" -U "$role" -d "$database" -Atq -v ON_ERROR_STOP=1 "$@" -f -
+}
+
+# ok | denied; any other failure (connection, TLS, missing server) is fatal, never a "denied".
+login_result() { # passfile role database
+  local out
+  if out=$(PGPASSFILE=$1 PGSSLMODE=verify-full PGSSLROOTCERT="$scratch/ca.pem" PGCONNECT_TIMEOUT=10 \
+    psql -X --no-password -h localhost -p "$db_port" -U "$2" -d "$3" -Atq -c 'SELECT current_user' 2>&1); then
+    [[ "$out" == "$2" ]] || die "login as $2 answered an unexpected identity"
+    echo ok
+  elif grep -q 'password authentication failed' <<<"$out"; then
+    echo denied
+  else
+    die "login as $2 failed for a reason other than authentication"
+  fi
+}
+
+# ---------------------------------------------------------------------------------------------
+# OpenBao (operator identity stays here; the packages only ever get their own AppRole)
+# ---------------------------------------------------------------------------------------------
+
+# Returns the HTTP status; the body is left in $scratch/bao.out (scratch is removed at exit).
+bao_call() { # method path [json-file] [header-config]
+  local args=(--silent --show-error --noproxy '*' --max-time 20 --cacert "$scratch/bao-ca.pem"
+    -K "${4:-$scratch/operator.curl}" -X "$1" -o "$scratch/bao.out" -w '%{http_code}')
+  [[ -z "${3:-}" ]] || args+=(-H 'Content-Type: application/json' --data-binary "@$3")
+  curl "${args[@]}" "$bao_addr/v1/$2"
+}
+
+bao_must() { # expected-status-pattern method path [json-file] [header-config]
+  local want=$1 got
+  shift
+  got=$(bao_call "$@") || die "OpenBao request to $2 failed"
+  [[ "$got" =~ ^($want)$ ]] || die "OpenBao answered $got (expected $want) for $1 $2"
+}
+
+# A single-use SecretID for the service's own role; written into its private env file only.
+new_secret_id() { # service
+  bao_must 200 POST "auth/approle/role/$1/secret-id"
+  jq -r '.data.secret_id' "$scratch/bao.out"
+}
+
+# ---------------------------------------------------------------------------------------------
+# Service containers
+# ---------------------------------------------------------------------------------------------
+
+write_env() { # service secret-id
+  local svc=$1 prefix=${1^^}
+  {
+    printf '%s_PORT=8443\n' "$prefix"
+    printf '%s_DSN=postgres://fp-db:5432/%s?sslmode=verify-full&sslrootcert=/fixture/ca.pem\n' "$prefix" "$svc"
+    printf '%s_OPENBAO_URL=https://fp-bao:8200/v1/auth/approle/login\n' "$prefix"
+    printf '%s_OPENBAO_ROLE_ID=%s\n' "$prefix" "${ROLE_ID[$svc]}"
+    printf '%s_OPENBAO_SECRET_ID=%s\n' "$prefix" "$2"
+    printf '%s_TLS_PEM_BUNDLE=/fixture/tls.bundle.pem\n' "$prefix"
+    printf '%s_ADMISSION_ISS=%s\n' "$prefix" "$ADMISSION_ISSUER"
+    printf '%s_ADMISSION_AUD=permesi\n' "$prefix"
+    if [[ "$svc" == permesi ]]; then
+      printf 'PERMESI_OPENBAO_KV_MOUNT=secret/permesi\nPERMESI_OPENBAO_KV_PATH=config\n'
+      printf 'PERMESI_OIDC_ISSUER=https://fp-permesi:8443\nPERMESI_OAUTH_AUDIENCE=https://fp-permesi:8443\n'
+      printf 'PERMESI_OIDC_SIGNING_KEY=oidc-signing\nPERMESI_OPAQUE_SERVER_ID=api.permesi.dev\n'
+      printf 'PERMESI_FRONTEND_BASE_URL=%s\n' "$LINK_ORIGIN"
+      printf 'PERMESI_SMTP_HOST=fp-relay\nPERMESI_SMTP_PORT=1025\nPERMESI_SMTP_TLS=starttls\n'
+      printf 'PERMESI_SMTP_CA_PEM_FILE=/fixture/relay-ca.pem\nPERMESI_SMTP_CREDENTIAL_SOURCE=none\n'
+      printf 'PERMESI_SMTP_FROM=no-reply@example.test\nPERMESI_SMTP_TIMEOUT_SECONDS=10\n'
+      printf 'PERMESI_SIGNUP_DEVELOPMENT_DOMAINS=example.test\n'
+      printf 'PERMESI_EMAIL_OUTBOX_POLL_SECONDS=1\nPERMESI_EMAIL_OUTBOX_BACKOFF_BASE_SECONDS=1\nPERMESI_EMAIL_OUTBOX_BACKOFF_MAX_SECONDS=2\n'
+    fi
+  } >"$scratch/$svc.env"
+}
+
+start_service() { # service role image-id (the DNS alias is fp-<service>)
+  local svc=$1 role=$2 image=$3 secret_id
+  secret_id=$(new_secret_id "$svc")
+  write_env "$svc" "$secret_id"
+  launch run "$role" --detach --network "$net" --network-alias "fp-$svc" \
+    --publish 127.0.0.1::8443 --read-only --cap-drop=all --security-opt no-new-privileges \
+    --env-file "$scratch/$svc.env" -e SSL_CERT_FILE=/fixture/trust.pem \
+    --mount "type=bind,src=$scratch/fx-$svc,dst=/fixture,ro" "$image"
+}
+
+# The services' own contract: `/live` is bare process liveness; `/ready` is 200 only while the
+# background observation is healthy; `/health` reports "ok", or "degraded" (still HTTP 200) when
+# Permesi's admission dependency is in error. Readiness here needs both `/ready` and status "ok".
+service_alive() { # role
+  local port
+  port=$(published_port "$1" 8443 2>/dev/null) || return 1
+  curl --silent --noproxy '*' --max-time 5 --cacert "$scratch/ca.pem" -o /dev/null -f "https://localhost:$port/live"
+}
+
+service_ready() { # role
+  local port status
+  port=$(published_port "$1" 8443 2>/dev/null) || return 1
+  curl --silent --noproxy '*' --max-time 5 --cacert "$scratch/ca.pem" -o /dev/null -f "https://localhost:$port/ready" || return 1
+  status=$(curl --silent --noproxy '*' --max-time 5 --cacert "$scratch/ca.pem" -f "https://localhost:$port/health" | jq -r '.status') || return 1
+  [[ "$status" == ok ]]
+}
+
+# Invalid configuration must make the same launch route that just booted cleanly exit nonzero
+# without its liveness endpoint ever answering. Callers run a known-good boot first.
+refuses_to_boot() { # service role image-id
+  start_service "$1" "$2" "$3"
+  local start=$SECONDS state
+  while :; do
+    if service_alive "$2"; then die "$1 answered /live although its configuration was invalid"; fi
+    state=$(pm inspect --format '{{.State.Status}} {{.State.ExitCode}}' "${OWNED[$2]}") ||
+      die "cannot inspect the $1 container"
+    [[ "$state" == exited\ * ]] && break
+    ((SECONDS - start < 60)) || die "$1 neither started nor refused within 60 seconds"
+    sleep 0.5
+  done
+  [[ "${state#exited }" != 0 ]] || die "$1 exited cleanly on invalid configuration"
+}
+
+start_relay() { # certificate-basename (the DNS alias is always fp-relay)
+  RELAY_ROLE="relay-$1"
+  launch run "$RELAY_ROLE" --detach --network "$net" --network-alias fp-relay \
+    --publish 127.0.0.1::8025 --mount "type=bind,src=$scratch/fx-relay-$1,dst=/relay,ro" \
+    -e MP_ALLOWED_HOSTS=localhost,127.0.0.1 -e MP_DISABLE_VERSION_CHECK=true -e MP_ENABLE_PROMETHEUS=true \
+    -e MP_MAX_AGE=1d -e MP_MAX_MESSAGES=500 -e MP_SMTP_DISABLE_RDNS=true \
+    -e MP_SMTP_TLS_CERT=/relay/tls.crt -e MP_SMTP_TLS_KEY=/relay/tls.key -e MP_SMTP_REQUIRE_STARTTLS=true \
+    "$MAILPIT_IMAGE"
+  relay_api=$(published_port "$RELAY_ROLE" 8025)
+  wait_for 'the relay API' 60 curl --silent --noproxy '*' --max-time 3 -f -o /dev/null "http://127.0.0.1:$relay_api/readyz"
+}
+
+stop_relay() {
+  [[ -z "$RELAY_ROLE" ]] || remove_owned "$RELAY_ROLE"
+  RELAY_ROLE=
+}
+
+relay_total() {
+  local total
+  total=$(curl --silent --noproxy '*' --max-time 5 -f "http://127.0.0.1:$relay_api/api/v1/messages" | jq -r '.total') ||
+    die 'the relay message count could not be read'
+  [[ "$total" =~ ^[0-9]+$ ]] || die 'the relay message count is not a number'
+  printf '%s\n' "$total"
+}
+
+# ---------------------------------------------------------------------------------------------
+# Protocol oracle (permesi-oauth-scenario --package-signup), one command per line on stdin
+# ---------------------------------------------------------------------------------------------
+
+ORACLE_ARGV=()
+oracle_argv() {
+  ORACLE_ARGV=(--package-signup --package-api-origin "https://localhost:$permesi_port"
+    --package-genesis-origin "https://localhost:$genesis_port" --package-link-origin "$LINK_ORIGIN"
+    --package-client-id "$client_uuid" --package-ca "$scratch/ca.pem" --request-seconds 20)
+}
+
+# A signup whose link is never opened: the oracle registers, reports the recipient and quits.
+signup_only() {
+  local out
+  out=$(printf 'quit\n' | "$runner" "${ORACLE_ARGV[@]}") || die 'the signup oracle failed'
+  jq -rs 'map(select(.event == "signed_up")) | if length == 1 then .[0].email else error("no single signup") end' <<<"$out"
+}
+
+oracle_read() { # event -> prints the matching JSON line
+  local line event
+  while IFS= read -r -t 240 -u "${ORACLE[0]}" line; do
+    event=$(jq -r '.event // empty' <<<"$line") || die 'the oracle emitted a line that is not JSON'
+    if [[ "$event" == "$1" ]]; then
+      printf '%s\n' "$line"
+      return 0
+    fi
+  done
+  die "the oracle ended before reporting $1"
+}
+
+oracle_send() { printf '%s\n' "$1" >&"${ORACLE[1]}"; }
+
+# ---------------------------------------------------------------------------------------------
+# Permesi database checks (as the Permesi database owner, never through the service)
+# ---------------------------------------------------------------------------------------------
+
+pending_state() { # email -> "true <outbox-id> <verifier-id>" when verifier and sealed intent are committed together
+  owner_sql openbao_permesi permesi -v email="$1" <<'SQL'
+SELECT (u.status = 'pending_verification' AND u.email_verified_at IS NULL AND v.consumed_at IS NULL
+        AND octet_length(v.token_hash) = 32 AND e.purpose = 'verify_email' AND e.to_email = u.email
+        AND e.status = 'pending' AND e.sealed_payload IS NOT NULL AND e.key_id IS NOT NULL
+        AND e.deliver_by = v.expires_at)::text || ' ' || e.id || ' ' || v.id
+FROM users u
+JOIN email_verification_tokens v ON v.user_id = u.id
+JOIN email_outbox e ON e.verification_id = v.id AND e.user_id = u.id
+WHERE u.email = :'email';
+SQL
+}
+
+verifier_state() { # verifier-id
+  owner_sql openbao_permesi permesi -v verifier="$1" <<'SQL'
+SELECT u.status::text || '|' || coalesce(u.email_verified_at::text, '') || '|' || coalesce(v.consumed_at::text, '')
+FROM users u JOIN email_verification_tokens v ON v.user_id = u.id WHERE v.id = :'verifier'::uuid;
+SQL
+}
+
+# `attempts` is incremented when the worker claims a job (services/permesi/src/api/email/storage.rs),
+# so this counts delivery claims of a job that is still pending, not a TLS error class.
+attempts_at_least() { # email count
+  local count
+  count=$(owner_sql openbao_permesi permesi -v email="$1" -v n="$2" <<<"SELECT count(*) FROM email_outbox WHERE to_email = :'email' AND status = 'pending' AND attempts >= :'n'::bigint;") ||
+    die 'the outbox attempt query failed'
+  [[ "$count" == 1 ]]
+}
+
+# The original durable job, still the only one for this recipient, is now `sent/smtp_accepted`.
+# Mailpit stores the message before it answers 250, and Permesi records `sent` only afterwards,
+# so this is polled, never read once.
+sent_original() { # outbox-id email
+  local state
+  state=$(owner_sql openbao_permesi permesi -v outbox="$1" -v email="$2" <<'SQL'
+SELECT (SELECT status::text || '/' || outcome FROM email_outbox WHERE id = :'outbox'::uuid) || ' ' ||
+       (SELECT count(*) FROM email_outbox WHERE to_email = :'email') || '/' ||
+       (SELECT count(*) FROM email_verification_tokens v JOIN users u ON u.id = v.user_id WHERE u.email = :'email');
+SQL
+  ) || die 'the outbox state query failed'
+  [[ "$state" == 'sent/smtp_accepted 1/1' ]]
+}
+
+# ---------------------------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------------------------
+
+verify_environment
+if [[ "$mode" == check ]]; then
+  echo "$prog: operator environment verified by read-only checks; nothing was created or written"
+  exit 0
+fi
+
+# From here on the run owns resources; every exit path goes through cleanup.
+scratch_base=${TMPDIR:-/tmp}
+scratch=$(mktemp -d "$scratch_base/fresh-package.XXXXXX")
+mkdir -p "$scratch/tmpd" "$scratch/home"
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+pass operator_environment_verified
+
+run_id="fp$(openssl rand -hex 6)"
+net="$run_id-net"
+LABEL="$LABEL_KEY=$run_id"
+ADMISSION_ISSUER=https://fp-genesis:8443
+LINK_ORIGIN=https://localhost:8443
+IDENT[run_id]=$run_id
+IDENT[postgres_image]=$PG_IMAGE
+IDENT[openbao_image]=$BAO_IMAGE
+IDENT[mailpit_image]=$MAILPIT_IMAGE
+
+# --- candidate ---------------------------------------------------------------------------------
+stage=candidate
+identity() { PYTHONDONTWRITEBYTECODE=1 python3 -B -I -c '
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("q", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print(json.dumps(module.identity(module.Path(sys.argv[2]), [module.Path(p) for p in sys.argv[3:]])))
+' "$root/scripts/email-qualification.py" "$root" "$@"; }
+source_before=$(identity | jq -r '.tree_sha256') || die 'cannot hash the source tree'
+# The ordinary recipes, unchanged, in the shell the preflight already proved uses this engine and store.
+(cd "$root" && just image-permesi image-genesis) || die 'building the candidate images failed'
+(cd "$root" && cargo build --locked -p permesi-oauth-scenario) || die 'building the protocol oracle failed'
+runner="$root/target/debug/permesi-oauth-scenario"
+[[ -x "$runner" ]] || die 'the protocol oracle was not built'
+built=$(identity "$root/dist-bin/permesi" "$root/dist-bin/genesis" "$runner") || die 'cannot hash the built binaries'
+[[ "$(jq -r '.tree_sha256' <<<"$built")" == "$source_before" ]] || die 'the source tree changed while building'
+branch=$(cd "$root" && just --evaluate branch) || die 'cannot evaluate the image tag'
+for svc in permesi genesis; do
+  IMAGE_ID[$svc]=$(pm image inspect --format '{{.Id}}' "$svc:$branch") || die "cannot inspect the $svc image"
+  [[ "${IMAGE_ID[$svc]}" =~ ^(sha256:)?[0-9a-f]{64}$ ]] || die "cannot resolve the $svc image ID"
+  IMAGE_ID[$svc]=${IMAGE_ID[$svc]#sha256:}
+done
+stage=candidate-binaries
+pm network create --label "$LABEL" "$net" >/dev/null || die 'cannot create the run network'
+net_info=$(pm network inspect --format '{{.ID}}|{{index .Labels "'"$LABEL_KEY"'"}}' "$net") ||
+  die 'cannot read back the run network'
+[[ "$net_info" =~ ^([0-9a-f]{64})\|$run_id$ ]] || die 'the run network does not carry this run label and a full ID'
+NET_ID=${BASH_REMATCH[1]}
+# The image must hold exactly the binary this checkout just built.
+for svc in permesi genesis; do
+  launch create "extract-$svc" "${IMAGE_ID[$svc]}"
+  pm cp "${OWNED[extract-$svc]}:/app/$svc" "$scratch/$svc.extracted" || die "cannot copy the $svc binary out of its image"
+  want=$(jq -r --arg f "$svc" '.binaries[$f]' <<<"$built") || die 'cannot read the built binary hash'
+  [[ "$(sha256sum "$scratch/$svc.extracted" | awk '{print $1}')" == "$want" ]] ||
+    die "the $svc image does not hold the freshly built binary"
+  remove_owned "extract-$svc"
+  IDENT["${svc}_image_id"]=${IMAGE_ID[$svc]}
+  IDENT["${svc}_manifest_digest"]=$(pm image inspect --format '{{.Digest}}' "${IMAGE_ID[$svc]}") ||
+    die "cannot read the $svc manifest digest"
+  IDENT["${svc}_binary_sha256"]=$want
+done
+IDENT[source_head]=$(jq -r '.head' <<<"$built")
+IDENT[source_tree_sha256]=$source_before
+IDENT[oracle_sha256]=$(jq -r '.binaries["permesi-oauth-scenario"]' <<<"$built")
+pass candidate_identity_bound
+
+# --- certificates and passwords ----------------------------------------------------------------
+stage=materials
+make_materials
+cp "$scratch/ca.pem" "$scratch/trust.pem"
+admin_pw=$(openssl rand -hex 24)
+neg_admin=$(openssl rand -hex 24)
+permesi_owner_pw=$(openssl rand -hex 32)
+genesis_owner_pw=$(openssl rand -hex 32)
+printf '%s' "$admin_pw" >"$scratch/admin-password"
+printf '%s' "$neg_admin" >"$scratch/neg-password"
+# The private key is world-readable only inside this 0755-under-0700 mount; the container copies it
+# to a postgres-owned 0600 file before PostgreSQL reads it.
+publish_dir fx-pg pg.key=pg.key pg.pem=pg.pem admin-password=admin-password neg-password=neg-password
+
+# --- PostgreSQL: refused inputs on a scratch cluster, then the canonical bootstrap -------------
+stage=postgres
+start_postgres db admin-password
+db_port=$(published_port db 5432)
+start_postgres dbneg neg-password
+neg_port=$(published_port dbneg 5432)
+stage=bootstrap-refusals
+make_snippet localhost "$neg_port" "$scratch/ca.pem" "$scratch/neg-snippet.sh"
+other_pw=$(openssl rand -hex 32)
+refused_bootstrap missing_owner_password @unset @unset "$neg_admin"
+refused_bootstrap empty_owner_password '' "$other_pw" "$neg_admin"
+refused_bootstrap equal_owner_passwords "$other_pw" "$other_pw" "$neg_admin"
+refused_bootstrap placeholder_owner_password change-me "$other_pw" "$neg_admin"
+refused_bootstrap wrong_admin_password "$permesi_owner_pw" "$genesis_owner_pw" "$(openssl rand -hex 24)"
+
+stage=bootstrap
+make_snippet localhost "$db_port" "$scratch/ca.pem" "$scratch/setup-snippet.sh"
+run_snippet "$scratch/setup-snippet.sh" "$admin_pw" "$permesi_owner_pw" "$genesis_owner_pw" >/dev/null ||
+  die 'the canonical SETUP bootstrap failed'
+pass canonical_bootstrap_from_setup
+
+{
+  printf 'localhost:%s:*:postgres:%s\n' "$db_port" "$admin_pw"
+  printf 'localhost:%s:permesi:openbao_permesi:%s\n' "$db_port" "$permesi_owner_pw"
+  printf 'localhost:%s:genesis:openbao_genesis:%s\n' "$db_port" "$genesis_owner_pw"
+} >"$scratch/owners.pgpass"
+{
+  printf 'localhost:%s:permesi:openbao_permesi:change-me\n' "$db_port"
+  printf 'localhost:%s:genesis:openbao_genesis:change-me\n' "$db_port"
+} >"$scratch/denied.pgpass"
+owner_sql openbao_permesi permesi <"$root/db/sql/verify_permesi.sql" >/dev/null || die 'verify_permesi.sql failed as the Permesi owner'
+pass verify_permesi_as_owner
+[[ "$(login_result "$scratch/owners.pgpass" openbao_permesi permesi)" == ok &&
+  "$(login_result "$scratch/owners.pgpass" openbao_genesis genesis)" == ok ]] ||
+  die 'an owner cannot log in with its supplied password'
+pass owner_logins_with_supplied_passwords
+[[ "$(login_result "$scratch/denied.pgpass" openbao_permesi permesi)" == denied &&
+  "$(login_result "$scratch/denied.pgpass" openbao_genesis genesis)" == denied ]] ||
+  die 'change-me still logs in'
+pass change_me_refused_for_both_owners
+
+# --- OpenBao and the shipped OpenTofu module ---------------------------------------------------
+stage=openbao
+operator_token=$(openssl rand -hex 24)
+printf 'BAO_DEV_ROOT_TOKEN_ID=%s\n' "$operator_token" >"$scratch/bao.env"
+printf 'header = "X-Vault-Token: %s"\n' "$operator_token" >"$scratch/operator.curl"
+publish_dir fx-bao ca.pem=ca.pem
+launch run bao --detach --network "$net" --network-alias fp-bao \
+  --publish 127.0.0.1::8200 --env-file "$scratch/bao.env" -e SSL_CERT_FILE=/fixture/ca.pem \
+  --mount "type=bind,src=$scratch/fx-bao,dst=/fixture,ro" --entrypoint sh "$BAO_IMAGE" -c \
+  'mkdir -p /tmp/tls && exec bao server -dev -dev-tls -dev-tls-cert-dir=/tmp/tls -dev-tls-san=fp-bao -dev-listen-address=0.0.0.0:8200'
+bao_port=$(published_port bao 8200)
+bao_addr="https://localhost:$bao_port"
+wait_for 'the OpenBao CA' 60 pm cp "${OWNED[bao]}:/tmp/tls/vault-ca.pem" "$scratch/bao-ca.pem"
+wait_for 'OpenBao health' 60 curl --silent --noproxy '*' --max-time 3 --cacert "$scratch/bao-ca.pem" -f -o /dev/null "$bao_addr/v1/sys/health"
+cat "$scratch/bao-ca.pem" >>"$scratch/trust.pem"
+
+# As `just openbao-tofu-apply` does: dev mode's secret/ mount shadows secret/permesi, and the
+# state key exists before the first init.
+bao_must '200|204' DELETE sys/mounts/secret
+printf '{"type":"transit"}' >"$scratch/body.json"
+bao_must '200|204' POST sys/mounts/transit/opentofu "$scratch/body.json"
+printf '{"type":"aes256-gcm96"}' >"$scratch/body.json"
+bao_must '200|204' POST transit/opentofu/keys/permesi-state "$scratch/body.json"
+
+stage=opentofu
+tofu_work="$scratch/module"
+mkdir -p "$tofu_work"
+cp "$root"/openbao/contrib/opentofu/*.tf "$root/openbao/contrib/opentofu/.terraform.lock.hcl" "$tofu_work/"
+cp -r "$root/openbao/contrib/opentofu/policies" "$tofu_work/policies"
+tofu_run() {
+  (
+    cd "$tofu_work"
+    local v
+    for v in $(compgen -e); do
+      case $v in PATH | HOME | LC_ALL | TMPDIR) ;; *) unset "$v" ;; esac
+    done
+    export HOME="$scratch/home" TF_IN_AUTOMATION=1 TF_CLI_CONFIG_FILE="$PERMESI_FRESH_PACKAGE_TOFU_CLI_CONFIG"
+    export BAO_ADDR="$bao_addr" BAO_TOKEN="$operator_token" BAO_CACERT="$scratch/bao-ca.pem"
+    export VAULT_ADDR="$bao_addr" VAULT_TOKEN="$operator_token" VAULT_CACERT="$scratch/bao-ca.pem"
+    export TF_VAR_database_host=fp-db TF_VAR_database_port=5432 TF_VAR_database_sslmode=verify-full
+    export TF_VAR_permesi_database_password="$permesi_owner_pw" TF_VAR_genesis_database_password="$genesis_owner_pw"
+    tofu "$1" -no-color "${@:2}"
+  )
+}
+tofu_run init -input=false -lockfile=readonly >/dev/null || die 'tofu init failed (check the provider mirror)'
+tofu_run apply -auto-approve -input=false >/dev/null || die 'tofu apply of the shipped module failed'
+for svc in permesi genesis; do
+  ROLE_ID[$svc]=$(tofu_run output -raw "${svc}_role_id") || die "cannot read the $svc role id"
+done
+# Seed the outbox key ring outside OpenTofu, as an operator would; keep the exact body for restoring.
+outbox_key=$(openssl rand -base64 32)
+KEY="$outbox_key" KID=fp1 jq -n '{data: {active_kid: env.KID, keys: {(env.KID): env.KEY}}}' >"$scratch/outbox-good.json"
+bao_must 200 POST secret/permesi/data/email-outbox "$scratch/outbox-good.json"
+printf '%s\n%s\n%s\n' "$permesi_owner_pw" "$genesis_owner_pw" "$outbox_key" >"$scratch/secret-patterns"
+grep -q 'encrypted_data' "$tofu_work/terraform.tfstate" || die 'the OpenTofu state is not encrypted'
+if grep -rIqF -f "$scratch/secret-patterns" "$tofu_work"; then die 'a supplied secret reached the OpenTofu working state'; fi
+pass opentofu_apply_with_encrypted_state
+
+# --- Genesis ------------------------------------------------------------------------------------
+stage=genesis
+publish_dir fx-genesis ca.pem=ca.pem trust.pem=trust.pem tls.bundle.pem=genesis.bundle.pem
+publish_dir fx-permesi ca.pem=ca.pem trust.pem=trust.pem tls.bundle.pem=permesi.bundle.pem relay-ca.pem=relay-ca.pem
+start_service genesis genesis "${IMAGE_ID[genesis]}"
+wait_for 'Genesis readiness' 90 service_ready genesis
+genesis_port=$(published_port genesis 8443)
+(
+  export BAO_ADDR="$bao_addr" BAO_TOKEN="$operator_token" BAO_CACERT="$scratch/bao-ca.pem"
+  "$root/scripts/admission-authority" initialize 1
+) || die 'publishing the Genesis admission key failed'
+
+stage=no-seed
+owner_row_count() { owner_sql openbao_genesis genesis <<<"$1"; }
+[[ "$(owner_row_count "SELECT count(*) FROM clients WHERE id = 0 OR name = '__test_only__' OR uuid = '00000000-0000-0000-0000-000000000000'")" == 0 &&
+  "$(owner_row_count 'SELECT count(*) FROM clients')" == 0 ]] || die 'Genesis has a default client row'
+pass no_default_client_rows
+genesis_token_status() {
+  curl --silent --noproxy '*' --max-time 10 --cacert "$scratch/ca.pem" -o /dev/null -w '%{http_code}' \
+    "https://localhost:$genesis_port/token?client_id=$1"
+}
+[[ "$(genesis_token_status 00000000-0000-0000-0000-000000000000)" == 400 ]] || die 'Genesis did not refuse the zero client'
+pass genesis_refuses_zero_client
+unknown_uuid=$(python3 -B -I -c 'import uuid; print(uuid.uuid4())')
+[[ "$(genesis_token_status "$unknown_uuid")" == 400 ]] || die 'Genesis did not refuse an unknown client'
+pass genesis_refuses_unknown_client
+
+stage=client
+client_uuid=$(python3 -B -I -c 'import uuid; print(uuid.uuid4())')
+[[ "$client_uuid" != 00000000-0000-0000-0000-000000000000 ]] || die 'generated a zero client'
+inserted=$(owner_sql openbao_genesis genesis -v uuid="$client_uuid" -v name="$run_id" <<'SQL'
+INSERT INTO clients(name, uuid, is_reserved) VALUES (:'name', :'uuid'::uuid, false);
+SELECT count(*) FROM clients;
+SQL
+)
+[[ "$inserted" == 1 ]] || die 'the explicit client was not the only client row'
+pass explicit_client_inserted
+[[ "$(genesis_token_status "$client_uuid")" == 200 ]] || die 'Genesis did not admit the explicit client'
+pass genesis_admits_explicit_client
+
+# --- Policy isolation and the OpenBao identities -----------------------------------------------
+stage=policy
+role_token() { # service -> header-config path of a token for that AppRole only
+  local svc=$1 sid
+  sid=$(new_secret_id "$svc")
+  R="${ROLE_ID[$svc]}" S="$sid" jq -n '{role_id: env.R, secret_id: env.S}' >"$scratch/login.json"
+  bao_must 200 POST auth/approle/login "$scratch/login.json" "$scratch/noheader.curl"
+  printf 'header = "X-Vault-Token: %s"\n' "$(jq -r '.auth.client_token' "$scratch/bao.out")" >"$scratch/$svc.curl"
+}
+: >"$scratch/noheader.curl"
+role_token permesi
+role_token genesis
+bao_must 200 GET secret/permesi/data/email-outbox "" "$scratch/permesi.curl"
+bao_must 403 GET secret/permesi/data/email-outbox "" "$scratch/genesis.curl"
+bao_must 403 GET secret/permesi/data/smtp "" "$scratch/genesis.curl"
+pass service_policy_isolation
+
+# --- Old flags, schema, embedded keys -----------------------------------------------------------
+stage=exclusions
+old_flag_output=$(pm run --rm --pull=never --label "$LABEL" "${IMAGE_ID[permesi]}" --email-delivery smtp 2>&1) &&
+  die 'the candidate accepted the removed --email-delivery flag'
+grep -q 'unexpected argument' <<<"$old_flag_output" || die 'the removed flag was not refused as an unknown argument'
+help_output=$(pm run --rm --pull=never --label "$LABEL" "${IMAGE_ID[permesi]}" --help) || die 'the candidate --help failed'
+if grep -Eq 'email-delivery|email-outbox-max-attempts' <<<"$help_output"; then die 'removed flags still appear in --help'; fi
+pass old_flag_refused
+[[ "$(owner_sql openbao_permesi permesi <<<"SELECT (NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.email_outbox'::regclass AND attname = 'payload_json' AND NOT attisdropped) AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.email_outbox'::regclass AND attname = 'sealed_payload' AND NOT attisdropped))::text")" == true ]] ||
+  die 'the outbox table has the old layout'
+pass old_outbox_schema_absent
+for svc in permesi genesis; do
+  if grep -aqE 'BEGIN [A-Z ]*PRIVATE KEY' "$scratch/$svc.extracted"; then die "the $svc binary embeds a PEM private key"; fi
+done
+pass no_embedded_private_key
+
+# --- Permesi: known-good boot, invalid-key refusals through the same route, good boot again ---
+stage=ready-relay-absent
+start_service permesi permesi-control "${IMAGE_ID[permesi]}"
+wait_for 'Permesi readiness with the relay absent (positive control)' 90 service_ready permesi-control
+pass ready_with_relay_absent
+remove_owned permesi-control
+
+stage=boot-refusals
+bao_must '200|204' DELETE secret/permesi/metadata/email-outbox
+refuses_to_boot permesi permesi-nokey "${IMAGE_ID[permesi]}"
+remove_owned permesi-nokey
+pass boot_refuses_missing_outbox_key
+printf '{"data":{"active_kid":"fp1","keys":{"fp1":"not-a-32-byte-key"}}}' >"$scratch/outbox-bad.json"
+bao_must 200 POST secret/permesi/data/email-outbox "$scratch/outbox-bad.json"
+refuses_to_boot permesi permesi-badkey "${IMAGE_ID[permesi]}"
+remove_owned permesi-badkey
+pass boot_refuses_malformed_outbox_key
+bao_must 200 POST secret/permesi/data/email-outbox "$scratch/outbox-good.json"
+
+stage=ready-restored
+stop_relay
+start_service permesi permesi "${IMAGE_ID[permesi]}"
+wait_for 'Permesi readiness after the key was restored' 90 service_ready permesi
+permesi_port=$(published_port permesi 8443)
+
+stage=signup
+oracle_argv
+coproc ORACLE { exec "$runner" "${ORACLE_ARGV[@]}"; }
+email=$(oracle_read signed_up | jq -r '.email')
+[[ -n "$email" && "$email" != null ]] || die 'the oracle reported no recipient'
+read -r committed outbox_id verifier_id <<<"$(pending_state "$email")"
+[[ "$committed" == true && -n "$outbox_id" && -n "$verifier_id" ]] ||
+  die 'the signup did not commit its verifier and sealed intent together while the relay was absent'
+pass signup_commits_pending_verifier_and_intent
+
+# --- Relay with the wrong CA, then the wrong SAN: no envelope may be accepted -----------------
+stage=relay-negatives
+for leaf in relay relay-san relay-evil; do
+  publish_dir "fx-relay-$leaf" "$leaf.pem=tls.crt" "$leaf.key=tls.key"
+done
+refused_relay() { # case-name relay-leaf
+  start_relay "$2"
+  local other
+  other=$(signup_only)
+  wait_for "two refused delivery claims for $1" 90 attempts_at_least "$other" 2
+  [[ "$(relay_total)" == 0 ]] || die "the relay accepted a message in the $1 case"
+  stop_relay
+  pass "$1"
+}
+refused_relay relay_wrong_ca_accepts_nothing relay-evil
+refused_relay relay_wrong_san_accepts_nothing relay-san
+
+# --- Restore the correct relay at the same alias: the original link, once ------------------------
+stage=relay-restored
+start_relay relay
+oracle_send "capture $relay_api"
+captured=$(oracle_read captured | jq -r '.token_sha256')
+[[ "$captured" =~ ^[0-9a-f]{64}$ ]] || die 'the oracle reported no capability digest'
+committed_hash=$(owner_sql openbao_permesi permesi -v verifier="$verifier_id" <<<"SELECT encode(token_hash, 'hex') FROM email_verification_tokens WHERE id = :'verifier'::uuid;") ||
+  die 'the committed verifier could not be read'
+[[ "$captured" == "$committed_hash" ]] || die 'the mailed link is not the verifier committed before the relay returned'
+wait_for 'the original job to reach sent/smtp_accepted as the only job' 60 sent_original "$outbox_id" "$email"
+pass restored_relay_delivers_original_link
+
+stage=redemption
+before=$(verifier_state "$verifier_id")
+[[ "$before" == 'pending_verification||' ]] || die 'the account was not pending before redemption'
+oracle_send wrong-browser
+oracle_read wrong_browser >/dev/null
+[[ "$(verifier_state "$verifier_id")" == "$before" ]] || die 'the wrong browser changed verification state'
+pass wrong_browser_refused
+oracle_send original
+oracle_read original_browser >/dev/null
+active=$(verifier_state "$verifier_id")
+[[ "$active" =~ ^active\|[^\|]+\|[^\|]+$ ]] || die 'the original browser did not activate and consume'
+pass original_browser_activates
+oracle_send replay
+oracle_read replay >/dev/null
+[[ "$(verifier_state "$verifier_id")" == "$active" ]] || die 'a replay changed protected state'
+pass replay_refused
+oracle_send quit
+[[ "$(oracle_read closed | jq -r '.completed')" == true ]] || die 'the oracle did not complete every redemption step'
+
+# --- Runtime identity and root rotation --------------------------------------------------------
+stage=runtime-identity
+for svc in permesi genesis; do
+  [[ "$(pm inspect --format '{{.State.Running}} {{.Image}}' "${OWNED[$svc]}")" == "true ${IMAGE_ID[$svc]}" ]] ||
+    die "the running $svc container is not the verified candidate image"
+done
+pass running_containers_match_candidate_ids
+
+stage=rotation
+bao_must '200|204' POST database/rotate-root/permesi
+bao_must '200|204' POST database/rotate-root/genesis
+[[ "$(login_result "$scratch/owners.pgpass" openbao_permesi permesi)" == denied &&
+  "$(login_result "$scratch/owners.pgpass" openbao_genesis genesis)" == denied ]] ||
+  die 'a supplied owner password still logs in after OpenBao rotated the roots'
+service_ready permesi && service_ready genesis || die 'a service stopped being ready after root rotation'
+pass root_password_rotation_retires_supplied_passwords
+
+stage=verify-cases
+cases_complete || die 'a required case was not recorded exactly once, or an unexpected case was recorded'
+echo "$prog: ${#CASES_PASSED[@]}/${#REQUIRED_CASES[@]} cases passed; verifying cleanup before evidence" >&2

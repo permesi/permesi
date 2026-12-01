@@ -1,126 +1,254 @@
-//! Explicit delivery policy parsed by dispatch; outbox mode never pretends mail was delivered.
-//! SMTP uses authenticated TLS, bounded network deadlines and opaque diagnostics.
-
+//! Validate the sole SMTP endpoint and resolve opt-in workload credentials before listening.
+//! Neither operation contacts the relay.
+use crate::api::handlers::auth::registration::Policy;
+use crate::cli::globals::GlobalArgs;
 use anyhow::{Context, Result, ensure};
 use clap::ArgMatches;
-use lettre::message::Mailbox;
-use secrecy::{ExposeSecret as _, SecretString};
-use std::time::Duration;
-
-/// Credentials are redacted in derived Debug; no configuration URL contains a password.
-#[derive(Clone, Debug)]
-pub(crate) struct SmtpSettings {
-    pub(super) host: String,
-    pub(super) port: u16,
-    pub(super) starttls: bool,
-    pub(super) from: Mailbox,
-    pub(super) username: Option<SecretString>,
-    pub(super) password: Option<SecretString>,
-    pub(super) timeout: Duration,
+use lettre::{
+    message::Mailbox,
+    transport::smtp::{authentication::Credentials, client::Certificate},
+};
+use std::{fmt, net::IpAddr, sync::Arc, time::Duration};
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Security {
+    Implicit,
+    StartTls,
+    Local,
+}
+#[derive(Clone, Copy, Debug)]
+enum SmtpCredentialSource {
+    None,
+    OpenBao,
 }
 
-/// Validated delivery and durable claim policy shared by every local outbox worker.
-#[derive(Clone, Debug)]
-pub struct DeliveryConfig {
-    pub(super) smtp: Option<SmtpSettings>,
-    pub(super) lease_seconds: i64,
-    pub(super) database_timeout_ms: i64,
-}
-impl Default for DeliveryConfig {
-    fn default() -> Self {
-        Self {
-            smtp: None,
-            lease_seconds: crate::cli::commands::DEFAULT_EMAIL_LEASE_SECONDS,
-            database_timeout_ms: crate::cli::commands::DEFAULT_REGISTRATION_TIMEOUT_MS,
+impl SmtpCredentialSource {
+    /// Validate dispatch input and forbid credentials on the loopback plaintext transport.
+    fn from_matches(m: &ArgMatches, security: Security) -> Result<Self> {
+        match m
+            .get_one::<String>("smtp-credential-source")
+            .map(String::as_str)
+        {
+            Some("none") => Ok(Self::None),
+            Some("openbao") => match security {
+                Security::Implicit | Security::StartTls => Ok(Self::OpenBao),
+                Security::Local => anyhow::bail!("SMTP credentials require TLS"),
+            },
+            _ => anyhow::bail!("invalid SMTP credential source"),
         }
     }
 }
+
+#[derive(Clone)]
+pub(crate) struct SmtpSettings {
+    pub(super) host: String,
+    pub(super) port: u16,
+    pub(super) security: Security,
+    pub(super) from: Mailbox,
+    pub(super) ca: Option<Certificate>,
+    pub(super) timeout: Duration,
+    pub(super) credentials: Option<Arc<Credentials>>,
+}
+
+impl fmt::Debug for SmtpSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SmtpSettings")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("security", &self.security)
+            .field("from", &self.from)
+            .field("ca", &self.ca)
+            .field("timeout", &self.timeout)
+            .field("auth_configured", &self.credentials().is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SmtpSettings {
+    /// Return startup-cached authentication for use after TLS verification.
+    pub(crate) fn credentials(&self) -> Option<&Credentials> {
+        self.credentials.as_deref()
+    }
+}
+/// Catalog-only check of the mail tables and column types the runtime statements use, and that
+/// the retired `payload_json` column is gone. It reads no row, takes no grant beyond the runtime
+/// role's and compares type names, so it does not depend on the session search path.
+const MAIL_STORAGE_CONTRACT: &str = "
+WITH want(rel, col, typ) AS (VALUES
+  ('email_outbox','id','uuid'),('email_outbox','to_email','citext'),('email_outbox','purpose','text'),
+  ('email_outbox','user_id','uuid'),('email_outbox','user_revision','uuid'),
+  ('email_outbox','verification_id','uuid'),('email_outbox','reset_id','uuid'),
+  ('email_outbox','deliver_by','timestamptz'),('email_outbox','message_id','text'),
+  ('email_outbox','sealed_payload','bytea'),('email_outbox','key_id','text'),
+  ('email_outbox','status','email_outbox_status'),('email_outbox','attempts','int8'),
+  ('email_outbox','outcome','text'),('email_outbox','created_at','timestamptz'),
+  ('email_outbox','next_attempt_at','timestamptz'),('email_outbox','terminal_at','timestamptz'),
+  ('email_outbox','claim_id','uuid'),('email_outbox','claim_expires_at','timestamptz'),
+  ('email_outbox_policy','singleton','bool'),('email_outbox_policy','pending_cap','int4'),
+  ('email_outbox_policy','retained_cap','int4'),
+  ('email_outbox_slot','kind','text'),('email_outbox_slot','slot_no','int4'),
+  ('email_outbox_slot','holder','uuid'))
+SELECT (SELECT count(*) FROM want) = count(*)
+   AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.email_outbox')
+                   AND attname = 'payload_json' AND NOT attisdropped)
+FROM want
+JOIN pg_attribute a ON a.attrelid = to_regclass('public.' || want.rel)
+                   AND a.attname = want.col AND NOT a.attisdropped
+JOIN pg_type t ON t.oid = a.atttypid AND t.typname = want.typ";
+
+#[derive(Clone, Debug)]
+pub struct DeliveryConfig {
+    pub(crate) smtp: SmtpSettings,
+    credential_source: SmtpCredentialSource,
+    pub(super) lease_seconds: i64,
+    pub(super) database_timeout_ms: i64,
+    policy: Policy,
+    pub(crate) pending: i32,
+    pub(crate) retained: i32,
+}
 impl DeliveryConfig {
-    /// Revalidates credentials, TLS policy and lease/deadline ordering without exposing input values.
-    pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Self> {
-        let value = |name| matches.get_one::<String>(name).cloned();
-        let timeout = *matches
+    /// Resolve the selected source once on startup, without contacting the relay.
+    pub(crate) async fn load_smtp_credentials(
+        &mut self,
+        globals: &GlobalArgs,
+        mount: &str,
+    ) -> Result<()> {
+        self.smtp.credentials = match self.credential_source {
+            SmtpCredentialSource::None => None,
+            SmtpCredentialSource::OpenBao => Some(Arc::new(
+                crate::openbao::kv::read_smtp_credentials(globals, mount).await?,
+            )),
+        };
+        Ok(())
+    }
+
+    /// Replicas cannot independently resize the shared pool. The first successful writer fixes the caps.
+    /// Before that write, a read-only catalog check refuses storage that is not the canonical layout.
+    pub(crate) async fn initialize(&self, pool: &sqlx::PgPool) -> Result<()> {
+        super::bounded(self,async {    let mut tx = pool.begin().await?;
+    anyhow::ensure!(
+        sqlx::query_scalar::<_, bool>(MAIL_STORAGE_CONTRACT).fetch_one(&mut *tx).await?,
+        "unsupported email outbox layout: provision a fresh database"
+    );
+    sqlx::query("INSERT INTO email_outbox_policy(pending_cap,retained_cap) VALUES($1,$2) ON CONFLICT DO NOTHING").bind(self.pending).bind(self.retained).execute(&mut *tx).await?;
+    let caps: (i32, i32) =
+        sqlx::query_as("SELECT pending_cap,retained_cap FROM email_outbox_policy WHERE singleton")
+            .fetch_one(&mut *tx)
+            .await?;
+    anyhow::ensure!(
+        caps == (
+            self.pending,
+            self.retained
+        ),
+        "outbox capacity differs from configured policy"
+    );
+    tx.commit().await?; Ok(())}).await
+    }
+    /// Share the writer key and authenticated sender domain between the worker and signup transaction.
+    pub(crate) fn writer(
+        &self,
+        keys: std::sync::Arc<super::payload::KeyRing>,
+    ) -> super::producer::MailWriter {
+        super::producer::MailWriter {
+            keys,
+            domain: self.smtp.from.email.domain().to_owned(),
+        }
+    }
+    pub(super) fn permits_recipient(&self, address: &str) -> bool {
+        address
+            .rsplit_once('@')
+            .is_some_and(|(_, domain)| self.policy.permits_delivery_domain(domain))
+    }
+    /// Require an explicit transport and bounded deadlines. Only literal loopback in a
+    /// restricted sandbox can use plaintext; chain and hostname checks cannot be disabled.
+    pub(crate) fn from_matches(m: &ArgMatches) -> Result<Self> {
+        let val = |n| m.get_one::<String>(n).map(String::as_str);
+        let timeout = *m
             .get_one::<u64>("smtp-timeout-seconds")
             .context("missing SMTP deadline")?;
-        let lease_seconds = *matches
+        let lease_seconds = *m
             .get_one::<i64>("email-lease-seconds")
             .context("missing email lease")?;
-        let database_timeout_ms = *matches
+        let database_timeout_ms = *m
             .get_one::<i64>("auth-registration-timeout-ms")
             .context("missing database deadline")?;
         ensure!(
-            (1..=60).contains(&timeout)
+            (1..=300).contains(&timeout)
                 && (5..=600).contains(&lease_seconds)
-                && (1..=10000).contains(&database_timeout_ms),
+                && (1..=10000).contains(&database_timeout_ms)
+                && lease_seconds * 1000
+                    > i64::try_from(timeout)? * 1000 + database_timeout_ms * 2 + 1000,
             "invalid email operation deadlines"
         );
+        let pending = *m
+            .get_one::<i32>("email-outbox-pending-cap")
+            .context("missing pending cap")?;
+        let retained = *m
+            .get_one::<i32>("email-outbox-retained-cap")
+            .context("missing retained cap")?;
         ensure!(
-            lease_seconds * 1000 > i64::try_from(timeout)? * 1000 + database_timeout_ms * 2,
-            "email lease must exceed SMTP and database deadlines"
+            1 <= pending && pending <= retained && retained <= 20000,
+            "invalid outbox capacity"
         );
-        let smtp = match value("email-delivery").as_deref() {
-            Some("outbox") => {
-                ensure!(
-                    ["smtp-host", "smtp-from", "smtp-username", "smtp-password"]
-                        .iter()
-                        .all(|name| value(name).is_none()),
-                    "SMTP settings require SMTP delivery"
-                );
-                None
+        let host = val("smtp-host").context("SMTP host required")?;
+        let ip = host.parse::<IpAddr>().ok();
+        ensure!(
+            ip.is_some()
+                || (host.len() <= 253
+                    && host.split('.').all(|l| !l.is_empty()
+                        && l.len() <= 63
+                        && !l.starts_with('-')
+                        && !l.ends_with('-')
+                        && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))),
+            "invalid SMTP host"
+        );
+        let port = *m
+            .get_one::<u16>("smtp-port")
+            .context("SMTP port required")?;
+        let from = val("smtp-from")
+            .context("SMTP sender required")?
+            .parse::<Mailbox>()
+            .map_err(|_| anyhow::anyhow!("invalid SMTP sender"))?;
+        crate::api::handlers::auth::registration::parse_domain(from.email.domain())
+            .map_err(|_| anyhow::anyhow!("invalid SMTP sender domain"))?;
+        let policy = Policy::from_matches(m)?;
+        let ca = val("smtp-ca-pem-file")
+            .map(|p| -> Result<Certificate> {
+                let bytes = std::fs::read(p).context("cannot read SMTP CA")?;
+                Certificate::from_pem(&bytes).map_err(|_| anyhow::anyhow!("invalid SMTP CA"))
+            })
+            .transpose()?;
+        let plaintext = *m
+            .get_one::<bool>("smtp-allow-local-plaintext")
+            .context("missing plaintext policy")?;
+        let security = match val("smtp-tls") {
+            Some("implicit") => Security::Implicit,
+            Some("starttls") => Security::StartTls,
+            Some("none")
+                if plaintext
+                    && policy.sandbox()
+                    && ip.is_some_and(|i| i.is_loopback())
+                    && ca.is_none() =>
+            {
+                Security::Local
             }
-            Some("smtp") => {
-                let host = value("smtp-host").context("SMTP delivery requires a host")?;
-                ensure!(
-                    !host.is_empty()
-                        && host.is_ascii()
-                        && !host.chars().any(char::is_whitespace)
-                        && !host.contains(['/', '@', ':']),
-                    "invalid SMTP host"
-                );
-                let port = *matches
-                    .get_one::<u16>("smtp-port")
-                    .context("missing SMTP port")?;
-                ensure!(port > 0, "invalid SMTP port");
-                let from = value("smtp-from")
-                    .context("SMTP delivery requires a from mailbox")?
-                    .parse::<Mailbox>()
-                    .map_err(|_| anyhow::anyhow!("invalid SMTP from mailbox"))?;
-                let username = value("smtp-username").map(SecretString::from);
-                let password = value("smtp-password").map(SecretString::from);
-                ensure!(
-                    username.is_some() == password.is_some(),
-                    "SMTP credentials require both username and password"
-                );
-                ensure!(
-                    username
-                        .as_ref()
-                        .is_none_or(|v| !v.expose_secret().is_empty())
-                        && password
-                            .as_ref()
-                            .is_none_or(|v| !v.expose_secret().is_empty()),
-                    "SMTP credentials must not be empty"
-                );
-                let starttls = match value("smtp-tls").as_deref() {
-                    Some("implicit") => false,
-                    Some("starttls") => true,
-                    _ => anyhow::bail!("invalid SMTP TLS mode"),
-                };
-                Some(SmtpSettings {
-                    host,
-                    port,
-                    starttls,
-                    from,
-                    username,
-                    password,
-                    timeout: Duration::from_secs(timeout),
-                })
-            }
-            _ => anyhow::bail!("invalid email delivery mode"),
+            _ => anyhow::bail!("invalid SMTP TLS policy"),
         };
         Ok(Self {
-            smtp,
+            smtp: SmtpSettings {
+                host: host.to_owned(),
+                port,
+                security,
+                from,
+                ca,
+                timeout: Duration::from_secs(timeout),
+                credentials: None,
+            },
+            credential_source: SmtpCredentialSource::from_matches(m, security)?,
             lease_seconds,
             database_timeout_ms,
+            policy,
+            pending,
+            retained,
         })
     }
 }

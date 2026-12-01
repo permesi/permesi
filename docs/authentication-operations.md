@@ -78,6 +78,7 @@ operation, outcome and elapsed milliseconds. Aggregate these dimensions to monit
 capacity, rejected proofs and dependency outages. No subject tags, emails, IPs,
 users, challenges, bearer values or ciphertext enter these events. They integrate
 with existing tracing/OTLP, without adding a metrics exporter or Prometheus endpoint.
+Email delivery has its own optional private listener, described below.
 
 ## Encryption lifetime and upgrades
 
@@ -119,7 +120,43 @@ exercises and independent exchange-key rotation remain tracked in [TODO.md](../T
 
 [Registration security](registration-security.md) documents public/restricted/closed
 signup, reserved-domain rejection, pending-account activation, bounded user-row
-coordination and explicit outbox/TLS SMTP delivery. Email network operations run
+coordination and the sealed durable outbox with verified-TLS SMTP delivery
+([email delivery](registration-security.md#email-delivery)). Email network operations run
 after a durable claim commits, so a slow provider holds no database locks or pooled
 connection. Domain admission, mail verification and application ownership checks
 are independent trust decisions.
+
+## Email delivery metrics
+
+`--email-metrics-addr` (`PERMESI_EMAIL_METRICS_ADDR`) is off when unset. A bare flag
+binds `127.0.0.1:9899`; any other value must be a literal loopback IP with a nonzero
+port, or startup refuses it. Replicas on one host need distinct ports. The listener is
+separate from the public IAM router and serves only `GET /metrics`, which renders
+in-process state and sends no SQL. Scrape it from a local agent; never publish it.
+It has no effect on readiness.
+
+Series carry the prefix `permesi_email_` and only fixed labels, never addresses,
+links, job ids or provider text:
+
+- `events_total{purpose,event}` counts committed transitions: `enqueued`,
+  `durable_accepted`, `retry_scheduled`, `expired`, `cancelled`, `lease_recovered` and
+  `local_failure`. Nothing is counted before its transaction commits.
+- `attempts_total{purpose,outcome}` counts actual relay submissions: `accepted`,
+  `transient`, `unknown_scope_rejection`, `ambiguous`, `operational` and
+  `interrupted`. A local failure is not an attempt.
+- `attempt_seconds`, `queue_wait_seconds` and `time_to_positive_seconds` are histograms
+  with buckets 0.01, 0.1, 1, 5, 15, 60, 300, 1800 seconds and `+Inf`.
+- `relay_state{state}` is this replica's last observation: `not_tested` until the first
+  real attempt, `healthy` after an accepted submission, `degraded` after a transient,
+  rejected, ambiguous or operational result. It is not a network probe.
+- `worker_heartbeat_timestamp_seconds` advances on every worker pass, idle or not.
+- `pending_depth`, `oldest_pending_seconds`, `live_leases`, `expired_leases` and
+  `queue_snapshot_stale` describe the shared table. PostgreSQL is sampled every 15
+  seconds within a short budget; when a sample is missing or old the gauges are omitted
+  and `queue_snapshot_stale` is `1`, never a misleading zero.
+
+Every replica reports the same shared queue, so aggregate those gauges with `max`,
+for example `max(permesi_email_pending_depth)`, and never `sum` them. Event, attempt
+and histogram series belong to one process, so combine them across replicas with
+`sum(rate(permesi_email_attempts_total[5m]))`. The `accepted` outcome means the relay
+took the message, not that a mailbox received it.

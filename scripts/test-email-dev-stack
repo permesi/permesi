@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# Exercise the actual development startup in an isolated snapshot, never the caller's stack.
+set -euo pipefail
+umask 077
+case "${0##*/}" in
+  podman)
+    store="${EMAIL_FIXTURE_ROOT:?}/store"
+    exec "${EMAIL_PODMAN:?}" --remote=false --root "$store/graph" --runroot "$store/run" \
+      --tmpdir "$store/tmp" --volumepath "$store/vol" --network-config-dir "$store/net" \
+      --storage-driver overlay "$@"
+    ;;
+  tmux)
+    exec "${EMAIL_TMUX:?}" -S "${EMAIL_FIXTURE_ROOT:?}/mux/server" -f /dev/null "$@"
+    ;;
+esac
+mode="${1:-dev}"
+case "$mode" in
+  dev|oidc-prefixed|reset|origins) ;;
+  *) echo 'Unknown email browser case.' >&2; exit 2 ;;
+esac
+# The exact fixture origins the packaged frontend must be built for. CI calls `origins`
+# to allocate them before its candidate build, so the build and this stack cannot disagree.
+fixture_origins() {
+  printf '%s\n' \
+    PERMESI_API_BASE_URL=https://api.permesi.localhost:8443 \
+    PERMESI_TOKEN_BASE_URL=https://genesis.permesi.localhost:8443 \
+    PERMESI_OPAQUE_SERVER_ID=api.permesi.localhost \
+    PERMESI_CLIENT_ID=00000000-0000-0000-0000-000000000000
+}
+fixed_ports=':(1025|5432|5778|6831|6832|8000|8001|8025|8081|8200|8443|9411|4317|4318|14250|14268|14269|16686)$'
+# Refuses to continue while another owner holds a required fixed endpoint.
+require_free_endpoints() {
+  local listeners occupied
+  if ! listeners="$(ss -Hltunp)"; then
+    echo 'Cannot confirm fixture endpoints are free.' >&2
+    exit 2
+  fi
+  occupied="$(awk -v p="$fixed_ports" '$5 ~ p { print $5 }' <<<"$listeners")"
+  if [[ -n "$occupied" ]]; then
+    echo 'Required fixed endpoint is already occupied; owner left untouched.' >&2
+    exit 2
+  fi
+}
+if [[ "$mode" == origins ]]; then
+  command -v ss >/dev/null || { echo 'Missing fixture prerequisite: ss' >&2; exit 2; }
+  require_free_endpoints
+  fixture_origins
+  exit 0
+fi
+for command in certutil chromium curl git ip jq node openssl podman rsync socat ss tmux unshare; do
+  command -v "$command" >/dev/null || { echo "Missing fixture prerequisite: $command" >&2; exit 2; }
+done
+source_root="$(git rev-parse --show-toplevel)"
+base="$(mktemp -d "${TMPDIR:-/tmp}/ed.XXXXXX")"
+export EMAIL_FIXTURE_ROOT="$base"
+EMAIL_PODMAN="$(command -v podman)"
+EMAIL_TMUX="$(command -v tmux)"
+export EMAIL_PODMAN EMAIL_TMUX
+original_path="$PATH"
+stage=preflight
+private_engine=false
+owned_source_processes() {
+  local proc pid directory
+  for proc in /proc/[0-9]*; do
+    pid="${proc##*/}"
+    [[ "$pid" != "$$" && "$pid" != "$BASHPID" ]] || continue
+    directory="$(readlink "$proc/cwd" 2>/dev/null)" || continue
+    if [[ "$directory" == "$base/src" || "$directory" == "$base/src/"* || "$directory" == "$base/tmp" ]]; then
+      printf '%s\n' "$pid"
+    fi
+  done
+}
+cleanup() {
+  local status=$?
+  trap - EXIT
+  set +e
+  cd "$source_root" || exit 1
+  local failed=0
+  if [[ "$private_engine" == true ]]; then
+    "$base/bin/tmux" kill-server >/dev/null 2>&1
+    mapfile -t pids < <(owned_source_processes)
+    if ((${#pids[@]})); then kill -TERM "${pids[@]}" 2>/dev/null; fi
+    for ((attempt=0; attempt<25; attempt++)); do
+      mapfile -t pids < <(owned_source_processes)
+      ((${#pids[@]} == 0)) && break
+      sleep .2
+    done
+    if ((${#pids[@]})); then failed=1; fi
+    if ! "$base/bin/tmux" list-sessions >/dev/null 2>&1; then rm -f "$base/mux/server"; fi
+    mapfile -t ids < <("$base/bin/podman" ps -aq)
+    if ((${#ids[@]})); then "$base/bin/podman" rm --force --time 5 "${ids[@]}" >/dev/null || failed=1; fi
+    mapfile -t volumes < <("$base/bin/podman" volume ls -q)
+    if ((${#volumes[@]})); then "$base/bin/podman" volume rm "${volumes[@]}" >/dev/null || failed=1; fi
+    if "$base/bin/podman" network exists permesi-net; then "$base/bin/podman" network rm permesi-net >/dev/null || failed=1; fi
+    mapfile -t images < <("$base/bin/podman" images -aq | sort -u)
+    if ((${#images[@]})); then "$base/bin/podman" rmi -f "${images[@]}" >/dev/null || failed=1; fi
+    [[ -z "$("$base/bin/podman" ps -aq)" && -z "$("$base/bin/podman" volume ls -q)" ]] || failed=1
+  fi
+  [[ ! -S "$base/mux/server" ]] || failed=1
+  [[ -z "$(findmnt -rno TARGET | awk -v p="$base/" 'index($0,p)==1')" ]] || failed=1
+  if (( failed == 0 )); then rm -rf -- "$base" || failed=1; fi
+  if (( failed != 0 )); then status=1; fi
+  printf '{"case":"%s","stage":"%s","cleanup":%s,"exit":%d}\n' "$mode" "$stage" "$([[ "$failed" == 0 ]] && echo true || echo false)" "$status"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+require_free_endpoints
+unshare -Urn true || { echo 'Cannot isolate browser network namespace.' >&2; exit 2; }
+
+stage=snapshot
+mkdir -p "$base"/{bin,src,mux,store,home,tmp}
+git -C "$source_root" ls-files -z -co --exclude-standard |
+  rsync -a --from0 --ignore-missing-args --exclude=/.omo/ --files-from=- "$source_root/" "$base/src/"
+printf 'gitdir: %s\n' "$(git -C "$source_root" rev-parse --absolute-git-dir)" >"$base/src/.git"
+install -m 0700 "$source_root/scripts/test-email-dev-stack" "$base/bin/podman"
+ln -s podman "$base/bin/tmux"
+export PATH="$base/bin:$original_path"
+unset DOCKER_HOST CONTAINER_HOST CONTAINER_CONNECTION TMUX SSH_CONNECTION HERDR_ENV
+if [[ "$("$base/bin/podman" info --format '{{.Store.GraphRoot}}')" != "$base/store/graph" ]]; then
+  echo 'Private Podman graph root could not be confirmed.' >&2
+  exit 2
+fi
+private_engine=true
+export PERMESI_HTTPS_PORT=8443 PERMESI_NO_ATTACH=1 PERMESI_MUX=tmux PERMESI_BIND_ADDR=127.0.0.1
+export PERMESI_FRONTEND_BASE_URL=https://permesi.localhost:8443
+if [[ "$mode" != dev ]]; then
+  export PERMESI_FRONTEND_BASE_URL="$PERMESI_FRONTEND_BASE_URL/console"
+fi
+if [[ "$mode" != dev ]]; then
+  while IFS= read -r assignment; do export "$assignment"; done < <(fixture_origins)
+fi
+cd "$base/src"
+export MISE_TRUSTED_CONFIG_PATHS="$base/src${MISE_TRUSTED_CONFIG_PATHS:+:$MISE_TRUSTED_CONFIG_PATHS}"
+if [[ -n "${PERMESI_EMAIL_NODE_MODULES:-}" ]]; then
+  rsync -a "$PERMESI_EMAIL_NODE_MODULES/" apps/web/node_modules/
+fi
+if [[ -n "${PERMESI_EMAIL_TRUNK_CACHE:-}" ]]; then
+  mkdir -p .tmp/xdg-cache/trunk
+  rsync -a "$PERMESI_EMAIL_TRUNK_CACHE/" .tmp/xdg-cache/trunk/
+fi
+
+stage=certificate
+cert=config/haproxy/certs
+mkdir -p "$cert" "$base/home/.pki/nssdb"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Permesi email fixture root' \
+  -addext 'basicConstraints=critical,CA:TRUE' -keyout "$base/ca.key" -out "$base/ca.pem" 2>/dev/null
+openssl req -new -newkey rsa:2048 -nodes -subj '/CN=permesi.localhost' \
+  -addext 'subjectAltName=DNS:permesi.localhost,DNS:api.permesi.localhost,DNS:genesis.permesi.localhost' \
+  -keyout "$base/edge.key" -out "$base/edge.csr" 2>/dev/null
+openssl x509 -req -in "$base/edge.csr" -CA "$base/ca.pem" -CAkey "$base/ca.key" \
+  -days 1 -copy_extensions copy -out "$base/edge.pem" 2>/dev/null
+awk '1' "$base/edge.key" "$base/edge.pem" >"$cert/permesi.localhost.pem"
+certutil -N --empty-password -d "sql:$base/home/.pki/nssdb"
+certutil -A -d "sql:$base/home/.pki/nssdb" -n 'owned email fixture root' -t 'C,,' -i "$base/ca.pem"
+
+if [[ "$mode" != dev ]]; then
+  stage=packaged
+  if [[ -n "${PERMESI_WEB_TEST_DIST:-}" ]]; then
+    # CI built the candidate once, for the origins above; stage exactly that tree, never a rebuild.
+    dist_source="$PERMESI_WEB_TEST_DIST"
+    [[ "$dist_source" == /* && -d "$dist_source" && ! -L "$dist_source" && -O "$dist_source" ]] ||
+      { echo 'PERMESI_WEB_TEST_DIST must be an absolute directory owned by the caller.' >&2; exit 2; }
+    [[ -z "$(find "$dist_source" -type l -print -quit)" && -s "$dist_source/index.html" && -s "$dist_source/_redirects" ]] ||
+      { echo 'The prebuilt frontend is incomplete or contains links.' >&2; exit 2; }
+    cp -a --no-preserve=ownership "$dist_source" "$base/dist"
+  else
+    timeout 240s just web-build "$base/dist" >"$base/build.log" 2>&1
+  fi
+  mkdir -p "$base/image/apps/web"
+  cp apps/web/{Dockerfile,nginx.conf,security-headers.conf} "$base/image/apps/web/"
+  cp -a "$base/dist" "$base/image/apps/web/dist"
+  # The scratch root remains private. The shipped image runs as non-root, so
+  # normalize only the public build payload copied into that image.
+  chmod -R a+rX "$base/image/apps/web"
+  (cd "$base/dist"; find . -type f -print0 | sort -z | xargs -0 sha256sum) >"$base/build.manifest"
+  build_sha256="$(sha256sum "$base/build.manifest" | awk '{print $1}')"
+  if [[ -n "${PERMESI_WEB_TEST_DIST:-}" && "$build_sha256" != "${PERMESI_WEB_TEST_DIST_SHA256:-}" ]]; then
+    echo 'The staged frontend differs from the expected build identity.' >&2
+    exit 1
+  fi
+  printf '{"build_sha256":"%s"}\n' "$build_sha256"
+  podman build --tag localhost/permesi-email-fixture --file "$base/image/apps/web/Dockerfile" "$base/image" >"$base/image.log" 2>&1
+  timeout 20s just setup-network >/dev/null
+  podman run --detach --rm --name permesi-email-web --network permesi-net \
+    localhost/permesi-email-fixture >/dev/null
+  podman exec permesi-email-web test -r /usr/share/nginx/html/index.html ||
+    { echo 'Packaged shell is not readable by Nginx.' >&2; exit 1; }
+  web_ip="$(podman inspect --format '{{(index .NetworkSettings.Networks "permesi-net").IPAddress}}' permesi-email-web)"
+  [[ "$web_ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { echo 'Missing private frontend address.' >&2; exit 1; }
+  # In the disposable source copy, change the web upstream only. HAProxy still
+  # terminates TLS and forwards the same request path and Nginx Location bytes.
+  awk -v address="$web_ip" '
+    $1=="server" && $2=="permesi_web" { print "  server permesi_web " address ":8080 check"; next }
+    $1=="server" && $2=="permesi_web_alt" { next }
+    { print }
+  ' config/haproxy/haproxy.cfg >"$base/web-edge.cfg"
+  mv "$base/web-edge.cfg" config/haproxy/haproxy.cfg
+  expected=$'/console/verify-email /verify-email 308\n/console/reset-password /reset-password 308'
+  [[ "$expected" == "$(awk 'NF && $1 !~ /^#/ {print $1,$2,$3}' "$base/dist/_redirects")" ]] ||
+    { echo 'Built Pages redirect rules differ.' >&2; exit 1; }
+fi
+
+stage=start
+timeout 300s just start >"$base/start.log" 2>&1
+stage=mailpit-inspect; mailpit_before="$(podman inspect --format '{{.Id}}' permesi-mailpit)"
+if [[ "$mode" == dev ]]; then stage=start
+  timeout 45s just start >/dev/null 2>&1
+  [[ "$(podman inspect --format '{{.Id}}' permesi-mailpit)" == "$mailpit_before" ]]
+fi
+
+stage=readiness
+if ! podman inspect --format '{{.State.Running}}' permesi-haproxy | awk '$0=="true" { ok=1 } END { exit !ok }'; then
+  podman logs permesi-haproxy 2>&1 | awk '
+    /could not resolve address/ { dns=1 }
+    /Permission denied/ { permission=1 }
+    /parsing .*haproxy.cfg/ { config=1 }
+    END { printf "{\"edge_running\":false,\"dns_error\":%d,\"permission_error\":%d,\"config_error\":%d}\n", dns, permission, config }
+  '
+  exit 1
+fi
+index=0
+for host_path in api.permesi.localhost/health genesis.permesi.localhost/health permesi.localhost/; do
+  host="${host_path%%/*}"
+  curl --noproxy '*' --cacert "$base/ca.pem" --resolve "$host:8443:127.0.0.1" \
+    --retry 210 --retry-all-errors --retry-delay 1 --retry-max-time 225 --max-time 3 \
+    -fsS -o /dev/null "https://$host:8443/${host_path#*/}" 2>/dev/null || {
+      printf '{"readiness":%d,"ready":false}\n' "$((index + 1))"
+      exit 1
+    }
+  index=$((index + 1))
+done
+if [[ "$mode" == oidc-prefixed ]]; then
+  cmp -s "$base/dist/_redirects" <(podman exec permesi-email-web cat /usr/share/nginx/html/_redirects)
+elif [[ "$mode" == reset ]]; then
+  stage=build-identity
+  podman exec -i permesi-email-web sh -ec \
+    'cd /usr/share/nginx/html; sha256sum -c - >/dev/null' <"$base/build.manifest"
+  podman inspect --format '{"packaged_image":"{{.Image}}","dist_verified":true}' permesi-email-web
+  stage=reset-fixture
+  [[ "$(just --quiet _mailpit-guard)" == owned ]]
+  [[ "$(podman inspect --format '{{.State.Running}}' permesi-mailpit)" == true ]]
+  printf '%s\n' "$$" >"$base/reset-owner"
+fi
+
+if [[ "$mode" != dev ]]; then
+  stage=alias-probe
+  # The shipped Nginx config answers each Pages alias itself; a redirect is never followed here.
+  for route in verify-email reset-password; do
+    probe="$(curl --noproxy '*' --cacert "$base/ca.pem" --resolve permesi.localhost:8443:127.0.0.1 \
+      --max-time 5 -sS -o /dev/null -D - "https://permesi.localhost:8443/console/$route" |
+      tr -d '\r' | awk 'NR == 1 { s = $2 } tolower($1) == "location:" { l = $2 } END { print s, l }')"
+    [[ "$probe" == "308 /$route" ]] || { printf '{"alias_probe":"%s","ok":false}\n' "$route"; exit 1; }
+    printf '{"alias_probe":"%s","status":308}\n' "$route"
+  done
+fi
+
+stage=browser
+case "$mode" in
+  dev) case_id=mailpit_signup_dev_link ;;
+  oidc-prefixed) case_id=mailpit_signup_oidc_prefixed_link ;;
+  reset) case_id=mailpit_password_reset_dev_link ;;
+esac
+if [[ "$mode" == reset ]]; then
+  EMAIL_FIXTURE_OWNER="$$" timeout --kill-after=10s 240s node scripts/test-email-dev-browser.mjs "$case_id"
+else
+  timeout 125s node scripts/test-email-dev-browser.mjs "$case_id"
+fi
+if [[ "$mode" == dev ]]; then
+  stage=restart
+  timeout 45s just mailpit-restart >/dev/null 2>&1
+  [[ "$(podman inspect --format '{{.Id}}' permesi-mailpit)" != "$mailpit_before" ]]
+  timeout 125s node scripts/test-email-dev-browser.mjs "$case_id"
+fi
+stage=passed

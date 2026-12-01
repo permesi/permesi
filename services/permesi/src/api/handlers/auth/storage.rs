@@ -12,7 +12,6 @@
 //! OAuth authorization and refresh issuance never record an interactive login.
 
 use anyhow::{Context, Result, anyhow};
-use serde_json::json;
 use sqlx::{PgConnection, PgPool, Row};
 use subtle::ConstantTimeEq;
 use tracing::Instrument;
@@ -120,6 +119,7 @@ pub(super) async fn insert_user_and_verification(
             .await
             .context("begin signup transaction")?;
 
+        let slots = crate::api::email::producer::Slots::reserve(&mut tx).await?;
         // DO NOTHING keeps the transaction usable when the email is taken, so the
         // pending-account replacement below runs under the same atomic unit.
         let query = r"
@@ -143,20 +143,30 @@ pub(super) async fn insert_user_and_verification(
             .await
             .context("failed to insert user")?;
 
-        let user_id = if let Some(user_id) = created {
-            user_id
+        let (user_id, cancelled) = if let Some(user_id) = created {
+            (user_id, 0)
         } else {
-            let Some(user_id) = replace_pending_registration(&mut tx, email, opaque_record).await?
+            let Some(replaced) =
+                replace_pending_registration(&mut tx, email, opaque_record).await?
             else {
                 tx.commit().await.context("commit signup conflict")?;
                 return Ok(SignupOutcome::Conflict);
             };
-            user_id
+            replaced
         };
 
-        let _token = insert_verification_records(&mut tx, user_id, email, config).await?;
+        let (_, job_id) =
+            insert_verification_records(&mut tx, user_id, email, config, slots).await?;
 
         tx.commit().await.context("commit signup transaction")?;
+        crate::api::email::producer::record_committed(
+            config.email_metrics.as_ref(),
+            crate::api::email::producer::EnqueueReceipt {
+                job_id,
+                purpose: crate::api::email::payload::Purpose::Verification,
+                cancelled,
+            },
+        );
 
         Ok(SignupOutcome::Pending(user_id))
     })
@@ -165,12 +175,13 @@ pub(super) async fn insert_user_and_verification(
 
 /// Replaces the record of a still-pending account under the user-first lock shared with
 /// activation and resend, and retires every link and queued mail issued for the old record.
-/// Returns `None` when the email belongs to an account that is not pending.
+/// Returns `None` when the email belongs to an account that is not pending, otherwise the user
+/// and the number of queued jobs cancelled (to be counted only after commit).
 async fn replace_pending_registration(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     email: &str,
     opaque_record: &[u8],
-) -> Result<Option<Uuid>> {
+) -> Result<Option<(Uuid, u64)>> {
     let row = sqlx::query(
         "SELECT id, status::text AS status FROM users WHERE email=$1 FOR NO KEY UPDATE",
     )
@@ -194,81 +205,46 @@ async fn replace_pending_registration(
     .execute(&mut **tx)
     .await
     .context("failed to replace pending registration record")?;
-    sqlx::query(
-        "UPDATE email_verification_tokens SET consumed_at=clock_timestamp() WHERE user_id=$1 AND consumed_at IS NULL",
-    )
-    .bind(user_id)
-    .execute(&mut **tx)
-    .await
-    .context("failed to retire verification links")?;
-    sqlx::query(
-        "UPDATE email_outbox SET status='failed',payload_json = '{}'::jsonb,last_error='superseded',claim_id=NULL,claim_expires_at=NULL WHERE to_email=$1 AND template='verify_email' AND status='pending'",
-    )
-    .bind(email)
-    .execute(&mut **tx)
-    .await
-    .context("failed to retire queued verification mail")?;
-    Ok(Some(user_id))
+    let cancelled = crate::api::email::producer::cancel_verification(tx, user_id)
+        .await
+        .context("failed to retire verification authority")?;
+    Ok(Some((user_id, cancelled)))
 }
 
+/// Queue mail for a new verifier, returning the test-used raw token and the inserted job ID.
 pub(super) async fn insert_verification_records(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user_id: Uuid,
     email: &str,
     config: &AuthConfig,
-) -> Result<String> {
+    slots: crate::api::email::producer::Slots,
+) -> Result<(String, Uuid)> {
     // Generate a raw token for the email link and store only its hash.
     let token = generate_verification_token()?;
     let token_hash = hash_verification_token(&token);
 
-    let query = r"
-        INSERT INTO email_verification_tokens
-            (user_id, token_hash, expires_at)
-        VALUES ($1, $2, NOW() + ($3 * INTERVAL '1 second'))
-    ";
-    let span = tracing::info_span!(
-        "db.query",
-        db.system = "postgresql",
-        db.operation = "INSERT",
-        db.statement = query
-    );
-    sqlx::query(query)
-        .bind(user_id)
-        .bind(token_hash)
-        .bind(config.email_token_ttl_seconds())
-        .execute(&mut **tx)
-        .instrument(span)
-        .await
-        .context("failed to insert email verification token")?;
-
-    let verify_url = build_verify_url(config.frontend_base_url(), &token);
-    let payload_json = json!({
-        "email": email,
-        "verify_url": verify_url,
-    });
-    let payload_text =
-        serde_json::to_string(&payload_json).context("failed to serialize email payload")?;
-
-    let query = r"
-        INSERT INTO email_outbox (to_email, template, payload_json)
-        VALUES ($1, $2, $3::jsonb)
-    ";
-    let span = tracing::info_span!(
-        "db.query",
-        db.system = "postgresql",
-        db.operation = "INSERT",
-        db.statement = query
-    );
-    sqlx::query(query)
-        .bind(email)
-        .bind("verify_email")
-        .bind(payload_text)
-        .execute(&mut **tx)
-        .instrument(span)
-        .await
-        .context("failed to insert email outbox row")?;
-
-    Ok(token)
+    let (id,deadline,revision)=sqlx::query_as("INSERT INTO email_verification_tokens(user_id,token_hash,expires_at) VALUES($1,$2,clock_timestamp()+$3*INTERVAL '1 second') RETURNING id,expires_at,(SELECT authorization_revision FROM users WHERE id=$1)").bind(user_id).bind(token_hash).bind(config.email_token_ttl_seconds()).fetch_one(&mut **tx).await?;
+    let link = build_verify_url(config, &token);
+    let writer = config
+        .mail_writer
+        .as_ref()
+        .context("email writer unavailable")?;
+    let job_id = slots
+        .enqueue(
+            tx,
+            writer,
+            crate::api::email::producer::Capability {
+                purpose: crate::api::email::payload::Purpose::Verification,
+                user: user_id,
+                id,
+                revision,
+                recipient: email,
+                deadline,
+                link: &link,
+            },
+        )
+        .await?;
+    Ok((token, job_id))
 }
 
 /// Create a random hash-only session using a pool connection.
@@ -643,7 +619,7 @@ pub(super) async fn rotate_password_and_clear_sessions(
 }
 
 /// Replaces the password and revokes sessions/proofs/refresh families on the caller's transaction.
-/// Production callers must hold current identity and recent full-session authority until commit.
+/// The caller holds the user lock and either recent full-session or live reset authority until commit.
 pub(super) async fn rotate_password_and_clear_sessions_on(
     connection: &mut PgConnection,
     user_id: Uuid,
@@ -758,7 +734,7 @@ pub(super) async fn delete_mfa_challenge_session(pool: &PgPool, token_hash: &[u8
 }
 
 /// Activates only a pending account under identity-first locking; a token cannot undo suspension.
-/// Expiry is checked after lock acquisition, and every sibling verifier is retired atomically.
+/// Expiry is checked after lock acquisition; sibling verifiers and their pending mail retire atomically.
 ///
 /// Mailbox control alone does not activate: `presented` must equal the signup binding of
 /// the pending account's current registration record, which only the browser that
@@ -808,8 +784,7 @@ pub(super) async fn consume_verification_token(
     }
     sqlx::query("UPDATE users SET email_verified_at=clock_timestamp(),status='active' WHERE id=$1 AND status='pending_verification'")
         .bind(user).execute(&mut **tx).await?;
-    sqlx::query("UPDATE email_verification_tokens SET consumed_at=clock_timestamp() WHERE user_id=$1 AND consumed_at IS NULL")
-        .bind(user).execute(&mut **tx).await?;
+    crate::api::email::producer::retire_verification(tx, user).await?;
     Ok(VerificationOutcome::Activated)
 }
 
@@ -852,6 +827,13 @@ pub(super) async fn enqueue_resend_verification(
         let mut tx = super::operations::begin(pool, config.registration().timeout_ms)
             .await
             .context("begin resend transaction")?;
+        if !email
+            .rsplit_once('@')
+            .is_some_and(|(_, domain)| config.registration().permits_delivery_domain(domain))
+        {
+            return Ok(ResendOutcome::Noop);
+        }
+        let slots = crate::api::email::producer::Slots::reserve(&mut tx).await?;
 
         let query = r"
         SELECT id, email, status::text AS status
@@ -890,8 +872,17 @@ pub(super) async fn enqueue_resend_verification(
         }
 
         let email: String = row.get("email");
-        let _ = insert_verification_records(&mut tx, user_id, &email, config).await?;
+        let (_, job_id) =
+            insert_verification_records(&mut tx, user_id, &email, config, slots).await?;
         tx.commit().await.context("commit resend enqueue")?;
+        crate::api::email::producer::record_committed(
+            config.email_metrics.as_ref(),
+            crate::api::email::producer::EnqueueReceipt {
+                job_id,
+                purpose: crate::api::email::payload::Purpose::Verification,
+                cancelled: 0,
+            },
+        );
         Ok(ResendOutcome::Queued)
     })
     .await

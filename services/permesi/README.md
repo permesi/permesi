@@ -97,8 +97,11 @@ the database.
 `db/sql/` is the single source of truth for dev, containers, and bare-metal production schemas.
 
 OpenBao-managed DB credentials also require bootstrap roles and grants. The canonical SQL for those
-roles lives in `db/sql/00_init.sql`; it also applies the Permesi schema. For production, update the
-passwords before running it, or apply the schema directly as shown above.
+roles lives in `db/sql/00_init.sql`; it also applies the Permesi schema. In production, run it
+unchanged, supplying distinct `PERMESI_DB_OWNER_PASSWORD` and `GENESIS_DB_OWNER_PASSWORD` and a
+protected passfile as described in [SETUP](../../SETUP.md#3-database-configuration-postgres-19).
+The script loads no test seed. Applying the schema directly does not provision the bootstrap roles
+or grants.
 
 `db/sql/verify_permesi.sql` is a transactional smoke test that rolls back all changes. Run it
 after loading the schema to verify constraints and defaults:
@@ -151,6 +154,9 @@ Endpoints:
 - `POST /v1/auth/opaque/reauth/finish`
 - `POST /v1/auth/opaque/password/start`
 - `POST /v1/auth/opaque/password/finish`
+- `POST /v1/auth/opaque/password-reset/request`
+- `POST /v1/auth/opaque/password-reset/start`
+- `POST /v1/auth/opaque/password-reset/finish`
 - `POST /v1/auth/passkey/login/start`
 - `POST /v1/auth/passkey/login/finish`
 - `POST /v1/auth/verify-email`
@@ -178,8 +184,8 @@ For API testing workflows, this service keeps request collections in `services/p
 
 Zero tokens (`X-Permesi-Zero-Token`, minted by `genesis`) are required on abuse-sensitive auth
 entrypoints such as OPAQUE start/finish, passkey login start/finish, and email
-verify/resend flows. Tokens are validated locally against the current core OpenBao snapshot. Session-bound routes (for example `/v1/auth/session`, `/v1/auth/logout`, `/v1/auth/admin/*`,
-`/v1/me/*`, and `/v1/orgs/*`) use the session cookie instead. Password changes require a recent
+verify/resend and mailbox reset flows. Tokens are validated locally against the current core OpenBao snapshot. Session-bound routes (for example `/v1/auth/session`, `/v1/auth/logout`, `/v1/auth/admin/*`,
+`/v1/me/*`, and `/v1/orgs/*`) use the session cookie instead. Authenticated password changes require a recent
 re-auth (default 10 minutes) and revoke all sessions once the new registration record is stored.
 
 ### Session and Admin Step-up Flow
@@ -319,19 +325,22 @@ needs an email, keep it in the request body and apply the same rate limiting and
 
 ### Email outbox (transactional)
 
-Signup/resend requests enqueue email work in `email_outbox` during the same DB transaction that
-creates the user + verification token. A background worker polls for `pending` rows, locks a
-batch with `FOR UPDATE SKIP LOCKED`, and hands each row to an `EmailSender` implementation.
-Success marks the row `sent`; failures are retried with exponential backoff + jitter using
-`next_attempt_at` until max attempts is reached (default 5), then marked `failed`.
-Defaults: base delay 5s, max delay 5m.
+When signup finish creates or replaces a pending registration, it writes the pending account, its
+one-time verifier and one sealed `email_outbox` row in the same DB transaction; mere policy admission
+is not sufficient and may be a no-op. A qualifying resend or reset request for an eligible existing
+account outside its cooldown inserts the new verifier and sealed job together in one transaction,
+and never creates a user. Each replica runs a worker that claims due rows with
+`FOR UPDATE SKIP LOCKED` under a lease, submits over verified TLS and records the result against
+its own live lease. Failures are retried with exponential backoff + jitter (defaults: base 5s,
+max 5m) until the link expires, with no attempt limit. A configured but unreachable relay never
+affects readiness; it only delays mail.
 
-The default delivery mode (`--email-delivery outbox`) leaves rows pending without
-logging verification links (use `just signup-verify-url` in local development).
-For production mail delivery, configure `--email-delivery smtp` with explicit TLS
-(`implicit` on port 465 or mandatory `starttls` on port 587) and durable worker
-leases; see [registration security](../../docs/registration-security.md#email-delivery).
-For current scale, the DB outbox keeps infrastructure minimal and consistent.
+Mail settings are required and there is no delivery mode. For local development, `just mailpit`
+starts a private capture-only sink and `just signup-verify-url <recipient>` opens the newest
+verification message in it. The settings, keys, retry rules, retention and aliases for the mail
+links are documented once in [registration security](../../docs/registration-security.md#email-delivery),
+and the optional private metrics listener in
+[authentication operations](../../docs/authentication-operations.md#email-delivery-metrics).
 
 ### Token cleanup (pg_cron or system cron)
 
@@ -379,7 +388,7 @@ Maintenance:
 
 ### Auth config flags
 
-- `--frontend-base-url` / `PERMESI_FRONTEND_BASE_URL` (verification link base, default `https://permesi.dev`)
+- `--frontend-base-url` / `PERMESI_FRONTEND_BASE_URL` (exact HTTPS origin with an optional mail-link prefix, default `https://permesi.dev`; only mail links use the prefix)
 - `--email-token-ttl-seconds` / `PERMESI_EMAIL_TOKEN_TTL_SECONDS`
 - `--email-resend-cooldown-seconds` / `PERMESI_EMAIL_RESEND_COOLDOWN_SECONDS`
 - `--opaque-server-id` / `PERMESI_OPAQUE_SERVER_ID` (default `api.permesi.dev`)
@@ -393,9 +402,11 @@ Maintenance:
 
 - `--email-outbox-poll-seconds` / `PERMESI_EMAIL_OUTBOX_POLL_SECONDS` (default `5`)
 - `--email-outbox-batch-size` / `PERMESI_EMAIL_OUTBOX_BATCH_SIZE` (default `10`)
-- `--email-outbox-max-attempts` / `PERMESI_EMAIL_OUTBOX_MAX_ATTEMPTS` (default `5`)
 - `--email-outbox-backoff-base-seconds` / `PERMESI_EMAIL_OUTBOX_BACKOFF_BASE_SECONDS` (default `5`)
 - `--email-outbox-backoff-max-seconds` / `PERMESI_EMAIL_OUTBOX_BACKOFF_MAX_SECONDS` (default `300`)
+
+The SMTP, lease and capacity settings are in
+[registration security](../../docs/registration-security.md#email-delivery); retries have no attempt limit.
 
 ### Database pool flags
 

@@ -1,0 +1,332 @@
+// Browser regression for the verify-email route against isolated loopback fixtures.
+// The page, the API and the admission service are three owned origins, as in production,
+// so the credentialed verification POST and the admission fetch are really cross-origin.
+// Every request is paused before it leaves the browser and anything outside those three
+// origins is failed and reported. Requires Node 22+ (built-in WebSocket) and Chromium.
+// All values are synthetic; the fixtures record booleans, never the values themselves.
+
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import assert from 'node:assert/strict';
+import {createBrowserWorkspace} from './browser_files.mjs';
+
+const root = process.env.PERMESI_WEB_TEST_DIST
+  ? path.resolve(process.env.PERMESI_WEB_TEST_DIST)
+  : path.resolve(import.meta.dirname, '..', 'dist');
+assert(fs.existsSync(path.join(root, 'index.html')), 'Run just web-build first');
+
+const capability = 'synthetic-verification-capability';
+const binding = 'synthetic-signup-binding';
+const admission = 'fixture-admission';
+const TIMEOUT_MS = 15000;
+
+/** Reject when an awaited browser or fixture signal does not arrive; never a synchronization. */
+const bounded = (promise, label) => {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Error(`Timed out waiting for ${label}`)), TIMEOUT_MS);
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+};
+
+const listen = async handler => {
+  const server = http.createServer(handler);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {server, origin: `http://127.0.0.1:${server.address().port}`};
+};
+
+// What the API fixture answers and what reached it. `gate` holds the verification reply.
+const fixture = {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, onSubmission() {}};
+const resetFixture = (overrides = {}) =>
+  Object.assign(fixture, {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, onSubmission() {}}, overrides);
+
+const web = await listen((req, res) => {
+  const pathname = new URL(req.url, 'http://fixture').pathname;
+  if (pathname === '/config.js') {
+    res.writeHead(200, {'Content-Type': 'application/javascript'});
+    return res.end(`window.PERMESI_CONFIG=${JSON.stringify({api_base_url: api.origin, token_base_url: genesis.origin, client_id: '00000000-0000-0000-0000-000000000000', opaque_server_id: 'api.permesi.dev'})};`);
+  }
+  const target = path.join(root, pathname);
+  const file = target.startsWith(root + path.sep) && fs.existsSync(target) && fs.statSync(target).isFile() ? target : path.join(root, 'index.html');
+  const types = {'.wasm': 'application/wasm', '.js': 'application/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.ico': 'image/x-icon'};
+  res.writeHead(200, {'Content-Type': types[path.extname(file)] ?? 'text/html'});
+  fs.createReadStream(file).pipe(res);
+});
+const api = await listen(async (req, res) => {
+  const cors = {'Access-Control-Allow-Origin': web.origin, 'Access-Control-Allow-Credentials': 'true', Vary: 'Origin'};
+  const pathname = new URL(req.url, 'http://fixture').pathname;
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {...cors, 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'content-type,x-permesi-zero-token'});
+    return res.end();
+  }
+  if (req.method === 'GET' && pathname === '/v1/auth/session') {
+    res.writeHead(fixture.session ? 200 : 401, {...cors, 'Content-Type': 'application/json'});
+    return res.end(fixture.session ? JSON.stringify(fixture.session) : '');
+  }
+  if (req.method === 'POST' && pathname === '/v1/auth/verify-email') {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    fixture.submissions.push({
+      capability: JSON.parse(body).token === capability,
+      admitted: req.headers['x-permesi-zero-token'] === admission,
+      bound: (req.headers.cookie ?? '').split('; ').includes(`permesi_signup=${binding}`),
+    });
+    fixture.onSubmission();
+    await fixture.gate;
+    res.writeHead(fixture.reply.status, {...cors, 'Content-Type': 'application/json'});
+    return res.end(fixture.reply.body ? JSON.stringify(fixture.reply.body) : '');
+  }
+  res.writeHead(404, cors);
+  res.end();
+});
+const genesis = await listen((req, res) => {
+  const pathname = new URL(req.url, 'http://fixture').pathname;
+  if (req.method !== 'GET' || pathname !== '/token') {
+    res.writeHead(404);
+    return res.end();
+  }
+  fixture.admissions += 1;
+  res.writeHead(200, {'Access-Control-Allow-Origin': web.origin, 'Content-Type': 'application/json'});
+  res.end(JSON.stringify({token: admission}));
+});
+const owned = new Set([web.origin, api.origin, genesis.origin]);
+
+const workspace = createBrowserWorkspace('permesi-verify-email-');
+const browser = spawn('chromium', ['--headless', '--no-sandbox', '--disable-dev-shm-usage', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost, EXCLUDE ::1, EXCLUDE [::1]', '--remote-debugging-port=0', `--user-data-dir=${workspace.profile}`, 'about:blank'], {stdio: ['ignore', 'ignore', 'pipe']});
+// `close` follows the last Chromium process that shares the stderr pipe, not only the main one:
+// a helper can still be flushing network state into the profile after `exit`.
+const closed = once(browser, 'close');
+let socket;
+try {
+  // Chromium prints its loopback DevTools endpoint once it listens; only that exact shape is accepted.
+  const endpoint = await bounded(new Promise((resolve, reject) => {
+    readline.createInterface({input: browser.stderr}).on('line', line => {
+      const match = /^DevTools listening on (ws:\/\/127\.0\.0\.1:[0-9]{1,5}\/devtools\/browser\/[0-9a-f-]{36})$/.exec(line);
+      if (match) resolve(match[1]);
+    });
+    closed.then(() => reject(Error('Chromium exited before DevTools was ready')));
+  }), 'the Chromium DevTools endpoint');
+  socket = new WebSocket(endpoint);
+  await bounded(new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; }), 'the DevTools connection');
+  let sequence = 0;
+  const pending = new Map();
+  const subscribers = new Set();
+  socket.onmessage = event => {
+    const message = JSON.parse(event.data);
+    if (!message.id) return subscribers.forEach(subscriber => subscriber(message));
+    const callback = pending.get(message.id);
+    pending.delete(message.id);
+    message.error ? callback.reject(Error(`${callback.method}: ${message.error.message}`)) : callback.resolve(message.result);
+  };
+  const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    const id = ++sequence;
+    pending.set(id, {resolve, reject, method});
+    socket.send(JSON.stringify({id, method, params, sessionId}));
+  });
+
+  /** Open the route in a new browser context: no cookies, storage or history from another case. */
+  const openPage = async ({fragment = '', signedIn = false, fragmentRemovalFails = false} = {}) => {
+    const {browserContextId} = await send('Target.createBrowserContext');
+    const {targetId} = await send('Target.createTarget', {url: 'about:blank', browserContextId});
+    const {sessionId} = await send('Target.attachToTarget', {targetId, flatten: true});
+    const call = (method, params) => send(method, params, sessionId);
+    const requests = [];
+    const exceptions = [];
+    const lostRequests = [];
+    let onLoad = () => {};
+    const subscriber = message => {
+      if (message.sessionId !== sessionId) return;
+      if (message.method === 'Runtime.exceptionThrown') exceptions.push(message.params.exceptionDetails.text);
+      if (message.method === 'Page.loadEventFired') onLoad();
+      if (message.method !== 'Fetch.requestPaused') return;
+      const url = new URL(message.params.request.url);
+      requests.push({method: message.params.request.method, origin: url.origin, path: url.pathname});
+      const {requestId} = message.params;
+      // The decision is not awaited, so a refusal is recorded here and fails the case when it closes.
+      (owned.has(url.origin) ? call('Fetch.continueRequest', {requestId}) : call('Fetch.failRequest', {requestId, errorReason: 'BlockedByClient'}))
+        .catch(error => lostRequests.push(error.message));
+    };
+    subscribers.add(subscriber);
+    await call('Runtime.enable');
+    await call('Page.enable');
+    await call('Fetch.enable', {patterns: [{urlPattern: '*'}]});
+    await call('Network.setCookie', {name: 'permesi_signup', value: binding, url: api.origin, httpOnly: true, sameSite: 'Lax'});
+    if (signedIn) await call('Page.addScriptToEvaluateOnNewDocument', {source: "localStorage.setItem('permesi_logged_in','true');"});
+    // Refuse any history rewrite that would drop the fragment, as a browser that denies it would.
+    if (fragmentRemovalFails) await call('Page.addScriptToEvaluateOnNewDocument', {source: "History.prototype.replaceState=function(state,unused,url){if(location.hash&&!String(url??location.href).includes('#'))throw new DOMException('fixture refusal','SecurityError');};"});
+
+    const evaluate = async expression => {
+      const result = await call('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
+      if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
+      return result.result.value;
+    };
+    const load = async action => {
+      const loaded = bounded(new Promise(resolve => { onLoad = resolve; }), 'the page load event');
+      await action();
+      await loaded;
+    };
+    const buttons = async name => {
+      const {root: document} = await call('DOM.getDocument', {depth: 0});
+      const {nodes} = await call('Accessibility.queryAXTree', {backendNodeId: document.backendNodeId, role: 'button', accessibleName: name});
+      return nodes.filter(node => !node.ignored).map(node => ({backendNodeId: node.backendDOMNodeId, disabled: node.properties?.some(property => property.name === 'disabled' && property.value.value) ?? false}));
+    };
+    const page = {
+      evaluate, buttons,
+      open: () => load(() => call('Page.navigate', {url: `${web.origin}/verify-email${fragment}`})),
+      reload: () => load(() => call('Page.reload')),
+      /** Resolve when the document reaches a state; a DOM mutation drives the check, not a clock. */
+      reach: (label, predicate) => evaluate(`new Promise((resolve,reject)=>{const holds=()=>{try{return Boolean(${predicate});}catch{return false;}};if(holds())return resolve(true);const observer=new MutationObserver(()=>{if(holds()){observer.disconnect();clearTimeout(timer);resolve(true);}});const timer=setTimeout(()=>{observer.disconnect();reject(new Error(${JSON.stringify(`Timed out waiting for ${label}`)}));},${TIMEOUT_MS});observer.observe(document,{subtree:true,childList:true,attributes:true,characterData:true});})`),
+      /** Requests leave the browser in the order they were issued, so everything asked for before this one is already recorded. */
+      settle: () => evaluate("fetch('/request-boundary').then(response=>response.status)"),
+      verificationTraffic: () => requests.filter(request => (request.origin === genesis.origin) || (request.origin === api.origin && request.path === '/v1/auth/verify-email')),
+      offOrigin: () => requests.filter(request => !owned.has(request.origin)),
+      history: async () => (await call('Page.getNavigationHistory')).entries.map(entry => new URL(entry.url)),
+      async pressWithPointer(button) {
+        const {model} = await call('DOM.getBoxModel', {backendNodeId: button.backendNodeId});
+        const [left, top, , , right, bottom] = model.border;
+        assert(right > left && bottom > top, 'The control must have a visible box');
+        const point = {x: (left + right) / 2, y: (top + bottom) / 2, button: 'left', clickCount: 1};
+        await call('Input.dispatchMouseEvent', {type: 'mousePressed', ...point});
+        await call('Input.dispatchMouseEvent', {type: 'mouseReleased', ...point});
+      },
+      async pressWithKeyboard(button) {
+        await call('DOM.focus', {backendNodeId: button.backendNodeId});
+        const key = {key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13};
+        await call('Input.dispatchKeyEvent', {type: 'keyDown', text: '\r', ...key});
+        await call('Input.dispatchKeyEvent', {type: 'keyUp', ...key});
+      },
+      /** Nothing may have asked for admission or submitted, and nothing may have left the owned origins. */
+      async assertNoVerificationTraffic(context) {
+        await page.settle();
+        assert.deepEqual(page.verificationTraffic(), [], `${context}: no admission or verification request`);
+        assert.deepEqual([fixture.admissions, fixture.submissions.length], [0, 0], `${context}: nothing reached the fixtures`);
+      },
+      /** Every case ends here: nothing left the owned origins, no request was lost, the page raised no exception. */
+      async close() {
+        assert.deepEqual([page.offOrigin(), lostRequests, exceptions], [[], [], []], 'No off-origin request, lost request or page exception');
+        subscribers.delete(subscriber);
+        await send('Target.disposeBrowserContext', {browserContextId});
+      },
+    };
+    return page;
+  };
+  const heading = "document.querySelector('h1')?.textContent.trim()==='Verify your email'";
+  const alert = "document.querySelector('[role=alert]')";
+  const holdsCapability = "JSON.stringify([location.href,{...localStorage},{...sessionStorage},document.cookie]).includes(" + JSON.stringify(capability) + ")";
+
+  // Opening the mailed link is passive: the fragment is removed at once and nothing is sent.
+  // One press then submits exactly once, with this browser's signup binding.
+  {
+    let release;
+    resetFixture({gate: new Promise(resolve => { release = resolve; })});
+    const page = await openPage({fragment: `#token=${capability}`});
+    await page.open();
+    await page.reach('the verify-email page', heading);
+    const [verify, ...others] = await page.buttons('Verify email');
+    assert(verify && !verify.disabled && others.length === 0, 'One enabled Verify email button is offered');
+    assert.equal(await page.evaluate('location.pathname+location.search+location.hash'), '/verify-email', 'The fragment is removed at mount');
+    assert.equal(await page.evaluate(holdsCapability), false, 'The capability stays out of the URL and browser storage');
+    const entries = await page.history();
+    assert(entries.every(entry => entry.hash === ''), 'No history entry keeps the fragment');
+    assert.equal(entries.filter(entry => entry.pathname === '/verify-email').length, 1, 'The fragment is replaced, not pushed');
+    await page.assertNoVerificationTraffic('passive mount');
+    assert.deepEqual(await page.evaluate("[...document.querySelectorAll('link,script,img')].filter(node=>/preconnect|dns-prefetch/.test(node.rel??'')||new URL(node.href||node.src||location.href,location.href).origin!==location.origin).length"), 0, 'The shipped shell names no other origin');
+
+    const arrived = bounded(new Promise(resolve => { fixture.onSubmission = resolve; }), 'the verification request');
+    await page.pressWithPointer(verify);
+    await arrived;
+    assert.deepEqual(await page.buttons('Verify email'), [{backendNodeId: verify.backendNodeId, disabled: true}], 'The pending action is locked in place');
+    await page.pressWithPointer(verify);
+    await page.settle();
+    release();
+    await page.reach('the verified state', `${alert}&&!document.querySelector('#resend_email')`);
+    assert.equal((await page.buttons('Continue to sign in')).length, 1);
+    assert.deepEqual(await page.buttons('Verify email'), []);
+    assert.deepEqual(fixture.submissions, [{capability: true, admitted: true, bound: true}], 'Exactly one credentialed submission');
+    assert.equal(fixture.admissions, 1);
+    await page.close();
+  }
+
+  // A refused link reports the server's answer, keeps resend, and cannot be submitted again:
+  // the capability lived only in memory, so neither a second press nor a reload resends it.
+  {
+    const message = 'Fixture refused this link.';
+    resetFixture({reply: {status: 400, body: {error: {code: 'invalid_token', message}}}});
+    const page = await openPage({fragment: `#token=${capability}`});
+    await page.open();
+    await page.reach('the verify-email page', heading);
+    const [verify] = await page.buttons('Verify email');
+    assert(verify, 'Verify email is offered');
+    await page.pressWithKeyboard(verify);
+    await page.reach('the refusal', `${alert}?.textContent.includes(${JSON.stringify(message)})`);
+    assert.deepEqual(await page.buttons('Verify email'), []);
+    assert.equal((await page.buttons('Resend verification')).length, 1);
+    await page.reload();
+    await page.reach('the reloaded page', alert);
+    assert.deepEqual(await page.buttons('Verify email'), []);
+    await page.settle();
+    assert.deepEqual([fixture.submissions.length, fixture.admissions], [1, 1], 'A reload sends nothing');
+    await page.close();
+  }
+
+  // Without a usable capability there is nothing to press and nothing is sent.
+  for (const fragment of ['', '#token=', '#other=1']) {
+    resetFixture();
+    const page = await openPage({fragment});
+    await page.open();
+    await page.reach('the verify-email page', heading);
+    assert.deepEqual(await page.buttons('Verify email'), [], `fragment "${fragment}" offers no verification`);
+    assert(await page.evaluate(`Boolean(${alert})`), `fragment "${fragment}" is reported as unusable`);
+    assert.equal(await page.evaluate('location.pathname+location.search+location.hash'), '/verify-email');
+    assert.equal((await page.buttons('Resend verification')).length, 1);
+    await page.assertNoVerificationTraffic(`fragment "${fragment}"`);
+    await page.close();
+  }
+
+  // A signed-in browser is not offered verification, and the fragment is still removed.
+  {
+    resetFixture({session: {user_id: 'a4ce5e44-b738-48dd-8c2e-0eb930aa0c8b', email: 'ui@example.test', is_operator: false, session_kind: 'full', totp_enabled: false, webauthn_enabled: false}});
+    const page = await openPage({fragment: `#token=${capability}`, signedIn: true});
+    await page.open();
+    await page.reach('the signed-in page', "document.querySelector('h1')&&!document.querySelector('[role=status]')");
+    assert.equal(await page.evaluate(heading), false, 'The verification page is withheld from a signed-in browser');
+    assert.deepEqual(await page.buttons('Verify email'), []);
+    assert.equal(await page.evaluate(holdsCapability), false);
+    await page.assertNoVerificationTraffic('signed-in browser');
+    await page.close();
+  }
+
+  // When the browser refuses to rewrite history the page fails closed: no action is offered,
+  // nothing is sent, and it does not navigate, which would leave the fragment in history.
+  {
+    resetFixture();
+    const page = await openPage({fragment: `#token=${capability}`, fragmentRemovalFails: true});
+    await page.open();
+    await page.reach('the verify-email page', heading);
+    assert.deepEqual(await page.buttons('Verify email'), [], 'No verification is offered while the fragment stays in the URL');
+    assert(await page.evaluate(`Boolean(${alert})`), 'The refusal is reported');
+    await page.assertNoVerificationTraffic('refused history rewrite');
+    assert.equal((await page.history()).filter(entry => entry.pathname === '/verify-email').length, 1, 'No navigation is attempted');
+    await page.close();
+  }
+  console.log('Verify-email browser passed: 7 cases (passive mount and single press, refusal and reload, 3 unusable fragments, signed-in gating, refused history rewrite).');
+} finally {
+  // A DevTools close lets Chromium remove the files it keeps outside the profile; a signal
+  // leaves them in the temporary directory. A browser that will not go is killed.
+  if (socket?.readyState === WebSocket.OPEN) {
+    // Whatever the browser still reports while it shuts down belongs to no case.
+    socket.onmessage = null;
+    socket.send(JSON.stringify({id: 0, method: 'Browser.close'}));
+  } else browser.kill('SIGTERM');
+  await bounded(closed, 'Chromium to exit').catch(() => {
+    browser.kill('SIGKILL');
+    return closed;
+  });
+  fs.rmSync(workspace.directory, {recursive: true, force: true});
+  for (const {server} of [web, api, genesis]) server.close();
+}

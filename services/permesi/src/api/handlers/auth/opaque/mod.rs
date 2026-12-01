@@ -14,6 +14,7 @@ pub(crate) mod exchange;
 pub(crate) mod login;
 pub(crate) mod password;
 pub(crate) mod reauth;
+pub(crate) mod reset;
 pub(crate) mod signup;
 
 #[cfg(test)]

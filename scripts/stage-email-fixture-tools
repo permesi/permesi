@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Stage the offline inputs of the mail fixture's OpenBao bootstrap on a clean CI VM.
+#
+# The packaged browser cases run `just start`, whose OpenBao bootstrap needs a `bao` CLI and an
+# unconditional `tofu init -lockfile=readonly`. This script prepares both before any case starts:
+#
+#   stage-bao <dir>        take /usr/bin/bao out of the fixture's own OpenBao image and require its
+#                          pinned sha256 (the same bytes as the 2.7.3 release binary)
+#   stage-providers <dir>  install exactly the providers in the committed lock (the only step that
+#                          may reach a registry), keep them in <dir>/providers, and write a CLI
+#                          config with a filesystem mirror and no direct fallback
+#   prove <dir>            run the same init offline, in an empty network namespace
+#
+# <dir> is a new private directory under the job's temp area. Nothing here reads or writes
+# credentials, shared plugin caches or state.
+set -euo pipefail
+umask 077
+
+image=docker.io/openbao/openbao:2.7.3
+bao_sha256=3bc86bbae4adaa1c79bb84670a09d4add3a4a4533d8f7eae95e23127a64a6ff8
+
+fail() { echo "stage-email-fixture-tools: $*" >&2; exit 1; }
+
+action="${1:-}"
+dest="${2:-}"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+module=openbao/contrib/opentofu
+lock="$root/$module/.terraform.lock.hcl"
+
+[[ "$action" == stage-bao || "$action" == stage-providers || "$action" == prove ]] ||
+  fail 'usage: stage-bao|stage-providers|prove <absolute private directory>'
+[[ "$dest" =~ ^/[A-Za-z0-9._/-]+$ && "$dest" != *..* && ! -L "$dest" ]] ||
+  fail 'The directory must be an absolute plain path that is not a link.'
+# umask 077 makes every directory created here private; the check rejects a pre-existing loose one.
+mkdir -p -- "$dest"
+[[ -d "$dest" && -O "$dest" && "$(stat -c %a "$dest")" == 700 ]] ||
+  fail 'The directory must be a private directory owned by the caller.'
+[[ -f "$lock" && ! -L "$lock" ]] || fail 'The committed provider lock is missing.'
+
+# Copies only the tracked module files, so nothing local (state, variables, caches) comes along.
+copy_module() {
+  git -C "$root" ls-files -z -- "$module" | tar -C "$root" --null -T - -cf - | tar -C "$1" -xf -
+}
+
+# The identities and versions the lock pins, one `host/namespace/type/version/platform` per line.
+locked_providers() {
+  awk '/^provider "/ { gsub(/"/, "", $2); name = $2 }
+       /^  version +=/ { gsub(/"/, "", $3); print name "/" $3 "/linux_amd64" }' "$lock" | sort
+}
+
+if [[ "$action" == stage-bao ]]; then
+  tool="${CONTAINER_TOOL:-}"
+  [[ "$tool" == docker || "$tool" == podman ]] || fail 'CONTAINER_TOOL must be docker or podman.'
+  [[ ! -e "$dest/bin" ]] || fail 'The OpenBao CLI is already staged.'
+  mkdir -m 700 "$dest/bin"
+  # Bytes go through this shell, so the file is owned by the caller whatever the engine's user is.
+  "$tool" run --rm --pull=never --network none --entrypoint cat "$image" /usr/bin/bao >"$dest/bin/bao"
+  actual="$(sha256sum "$dest/bin/bao" | awk '{print $1}')"
+  if [[ "$actual" != "$bao_sha256" ]]; then
+    rm -rf -- "${dest:?}/bin"
+    fail 'The extracted OpenBao CLI differs from the pinned digest.'
+  fi
+  chmod 0700 "$dest/bin/bao"
+  "$dest/bin/bao" version
+  exit 0
+fi
+
+command -v tofu >/dev/null || fail 'tofu is not installed.'
+scratch="$(mktemp -d "$dest/scratch.XXXXXX")"
+trap 'rm -rf -- "$scratch"' EXIT
+copy_module "$scratch"
+work="$scratch/$module"
+
+if [[ "$action" == stage-providers ]]; then
+  [[ ! -e "$dest/providers" && ! -e "$dest/tofurc" ]] || fail 'The providers are already staged.'
+  include="$(awk '/^provider "/ { gsub(/"/, "", $2); printf "%s\"%s\"", sep, $2; sep = ", " }' "$lock")"
+  # The online install sees only a fresh scratch HOME and an explicit direct-only config for the two
+  # locked identities: no real HOME, rc file, credential, token, proxy or CA setting is inherited.
+  mkdir -m 700 "$scratch/home"
+  printf 'provider_installation {\n  direct {\n    include = [%s]\n  }\n}\n' "$include" >"$scratch/staging.tofurc"
+  (cd "$work" && env -i "PATH=$PATH" "HOME=$scratch/home" "TF_CLI_CONFIG_FILE=$scratch/staging.tofurc" \
+    CHECKPOINT_DISABLE=1 tofu init -backend=false -input=false -lockfile=readonly -no-color >/dev/null)
+  cmp -s "$lock" "$work/.terraform.lock.hcl" || fail 'Initialization changed the committed lock.'
+  installed="$(cd "$work/.terraform/providers" && find . -mindepth 5 -maxdepth 5 -type d | sed 's|^\./||' | sort)"
+  [[ -n "$installed" && "$installed" == "$(locked_providers)" ]] ||
+    fail 'The installed providers are not exactly the locked ones.'
+  [[ -z "$(find "$work/.terraform/providers" -type l -print -quit)" ]] || fail 'The provider tree contains links.'
+  cp -a "$work/.terraform/providers" "$dest/providers"
+  printf 'provider_installation {\n  filesystem_mirror {\n    path    = "%s/providers"\n    include = [%s]\n  }\n}\n' \
+    "$dest" "$include" >"$dest/tofurc"
+  exit 0
+fi
+
+[[ -f "$dest/tofurc" && -d "$dest/providers" ]] || fail 'Stage the providers first.'
+(
+  cd "$work"
+  unshare -Urn env -i "PATH=$PATH" "HOME=$scratch" "TF_CLI_CONFIG_FILE=$dest/tofurc" CHECKPOINT_DISABLE=1 \
+    tofu init -backend=false -input=false -lockfile=readonly -no-color >/dev/null
+) || fail 'The offline initialization failed.'
+cmp -s "$lock" "$work/.terraform.lock.hcl" || fail 'The offline initialization changed the committed lock.'
+echo 'offline OpenTofu initialization ok'

@@ -47,7 +47,7 @@ pub async fn security(context: &mut Context<'_>) -> Result<()> {
         "Rejected registrations persisted account or mail state.",
     )?;
     context.gateway.replica_a();
-    let (actor, token) = Actor::pending_signup(&anonymous, context.pool).await?;
+    let (actor, token) = Actor::pending_signup(&anonymous, &context.infrastructure.mail).await?;
     context.gateway.replica_b();
     let unbound = token.open_elsewhere(&anonymous).await?;
     let pending: String = sqlx::query_scalar("SELECT status::text FROM users WHERE email=$1")
@@ -70,7 +70,7 @@ pub async fn security(context: &mut Context<'_>) -> Result<()> {
         replay.status() == StatusCode::BAD_REQUEST,
         "A different replica accepted a consumed verifier.",
     )?;
-    let (disabled, token) = Actor::pending_signup(&anonymous, context.pool).await?;
+    let (disabled, token) = Actor::pending_signup(&anonymous, &context.infrastructure.mail).await?;
     sqlx::query("UPDATE users SET status='disabled' WHERE email=$1")
         .bind(&disabled.email)
         .execute(context.pool)

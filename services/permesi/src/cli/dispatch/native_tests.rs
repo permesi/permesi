@@ -12,9 +12,82 @@ fn matches(url: &str, extra: &[&str]) -> Result<clap::ArgMatches> {
         url,
     ];
     args.extend_from_slice(extra);
-    Ok(crate::cli::commands::new()
+    Ok(smtp_fixture_command()
         .mut_args(|arg| arg.env(None::<&str>))
         .try_get_matches_from(args)?)
+}
+
+#[test]
+fn frontend_prefix_dispatches_with_oidc_and_origin_only_passkeys() -> Result<()> {
+    for base in [
+        "https://frontend.test:8443",
+        "https://frontend.test:8443/console",
+    ] {
+        let parsed = matches(
+            "/tmp/openbao.sock",
+            &[
+                "--oidc-issuer",
+                "https://issuer.test",
+                "--oauth-audience",
+                "jobs-api",
+                "--frontend-base-url",
+                base,
+            ],
+        )?;
+        let Action::Server(args) = handler(&parsed)?;
+        assert_eq!(args.oauth.issuer.as_deref(), Some("https://issuer.test"));
+        assert_eq!(args.oauth.audience.as_deref(), Some("jobs-api"));
+        assert_eq!(args.passkeys.rp_id(), "frontend.test");
+        assert_eq!(
+            args.passkeys.allowed_origins(),
+            ["https://frontend.test:8443"]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn frontend_base_rejects_noncanonical_origin_and_raw_path() -> Result<()> {
+    matches(
+        "/tmp/openbao.sock",
+        &["--frontend-base-url", "https://frontend.test/console"],
+    )?;
+    for (case, base) in [
+        ("scheme", "http://frontend.test/console"),
+        ("authority case", "https://Frontend.test/console"),
+        ("explicit default port", "https://frontend.test:443/console"),
+        ("userinfo", "https://user@frontend.test/console"),
+        ("empty userinfo", "https://@frontend.test/console"),
+        ("root slash", "https://frontend.test/"),
+        ("trailing slash", "https://frontend.test/console/"),
+        (
+            "empty internal segment",
+            "https://frontend.test/console//mail",
+        ),
+        ("dot segment", "https://frontend.test/console/./mail"),
+        ("parent segment", "https://frontend.test/console/../mail"),
+        ("percent encoding", "https://frontend.test/console/%61"),
+        ("encoded dot", "https://frontend.test/console/%2e"),
+        ("backslash", "https://frontend.test/console\\mail"),
+        ("non-ASCII", "https://frontend.test/console/café"),
+        (
+            "control removed by URL parsing",
+            "https://frontend.test/console/a\tb",
+        ),
+        ("query", "https://frontend.test/console?x"),
+        ("fragment", "https://frontend.test/console#x"),
+    ] {
+        let Err(failure) = matches("/tmp/openbao.sock", &["--frontend-base-url", base]) else {
+            anyhow::bail!("{case}: invalid frontend base was accepted");
+        };
+        let failure = failure.downcast::<clap::Error>()?;
+        assert_eq!(
+            failure.kind(),
+            clap::error::ErrorKind::ValueValidation,
+            "{case}"
+        );
+    }
+    Ok(())
 }
 
 #[test]

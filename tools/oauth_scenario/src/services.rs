@@ -218,10 +218,6 @@ impl Services {
                     options.oauth_token_rate_ip_attempts.to_string(),
                     "--oauth-token-rate-client-ip-attempts".into(),
                     options.oauth_token_rate_client_ip_attempts.to_string(),
-                    "--email-delivery".into(),
-                    "outbox".into(),
-                    "--signup-development-domain".into(),
-                    "example.test".into(),
                     "--frontend-base-url".into(),
                     origin.into(),
                     "--public-requests-per-second".into(),
@@ -232,7 +228,10 @@ impl Services {
                     "1024".into(),
                     "--protocol-burst".into(),
                     "1024".into(),
-                ],
+                ]
+                .into_iter()
+                .chain(mail_arguments(infra.smtp_port, options.mailpit.reset))
+                .collect(),
             })
             .collect();
         self.genesis = Some(Process::service(
@@ -456,6 +455,29 @@ impl Services {
         }
         errors
     }
+}
+
+/// Restricts every scenario replica to the same owned capture listener.
+fn mail_arguments(port: u16, reset: bool) -> impl Iterator<Item = String> {
+    [
+        "--smtp-host",
+        "127.0.0.1",
+        "--smtp-port",
+        &port.to_string(),
+        "--smtp-from",
+        "no-reply@example.test",
+        "--smtp-tls",
+        "none",
+        "--smtp-allow-local-plaintext",
+        "true",
+        "--email-outbox-poll-seconds",
+        "1",
+        "--signup-development-domain",
+        "example.test",
+    ]
+    .map(str::to_owned)
+    .into_iter()
+    .chain(reset.then(|| "--password-reset-enabled=true".into()))
 }
 
 /// Removes only an old owned socket after its child was reaped; other file types fail closed.
@@ -939,7 +961,7 @@ socketserver.UnixStreamServer(sys.argv[1], Handler).serve_forever()
         );
         assert!(link.symlink_metadata().is_ok());
         clear_socket(&directory.0.join("absent"))?;
-        let socket = directory.0.join("stopped.sock");
+        let socket = directory.0.join("s");
         let listener =
             std::os::unix::net::UnixListener::bind(&socket).safe("Cannot bind test socket.")?;
         drop(listener);

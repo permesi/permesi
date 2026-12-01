@@ -65,14 +65,17 @@ clippy: rust-check
   cargo clippy --locked --all-targets --all-features -- -D warnings
   cargo clippy --locked -p permesi_web --target wasm32-unknown-unknown --all-targets --all-features -- -D warnings
 
-# Local test suite: formatting, clippy, the release web build and every workspace test
+# Local test suite: formatting, clippy, the release web build and every workspace test. The
+# mail tests need this checkout's own scenario runner, so the cargo command runs through the
+# helper that builds it and then replaces itself with exactly this argv (no shell, same exit status).
 test: fmt clippy web-build
-  cargo test --workspace
+  python3 "{{root}}/scripts/email-qualification.py" exec -- cargo test --workspace
 
 verify-release: fmt clippy test web-build
 
+# Same candidate prerequisites as `test`, since coverage executes the mail tests too.
 coverage:
-  cargo llvm-cov --all-features --workspace
+  python3 "{{root}}/scripts/email-qualification.py" exec -- cargo llvm-cov --all-features --workspace
 
 [doc("Measure fresh PostgreSQL/OpenBao fixture phases with four concurrent workers (1..10 rounds)")]
 test-fixture-profile rounds="3":

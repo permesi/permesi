@@ -4,25 +4,33 @@
 postgres: setup-network
   #!/usr/bin/env zsh
   set -euo pipefail
-  if [[ -n "$(podman ps -q --filter 'name=^postgres-permesi$')" ]]; then
-    echo "postgres-permesi already running"
-    exit 0
+  owner="io.permesi.dev-root={{root}}"
+  if [[ -n "$(podman ps -aq --filter 'name=^postgres-permesi$')" ]]; then
+    if [[ -z "$(podman ps -q --filter 'name=^postgres-permesi$' --filter "label=$owner")" ]]; then
+      echo "postgres-permesi exists but is not running for this checkout; left untouched." >&2
+      exit 1
+    fi
+    just postgres-wait
+    exit
   fi
+  sh "{{root}}/.justfiles/dev-db.sh" prepare "{{root}}/db/data/{{postgres_major}}"
   mkdir -p db/log/postgres
-  podman run --replace --rm -d --name postgres-permesi \
+  # The local config preloads pg_stat_statements; do not track password-bearing role DDL.
+  podman run --rm -d --name postgres-permesi \
       --network {{net}} \
       --label {{stack_label}} \
+      --label "$owner" \
       -e POSTGRES_USER=postgres \
       -e POSTGRES_HOST_AUTH_METHOD=trust \
       -e PGDATA=/db/data/{{postgres_major}} \
       -p {{publish_ip}}5432:5432 \
       -v {{root}}/db:/db \
       -v {{root}}/db/config/postgres:/etc/postgresql/config \
-      -v {{root}}/db/sql/container-entrypoint.sql:/docker-entrypoint-initdb.d/00_init.sql:ro \
+      -v {{root}}/.justfiles/dev-db.sh:/docker-entrypoint-initdb.d/00-dev-db.sh:ro \
       --userns keep-id:uid={{ uid }},gid={{ gid }} \
       --user {{ uid }}:{{ gid }} \
       {{postgres_image}} \
-      postgres -c config_file=/etc/postgresql/config/postgresql.conf
+      postgres -c config_file=/etc/postgresql/config/postgresql.conf -c pg_stat_statements.track_utility=off
   just postgres-wait
 
 # Ready means the final server answers on TCP and the bootstrap created both
@@ -107,7 +115,12 @@ db-verify:
 db-bootstrap:
   #!/usr/bin/env zsh
   set -euo pipefail
-  podman exec -i postgres-permesi psql -U postgres -d postgres -v ON_ERROR_STOP=1 -f /db/sql/00_init.sql
+  if [[ -z "$(podman ps -q --filter 'name=^postgres-permesi$' --filter 'label=io.permesi.dev-root={{root}}')" ]]; then
+    echo "No postgres-permesi running for this checkout. Run: just postgres" >&2
+    exit 1
+  fi
+  just postgres-wait
+  podman exec postgres-permesi /docker-entrypoint-initdb.d/00-dev-db.sh bootstrap
 
 jaeger: setup-network
   #!/usr/bin/env zsh
@@ -134,6 +147,130 @@ jaeger: setup-network
 
 jaeger-stop:
   podman stop {{jaeger_ctr}} || true
+
+# Mailpit is the capture-only SMTP sink for local mail. It publishes on fixed host
+# loopback ports whatever PERMESI_BIND_ADDR says, because captured mail must never leave
+# the machine, and it keeps messages in memory only, so a restart empties the inbox.
+# Nothing here relays, forwards or calls webhooks. The recipes touch a container named
+# {{mailpit_ctr}} only after proving from the live container (not its name or label)
+# that its image, network, MP_* options, command, mounts and published ports are exactly
+# what `just mailpit` creates; anything else is refused and left running.
+
+# Print `absent`, or `owned` for our container; exit 1 for a same-named foreign one.
+_mailpit-guard:
+  #!/usr/bin/env zsh
+  set -euo pipefail
+  if ! podman container exists {{mailpit_ctr}}; then
+    print absent
+    exit 0
+  fi
+  want_env="$(printf '%s\n' {{mailpit_env}} | sort | jq -R . | jq -sc .)"
+  owned="$(podman container inspect {{mailpit_ctr}} | jq -r --arg image '{{mailpit_image}}' --arg net '{{net}}' --argjson env "$want_env" '
+    .[0] as $c
+    | ($c.Config.Labels["io.permesi.stack"] == "dev")
+      and ($c.ImageName == $image)
+      and (($c.Config.Env // [] | map(select(startswith("MP_"))) | sort) == $env)
+      and (($c.NetworkSettings.Networks // {} | keys) == [$net])
+      and (($c.Mounts // []) == [])
+      and (($c.Args // []) == [$c.Path])
+      and (($c.HostConfig.PortBindings // {} | with_entries(.value |= map([.HostIp, .HostPort])))
+        == {"1025/tcp": [["127.0.0.1", "1025"]], "8025/tcp": [["127.0.0.1", "8025"]]})
+  ')"
+  if [[ "$owned" != "true" ]]; then
+    echo "A container named {{mailpit_ctr}} exists that this checkout did not create (image, network, options or ports differ)." >&2
+    echo "Left untouched. Inspect it with: podman inspect {{mailpit_ctr}}; stop it yourself if it is yours." >&2
+    exit 1
+  fi
+  print owned
+
+# Idempotent: a healthy owned container is reused (same container ID), an unhealthy or
+# stopped owned one is recreated, a foreign one or a busy port is a deterministic error.
+[doc("Start the private capture-only Mailpit (SMTP 127.0.0.1:1025, UI and API 127.0.0.1:8025)")]
+mailpit: setup-network
+  #!/usr/bin/env zsh
+  set -euo pipefail
+  # Ready means the container's own `readyz` check passes and the REST API answers.
+  wait_ready() {
+    local _
+    for _ in {1..50}; do
+      if podman healthcheck run {{mailpit_ctr}} >/dev/null 2>&1 \
+        && curl -fsS --max-time 2 -o /dev/null http://127.0.0.1:8025/api/v1/info 2>/dev/null; then
+        return 0
+      fi
+      sleep 0.5
+    done
+    return 1
+  }
+  port_busy() {
+    if command -v ss >/dev/null 2>&1; then
+      [[ -n "$(ss -Hltn "sport = :$1" 2>/dev/null)" ]]
+    else
+      lsof -t -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
+    fi
+  }
+  # A plain assignment, so the guard's refusal of a foreign container aborts the recipe.
+  state="$(just --quiet _mailpit-guard)"
+  if [[ "$state" == "owned" ]]; then
+    if [[ -n "$(podman ps -q --filter 'name=^{{mailpit_ctr}}$')" ]] && wait_ready; then
+      echo "{{mailpit_ctr}} already running and healthy"
+      exit 0
+    fi
+    echo "{{mailpit_ctr}} is not healthy; recreating it."
+    podman rm --force {{mailpit_ctr}} >/dev/null
+  fi
+  for p in 1025 8025; do
+    if port_busy "$p"; then
+      echo "Port ${p} is already in use by another listener, so {{mailpit_ctr}} was not started and nothing was stopped." >&2
+      echo "Free the port (see: ss -ltnp 'sport = :${p}'), then run: just mailpit" >&2
+      exit 1
+    fi
+  done
+  env_args=()
+  for kv in {{mailpit_env}}; do
+    env_args+=(-e "$kv")
+  done
+  if ! podman run --rm -d --name {{mailpit_ctr}} \
+      --network {{net}} \
+      --label {{stack_label}} \
+      -p 127.0.0.1:1025:1025 \
+      -p 127.0.0.1:8025:8025 \
+      "${env_args[@]}" \
+      --health-cmd '/mailpit readyz' \
+      --health-interval disable \
+      --health-timeout 3s \
+      --health-retries 3 \
+      {{mailpit_image}} >/dev/null; then
+    # A lost port race can leave a created container behind; remove it only when it is ours.
+    if [[ "$(just --quiet _mailpit-guard 2>/dev/null || true)" == "owned" ]]; then
+      podman rm --force {{mailpit_ctr}} >/dev/null 2>&1 || true
+    fi
+    echo "Could not start {{mailpit_ctr}} (a host port may have been taken meanwhile)." >&2
+    exit 1
+  fi
+  if ! wait_ready; then
+    echo "{{mailpit_ctr}} did not become ready within 25s:" >&2
+    podman logs --tail 20 {{mailpit_ctr}} >&2 || true
+    podman rm --force {{mailpit_ctr}} >/dev/null 2>&1 || true
+    exit 1
+  fi
+  echo "{{mailpit_ctr}} ready: SMTP 127.0.0.1:1025, UI and API http://127.0.0.1:8025"
+
+[doc("Stop the private Mailpit (its captured mail is lost); refuses a container it does not own")]
+mailpit-stop:
+  #!/usr/bin/env zsh
+  set -euo pipefail
+  # A plain assignment, so the guard's refusal of a foreign container aborts the recipe.
+  state="$(just --quiet _mailpit-guard)"
+  if [[ "$state" == "absent" ]]; then
+    echo "{{mailpit_ctr}} is not running"
+    exit 0
+  fi
+  podman stop --time 5 {{mailpit_ctr}} >/dev/null
+  podman rm --force --ignore {{mailpit_ctr}} >/dev/null
+  echo "Stopped {{mailpit_ctr}}"
+
+[doc("Restart Mailpit and empty its inbox, without touching PostgreSQL or OpenBao")]
+mailpit-restart: mailpit-stop mailpit
 
 mkcert-local:
   #!/usr/bin/env zsh
@@ -227,7 +364,6 @@ mkcert-trust:
 dev-tls-certs:
   #!/usr/bin/env zsh
   set -euo pipefail
-  export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
   if ! command -v podman >/dev/null 2>&1; then
     echo "podman not found; install it first." >&2
     exit 1
@@ -620,6 +756,7 @@ _dev-session mode:
 
   if [[ "$mux" == "herdr" ]] && ws="$(just --quiet _herdr-ws 2>/dev/null)"; then
     echo "herdr workspace '${ws_label}' is already running."
+    just mailpit
     attach_herdr "$ws"
     exit 0
   fi
@@ -630,6 +767,7 @@ _dev-session mode:
       exit 1
     fi
     echo "tmux session '${session}' is already running."
+    just mailpit
     attach_tmux
     exit 0
   fi
@@ -805,7 +943,7 @@ _warn-exposed:
     echo "   (root token in openbao/keys.json) are reachable from the network." >&2
   fi
 
-dev-start-infra: _warn-exposed setup-network postgres openbao-persist-ready dev-tls-certs jaeger haproxy-start
+dev-start-infra: _warn-exposed setup-network mailpit postgres openbao-persist-ready dev-tls-certs jaeger haproxy-start
 
 # Stop the containers and service processes, then close the dev session. The session
 # closes last so `just stop` typed in its spare shell still finishes the cleanup.
@@ -817,7 +955,7 @@ stop: dev-stop mux-stop
 # working directory is inside this repository; matching by name or port alone would
 # kill another project's cargo-watch or port-8000 server.
 [doc("Stop the dev containers and this checkout's leftover dev processes")]
-dev-stop: openbao-stop postgres-stop jaeger-stop haproxy-stop test-clean
+dev-stop: openbao-stop postgres-stop jaeger-stop haproxy-stop mailpit-stop test-clean
   #!/usr/bin/env zsh
   set -uo pipefail
   root="{{root}}"
@@ -923,7 +1061,7 @@ status:
   running() { [[ -n "$(podman ps -q --filter "name=^$1$" 2>/dev/null)" ]]; }
 
   print "Containers"
-  for ctr in postgres-permesi {{openbao_ctr}} {{jaeger_ctr}} permesi-haproxy; do
+  for ctr in postgres-permesi {{openbao_ctr}} {{jaeger_ctr}} {{mailpit_ctr}} permesi-haproxy; do
     if running "$ctr"; then ok "$ctr"; else fail "$ctr is not running (just infra)"; fi
   done
 
@@ -948,6 +1086,18 @@ status:
     ok "unsealed, version $(jq -r '.version' <<<"$health")"
   else
     fail "initialized=$(jq -r '.initialized' <<<"$health") sealed=$(jq -r '.sealed' <<<"$health") (just openbao-unseal)"
+  fi
+
+  print "Mail capture"
+  if running {{mailpit_ctr}}; then
+    if podman healthcheck run {{mailpit_ctr}} >/dev/null 2>&1 \
+      && curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8025/api/v1/info 2>/dev/null; then
+      ok "Mailpit healthy (SMTP 127.0.0.1:1025, UI and API http://127.0.0.1:8025)"
+    else
+      fail "Mailpit is running but not healthy (just mailpit-restart)"
+    fi
+  else
+    fail "Mailpit is not running (just mailpit)"
   fi
 
   print "Services"
@@ -1154,7 +1304,7 @@ doctor:
     fi
   }
   running() { [[ -n "$(podman ps -q --filter "name=^$1\$" 2>/dev/null)" ]]; }
-  for spec in "5432:postgres-permesi" "8200:{{openbao_ctr}}" "16686:{{jaeger_ctr}}" "4317:{{jaeger_ctr}}" "${port}:permesi-haproxy"; do
+  for spec in "5432:postgres-permesi" "8200:{{openbao_ctr}}" "16686:{{jaeger_ctr}}" "4317:{{jaeger_ctr}}" "1025:{{mailpit_ctr}}" "8025:{{mailpit_ctr}}" "${port}:permesi-haproxy"; do
     p="${spec%%:*}"
     ctr="${spec#*:}"
     if listening "$p" && ! running "$ctr"; then

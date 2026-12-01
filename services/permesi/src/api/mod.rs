@@ -7,7 +7,8 @@
 //! Flow Overview:
 //! 1) Start the OpenBao token/lease renewers, which send a `ShutdownSignal` when
 //!    renewal fails so the process fails closed.
-//! 2) Build state and the router, then start the email outbox worker.
+//! 2) Build state and the public router, then start the email outbox worker
+//!    and, when configured, serve telemetry on its own loopback listener.
 //! 3) Serve until SIGTERM/SIGINT or a fail-closed signal starts a drain bounded
 //!    by `shutdown::DRAIN_TIMEOUT`.
 //! 4) Cancel the email worker and bound its drain before closing PostgreSQL.
@@ -34,11 +35,7 @@ use axum::{
     },
     routing::{get, options},
 };
-use service_utils::{
-    api_error,
-    database::{self, PoolConfig},
-    request_id, shutdown,
-};
+use service_utils::{api_error, database::PoolConfig, request_id, shutdown};
 use std::{future::IntoFuture, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 use tokio::{
     sync::{Mutex, mpsc},
@@ -52,6 +49,7 @@ use url::Url;
 use utoipa_axum::router::OpenApiRouter;
 // Keep these internal to the crate while allowing CLI/server wiring to reference them.
 pub(crate) mod email;
+pub(crate) mod email_metrics;
 pub(crate) mod handlers;
 // OpenAPI router wiring and route registration live in openapi.rs.
 mod openapi;
@@ -59,6 +57,8 @@ mod state;
 pub mod tenant;
 mod timestamp;
 
+#[doc(hidden)]
+pub use email::external_smtp_smoke;
 pub use openapi::openapi;
 pub use state::AppState;
 
@@ -103,6 +103,8 @@ pub struct AppConfig {
     pub email: email::EmailWorkerConfig,
     /// Explicit outbox/SMTP transport with bounded durable claims.
     pub(crate) email_delivery: email::DeliveryConfig,
+    /// Optional dedicated loopback scrape endpoint; never part of the public router.
+    pub(crate) email_metrics_addr: Option<email_metrics::EmailMetricsAddr>,
     /// OpenBao KV module configuration.
     pub kv: OpenBaoKvConfig,
     /// PostgreSQL pool shape shared by handlers and the email outbox worker.
@@ -140,22 +142,27 @@ pub async fn new(
     database: service_utils::database::ConnectionTarget,
     globals: &GlobalArgs,
     admission: Arc<handlers::AdmissionVerifier>,
-    config: AppConfig,
+    mut config: AppConfig,
 ) -> Result<()> {
-    // Renew bao token, gracefully shutdown if failed
     let (shutdown_tx, rx) = mpsc::unbounded_channel();
 
-    openbao::renew::try_renew(globals, shutdown_tx.clone()).await?;
-
-    let pool = config
-        .database
-        .connect(database, env!("CARGO_PKG_NAME"))
-        .await?;
+    // Resolve SMTP credentials before renewal starts or the pool opens.
+    let pool = Box::pin(async {
+        let (mail, mount) = (&mut config.email_delivery, &config.kv.mount);
+        mail.load_smtp_credentials(globals, mount).await?;
+        openbao::renew::try_renew(globals, shutdown_tx.clone()).await?;
+        config
+            .database
+            .connect(database, env!("CARGO_PKG_NAME"))
+            .await
+    })
+    .await?;
 
     let secrets = openbao::kv::read_config_secrets(globals, &config.kv.mount, &config.kv.path)
         .await
         .context("Failed to load configuration secrets from OpenBao")?;
 
+    let (mail_keys, email_metrics) = Box::pin(initialize_mail(globals, &pool, &mut config)).await?;
     let opaque_state = auth::OpaqueState::from_seed(
         secrets.opaque_server_seed,
         config.auth.opaque_server_id().to_string(),
@@ -163,15 +170,7 @@ pub async fn new(
         config.auth.auth_max_pending_states(),
     );
 
-    let mut mfa_config = auth::mfa::MfaConfig::new().with_required(config.auth.mfa_required());
-    // Set pepper from OpenBao
-    mfa_config = mfa_config.with_recovery_pepper(Arc::from(secrets.mfa_recovery_pepper));
-
-    if mfa_config.required() && mfa_config.recovery_pepper().is_none() {
-        return Err(anyhow!(
-            "MFA is required but recovery pepper is missing from OpenBao configuration"
-        ));
-    }
+    let mfa_config = initialize_mfa(config.auth.mfa_required(), secrets.mfa_recovery_pepper)?;
     let auth_state = Arc::new(auth::AuthState::new(
         config.auth.clone(),
         opaque_state,
@@ -195,16 +194,7 @@ pub async fn new(
         .context("Failed to initialize admin state")?,
     );
 
-    // Initialize TOTP
-    // The key cache is filled once here and never reloaded, so a replica that
-    // started without it could not enrol or verify TOTP until restarted while
-    // still reporting healthy. Fail startup and let the supervisor retry.
-    let dek_manager = DekManager::new(globals.clone());
-    dek_manager
-        .init(&pool)
-        .await
-        .context("Failed to initialize TOTP DEK manager")?;
-    let totp_service = TotpService::new(dek_manager, pool.clone(), "Permesi".to_string());
+    let totp_service = initialize_totp(globals, &pool).await?;
 
     // Initialize Security Keys (WebAuthn)
     let security_key_service =
@@ -244,25 +234,73 @@ pub async fn new(
         config.http,
     )?;
 
-    // Explicit outbox mode retains messages; SMTP uses durable claims and bounded retries.
+    // Only SMTP consumes durable claims. The listener never waits on the relay.
     let workers = CancellationToken::new();
     let email_worker = email::spawn_outbox_worker(
         pool.clone(),
         config.email_delivery,
         config.email,
+        mail_keys,
+        Arc::clone(&email_metrics),
         workers.child_token(),
     )?;
 
-    let served = match socket_path {
-        Some(path) => serve_socket(app, path, rx, config.http.drain_timeout()).await,
-        None => serve_tls(app, port, rx, config.http).await,
+    let iam = async move {
+        match socket_path {
+            Some(path) => serve_socket(app, path, rx, config.http.drain_timeout()).await,
+            None => serve_tls(app, port, rx, config.http).await,
+        }
     };
+    let metrics = email_metrics::Listener::new(config.email_metrics_addr, &pool, &email_metrics)
+        .serve_alongside(iam, workers, email_worker);
+    Box::pin(metrics).await
+}
 
-    workers.cancel();
-    stop_worker("email outbox", email_worker).await;
-    database::close(&pool).await;
+/// A replica without its cached TOTP key could not enrol or verify until restart.
+/// Require the key before reporting service readiness.
+async fn initialize_totp(globals: &GlobalArgs, pool: &sqlx::PgPool) -> Result<TotpService> {
+    let dek_manager = DekManager::new(globals.clone());
+    dek_manager
+        .init(pool)
+        .await
+        .context("Failed to initialize TOTP DEK manager")?;
+    Ok(TotpService::new(
+        dek_manager,
+        pool.clone(),
+        "Permesi".to_string(),
+    ))
+}
 
-    served
+/// Required MFA fails closed before startup if recovery configuration is unavailable.
+fn initialize_mfa(required: bool, pepper: Vec<u8>) -> Result<auth::mfa::MfaConfig> {
+    let mfa_config = auth::mfa::MfaConfig::new()
+        .with_required(required)
+        .with_recovery_pepper(Arc::from(pepper));
+
+    if mfa_config.required() && mfa_config.recovery_pepper().is_none() {
+        return Err(anyhow!(
+            "MFA is required but recovery pepper is missing from OpenBao configuration"
+        ));
+    }
+
+    Ok(mfa_config)
+}
+
+/// Validate the mail key ring and capacity policy and share telemetry before starting mail I/O.
+async fn initialize_mail(
+    globals: &GlobalArgs,
+    pool: &sqlx::PgPool,
+    config: &mut AppConfig,
+) -> Result<(
+    Arc<email::payload::KeyRing>,
+    Arc<email::metrics::EmailMetrics>,
+)> {
+    let mail_keys = Arc::new(openbao::kv::read_mail_keys(globals, &config.kv.mount).await?);
+    config.auth.mail_writer = Some(config.email_delivery.writer(Arc::clone(&mail_keys)));
+    config.email_delivery.initialize(pool).await?;
+    let metrics = Arc::new(email::metrics::EmailMetrics::default());
+    config.auth.email_metrics = Some(Arc::clone(&metrics));
+    Ok((mail_keys, metrics))
 }
 
 /// The default deadlines, for tests that build the served router.

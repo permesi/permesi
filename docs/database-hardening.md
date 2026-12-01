@@ -9,7 +9,7 @@ bootstrap fail rather than accepting an expanded trust boundary.
 
 `00_init.sql` validates role attributes and memberships before granting authority.
 Administrator passes pin `search_path` to trusted catalogs, qualify helper calls and
-transfer ownership without executing application DDL/DML. Schemas, seeds and the
+transfer ownership without executing application DDL/DML. Schemas and the
 transactional verifier run through fresh connections authenticated as the service
 owner. `SET ROLE` or `SET SESSION AUTHORIZATION` from an administrator session would
 leave a restorable administrator identity and are not substitutes for this boundary.
@@ -70,32 +70,35 @@ parameterized retention/partition DDL. Scheduled jobs already run as `openbao_ge
 
 ## Rollout and HA
 
-Quiesce writers during the schema/privilege migration and apply the canonical
-bootstrap with an authorized bootstrap administrator and `ON_ERROR_STOP=1`.
-Ownership preflight, owner schema/grants and administrator post-verification use
-separate transactions. A failed owner phase can leave a committed safe ownership
-repair; resolve the failure and reapply, keeping writers quiesced throughout.
-Provide authentication for the administrator and both owner logins. Prefer the existing
-`cronmap` peer mapping while running as OS user `postgres` over the local socket, or a
-separately authorized PostgreSQL client-certificate mapping for remote maintenance.
-Positional reconnects reuse the administrator's certificate/key, so the server's
-`pg_ident` mapping must explicitly allow that certificate identity for both owner roles;
-separate owner certificates are not selected automatically.
-OpenBao rotates owner passwords, so a static password file becomes stale; do not reset
-those passwords with `ALTER ROLE` and break OpenBao's connection. Use peer/certificate
-authentication for the owner connections rather than maintaining stale owner-password
-files. If the administrator uses a protected libpq password file, unset `PGPASSWORD`:
-it overrides the password file for every reconnect. The local container
-uses its existing Unix-socket authentication. Never substitute a privileged session
-with `SET ROLE` to avoid an owner-login failure. See the existing maintenance mapping in
-[`cron_jobs.sql`](../db/sql/cron_jobs.sql).
-For the local development stack, `just db-bootstrap` reapplies bootstrap and the
-transactional verifier. Existing installations need the ownership and grant changes,
-not only a new service binary. Provision production OpenBao passwords beforehand as
-described in the database bootstrap documentation; the local defaults are for local
-development only. Stop rollout if ownership verification or the verifier fails.
-Remove the test-only `seed_test_client.sql` include from a production bootstrap,
-as described in the README; do not deploy the local development defaults unchanged.
+A fresh deployment runs the unchanged `db/sql/00_init.sql` as
+[SETUP.md](../SETUP.md#3-database-configuration-postgres-19) describes; the
+[database SQL README](../db/sql/README.md#bootstrapping) has the bootstrap rules. The script
+takes two distinct, nonempty owner passwords from `PERMESI_DB_OWNER_PASSWORD` and
+`GENESIS_DB_OWNER_PASSWORD` and rejects missing, empty, equal or placeholder values before
+it changes anything. It has no default password, loads no test data and creates no Genesis
+client. It reconnects to each service database first as the administrator and then as that
+database's owner. Those reconnects keep the administrator session's host, port and TLS
+settings, so a verified connection (`sslmode=verify-full` with a root certificate) stays
+verified, and each owner authenticates with its own password from a mode-0600 libpq passfile
+with entries for the administrator and both owners. Inherited libpq variables such as
+`PGPASSWORD` override that file, which is why the SETUP snippet clears them. Never
+substitute a privileged session with `SET ROLE` to avoid an owner-login failure.
+
+Ownership preflight, owner schema/grants and administrator post-verification use separate
+transactions. A failed owner phase can leave a committed safe ownership repair; resolve the
+failure and rerun with the original owner passwords, which a rerun uses and does not rotate.
+Reapplying the same bootstrap format is the supported boundary, and writers should be
+quiesced while it runs. Stop if ownership verification or the verifier fails. The bootstrap
+creates what is missing, never drops a database or role, and refuses an unsupported existing
+layout, such as an `email_outbox` that is not the current sealed-payload layout, instead of
+migrating it. Once OpenBao has rotated its root credentials it owns the owner passwords: do
+not change them with `ALTER ROLE`, and treat credential recovery on an existing cluster as a
+separate operator procedure that this document doesn't cover.
+
+The canonical bootstrap seeds no test client. Seeding is explicit and confined to
+disposable development or test databases. `just db-bootstrap` reapplies bootstrap and the
+transactional verifier with that stack's per-checkout owner passwords, then applies
+`seed_test_client.sql` as the Genesis owner. Production never applies that seed.
 
 All replicas inherit the same PostgreSQL runtime policy through their own OpenBao-issued
 credentials. No instance owns the shared tables, no authorization state moves into

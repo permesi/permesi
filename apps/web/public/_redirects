@@ -1,0 +1,5 @@
+# Cloudflare Pages redirects, the counterpart of the exact aliases in nginx.conf.
+# Mail links composed under the bundled /console prefix land on the public pages
+# that consume them; the browser carries the link fragment across the redirect.
+/console/verify-email /verify-email 308
+/console/reset-password /reset-password 308

@@ -17,7 +17,8 @@ pub struct PrivateDir(pub PathBuf);
 impl PrivateDir {
     /// Creates a fresh mode-0700 directory without reusing any prior run path.
     pub fn new() -> Result<Self> {
-        let path = std::env::temp_dir().join(format!("permesi-scenario-{}", Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("permesi-scenario-{}", Uuid::new_v4().simple()));
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&path)

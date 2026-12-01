@@ -8,6 +8,7 @@ node_modules/
 apps/web/dist/
 apps/web/dist-dev/
 apps/web/dist-build/
+/apps/web/dist-email-oidc/
 apps/web/assets/app.gen.css
 apps/web/node_modules/
 .envrc
@@ -27,6 +28,7 @@ __pycache__/
 /tests/tmp/
 .hypothesis/
 *.db
+/coverage.lcov
 
 # docs
 docs/book/

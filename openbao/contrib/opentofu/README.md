@@ -51,42 +51,45 @@ The first apply also moves the root passwords to write-only attributes. OpenBao 
    This module uses the API-compatible `hashicorp/vault` provider, which keeps its `vault_*` resource names and reads `VAULT_ADDR`/`VAULT_TOKEN` rather than the `BAO_*` variables of the `bao` CLI. The state encryption key provider reads `BAO_ADDR`/`BAO_TOKEN`. Use a real TLS certificate and keep TLS verification enabled. For private PKI, set `VAULT_CACERT` (or `VAULT_CAPATH`) instead of disabling verification.
 
 2. **Configure Variables**:
-   You can provide required variables in two ways:
+   You can provide required variables in two ways. Both examples below are generic, and neither is a step in the guarded production apply. That apply follows [SETUP.md](../../../SETUP.md#running-opentofu) directly and may pre-export only the nonsecret `TF_VAR_pki_*` inputs it allows:
 
    This module is security-sensitive. In production, keep OpenBao TLS verification enabled, use Postgres TLS (`database_sslmode = "verify-full"` or `"verify-ca"`) and ensure OpenBao trusts the database CA. For service authentication, AppRole SecretIDs are single-use with a 1-hour TTL (`secret_id_num_uses = 1`, `secret_id_ttl = 3600` in `approle.tf`), so ensure your automation can mint fresh SecretIDs (or tune `approle.tf` to match your rotation process).
 
    For PKI, set the issuing/CRL URLs to routable endpoints served by OpenBao. The defaults in `variables.tf` and `terraform.tfvars.example` are placeholders (`*.example.invalid`) and must be overridden for real deployments. The PKI hierarchy uses ECDSA P-256 by default to keep interoperability strong with HAProxy and Cloudflare. If you want to move to Ed25519 later, update the PKI key parameters in `openbao/contrib/opentofu/pki.tf` only after confirming downstream compatibility.
 
-   For the database secrets engine, OpenBao needs a dedicated Postgres "root" user per connection. Those users should be non-superuser roles with `LOGIN` + `CREATEROLE`, be able to terminate sessions during revocation (`pg_signal_backend`), and own the target database objects they grant privileges on. Local dev uses `db/sql/00_init.sql` to create `openbao_permesi` and `openbao_genesis` with these properties. The file ships with a `change-me` placeholder password; for production, edit it (or use it as a template) to set strong, unique passwords before running it as a superuser.
+   For the database secrets engine, OpenBao needs a dedicated Postgres "root" user per connection. Those users should be non-superuser roles with `LOGIN` + `CREATEROLE`, be able to terminate sessions during revocation (`pg_signal_backend`), and own the target database objects they grant privileges on. The unchanged `db/sql/00_init.sql` creates `openbao_permesi` and `openbao_genesis` with these properties, in development and in production alike. It ships no password: the administrator supplies two distinct, nonempty owner passwords through `PERMESI_DB_OWNER_PASSWORD` and `GENESIS_DB_OWNER_PASSWORD`, and the script rejects missing, equal or placeholder values. [SETUP.md](../../../SETUP.md#3-database-configuration-postgres-19) has the runnable invocation, and the [database SQL README](../../../db/sql/README.md#bootstrapping) has its rules. The same two values are this module's `permesi_database_password` and `genesis_database_password`: OpenBao has to log in with the credentials the bootstrap created, so the module has no password default of its own. Local dev follows the same contract. `just postgres` generates a random pair per checkout in an owner-only file beside the PostgreSQL data directory, and `just openbao-tofu-apply` passes it through a private temporary variable file that it removes on exit and redacts from its apply output. Dev data without that file is refused rather than migrated.
 
    This module uses a "runtime role" pattern: OpenBao-minted login roles only receive membership in a NOLOGIN role (`permesi_runtime` / `genesis_runtime`) which holds the database/schema/table grants. This keeps privileges centralized (one place to audit/change) and avoids short-lived users owning persistent database objects. Ensure the OpenBao root users can `GRANT` those runtime roles (by owning them or via `WITH ADMIN OPTION`).
 
-   **Option A: Environment Variables**
+   **Option A: Environment Variables (not for the guarded production apply)**
    Prefix any variable name with `TF_VAR_`:
    ```bash
    export TF_VAR_database_host="db.internal"
    # database_sslmode defaults to verify-full; OpenBao must trust the database CA.
    export TF_VAR_permesi_database_username="openbao_permesi"
-   export TF_VAR_permesi_database_password="change-me"
+   # The two owner passwords handed to 00_init.sql, from a protected environment.
+   export TF_VAR_permesi_database_password="$PERMESI_DB_OWNER_PASSWORD"
    export TF_VAR_genesis_database_username="openbao_genesis"
-   export TF_VAR_genesis_database_password="change-me"
+   export TF_VAR_genesis_database_password="$GENESIS_DB_OWNER_PASSWORD"
    ```
 
-   **Option B: `terraform.tfvars` file**
-   Create a file named `terraform.tfvars` (this file is ignored by git):
+   The passwords are ephemeral and write-only, so they never reach the state or a saved plan. Keep them out of command arguments, shell history and any committed file.
+
+   **Option B: `terraform.tfvars` file (local development only)**
+   Create a file named `terraform.tfvars` (this file is ignored by git) for a local run. It is separate from the guarded production workflow, never an alternative inside it: that snippet refuses to run while the file exists. It holds no passwords: pass those with `TF_VAR_*` as above.
    ```hcl
-   database_host     = "localhost"
+   database_host     = "db.internal"
    permesi_database_username = "openbao_permesi"
-   permesi_database_password = "change-me"
    genesis_database_username = "openbao_genesis"
-   genesis_database_password = "change-me"
-   # Local/dev only; for production use "verify-full" (or at least "verify-ca").
-   database_sslmode  = "disable"
+   # database_sslmode stays at its verify-full default. The local dev recipe sets
+   # "disable" for its plain-TCP container itself; never copy that into production.
    pki_root_issuing_certificates_url = "https://openbao.example.invalid/v1/pki-root/ca"
    pki_root_crl_distribution_points_url = "https://openbao.example.invalid/v1/pki-root/crl"
    pki_int_issuing_certificates_url = "https://openbao.example.invalid/v1/pki-int/ca"
    pki_int_crl_distribution_points_url = "https://openbao.example.invalid/v1/pki-int/crl"
    ```
+
+   **Precedence.** `TF_VAR_*` is the lowest-precedence input. `terraform.tfvars`, `*.auto.tfvars`, `-var`, `-var-file` and arguments injected through `TF_CLI_ARGS` or `TF_CLI_ARGS_apply` all override it, so a leftover file can silently replace `database_host` or weaken `database_sslmode`. The [SETUP.md apply snippet](../../../SETUP.md#running-opentofu) refuses to run when any of them, `TF_LOG*` or an inherited `TF_VAR_*` other than the nonsecret `TF_VAR_pki_*` settings is present, and it takes no variable file. A production setup therefore passes its reviewed PKI URLs as `TF_VAR_pki_*` environment variables instead of a local `terraform.tfvars`. `just openbao-tofu-apply` passes its own `-var-file`, which outranks local tfvars by design.
 
 3. **Initialize and Apply** (after creating the state key, see [State encryption](#state-encryption)):
    ```bash
@@ -350,6 +353,40 @@ WantedBy=multi-user.target
 For reboot safety, keep the bootstrap cert/key on persistent disk and rotate them before expiration at the same paths referenced by `client_cert` and `client_key` in the agent config. `reload = "true"` allows OpenBao Agent to pick up refreshed files, and `Restart=always` helps it recover after host restarts, but an expired bootstrap certificate will still block `auth/cert/login` until a valid replacement is written.
 
 In practice, automate bootstrap re-issuance (for example with a systemd timer), atomically replace the bootstrap files, and restart or reload the OpenBao Agent. This prevents outages when a VM reboots after the previous bootstrap certificate has expired.
+
+### 5. Provision the mail key ring and relay credentials
+
+Permesi won't start without the KV v2 record `email-outbox`, and it reads the record `smtp` only when `PERMESI_SMTP_CREDENTIAL_SOURCE=openbao`. OpenTofu creates neither. The module manages the read policy, not the contents, and a `vault_kv_secret_v2` resource would copy key material into state and saved plans. Don't add one. The bootstrap order is in [SETUP](../../../SETUP.md#c2-provision-the-mail-records), which runs this step after the OPAQUE seed.
+
+**Where the records live.** Both sit on the mount the service already uses for its configuration secret, `--openbao-kv-mount` (`PERMESI_OPENBAO_KV_MOUNT`, default `secret/permesi`), under the fixed names `email-outbox` and `smtp`. With the default mount the API paths are `secret/permesi/data/email-outbox` and `secret/permesi/data/smtp`. A different mount needs the same two policy paths rewritten for it.
+
+**What they contain.** `email-outbox` holds `active_kid`, a key id, and `keys`, an object from key id to the standard base64 encoding of exactly 32 random bytes. A ring has 1 to 32 keys. An id is 1 to 64 characters from letters, digits, `-` and `_`, and `active_kid` must be one of them. Permesi checks every key in the ring, not just the active one, so one bad entry refuses startup.
+
+```json
+{"active_kid": "2026-12", "keys": {"2026-12": "<base64 of 32 random bytes>"}}
+```
+
+`smtp` holds `username` and `password`, both strings that aren't blank and contain no control characters. Skip the record when the relay needs no login and leave the credential source at `none`.
+
+```json
+{"username": "<relay login>", "password": "<relay secret>"}
+```
+
+**Who can touch them.** The `permesi` policy gives the workload `read` on exactly those two data paths and nothing else on them: no list, metadata, create, update or delete. The `genesis` policy has no `secret/` path, so Genesis is denied. Writing, deleting, undeleting, metadata and mount administration belong to the core operator boundary, as they do for `admission-authority`. The checked in `permesi-operators` policy grants only `auth/token/lookup-self`, so it doesn't authorize these writes by itself. Use the credential your core boundary issues for KV administration, never the service's AppRole.
+
+**Supplying the values.** Pass each record as JSON on standard input with `bao kv put -mount=<mount> <name> -`, the form the `openbao-tofu-apply` dev recipe and `scripts/admission-authority` already use. Never give `key=value` arguments: they land in the process list and shell history. Don't route these values through `TF_VAR_*` or any OpenTofu variable file either. For a first write, add `-cas=0` so a concurrent or repeated run fails instead of replacing an existing record. The key ring follows the shape of the dev bootstrap, where the key travels only through the pipe:
+
+```bash
+openssl rand -base64 32 | jq -Rc '{active_kid:"2026-12",keys:{"2026-12":.}}' | bao kv put -mount=secret/permesi -cas=0 email-outbox - >/dev/null
+```
+
+For `smtp`, feed the same stdin form from your secret manager's output, or from a mode 0600 file outside the checkout that you delete right after the write, for example `bao kv put -mount=secret/permesi -cas=0 smtp - < "$SMTP_RECORD_FILE"`. Run these in a shell with tracing off and keep the output out of logs. To confirm a record exists, test only the exit status, as the dev bootstrap does: `bao kv get -mount=secret/permesi email-outbox >/dev/null`. Don't copy the `bao kv get secret/permesi/config` check from step 3, because it prints the secret.
+
+**Startup.** Nothing migrates and nothing is derived from older records. Permesi reads `smtp` first, before token renewal and the database pool, then reads `email-outbox` after the database connection and the `config` record, ahead of the mail writer, mail storage setup and the rest of the application state. A missing or malformed record stops startup with a redacted error, such as `outbox key read failed`, `invalid email key length`, `invalid email key ring size` or `invalid OpenBao SMTP credential record`. The relay is never contacted at startup, so an unreachable relay doesn't affect readiness. A database without the canonical mail layout is refused untouched with `unsupported email outbox layout: provision a fresh database`; provision it through SETUP.
+
+**Rotation.** New mail is sealed only under `active_kid`, and every key in the ring can open mail sealed earlier. The ring is read once per process, so every change needs a restart of every replica. A job sealed under a key id a replica doesn't hold is retried until it expires, never dropped. Rotate in this order. First, write a ring that adds the new key id and leaves `active_kid` alone, then restart all replicas. Second, write a ring that sets `active_kid` to the new id and still contains the previous key, then restart all replicas. Keep the previous key in the ring during that write and throughout the rolling restarts, because a replica that hasn't restarted yet still seals new mail under it. Third, only after every replica that can seal mail has switched to the new `active_kid`, have an authorized operator confirm that no pending outbox job references the previous key id. A job holds a key id only while it's pending, and the database clears it when the job is sent, cancelled or expires. A check made before every sealing replica has switched doesn't count. Fourth, remove the previous key only after that check, with a ring write that omits it, then restart all replicas. Don't infer the moment from a write time or a lifetime estimate. Destroying a key in use strands unexpired jobs and makes any backed up ciphertext under it permanently unreadable.
+
+A KV v2 write replaces the whole record, so every key you keep must be sent again. Carry the current ring forward through a pipe, never a terminal or a file in the checkout, and write with `-cas` set to the record's current version, the compare and set `scripts/admission-authority` uses, so an edit that raced yours fails. KV v2 also keeps earlier versions of the record, which still hold older key material, so apply your mount's version retention to match. To change the relay login, replace `smtp` the same way and restart the replicas.
 
 ## Tests
 `just openbao-tofu-test` runs `tofu fmt -check`, `tofu validate` and the plan-time assertions in `tests/pki.tftest.hcl`: PKI and cert-auth wiring, verified database TLS by default, write-only root passwords and the stored form of the auth quota paths. The test mocks both providers and initializes without a backend, so it needs no OpenBao server, token or state key; CI runs the same checks in the OpenTofu Module job.

@@ -1,47 +1,56 @@
 //! Verification email delivery with durable PostgreSQL leases and no secret-bearing logs.
 //!
-//! Flow Overview: outbox mode retains messages for explicit local inspection. SMTP
-//! workers claim one row and commit, send under a network deadline, then acknowledge
+//! Flow Overview: workers claim one row and commit, send under a network deadline, then acknowledge
 //! only their live claim. No network call holds a database lock or pool connection.
 //! Delivery is at least once across crashes; verification capabilities remain single-use.
+//! Relay observations and committed outbox transitions are recorded independently.
 
+mod compose;
 mod config;
+#[cfg(test)]
+pub(crate) mod fixtures;
+pub(crate) mod metrics;
+pub(crate) mod payload;
+pub(crate) mod producer;
 mod storage;
 #[cfg(test)]
 mod tests;
 mod transport;
 use anyhow::{Context, Result};
 pub use config::DeliveryConfig;
+use metrics::{EmailMetrics, Event};
+use payload::Purpose;
 use rand::RngExt;
 use sqlx::PgPool;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
+pub use transport::smoke::external_smtp_smoke;
+use transport::{Failure, RelayFailure};
 
 /// Secret-bearing outbox content has no Debug implementation and is never emitted to telemetry.
 pub(super) struct EmailMessage {
+    purpose: payload::Purpose,
     to_email: String,
-    template: String,
-    payload_json: String,
+    message_id: String,
+    link: String,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct EmailWorkerConfig {
     poll_interval: Duration,
     batch_size: usize,
-    max_attempts: u32,
     backoff_base: Duration,
     backoff_max: Duration,
 }
 
 impl EmailWorkerConfig {
     /// Default worker config: 5s poll interval, 10 messages per batch,
-    /// 5 max attempts, and 5s->5m exponential backoff with jitter.
+    /// uncapped retries, and 5s->5m exponential backoff with jitter.
     #[must_use]
     pub fn new() -> Self {
         Self {
             poll_interval: Duration::from_secs(5),
             batch_size: 10,
-            max_attempts: 5,
             backoff_base: Duration::from_secs(5),
             backoff_max: Duration::from_mins(5),
         }
@@ -56,12 +65,6 @@ impl EmailWorkerConfig {
     #[must_use]
     pub fn with_batch_size(mut self, batch_size: usize) -> Self {
         self.batch_size = batch_size;
-        self
-    }
-
-    #[must_use]
-    pub fn with_max_attempts(mut self, max_attempts: u32) -> Self {
-        self.max_attempts = max_attempts;
         self
     }
 
@@ -89,7 +92,6 @@ impl EmailWorkerConfig {
         } else {
             self.batch_size
         };
-        let max_attempts = self.max_attempts.max(1);
         let backoff_base = if self.backoff_base.is_zero() {
             Duration::from_secs(1)
         } else {
@@ -103,7 +105,6 @@ impl EmailWorkerConfig {
         Self {
             poll_interval,
             batch_size,
-            max_attempts,
             backoff_base,
             backoff_max,
         }
@@ -117,11 +118,6 @@ impl EmailWorkerConfig {
     #[must_use]
     pub fn batch_size(&self) -> usize {
         self.batch_size
-    }
-
-    #[must_use]
-    pub fn max_attempts(&self) -> u32 {
-        self.max_attempts
     }
 
     #[must_use]
@@ -141,66 +137,175 @@ impl Default for EmailWorkerConfig {
     }
 }
 
-/// Starts a worker only for configured SMTP; outbox mode leaves rows pending without delivery claims.
+/// Starts the sole SMTP worker; relay availability is independent of IAM readiness.
 pub(crate) fn spawn_outbox_worker(
     pool: PgPool,
     delivery: DeliveryConfig,
     config: EmailWorkerConfig,
+    keys: Arc<payload::KeyRing>,
+    metrics: Arc<EmailMetrics>,
     cancel: CancellationToken,
 ) -> Result<tokio::task::JoinHandle<()>> {
-    let sender = delivery
-        .smtp
-        .clone()
-        .map(transport::Sender::new)
-        .transpose()?;
+    let mut sender = transport::Sender::new(delivery.smtp.clone())?;
     Ok(tokio::spawn(async move {
-        let Some(sender) = sender else {
-            cancel.cancelled().await;
-            return;
+        let batch = Batch {
+            pool: &pool,
+            delivery: &delivery,
+            keys: &keys,
+            config: &config,
+            metrics: &metrics,
+            cancel: &cancel,
         };
-        loop {
-            if cancel.is_cancelled() {
-                break;
-            }
-            if process_outbox_batch(&pool, &sender, &delivery, &config, &cancel)
-                .await
-                .is_err()
-            {
-                tracing::error!("email outbox storage unavailable");
-            }
-            tokio::select! {
-                () = cancel.cancelled() => break,
-                () = tokio::time::sleep(config.poll_interval()) => {}
-            }
+        // Cancel at any await, dropping the active attempt and the idle owner. If an
+        // acknowledgement did not commit, the durable lease makes the same intent retryable.
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {}
+            () = async {
+                loop {
+                    let wait = match batch.process(&mut sender).await {
+                        Ok(Some(cooldown)) => cooldown.max(config.poll_interval()),
+                        Ok(None) => config.poll_interval(),
+                        Err(_) => {
+                            tracing::error!("email outbox storage unavailable");
+                            config.poll_interval()
+                        }
+                    };
+                    sender.wait(wait).await;
+                }
+            } => {}
         }
     }))
 }
 
-/// Delivers a bounded number of independently leased messages; network errors never enter SQL/logs.
-async fn process_outbox_batch(
-    pool: &PgPool,
-    sender: &transport::Sender,
-    delivery: &DeliveryConfig,
-    config: &EmailWorkerConfig,
-    cancel: &CancellationToken,
-) -> Result<()> {
-    for _ in 0..config.batch_size() {
-        if cancel.is_cancelled() {
-            break;
+/// Dependencies shared across the bounded batches of one worker.
+struct Batch<'a> {
+    pool: &'a PgPool,
+    delivery: &'a DeliveryConfig,
+    keys: &'a payload::KeyRing,
+    config: &'a EmailWorkerConfig,
+    metrics: &'a EmailMetrics,
+    cancel: &'a CancellationToken,
+}
+
+impl Batch<'_> {
+    /// Claim and process independently leased jobs without holding a database lock over SMTP.
+    async fn process(&self, sender: &mut transport::Sender) -> Result<Option<Duration>> {
+        self.metrics.heartbeat();
+        let expired = storage::maintain(self.pool, self.delivery).await?;
+        for (purpose, count) in [
+            (Purpose::Verification, expired.verification),
+            (Purpose::PasswordReset, expired.password_reset),
+        ] {
+            self.metrics.record(purpose, Event::Expired, count);
         }
-        let Some(claim) = storage::claim(pool, delivery, config).await? else {
-            break;
-        };
-        let sent = sender.send(&claim.message).await.is_ok();
-        tracing::info!(
-            outcome = if sent { "sent" } else { "delivery_failed" },
-            "email delivery attempt"
-        );
-        if !storage::complete(pool, delivery, config, &claim, sent).await? {
-            tracing::warn!("email delivery claim expired before acknowledgement");
+        for _ in 0..self.config.batch_size() {
+            if self.cancel.is_cancelled() {
+                break;
+            }
+            let Some(claim) = storage::claim(self.pool, self.delivery).await? else {
+                break;
+            };
+            let purpose = claim.identity.purpose;
+            if claim.recovered {
+                self.metrics.record(purpose, Event::LeaseRecovered, 1);
+            }
+            let message = self.compose(&claim);
+            match storage::preflight(self.pool, self.delivery, &claim).await? {
+                storage::Preflight::Ready => {}
+                storage::Preflight::NotReady => continue,
+                storage::Preflight::RetiredExpired => {
+                    self.metrics.record(purpose, Event::Expired, 1);
+                    continue;
+                }
+                storage::Preflight::RetiredCancelled => {
+                    self.metrics.record(purpose, Event::Cancelled, 1);
+                    continue;
+                }
+            }
+            if self.cancel.is_cancelled() {
+                break;
+            }
+            let result = match message {
+                Ok(mail) => sender
+                    .submit(mail, &claim, self.metrics)
+                    .await
+                    .map_err(Failure::from),
+                Err(reason) => {
+                    self.metrics.record(purpose, Event::LocalFailure, 1);
+                    tracing::warn!(
+                        job_id = %claim.identity.id, attempt_id = %claim.lease,
+                        outcome = %reason, "email local delivery failure"
+                    );
+                    Err(reason)
+                }
+            };
+            self.metrics.heartbeat();
+            self.complete(&claim, result).await?;
+            match result {
+                Err(
+                    Failure::Relay(
+                        RelayFailure::Operational | RelayFailure::Refused | RelayFailure::Ambiguous,
+                    )
+                    | Failure::MissingKey,
+                ) => return Ok(Some(Duration::from_secs(rand::rng().random_range(5..=60)))),
+                Ok(()) | Err(Failure::Relay(RelayFailure::Transient) | Failure::Quarantine) => {}
+            }
         }
+        Ok(None)
     }
-    Ok(())
+
+    /// Decode authenticated metadata once; unreadable work never reaches the relay.
+    fn compose(&self, claim: &storage::Claim) -> Result<lettre::Message, Failure> {
+        if !self.keys.contains(&claim.kid) {
+            return Err(Failure::MissingKey);
+        }
+        self.keys
+            .open(&claim.identity, &claim.kid, &claim.sealed)
+            .and_then(|link| {
+                compose::render(
+                    &self.delivery.smtp.from,
+                    &EmailMessage {
+                        purpose: claim.identity.purpose,
+                        to_email: claim.identity.recipient.clone(),
+                        message_id: claim.identity.message_id.clone(),
+                        link,
+                    },
+                )
+            })
+            .map_err(|_| Failure::Quarantine)
+    }
+
+    /// Report only a confirmed live-lease CAS as a durable effect.
+    async fn complete(&self, claim: &storage::Claim, result: Result<(), Failure>) -> Result<()> {
+        let updated =
+            match storage::complete(self.pool, self.delivery, self.config, claim, result).await {
+                Ok(updated) => updated,
+                Err(error) => {
+                    tracing::warn!(job_id = %claim.identity.id, attempt_id = %claim.lease,
+                    outcome = "ack_unconfirmed", "email outbox acknowledgement");
+                    return Err(error);
+                }
+            };
+        if !updated {
+            tracing::warn!(job_id = %claim.identity.id, attempt_id = %claim.lease,
+                outcome = "claim_no_longer_live", "email outbox acknowledgement");
+            return Ok(());
+        }
+        let purpose = claim.identity.purpose;
+        match result {
+            Ok(()) => {
+                self.metrics.record(purpose, Event::DurableAccepted, 1);
+                tracing::info!(job_id = %claim.identity.id, attempt_id = %claim.lease,
+                    outcome = "smtp_accepted", "email outbox acknowledgement");
+            }
+            Err(Failure::Quarantine) => {}
+            Err(Failure::Relay(_) | Failure::MissingKey) => {
+                self.metrics.record(purpose, Event::RetryScheduled, 1);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Bounds each complete SQL phase including acquisition, lock waits and commit.
@@ -231,5 +336,5 @@ fn jitter_delay(delay: Duration) -> Duration {
     }
     let half = delay_ms / 2;
     let jitter = rand::rng().random_range(0..=half);
-    Duration::from_millis(half + jitter)
+    Duration::from_millis((half + jitter).max(1000))
 }

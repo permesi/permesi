@@ -8,7 +8,7 @@
 //! No submitted URL, code, cookie, nonce, SQL error, or authorization context is logged.
 
 use super::auth::{
-    AuthState, RateLimitAction, SessionKind, extract_client_ip, hash_session_token,
+    AuthConfig, AuthState, RateLimitAction, SessionKind, extract_client_ip, hash_session_token,
     session::{authenticate_session, extract_session_token},
 };
 use crate::oauth::{
@@ -330,11 +330,11 @@ async fn advance(
         Ok(Outcome::Login {
             request_id,
             expires_at,
-        }) => redirect_response(&format!(
-            "{}/login?oauth_request={request_id}&oauth_expires={}",
-            auth.config().frontend_base_url().trim_end_matches('/'),
-            expires_at.to_jiff().as_millisecond()
-        )),
+        }) => login_redirect(
+            auth.config(),
+            request_id,
+            expires_at.to_jiff().as_millisecond(),
+        ),
         Ok(Outcome::Consent {
             request_id,
             csrf,
@@ -399,6 +399,14 @@ fn error_response(error: Error, issuer: Option<&str>) -> Response {
         ),
         _ => direct_invalid(),
     }
+}
+
+/// Send the pending authorization to the configured frontend origin, never the mail path.
+fn login_redirect(auth: &AuthConfig, request_id: Uuid, expires_ms: i64) -> Response {
+    redirect_response(&format!(
+        "{}/login?oauth_request={request_id}&oauth_expires={expires_ms}",
+        auth.frontend_origin()
+    ))
 }
 
 /// Builds response parameters without parsing/reserializing the original redirect URI.
@@ -544,3 +552,23 @@ fn secured(mut response: Response) -> Response {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod frontend_tests {
+    use super::*;
+
+    #[test]
+    fn authorize_frontend_login_location_ignores_mail_prefix() {
+        let auth = AuthConfig::new("https://frontend.test:8443/console".to_owned());
+        let request_id = Uuid::nil();
+        let response = login_redirect(&auth, request_id, 100);
+
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            response.headers().get(LOCATION),
+            Some(&HeaderValue::from_static(
+                "https://frontend.test:8443/login?oauth_request=00000000-0000-0000-0000-000000000000&oauth_expires=100",
+            ))
+        );
+    }
+}

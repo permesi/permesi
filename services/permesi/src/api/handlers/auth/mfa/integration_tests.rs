@@ -1247,10 +1247,15 @@ async fn mfa_totp_completion_revokes_other_bootstraps_and_pending_enrollment() -
 /// Real recovery proof revokes full, challenge and previous bootstrap authority in one commit.
 #[tokio::test]
 async fn mfa_recovery_revokes_all_previous_sessions_and_consumes_its_code() -> Result<()> {
-    let Some(ctx) = TestContext::with_capacity(1).await? else {
-        return Ok(());
-    };
+    let ctx = TestContext::with_capacity(1)
+        .await?
+        .context("recovery revocation requires PostgreSQL and OpenBao")?;
     let user = insert_active_user(&ctx.pool, "recovery@example.com").await?;
+    sqlx::query("UPDATE users SET email_verified_at=now() WHERE id=$1")
+        .bind(user)
+        .execute(&ctx.pool)
+        .await?;
+    let reset = crate::api::email::fixtures::pending_reset(&ctx.pool, user).await?;
     let auth = auth_state();
     let batch = super::recovery::RecoveryCodeBatch::generate(
         auth.mfa().recovery_pepper().context("pepper")?,
@@ -1300,6 +1305,7 @@ async fn mfa_recovery_revokes_all_previous_sessions_and_consumes_its_code() -> R
     );
     let row: (i64,i64,i64,i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM user_sessions WHERE user_id=$1),(SELECT COUNT(*) FROM user_mfa_challenge_sessions WHERE user_id=$1),(SELECT COUNT(*) FROM user_mfa_bootstrap_sessions WHERE user_id=$1),(SELECT COUNT(*) FROM user_mfa_recovery_codes WHERE user_id=$1 AND used_at IS NOT NULL)").bind(user).fetch_one(&ctx.pool).await?;
     assert_eq!(row, (0, 0, 1, 1));
+    crate::api::email::fixtures::assert_reset_retired(&ctx.pool, reset).await?;
     assert_eq!(
         super::storage::load_mfa_state(&ctx.pool, user)
             .await?

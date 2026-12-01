@@ -12,6 +12,7 @@ mod mfa;
 mod not_found;
 mod oauth;
 mod orgs;
+mod password_reset;
 mod signup;
 mod users;
 mod verify_email;
@@ -27,6 +28,7 @@ pub(crate) use not_found::{NotFoundContent, NotFoundPage};
 use oauth::{ClientDetailPage, ClientsPage, OAuthOverviewPage, ScopesPage};
 use orgs::application::{ApplicationLayout, ApplicationOverviewPage, EnvironmentDetailPage};
 pub(crate) use orgs::{OrgDetailPage, OrgsListPage, ProjectDetailPage};
+pub(crate) use password_reset::{ForgotPasswordPage, ResetPasswordPage};
 pub(crate) use signup::SignUpPage;
 pub(crate) use users::{UserDetailPage, UsersListPage};
 pub(crate) use verify_email::VerifyEmailPage;
@@ -48,6 +50,8 @@ pub mod paths {
     pub const LOGIN: &str = "/login";
     pub const SIGNUP: &str = "/signup";
     pub const VERIFY_EMAIL: &str = "/verify-email";
+    pub const FORGOT_PASSWORD: &str = "/forgot-password";
+    pub const RESET_PASSWORD: &str = "/reset-password";
     pub const HEALTH: &str = "/health";
 
     // Protected routes under /console prefix
@@ -92,6 +96,8 @@ pub fn AppRoutes() -> impl IntoView {
                 <Route path=path!("login") view=LoginPage />
                 <Route path=path!("signup") view=SignUpPage />
                 <Route path=path!("verify-email") view=VerifyEmailPage />
+                <Route path=path!("forgot-password") view=ForgotPasswordPage />
+                <Route path=path!("reset-password") view=ResetPasswordPage />
             </ParentRoute>
 
             // Protected routes (gated by AuthLayout)

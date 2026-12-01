@@ -45,6 +45,20 @@ async fn owner_lacks_role(admin: &mut PgConnection, role: &str) -> Result<()> {
 async fn genesis_runtime_appends_partitioned_receipts_without_maintenance_authority() -> Result<()>
 {
     let (postgres, _) = database().await?;
+    let (_, genesis_password) = postgres.bootstrap_owner_passwords();
+    let mut owner = PgConnection::connect_with(
+        &PgConnectOptions::new()
+            .host("127.0.0.1")
+            .port(postgres.host_port())
+            .database("genesis")
+            .username("openbao_genesis")
+            .password(genesis_password),
+    )
+    .await?;
+    sqlx::raw_sql(include_str!("../../../db/sql/seed_test_client.sql"))
+        .execute(&mut owner)
+        .await?;
+    owner.close().await?;
     let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("genesis")).await?;
     // Receipts minted before the first rollover sit in the default partition:
     // one from today, one past retention. The rollover used to abort on the
@@ -300,18 +314,13 @@ async fn bootstrap_rejects_privileged_runtime_roles_and_foreign_objects() -> Res
 #[tokio::test]
 async fn bootstrap_reapplication_never_executes_owner_code_as_administrator() -> Result<()> {
     let (postgres, mut admin) = database().await?;
-    let password = Uuid::new_v4().simple().to_string();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "ALTER ROLE openbao_permesi PASSWORD '{password}'"
-    )))
-    .execute(&mut admin)
-    .await?;
+    let (password, _) = postgres.bootstrap_owner_passwords();
     let options = PgConnectOptions::new()
         .host("127.0.0.1")
         .port(postgres.host_port())
         .database("permesi")
         .username("openbao_permesi")
-        .password(&password);
+        .password(password);
     let mut owner = PgConnection::connect_with(&options).await?;
     sqlx::raw_sql("CREATE TABLE public.bootstrap_identity_probe(actor NAME NOT NULL);
         CREATE FUNCTION public.pg_advisory_xact_lock(INTEGER) RETURNS VOID LANGUAGE plpgsql AS $$

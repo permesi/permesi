@@ -30,42 +30,75 @@ Permesi requires a Postgres 19 instance. You can find the initialization and ser
 
 PostgreSQL 19 warns at login when a role's password expires within `password_expiration_warning_threshold` (7 days by default). OpenBao creates the services' database users with a `VALID UNTIL` only hours ahead, so every new pooled connection would log that warning. Set `password_expiration_warning_threshold = 0` in `postgresql.conf` on servers the services connect to with password authentication.
 
-1.  **Create OpenBao database roles**: `db/sql/00_init.sql` creates the databases (`permesi`, `genesis`), the OpenBao root DB roles (`openbao_permesi`, `openbao_genesis`), and the runtime roles used for dynamic creds (`permesi_runtime`, `genesis_runtime`). It also applies the service schemas and the test seed client.
+1.  **Bootstrap the databases and roles**: `db/sql/00_init.sql` is the only production entrypoint, and you run it unchanged. It creates the `genesis` and `permesi` databases, the OpenBao root roles (`openbao_permesi`, `openbao_genesis`) and the runtime roles (`permesi_runtime`, `genesis_runtime`), then applies both service schemas and the permission verifier itself, so there are no separate schema scripts to run. It loads no test data, and Genesis has no client afterwards. There's no default password either: the two owner passwords come from `PERMESI_DB_OWNER_PASSWORD` and `GENESIS_DB_OWNER_PASSWORD`, and the script rejects missing, empty, equal or placeholder values before it changes anything. The [database SQL README](db/sql/README.md#bootstrapping) covers the ownership checks and rerun rules.
 
-    This file ships with a `change-me` placeholder password. For production, edit the passwords
-    and remove the `seed_test_client.sql` include (or use the file as a template for your own
-    bootstrap SQL), then run:
+    The script reconnects to each service database over the same TCP connection settings, first as the administrator and then as that database's owner. libpq therefore needs a mode-0600 passfile with three entries: the administrator, `openbao_permesi` on `permesi` and `openbao_genesis` on `genesis`. The snippet below builds that file inside a Bash subshell, points libpq at it alone, runs the bootstrap and deletes only its own temporary directory on exit, failure, hangup, interrupt or termination. The administrator password never leaves that subshell and nothing is left to clean up.
 
-    ```sh
-    psql "postgres://<admin>@<host>:5432/postgres" -v ON_ERROR_STOP=1 -f db/sql/00_init.sql
+    Start by putting the two owner passwords in your shell. Generate them explicitly here, or inject them from your secret manager so they reach the environment without appearing on a command line. Switch shell tracing off first (or use a shell that never traces), because a traced assignment prints its value:
+
+    ```bash
+    set +x
+    PERMESI_DB_OWNER_PASSWORD=$(openssl rand -hex 32)
+    GENESIS_DB_OWNER_PASSWORD=$(openssl rand -hex 32)
     ```
 
-2.  **Load service schemas** (only if you did not run `db/sql/00_init.sql`):
+    Store the pair in your secret manager (through stdin, never as an argument and never echoed). Section 4 needs the same two values, and a rerun needs the originals. The snippet refuses to start without them. Then run it from the repository root, after editing the first line for your server:
 
-    ```sh
-    psql "$GENESIS_DSN" -v ON_ERROR_STOP=1 -f db/sql/01_genesis.sql
-    psql "$PERMESI_DSN" -v ON_ERROR_STOP=1 -f db/sql/02_permesi.sql
+    ```bash
+    DB_HOST=db.internal DB_PORT=5432 DB_CA=/etc/permesi/db-ca.pem DB_ADMIN=postgres
+    (
+      set +x -eu
+      umask 077
+      for v in $(compgen -v PG); do unset "$v"; done
+      export PGHOST=$DB_HOST PGPORT=$DB_PORT PGSSLMODE=verify-full PGSSLROOTCERT=$DB_CA PGCONNECT_TIMEOUT=10
+      : "${PERMESI_DB_OWNER_PASSWORD:?set both owner passwords first}"
+      : "${GENESIS_DB_OWNER_PASSWORD:?set both owner passwords first}"
+      export PERMESI_DB_OWNER_PASSWORD GENESIS_DB_OWNER_PASSWORD
+      [ -f db/sql/00_init.sql ] || { echo 'run this from the repository root' >&2; exit 2; }
+      entry() {
+        local out= x
+        for x in "$@"; do
+          case $x in '' | *$'\n'* | *$'\r'*) echo 'empty or multi-line passfile field' >&2; exit 2 ;; esac
+          x=${x//\\/\\\\}; out+=${out:+:}${x//:/\\:}
+        done
+        printf '%s\n' "$out"
+      }
+      d=
+      trap '[ -z "$d" ] || rm -rf -- "$d"' EXIT
+      trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+      unset ADMIN_PW
+      IFS= read -rsp 'Administrator password: ' ADMIN_PW; echo >&2
+      d=$(mktemp -d)
+      export PGPASSFILE=$d/pgpass
+      {
+        entry "$PGHOST" "$PGPORT" '*' "$DB_ADMIN" "$ADMIN_PW"
+        entry "$PGHOST" "$PGPORT" permesi openbao_permesi "$PERMESI_DB_OWNER_PASSWORD"
+        entry "$PGHOST" "$PGPORT" genesis openbao_genesis "$GENESIS_DB_OWNER_PASSWORD"
+      } > "$PGPASSFILE"
+      unset ADMIN_PW
+      psql -X --no-password -U "$DB_ADMIN" -d postgres -f db/sql/00_init.sql
+    )
+    status=$?; [ "$status" -eq 0 ] && echo 'bootstrap finished' || { echo "bootstrap FAILED with status $status, see the error above" >&2; false; }
     ```
 
-    The Genesis schema can optionally seed a test-only client. To enable it, apply
-    `db/sql/seed_test_client.sql` after the schema.
+    The snippet switches tracing off before it touches a secret and unsets `ADMIN_PW` before reading it, so neither a traced shell nor an exported variable of that name can expose or pass on the administrator password. It also clears every inherited `PG*` variable first, because libpq prefers an ambient `PGPASSWORD`, service file, host or SSL setting over the passfile and the `verify-full` check. It escapes `:` and `\` in each passfile field and rejects an empty field or one containing a carriage return or line feed. Any failure exits the subshell nonzero, prints `bootstrap FAILED` with that status and leaves the last command failing. The status is read after the subshell, not through `&&`, because `set -e` is ignored inside a subshell that is part of an `&&` list. The SQL itself rejects a missing, empty, equal or placeholder owner password before it changes anything. The bootstrap creates what's missing, never drops a database or role, and refuses an unsupported existing layout instead of migrating it. A rerun against the same cluster needs the original owner values and doesn't rotate them. This is the procedure for a fresh cluster: once OpenBao has rotated its root credentials (`rotate-root`, see section 4) it owns those passwords, and changing or recovering the credentials of an existing production cluster is a separate, reviewed operation that this guide doesn't cover. The administrator commands in the steps below prompt for the administrator password themselves.
 
-3.  **Connectivity**: Ensure the services can reach the DB via a standard DSN:
+2.  **Connectivity**: Ensure the services can reach the DB via a standard DSN:
     `postgres://<user>:<pass>@<host>:<port>/permesi`
 
-4.  **Load pg_cron jobs** (see the pg_cron setup section below):
+3.  **Load pg_cron jobs** (see the pg_cron setup section below):
 
     ```sh
     psql "postgres://<admin>@<host>:5432/postgres" -v ON_ERROR_STOP=1 -f db/sql/cron_jobs.sql
     ```
 
-5.  **Verify the setup**:
+4.  **Verify the setup**:
 
     ```sh
     psql "postgres://<admin>@<host>:5432/postgres" -v ON_ERROR_STOP=1 -f db/sql/check.sql
     ```
 
-6.  **Verify OpenBao DB connectivity** (after OpenTofu applies):
+5.  **Verify OpenBao DB connectivity** (after OpenTofu applies):
 
     ```sh
     export BAO_ADDR="https://openbao.example.com:8200"
@@ -114,13 +147,9 @@ cron.database_name = 'postgres'
 sudo systemctl restart postgresql
 ```
 
-4. Ensure the maintenance functions exist (run after schemas are loaded). The Genesis schema
-   already includes `db/sql/partitioning.sql`; only run it separately if you opted out of the
-   include:
-
-```sh
-psql "$GENESIS_DSN" -v ON_ERROR_STOP=1 -f db/sql/partitioning.sql
-```
+4. The bootstrap already loaded the maintenance functions (`partitioning.sql` through the
+   Genesis schema and `cleanup_expired_tokens()` through the Permesi schema), so there's
+   nothing to run before registering the jobs.
 
 5. Register cron jobs from the `postgres` database:
 
@@ -160,7 +189,38 @@ export BAO_ADDR="$VAULT_ADDR" BAO_TOKEN="$VAULT_TOKEN"
 bao secrets enable -path=transit/opentofu transit
 bao write -f transit/opentofu/keys/permesi-state type=aes256-gcm96
 tofu init -lockfile=readonly
-tofu apply
+```
+
+The apply takes the database target, `database_sslmode` and the two owner passwords from `TF_VAR_*`, which is the lowest-precedence input. A `terraform.tfvars` or `*.auto.tfvars` file, a `-var` or `-var-file` argument, or arguments injected through `TF_CLI_ARGS` and `TF_CLI_ARGS_apply` all outrank it, and a stray one could silently replace the host or move `database_sslmode` away from `verify-full`. The snippet therefore refuses to run if any of those files or variables is present, and it refuses `TF_LOG*` too, because debug logging can capture provider traffic. It reserves every database input for itself: any inherited `TF_VAR_*` is refused, except the nonsecret `TF_VAR_pki_*` settings. The module's PKI URLs default to `*.example.invalid` placeholders, so for a real deployment export `TF_VAR_pki_root_issuing_certificates_url`, `TF_VAR_pki_root_crl_distribution_points_url`, `TF_VAR_pki_int_issuing_certificates_url` and `TF_VAR_pki_int_crl_distribution_points_url` with your reviewed values (and any other `pki_*` input you need to change) before running it. This path takes no variable file, because a file would outrank everything the snippet protects. The snippet switches tracing off first and exports the passwords only inside its own subshell. It reads `DB_HOST` and `DB_PORT` from the shell where you ran section 3 and refuses to run if either is unset or empty; it never sets them itself.
+
+```bash
+(
+  set +x -eu
+  for v in $(compgen -e); do
+    case $v in
+      TF_VAR_pki_*) ;;
+      TF_CLI_ARGS* | TF_LOG* | TF_VAR_*) echo "unset $v first: it can override the reviewed inputs" >&2; exit 2 ;;
+    esac
+  done
+  for f in terraform.tfvars terraform.tfvars.json *.auto.tfvars *.auto.tfvars.json; do
+    [ ! -e "$f" ] || { echo "move $f away: it outranks the TF_VAR_* inputs" >&2; exit 2; }
+  done
+  : "${DB_HOST:?set DB_HOST and DB_PORT as in section 3 first}"
+  : "${DB_PORT:?set DB_HOST and DB_PORT as in section 3 first}"
+  : "${PERMESI_DB_OWNER_PASSWORD:?set both owner passwords first}"
+  : "${GENESIS_DB_OWNER_PASSWORD:?set both owner passwords first}"
+  export TF_VAR_database_host=$DB_HOST TF_VAR_database_port=$DB_PORT TF_VAR_database_sslmode=verify-full
+  export TF_VAR_permesi_database_password=$PERMESI_DB_OWNER_PASSWORD
+  export TF_VAR_genesis_database_password=$GENESIS_DB_OWNER_PASSWORD
+  tofu apply
+)
+status=$?; [ "$status" -eq 0 ] && echo 'apply finished' || { echo "apply FAILED or was refused with status $status, see the error above" >&2; false; }
+```
+
+OpenBao must trust the database CA for `verify-full`. The passwords are the very pair `00_init.sql` used, so OpenBao can log in as `openbao_permesi` and `openbao_genesis`. They reach OpenBao but never the state or a saved plan. After the first apply, rotate them with `bao write -f database/rotate-root/permesi` and `.../genesis`, then drop them from your shell:
+
+```bash
+unset PERMESI_DB_OWNER_PASSWORD GENESIS_DB_OWNER_PASSWORD
 ```
 
 The provider lock file is committed, so `-lockfile=readonly` installs exactly the reviewed provider builds. Losing the Transit key makes the state unreadable; it is backed up with OpenBao itself, and the module's [README](openbao/contrib/opentofu/README.md#state-encryption) covers recovery, other key providers and migrating an existing Terraform state.
@@ -341,6 +401,32 @@ $ PEPPER=$(openssl rand -base64 32)
 $ bao kv put secret/permesi/config opaque_server_seed="$SEED" mfa_recovery_pepper="$PEPPER"
 ```
 
+### C2. Provision the mail records
+Permesi won't start without the KV v2 record `email-outbox`, which holds its mail key ring.
+It also reads the record `smtp`, the relay login, when
+`PERMESI_SMTP_CREDENTIAL_SOURCE=openbao`. Neither record comes from OpenTofu and neither
+appears in this recipe's snippets, so create them by hand after the OPAQUE seed and before
+the first start of Permesi.
+
+Three things have to be in place first. The KV v2 mount from section A must exist, because
+both records live on it. The credential you write with must be your core operator
+boundary's KV administration credential, not the service's AppRole, since the `permesi`
+policy from section D can only read these records. And the database must be freshly
+provisioned from section 3, because Permesi refuses one without the canonical mail layout.
+The section D policies already carry the read grants for both records, so applying them
+before or after this step makes no difference.
+
+The record shapes, the stdin and create-only write forms, the startup errors and the
+staged key rotation (add the new key, activate it, confirm that no pending job needs the
+old one, then remove it) are in the
+[OpenTofu README](openbao/contrib/opentofu/README.md#5-provision-the-mail-key-ring-and-relay-credentials).
+Follow it for the writes, and keep key material out of command arguments, shell history
+and OpenTofu variables.
+
+For a separately authorized one-message check of an external relay, see the
+[operator SMTP smoke](docs/smtp-external-smoke.md). It sends one synthetic message and
+reports relay acceptance, not inbox delivery. Do not run it in ordinary QA.
+
 ### D. Define Service Policies
 The policies are the files the OpenTofu module applies. Write them from the repository
 instead of copying their contents, so a manual install cannot drift from what the
@@ -449,6 +535,60 @@ The frontend is a static bundle that runs entirely in the browser. You can deplo
 3.  **Configure**: The frontend reads runtime overrides from `config.js` in the extracted folder.
     - Set `api_base_url` and `token_base_url` to your public endpoints.
 4.  **Serve**: Configure your web server to serve the directory. Ensure it handles Single Page Application (SPA) routing by redirecting unknown paths to `index.html`.
+
+### Mail links and the front door
+
+`PERMESI_FRONTEND_BASE_URL` does two separate jobs. Its origin part is the trusted frontend origin for CORS and the OAuth and WebAuthn checks. The optional path after it is only the public mail base that Permesi puts in front of `/verify-email` and `/reset-password` when it composes a link. Adding a prefix to mail links never changes the OAuth origin.
+
+Write the origin as a canonical HTTPS origin, exactly as Permesi serializes it: `https://`, a lowercase host, no userinfo, no default `:443`, and no path in the origin part. The prefix is a run of slash-separated segments with no trailing slash. Each segment is nonempty and uses only letters, digits and `-._~`, and a segment that is just `.` or `..` is rejected.
+
+Both links carry the one-time token in the URL fragment, for example `https://permesi.example.com/console/verify-email#token=...`. With no prefix (`https://permesi.example.com`) the links already point at the pages, and you need no redirect. The bundled prefix is `/console`, and a link under it needs a fixed alias on your front door. A browser keeps the original fragment across a redirect whose `Location` carries none (RFC 9110, section 10.2.2), so the browser doesn't send the fragment in the navigation or redirect HTTP requests, and the page sends the token to the API when the user takes the verification or reset action.
+
+Add exactly these two aliases, each a fixed same-origin 308 to the page, and nothing broader. A target never uses the request host, scheme, query or token.
+
+The shipped OCI image (`apps/web/nginx.conf`) already contains:
+
+```nginx
+location = /console/verify-email {
+    absolute_redirect off;
+    return 308 /verify-email;
+}
+
+location = /console/reset-password {
+    absolute_redirect off;
+    return 308 /reset-password;
+}
+```
+
+The Cloudflare Pages bundle (`apps/web/public/_redirects`) already contains:
+
+```
+/console/verify-email /verify-email 308
+/console/reset-password /reset-password 308
+```
+
+For a custom prefix such as `https://permesi.example.com/mail/a`, write the same pair with your prefix and keep each rule an exact match: `location = /mail/a/verify-email` and `location = /mail/a/reset-password` in nginx, or `/mail/a/verify-email /verify-email 308` and `/mail/a/reset-password /reset-password 308` in a Pages `_redirects` file. The allowed prefix characters hold no wildcard or placeholder syntax for either format. Don't use a prefix wildcard, a regular expression or a catch-all for this: a path like `/mail/a/verify-email/` or `/mail/a/verify-emailx` must not gain an alias. The shipped nginx comment says its `return` drops the query. Nothing here shows how Pages treats a query, and a mail link has none, so don't depend on either.
+
+The check below sends a few HEAD requests to your own front door. It needs no token or mailbox and doesn't follow redirects. Set `FRONT_DOOR` to your canonical HTTPS origin and `MAIL_PREFIX` to your prefix. `-q` must be curl's first argument, so a stray `.curlrc` can't change the result. If your front door uses a private CA that your system doesn't trust, add `--cacert` with that CA file and nothing else. Never add `--insecure`. The subshell stops with curl's own error if a transfer fails, so a failed request can't pass as an empty result.
+
+```bash
+(
+  set -eu
+  FRONT_DOOR=https://permesi.example.com
+  MAIL_PREFIX=/console
+  for path in /verify-email /reset-password /verify-email/ /reset-password/ /verify-emailx /reset-passwordx; do
+    url="$FRONT_DOOR$MAIL_PREFIX$path"
+    headers=$(curl -q --silent --show-error --head "$url")
+    printf '== %s\n%s\n' "$url" "$(printf '%s\n' "$headers" | tr -d '\r' | grep -iE '^(HTTP/|location:)' || true)"
+  done
+)
+```
+
+For the first two paths, expect status `308` and a `Location` that points at the fixed page. With the shipped nginx rules the header is exactly the relative path `/verify-email` or `/reset-password`. For a Pages deployment the file sets fixed same-origin path targets, and this guide doesn't assert the exact wire form. Accept a `Location` that is root-relative, meaning it begins with a single `/`, or an absolute URL on your own HTTPS origin, whose path is the correct fixed target, and that carries no token and no fragment. Reject one that begins with `//`, one on another origin, and one with a fragment. For the other four paths, expect no 308 whose `Location` is one of those two pages. Judge anything else on those nearby URLs yourself, because this guide doesn't predict how each front door answers them. A `Location` on another origin, or one that repeats a path or query from the request, means a rule is broader than the pair above.
+
+### Chart follow-up
+
+The Helm chart lives in its own repository, and nothing here asks for a chart change now. When the chart is next revised, it should assume only a fresh database (no old-schema migration and no cleanup job) and require explicit SMTP settings with verified TLS, `implicit` or `starttls`, plus a CA file only when a private relay needs one. It should never enable the local plaintext opt-in. An aligned chart keeps the non-mail grants that the `permesi` policy from section D requires and needs exact read on `secret/permesi/data/email-outbox`, plus exact read on `secret/permesi/data/smtp` only for OpenBao-backed SMTP authentication (`PERMESI_SMTP_CREDENTIAL_SOURCE` is `openbao`). The checked-in `permesi-policy.hcl` already grants both reads, `smtp` unconditionally, so this asks for no policy change. Neither path is a wildcard on the KV mount. Password reset stays off unless an operator sets `PERMESI_PASSWORD_RESET_ENABLED`. Email metrics stay off unless `PERMESI_EMAIL_METRICS_ADDR` is set, and that socket binds to loopback, so how a chart exposes it to a scraper is a chart decision that must keep it private. Readiness stays as it is today: a relay outage doesn't make a replica unready. This guide proposes no chart value names.
 
 ---
 

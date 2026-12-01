@@ -173,12 +173,14 @@ mod tests {
     }
 
     #[test]
-    fn init_sql_includes_schemas_and_seed() -> Result<()> {
+    /// Protects the shipped bootstrap's schema includes and opt-in-only test seed.
+    fn init_sql_includes_schemas_without_test_seed() -> Result<()> {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../db/sql/00_init.sql");
         let canonical = canonical_sql(&path)?;
         assert_contains_include(&path, &canonical, r"\ir01_genesis.sql")?;
         assert_contains_include(&path, &canonical, r"\ir02_permesi.sql")?;
-        assert_contains_include(&path, &canonical, r"\irseed_test_client.sql")
+        assert_not_contains(&path, &canonical, "seed_test_client.sql")?;
+        assert_no_seed_client(&path, &canonical)
     }
 
     #[test]

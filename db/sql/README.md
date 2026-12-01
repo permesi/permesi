@@ -13,6 +13,22 @@
 - `check.sql` — post-bootstrap verification (run against `postgres`).
 - `reset_all.sql` — destructive reset for dev/test (run against `postgres`).
 
+Run the shipped `00_init.sql` with PostgreSQL 19 `psql` as the cluster
+administrator, starting in the `postgres` maintenance database, using the invocation in
+[SETUP.md](../../SETUP.md#3-database-configuration-postgres-19). Supply distinct,
+nonempty passwords for `openbao_permesi` and `openbao_genesis` through
+`PERMESI_DB_OWNER_PASSWORD` and `GENESIS_DB_OWNER_PASSWORD` in a protected
+process environment; the former bootstrap placeholder is rejected. Use a
+mode-0600 libpq passfile (`PGPASSFILE`) with entries for the administrator's
+connections and the two database owners: schema setup reconnects as each
+authenticated owner. That section builds the passfile.
+
+Do not put passwords in arguments or run this session with external SQL or
+parameter tracing. A current-format rerun uses the existing owner passwords
+and does not rotate them. The canonical bootstrap does not load test data.
+Apply `seed_test_client.sql` separately as the Genesis owner only in a
+disposable development or test database that needs the test client.
+
 `02_permesi.sql` adds nullable `users.last_login_at` and a per-user
 `last_login_tracking_since` marker, without ever inventing login times. Full
 OPAQUE/passkey login and completion of required MFA record UTC database time in the
@@ -72,7 +88,7 @@ including the temporary-catalog regression. Scheduled jobs already use `openbao_
 Bootstrap transfers only application objects in each dedicated service database and
 fails on unexpected owners, privileged runtime roles or unsafe owner memberships.
 Catalog-only administrator passes pin trusted lookup paths; separate authenticated
-owner connections apply schemas, seeds and transactional verification. `SET ROLE`
+owner connections apply schemas and transactional verification. `SET ROLE`
 inside an administrator connection is not an owner security boundary. Catalogs and extension-managed members retain their
 own ownership. Future tables/sequences require explicit runtime grants; broad legacy
 default grants are removed. See [database hardening](../../docs/database-hardening.md)

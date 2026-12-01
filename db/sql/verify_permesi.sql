@@ -645,6 +645,29 @@ BEGIN
     END;
 
     -- Reject verification token hashes that are too short.
+    DECLARE
+        reset UUID;
+        revision UUID;
+    BEGIN
+        SELECT authorization_revision INTO STRICT revision FROM users WHERE id=v_user_id;
+        INSERT INTO password_reset_tokens(user_id,user_revision,token_hash,expires_at)
+            VALUES(v_user_id,revision,sha256(uuidv4()::text::bytea),clock_timestamp()+interval '15 minutes')
+            RETURNING id INTO reset;
+        BEGIN
+            INSERT INTO password_reset_tokens(user_id,user_revision,token_hash,expires_at)
+                VALUES(v_user_id,revision,decode('01','hex'),clock_timestamp()+interval '15 minutes');
+            RAISE EXCEPTION 'expected reset digest length check';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+        IF EXISTS (SELECT FROM pg_roles WHERE rolname='permesi_runtime') AND (
+            NOT has_column_privilege('permesi_runtime','password_reset_tokens','consumed_at','UPDATE')
+            OR has_column_privilege('permesi_runtime','password_reset_tokens','user_revision','UPDATE')
+            OR has_column_privilege('permesi_runtime','password_reset_tokens','expires_at','UPDATE')
+            OR has_column_privilege('permesi_runtime','password_reset_tokens','token_hash','UPDATE')
+        ) THEN RAISE EXCEPTION 'invalid reset authority privileges'; END IF;
+        UPDATE password_reset_tokens SET consumed_at=clock_timestamp() WHERE id=reset;
+    END;
+
     BEGIN
         INSERT INTO email_verification_tokens (id, user_id, token_hash, expires_at)
         VALUES (uuidv4(), v_user_id, decode('00', 'hex'), NOW() + INTERVAL '1 hour');
@@ -692,62 +715,47 @@ BEGIN
         -- expected
     END;
 
-    -- Email outbox: lowercase enforcement + timestamps + attempts bound.
-    INSERT INTO email_outbox (id, to_email, template, payload_json)
-    VALUES (uuidv4(), 'notify-' || suffix || '@example.com', 'verify', '{}'::jsonb);
-
-    -- A lease must be paired and can belong only to pending mail.
+    -- Pending jobs retain only sealed content. Verification must not rely on
+    -- spare production capacity; this verifier's entire transaction rolls back.
+    DECLARE
+        job UUID := uuidv4();
     BEGIN
-        INSERT INTO email_outbox(to_email,template,payload_json,claim_id)
-        VALUES ('notify-' || suffix || '@example.com','verify','{}'::jsonb,uuidv4());
-        RAISE EXCEPTION 'expected unpaired email lease to fail';
-    EXCEPTION WHEN check_violation THEN NULL;
-    END;
-    BEGIN
-        INSERT INTO email_outbox(to_email,template,payload_json,status,claim_id,claim_expires_at)
-        VALUES ('notify-' || suffix || '@example.com','verify','{}'::jsonb,'sent',uuidv4(),NOW()+INTERVAL '1 minute');
-        RAISE EXCEPTION 'expected terminal email lease to fail';
-    EXCEPTION WHEN check_violation THEN NULL;
-    END;
-
-    -- Reject uppercase to_email in outbox entries.
-    BEGIN
-        INSERT INTO email_outbox (id, to_email, template, payload_json)
-        VALUES (uuidv4(), upper('notify-' || suffix || '@example.com'), 'verify', '{}'::jsonb);
-        RAISE EXCEPTION 'expected email_outbox to_email lowercase check to fail';
-    EXCEPTION WHEN check_violation THEN
-        -- expected
-    END;
-
-    -- Reject sent_at earlier than created_at.
-    BEGIN
-        INSERT INTO email_outbox (id, to_email, template, payload_json, created_at, sent_at)
-        VALUES (
-            uuidv4(),
-            'notify-' || suffix || '@example.com',
-            'verify',
-            '{}'::jsonb,
-            NOW(),
-            NOW() - INTERVAL '1 minute'
-        );
-        RAISE EXCEPTION 'expected email_outbox sent_at >= created_at check to fail';
-    EXCEPTION WHEN check_violation THEN
-        -- expected
-    END;
-
-    -- Reject attempts above the allowed max.
-    BEGIN
-        INSERT INTO email_outbox (id, to_email, template, payload_json, attempts)
-        VALUES (
-            uuidv4(),
-            'notify-' || suffix || '@example.com',
-            'verify',
-            '{}'::jsonb,
-            101
-        );
-        RAISE EXCEPTION 'expected email_outbox attempts max check to fail';
-    EXCEPTION WHEN check_violation THEN
-        -- expected
+        IF EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.email_outbox'::regclass
+                   AND attname IN ('payload_json','template','last_error','sent_at') AND NOT attisdropped)
+           OR (SELECT count(*) FROM email_outbox_slot)<>40000 THEN
+            RAISE EXCEPTION 'Unsupported email outbox layout';
+        END IF;
+        INSERT INTO email_outbox(id,to_email,purpose,user_id,user_revision,verification_id,
+            message_id,deliver_by,key_id,sealed_payload,attempts)
+        SELECT job,u.email,'verify_email',u.id,u.authorization_revision,t.id,
+               '<'||job||'@fixture.invalid>',t.expires_at,'fixture',decode(repeat('00',42),'hex'),101
+        FROM users u JOIN email_verification_tokens t ON t.user_id=u.id
+        WHERE t.token_hash=decode(repeat('00',32),'hex');
+        BEGIN
+            UPDATE email_outbox SET claim_id=uuidv4() WHERE id=job;
+            RAISE EXCEPTION 'expected unpaired email lease to fail';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+        BEGIN
+            UPDATE email_outbox SET to_email=upper(to_email::text) WHERE id=job;
+            RAISE EXCEPTION 'expected uppercase recipient to fail';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+        UPDATE email_outbox SET status='sent',outcome='smtp_accepted' WHERE id=job;
+        IF NOT EXISTS (SELECT FROM email_outbox WHERE id=job AND terminal_at IS NOT NULL
+                       AND key_id IS NULL AND verification_id IS NULL AND sealed_payload IS NULL) THEN
+            RAISE EXCEPTION 'Terminal mail retains delivery authority';
+        END IF;
+        BEGIN
+            UPDATE email_outbox SET claim_id=uuidv4(),claim_expires_at=NOW() WHERE id=job;
+            RAISE EXCEPTION 'expected terminal email lease to fail';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+        BEGIN
+            UPDATE email_outbox SET terminal_at=created_at-INTERVAL '1 second' WHERE id=job;
+            RAISE EXCEPTION 'expected out-of-order terminal timestamp to fail';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
     END;
 
     -- Cleanup function should delete expired rows and retain active rows.

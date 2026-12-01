@@ -302,7 +302,7 @@ pub(crate) enum UserRevocation {
     Suspension,
 }
 
-/// Revokes user refresh authority on the caller's identity-locked transaction; never commits separately.
+/// Retires reset capabilities and refresh families on the caller's identity-locked transaction.
 pub(crate) async fn revoke_user_authority(
     connection: &mut sqlx::PgConnection,
     user: Uuid,
@@ -313,6 +313,7 @@ pub(crate) async fn revoke_user_authority(
         UserRevocation::Recovery => "recovery",
         UserRevocation::Suspension => "suspension",
     };
+    crate::api::email::producer::retire_reset(connection, user).await?;
     sqlx::query("UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE user_id=$1 AND revoked_at IS NULL")
         .bind(user).bind(reason).execute(connection).await?;
     Ok(())

@@ -1,8 +1,45 @@
 //! Runner-only CLI policy, separate from product configuration and deployment credentials.
 
 use crate::registry::Suite;
-use clap::Parser;
+use clap::{Args, Parser};
 use std::path::PathBuf;
+
+/// Mutually exclusive, browser-free fixture selectors.
+#[derive(Args, Clone)]
+#[group(multiple = false)]
+pub struct Mailpit {
+    /// Runs the real private SMTP signup contract without a browser or web build.
+    #[arg(long = "mailpit-signup", conflicts_with_all = ["list", "cases"])]
+    pub signup: bool,
+    /// Runs the real private SMTP resend contract without a browser or web build.
+    #[arg(long = "mailpit-resend", conflicts_with_all = ["list", "cases"])]
+    pub resend: bool,
+    /// Runs the real private SMTP password reset contract without a browser or web build.
+    #[arg(long = "mailpit-reset", conflicts_with_all = ["list", "cases"])]
+    pub reset: bool,
+}
+
+/// Protocol oracle for the fresh-package gate: real OPAQUE signup against packaged services.
+///
+/// The origins must be loopback HTTPS endpoints of the gate's own containers; the CA is
+/// the only trust anchor, and the client is the explicit nonzero one the gate provisioned.
+#[derive(Args, Clone)]
+pub struct Package {
+    /// Runs signup and original-link redemption, driven by commands on standard input.
+    #[arg(long = "package-signup", requires_all = ["api_origin", "genesis_origin", "link_origin", "client_id", "ca"], conflicts_with_all = ["list", "cases", "signup", "resend", "reset"])]
+    pub gate: bool,
+    #[arg(long = "package-api-origin")]
+    pub api_origin: Option<String>,
+    #[arg(long = "package-genesis-origin")]
+    pub genesis_origin: Option<String>,
+    /// Origin the mailed verification link must carry.
+    #[arg(long = "package-link-origin")]
+    pub link_origin: Option<String>,
+    #[arg(long = "package-client-id")]
+    pub client_id: Option<uuid::Uuid>,
+    #[arg(long = "package-ca")]
+    pub ca: Option<PathBuf>,
+}
 
 /// Bounded runner options; no live database, service URL or user credential input is accepted.
 #[derive(Parser, Clone)]
@@ -13,6 +50,10 @@ use std::path::PathBuf;
 pub struct Options {
     #[arg(long)]
     pub list: bool,
+    #[command(flatten)]
+    pub mailpit: Mailpit,
+    #[command(flatten)]
+    pub package: Package,
     #[arg(long, value_enum, default_value = "full")]
     pub suite: Suite,
     #[arg(long = "case")]
@@ -72,6 +113,70 @@ pub struct Options {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rejects ambiguous or contradictory fixture selections before any services start.
+    #[test]
+    fn cli_mailpit_cases_remain_exclusive() -> Result<(), clap::Error> {
+        let flags = ["--mailpit-signup", "--mailpit-resend", "--mailpit-reset"];
+        for (selected, flag) in flags.into_iter().enumerate() {
+            let Mailpit {
+                signup,
+                resend,
+                reset,
+            } = Options::try_parse_from(["scenario", flag])?.mailpit;
+            assert_eq!(
+                [signup, resend, reset],
+                std::array::from_fn(|i| i == selected)
+            );
+            for other in flags
+                .into_iter()
+                .filter(|other| *other != flag)
+                .chain(["--list"])
+            {
+                assert!(Options::try_parse_from(["scenario", flag, other]).is_err());
+            }
+            assert!(Options::try_parse_from(["scenario", flag, "--case", "signup"]).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cli_package_signup_requires_every_endpoint_input() -> Result<(), clap::Error> {
+        let inputs = [
+            ("--package-api-origin", "https://localhost:1"),
+            ("--package-genesis-origin", "https://localhost:2"),
+            ("--package-link-origin", "https://localhost:3"),
+            (
+                "--package-client-id",
+                "7f0b1d52-5d9f-4a6f-a1e1-0f4e2f5ac001",
+            ),
+            ("--package-ca", "/ca.pem"),
+        ];
+        let complete = || {
+            inputs
+                .iter()
+                .flat_map(|(flag, value)| [*flag, *value])
+                .chain(["--package-signup"])
+        };
+        let parse = |arguments: Vec<&str>| {
+            Options::try_parse_from(["scenario"].into_iter().chain(arguments))
+        };
+        assert!(parse(complete().collect())?.package.gate);
+        for skipped in 0..inputs.len() {
+            let partial = inputs
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != skipped)
+                .flat_map(|(_, (flag, value))| [*flag, *value])
+                .chain(["--package-signup"])
+                .collect();
+            assert!(parse(partial).is_err());
+        }
+        for other in ["--list", "--mailpit-signup"] {
+            assert!(parse(complete().chain([other]).collect()).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn cli_bounds_replica_counts_before_startup() -> Result<(), clap::Error> {

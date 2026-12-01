@@ -16,8 +16,10 @@ use crate::{
         OpaquePasswordStartRequest, OpaquePasswordStartResponse, OpaqueReauthFinishRequest,
         OpaqueReauthStartRequest, OpaqueSignupFinishRequest, OpaqueSignupStartRequest,
         OpaqueSignupStartResponse, PasskeyLoginFinishRequest, PasskeyLoginStartRequest,
-        PasskeyLoginStartResponse, RecoveryCodesResponse, ResendVerificationRequest, UserSession,
-        VerifyEmailRequest, WebauthnAuthenticateFinishRequest, WebauthnAuthenticateStartResponse,
+        PasskeyLoginStartResponse, PasswordResetFinishRequest, PasswordResetRequest,
+        PasswordResetStartRequest, PasswordResetStartResponse, RecoveryCodesResponse,
+        ResendVerificationRequest, UserSession, VerifyEmailRequest,
+        WebauthnAuthenticateFinishRequest, WebauthnAuthenticateStartResponse,
         WebauthnRegisterFinishRequest, WebauthnRegisterStartResponse,
     },
 };
@@ -153,6 +155,43 @@ pub async fn resend_verification(
 ) -> Result<(), AppError> {
     let headers = vec![("X-Permesi-Zero-Token".to_string(), zero_token.to_string())];
     post_json_with_headers("/v1/auth/resend-verification", request, &headers).await
+}
+
+/// Asks for a password reset link without learning whether the address has an account.
+/// Requires a zero-token header, sends no cookies and should not log the email address.
+pub async fn password_reset_request(
+    request: &PasswordResetRequest,
+    zero_token: &str,
+) -> Result<(), AppError> {
+    let headers = vec![("X-Permesi-Zero-Token".to_string(), zero_token.to_string())];
+    post_json_with_headers("/v1/auth/opaque/password-reset/request", request, &headers).await
+}
+
+/// Starts the OPAQUE registration that replaces a password under a mailed reset token.
+/// Requires a zero-token header and sends no cookies. The response carries the account's
+/// canonical identifier; neither it nor the token may be logged or stored.
+pub async fn password_reset_start(
+    request: &PasswordResetStartRequest,
+    zero_token: &str,
+) -> Result<PasswordResetStartResponse, AppError> {
+    let headers = vec![("X-Permesi-Zero-Token".to_string(), zero_token.to_string())];
+    post_json_with_headers_response("/v1/auth/opaque/password-reset/start", request, &headers).await
+}
+
+/// Finishes a password reset by uploading the new registration record with the token.
+/// Sent with credentials only so the browser applies the server's session-cookie clear;
+/// the server never creates a session here and must never log the token or record.
+pub async fn password_reset_finish(
+    request: &PasswordResetFinishRequest,
+    zero_token: &str,
+) -> Result<(), AppError> {
+    let headers = vec![("X-Permesi-Zero-Token".to_string(), zero_token.to_string())];
+    post_json_with_headers_with_credentials(
+        "/v1/auth/opaque/password-reset/finish",
+        request,
+        &headers,
+    )
+    .await
 }
 
 /// Starts TOTP enrollment and returns the secret and QR code URL.

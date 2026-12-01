@@ -13,6 +13,7 @@ subnet := env_var_or_default("PERMESI_SUBNET", "172.31.20.0/24")
 # other projects' (`podman run --replace --name openbao` would delete a foreign one).
 openbao_ctr := "permesi-openbao"
 jaeger_ctr := "permesi-jaeger"
+mailpit_ctr := "permesi-mailpit"
 stack_label := "io.permesi.stack=dev"
 # Herdr names workspaces after their directory, so the dev session gets a label that
 # cannot be mistaken for the workspace you already have open in this checkout.
@@ -38,7 +39,7 @@ https_suffix := if https_port == "443" { "" } else { ":" + https_port }
 publish_ip := if bind_addr == "0.0.0.0" { "" } else { bind_addr + ":" }
 
 # Validated eagerly so a bad override fails before any recipe runs.
-_knobs_ok := if net !~ '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$' { error("PERMESI_NET must be a podman network name (letters, digits, '.', '_', '-')") } else if subnet !~ '^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/([89]|[12][0-9]|30)$' { error("PERMESI_SUBNET must be an IPv4 CIDR with a /8 to /30 prefix, such as 172.31.20.0/24") } else if bind_addr !~ '^(127\.0\.0\.1|0\.0\.0\.0)$' { error("PERMESI_BIND_ADDR must be 127.0.0.1 or 0.0.0.0") } else if https_port !~ '^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$' { error("PERMESI_HTTPS_PORT must be a TCP port (1-65535)") } else if https_port =~ '^(4317|4318|5432|8000|8001|8081|8200|16686)$' { error("PERMESI_HTTPS_PORT collides with a dev service port") } else { "" }
+_knobs_ok := if net !~ '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$' { error("PERMESI_NET must be a podman network name (letters, digits, '.', '_', '-')") } else if subnet !~ '^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/([89]|[12][0-9]|30)$' { error("PERMESI_SUBNET must be an IPv4 CIDR with a /8 to /30 prefix, such as 172.31.20.0/24") } else if bind_addr !~ '^(127\.0\.0\.1|0\.0\.0\.0)$' { error("PERMESI_BIND_ADDR must be 127.0.0.1 or 0.0.0.0") } else if https_port !~ '^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$' { error("PERMESI_HTTPS_PORT must be a TCP port (1-65535)") } else if https_port =~ '^(1025|4317|4318|5432|8000|8001|8025|8081|8200|16686)$' { error("PERMESI_HTTPS_PORT collides with a dev service port") } else { "" }
 
 # Local infra images: pinned and fully qualified, so rootless podman never has to
 # resolve a short name and every developer runs the same versions.
@@ -47,6 +48,11 @@ postgres_image := "docker.io/library/postgres:19.0"
 openbao_image := "docker.io/openbao/openbao:2.7.3"
 jaeger_image := "docker.io/jaegertracing/jaeger:2.19.0"
 haproxy_image := "docker.io/library/haproxy:3.4"
+# Capture-only SMTP sink: the exact stable tag (never latest) and the only MP_* options
+# the container may carry, so the lifecycle can prove a running one is its own. The
+# test_support Mailpit fixture checks that it pins the same image and options.
+mailpit_image := "docker.io/axllent/mailpit:v1.34.0"
+mailpit_env := "MP_ALLOWED_HOSTS=localhost,127.0.0.1 MP_DISABLE_VERSION_CHECK=true MP_ENABLE_PROMETHEUS=true MP_MAX_AGE=1d MP_MAX_MESSAGES=500 MP_SMTP_DISABLE_RDNS=true"
 
 branch := if `git rev-parse --abbrev-ref HEAD` == "main" { "latest" } else { `git rev-parse --abbrev-ref HEAD` }
 
@@ -57,6 +63,7 @@ _default:
 import '.justfiles/core.just'
 import '.justfiles/web.just'
 import '.justfiles/oauth_scenario.just'
+import '.justfiles/email.just'
 import '.justfiles/services.just'
 import '.justfiles/docs_openapi.just'
 import '.justfiles/schemathesis.just'

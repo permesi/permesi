@@ -37,7 +37,7 @@ struct Proxy {
     genesis: reqwest::Client,
     replica: Arc<AtomicUsize>,
     config: Arc<String>,
-    assets: ServeDir<tower_http::services::ServeFile>,
+    assets: Option<ServeDir<tower_http::services::ServeFile>>,
 }
 
 /// Owned gateway and callback listeners, with explicit shutdown after every outcome.
@@ -55,7 +55,7 @@ impl Gateway {
     /// Binds loopback once, verifies public TLS, and mounts only the selected compiled Web assets.
     pub async fn start(
         tls: &Tls,
-        assets: &Path,
+        assets: Option<&Path>,
         topology: &Topology,
         seconds: u64,
     ) -> Result<Self> {
@@ -96,9 +96,11 @@ impl Gateway {
             genesis: client(&topology.genesis)?,
             replica: replica.clone(),
             config: Arc::new(config),
-            assets: ServeDir::new(assets).fallback(tower_http::services::ServeFile::new(
-                assets.join("index.html"),
-            )),
+            assets: assets.map(|path| {
+                ServeDir::new(path).fallback(tower_http::services::ServeFile::new(
+                    path.join("index.html"),
+                ))
+            }),
         };
         let app = Router::new().fallback(forward).with_state(proxy);
         let handle = Handle::new();
@@ -150,6 +152,13 @@ impl Gateway {
         self.token_clients.len()
     }
 
+    /// Pins a native auth probe to one owned socket, without adding a browser replica selector.
+    pub fn replica_client(&self, index: usize) -> Result<&reqwest::Client> {
+        self.token_clients
+            .get(index)
+            .ok_or_else(|| crate::error::Failure::harness("Missing replica client."))
+    }
+
     /// Selects an owned backend; invalid indices fail without changing browser routing.
     pub fn select_replica(&self, index: usize) -> Result<()> {
         crate::error::check(index < self.replica_count(), "Unknown replica index.")?;
@@ -173,10 +182,7 @@ impl Gateway {
         replica: usize,
         fields: &[(&str, &str)],
     ) -> Result<reqwest::Response> {
-        let client = self
-            .token_clients
-            .get(replica)
-            .ok_or_else(|| crate::error::Failure::harness("Missing replica client."))?;
+        let client = self.replica_client(replica)?;
         let mut form = url::form_urlencoded::Serializer::new(String::new());
         form.extend_pairs(fields.iter().copied());
         token_request(client, form.finish()).await
@@ -303,7 +309,10 @@ async fn forward(State(proxy): State<Proxy>, request: Request) -> Response {
                 | "/revoke"
         )
     {
-        return proxy.assets.oneshot(request).await.map_or_else(
+        let Some(assets) = proxy.assets else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        return assets.oneshot(request).await.map_or_else(
             |_| StatusCode::INTERNAL_SERVER_ERROR.into_response(),
             IntoResponse::into_response,
         );
@@ -421,7 +430,7 @@ mod tests {
                 .await
             }));
         }
-        let mut gateway = Gateway::start(&tls, &private.0, &topology, 2).await?;
+        let mut gateway = Gateway::start(&tls, Some(&private.0), &topology, 2).await?;
         let input = [
             ("grant_type", "authorization_code"),
             ("code", "private-fixture"),
@@ -483,15 +492,18 @@ mod tests {
         let private = PrivateDir::new()?;
         let mut clients = Vec::new();
         let mut servers = Vec::new();
-        for label in [
+        for (index, label) in [
             "replica-a",
             "replica-b",
             "replica-c",
             "replica-d",
             "replica-e",
             "genesis",
-        ] {
-            let socket = private.0.join(format!("{label}.sock"));
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let socket = private.0.join(index.to_string());
             let listener =
                 tokio::net::UnixListener::bind(&socket).safe("Cannot bind test backend.")?;
             servers.push(tokio::spawn(async move {
@@ -512,15 +524,16 @@ mod tests {
         let genesis = clients
             .pop()
             .ok_or_else(|| crate::error::Failure::harness("Missing test Genesis."))?;
-        let proxy = Proxy {
-            replicas: clients,
-            genesis,
-            replica: Arc::new(AtomicUsize::new(0)),
-            config: Arc::new(String::new()),
-            assets: ServeDir::new(&private.0).fallback(tower_http::services::ServeFile::new(
-                private.0.join("index.html"),
-            )),
-        };
+        let proxy =
+            Proxy {
+                replicas: clients,
+                genesis,
+                replica: Arc::new(AtomicUsize::new(0)),
+                config: Arc::new(String::new()),
+                assets: Some(ServeDir::new(&private.0).fallback(
+                    tower_http::services::ServeFile::new(private.0.join("index.html")),
+                )),
+            };
         let mut observed = Vec::new();
         for selected in 0..5 {
             proxy.replica.store(selected, Ordering::SeqCst);
@@ -572,7 +585,7 @@ mod tests {
     #[tokio::test]
     async fn proxy_preserves_session_and_binding_cookies() -> Result<()> {
         let private = PrivateDir::new()?;
-        let socket = private.0.join("backend.sock");
+        let socket = private.0.join("b");
         let listener = tokio::net::UnixListener::bind(&socket).safe("Cannot bind test backend.")?;
         let server = tokio::spawn(async move {
             axum::serve(
@@ -593,15 +606,16 @@ mod tests {
             .no_proxy()
             .build()
             .safe("Cannot build test transport.")?;
-        let proxy = Proxy {
-            replicas: vec![client.clone(); 3],
-            genesis: client,
-            replica: Arc::new(AtomicUsize::new(0)),
-            config: Arc::new(String::new()),
-            assets: ServeDir::new(&private.0).fallback(tower_http::services::ServeFile::new(
-                private.0.join("index.html"),
-            )),
-        };
+        let proxy =
+            Proxy {
+                replicas: vec![client.clone(); 3],
+                genesis: client,
+                replica: Arc::new(AtomicUsize::new(0)),
+                config: Arc::new(String::new()),
+                assets: Some(ServeDir::new(&private.0).fallback(
+                    tower_http::services::ServeFile::new(private.0.join("index.html")),
+                )),
+            };
         let request = Request::builder()
             .uri("/v1/auth/session")
             .header(header::COOKIE, "permesi_session=session-proof")

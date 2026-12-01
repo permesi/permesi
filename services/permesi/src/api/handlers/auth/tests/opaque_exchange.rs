@@ -12,7 +12,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 /// Retains a client proof only in test memory, never in failure diagnostics.
-struct Proof {
+pub(super) struct Proof {
     id: Uuid,
     email: String,
     finalization: String,
@@ -20,13 +20,13 @@ struct Proof {
 
 impl Proof {
     /// Constructs the unchanged public finish payload without adding authority fields.
-    fn payload(&self) -> Value {
+    pub(super) fn payload(&self) -> Value {
         json!({"login_id":self.id.to_string(),"email":self.email,"credential_finalization":self.finalization})
     }
 }
 
 /// Sends a real admission-protected request with an optional verified session cookie.
-async fn post(
+pub(super) async fn post(
     router: &Router,
     path: &str,
     payload: Value,
@@ -48,7 +48,7 @@ async fn post(
 }
 
 /// Completes the client side of a real exchange using the existing suite and identifiers.
-async fn proof(
+pub(super) async fn proof(
     router: &Router,
     email: &str,
     password: &[u8],

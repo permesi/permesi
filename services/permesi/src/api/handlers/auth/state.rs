@@ -10,6 +10,8 @@ use opaque_ke::{CipherSuite, key_exchange::tripledh::TripleDh};
 use std::sync::Arc;
 use url::Url;
 
+use crate::cli::commands::auth::FrontendUrls;
+
 use super::{mfa::MfaConfig, rate_limit::RateLimiter};
 
 const DEFAULT_TOKEN_TTL_SECONDS: i64 = 30 * 60;
@@ -24,10 +26,14 @@ const DEFAULT_RATE_LIMIT_ACCOUNT_ATTEMPTS: i64 = 10;
 
 #[derive(Clone, Debug)]
 pub struct AuthConfig {
+    pub(crate) password_reset: Option<ResetWindow>,
+    pub(crate) mail_writer: Option<crate::api::email::producer::MailWriter>,
+    /// Shared per-replica email counters; startup sets it, fixtures leave it unset.
+    pub(crate) email_metrics: Option<std::sync::Arc<crate::api::email::metrics::EmailMetrics>>,
     registration: super::registration::Policy,
     operations: super::operations::OperationsConfig,
-    frontend_base_url: String,
-    /// All allowed CORS origins (includes the primary `frontend_base_url`).
+    frontend_urls: FrontendUrls,
+    /// All allowed CORS origins (includes the primary frontend origin).
     cors_allowed_origins: Vec<String>,
     email_token_ttl_seconds: i64,
     resend_cooldown_seconds: i64,
@@ -47,22 +53,35 @@ pub struct AuthConfig {
     webauthn_rp_origin: String,
 }
 
+/// Present only when mailbox password rotation was explicitly enabled at dispatch.
+#[derive(Clone, Copy, Debug)]
+pub struct ResetWindow {
+    pub(crate) ttl: i64,
+    pub(crate) cooldown: i64,
+}
+
 impl AuthConfig {
+    /// Build unit fixtures through the same parser used at service startup.
+    #[cfg(test)]
     #[must_use]
-    pub fn new(frontend_base_url: String) -> Self {
-        let rp_id = Url::parse(&frontend_base_url)
-            .ok()
-            .and_then(|u: Url| u.host_str().map(ToString::to_string))
-            .unwrap_or_else(|| "localhost".to_string());
+    pub fn new(frontend: String) -> Self {
+        let urls = FrontendUrls::parse(frontend)
+            .unwrap_or_else(|error| unreachable!("invalid fixture frontend: {error}"));
+        Self::from_frontend(urls)
+    }
 
-        // Ensure origin does not have a trailing slash
-        let rp_origin = frontend_base_url.trim_end_matches('/').to_string();
-
+    /// Use only the validated origin for CORS and relying-party defaults.
+    pub(crate) fn from_frontend(frontend_urls: FrontendUrls) -> Self {
+        let rp_id = frontend_urls.host().to_owned();
+        let rp_origin = frontend_urls.origin().to_owned();
         Self {
+            mail_writer: None,
+            email_metrics: None,
+            password_reset: None,
             registration: super::registration::Policy::default(),
             operations: super::operations::OperationsConfig::defaults(),
-            cors_allowed_origins: vec![frontend_base_url.clone()],
-            frontend_base_url,
+            cors_allowed_origins: vec![rp_origin.clone()],
+            frontend_urls,
             email_token_ttl_seconds: DEFAULT_TOKEN_TTL_SECONDS,
             resend_cooldown_seconds: DEFAULT_RESEND_COOLDOWN_SECONDS,
             session_ttl_seconds: DEFAULT_SESSION_TTL_SECONDS,
@@ -217,14 +236,17 @@ impl AuthConfig {
         self
     }
 
-    /// Override the set of allowed CORS origins. The primary `frontend_base_url`
-    /// is always included automatically.
+    /// Override the set of allowed CORS origins, always including the primary frontend origin.
     #[must_use]
     pub fn with_cors_allowed_origins(mut self, origins: Vec<String>) -> Self {
         self.cors_allowed_origins = origins;
-        if !self.cors_allowed_origins.contains(&self.frontend_base_url) {
+        if !self
+            .cors_allowed_origins
+            .iter()
+            .any(|origin| origin == self.frontend_origin())
+        {
             self.cors_allowed_origins
-                .insert(0, self.frontend_base_url.clone());
+                .insert(0, self.frontend_origin().to_owned());
         }
         self
     }
@@ -317,8 +339,14 @@ impl AuthConfig {
         self.rate_limit_account_attempts
     }
 
-    pub(crate) fn frontend_base_url(&self) -> &str {
-        &self.frontend_base_url
+    /// Origin used by the configured frontend, without the mail-link prefix.
+    pub(crate) fn frontend_origin(&self) -> &str {
+        self.frontend_urls.origin()
+    }
+
+    /// Validated full base; only email link composition may use its prefix.
+    pub(super) fn mail_base_url(&self) -> &str {
+        self.frontend_urls.mail_base()
     }
 
     pub(crate) fn cors_allowed_origins(&self) -> &[String] {
@@ -338,7 +366,7 @@ impl AuthConfig {
     }
 
     pub(super) fn session_cookie_secure(&self) -> bool {
-        self.frontend_base_url.starts_with("https://")
+        self.frontend_origin().starts_with("https://")
     }
 }
 
@@ -425,7 +453,7 @@ mod tests {
     fn auth_config_defaults_and_overrides() {
         let config = AuthConfig::new("https://permesi.dev".to_string());
 
-        assert_eq!(config.frontend_base_url(), "https://permesi.dev");
+        assert_eq!(config.frontend_origin(), "https://permesi.dev");
         assert_eq!(
             config.email_token_ttl_seconds(),
             super::DEFAULT_TOKEN_TTL_SECONDS
@@ -504,8 +532,8 @@ mod tests {
     }
 
     #[test]
-    fn cors_defaults_to_frontend_base_url() {
-        let config = AuthConfig::new("https://permesi.dev".to_string());
+    fn cors_defaults_to_frontend_origin_without_mail_prefix() {
+        let config = AuthConfig::new("https://permesi.dev/console".to_string());
         assert_eq!(
             config.cors_allowed_origins(),
             &["https://permesi.dev".to_string()]

@@ -36,6 +36,12 @@ set -eu
 #   added to its trust store. Trusting the laptop CA on the laptop is a one-time,
 #   explicit `mkcert -install`; this script never changes a trust store itself.
 #
+# Captured mail stays on the VM: Mailpit listens only on the VM's loopback (SMTP 1025,
+# UI and API 8025) and is not forwarded. To read it from the laptop, open an explicit,
+# loopback-only forward for as long as you need it and close it afterwards:
+#   ssh -N -L 127.0.0.1:8025:127.0.0.1:8025 <ssh-host>
+# then browse http://127.0.0.1:8025. Never publish these ports on another interface.
+#
 # CORS and WebAuthn compare origins including the port, so the laptop port, the remote
 # HAProxy port and PERMESI_HTTPS_PORT must be the same number. The script refuses to
 # forward when a running remote HAProxy listens on a different port.
@@ -118,7 +124,7 @@ if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
     die "PERMESI_HTTPS_PORT must be an integer from 1 to 65535."
 fi
 case "$port" in
-4317 | 4318 | 5432 | 8000 | 8001 | 8081 | 8200 | 16686)
+1025 | 4317 | 4318 | 5432 | 8000 | 8001 | 8025 | 8081 | 8200 | 16686)
     die "PERMESI_HTTPS_PORT=${port} collides with a dev service port."
     ;;
 esac
@@ -368,6 +374,7 @@ if [ "$ui" = 1 ]; then
     echo "  Jaeger       http://localhost:16686"
     echo "  OpenBao        http://localhost:8200"
 fi
+echo "  Mail capture stays on the VM (not forwarded): ssh -N -L 127.0.0.1:8025:127.0.0.1:8025 ${host}"
 echo "  Stop         scripts/dev-remote --stop ${host}"
 
 # 5. Build the dev session on the VM, then attach through the same connection.

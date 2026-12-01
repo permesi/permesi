@@ -1,35 +1,68 @@
-//! Verify-email route that handles token verification and resend requests. It
-//! reads the token from the URL fragment to avoid server logs and clears the
-//! fragment immediately after parsing. Calls are zero-token gated and must
-//! never log the token or email.
+//! Verify-email route that confirms a mailed verification link on an explicit
+//! press and offers resend. Opening the link is passive: mail scanners, link
+//! previews and prefetchers load URLs with no person behind them, so loading
+//! this page must never activate an account. The token travels in the URL
+//! fragment to stay out of server logs; it is moved into memory and the
+//! fragment is removed from history before anything else happens. The token
+//! never reaches storage, a request URL or a log, and it is dropped after one
+//! submission, so a second press or a reload has nothing to send.
 //!
-//! Flow Overview: Parse the hash fragment and submit verification, then show
-//! success or error. If verification fails or the token is missing, allow the
-//! user to request a new link.
+//! If the browser refuses to rewrite history the page fails closed: the token
+//! is discarded and no action is offered. Continuing would leave the link in
+//! the address bar, and navigating away from it would copy it into history.
+//!
+//! Flow Overview: on mount, take the token from the fragment and replace the
+//! history entry. With a token held and no session, show `Verify email`. On
+//! press, fetch a zero token from genesis and POST the link token to the API
+//! with credentials, so the signup-binding cookie of the browser that
+//! registered travels with it, then show success or the server's refusal. If
+//! the link is missing, unusable or refused, allow the user to request a new
+//! one. Signed-in browsers get the not-found page and no action.
 
 use crate::{
     components::{Alert, AlertKind, Button, Spinner},
     features::auth::{
         client,
+        link_token::{FragmentNotCleared, take_link_token},
         state::use_auth,
         token,
         types::{ResendVerificationRequest, VerifyEmailRequest},
     },
-    routes::not_found::NotFoundContent,
+    routes::{not_found::NotFoundContent, paths},
 };
-use leptos::prelude::*;
+use leptos::{ev::MouseEvent, prelude::*};
 use leptos_router::{NavigateOptions, hooks::use_navigate};
-use wasm_bindgen::JsValue;
-use web_sys::{UrlSearchParams, window};
 
-/// UI state for the email verification flow.
+/// UI state for the email verification flow. The first three variants are
+/// decided once at mount from the link; the rest follow the user's press.
 #[derive(Clone, Debug, PartialEq)]
 enum VerifyStatus {
-    Idle,
+    /// A link token is held in memory and waits for the user's press.
+    Ready,
     MissingToken,
+    /// The fragment could not be removed from the URL, so the token was dropped.
+    FragmentNotCleared,
     Pending,
     Success,
     Error(String),
+}
+
+impl VerifyStatus {
+    /// Whether the press that submits the link token is on offer or in flight.
+    fn offers_verification(&self) -> bool {
+        match self {
+            Self::Ready | Self::Pending => true,
+            Self::MissingToken | Self::FragmentNotCleared | Self::Success | Self::Error(_) => false,
+        }
+    }
+
+    /// Whether this link cannot verify the account, so a new one is worth requesting.
+    fn needs_new_link(&self) -> bool {
+        match self {
+            Self::MissingToken | Self::FragmentNotCleared | Self::Error(_) => true,
+            Self::Ready | Self::Pending | Self::Success => false,
+        }
+    }
 }
 
 /// UI state for the resend verification flow.
@@ -42,13 +75,19 @@ enum ResendStatus {
 }
 
 /// Renders the verify-email page and manages verification and resend actions.
-/// The token is read from the URL fragment and cleared after parsing.
+/// The link token is taken from the URL fragment at mount, held in memory only and
+/// submitted once, when the user presses `Verify email`. Nothing is sent before
+/// that press, and a signed-in browser is offered no action.
 #[component]
 pub fn VerifyEmailPage() -> impl IntoView {
     let auth = use_auth();
-    let (status, set_status) = signal(VerifyStatus::Idle);
-    let (verify_attempted, set_verify_attempted) = signal(false);
-    let (token_processed, set_token_processed) = signal(false);
+    let (initial_status, link_token) = match take_link_token(paths::VERIFY_EMAIL) {
+        Ok(Some(token)) => (VerifyStatus::Ready, Some(token)),
+        Ok(None) => (VerifyStatus::MissingToken, None),
+        Err(FragmentNotCleared) => (VerifyStatus::FragmentNotCleared, None),
+    };
+    let (status, set_status) = signal(initial_status);
+    let link_token = StoredValue::new(link_token);
 
     let verify_action = Action::new_local(move |token_value: &String| {
         let token_value = token_value.clone();
@@ -71,31 +110,14 @@ pub fn VerifyEmailPage() -> impl IntoView {
         }
     });
 
-    Effect::new(move |_| {
-        if status.get() != VerifyStatus::Idle {
+    // Taking the token out of memory makes this the only submission: a second
+    // press, a re-render or a reload has nothing left to send.
+    let on_verify = Callback::new(move |_: MouseEvent| {
+        let Some(token) = link_token.try_update_value(Option::take).flatten() else {
             return;
-        }
-        if auth.is_loading.get() || auth.is_authenticated.get() {
-            return;
-        }
-        if verify_attempted.get() {
-            return;
-        }
-        if token_processed.get() {
-            return;
-        }
-
-        match extract_token_from_hash() {
-            Some(token) => {
-                set_verify_attempted.set(true);
-                set_status.set(VerifyStatus::Pending);
-                verify_action.dispatch(token);
-            }
-            None => set_status.set(VerifyStatus::MissingToken),
-        }
-
-        clear_token_fragment();
-        set_token_processed.set(true);
+        };
+        set_status.set(VerifyStatus::Pending);
+        verify_action.dispatch(token);
     });
 
     view! {
@@ -112,8 +134,14 @@ pub fn VerifyEmailPage() -> impl IntoView {
                             <h1 class="text-2xl font-semibold text-gray-900 dark:text-white">
                                 "Verify your email"
                             </h1>
+                            <Show when=move || status.get().offers_verification()>
+                                <VerifyAction
+                                    pending=Signal::derive(move || status.get() == VerifyStatus::Pending)
+                                    on_verify
+                                />
+                            </Show>
                             <VerificationResult status />
-                            <Show when=move || status.get() != VerifyStatus::Success>
+                            <Show when=move || status.get().needs_new_link()>
                                 <ResendVerification />
                             </Show>
                         </div>
@@ -125,18 +153,35 @@ pub fn VerifyEmailPage() -> impl IntoView {
     }
 }
 
+/// Offers the single explicit press that submits the held link token. The button
+/// stays mounted while the request is pending, so focus and layout do not move.
+#[component]
+fn VerifyAction(
+    #[prop(into)] pending: Signal<bool>,
+    on_verify: Callback<MouseEvent>,
+) -> impl IntoView {
+    view! {
+        <div class="mt-4">
+            <p class="text-sm text-gray-600 dark:text-gray-300">
+                "Confirm this email address to finish creating your account."
+            </p>
+            <div class="mt-4">
+                <Button button_type="button" disabled=pending on_click=on_verify>
+                    "Verify email"
+                </Button>
+            </div>
+            {move || pending.get().then_some(view! { <div class="mt-4"><Spinner /></div> })}
+        </div>
+    }
+}
+
 /// Presents verification outcomes without taking ownership of the token-bearing action.
 #[component]
 fn VerificationResult(status: ReadSignal<VerifyStatus>) -> impl IntoView {
     let navigate_for_success = StoredValue::new(use_navigate());
     view! {
                             {move || match status.get() {
-                                VerifyStatus::Idle | VerifyStatus::Pending => view! {
-                                    <div class="mt-4">
-                                        <Spinner />
-                                    </div>
-                                }
-                                .into_any(),
+                                VerifyStatus::Ready | VerifyStatus::Pending => ().into_any(),
                                 VerifyStatus::Success => view! {
                                     <div class="mt-4">
                                         <Alert
@@ -164,6 +209,15 @@ fn VerificationResult(status: ReadSignal<VerifyStatus>) -> impl IntoView {
                                         <Alert
                                             kind=AlertKind::Error
                                             message="Missing verification token. Check your email link.".to_string()
+                                        />
+                                    </div>
+                                }
+                                .into_any(),
+                                VerifyStatus::FragmentNotCleared => view! {
+                                    <div class="mt-4">
+                                        <Alert
+                                            kind=AlertKind::Error
+                                            message="This link could not be opened safely. Close this tab and open the link from your email again, or request a new link.".to_string()
                                         />
                                     </div>
                                 }
@@ -278,27 +332,4 @@ fn ResendVerification() -> impl IntoView {
                                     }}
                                 </div>
     }
-}
-
-/// Extracts the verification token from the URL fragment to avoid server logs.
-/// Returns `None` when the fragment is missing or malformed.
-fn extract_token_from_hash() -> Option<String> {
-    let hash = window()?.location().hash().ok()?;
-    let trimmed = hash.trim_start_matches('#');
-    if trimmed.is_empty() {
-        return None;
-    }
-    let params = UrlSearchParams::new_with_str(trimmed).ok()?;
-    params.get("token")
-}
-
-/// Removes the token fragment from history to reduce accidental exposure.
-fn clear_token_fragment() {
-    let Some(window) = window() else {
-        return;
-    };
-    let Ok(history) = window.history() else {
-        return;
-    };
-    let _ = history.replace_state_with_url(&JsValue::NULL, "", Some("/verify-email"));
 }

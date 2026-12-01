@@ -122,7 +122,7 @@ async fn session(pool: &PgPool, user: Uuid, cookie: &str) -> Result<()> {
     Ok(())
 }
 
-/// Seeds limited sessions and opaque ciphertext only to test their transactional retirement.
+/// Seeds limited sessions, opaque ciphertext and a verifier with its bound mail for retirement.
 /// Cryptographic issuance/cutoff behavior is exercised separately with genuine proofs.
 async fn pending_authority(f: &Fixture) -> Result<()> {
     for query in [
@@ -139,8 +139,20 @@ async fn pending_authority(f: &Fixture) -> Result<()> {
         .bind(f.target).bind(vec![7_u8;32]).bind(vec![0_u8;41]).execute(&f.admin).await?;
     sqlx::query("INSERT INTO webauthn_exchanges(id_hash,purpose,origin,rp_id,user_id,session_hash,sealed_state,created_at,expires_at) VALUES($2,'passkey_registration','https://permesi.test','permesi.test',$1,$2,$3,clock_timestamp(),clock_timestamp()+INTERVAL '5 minutes')")
         .bind(f.target).bind(vec![7_u8;32]).bind(vec![0_u8;41]).execute(&f.admin).await?;
-    sqlx::query("INSERT INTO email_outbox(to_email,template,payload_json) SELECT email,'verify_email','{\"verify_url\":\"fixture-link\"}'::jsonb FROM users WHERE id=$1")
-        .bind(f.target).execute(&f.admin).await?;
+    sqlx::query(
+        "WITH verifier AS (
+            INSERT INTO email_verification_tokens(user_id,token_hash,expires_at)
+            VALUES($1,$2,clock_timestamp()+INTERVAL '1 hour') RETURNING id,user_id,expires_at
+         )
+         INSERT INTO email_outbox(id,to_email,purpose,user_id,user_revision,verification_id,deliver_by,message_id,key_id,sealed_payload)
+         SELECT uuidv4(),u.email,'verify_email',u.id,u.authorization_revision,v.id,v.expires_at,
+                '<'||uuidv4()||'@fixture.test>','fixture',decode(repeat('00',42),'hex')
+         FROM verifier v JOIN users u ON u.id=v.user_id",
+    )
+    .bind(f.target)
+    .bind(vec![9_u8; 32])
+    .execute(&f.admin)
+    .await?;
     Ok(())
 }
 
@@ -160,7 +172,7 @@ async fn assert_pending_retired(f: &Fixture) -> Result<()> {
             0
         );
     }
-    let retired: bool=sqlx::query_scalar("SELECT status='failed' AND payload_json='{}'::jsonb AND claim_id IS NULL AND claim_expires_at IS NULL FROM email_outbox WHERE to_email=(SELECT email FROM users WHERE id=$1)")
+    let retired: bool=sqlx::query_scalar("SELECT status='failed' AND outcome='cancelled' AND sealed_payload IS NULL AND key_id IS NULL AND verification_id IS NULL AND claim_id IS NULL AND claim_expires_at IS NULL FROM email_outbox WHERE purpose='verify_email' AND to_email=(SELECT email FROM users WHERE id=$1)")
         .bind(f.target).fetch_one(&f.admin).await?;
     assert!(retired);
     Ok(())
@@ -172,8 +184,7 @@ async fn lifecycle_retires_sessions_verifiers_and_pending_proofs_with_runtime_pr
     let f = Fixture::new().await?;
     session(&f.admin, f.target, "target-cookie").await?;
     pending_authority(&f).await?;
-    sqlx::query("INSERT INTO email_verification_tokens(user_id,token_hash,expires_at) VALUES($1,$2,clock_timestamp()+INTERVAL '1 hour')")
-        .bind(f.target).bind(vec![9_u8;32]).execute(&f.admin).await?;
+    let reset = crate::api::email::fixtures::pending_reset(&f.admin, f.target).await?;
     let before = f.snapshot().await?;
     assert_eq!(
         f.call(f.target, "suspend", &f.cookie).await?.status(),
@@ -187,6 +198,7 @@ async fn lifecycle_retires_sessions_verifiers_and_pending_proofs_with_runtime_pr
         .bind(f.target).fetch_one(&f.admin).await?;
     assert_eq!(remaining, (0, 0));
     assert_pending_retired(&f).await?;
+    crate::api::email::fixtures::assert_reset_retired(&f.admin, reset).await?;
     assert_eq!(
         f.call(f.target, "suspend", &f.cookie).await?.status(),
         StatusCode::NO_CONTENT

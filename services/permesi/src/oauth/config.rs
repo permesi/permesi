@@ -31,14 +31,9 @@ impl OAuthConfig {
             issuer.is_some() == audience.is_some(),
             "issuer and audience must be configured together"
         );
+        // The frontend login origin is already validated by the typed frontend argument.
         if let Some(value) = &issuer {
             parse_issuer(value)?;
-            parse_issuer(
-                matches
-                    .get_one::<String>("frontend-base-url")
-                    .context("missing frontend origin")?,
-            )
-            .context("OAuth login requires a canonical HTTPS frontend origin")?;
         }
         if let Some(value) = &audience {
             parse_audience(value)?;
@@ -271,8 +266,11 @@ mod cli_tests {
                     "--frontend-base-url",
                     "http://frontend.test",
                 ]);
-                let matches = crate::cli::commands::new().try_get_matches_from(args)?;
-                assert!(OAuthConfig::from_matches(&matches).is_err());
+                assert!(
+                    crate::cli::commands::new()
+                        .try_get_matches_from(args)
+                        .is_err()
+                );
                 Ok(())
             },
         )

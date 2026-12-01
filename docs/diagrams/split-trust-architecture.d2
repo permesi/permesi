@@ -57,7 +57,7 @@ core: Core IAM Trust Boundary {
   }
 
   permesi: permesi (Stateless Replicas) {
-    label: "permesi\nCore IAM & OIDC Authority\nLocal PASERK verify · OPAQUE · WebAuthn · MFA\nTenants · /authorize · /token · /userinfo · /revoke · /jwks.json"
+    label: "permesi\nCore IAM & OIDC Authority\nLocal PASERK verify · OPAQUE · WebAuthn · MFA\nTenants · /authorize · /token · /userinfo · /revoke · /jwks.json\nIn-process email outbox worker per replica"
     style: {
       fill: "#dbeafe"
       stroke: "#1d4ed8"
@@ -75,7 +75,7 @@ infra: Data & Cryptography Plane {
   }
 
   openbao: OpenBao 2.7 {
-    label: "OpenBao 2.7\nAppRole · Agent socket · K8s auth\nTransit: Ed25519 · ChaCha20 · RSA-2048\nKV v2: OPAQUE seed & MFA pepper\nDynamic DB creds · Internal PKI"
+    label: "OpenBao 2.7\nAppRole · Agent socket · K8s auth\nTransit: Ed25519 · ChaCha20 · RSA-2048\nKV v2: OPAQUE seed, MFA pepper & mail key ring\nDynamic DB creds · Internal PKI"
     style: {
       fill: "#d1fae5"
       stroke: "#047857"
@@ -85,10 +85,28 @@ infra: Data & Cryptography Plane {
 
   postgres: PostgreSQL 19 {
     shape: cylinder
-    label: "PostgreSQL 19\ngenesis DB: clients, partitioned tokens\npermesi DB: users, sessions, sealed exchanges,\ntenants, grants, codes, refresh families & receipts"
+    label: "PostgreSQL 19\ngenesis DB: clients, partitioned tokens\npermesi DB: users, sessions, sealed exchanges,\ntenants, grants, codes, refresh families & receipts,\nbounded email outbox of sealed mail links"
     style: {
       fill: "#d1fae5"
       stroke: "#047857"
+    }
+  }
+}
+
+mail: Operator SMTP Relay {
+  style: {
+    fill: "#f8fafc"
+    stroke: "#94a3b8"
+    stroke-dash: 4
+    border-radius: 8
+  }
+
+  relay: SMTP Relay {
+    label: "SMTP Relay\nOutside Permesi trust boundaries\nAcceptance is not inbox delivery"
+    style: {
+      fill: "#ffffff"
+      stroke: "#64748b"
+      border-radius: 6
     }
   }
 }
@@ -110,3 +128,11 @@ edge.genesis -> infra.postgres: "Write audit jti\n(genesis_runtime)"
 
 core.permesi -> infra.openbao: "Transit RSA-2048 / TOTP,\nKV v2 seed & dynamic DB creds"
 core.permesi -> infra.postgres: "Shared state & row locks\n(permesi_runtime)"
+
+core.permesi -> mail.relay: "SMTP submission over verified TLS\n(implicit TLS or STARTTLS)"
+mail.relay -> internet.browser: "User path, not a relay protocol\nOnly if email reaches the inbox\nUser opens the link (token in fragment)\nOpening does not redeem it\nA separate user action submits the token" {
+  style: {
+    stroke-dash: 4
+    stroke: "#475569"
+  }
+}

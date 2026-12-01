@@ -13,7 +13,7 @@ use serde_json::json;
 /// A dedicated target avoids revoking another case's owner or browser/session authority.
 pub async fn account_containment(context: &mut Context<'_>) -> Result<()> {
     let anonymous = Api::anonymous(context.api.origin.clone(), context.api.client.clone());
-    let operator = Actor::signup(&anonymous, context.pool).await?;
+    let operator = Actor::signup(&anonymous, &context.infrastructure.mail).await?;
     let proof = operator
         .password_proof(&anonymous, PasswordFlow::Login)
         .await?;
@@ -30,7 +30,7 @@ pub async fn account_containment(context: &mut Context<'_>) -> Result<()> {
     .execute(context.pool)
     .await
     .safe("Cannot bootstrap isolated operator.")?;
-    let target = Actor::signup(&anonymous, context.pool).await?;
+    let target = Actor::signup(&anonymous, &context.infrastructure.mail).await?;
     let target_api = target
         .login(
             context.browser,

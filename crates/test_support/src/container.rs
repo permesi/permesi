@@ -19,14 +19,18 @@ use std::{
 use testcontainers::{
     ContainerAsync, ContainerRequest, GenericImage, ImageExt,
     bollard::models::{HostConfig, PortBinding},
+    core::IntoContainerPort,
     runners::AsyncRunner,
 };
 use tokio::time::{Duration, sleep};
 
-use crate::unique_name;
+use crate::{ownership::Capture, unique_name};
 
 /// Attempts before a host-port race is reported as a failure.
 const PORT_RACE_ATTEMPTS: u32 = 5;
+
+/// Attempts, 250ms apart, to read a started container's published port metadata.
+const PORT_LOOKUP_ATTEMPTS: u32 = 40;
 
 /// Publishes an automatically allocated IPv4 loopback port explicitly.
 /// Podman 4.x reports an empty `HostIp` for publish-all mappings, which testcontainers
@@ -35,19 +39,57 @@ pub(crate) fn with_loopback_port(
     image: ContainerRequest<GenericImage>,
     port: u16,
 ) -> ContainerRequest<GenericImage> {
-    image.with_host_config_modifier(move |config| bind_loopback(config, port))
+    with_loopback_ports(image, &[port])
 }
 
-/// Owns the fixture's sole published port; the engine selects its ephemeral host number.
-fn bind_loopback(config: &mut HostConfig, port: u16) {
+/// Publishes each listed container port on its own engine-chosen IPv4 loopback port.
+pub(crate) fn with_loopback_ports(
+    image: ContainerRequest<GenericImage>,
+    ports: &[u16],
+) -> ContainerRequest<GenericImage> {
+    let ports = ports.to_vec();
+    image.with_host_config_modifier(move |config| bind_loopback(config, &ports))
+}
+
+/// Owns the fixture's published ports; the engine selects each ephemeral host number.
+fn bind_loopback(config: &mut HostConfig, ports: &[u16]) {
     config.publish_all_ports = Some(false);
-    config.port_bindings = Some(std::collections::HashMap::from([(
-        format!("{port}/tcp"),
-        Some(vec![PortBinding {
-            host_ip: Some("127.0.0.1".into()),
-            host_port: Some(String::new()),
-        }]),
-    )]));
+    config.port_bindings = Some(
+        ports
+            .iter()
+            .map(|port| {
+                (
+                    format!("{port}/tcp"),
+                    Some(vec![PortBinding {
+                        host_ip: Some("127.0.0.1".into()),
+                        host_port: Some(String::new()),
+                    }]),
+                )
+            })
+            .collect(),
+    );
+}
+
+/// Resolves the host loopback port the engine published for `port`, retrying briefly
+/// because the metadata can lag the container start.
+///
+/// # Errors
+/// Returns an error when no IPv4 mapping appears within the bounded attempts.
+pub(crate) async fn resolve_host_port(
+    container: &ContainerAsync<GenericImage>,
+    port: u16,
+) -> Result<u16> {
+    for _ in 0..PORT_LOOKUP_ATTEMPTS {
+        if let Ok(ports) = container.ports().await
+            && let Some(host_port) = ports.map_to_host_port_ipv4(port.tcp())
+        {
+            return Ok(host_port);
+        }
+        sleep(Duration::from_millis(250)).await;
+    }
+    Err(anyhow::anyhow!(
+        "container port {port}/tcp has no published IPv4 loopback mapping"
+    ))
 }
 
 /// Start the container `build` describes for a given name, retrying only when the
@@ -65,35 +107,53 @@ pub(crate) async fn start_with_port_retry<F>(
 where
     F: Fn(&str) -> ContainerRequest<GenericImage>,
 {
-    retry_port_race(what, prefix, PORT_RACE_ATTEMPTS, |name: String| {
-        build(&name).start()
-    })
-    .await
+    let capture = Capture::current();
+    let ((container, attempt), name) =
+        retry_port_race(what, prefix, PORT_RACE_ATTEMPTS, remove_leftover, |name| {
+            let request = build(&name);
+            let attempt = capture
+                .as_ref()
+                .map(|capture| {
+                    capture.intent(&name, request.network().as_deref(), prefix == "postgres")
+                })
+                .transpose()?;
+            Ok(async move { request.start().await.map(|container| (container, attempt)) })
+        })
+        .await?;
+    if let Some(attempt) = attempt {
+        attempt.observe(&name, container.id()).await?;
+    }
+    Ok((container, name))
 }
 
 /// The retry loop behind `start_with_port_retry`, over any start function: each attempt
-/// gets a fresh name, a host-port race is retried up to `attempts` times (removing the
-/// half-created container), and any other error is returned at once.
-async fn retry_port_race<T, E, S, Fut>(
+/// gets a fresh name, a host-port race is retried up to `attempts` times, and any other
+/// error is returned at once. Every failed attempt's name goes to `cleanup` first, which
+/// is `remove_leftover` in production; the unit tests pass an inert recorder so they never
+/// reach a container engine.
+async fn retry_port_race<T, E, C, S, Fut>(
     what: &str,
     prefix: &str,
     attempts: u32,
+    mut cleanup: C,
     mut start: S,
 ) -> Result<(T, String)>
 where
-    S: FnMut(String) -> Fut,
+    C: FnMut(&str),
+    S: FnMut(String) -> Result<Fut>,
     Fut: Future<Output = std::result::Result<T, E>>,
     E: std::error::Error + Send + Sync + 'static,
 {
     let mut attempt = 1;
     loop {
         let name = unique_name(prefix);
-        match start(name.clone()).await {
+        // A rejected pre-request intent must not enter the existing engine cleanup path.
+        match start(name.clone())?.await {
             Ok(started) => return Ok((started, name)),
             Err(err) => {
                 let err = Error::new(err);
                 // A failed start can leave the created container behind, whatever failed.
-                remove_leftover(&name);
+                cleanup(&name);
                 if attempt >= attempts || !is_port_race(&err) {
                     return Err(err.context(format!("Failed to start {what} container")));
                 }
@@ -199,18 +259,25 @@ mod tests {
     #[tokio::test]
     async fn retry_port_race_retries_until_the_start_succeeds() {
         let names = Mutex::new(Vec::new());
-        let result = retry_port_race("Test", "race", 5, |name: String| {
-            let mut seen = names.lock().unwrap();
-            seen.push(name);
-            let attempt = seen.len();
-            async move {
-                if attempt < 3 {
-                    Err(StartError(RACE))
-                } else {
-                    Ok(attempt)
-                }
-            }
-        })
+        let removed = Mutex::new(Vec::new());
+        let result = retry_port_race(
+            "Test",
+            "race",
+            5,
+            |name: &str| removed.lock().unwrap().push(name.to_owned()),
+            |name: String| {
+                let mut seen = names.lock().unwrap();
+                seen.push(name);
+                let attempt = seen.len();
+                Ok(async move {
+                    if attempt < 3 {
+                        Err(StartError(RACE))
+                    } else {
+                        Ok(attempt)
+                    }
+                })
+            },
+        )
         .await;
         let (attempt, name) = result.unwrap();
         let seen = names.lock().unwrap();
@@ -221,31 +288,58 @@ mod tests {
             seen[0] != seen[1] && seen[1] != seen[2],
             "each attempt gets a fresh name"
         );
+        assert_eq!(removed.lock().unwrap().as_slice(), &seen[..2]);
     }
 
     #[tokio::test]
     async fn retry_port_race_fails_at_once_on_other_errors() {
         let calls = Mutex::new(0);
-        let result = retry_port_race("Test", "other", 5, |_name: String| {
-            *calls.lock().unwrap() += 1;
-            async { Err::<(), _>(StartError("image not found")) }
-        })
+        let names = Mutex::new(Vec::new());
+        let removed = Mutex::new(Vec::new());
+        let result = retry_port_race(
+            "Test",
+            "other",
+            5,
+            |name: &str| removed.lock().unwrap().push(name.to_owned()),
+            |name: String| {
+                *calls.lock().unwrap() += 1;
+                names.lock().unwrap().push(name);
+                Ok(async { Err::<(), _>(StartError("image not found")) })
+            },
+        )
         .await;
         let err = result.unwrap_err();
         assert_eq!(*calls.lock().unwrap(), 1);
+        assert_eq!(
+            removed.lock().unwrap().as_slice(),
+            names.lock().unwrap().as_slice()
+        );
         assert!(format!("{err:#}").contains("Failed to start Test container"));
     }
 
     #[tokio::test]
     async fn retry_port_race_gives_up_after_the_attempt_limit() {
         let calls = Mutex::new(0);
-        let result = retry_port_race("Test", "persistent", 3, |_name: String| {
-            *calls.lock().unwrap() += 1;
-            async { Err::<(), _>(StartError(RACE)) }
-        })
+        let names = Mutex::new(Vec::new());
+        let removed = Mutex::new(Vec::new());
+        let result = retry_port_race(
+            "Test",
+            "persistent",
+            3,
+            |name: &str| removed.lock().unwrap().push(name.to_owned()),
+            |name: String| {
+                *calls.lock().unwrap() += 1;
+                names.lock().unwrap().push(name);
+                Ok(async { Err::<(), _>(StartError(RACE)) })
+            },
+        )
         .await;
         assert!(result.is_err());
         assert_eq!(*calls.lock().unwrap(), 3);
+        assert_eq!(
+            removed.lock().unwrap().as_slice(),
+            names.lock().unwrap().as_slice()
+        );
     }
 
     #[test]

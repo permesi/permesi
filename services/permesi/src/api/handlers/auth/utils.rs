@@ -9,6 +9,8 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::{net::IpAddr, sync::LazyLock};
 
+use super::AuthConfig;
+
 /// Normalize an email for lookup/uniqueness checks.
 pub(super) fn normalize_email(email: &str) -> String {
     email.trim().to_lowercase()
@@ -58,10 +60,9 @@ pub(crate) fn hash_session_token(token: &str) -> Vec<u8> {
     hasher.finalize().to_vec()
 }
 
-/// Build the frontend verification link included in outbound emails.
-pub(super) fn build_verify_url(frontend_base_url: &str, token: &str) -> String {
-    let base = frontend_base_url.trim_end_matches('/');
-    format!("{base}/verify-email#token={token}")
+/// Append the verification route to the validated mail base and keep the base64url token in the fragment.
+pub(super) fn build_verify_url(config: &AuthConfig, token: &str) -> String {
+    format!("{}/verify-email#token={token}", config.mail_base_url())
 }
 
 /// Decode a base64 payload (used by OPAQUE handlers).
@@ -123,9 +124,23 @@ mod tests {
     }
 
     #[test]
-    fn build_verify_url_trims_trailing_slash() {
-        let url = build_verify_url("https://permesi.dev/", "token");
-        assert_eq!(url, "https://permesi.dev/verify-email#token=token");
+    fn build_verify_url_preserves_mail_prefix_and_fragment() -> Result<()> {
+        for (base, expected_path) in [
+            ("https://permesi.dev", "/verify-email"),
+            (
+                "https://permesi.dev/console/a-._~",
+                "/console/a-._~/verify-email",
+            ),
+        ] {
+            let config = AuthConfig::new(base.to_owned());
+            let link = build_verify_url(&config, "fixture_-token");
+            let parsed = url::Url::parse(&link)?;
+            assert_eq!(parsed.origin().ascii_serialization(), "https://permesi.dev");
+            assert_eq!(parsed.path(), expected_path);
+            assert_eq!(parsed.query(), None);
+            assert_eq!(parsed.fragment(), Some("token=fixture_-token"));
+        }
+        Ok(())
     }
 
     #[test]

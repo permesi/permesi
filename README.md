@@ -98,6 +98,7 @@ just firefox
 - **Isolated browser helper:** `just firefox-install` installs Firefox Developer Edition under `~/.local/opt`; `just firefox` launches an isolated `dev` profile importing the laptop's mkcert public CA only (`TRUST_MKCERT_CA=0 just firefox` disables import) and opens the console, API health, Jaeger, and OpenBao tabs (defaulting to port `8443`; set `PERMESI_HTTPS_PORT=443` when using `443`).
 - **Platform operator claim:** `just dev-envrc` exports `PERMESI_OPERATOR_TOKEN` (never printed to startup logs). Navigate to `https://permesi.localhost/admin/claim` (or mint a fresh token with `just operator-token`) and submit it to claim the platform operator role.
 - **Database connection:** Run `PGSERVICEFILE="$PWD/.pg_service.conf" psql service=permesi-dev` from the repo root.
+- **Local database bootstrap:** `just postgres` creates two distinct dev-only owner passwords for a fresh cluster in the checkout's mode-0600 `db/data/19.pgpass`. Keep that file with the cluster: `just db-bootstrap` and `just openbao-tofu-apply` reuse it, and a cluster without its owner file is not adopted or reset. The dev bootstrap explicitly seeds the test client used by the local web and `just genesis-token`; the canonical SQL does not seed it. This does not change the local container's trust authentication or provide production credentials.
 - **Container network & cleanup:** Dev containers run on the dedicated `permesi-net` (`172.31.20.0/24`) network (override with `PERMESI_NET` / `PERMESI_SUBNET`). Integration tests use isolated `permesi-test-*` networks; `just test-clean` (also invoked by `just stop`) removes **every** `permesi-test-*` container and network owned by your Podman user, so do not run it while tests in any Permesi checkout are active.
 
 ### Common Development Recipes
@@ -105,7 +106,7 @@ just firefox
 | Recipe | Purpose |
 | --- | --- |
 | `just status` | Read-only health check across containers, PostgreSQL 19, OpenBao, and both services |
-| `just signup-verify-url` | Extract the latest email verification link from the local outbox database |
+| `just signup-verify-url recipient` | Open the newest verification email for a synthetic development address (for example `person@example.test`) in the local, private Mailpit UI. It reads no outbox database and prints no verification link |
 | `just operator-token` | Mint a fresh OpenBao token with the `permesi-operators` policy |
 | `just db-bootstrap` / `just db-verify` | Reapply canonical SQL bootstrap and verify constraints |
 | `just dev-tls-certs` | Refresh 24-hour local OpenBao backend TLS certificates without restarting services |
@@ -178,7 +179,7 @@ Frontend configuration (`PERMESI_API_BASE_URL`, `PERMESI_TOKEN_BASE_URL`, `PERME
 ### Containers & Production Bootstrap
 
 - **Images:** `just image-permesi`, `just image-genesis`, or `just images` compile static `x86_64-unknown-linux-musl` binaries into `dist-bin/` and package them with Podman (`podman build -f apps/web/Dockerfile -t web:dev .` builds the nginx web image). Dockerfiles copy `dist-bin/<service>` rather than compiling Rust.
-- **Database bootstrap:** `db/sql/` is the canonical schema source for both local dev and bare-metal/Kubernetes deployments. Before running `db/sql/00_init.sql` in production, update the placeholder passwords and remove the `\ir seed_test_client.sql` include line inside `00_init.sql` (do not delete the file while the include remains, or `ON_ERROR_STOP=1` will abort mid-bootstrap). If loading `db/sql/01_genesis.sql` and `db/sql/02_permesi.sql` manually instead of `00_init.sql`, create the runtime roles first and connect as each service's dedicated non-superuser owner role. Register scheduled maintenance via `db/sql/cron_jobs.sql`, and follow [SETUP.md](SETUP.md) and [docs/database-hardening.md](docs/database-hardening.md) for ownership and grant setup.
+- **Database bootstrap:** `db/sql/` is the canonical schema source for both local dev and bare-metal/Kubernetes deployments. Run `db/sql/00_init.sql` unchanged, using the fresh-cluster invocation in [SETUP.md](SETUP.md#3-database-configuration-postgres-19). It needs two explicit, distinct, nonempty owner passwords and loads neither a default credential nor a test client, and nothing in the production bootstrap seeds one automatically. Seeding the test client is an explicit, separate step reserved for disposable development or test databases. [docs/database-hardening.md](docs/database-hardening.md) covers the ownership, reapply and grant notes. Register scheduled maintenance via `db/sql/cron_jobs.sql`.
 
 ## Contributing & Security
 

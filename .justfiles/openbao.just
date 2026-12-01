@@ -154,6 +154,7 @@ openbao-unseal:
 # fallback, rewritten encrypted, and every plaintext leftover removed.
 openbao-tofu-apply:
   #!/usr/bin/env zsh
+  set +x
   set -euo pipefail
   keys="{{root}}/openbao/keys.json"
   if [[ ! -f "$keys" ]]; then
@@ -166,6 +167,18 @@ openbao-tofu-apply:
       exit 1
     fi
   done
+
+  if [[ -z "$(podman ps -q --filter 'name=^postgres-permesi$' --filter 'label=io.permesi.dev-root={{root}}')" ]]; then
+    echo "No postgres-permesi running for this checkout. Run: just postgres" >&2
+    exit 1
+  fi
+  # File inputs outrank local tfvars and never put owner passwords on argv.
+  umask 077
+  db_inputs="$(mktemp -d)"
+  trap 'rm -rf -- "$db_inputs"' EXIT
+  passfile="{{root}}/db/data/{{postgres_major}}.pgpass"
+  sh "{{root}}/.justfiles/dev-db.sh" tofu-vars "$passfile" > "$db_inputs/database.tfvars"
+  unset TF_LOG TF_LOG_CORE TF_LOG_PROVIDER TF_LOG_PATH
 
   token="$(jq -r '.root_token' "$keys")"
   cd {{root}}/openbao/contrib/opentofu
@@ -191,13 +204,8 @@ openbao-tofu-apply:
   # the bao CLI read BAO_*.
   export VAULT_ADDR="http://127.0.0.1:8200" VAULT_TOKEN="$token"
   export BAO_ADDR="$VAULT_ADDR" BAO_TOKEN="$token"
-  export TF_VAR_database_host="${TF_VAR_database_host:-postgres-permesi}"
   # The local Postgres container has no TLS; the module default is verify-full.
   export TF_VAR_database_sslmode="${TF_VAR_database_sslmode:-disable}"
-  # The bootstrap passwords db/sql/00_init.sql gives the OpenBao root users. Dev
-  # PostgreSQL trusts every connection, so a mismatch here would go unnoticed.
-  export TF_VAR_permesi_database_password="${TF_VAR_permesi_database_password:-change-me}"
-  export TF_VAR_genesis_database_password="${TF_VAR_genesis_database_password:-change-me}"
 
   if ! bao secrets list -format=json | jq -e 'has("transit/opentofu/")' >/dev/null; then
     bao secrets enable -path=transit/opentofu -description="OpenTofu state encryption" transit >/dev/null
@@ -225,9 +233,10 @@ openbao-tofu-apply:
 
   # The plan for ~40 resources drowns the startup output; keep it for failures.
   echo "Applying OpenTofu configuration..."
-  tf_log="$(mktemp)"
-  trap 'rm -f "$tf_log"' EXIT
-  if ! tofu apply -auto-approve -input=false -no-color >"$tf_log" 2>&1; then
+  tf_log="$db_inputs/apply.log"
+  if ! tofu apply -auto-approve -input=false -no-color -var-file="$db_inputs/database.tfvars" 2>&1 \
+    | awk -F: 'NR == FNR { if (FNR <= 2) secret[FNR] = $5; next }
+        { gsub(secret[1], "[redacted]"); gsub(secret[2], "[redacted]"); print }' "$passfile" - > "$tf_log"; then
     cat "$tf_log" >&2
     echo "❌ tofu apply failed." >&2
     exit 1
@@ -247,6 +256,11 @@ openbao-tofu-apply:
     if ! rmdir "$legacy" 2>/dev/null; then
       echo "⚠️  ${legacy} still holds files OpenTofu no longer reads (a terraform.tfvars?); move or delete them." >&2
     fi
+  fi
+
+  # Create-only: never replace a key ring on repeated or concurrent dev bootstrap.
+  if ! bao kv get -mount=secret/permesi email-outbox >/dev/null 2>&1; then
+    openssl rand -base64 32 | jq -Rc '{active_kid:"dev",keys:{dev:.}}' | bao kv put -mount=secret/permesi -cas=0 email-outbox - >/dev/null
   fi
 
   # Only initialize a new authority. CAS zero makes concurrent setup fail closed.
@@ -510,13 +524,19 @@ dev-env:
     "" \
     "$permesi_block" \
     "export PERMESI_TLS_PEM_BUNDLE=\"{{root}}/certs/permesi/tls.bundle.pem\"" \
-    "export PERMESI_FRONTEND_BASE_URL=\"https://permesi.localhost{{https_suffix}}\"" \
+    "export PERMESI_FRONTEND_BASE_URL=\"\${PERMESI_FRONTEND_BASE_URL:-https://permesi.localhost{{https_suffix}}}\"" \
     "export PERMESI_API_BASE_URL=\"https://api.permesi.localhost{{https_suffix}}\"" \
     "export PERMESI_TOKEN_BASE_URL=\"https://genesis.permesi.localhost{{https_suffix}}\"" \
     "export PERMESI_PASSKEYS_ALLOWED_ORIGINS=\"https://permesi.localhost{{https_suffix}}\"" \
     "export PERMESI_OIDC_ISSUER=\"https://api.permesi.localhost{{https_suffix}}\"" \
     "export PERMESI_OAUTH_AUDIENCE=\"https://api.permesi.localhost{{https_suffix}}\"" \
-    "export PERMESI_EMAIL_OUTBOX_POLL_SECONDS=\"10\""
+    'export PERMESI_PASSWORD_RESET_ENABLED=true' \
+    'export PERMESI_SMTP_HOST=127.0.0.1' \
+    'export PERMESI_SMTP_PORT=1025' \
+    'export PERMESI_SMTP_FROM=permesi@permesi.test' \
+    'export PERMESI_SMTP_TLS=none' \
+    'export PERMESI_SMTP_ALLOW_LOCAL_PLAINTEXT=true' \
+    'export PERMESI_SIGNUP_DEVELOPMENT_DOMAINS=permesi.test,example.test'
 
 openbao-envrc:
   #!/usr/bin/env zsh

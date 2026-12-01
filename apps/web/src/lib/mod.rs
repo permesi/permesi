@@ -8,6 +8,13 @@
 //! 2. **Finish:** After receiving the `OPAQUE` response, the client fetches a new Zero Token and POSTs to `/v1/auth/opaque/signup/finish`.
 //! 3. **Verification:** The user clicks a link (fragment-based token) which the frontend consumes via `/v1/auth/verify-email`.
 //!
+//! ### Password Reset
+//!
+//! 1. **Request:** The client fetches a Zero Token and POSTs the address to `/v1/auth/opaque/password-reset/request`. Every accepted request is acknowledged alike.
+//! 2. **Link:** The mailed link carries a fragment-based token. The frontend moves it into memory, clears the fragment and sends nothing until the user confirms a new password.
+//! 3. **Ceremony:** `/v1/auth/opaque/password-reset/start` returns the `OPAQUE` response and the account's canonical identifier; `/finish` uploads the new record. Each call uses a fresh Zero Token.
+//! 4. **Sign-in:** No session is created. The user signs in normally, including any second factor.
+//!
 //! ### Admin Elevation (Step-up)
 //!
 //! Platform operators must elevate their session to access administrative routes.

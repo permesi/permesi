@@ -75,6 +75,36 @@ pub struct ResendVerificationRequest {
     pub email: String,
 }
 
+/// Asks for a reset link. The answer is the same whether or not the address has an account.
+#[derive(Serialize)]
+pub struct PasswordResetRequest {
+    pub email: String,
+}
+
+/// Carries the mailed reset token; deliberately not `Debug` or `Clone` so it cannot be
+/// logged or copied by accident.
+#[derive(Serialize)]
+pub struct PasswordResetStartRequest {
+    pub token: String,
+    pub registration_request: String,
+}
+
+/// `client_identifier` is the account's canonical OPAQUE identity, disclosed only to the
+/// holder of a current reset token. It must stay in memory for the ceremony and never
+/// be rendered, stored or logged.
+#[derive(Deserialize)]
+pub struct PasswordResetStartResponse {
+    pub registration_response: String,
+    pub client_identifier: String,
+}
+
+/// Carries the mailed reset token with the new registration record; never logged.
+#[derive(Serialize)]
+pub struct PasswordResetFinishRequest {
+    pub token: String,
+    pub registration_record: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionKind {

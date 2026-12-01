@@ -4,6 +4,7 @@
 //! external service or change the product's deployment configuration.
 
 use crate::error::{Result, check};
+use std::os::unix::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 /// Distinct private sockets for every Permesi process and the separate admission service.
@@ -19,12 +20,28 @@ impl Topology {
             (3..=5).contains(&count),
             "Replica count must be between three and five.",
         )?;
-        Ok(Self {
-            replicas: (0..count)
-                .map(|index| root.join(format!("permesi-{index}.sock")))
-                .collect(),
-            genesis: root.join("genesis.sock"),
-        })
+        Self::with_count(root, count)
+    }
+
+    /// The browser-free reset gate needs a single SMTP worker and no replica routing.
+    pub fn mailpit_reset(root: &Path) -> Result<Self> {
+        Self::with_count(root, 1)
+    }
+
+    /// Derives bounded, non-overlapping socket names inside the private directory.
+    fn with_count(root: &Path, count: u16) -> Result<Self> {
+        let replicas: Vec<_> = (0..count)
+            .map(|index| root.join(format!("p{index}")))
+            .collect();
+        let genesis = root.join("g");
+        check(
+            replicas
+                .iter()
+                .chain([&genesis])
+                .all(|path| SocketAddr::from_pathname(path).is_ok()),
+            "Private directory path exceeds the Unix socket limit; shorten TMPDIR.",
+        )?;
+        Ok(Self { replicas, genesis })
     }
 }
 
