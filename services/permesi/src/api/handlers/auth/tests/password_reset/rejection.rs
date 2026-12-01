@@ -141,6 +141,38 @@ async fn ineligible_cooldown_and_capacity_share_the_same_request_envelope() -> R
     Ok(())
 }
 
+/// Reject admission independently of the mailed capability so the client can retry the same link.
+#[tokio::test]
+async fn denied_admission_preserves_the_reset_link() -> Result<()> {
+    let f = Fixture::new([33; 32]).await?;
+    let token = f.token().await?;
+    let upload = f.upload(&token, &test_password()).await?;
+    let finish = json!({"token":token,"registration_record":upload});
+    let before = protected::snapshot(&f).await?;
+    for zero in ["", "invalid"] {
+        for (path, body) in [
+            (REQUEST, json!({"email":EMAIL})),
+            (START, json!({"token":token,"registration_request":""})),
+            (FINISH, finish.clone()),
+        ] {
+            empty(
+                post(&f.router, path, body, zero, None).await?,
+                StatusCode::FORBIDDEN,
+            )
+            .await?;
+        }
+    }
+    anyhow::ensure!(
+        protected::snapshot(&f).await? == before,
+        "admission refusal changed protected state"
+    );
+    assert_eq!(
+        f.call(FINISH, finish).await?.status(),
+        StatusCode::NO_CONTENT
+    );
+    Ok(())
+}
+
 /// Throttling an otherwise valid reset must preserve the link and permit retry after the window.
 #[tokio::test]
 async fn reset_start_preserves_valid_link_at_account_limit() -> Result<()> {

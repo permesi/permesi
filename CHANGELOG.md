@@ -187,6 +187,9 @@ the signed artifacts.
 
 ### Fixed
 
+- Password reset returns HTTP 403 when Genesis admission is missing or invalid. The
+  browser keeps the reset link available for another attempt.
+
 - Permanent SMTP recipient and content rejections retire the affected job and release its
   pending slot. Reapply the sealed schema before rolling out new workers. TLS and
   authentication failures have separate metrics, and startup rejects an empty custom CA.

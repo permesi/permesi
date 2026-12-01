@@ -2456,6 +2456,16 @@
               }
             }
           },
+          "403": {
+            "description": "Admission required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Unavailable",
             "content": {
@@ -2530,6 +2540,16 @@
               }
             }
           },
+          "403": {
+            "description": "Admission required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Unavailable",
             "content": {
@@ -2583,6 +2603,16 @@
           },
           "400": {
             "description": "Invalid request or authority",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admission required",
             "content": {
               "application/json": {
                 "schema": {

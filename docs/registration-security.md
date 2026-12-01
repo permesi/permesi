@@ -334,7 +334,9 @@ The three POSTs under `/v1/auth/opaque/password-reset/` require Genesis admissio
 Only an active verified account receives a link, addressed to its stored mailbox.
 The fragment carries a single-use capability, not an account identifier. A later request
 after cooldown replaces the old capability. When the account login budget is exhausted,
-reset start returns 429. The browser retains the link for retry within its original lifetime. `start` takes the token and OPAQUE
+reset start returns 429. Missing or rejected admission on an enabled reset endpoint returns
+403 before the server checks the mailed token. The browser keeps the link in memory for
+a retry with fresh admission within its original lifetime. `start` takes the token and OPAQUE
 registration request; only an authorized start returns `registration_response` and
 the canonical `client_identifier` in a `no-store` response. Use those identifier bytes
 with the configured OPAQUE server identifier to complete registration. `finish` takes
