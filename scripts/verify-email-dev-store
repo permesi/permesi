@@ -1,0 +1,17 @@
+#!/bin/sh
+# Read only the browser fixture's private Podman store after its cleanup phase.
+# Empty output proves absence only if the inventory command itself succeeded.
+set -eu
+engine=$1
+require_empty() {
+    rows=$("$engine" "$@") || return 1
+    [ -z "$rows" ]
+}
+require_empty ps -aq
+require_empty volume ls -q
+require_empty images -aq
+if "$engine" network exists permesi-net; then
+    exit 1
+else
+    [ "$?" -eq 1 ]
+fi

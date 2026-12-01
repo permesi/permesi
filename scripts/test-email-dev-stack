@@ -94,10 +94,11 @@ cleanup() {
     if "$base/bin/podman" network exists permesi-net; then "$base/bin/podman" network rm permesi-net >/dev/null || failed=1; fi
     mapfile -t images < <("$base/bin/podman" images -aq | sort -u)
     if ((${#images[@]})); then "$base/bin/podman" rmi -f "${images[@]}" >/dev/null || failed=1; fi
-    [[ -z "$("$base/bin/podman" ps -aq)" && -z "$("$base/bin/podman" volume ls -q)" ]] || failed=1
+    sh scripts/verify-email-dev-store "$base/bin/podman" || failed=1
   fi
   [[ ! -S "$base/mux/server" ]] || failed=1
-  [[ -z "$(findmnt -rno TARGET | awk -v p="$base/" 'index($0,p)==1')" ]] || failed=1
+  local mounts
+  mounts="$(findmnt -rno TARGET | awk -v p="$base/" 'index($0,p)==1')" && [[ -z "$mounts" ]] || failed=1
   if (( failed == 0 )); then rm -rf -- "$base" || failed=1; fi
   if (( failed != 0 )); then status=1; fi
   printf '{"case":"%s","stage":"%s","cleanup":%s,"exit":%d}\n' "$mode" "$stage" "$([[ "$failed" == 0 ]] && echo true || echo false)" "$status"

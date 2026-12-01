@@ -686,6 +686,22 @@ class MailpitOwnership(unittest.TestCase):
             self.assertNotEqual(guard().returncode, 0)
 
 
+class TeardownEvidence(unittest.TestCase):
+    def test_private_engine_errors_and_remaining_resources_fail_the_receipt(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            tool = Path(scratch) / "podman"
+            tool.write_text('#!/bin/sh\nif [ "$*" = "$FAIL" ]; then echo hidden >&2; exit 125; fi\n'
+                            'if [ "$*" = "$LEFT" ]; then echo remaining; exit 0; fi\n'
+                            'if [ "$1" = network ]; then exit 1; fi\n')
+            tool.chmod(0o700)
+            for command in ("", "ps -aq", "volume ls -q", "images -aq", "network exists permesi-net"):
+                for variable in ("FAIL", "LEFT"):
+                    with self.subTest(command=command, variable=variable):
+                        check = subprocess.run(["sh", str(ROOT / "scripts/verify-email-dev-store"), str(tool)],
+                                               capture_output=True, env={**os.environ, variable: command})
+                        self.assertEqual(check.returncode == 0, not command)
+
+
 class StartupDiagnostic(unittest.TestCase):
     def test_first_known_failure_identifies_the_recipe_without_private_output(self):
         lines = ["opaque diagnostic with private content",
