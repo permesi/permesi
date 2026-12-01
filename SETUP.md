@@ -586,29 +586,29 @@ The check below sends a few HEAD requests to your own front door. It needs no to
 
 For the first two paths, expect status `308` and a `Location` that points at the fixed page. With the shipped nginx rules the header is exactly the relative path `/verify-email` or `/reset-password`. For a Pages deployment the file sets fixed same-origin path targets, and this guide doesn't assert the exact wire form. Accept a `Location` that is root-relative, meaning it begins with a single `/`, or an absolute URL on your own HTTPS origin, whose path is the correct fixed target, and that carries no token and no fragment. Reject one that begins with `//`, one on another origin, and one with a fragment. For the other four paths, expect no 308 whose `Location` is one of those two pages. Judge anything else on those nearby URLs yourself, because this guide doesn't predict how each front door answers them. A `Location` on another origin, or one that repeats a path or query from the request, means a rule is broader than the pair above.
 
-### Chart follow-up
+### Deploying with Helm
 
-The companion `permesi-helm` quickstart at `17df147` cannot bootstrap this
-schema. In shared and isolated profiles, its `sql-bootstrap.sh` must pass the
-already mounted owner passwords to the canonical `psql -f 00_init.sql` process
-as `PERMESI_DB_OWNER_PASSWORD` and `GENESIS_DB_OWNER_PASSWORD`. Keep the private
-passfile for owner reconnects. Let the canonical SQL create the owners, keep
-passwords out of command arguments and logs, and seed the quickstart’s Genesis
-client explicitly as its database owner.
+Use matching application images, canonical SQL and the durable-SMTP
+`permesi-helm` chart. The published 0.6.1 image and SQL pins predate this
+contract. For unpublished builds, prepare a candidate fixture from the exact
+application commit and all three locally built image digests. The chart
+repository documents the [candidate procedure](https://github.com/permesi/permesi-helm/blob/sandbox/docs/install-guide.md#qualifying-candidate-application-images).
 
-The chart must also replace the retired outbox-only setting and its quickstart
-validation, provide a canonical HTTPS frontend base with a matching trusted
-browser origin, and configure a real SMTP endpoint, sender and TLS mode. Use a
-private capture relay in disposable containment fixtures. Their signup and
-upgrade probes must obtain the link through that relay because `payload_json`
-no longer exists. Production uses the operator’s relay with verified TLS.
+For production, set `permesi.smtp.host`, `port`, `from`, `tls` and
+`credentialSource` in the stack values. For a private relay CA, set
+`permesi.smtp.ca.existingConfigMap` and its PEM `key`. The chart mounts the
+public CA read-only. Store the `email-outbox` key ring and optional `smtp`
+credentials in OpenBao as described in section C2. Restore the original ring
+with the database so queued links remain usable. Set the frontend HTTPS base
+and its trusted browser origin together.
 
-Provision the mail records from section C2 and grant Permesi read access to
-`secret/permesi/data/email-outbox` and, for authenticated SMTP,
-`secret/permesi/data/smtp`. The checked-in Permesi policy grants both exact
-reads. Keep password reset opt-in and metrics private on loopback. Exercise
-fresh bootstrap, verification and same-format restart in both containment
-profiles before qualifying the application and chart revisions together.
+The disposable quickstart passes distinct owner passwords to canonical SQL,
+seeds its synthetic Genesis client, and serves the browser and API on a
+single HTTPS origin. Its private Mailpit relay requires verified STARTTLS.
+The verifier obtains the signup link from the captured email and checks
+browser binding and single use. Production deployments use the operator's
+relay. The [Helm chart guide](https://github.com/permesi/permesi-helm/blob/sandbox/charts/permesi/README.md#smtp-and-authentication-email)
+describes the deployment values.
 
 ---
 
