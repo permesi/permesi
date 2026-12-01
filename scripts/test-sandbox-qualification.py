@@ -9,6 +9,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SandboxHandoff(unittest.TestCase):
+    def test_oauth_fixture_installs_without_restoring_the_runner_npm_cache(self):
+        """The fixture must fit the scenario timeout even on a runner with a large npm cache."""
+        jobs = yaml.safe_load((ROOT / ".github/workflows/build.yml").read_text())["jobs"]
+        steps = jobs["oauth-scenarios"]["steps"]
+        node, = (step for step in steps if step.get("uses", "").startswith("actions/setup-node@"))
+        self.assertNotIn("cache", node["with"])
+        self.assertIs(node["with"].get("package-manager-cache"), False)
+        self.assertIn("npm ci", [step.get("run") for step in steps
+                                if step.get("working-directory") == "tools/better_auth_interop"])
+
     def test_chart_resolution_follows_successful_application_ci(self):
         """A chart push during app CI must still qualify the final pair without operator intervention."""
         build = yaml.safe_load((ROOT / ".github/workflows/build.yml").read_text())["jobs"]
