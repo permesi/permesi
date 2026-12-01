@@ -588,7 +588,27 @@ For the first two paths, expect status `308` and a `Location` that points at the
 
 ### Chart follow-up
 
-The Helm chart lives in its own repository, and nothing here asks for a chart change now. When the chart is next revised, it should assume only a fresh database (no old-schema migration and no cleanup job) and require explicit SMTP settings with verified TLS, `implicit` or `starttls`, plus a CA file only when a private relay needs one. It should never enable the local plaintext opt-in. An aligned chart keeps the non-mail grants that the `permesi` policy from section D requires and needs exact read on `secret/permesi/data/email-outbox`, plus exact read on `secret/permesi/data/smtp` only for OpenBao-backed SMTP authentication (`PERMESI_SMTP_CREDENTIAL_SOURCE` is `openbao`). The checked-in `permesi-policy.hcl` already grants both reads, `smtp` unconditionally, so this asks for no policy change. Neither path is a wildcard on the KV mount. Password reset stays off unless an operator sets `PERMESI_PASSWORD_RESET_ENABLED`. Email metrics stay off unless `PERMESI_EMAIL_METRICS_ADDR` is set, and that socket binds to loopback, so how a chart exposes it to a scraper is a chart decision that must keep it private. Readiness stays as it is today: a relay outage doesn't make a replica unready. This guide proposes no chart value names.
+The companion `permesi-helm` quickstart at `17df147` cannot bootstrap this
+schema. In shared and isolated profiles, its `sql-bootstrap.sh` must pass the
+already mounted owner passwords to the canonical `psql -f 00_init.sql` process
+as `PERMESI_DB_OWNER_PASSWORD` and `GENESIS_DB_OWNER_PASSWORD`. Keep the private
+passfile for owner reconnects. Let the canonical SQL create the owners, keep
+passwords out of command arguments and logs, and seed the quickstart’s Genesis
+client explicitly as its database owner.
+
+The chart must also replace the retired outbox-only setting and its quickstart
+validation, provide a canonical HTTPS frontend base with a matching trusted
+browser origin, and configure a real SMTP endpoint, sender and TLS mode. Use a
+private capture relay in disposable containment fixtures. Their signup and
+upgrade probes must obtain the link through that relay because `payload_json`
+no longer exists. Production uses the operator’s relay with verified TLS.
+
+Provision the mail records from section C2 and grant Permesi read access to
+`secret/permesi/data/email-outbox` and, for authenticated SMTP,
+`secret/permesi/data/smtp`. The checked-in Permesi policy grants both exact
+reads. Keep password reset opt-in and metrics private on loopback. Exercise
+fresh bootstrap, verification and same-format restart in both containment
+profiles before qualifying the application and chart revisions together.
 
 ---
 
