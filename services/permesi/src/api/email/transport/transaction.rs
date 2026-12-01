@@ -6,7 +6,7 @@
 
 use super::RelayFailure;
 use lettre::{
-    Message,
+    Address, Message,
     transport::smtp::{
         client::AsyncSmtpConnection,
         commands::{Data, Mail, Rcpt},
@@ -49,25 +49,34 @@ fn mail_command(
     Ok(Mail::new(envelope.from().cloned(), options))
 }
 
-/// A permanent rejection at RCPT or of submitted content applies only to this envelope.
-/// Sender policy, protocol setup, and authentication errors keep the original job retryable.
-pub(super) async fn submit(
+/// Start the envelope. A missing MAIL reply or a 421 means an idle connection may have
+/// closed between transactions. At this point the worker has sent neither recipient nor body.
+pub(super) async fn begin(
     connection: &mut AsyncSmtpConnection,
     message: &Message,
+    bytes: &[u8],
+) -> Result<bool, RelayFailure> {
+    let mail = mail_command(connection, message, bytes)?;
+    match connection.command(mail).await {
+        Ok(reply)
+            if reply.code().severity == Severity::PositiveCompletion && !reply.has_code(221) =>
+        {
+            Ok(true)
+        }
+        Ok(_) => Err(RelayFailure::Operational),
+        Err(err) if matches!(err.status().map(u16::from), None | Some(421)) => Ok(false),
+        Err(err) => Err(RelayFailure::before_body(&err)),
+    }
+}
+
+/// Complete the sole recipient's envelope after MAIL succeeds. Only an explicit negative
+/// reply can establish non-acceptance after DATA starts. No reconnect is possible here.
+pub(super) async fn submit(
+    connection: &mut AsyncSmtpConnection,
+    recipient: &Address,
+    bytes: &[u8],
     body_started: &mut bool,
 ) -> Result<(), RelayFailure> {
-    let [recipient] = message.envelope().to() else {
-        return Err(RelayFailure::Operational);
-    };
-    let bytes = message.formatted();
-    let mail = mail_command(connection, message, &bytes)?;
-    let response = connection
-        .command(mail)
-        .await
-        .map_err(|e| RelayFailure::before_body(&e))?;
-    if response.code().severity != Severity::PositiveCompletion {
-        return Err(RelayFailure::Operational);
-    }
     let response = connection
         .command(Rcpt::new(recipient.clone(), vec![]))
         .await
@@ -89,7 +98,7 @@ pub(super) async fn submit(
         return Err(RelayFailure::Operational);
     }
     *body_started = true;
-    let response = connection.message(&bytes).await.map_err(|e| {
+    let response = connection.message(bytes).await.map_err(|e| {
         if e.is_permanent() {
             RelayFailure::Permanent
         } else if e.is_transient() {

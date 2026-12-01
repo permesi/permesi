@@ -71,3 +71,116 @@ async fn smtp_reuses_one_session_for_two_successful_deliveries() -> Result<()> {
     observe_close(&mut peer).await?;
     Ok(())
 }
+
+/// An idle session may close silently or queue a 421 before the next submission.
+#[tokio::test]
+async fn smtp_reopens_closed_idle_session_before_submitting_data() -> Result<()> {
+    for notify in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let mut sender =
+            transport::Sender::new(fixtures::delivery(listener.local_addr()?.port())?.smtp)?;
+        let (closed, wait_closed) = tokio::sync::oneshot::channel();
+        let send = async {
+            sender.send(fixture_message()?).await?;
+            wait_closed.await?;
+            sender.send(fixture_message()?).await?;
+            anyhow::Ok(())
+        };
+        let peer = async {
+            let (first, _) = listener.accept().await?;
+            let mut first = BufReader::new(first);
+            greeting(&mut first).await?;
+            assert!(read_data(&mut first).await?);
+            reply(&mut first, b"250 accepted\r\n").await?;
+            if notify {
+                reply(&mut first, b"421 closing\r\n").await?;
+            }
+            drop(first);
+            closed
+                .send(())
+                .map_err(|()| anyhow::anyhow!("sender exited"))?;
+            let (second, _) = listener.accept().await?;
+            let mut second = BufReader::new(second);
+            greeting(&mut second).await?;
+            assert!(read_data(&mut second).await?);
+            reply(&mut second, b"250 accepted\r\n").await
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::try_join!(send, peer)
+        })
+        .await??;
+    }
+    Ok(())
+}
+
+/// Once DATA may have arrived, losing even the TLS transport leaves acknowledgement ambiguous.
+#[tokio::test]
+async fn smtp_reused_tls_session_losing_final_reply_never_reconnects() -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let (acceptor, ca) = tls_fixture("localhost")?;
+    let mut delivery = settings(listener.local_addr()?.port(), "implicit")?;
+    delivery.smtp.ca = Some(Certificate::from_der(ca)?);
+    let mut sender = transport::Sender::new(delivery.smtp)?;
+    let peer = async {
+        let (socket, _) = listener.accept().await?;
+        let mut stream = BufReader::new(acceptor.accept(socket).await?);
+        greeting(&mut stream).await?;
+        assert!(read_data(&mut stream).await?);
+        reply(&mut stream, b"250 accepted\r\n").await?;
+        assert!(read_data(&mut stream).await?);
+        // Drop TLS without close_notify after reading the complete second submission.
+        anyhow::Ok(())
+    };
+    let send = async {
+        sender.send(fixture_message()?).await?;
+        let result = sender.send(fixture_message()?).await;
+        assert_eq!(result, Err(transport::RelayFailure::Ambiguous));
+        anyhow::Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(send, peer)
+    })
+    .await??;
+    tokio::select! {
+        biased;
+        _ = listener.accept() => anyhow::bail!("unexpected reconnect after DATA"),
+        () = std::future::ready(()) => {}
+    }
+    Ok(())
+}
+
+/// A definitive MAIL refusal on a reused session reaches durable settlement without reconnecting.
+#[tokio::test]
+async fn smtp_reused_session_preserves_explicit_sender_refusal() -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mut sender =
+        transport::Sender::new(fixtures::delivery(listener.local_addr()?.port())?.smtp)?;
+    let peer = async {
+        let (socket, _) = listener.accept().await?;
+        let mut stream = BufReader::new(socket);
+        greeting(&mut stream).await?;
+        assert!(read_data(&mut stream).await?);
+        reply(&mut stream, b"250 accepted\r\n").await?;
+        expect_command(&mut stream, "MAIL FROM:").await?;
+        reply(&mut stream, b"550 sender refused\r\n").await?;
+        observe_close(&mut stream).await
+    };
+    let send = async {
+        sender.send(fixture_message()?).await?;
+        assert_eq!(
+            sender.send(fixture_message()?).await,
+            Err(transport::RelayFailure::Refused)
+        );
+        anyhow::Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(send, peer)
+    })
+    .await??;
+    tokio::select! {
+        biased;
+        _ = listener.accept() => anyhow::bail!("unexpected reconnect after definitive MAIL refusal"),
+        () = std::future::ready(()) => {}
+    }
+    Ok(())
+}

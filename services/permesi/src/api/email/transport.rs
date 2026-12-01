@@ -198,6 +198,28 @@ impl Sender {
         Ok(connection)
     }
 
+    /// Reuse a healthy session. If an idle relay closed before answering MAIL, drop the
+    /// stale socket and open at most one replacement within the caller's original deadline.
+    async fn begin(
+        &self,
+        idle: Option<AsyncSmtpConnection>,
+        mail: &Message,
+        bytes: &[u8],
+    ) -> Result<AsyncSmtpConnection, RelayFailure> {
+        if let Some(mut connection) = idle
+            && transaction::begin(&mut connection, mail, bytes).await?
+        {
+            return Ok(connection);
+        }
+        // TLS connection setup is the large, infrequent branch of session reuse.
+        let mut connection = Box::pin(self.connect()).await?;
+        if transaction::begin(&mut connection, mail, bytes).await? {
+            Ok(connection)
+        } else {
+            Err(RelayFailure::Operational)
+        }
+    }
+
     /// Cancelling this future directly drops the socket, including during lettre's error cleanup.
     /// A positive end-of-DATA response is accepted without waiting for QUIT.
     pub(super) async fn send(&mut self, mail: Message) -> Result<(), RelayFailure> {
@@ -208,11 +230,12 @@ impl Sender {
         let sender = &*self;
         let mut body_started = false;
         let connection = time::timeout(self.settings.timeout, async {
-            let mut connection = match idle {
-                Some(connection) => connection,
-                None => sender.connect().await?,
+            let [recipient] = mail.envelope().to() else {
+                return Err(RelayFailure::Operational);
             };
-            transaction::submit(&mut connection, &mail, &mut body_started).await?;
+            let bytes = mail.formatted();
+            let mut connection = sender.begin(idle, &mail, &bytes).await?;
+            transaction::submit(&mut connection, recipient, &bytes, &mut body_started).await?;
             Ok(connection)
         })
         .await
