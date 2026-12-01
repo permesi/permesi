@@ -126,7 +126,7 @@ def workflow_errors(test, coverage, recipes, core, others=()):
     for label, text in others:
         errors += consumer_errors(label, text)
     browser, integration, unit = job(test, "mail-browser"), job(test, "integration"), job(test, "test")
-    if "    name: Mail browser\n" not in browser or "runs-on: ubuntu-latest" not in browser:
+    if "    name: Mail browser\n" not in browser or "runs-on: ubuntu-24.04" not in browser:
         errors.append("mail-browser must be the hosted job named Mail browser")
     for needle in ("./.github/actions/ensure-browser-runtime", "./.github/actions/ensure-container-runtime",
                    "node-version: 24", "wasm32-unknown-unknown", "just@1.58.0", "scripts/install-trunk",

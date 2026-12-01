@@ -55,7 +55,10 @@ class RuntimeSetupTests(unittest.TestCase):
             '''#!/usr/bin/env bash
 set -euo pipefail
 [[ "$1" == --host ]] || exit 1
+printf '%s\n' "$*" >> "${TEST_ROOT}/docker-calls"
 if [[ "$3" == info && "${TEST_FAIL_DOCKER:-0}" == 1 ]]; then exit 1; fi
+if [[ "$3" == run ]]; then printf '%064d\n' 1; fi
+if [[ "$3" == rm && "${TEST_FAIL_NETNS_CLEANUP:-0}" == 1 ]]; then exit 1; fi
 ''',
         )
         self.fake("umount", '''#!/usr/bin/env bash
@@ -343,6 +346,25 @@ exit 1
         self.assertNotEqual(exports["DOCKER_HOST"], f"unix://{self.runtime}/docker.sock")
         self.assertEqual(exports["CONTAINER_HOST"], exports["DOCKER_HOST"])
         self.assertIn("--root", (self.root / "calls").read_text())
+        endpoint = exports["CONTAINER_HOST"]
+        calls = (self.root / "docker-calls").read_text().splitlines()
+        self.assertEqual(calls, [
+            f"--host {endpoint} network create --driver bridge permesi-runtime-check",
+            f"--host {endpoint} run --detach --pull=never --network permesi-runtime-check "
+            "--entrypoint /usr/bin/sleep docker.io/library/postgres:19.0 infinity",
+            f"--host {endpoint} rm --force --volumes {1:064d}",
+            f"--host {endpoint} network rm permesi-runtime-check",
+        ])
+
+    def test_hosted_podman_rejects_a_network_it_cannot_tear_down(self):
+        result, exports = self.run_setup({
+            "RUNNER_ENVIRONMENT": "github-hosted",
+            "PERMESI_TEST_REQUIRE_PODMAN": "1",
+            "TEST_FAIL_NETNS_CLEANUP": "1",
+        })
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("DOCKER_HOST", exports)
+        self.assertIn("rm --force --volumes", (self.root / "docker-calls").read_text())
 
 
 if __name__ == "__main__":

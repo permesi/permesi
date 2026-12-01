@@ -178,7 +178,7 @@ jobs:
           - name: Other workspace components
             group: other
             packages: --workspace --exclude permesi
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
     # The two suites and the integration tests each get their own runner VM, so they
     # run side by side once the cheap gates have passed.
     needs:
@@ -246,7 +246,7 @@ jobs:
     # Podman store. The candidate frontend is built once for the fixture's own origins, staged by
     # hash into the shipped OCI image and exercised through its real redirects. This job is never
     # part of the offline or coverage selectors, and no browser case reaches an external service.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     needs:
       - format
@@ -391,7 +391,7 @@ jobs:
     name: Integration Tests
     env:
       RUST_TEST_THREADS: '4'
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
     needs:
       - format
       - lint

@@ -37,13 +37,13 @@ aggregate check.
 ### How to use:
 
 1.  **Default (Self-Hosted):** By default (when the variable is unset), workflows will attempt to run on a **self-hosted** runner. This is preferred for performance and cost.
-2.  **Fallback (GitHub-Hosted):** If the self-hosted runner is unavailable or you wish to use GitHub's infrastructure, define a Repository Variable named `CI_RUNNER` with the value `ubuntu-latest`.
+2.  **Fallback (GitHub-Hosted):** To use GitHub's infrastructure for the configurable jobs, set the repository variable `CI_RUNNER` to `ubuntu-24.04`, the image used for hosted rootless Podman fixtures.
     *   Navigate to: `Settings` > `Secrets and variables` > `Actions` > `Variables`.
     *   Create or update `CI_RUNNER`.
 3.  **Exceptions:**
-    *   `test.yml` pull-request jobs are hardcoded to use `ubuntu-latest` for safer execution of untrusted PR code.
-    *   `coverage.yml`: This workflow is hardcoded to use `ubuntu-latest` for stable tool/runtime behavior.
-    *   `build.yml` browser tests use `ubuntu-latest` for a fresh browser host. A job-local `chromium` alias prefers native Google Chrome and falls back to Chromium; the step probes headless startup and prints the selected version.
+    *   `test.yml` pull-request jobs run on GitHub-hosted runners. Native mail tests and the mail browser use `ubuntu-24.04`.
+    *   `coverage.yml` runs the full instrumented workspace on `ubuntu-24.04`.
+    *   `build.yml` browser tests use `ubuntu-24.04` for a fresh browser host. A job-local `chromium` alias prefers native Google Chrome and falls back to Chromium; the step probes headless startup and prints the selected version.
     *   `release.yml`: This workflow is hardcoded to use `ubuntu-latest` for production releases to ensure a clean, standardized environment for final artifacts and deployments.
     *   `schemathesis.yml`: This workflow is hardcoded to use `ubuntu-latest` so API contract checks always run on GitHub-hosted runners.
 
@@ -238,6 +238,12 @@ process, so stale host state and another job's cleanup cannot affect it.
 `CONTAINER_HOST` routes Podman CLI steps to the same engine tests use through
 `DOCKER_HOST`. Required images use fully qualified names, with bounded pull retries
 before setup exports a usable runtime.
+
+On GitHub-hosted Podman jobs, setup creates and tears down a rootless network
+namespace before exporting the socket. Ubuntu 26.04's AppArmor profile can deny
+Podman permission to stop its network helper even when the API is healthy. The
+24.04 runner completes teardown with its standard host policy.
+[Runner image issue](https://github.com/actions/runner-images/issues/15182)
 
 Setup probes the exact API endpoint; local `podman info` alone cannot establish
 socket readiness. Hard links to the runner user's existing bus and systemd socket

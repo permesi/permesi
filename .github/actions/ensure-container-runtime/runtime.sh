@@ -106,6 +106,16 @@ for image in docker.io/library/postgres:19.0 docker.io/openbao/openbao:2.7.3; do
         exit 1
     fi
 done
+if [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]; then
+    # Use the same compatibility API as testcontainers. Podman 4.9 leaves the
+    # namespace alive after `unshare --rootless-netns`, so remove a real bridge user.
+    api=(docker --host "${endpoint}")
+    "${api[@]}" network create --driver bridge permesi-runtime-check >/dev/null
+    probe=$("${api[@]}" run --detach --pull=never --network permesi-runtime-check \
+        --entrypoint /usr/bin/sleep docker.io/library/postgres:19.0 infinity)
+    "${api[@]}" rm --force --volumes "${probe}" >/dev/null
+    "${api[@]}" network rm permesi-runtime-check >/dev/null
+fi
 {
     echo "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR}"
     echo "DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS}"
