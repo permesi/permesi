@@ -86,24 +86,24 @@ async fn expiry_and_revocation() -> Result<()> {
     Ok(())
 }
 
-/// MAIL FROM and RCPT TO 550 preserve live authority without sending DATA.
+/// A MAIL FROM refusal is retryable after operator repair. The same 550 at RCPT retires this job.
 #[tokio::test]
-async fn undetermined_550_preserves_original() -> Result<()> {
+async fn stage_scoped_550_disposition() -> Result<()> {
     for stage in [smtp::Reject::Mail550, smtp::Reject::Rcpt550] {
         run(ServeOptions::default(), async |fixture, app, address| {
-            smtp::preserve(fixture, app, (address, stage, None)).await
+            smtp::disposition(fixture, app, (address, stage, None)).await
         })
         .await?;
     }
     println!(
-        "undetermined_550_preserves_original: selected=1 passed=1 mail_550=1 rcpt_550=1 data_on_negative=0 redeemed=2 cleanup=true"
+        "stage_scoped_550_disposition: selected=1 passed=1 mail_550=1 rcpt_550=1 data_on_negative=0 retired=1 redeemed=1 cleanup=true"
     );
     Ok(())
 }
 
-/// Initial greeting 551 and encrypted RCPT 551 are observed negative, not ambiguous.
+/// A greeting refusal is retryable. A 551 at encrypted RCPT retires this job.
 #[tokio::test]
-async fn undetermined_551_preserves_original() -> Result<()> {
+async fn stage_scoped_551_disposition() -> Result<()> {
     let tls = smtp::Tls::new()?;
     for stage in [smtp::Reject::Greeting551, smtp::Reject::EncryptedRcpt551] {
         run(
@@ -114,14 +114,14 @@ async fn undetermined_551_preserves_original() -> Result<()> {
                 ..ServeOptions::default()
             },
             async |fixture, app, address| {
-                smtp::preserve(fixture, app, (address, stage, Some(&tls))).await
+                smtp::disposition(fixture, app, (address, stage, Some(&tls))).await
             },
         )
         .await?;
     }
     tls.close()?;
     println!(
-        "undetermined_551_preserves_original: selected=1 passed=1 greeting_551=1 starttls_rcpt_551=1 data_on_negative=0 redeemed=2 cleanup=true"
+        "stage_scoped_551_disposition: selected=1 passed=1 greeting_551=1 starttls_rcpt_551=1 data_on_negative=0 retired=1 redeemed=1 cleanup=true"
     );
     Ok(())
 }
@@ -209,11 +209,17 @@ async fn negative(booking: Booking<'_>, original: &Job, attempts: i64) -> Result
 
 /// Counts real transport outcomes and durable retry events; no provider text or inferred stages.
 async fn attempt_counts(app: &Served, purpose: Purpose, outcome: &str, count: u64) -> Result<()> {
+    let permanent = if outcome == "permanent_rejection" {
+        count
+    } else {
+        0
+    };
     let samples = app.email_metrics().await?;
     for (family, label, value, expected) in [
         ("attempts", "outcome", outcome, count),
         ("attempts", "outcome", "ambiguous", 0),
-        ("events", "event", "retry_scheduled", count),
+        ("events", "event", "permanent_failure", permanent),
+        ("events", "event", "retry_scheduled", count - permanent),
     ] {
         let key = format!(
             "permesi_email_{family}_total{{purpose=\"{}\",{label}=\"{value}\"}} ",

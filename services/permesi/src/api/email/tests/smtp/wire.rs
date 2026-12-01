@@ -33,7 +33,7 @@ async fn smtp_stalled_connection_times_out_and_keeps_mail_unsent() -> Result<()>
     let mut sender = transport::Sender::new(delivery.smtp)?;
     let started = std::time::Instant::now();
     let result = sender.send(fixture_message()?).await;
-    assert_eq!(result, Err(Failure::Ambiguous));
+    assert_eq!(result, Err(Failure::Operational));
     assert!(started.elapsed() < Duration::from_secs(3));
     Ok(())
 }
@@ -142,7 +142,7 @@ async fn reject(
 }
 
 #[tokio::test]
-async fn smtp_classifies_negative_replies_without_recipient_scope() -> Result<()> {
+async fn smtp_classifies_negative_replies_by_command() -> Result<()> {
     enum RejectAt {
         Greeting,
         MailFrom,
@@ -160,7 +160,7 @@ async fn smtp_classifies_negative_replies_without_recipient_scope() -> Result<()
         (
             RejectAt::PlainRcpt,
             &b"550 rejected\r\n"[..],
-            Failure::Refused,
+            Failure::Permanent,
         ),
         (
             RejectAt::Greeting,
@@ -170,7 +170,7 @@ async fn smtp_classifies_negative_replies_without_recipient_scope() -> Result<()
         (
             RejectAt::EncryptedRcpt,
             &b"551 rejected\r\n"[..],
-            Failure::Refused,
+            Failure::Permanent,
         ),
         (
             RejectAt::PlainRcpt,
@@ -264,5 +264,43 @@ async fn smtp_distinguishes_connect_refusal_from_lost_final_reply() -> Result<()
     .await?;
     peer?;
     assert_eq!(result, Err(Failure::Ambiguous));
+    Ok(())
+}
+
+/// A permanent end-of-DATA refusal applies to this message. A 3xx is never acceptance.
+#[tokio::test]
+async fn smtp_requires_final_acceptance_and_scopes_message_rejection() -> Result<()> {
+    for (response, expected) in [
+        (
+            b"550 rejected by policy\r\n".as_slice(),
+            "smtp_permanent_rejection",
+        ),
+        (b"354 continue\r\n".as_slice(), "smtp_ambiguous"),
+        (b"221 closing\r\n".as_slice(), "smtp_ambiguous"),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let mut sender =
+            transport::Sender::new(fixtures::delivery(listener.local_addr()?.port())?.smtp)?;
+        let mail = fixture_message()?;
+        let peer = async {
+            let (socket, _) = listener.accept().await?;
+            let mut peer = BufReader::new(socket);
+            greeting(&mut peer).await?;
+            assert!(read_data(&mut peer).await?);
+            reject(&mut peer, response).await
+        };
+        let (result, peer) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(sender.send(mail), peer)
+        })
+        .await?;
+        peer?;
+        assert_eq!(
+            result
+                .err()
+                .context("unexpected SMTP acceptance")?
+                .to_string(),
+            expected
+        );
+    }
     Ok(())
 }

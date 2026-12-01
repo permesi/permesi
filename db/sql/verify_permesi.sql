@@ -719,6 +719,7 @@ BEGIN
     -- spare production capacity; this verifier's entire transaction rolls back.
     DECLARE
         job UUID := uuidv4();
+        rejected UUID := uuidv4();
     BEGIN
         IF EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.email_outbox'::regclass
                    AND attname IN ('payload_json','template','last_error','sent_at') AND NOT attisdropped)
@@ -741,6 +742,17 @@ BEGIN
             RAISE EXCEPTION 'expected uppercase recipient to fail';
         EXCEPTION WHEN check_violation THEN NULL;
         END;
+        INSERT INTO email_outbox(id,to_email,purpose,user_id,user_revision,verification_id,
+            message_id,deliver_by,key_id,sealed_payload)
+        SELECT rejected,to_email,purpose,user_id,user_revision,verification_id,
+               '<'||rejected||'@fixture.invalid>',deliver_by,key_id,sealed_payload
+        FROM email_outbox WHERE id=job;
+        UPDATE email_outbox SET status='failed',outcome='smtp_rejected' WHERE id=rejected;
+        IF NOT EXISTS (SELECT FROM email_outbox WHERE id=rejected AND terminal_at IS NOT NULL
+                       AND status='failed' AND outcome='smtp_rejected'
+                       AND key_id IS NULL AND verification_id IS NULL AND sealed_payload IS NULL) THEN
+            RAISE EXCEPTION 'Rejected mail retains delivery authority';
+        END IF;
         UPDATE email_outbox SET status='sent',outcome='smtp_accepted' WHERE id=job;
         IF NOT EXISTS (SELECT FROM email_outbox WHERE id=job AND terminal_at IS NOT NULL
                        AND key_id IS NULL AND verification_id IS NULL AND sealed_payload IS NULL) THEN

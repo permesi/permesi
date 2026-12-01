@@ -1,8 +1,9 @@
 //! The worker owns one SMTP session at most. A deadline-bound attempt takes that session,
 //! establishes the configured TLS policy on new connections, and returns the session only
 //! after a positive final DATA reply. Dropping the attempt or idle owner closes the socket.
-//! Relay status has no proven command scope, and provider text never leaves lettre.
+//! Command scope determines the disposition. Provider text never leaves lettre.
 pub(super) mod smoke;
+mod transaction;
 
 use super::{
     config::{Security, SmtpSettings},
@@ -43,10 +44,20 @@ pub(super) enum RelayFailure {
     Operational,
     #[error("smtp_refused_scope_unknown")]
     Refused,
+    #[error("smtp_permanent_rejection")]
+    Permanent,
     #[error("smtp_ambiguous")]
     Ambiguous,
 }
 impl RelayFailure {
+    /// Before DATA, losing the connection cannot mean the relay accepted the message.
+    fn before_body(e: &lettre::transport::smtp::Error) -> Self {
+        match Self::from_smtp(e) {
+            Self::Ambiguous => Self::Operational,
+            failure => failure,
+        }
+    }
+
     fn from_smtp(e: &lettre::transport::smtp::Error) -> Self {
         match e.status().map(u16::from) {
             Some(400..=499) => Self::Transient,
@@ -105,6 +116,7 @@ impl Drop for Attempt<'_> {
                 tracing::info!(%job_id, %attempt_id, outcome = "smtp_final_reply_positive", "email delivery attempt");
                 return;
             }
+            AttemptOutcome::Permanent => "smtp_permanent_rejection",
             AttemptOutcome::Transient => "smtp_transient",
             AttemptOutcome::UnknownScopeRejection => "smtp_refused_scope_unknown",
             AttemptOutcome::Ambiguous => "smtp_ambiguous",
@@ -167,7 +179,7 @@ impl Sender {
             None,
         )
         .await
-        .map_err(|err| RelayFailure::from_smtp(&err))?;
+        .map_err(|err| RelayFailure::before_body(&err))?;
         if let SecurityMode::StartTls(params) = &self.security {
             if !connection.can_starttls() {
                 return Err(RelayFailure::Operational);
@@ -175,7 +187,7 @@ impl Sender {
             connection
                 .starttls(params.clone(), &hello)
                 .await
-                .map_err(|err| RelayFailure::from_smtp(&err))?;
+                .map_err(|err| RelayFailure::before_body(&err))?;
         }
         if connection.is_encrypted()
             && let Some(credentials) = self.settings.credentials()
@@ -187,11 +199,11 @@ impl Sender {
                     if err.is_client() {
                         RelayFailure::Operational
                     } else {
-                        RelayFailure::from_smtp(&err)
+                        RelayFailure::before_body(&err)
                     }
                 })?;
             if !reply.has_code(235) {
-                return Err(RelayFailure::Ambiguous);
+                return Err(RelayFailure::Operational);
             }
         }
         Ok(connection)
@@ -205,20 +217,24 @@ impl Sender {
             .take()
             .filter(|_| Instant::now() < self.expires_at);
         let sender = &*self;
-        let connection = time::timeout(self.settings.timeout, async move {
+        let mut body_started = false;
+        let connection = time::timeout(self.settings.timeout, async {
             let mut connection = match idle {
                 Some(connection) => connection,
                 None => sender.connect().await?,
             };
-            connection
-                .send(mail.envelope(), &mail.formatted())
-                .await
-                .map_err(|err| RelayFailure::from_smtp(&err))?;
-            Ok((!connection.has_broken()).then_some(connection))
+            transaction::submit(&mut connection, &mail, &mut body_started).await?;
+            Ok(connection)
         })
         .await
-        .map_err(|_| RelayFailure::Ambiguous)??;
-        self.idle = connection;
+        .map_err(|_| {
+            if body_started {
+                RelayFailure::Ambiguous
+            } else {
+                RelayFailure::Operational
+            }
+        })??;
+        self.idle = Some(connection);
         self.expires_at = Instant::now() + IDLE_LIFETIME;
         Ok(())
     }
@@ -239,6 +255,7 @@ impl Sender {
         let result = self.send(mail).await;
         attempt.outcome = match result {
             Ok(()) => AttemptOutcome::Accepted,
+            Err(RelayFailure::Permanent) => AttemptOutcome::Permanent,
             Err(RelayFailure::Transient) => AttemptOutcome::Transient,
             Err(RelayFailure::Refused) => AttemptOutcome::UnknownScopeRejection,
             Err(RelayFailure::Operational) => AttemptOutcome::Operational,

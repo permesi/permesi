@@ -243,13 +243,15 @@ impl Batch<'_> {
             self.metrics.heartbeat();
             self.complete(&claim, result).await?;
             match result {
-                Err(
-                    Failure::Relay(
-                        RelayFailure::Operational | RelayFailure::Refused | RelayFailure::Ambiguous,
-                    )
+                Err(Failure::Relay(
+                    RelayFailure::Operational | RelayFailure::Refused | RelayFailure::Ambiguous,
+                )) => return Ok(Some(Duration::from_secs(rand::rng().random_range(5..=60)))),
+                Ok(())
+                | Err(
+                    Failure::Relay(RelayFailure::Transient | RelayFailure::Permanent)
+                    | Failure::Quarantine
                     | Failure::MissingKey,
-                ) => return Ok(Some(Duration::from_secs(rand::rng().random_range(5..=60)))),
-                Ok(()) | Err(Failure::Relay(RelayFailure::Transient) | Failure::Quarantine) => {}
+                ) => {}
             }
         }
         Ok(None)
@@ -298,6 +300,9 @@ impl Batch<'_> {
                 self.metrics.record(purpose, Event::DurableAccepted, 1);
                 tracing::info!(job_id = %claim.identity.id, attempt_id = %claim.lease,
                     outcome = "smtp_accepted", "email outbox acknowledgement");
+            }
+            Err(Failure::Relay(RelayFailure::Permanent)) => {
+                self.metrics.record(purpose, Event::PermanentFailure, 1);
             }
             Err(Failure::Quarantine) => {}
             Err(Failure::Relay(_) | Failure::MissingKey) => {

@@ -40,6 +40,7 @@ const BUCKETS: [(Duration, &str); 8] = [
 pub(crate) enum Event {
     Enqueued,
     DurableAccepted,
+    PermanentFailure,
     RetryScheduled,
     Expired,
     Cancelled,
@@ -53,27 +54,30 @@ pub(crate) enum AttemptOutcome {
     Accepted,
     Transient,
     UnknownScopeRejection,
+    Permanent,
     Ambiguous,
     Operational,
     Interrupted,
 }
 
-const EVENTS: [(Event, &str); 7] = [
+const EVENTS: [(Event, &str); 8] = [
     (Event::Enqueued, "enqueued"),
     (Event::DurableAccepted, "durable_accepted"),
     (Event::RetryScheduled, "retry_scheduled"),
+    (Event::PermanentFailure, "permanent_failure"),
     (Event::Expired, "expired"),
     (Event::Cancelled, "cancelled"),
     (Event::LeaseRecovered, "lease_recovered"),
     (Event::LocalFailure, "local_failure"),
 ];
-const OUTCOMES: [(AttemptOutcome, &str); 6] = [
+const OUTCOMES: [(AttemptOutcome, &str); 7] = [
     (AttemptOutcome::Accepted, "accepted"),
     (AttemptOutcome::Transient, "transient"),
     (
         AttemptOutcome::UnknownScopeRejection,
         "unknown_scope_rejection",
     ),
+    (AttemptOutcome::Permanent, "permanent_rejection"),
     (AttemptOutcome::Ambiguous, "ambiguous"),
     (AttemptOutcome::Operational, "operational"),
     (AttemptOutcome::Interrupted, "interrupted"),
@@ -210,7 +214,8 @@ impl EmailMetrics {
                     .observe(sample.age_at_start.saturating_add(sample.elapsed));
                 self.relay.store(HEALTHY, Relaxed);
             }
-            AttemptOutcome::Transient
+            AttemptOutcome::Permanent
+            | AttemptOutcome::Transient
             | AttemptOutcome::UnknownScopeRejection
             | AttemptOutcome::Ambiguous
             | AttemptOutcome::Operational => self.relay.store(DEGRADED, Relaxed),

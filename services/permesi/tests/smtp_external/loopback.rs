@@ -128,7 +128,7 @@ async fn guarded_tls_submission_reports_only_relay_outcome() -> Result<()> {
                 diagnostic.contains("1 passed; 0 failed")
             } else {
                 diagnostic.contains("0 passed; 1 failed")
-                    && diagnostic.contains("smtp_refused_scope_unknown")
+                    && diagnostic.contains("smtp_permanent_rejection")
             },
             "ignored test did not report one relay outcome"
         );

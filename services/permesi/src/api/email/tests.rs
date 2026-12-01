@@ -54,9 +54,19 @@ async fn database() -> Result<(test_support::postgres::PostgresContainer, PgPool
 
 /// The test writer uses the production slot/AEAD transaction with independent fixture authority.
 async fn enqueue(pool: &PgPool) -> Result<Uuid> {
+    enqueue_for(pool, "recipient@example.test").await
+}
+
+/// Commit an independent synthetic recipient and sealed verification job in a single transaction.
+async fn enqueue_for(pool: &PgPool, recipient: &str) -> Result<Uuid> {
     let mut tx = pool.begin().await?;
     let slots = producer::Slots::reserve(&mut tx).await?;
-    let user:Uuid=sqlx::query_scalar("INSERT INTO users(email,opaque_registration_record) VALUES('recipient@example.test','a'::bytea) RETURNING id").fetch_one(&mut *tx).await?;
+    let user: Uuid = sqlx::query_scalar(
+        "INSERT INTO users(email,opaque_registration_record) VALUES($1,'a'::bytea) RETURNING id",
+    )
+    .bind(recipient)
+    .fetch_one(&mut *tx)
+    .await?;
     let (id,revision,deadline)=sqlx::query_as("INSERT INTO email_verification_tokens(user_id,token_hash,expires_at) VALUES($1,sha256(uuidv4()::text::bytea),now()+interval '1 hour') RETURNING id,(SELECT authorization_revision FROM users WHERE id=$1),expires_at").bind(user).fetch_one(&mut *tx).await?;
     slots
         .enqueue(
@@ -68,7 +78,7 @@ async fn enqueue(pool: &PgPool) -> Result<Uuid> {
                 id,
                 revision,
                 deadline,
-                recipient: "recipient@example.test",
+                recipient,
                 link: "https://permesi.test/verify-email#token=private-test-capability",
             },
         )
@@ -104,6 +114,8 @@ async fn expired_lease_recovers_after_one_hundred_attempts_then_erases_authority
     let next = storage::claim(&pool, &d).await?.context("replacement")?;
     assert_ne!(old.lease, next.lease);
     assert_eq!(old.identity.message_id, next.identity.message_id);
+    let rejected = Err(transport::RelayFailure::Permanent.into());
+    assert!(!storage::complete(&pool, &d, &cfg, &old, rejected).await?);
     let transient = Err(transport::RelayFailure::Transient.into());
     assert!(!storage::complete(&pool, &d, &cfg, &old, transient).await?);
     assert_eq!(
@@ -240,11 +252,26 @@ async fn outbox_runtime_login_and_schema_reapplication_preserve_claims() -> Resu
     let receipt = storage::claim(&pool, &delivery)
         .await?
         .context("runtime claim")?;
-    postgres.bootstrap().await?;
-    assert!(storage::complete(&pool, &delivery, &config, &receipt, Ok(())).await?);
-    let status: String = sqlx::query_scalar("SELECT status::text FROM email_outbox")
-        .fetch_one(&pool)
+    // Simulate the prior sealed layout's outcome whitelist while the claim is live.
+    sqlx::raw_sql("ALTER TABLE email_outbox DROP CONSTRAINT email_outbox_disposition_check,
+                   ADD CONSTRAINT email_outbox_outcome_check CHECK (outcome IN ('smtp_accepted','expired','cancelled')),
+                   ADD CONSTRAINT email_outbox_check3 CHECK (outcome IS DISTINCT FROM 'smtp_rejected')")
+        .execute(&mut admin)
         .await?;
-    assert_eq!(status, "sent");
+    assert!(delivery.initialize(&pool).await.is_err());
+    postgres.bootstrap().await?;
+    delivery.initialize(&pool).await?;
+    let rejection = Err(transport::RelayFailure::Permanent.into());
+    assert!(storage::complete(&pool, &delivery, &config, &receipt, rejection).await?);
+    enqueue_for(&pool, "another@example.test").await?;
+    let next = storage::claim(&pool, &delivery)
+        .await?
+        .context("next runtime claim")?;
+    assert!(storage::complete(&pool, &delivery, &config, &next, Ok(())).await?);
+    let outcomes =
+        sqlx::query_scalar::<_, String>("SELECT outcome FROM email_outbox ORDER BY outcome")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(outcomes, ["smtp_accepted", "smtp_rejected"]);
     Ok(())
 }

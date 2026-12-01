@@ -1047,14 +1047,23 @@ CREATE TABLE IF NOT EXISTS email_outbox (
     key_id TEXT CHECK (key_id ~ '^[a-zA-Z0-9_-]{1,64}$'),
     status email_outbox_status NOT NULL DEFAULT 'pending',
     attempts BIGINT NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-    outcome TEXT CHECK (outcome IN ('smtp_accepted','expired','cancelled')),
+    outcome TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     terminal_at TIMESTAMPTZ CHECK (terminal_at >= created_at),
     claim_id UUID,
     claim_expires_at TIMESTAMPTZ,
     CHECK ((claim_id IS NULL) = (claim_expires_at IS NULL)),
-    CHECK (claim_id IS NULL OR status='pending'),
+    CHECK (claim_id IS NULL OR status='pending')
+);
+
+-- Replacing the sealed outbox's original outcome checks preserves live jobs and leases.
+-- The named constraint also covers the allowed terminal codes, including SMTP rejection.
+ALTER TABLE email_outbox
+    DROP CONSTRAINT IF EXISTS email_outbox_outcome_check,
+    DROP CONSTRAINT IF EXISTS email_outbox_check3,
+    DROP CONSTRAINT IF EXISTS email_outbox_disposition_check,
+    ADD CONSTRAINT email_outbox_disposition_check
     CHECK (
         (status='pending' AND ((purpose='verify_email' AND verification_id IS NOT NULL AND reset_id IS NULL)
                                OR (purpose='password_reset' AND reset_id IS NOT NULL AND verification_id IS NULL))
@@ -1063,9 +1072,8 @@ CREATE TABLE IF NOT EXISTS email_outbox (
         OR (status<>'pending' AND verification_id IS NULL AND reset_id IS NULL AND sealed_payload IS NULL
             AND key_id IS NULL AND terminal_at IS NOT NULL AND outcome IS NOT NULL
             AND ((status='sent' AND outcome='smtp_accepted')
-                 OR (status='failed' AND outcome IN ('expired','cancelled'))))
-    )
-);
+                 OR (status='failed' AND outcome IN ('smtp_rejected','expired','cancelled'))))
+    );
 
 CREATE INDEX IF NOT EXISTS email_outbox_due_idx ON email_outbox (next_attempt_at,id) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS email_outbox_expiry_idx ON email_outbox (deliver_by,id) WHERE status='pending';

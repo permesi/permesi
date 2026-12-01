@@ -49,7 +49,7 @@ impl Reject {
 }
 
 /// Each negative stage gets its own candidate, metrics baseline, and one signup issuance.
-pub(super) async fn preserve(
+pub(super) async fn disposition(
     fixture: &Fixture,
     app: &Served,
     case: (SocketAddr, Reject, Option<&Tls>),
@@ -61,6 +61,39 @@ pub(super) async fn preserve(
     let booking = fixture.booking(&email, Purpose::Signup);
     let original = booking.observe().await?;
     reject(&listener, (stage, tls), &email).await?;
+    if matches!(stage, Reject::Rcpt550 | Reject::EncryptedRcpt551) {
+        booking
+            .until(|job| {
+                if job.outcome.is_none() {
+                    return Ok(false);
+                }
+                ensure!(
+                    job.attempts == 1,
+                    "Repeated permanently rejected submission"
+                );
+                job.retired(&original, "smtp_rejected")?;
+                ensure!(
+                    !job.authority.consumed && !job.authority.active,
+                    "SMTP changed the account"
+                );
+                Ok(true)
+            })
+            .await?;
+        attempt_counts(app, Purpose::Signup, "permanent_rejection", 1).await?;
+        ensure!(
+            fixture.mail.messages_to(&email).await?.is_empty(),
+            "Rejected message reached Mailpit"
+        );
+        ensure!(
+            fixture
+                .mail
+                .messages_to("do-not-follow@permesi.test")
+                .await?
+                .is_empty(),
+            "Forwarded a rejected message"
+        );
+        return Ok(());
+    }
     let idle = negative(booking, &original, 1).await?;
     attempt_counts(app, Purpose::Signup, REFUSAL, 1).await?;
     ensure!(
@@ -105,7 +138,7 @@ pub(super) async fn retry_limits(
         if let Some(previous) = &idle {
             booking.make_due(previous, seed).await?;
         }
-        reject(&listener, (Reject::Rcpt550, None), &email).await?;
+        reject(&listener, (Reject::Mail550, None), &email).await?;
         idle = Some(negative(booking, &original, actual).await?);
         attempt_counts(app, Purpose::Signup, REFUSAL, observed).await?;
     }

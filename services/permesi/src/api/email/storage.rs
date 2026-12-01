@@ -144,7 +144,8 @@ pub(super) async fn preflight(pool: &PgPool, d: &DeliveryConfig, c: &Claim) -> R
       Ok(outcome)
     }).await
 }
-/// A negative or ambiguous SMTP outcome only moves the due time; it never mints authority.
+/// Settle only the live owner. A definitive permanent refusal erases the payload in the
+/// same statement as acceptance would. A retry preserves its original authority.
 pub(super) async fn complete(
     pool: &PgPool,
     d: &DeliveryConfig,
@@ -152,10 +153,41 @@ pub(super) async fn complete(
     c: &Claim,
     outcome: Result<(), super::transport::Failure>,
 ) -> Result<bool> {
-    super::bounded(d,async {
-    let mut tx=crate::api::handlers::auth::operations::begin(pool,d.database_timeout_ms).await?;
-    let delay=i64::try_from(super::backoff_delay(u32::try_from(c.attempts).unwrap_or(u32::MAX),config.backoff_base(),config.backoff_max()).as_millis()).context("invalid backoff")?;
-    let r=sqlx::query("UPDATE email_outbox SET status=CASE WHEN $3 THEN 'sent'::email_outbox_status ELSE status END,outcome=CASE WHEN $3 THEN 'smtp_accepted' END,claim_id=NULL,claim_expires_at=NULL,next_attempt_at=CASE WHEN $5 THEN deliver_by ELSE clock_timestamp()+$4*INTERVAL '1 millisecond' END WHERE id=$1 AND claim_id=$2 AND status='pending' AND claim_expires_at>clock_timestamp()").bind(c.identity.id).bind(c.lease).bind(outcome.is_ok()).bind(delay).bind(outcome==Err(super::transport::Failure::Quarantine)).execute(&mut *tx).await?;
-    tx.commit().await?; Ok(r.rows_affected()==1)
- }).await
+    use super::transport::{Failure, RelayFailure};
+
+    let terminal = match outcome {
+        Ok(()) => Some("smtp_accepted"),
+        Err(Failure::Relay(RelayFailure::Permanent)) => Some("smtp_rejected"),
+        Err(_) => None,
+    };
+    let delay = i64::try_from(
+        super::backoff_delay(
+            u32::try_from(c.attempts).unwrap_or(u32::MAX),
+            config.backoff_base(),
+            config.backoff_max(),
+        )
+        .as_millis(),
+    )
+    .context("invalid backoff")?;
+    super::bounded(d, async {
+        let mut tx = crate::api::handlers::auth::operations::begin(pool, d.database_timeout_ms).await?;
+        let row = sqlx::query(
+            "UPDATE email_outbox SET status = CASE $3::text
+                 WHEN 'smtp_accepted' THEN 'sent'::email_outbox_status
+                 WHEN 'smtp_rejected' THEN 'failed'::email_outbox_status ELSE status END,
+             outcome=$3, claim_id=NULL, claim_expires_at=NULL,
+             next_attempt_at=CASE WHEN $5 THEN deliver_by ELSE clock_timestamp()+$4*INTERVAL '1 millisecond' END
+             WHERE id=$1 AND claim_id=$2 AND status='pending' AND claim_expires_at>clock_timestamp()",
+        )
+        .bind(c.identity.id)
+        .bind(c.lease)
+        .bind(terminal)
+        .bind(delay)
+        .bind(outcome == Err(Failure::Quarantine))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(row.rows_affected() == 1)
+    })
+    .await
 }

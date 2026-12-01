@@ -139,10 +139,10 @@ Series carry the prefix `permesi_email_` and only fixed labels, never addresses,
 links, job ids or provider text:
 
 - `events_total{purpose,event}` counts committed transitions: `enqueued`,
-  `durable_accepted`, `retry_scheduled`, `expired`, `cancelled`, `lease_recovered` and
+  `durable_accepted`, `permanent_failure`, `retry_scheduled`, `expired`, `cancelled`, `lease_recovered` and
   `local_failure`. Nothing is counted before its transaction commits.
 - `attempts_total{purpose,outcome}` counts actual relay submissions: `accepted`,
-  `transient`, `unknown_scope_rejection`, `ambiguous`, `operational` and
+  `transient`, `permanent_rejection`, `unknown_scope_rejection`, `ambiguous`, `operational` and
   `interrupted`. A local failure is not an attempt.
 - `attempt_seconds`, `queue_wait_seconds` and `time_to_positive_seconds` are histograms
   with buckets 0.01, 0.1, 1, 5, 15, 60, 300, 1800 seconds and `+Inf`.

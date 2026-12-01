@@ -87,7 +87,9 @@ WITH want(rel, col, typ) AS (VALUES
   ('email_outbox_policy','retained_cap','int4'),
   ('email_outbox_slot','kind','text'),('email_outbox_slot','slot_no','int4'),
   ('email_outbox_slot','holder','uuid'))
-SELECT (SELECT count(*) FROM want) = count(*)
+SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.email_outbox')
+                   AND conname='email_outbox_disposition_check' AND contype='c' AND convalidated)
+   AND (SELECT count(*) FROM want) = count(*)
    AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.email_outbox')
                    AND attname = 'payload_json' AND NOT attisdropped)
 FROM want

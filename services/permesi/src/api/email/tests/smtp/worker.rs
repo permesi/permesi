@@ -66,6 +66,10 @@ async fn smtp_tls_delivery_sends_verification_without_database_lock() -> Result<
     let cancel = CancellationToken::new();
     let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = TraceSink(output.clone());
+    // A concurrent worker without a subscriber can register the first callsite.
+    // Keep two dispatchers alive so tracing computes global callsite interest from
+    // every registered dispatcher, even on a different test thread.
+    let _other_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let subscriber = tracing_subscriber::fmt()
         .without_time()
         .with_ansi(false)
@@ -232,5 +236,71 @@ async fn assert_stop_metrics(metrics: &Arc<EmailMetrics>, accept_final: bool) ->
     assert!(wait.parse::<f64>()? >= if accept_final { 240.0 } else { 120.0 });
     let heartbeat = metric_sample(&samples, "permesi_email_worker_heartbeat_timestamp_seconds")?;
     assert!(heartbeat.parse::<u64>()? > 0);
+    Ok(())
+}
+
+/// A refused recipient releases its slot without delaying the next valid job in the same batch.
+#[tokio::test]
+async fn smtp_permanent_recipient_failure_does_not_pause_other_jobs() -> Result<()> {
+    let (_postgres, pool) = database().await?;
+    enqueue_for(&pool, "first@example.test").await?;
+    enqueue_for(&pool, "second@example.test").await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let delivery = fixtures::delivery(listener.local_addr()?.port())?;
+    let mut sender = transport::Sender::new(delivery.smtp.clone())?;
+    let batch = Batch {
+        pool: &pool,
+        delivery: &delivery,
+        keys: &payload::KeyRing::fixture(),
+        config: &EmailWorkerConfig::new(),
+        metrics: &EmailMetrics::default(),
+        cancel: &CancellationToken::new(),
+    };
+    let process = async {
+        anyhow::ensure!(
+            batch.process(&mut sender).await?.is_none(),
+            "Permanent rejection paused the worker"
+        );
+        anyhow::Ok(())
+    };
+    let peer = async {
+        let (first, _) = listener.accept().await?;
+        let mut first = BufReader::new(first);
+        greeting(&mut first).await?;
+        expect_command(&mut first, "MAIL FROM:").await?;
+        reply(&mut first, b"250 sender\r\n").await?;
+        expect_command(&mut first, "RCPT TO:<first@example.test>").await?;
+        reply(&mut first, b"550 rejected\r\n").await?;
+        observe_close(&mut first).await?;
+        let (second, _) = listener.accept().await?;
+        let mut second = BufReader::new(second);
+        greeting(&mut second).await?;
+        read_data(&mut second).await?;
+        reply(&mut second, b"250 accepted\r\n").await
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(process, peer)
+    })
+    .await??;
+    let rows: Vec<(String,String,bool)> = sqlx::query_as(
+        "SELECT to_email::text, outcome, sealed_payload IS NULL AND key_id IS NULL AND verification_id IS NULL
+         AND claim_id IS NULL AND NOT EXISTS(SELECT FROM email_outbox_slot WHERE kind='pending' AND holder=e.id)
+         FROM email_outbox e ORDER BY to_email",
+    ).fetch_all(&pool).await?;
+    assert_eq!(
+        rows,
+        [
+            (
+                "first@example.test".to_owned(),
+                "smtp_rejected".to_owned(),
+                true
+            ),
+            (
+                "second@example.test".to_owned(),
+                "smtp_accepted".to_owned(),
+                true
+            ),
+        ]
+    );
     Ok(())
 }

@@ -200,17 +200,20 @@ result with a compare-and-set on its own live lease. No lock or pooled connectio
 is held during SMTP. A late result from a stale worker cannot overwrite a newer
 claim, and a crashed worker's lease expires so another replica takes the row.
 
-Retries keep the original authority. A refused, failed or timed out attempt only
-moves the next due time, using exponential backoff with jitter, and there is no
-attempt limit. Every retry sends the same sealed message with the same one-time
-token, expiry and Message-ID, and the user never resubmits. Plain `550` and `551`
-replies carry no proven scope, so they are retried too and never followed to a
-forwarding address. Retrying stops only when the link expires (verification
-`--email-token-ttl-seconds`, reset `--password-reset-ttl-seconds`) or its authority
-is revoked because the account changed, the link was used or a newer link replaced
-it. The row then turns terminal, its payload is erased, and the message is never
-sent. Capacity is reserved in the originating transaction, so a full pool refuses
-the request and evicts nothing.
+Retryable failures move the due time with exponential backoff and jitter. Each retry
+reuses the original one-time token, expiry and Message-ID until the capability expires,
+is consumed, or is revoked. Greeting, sender, TLS and AUTH policy refusals remain
+retryable so an operator can repair the configuration. A network timeout before DATA
+cannot have submitted content. A timeout while sending content or waiting for the
+final reply can leave submission ambiguous.
+
+The worker records `smtp_rejected` on a permanent refusal of this specific envelope:
+RCPT replies 550, 551, 553 or 554, a 554 refusal of DATA, or a final 5xx after the
+body. The transition releases the pending slot and erases the payload without
+changing the account or pausing other mail. RCPT 552 can mean a legacy transient
+recipient limit and remains retryable. The worker ignores forwarding suggestions.
+Operators can correct relay policy before a user requests a new message.
+[SMTP reply semantics (RFC 5321)](https://www.rfc-editor.org/rfc/rfc5321#section-4.2.5)
 
 ### Relay acceptance is not inbox delivery
 
@@ -225,14 +228,15 @@ control is established only when the link is actually used.
 
 The stored link is XChaCha20-Poly1305 ciphertext authenticated against the
 recipient, purpose, token, expiry and Message-ID, so a reader of the database alone
-cannot recover it. A terminal row (`smtp_accepted`, `expired` or `cancelled`) loses
+cannot recover it. A terminal row (`smtp_accepted`, `smtp_rejected`, `expired` or `cancelled`) loses
 its payload and key id in the statement that records the outcome and is deleted after
 seven days. Erasure has limits: backups, WAL and replicas may still hold earlier
 ciphertext.
 
-To rotate, add a new key id to `keys`, switch `active_kid`, and keep older keys until
-the jobs sealed under them are gone, which takes at most one link lifetime. Every key
-in the ring is validated at startup. A job whose key id is missing is retried until
+Rotate in two rollouts. First add the reader key to `keys` on every replica while
+keeping the old `active_kid`. Once all replicas can read both keys, switch `active_kid`
+and roll again. Retire the old reader only after all old writers have stopped and no
+pending rows reference its key id. Every key in the ring is validated at startup. A job whose key id is missing is retried until
 it expires instead of being dropped. Destroying a key makes ciphertext sealed under
 it permanently unreadable, backups included, and strands unexpired jobs under that
 key until they expire.
@@ -320,7 +324,8 @@ The three POSTs under `/v1/auth/opaque/password-reset/` require Genesis admissio
 `request` accepts an email; an empty 204 does not confirm account existence or delivery.
 Only an active verified account receives a link, addressed to its stored mailbox.
 The fragment carries a single-use capability, not an account identifier. A later request
-after cooldown replaces the old capability. `start` takes the token and OPAQUE
+after cooldown replaces the old capability. When the account login budget is exhausted,
+reset start returns 429. The browser retains the link for retry within its original lifetime. `start` takes the token and OPAQUE
 registration request; only an authorized start returns `registration_response` and
 the canonical `client_identifier` in a `no-store` response. Use those identifier bytes
 with the configured OPAQUE server identifier to complete registration. `finish` takes

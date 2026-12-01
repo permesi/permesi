@@ -23,6 +23,10 @@ additional exception is PostgreSQL's ADMIN-only grant for safe login roles that 
 solely to that owner's runtime group; a live OpenBao lease must not prevent reapplication.
 Unexpected inherited/settable or administrative memberships fail closed.
 
+Reapply the canonical Permesi schema before starting a replica that records permanent SMTP
+rejections. The new outbox disposition constraint accepts the existing sealed rows and leases.
+Older sealed-format workers can finish their claims during this rollout.
+
 The canonical runtime policy lives at the end of each service schema. Reapplication
 revokes legacy table and column privileges before granting actual service operations.
 Runtime roles have no table TRUNCATE, REFERENCES, TRIGGER or MAINTAIN privileges and
