@@ -238,9 +238,10 @@ control is established only when the link is actually used.
 The stored link is XChaCha20-Poly1305 ciphertext authenticated against the
 recipient, purpose, token, expiry and Message-ID, so a reader of the database alone
 cannot recover it. A terminal row (`smtp_accepted`, `smtp_rejected`, `expired` or `cancelled`) loses
-its payload and key id in the statement that records the outcome and is deleted after
-seven days. Erasure has limits: backups, WAL and replicas may still hold earlier
-ciphertext.
+its payload and key id in the statement that records the outcome. PostgreSQL retains
+the recipient address, account ID, Message-ID and outcome until the terminal row is
+purged after seven days. Restrict read access to this personal data. Backups, WAL
+and replicas may still hold earlier ciphertext and recipient metadata.
 
 Rotate in two rollouts. First add the reader key to `keys` on every replica while
 keeping the old `active_kid`. Once all replicas can read both keys, switch `active_kid`
