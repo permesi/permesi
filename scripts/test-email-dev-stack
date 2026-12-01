@@ -47,7 +47,7 @@ if [[ "$mode" == origins ]]; then
   fixture_origins
   exit 0
 fi
-for command in cargo-watch certutil chromium curl git ip jq node openssl podman rsync socat ss tmux unshare; do
+for command in cargo-watch certutil chromium curl git ip jq node openssl podman rg rsync socat ss tmux unshare; do
   command -v "$command" >/dev/null || { echo "Missing fixture prerequisite: $command" >&2; exit 2; }
 done
 source_root="$(git rev-parse --show-toplevel)"
@@ -131,7 +131,7 @@ if [[ "$mode" != dev ]]; then
   export PERMESI_FRONTEND_BASE_URL="$PERMESI_FRONTEND_BASE_URL/console"
 fi
 if [[ "$mode" != dev ]]; then
-  while IFS= read -r assignment; do export "$assignment"; done < <(fixture_origins)
+  while IFS= read -r assignment; do export "${assignment:?}"; done < <(fixture_origins)
 fi
 cd "$base/src"
 export MISE_TRUSTED_CONFIG_PATHS="$base/src${MISE_TRUSTED_CONFIG_PATHS:+:$MISE_TRUSTED_CONFIG_PATHS}"

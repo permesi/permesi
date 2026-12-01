@@ -131,7 +131,11 @@ def workflow_errors(test, coverage, recipes, core, others=()):
                    '--receipt "${RUNNER_TEMP}/mail-browser/reset.json"'):
         if needle not in browser:
             errors.append(f"mail-browser lacks {needle}")
-    if browser.count('--sha256 "${PERMESI_WEB_TEST_DIST_SHA256}"') != 2 or "grep" in browser:
+    packages = re.search(r"(?m)^ +sudo apt-get install -y ([a-z0-9+ -]+)$", browser)
+    if not packages or "ripgrep" not in packages[1].split():
+        errors.append("mail-browser must install ripgrep for the OpenBao readiness probe")
+    commands = browser.replace(packages[0], "", 1) if packages else browser
+    if browser.count('--sha256 "${PERMESI_WEB_TEST_DIST_SHA256}"') != 2 or "grep" in commands:
         errors.append("mail-browser must pass the pinned digest and publish only checker receipts")
     if not in_order(browser, "test-email-dev-stack origins", 'just web-build "${MAIL_BROWSER_DIST}"',
                     "PERMESI_WEB_TEST_DIST_SHA256=", "name: Required prefixed mail browser",
@@ -306,6 +310,16 @@ class Sources(unittest.TestCase):
 
 class Browser(unittest.TestCase):
     SHA = "a" * 64
+
+    def test_missing_rg_stops_before_creating_the_stack(self):
+        with tempfile.TemporaryDirectory() as path:
+            for tool in ("cargo-watch", "certutil", "chromium", "curl", "git", "ip", "jq", "node",
+                         "openssl", "podman", "rsync", "socat", "ss", "tmux", "unshare"):
+                (Path(path) / tool).symlink_to("/bin/false")
+            result = subprocess.run(["/bin/bash", ROOT / "scripts/test-email-dev-stack", "oidc-prefixed"],
+                                    env={"PATH": path}, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr.strip(), "Missing fixture prerequisite: rg")
 
     def log(self, case, **changes):
         driver_case, fields = Q.BROWSER[case]
@@ -986,6 +1000,7 @@ class Workflows(unittest.TestCase):
                 ("cargo test --locked ${{ matrix.packages }} --lib --bins\n", "cargo test --locked ${{ matrix.packages }} --lib\n"),
                 ("      - name: Install Frontend Dependencies\n        working-directory: apps/web\n        run: npm ci\n\n", ""),
                 ("cargo install --locked --version 8.5.3 cargo-watch", ""),
+                (" ripgrep\n", "\n"),
                 (matrix_step, ""),
                 ("          tofu_wrapper: false\n\n      - name: Stage offline", "          tofu_wrapper: true\n\n      - name: Stage offline"),
                 ("      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2\n        with:\n          tofu_version: 1.13.10\n          tofu_wrapper: false\n\n      - name: Stage", "      - name: Stage"),

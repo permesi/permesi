@@ -286,7 +286,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y zsh socat rsync tmux libnss3-tools jq
+          sudo apt-get install -y zsh socat rsync tmux libnss3-tools jq ripgrep
           cargo install --locked --version 8.5.3 cargo-watch
           # Hosted images may restrict unprivileged user namespaces. The stack still fails
           # closed in its own preflight when isolation is unavailable.
