@@ -198,6 +198,10 @@ the signed artifacts.
 
 ### Security
 
+- OPAQUE and the workspace’s other Curve25519 consumers now use the corrected
+  AVX-512 scalar multiplication implementation from curve25519-dalek 5.1.0
+  (RUSTSEC-2026-0620).
+
 - Genesis takes the client address and country for a token's audit record from the
   edge headers only when the request comes from a trusted proxy
   (`--trusted-proxy`, `GENESIS_TRUSTED_PROXIES`, comma-separated CIDRs; or
