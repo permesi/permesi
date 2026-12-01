@@ -4,17 +4,27 @@ import { once } from "node:events";
 import { connect, createServer } from "node:net";
 import { resolve } from "node:path";
 
-// Track only opaque request IDs and timing. A paused subresource can be in flight
+// Track only opaque browser IDs and timing. A paused subresource can be in flight
 // before its Fetch event reaches the process. Disposing its context then loses
 // the acknowledgement even though interception selected the right action.
 export function pageNetworkActivity() {
-  const active = new Set();
+  const active = new Map();
   let changedAt = 0;
   return {
     observe(method, event, now) {
-      if (method === "Network.requestWillBeSent") active.add(event.requestId);
-      else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") active.delete(event.requestId);
-      else return;
+      if (method === "Network.requestWillBeSent") {
+        active.set(event.requestId, { frame: event.frameId, loader: event.loaderId });
+      } else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") {
+        active.delete(event.requestId);
+      } else if (method === "Page.frameNavigated") {
+        // Chromium can abandon subresources of the old document without another
+        // Network event. The new document and sibling frames still own their requests.
+        for (const [id, request] of active) {
+          if (request.frame === event.frame.id && request.loader !== event.frame.loaderId) active.delete(id);
+        }
+      } else {
+        return;
+      }
       changedAt = now;
     },
     // Match the half-second quiet window of Chromium's network-idle condition.
