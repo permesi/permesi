@@ -40,6 +40,7 @@ pub struct FrontendUrls {
 impl FrontendUrls {
     /// Validate the raw prefix before URL parsing could normalize it away.
     pub(crate) fn parse(value: String) -> anyhow::Result<Self> {
+        const ORIGIN_ERROR: &str = "frontend base must start with an exact canonical HTTPS origin";
         // The longest route carries a 32-byte token encoded as 43 unpadded base64url bytes.
         const MAX_BASE_BYTES: usize =
             crate::api::email::payload::MAX_LINK_BYTES - "/reset-password#token=".len() - 43;
@@ -47,7 +48,6 @@ impl FrontendUrls {
             value.len() <= MAX_BASE_BYTES,
             "frontend base exceeds mail link capacity"
         );
-        const ORIGIN_ERROR: &str = "frontend base must start with an exact canonical HTTPS origin";
         let authority_and_path = value
             .strip_prefix("https://")
             .ok_or_else(|| anyhow::anyhow!(ORIGIN_ERROR))?;

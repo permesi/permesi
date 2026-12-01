@@ -12,7 +12,7 @@ use secrecy::{ExposeSecret as _, SecretBox};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-/// The SQL envelope holds 8 KiB including version, XChaCha nonce and authentication tag.
+/// The SQL envelope holds 8 KiB including version, `XChaCha` nonce and authentication tag.
 pub(crate) const MAX_LINK_BYTES: usize = 8192 - 1 - 24 - 16;
 
 /// The workload reads one independent key ring at startup; material is never formatted.
