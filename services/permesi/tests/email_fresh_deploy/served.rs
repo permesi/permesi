@@ -104,6 +104,7 @@ impl Served {
         );
         Command::new(BINARY)
             .env_clear()
+            .envs(test_support::coverage_environment())
             .env("PERMESI_OPENBAO_SECRET_ID", secret)
             .args(arguments)
             .kill_on_drop(true)

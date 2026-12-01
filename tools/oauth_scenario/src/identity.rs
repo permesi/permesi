@@ -28,6 +28,7 @@ pub async fn binary_version(path: &Path) -> Result<String> {
     let bytes = process::output(
         tokio::process::Command::new(path)
             .env_clear()
+            .envs(test_support::coverage_environment())
             .env("PATH", "/usr/local/bin:/usr/bin:/bin")
             .arg("--version"),
         10,

@@ -13,6 +13,7 @@ impl Process {
         let mut command = Command::new(binary);
         command
             .env_clear()
+            .envs(test_support::coverage_environment())
             .env("PATH", "/usr/local/bin:/usr/bin:/bin");
         command.args(arguments).envs(secrets.iter().copied());
         Self::spawn(&mut command)

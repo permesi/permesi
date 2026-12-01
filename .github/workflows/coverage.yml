@@ -55,7 +55,12 @@ jobs:
       - name: Verify coverage executed the required mail targets
         # Names and counts come from the same run that produced coverage.lcov. Only the receipt
         # the checker builds from the verified contract is published, never the raw log.
-        run: python3 scripts/email-qualification.py verify-log required "${RUNNER_TEMP}/llvm-cov.log" --receipt "${RUNNER_TEMP}/email-qualification/coverage.json"
+        run: |
+          if [[ -n "$(git ls-files --others --exclude-standard -- '*.profraw')" ]]; then
+            echo "::error::Child coverage escaped the LLVM profile directory"
+            exit 1
+          fi
+          python3 scripts/email-qualification.py verify-log required "${RUNNER_TEMP}/llvm-cov.log" --receipt "${RUNNER_TEMP}/email-qualification/coverage.json"
 
       - name: Upload redacted mail coverage receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

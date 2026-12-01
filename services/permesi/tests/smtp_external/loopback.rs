@@ -83,6 +83,7 @@ async fn guarded_tls_submission_reports_only_relay_outcome() -> Result<()> {
         let mut child = Command::new(std::env::current_exe()?)
             .args(["--ignored", "--exact", "operator_smtp_smoke"])
             .env_clear()
+            .envs(test_support::coverage_environment())
             .env("PERMESI_SMTP_EXTERNAL_TEST", "1")
             .env(
                 "PERMESI_SMTP_EXTERNAL_TEST_RECIPIENT",

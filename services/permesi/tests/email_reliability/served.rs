@@ -69,6 +69,7 @@ impl Served {
         }
         command
             .env_clear()
+            .envs(test_support::coverage_environment())
             .env("PERMESI_OPENBAO_SECRET_ID", secret)
             .args([
                 "--port",

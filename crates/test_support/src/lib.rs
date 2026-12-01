@@ -8,7 +8,16 @@ pub mod postgres;
 pub mod runtime;
 pub mod sql;
 
+use std::ffi::OsString;
 use uuid::Uuid;
+
+/// Forward only the LLVM profile sink when launching an instrumented fixture binary.
+/// Clearing its environment otherwise sends child coverage to the source directory.
+#[must_use]
+pub fn coverage_environment() -> Option<(&'static str, OsString)> {
+    const NAME: &str = "LLVM_PROFILE_FILE";
+    std::env::var_os(NAME).map(|path| (NAME, path))
+}
 
 #[derive(Debug, Clone)]
 pub struct TestNetwork {
