@@ -12,6 +12,7 @@ use axum::{
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use service_utils::database::safe_error_summary;
 use sqlx::{PgPool, Row, postgres::PgDatabaseError};
 use std::{future::Future, net::IpAddr, pin::Pin, sync::Arc};
 use tracing::{Instrument, debug, error, info_span, instrument};
@@ -218,8 +219,8 @@ async fn fetch_client_id(
                 // for the normal fail-closed shutdown so in-flight requests drain
                 // and the pool closes, instead of killing the process mid-request.
                 error!(
-                    "DB Error 42501 - Insufficient privilege: {}",
-                    db_err.message()
+                    sqlstate = "42501",
+                    "Database grants refused the client lookup"
                 );
                 let _ = shutdown.send(ShutdownSignal::DatabaseHealthcheckFailed);
                 return Err((
@@ -228,7 +229,7 @@ async fn fetch_client_id(
                 ));
             }
             _ => {
-                error!("Failed to retrieve client ID from database: {}", err);
+                error!(reason = %safe_error_summary(&err), "Failed to retrieve client ID");
                 return Err((
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Failed to retrieve client ID".to_string(),
@@ -242,7 +243,7 @@ async fn fetch_client_id(
     };
 
     let client_id: i16 = row.try_get("id").map_err(|err| {
-        error!("Failed to read client ID from database: {}", err);
+        error!(reason = %safe_error_summary(&err), "Failed to read client ID");
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             "Failed to retrieve client ID".to_string(),
@@ -250,10 +251,7 @@ async fn fetch_client_id(
     })?;
 
     let is_reserved: bool = row.try_get("is_reserved").map_err(|err| {
-        error!(
-            "Failed to read client reservation flag from database: {}",
-            err
-        );
+        error!(reason = %safe_error_summary(&err), "Failed to read client reservation flag");
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             "Failed to retrieve client ID".to_string(),
@@ -289,7 +287,7 @@ async fn insert_token_and_metadata(
         .instrument(span)
         .await
         .map_err(|err| {
-            error!("Failed to insert token into database: {}", err);
+            error!(reason = %safe_error_summary(&err), "Failed to insert token");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to persist token".to_string(),

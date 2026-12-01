@@ -227,17 +227,16 @@ async fn serve_socket(
     let cutoff = shutdown::Cutoff::new();
     let app = cutoff.guard(app.layer(axum::Extension(peer::UnixPeer)));
     let socket_server = axum::serve(listener, app).with_graceful_shutdown({
-        let shutdown_reason = shutdown_reason.clone();
         let drain_started = drain_started.clone();
-        async move {
-            *shutdown_reason.lock().await = shutdown::requested(&mut shutdown_rx).await;
-            drain_started.cancel();
-        }
+        async move { drain_started.cancelled().await }
     });
-    // axum waits for every connection to close; bound the drain like the TLS server.
+    // Start draining while keeping the renewal channel available for shorter deadlines.
     let drain_deadline = async {
-        drain_started.cancelled().await;
-        shutdown::drain_ended(drain).await;
+        let reason = shutdown::requested(&mut shutdown_rx).await;
+        *shutdown_reason.lock().await = reason;
+        drain_started.cancel();
+        let reason = shutdown::drain_ended(drain, &mut shutdown_rx, reason).await;
+        *shutdown_reason.lock().await = reason;
     };
     let served = tokio::select! {
         result = socket_server.into_future() => result.context("Unix socket server failed"),
@@ -290,9 +289,12 @@ async fn serve_tls(
         let handle = handle.clone();
         let shutdown_reason = shutdown_reason.clone();
         async move {
-            *shutdown_reason.lock().await = shutdown::requested(&mut shutdown_rx).await;
-            handle.graceful_shutdown(Some(http.drain_timeout()));
-            shutdown::drain_ended(http.drain_timeout()).await;
+            let reason = shutdown::requested(&mut shutdown_rx).await;
+            *shutdown_reason.lock().await = reason;
+            handle.graceful_shutdown(None);
+            let reason =
+                shutdown::drain_ended(http.drain_timeout(), &mut shutdown_rx, reason).await;
+            *shutdown_reason.lock().await = reason;
             // The drain is over: abandon what is still in a handler, then close.
             cutoff.cut();
             handle.shutdown();
@@ -408,7 +410,7 @@ mod tests {
             .context("the request never reached its handler")?;
 
         let started = std::time::Instant::now();
-        let _ = tx.send(ShutdownSignal::TokenRenewalFailed);
+        let _ = tx.send(ShutdownSignal::TokenRenewalFailed(None));
         let result = timeout(Duration::from_secs(10), server)
             .await
             .context("the server kept draining past its limit")??;
@@ -455,7 +457,7 @@ mod tests {
         let (tx, rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             sleep(Duration::from_millis(50)).await;
-            let _ = tx.send(ShutdownSignal::TokenRenewalFailed);
+            let _ = tx.send(ShutdownSignal::TokenRenewalFailed(None));
         });
 
         let result = serve_socket(
@@ -535,7 +537,7 @@ mod tests {
                 }
             })
             .await;
-            let _ = tx.send(ShutdownSignal::TokenRenewalFailed);
+            let _ = tx.send(ShutdownSignal::TokenRenewalFailed(None));
         });
 
         let result = serve_socket(

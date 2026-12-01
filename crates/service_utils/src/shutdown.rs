@@ -41,7 +41,7 @@ use axum::{
     response::IntoResponse,
 };
 use std::time::Duration;
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::{sync::mpsc::UnboundedReceiver, time::Instant};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
@@ -98,18 +98,44 @@ impl Cutoff {
     }
 }
 
-/// Resolve when a drain that has just started must stop waiting for connections:
-/// after `limit`, or as soon as the operating system signals again.
+/// Stop waiting for connections at the configured limit, a credential deadline,
+/// or the next OS signal. A renewal failure during an OS drain may shorten it.
 ///
 /// Call it once the drain has begun. The signal that started the drain was consumed by
 /// [`requested`], so any signal seen here is a further one.
-pub async fn drain_ended(limit: Duration) {
-    tokio::select! {
-        () = tokio::time::sleep(limit) => {
-            warn!("Graceful drain timed out; closing remaining connections");
-        }
-        () = os_signal() => {
-            warn!("Shutdown signalled again; closing remaining connections now");
+pub async fn drain_ended(
+    limit: Duration,
+    signals: &mut UnboundedReceiver<ShutdownSignal>,
+    mut reason: Option<ShutdownSignal>,
+) -> Option<ShutdownSignal> {
+    let now = Instant::now();
+    let mut deadline = now + limit;
+    if let Some(lease) = reason.and_then(|signal| signal.drain_deadline(now)) {
+        deadline = deadline.min(lease);
+    }
+    let os = os_signal();
+    tokio::pin!(os);
+    let mut receiving = true;
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep_until(deadline) => {
+                warn!("Graceful drain deadline reached; closing remaining connections");
+                return reason;
+            }
+            () = &mut os => {
+                warn!("Shutdown signalled again; closing remaining connections now");
+                return reason;
+            }
+            signal = signals.recv(), if receiving => {
+                if let Some(signal) = signal {
+                    if let Some(lease) = signal.drain_deadline(Instant::now()) {
+                        deadline = deadline.min(lease);
+                    }
+                    reason.get_or_insert(signal);
+                } else {
+                    receiving = false;
+                }
+            }
         }
     }
 }
@@ -216,12 +242,12 @@ mod tests {
     async fn requested_returns_fail_closed_signal() {
         let _serial = OS_SIGNAL_TESTS.lock().await;
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let _ = tx.send(ShutdownSignal::DbLeaseRenewalFailed);
+        let _ = tx.send(ShutdownSignal::DbLeaseRenewalFailed(None));
 
         let signal = timeout(Duration::from_secs(1), requested(&mut rx)).await;
         assert_eq!(
             signal.ok(),
-            Some(Some(ShutdownSignal::DbLeaseRenewalFailed))
+            Some(Some(ShutdownSignal::DbLeaseRenewalFailed(None)))
         );
     }
 
@@ -261,8 +287,43 @@ mod tests {
     async fn drain_ends_at_its_limit() {
         let _serial = OS_SIGNAL_TESTS.lock().await;
         let started = tokio::time::Instant::now();
-        drain_ended(Duration::from_secs(20)).await;
+        let (_tx, mut rx) = mpsc::unbounded_channel();
+        drain_ended(Duration::from_secs(20), &mut rx, None).await;
         assert_eq!(started.elapsed(), Duration::from_secs(20));
+    }
+
+    /// A short lease must leave room for worker and pool cleanup.
+    #[tokio::test(start_paused = true)]
+    async fn short_lease_caps_http_drain() {
+        let _serial = OS_SIGNAL_TESTS.lock().await;
+        let (_tx, mut rx) = mpsc::unbounded_channel();
+        let started = tokio::time::Instant::now();
+        let signal = ShutdownSignal::TokenExhausted(Some(started + Duration::from_secs(13)));
+        assert_eq!(
+            drain_ended(Duration::from_secs(50), &mut rx, Some(signal)).await,
+            Some(signal)
+        );
+        assert_eq!(started.elapsed(), Duration::from_secs(5));
+    }
+
+    /// A lease failure arriving after an OS stop still shortens the same drain.
+    #[tokio::test(start_paused = true)]
+    async fn later_lease_failure_shortens_os_drain() -> anyhow::Result<()> {
+        let _serial = OS_SIGNAL_TESTS.lock().await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let started = tokio::time::Instant::now();
+        let signal = ShutdownSignal::DbLeaseRenewalFailed(Some(started + Duration::from_secs(14)));
+        let notify = async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            tx.send(signal)?;
+            Ok::<(), anyhow::Error>(())
+        };
+        let (notification, reason) =
+            tokio::join!(notify, drain_ended(Duration::from_secs(50), &mut rx, None));
+        notification?;
+        assert_eq!(reason, Some(signal));
+        assert_eq!(started.elapsed(), Duration::from_secs(6));
+        Ok(())
     }
 
     /// The regression: once the handlers are installed a second SIGTERM used to be
@@ -284,7 +345,10 @@ mod tests {
 
         // The drain would last a minute; the second signal ends it.
         let started = std::time::Instant::now();
-        let drain = tokio::spawn(drain_ended(Duration::from_mins(1)));
+        let drain = tokio::spawn(async move {
+            let (_tx, mut rx) = mpsc::unbounded_channel();
+            drain_ended(Duration::from_mins(1), &mut rx, None).await
+        });
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(!drain.is_finished(), "the drain ended without a signal");
         send_sigterm_to_self()?;

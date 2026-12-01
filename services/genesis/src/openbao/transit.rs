@@ -20,14 +20,6 @@ pub struct OpenBaoSignature {
     pub signature_base64: String,
 }
 
-fn openbao_error_message(json_response: &Value) -> &str {
-    json_response
-        .get("errors")
-        .and_then(|v| v.get(0))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-}
-
 fn get_required_str<'a>(json_response: &'a Value, path: &[&str]) -> Option<&'a str> {
     let mut current = json_response;
     for key in path {
@@ -105,13 +97,9 @@ pub async fn fetch_ed25519_keys(
         .await?;
 
     if !response.status.is_success() {
-        let error_message = openbao_error_message(&response.body);
-        error!("Failed to fetch transit keys: {error_message}");
         return Err(anyhow!(
-            "{} - {}, {}",
-            response.url,
-            response.status,
-            error_message
+            "OpenBao Transit key read failed (HTTP {})",
+            response.status
         ));
     }
 
@@ -197,13 +185,9 @@ pub async fn sign_ed25519(
         .await?;
 
     if !response.status.is_success() {
-        let error_message = openbao_error_message(&response.body);
-        error!("Failed to sign via transit: {error_message}");
         return Err(anyhow!(
-            "{} - {}, {}",
-            response.url,
-            response.status,
-            error_message
+            "OpenBao Transit signing failed (HTTP {})",
+            response.status
         ));
     }
 
@@ -264,18 +248,6 @@ mod tests {
     fn parse_key_version_rejects_overflow() {
         let overflow = u64::from(u32::MAX) + 1;
         assert!(parse_key_version(overflow).is_err());
-    }
-
-    #[test]
-    fn openbao_error_message_returns_first_error() {
-        let value = json!({ "errors": ["denied"] });
-        assert_eq!(openbao_error_message(&value), "denied");
-    }
-
-    #[test]
-    fn openbao_error_message_returns_empty_when_missing() {
-        let value = json!({ "error": "nope" });
-        assert_eq!(openbao_error_message(&value), "");
     }
 
     #[test]

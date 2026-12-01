@@ -53,26 +53,44 @@ const EXTENSION_TOLERANCE: Duration = Duration::from_secs(1);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShutdownSignal {
     /// The OpenBao auth token could not be renewed after retrying.
-    TokenRenewalFailed,
+    TokenRenewalFailed(Option<Instant>),
     /// The OpenBao database lease could not be renewed after retrying.
-    DbLeaseRenewalFailed,
+    DbLeaseRenewalFailed(Option<Instant>),
     /// The OpenBao auth token reached its max TTL and is about to expire.
-    TokenExhausted,
+    TokenExhausted(Option<Instant>),
     /// The OpenBao database lease reached its max TTL and is about to expire.
-    DbLeaseExhausted,
+    DbLeaseExhausted(Option<Instant>),
     /// A service-level database liveness probe failed and requested shutdown.
     DatabaseHealthcheckFailed,
 }
 
 impl ShutdownSignal {
+    /// Latest time to leave the HTTP drain so credential-bound cleanup can finish.
+    #[must_use]
+    pub fn drain_deadline(self, now: Instant) -> Option<Instant> {
+        let expiry = match self {
+            Self::TokenRenewalFailed(expiry)
+            | Self::DbLeaseRenewalFailed(expiry)
+            | Self::TokenExhausted(expiry)
+            | Self::DbLeaseExhausted(expiry) => expiry,
+            Self::DatabaseHealthcheckFailed => return None,
+        };
+        let cleanup = crate::shutdown::WORKER_STOP_TIMEOUT + crate::database::POOL_CLOSE_TIMEOUT;
+        Some(
+            expiry
+                .and_then(|end| end.checked_sub(cleanup))
+                .map_or(now, |end| end.max(now)),
+        )
+    }
+
     /// Human-readable reason for logs and shutdown errors.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            ShutdownSignal::TokenRenewalFailed => "openbao_token_renewal_failed",
-            ShutdownSignal::DbLeaseRenewalFailed => "openbao_db_lease_renewal_failed",
-            ShutdownSignal::TokenExhausted => "openbao_token_max_ttl_reached",
-            ShutdownSignal::DbLeaseExhausted => "openbao_db_lease_max_ttl_reached",
+            ShutdownSignal::TokenRenewalFailed(..) => "openbao_token_renewal_failed",
+            ShutdownSignal::DbLeaseRenewalFailed(..) => "openbao_db_lease_renewal_failed",
+            ShutdownSignal::TokenExhausted(..) => "openbao_token_max_ttl_reached",
+            ShutdownSignal::DbLeaseExhausted(..) => "openbao_db_lease_max_ttl_reached",
             ShutdownSignal::DatabaseHealthcheckFailed => "database_healthcheck_failed",
         }
     }
@@ -102,7 +120,8 @@ pub async fn try_renew(
             Lease::Token,
             Some(globals.openbao_token_lease_duration)
                 .filter(|seconds| *seconds > 0)
-                .map(Duration::from_secs),
+                .zip(globals.openbao_token_requested_at)
+                .map(|(seconds, requested)| (requested, Duration::from_secs(seconds))),
             tx.clone(),
         ));
     }
@@ -114,7 +133,12 @@ pub async fn try_renew(
             lease_id: globals.openbao_db_lease_id.clone(),
             increment: globals.openbao_db_lease_duration,
         },
-        Some(Duration::from_secs(globals.openbao_db_lease_duration)),
+        globals.openbao_db_requested_at.map(|requested| {
+            (
+                requested,
+                Duration::from_secs(globals.openbao_db_lease_duration),
+            )
+        }),
         tx,
     ));
 
@@ -135,17 +159,17 @@ impl Lease {
         }
     }
 
-    const fn failed(&self) -> ShutdownSignal {
+    const fn failed(&self, expiry: Option<Instant>) -> ShutdownSignal {
         match self {
-            Self::Token => ShutdownSignal::TokenRenewalFailed,
-            Self::Database { .. } => ShutdownSignal::DbLeaseRenewalFailed,
+            Self::Token => ShutdownSignal::TokenRenewalFailed(expiry),
+            Self::Database { .. } => ShutdownSignal::DbLeaseRenewalFailed(expiry),
         }
     }
 
-    const fn exhausted(&self) -> ShutdownSignal {
+    const fn exhausted(&self, expiry: Option<Instant>) -> ShutdownSignal {
         match self {
-            Self::Token => ShutdownSignal::TokenExhausted,
-            Self::Database { .. } => ShutdownSignal::DbLeaseExhausted,
+            Self::Token => ShutdownSignal::TokenExhausted(expiry),
+            Self::Database { .. } => ShutdownSignal::DbLeaseExhausted(expiry),
         }
     }
 
@@ -186,8 +210,8 @@ fn plan(lease: Duration, full: Duration, jitter_percent: u64) -> Plan {
     if lease + EXTENSION_TOLERANCE < full {
         return Plan::ShutdownAfter(usable);
     }
-    let wait = Duration::from_secs(usable.as_secs() * jitter_percent / 100);
-    Plan::RenewAfter(wait.max(MIN_RENEW_INTERVAL))
+    let wait = Duration::from_secs(usable.as_secs().saturating_mul(jitter_percent) / 100);
+    Plan::RenewAfter(wait.max(MIN_RENEW_INTERVAL.min(usable / 2)))
 }
 
 /// Validity to keep in hand before expiry for a lease whose full duration is
@@ -197,22 +221,9 @@ fn drain_margin(full: Duration) -> Duration {
     DRAIN_MARGIN.min(full / 2)
 }
 
-/// Whether a lease is long enough to reserve the whole drain margin. Shorter
-/// ones (seconds-long leases in tests) cannot, and fall back to a fixed number
-/// of attempts.
-fn reserves_margin(full: Duration) -> bool {
-    full >= DRAIN_MARGIN * 2
-}
-
-/// Whether a failed renewal may be retried after `backoff`.
-///
-/// `time_left` is the lease's remaining validity outside its drain margin. While
-/// it outlasts the backoff, retrying costs nothing. Once it does not, a lease
-/// that reserves its margin stops at once; only when the margin cannot be
-/// reserved, or the expiry is unknown, are `MIN_ATTEMPTS` made regardless.
-fn may_retry(attempt: u32, backoff: Duration, time_left: Option<Duration>, reserved: bool) -> bool {
-    time_left.is_some_and(|left| backoff < left)
-        || (attempt < MIN_ATTEMPTS && !(reserved && time_left.is_some()))
+/// Retry outside the drain margin. An unknown expiry allows only the minimum attempts.
+fn may_retry(attempt: u32, backoff: Duration, time_left: Option<Duration>) -> bool {
+    time_left.map_or(attempt < MIN_ATTEMPTS, |left| backoff < left)
 }
 
 /// Keep one lease renewed until it fails for good or reaches its max TTL, then
@@ -225,7 +236,7 @@ async fn renew_until_shutdown(
     transport: OpenBaoTransport,
     token: SecretString,
     lease: Lease,
-    initial: Option<Duration>,
+    initial: Option<(Instant, Duration)>,
     tx: mpsc::UnboundedSender<ShutdownSignal>,
 ) {
     let mut rng = rand::make_rng::<StdRng>();
@@ -235,9 +246,9 @@ async fn renew_until_shutdown(
     // Longest lease held so far; the issued lease only sizes the margin until
     // the first renewal reports what a full one is.
     let mut full = Duration::ZERO;
-    let issued = initial.unwrap_or_default();
+    let issued = initial.map_or(Duration::ZERO, |(_, lease)| lease);
     // When the current lease runs out, once that is known.
-    let mut expiry = initial.map(|lease| Instant::now() + lease);
+    let mut expiry = initial.and_then(|(requested, lease)| requested.checked_add(lease));
 
     loop {
         let mut attempt = 1;
@@ -250,26 +261,26 @@ async fn renew_until_shutdown(
                     .saturating_duration_since(requested)
                     .saturating_sub(drain_margin(full.max(issued)))
             });
-            // A request that stalls must not eat the margin: it gets what is left
-            // of the budget. Leases too short to reserve one keep the transport's
-            // own timeout for their guaranteed attempts.
-            let reserved = reserves_margin(full.max(issued));
+            // Preserve the available margin even for short, known leases.
             let result = match budget {
-                Some(budget) if reserved || attempt > MIN_ATTEMPTS => {
-                    match timeout(budget, lease.renew(&transport, token)).await {
-                        Ok(result) => result,
-                        Err(_) => Err(anyhow!("no answer before the drain margin")),
-                    }
-                }
-                _ => lease.renew(&transport, token).await,
+                Some(budget) if budget.is_zero() => Err(anyhow!("lease reached the drain margin")),
+                Some(budget) => match timeout(budget, lease.renew(&transport, token)).await {
+                    Ok(result) => result,
+                    Err(_) => Err(anyhow!("no answer before the drain margin")),
+                },
+                None => lease.renew(&transport, token).await,
             };
             match result {
+                Ok(0) => {
+                    let _ = tx.send(lease.exhausted(Some(requested)));
+                    return;
+                }
                 Ok(seconds) => break (requested, Duration::from_secs(seconds)),
                 Err(e) => {
                     let time_left = budget.map(|budget| budget.saturating_sub(requested.elapsed()));
-                    if !may_retry(attempt, backoff, time_left, reserved) {
+                    if !may_retry(attempt, backoff, time_left) {
                         error!(attempts = attempt, "Failed to renew {name}: {e}");
-                        let _ = tx.send(lease.failed());
+                        let _ = tx.send(lease.failed(expiry));
                         return;
                     }
                     warn!(
@@ -285,7 +296,7 @@ async fn renew_until_shutdown(
         };
 
         full = full.max(granted);
-        expiry = Some(requested + granted);
+        expiry = requested.checked_add(granted);
 
         match plan(granted, full, rng.random_range(70..90)) {
             Plan::RenewAfter(wait) => {
@@ -304,7 +315,7 @@ async fn renew_until_shutdown(
                     "OpenBao {name} reached its max TTL; restarting before it expires"
                 );
                 sleep_until(requested + wait).await;
-                let _ = tx.send(lease.exhausted());
+                let _ = tx.send(lease.exhausted(expiry));
                 return;
             }
         }
@@ -314,10 +325,7 @@ async fn renew_until_shutdown(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{
-        DRAIN_MARGIN, MAX_BACKOFF, MIN_RENEW_INTERVAL, Plan, ShutdownSignal, drain_margin,
-        may_retry, plan, reserves_margin, try_renew,
-    };
+    use super::{DRAIN_MARGIN, MAX_BACKOFF, Plan, ShutdownSignal, may_retry, plan, try_renew};
     use crate::globals::GlobalArgs;
     use anyhow::{Result, bail};
     use openbao_client::{OpenBaoTarget, OpenBaoTransport};
@@ -390,12 +398,13 @@ mod tests {
         globals.set_token(token);
         globals.openbao_db_lease_id = DB_LEASE_ID.to_string();
         globals.openbao_db_lease_duration = DB_LEASE_DURATION_SECONDS;
+        globals.openbao_db_requested_at = Some(tokio::time::Instant::now());
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         try_renew(&globals, tx).await?;
 
         let signal = wait_for_shutdown(&mut rx).await?;
-        if signal != ShutdownSignal::TokenRenewalFailed {
+        if !matches!(signal, ShutdownSignal::TokenRenewalFailed(..)) {
             bail!("expected token renewal failure, got {signal:?}");
         }
 
@@ -449,12 +458,13 @@ mod tests {
         globals.set_token(token);
         globals.openbao_db_lease_id = DB_LEASE_ID.to_string();
         globals.openbao_db_lease_duration = DB_LEASE_DURATION_SECONDS;
+        globals.openbao_db_requested_at = Some(tokio::time::Instant::now());
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         try_renew(&globals, tx).await?;
 
         let signal = wait_for_shutdown(&mut rx).await?;
-        if signal != ShutdownSignal::DbLeaseRenewalFailed {
+        if !matches!(signal, ShutdownSignal::DbLeaseRenewalFailed(..)) {
             bail!("expected DB lease renewal failure, got {signal:?}");
         }
 
@@ -466,8 +476,10 @@ mod tests {
             .iter()
             .filter(|request| request.url.path() == "/v1/sys/leases/renew")
             .count();
-        if lease_renew_requests != 3 {
-            bail!("expected 3 DB lease renew attempts, got {lease_renew_requests}");
+        if lease_renew_requests != 1 {
+            bail!(
+                "expected one attempt within the short DB lease budget, got {lease_renew_requests}"
+            );
         }
         Ok(())
     }
@@ -548,78 +560,26 @@ mod tests {
     }
 
     #[test]
-    fn plan_never_schedules_a_renewal_sooner_than_the_floor() {
-        // A one-second lease used to compute a zero wait and spin.
+    fn plan_wakes_before_the_drain_margin_even_for_a_one_second_lease() {
+        // A fixed one-second floor would wake after the available renewal window.
         let second = Duration::from_secs(1);
         assert_eq!(
             plan(second, second, 70),
-            Plan::RenewAfter(MIN_RENEW_INTERVAL)
+            Plan::RenewAfter(Duration::from_millis(250))
         );
     }
 
     #[test]
-    fn drain_margin_follows_the_full_lease_not_what_is_left() {
-        assert_eq!(drain_margin(HOUR), DRAIN_MARGIN);
-        assert_eq!(drain_margin(Duration::from_mins(2)), DRAIN_MARGIN);
-        assert_eq!(
-            drain_margin(Duration::from_secs(20)),
-            Duration::from_secs(10)
-        );
-        assert!(reserves_margin(Duration::from_mins(2)));
-        assert!(!reserves_margin(Duration::from_secs(119)));
-    }
-
-    #[test]
-    fn may_retry_makes_the_minimum_attempts_when_no_margin_can_be_reserved() {
-        // Unknown expiry (first token renewal without a login lease).
-        assert!(may_retry(1, Duration::from_secs(1), None, true));
-        assert!(may_retry(2, Duration::from_secs(2), None, false));
-        assert!(!may_retry(3, Duration::from_secs(4), None, true));
-        // A seconds-long lease cannot reserve a margin either.
-        assert!(may_retry(
-            2,
-            Duration::from_secs(2),
-            Some(Duration::ZERO),
-            false
-        ));
-        assert!(!may_retry(
-            3,
-            Duration::from_secs(4),
-            Some(Duration::ZERO),
-            false
-        ));
-    }
-
-    #[test]
-    fn may_retry_never_spends_a_reserved_margin() {
-        // Out of budget on the first failure: the guaranteed attempts used to run
-        // anyway, 3 s (or 93 s against a stalled server) into the margin.
-        assert!(!may_retry(
-            1,
-            Duration::from_secs(1),
-            Some(Duration::ZERO),
-            true
-        ));
+    fn retries_keep_the_margin_when_expiry_is_known() {
+        assert!(may_retry(2, Duration::from_secs(2), None));
+        assert!(!may_retry(3, Duration::from_secs(4), None));
+        assert!(!may_retry(1, Duration::from_secs(1), Some(Duration::ZERO)));
         assert!(!may_retry(
             2,
             Duration::from_secs(2),
-            Some(Duration::from_secs(2)),
-            true
+            Some(Duration::from_secs(2))
         ));
-    }
-
-    #[test]
-    fn may_retry_continues_while_the_lease_can_still_cover_the_drain() {
-        let ten_minutes = Some(Duration::from_mins(10));
-        assert!(may_retry(3, Duration::from_secs(4), ten_minutes, true));
-        assert!(may_retry(40, MAX_BACKOFF, ten_minutes, true));
-        // The next retry would land inside the drain margin: stop now.
-        assert!(!may_retry(
-            9,
-            MAX_BACKOFF,
-            Some(Duration::from_secs(30)),
-            true
-        ));
+        assert!(may_retry(40, MAX_BACKOFF, Some(Duration::from_mins(10))));
     }
 
     #[tokio::test]
@@ -664,7 +624,7 @@ mod tests {
         try_renew(&globals, tx).await?;
 
         let signal = wait_for_shutdown(&mut rx).await?;
-        if signal != ShutdownSignal::TokenExhausted {
+        if !matches!(signal, ShutdownSignal::TokenExhausted(..)) {
             bail!("expected token exhaustion, got {signal:?}");
         }
 

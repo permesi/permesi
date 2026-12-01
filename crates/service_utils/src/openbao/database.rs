@@ -32,18 +32,16 @@ pub async fn database_creds(globals: &mut GlobalArgs, role: &str) -> Result<()> 
 
     let path = format!("/v1/database/creds/{role}");
 
+    let requested = tokio::time::Instant::now();
     let response = globals
         .openbao_transport
         .request_json(http::Method::GET, &path, token, None)
         .await?;
 
     if !response.status.is_success() {
-        let error_message = openbao_error_message(&response.body);
         return Err(anyhow!(
-            "{} - {}, {}",
-            response.url,
-            response.status,
-            error_message
+            "OpenBao database credentials failed (HTTP {})",
+            response.status
         ));
     }
 
@@ -51,18 +49,11 @@ pub async fn database_creds(globals: &mut GlobalArgs, role: &str) -> Result<()> 
 
     globals.openbao_db_lease_id = creds.lease_id;
     globals.openbao_db_lease_duration = creds.lease_duration;
+    globals.openbao_db_requested_at = Some(requested);
     globals.openbao_db_username = creds.username;
     globals.openbao_db_password = creds.password;
 
     Ok(())
-}
-
-fn openbao_error_message(json_response: &Value) -> &str {
-    json_response
-        .get("errors")
-        .and_then(|v| v.get(0))
-        .and_then(Value::as_str)
-        .unwrap_or("")
 }
 
 fn parse_database_creds(json_response: &Value) -> Result<DatabaseCreds> {
@@ -168,13 +159,9 @@ mod tests {
         globals.set_token(SecretString::from("root".to_string()));
 
         let result = database_creds(&mut globals, "test-role").await;
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("permission denied")
-        );
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("403"));
+        assert!(!format!("{error:#?}").contains("permission denied"));
     }
 
     #[tokio::test]

@@ -39,7 +39,7 @@ async fn token_at_max_ttl_requests_restart_while_still_valid() -> Result<()> {
     )?;
     let mut globals = GlobalArgs::new(openbao.base_url().to_string(), transport.clone());
     globals.set_token(SecretString::from(token.clone()));
-    globals.set_token_lease(6);
+    globals.set_token_lease(6, tokio::time::Instant::now());
     // The database lease task has nothing real to renew here; a failure from it
     // would arrive as `DbLeaseRenewalFailed`, which the loop below skips.
     globals.openbao_db_lease_id = "database/creds/none/renew-live".to_string();
@@ -50,7 +50,7 @@ async fn token_at_max_ttl_requests_restart_while_still_valid() -> Result<()> {
 
     let signal = loop {
         match timeout(Duration::from_secs(40), rx.recv()).await {
-            Ok(Some(ShutdownSignal::DbLeaseRenewalFailed)) => {}
+            Ok(Some(ShutdownSignal::DbLeaseRenewalFailed(..))) => {}
             Ok(Some(signal)) => break signal,
             Ok(None) => bail!("renewal tasks ended without a token signal"),
             Err(_) => bail!("no shutdown signal before the token's max TTL passed"),
@@ -58,7 +58,7 @@ async fn token_at_max_ttl_requests_restart_while_still_valid() -> Result<()> {
     };
     let elapsed = created.elapsed();
 
-    assert_eq!(signal, ShutdownSignal::TokenExhausted);
+    assert!(matches!(signal, ShutdownSignal::TokenExhausted(Some(_))));
     assert!(
         elapsed > Duration::from_secs(6),
         "the token must have been renewed past its first TTL (signal after {elapsed:?})"

@@ -33,14 +33,6 @@ pub struct DatabaseCreds {
     pub password: SecretString,
 }
 
-fn openbao_error_message(json_response: &Value) -> &str {
-    json_response
-        .get("errors")
-        .and_then(|v| v.get(0))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-}
-
 /// The part of an OpenBao address that is safe in diagnostics.
 ///
 /// Only the two forms an address can take are shown, and each is rebuilt from parts that
@@ -271,14 +263,7 @@ pub async fn unwrap(user_agent: &str, url: &str, token: &str) -> Result<String> 
 
     if !response.status().is_success() {
         let status = response.status();
-        let json_response: Value = response.json().await?;
-
-        return Err(anyhow!(
-            "{} - {}, {}",
-            unwrap_url,
-            status,
-            openbao_error_message(&json_response)
-        ));
+        return Err(anyhow!("OpenBao unwrap failed (HTTP {status})"));
     }
 
     let json_response: Value = response.json().await?;
@@ -326,13 +311,8 @@ pub async fn approle_login(
 
     if !response.status().is_success() {
         let status = response.status();
-        let json_response: Value = response.json().await.map_err(reqwest::Error::without_url)?;
-
         return Err(anyhow!(
-            "{} - {}, {}",
-            loggable_url(url),
-            status,
-            openbao_error_message(&json_response)
+            "OpenBao /v1/auth/approle/login failed (HTTP {status})"
         ));
     }
 
@@ -384,14 +364,7 @@ pub async fn renew_token(
 
     if !response.status().is_success() {
         let status = response.status();
-        let json_response: Value = response.json().await?;
-
-        return Err(anyhow!(
-            "{} - {}, {}",
-            renew_url,
-            status,
-            openbao_error_message(&json_response)
-        ));
+        return Err(anyhow!("OpenBao token renewal failed (HTTP {status})"));
     }
 
     let json_response: Value = response.json().await?;
@@ -438,13 +411,8 @@ pub async fn renew_db_token(
 
     if !response.status().is_success() {
         let status = response.status();
-        let json_response: Value = response.json().await?;
-
         return Err(anyhow!(
-            "{} - {}, {}",
-            renew_url,
-            status,
-            openbao_error_message(&json_response)
+            "OpenBao database lease renewal failed (HTTP {status})"
         ));
     }
 
@@ -484,13 +452,8 @@ pub async fn database_creds(
 
     if !response.status().is_success() {
         let status = response.status();
-        let json_response: Value = response.json().await?;
-
         return Err(anyhow!(
-            "{} - {}, {}",
-            db_creds,
-            status,
-            openbao_error_message(&json_response)
+            "OpenBao database credentials failed (HTTP {status})"
         ));
     }
 
@@ -991,7 +954,8 @@ mod tests {
 
         let result = unwrap(USER_AGENT, &server.uri(), "wrapped-token").await;
         let err = result.err().ok_or_else(|| anyhow!("expected error"))?;
-        assert!(err.to_string().contains("nope"));
+        assert!(err.to_string().contains("403"));
+        assert!(!format!("{err:#?}").contains("nope"));
         Ok(())
     }
 
@@ -1068,7 +1032,8 @@ mod tests {
 
         let result = renew_token(USER_AGENT, &server.uri(), &token, None).await;
         let err = result.err().ok_or_else(|| anyhow!("expected error"))?;
-        assert!(err.to_string().contains("nope"));
+        assert!(err.to_string().contains("403"));
+        assert!(!format!("{err:#?}").contains("nope"));
         Ok(())
     }
 
@@ -1142,7 +1107,8 @@ mod tests {
 
         let result = renew_db_token(USER_AGENT, &server.uri(), &token, "lease-1", 120).await;
         let err = result.err().ok_or_else(|| anyhow!("expected error"))?;
-        assert!(err.to_string().contains("nope"));
+        assert!(err.to_string().contains("403"));
+        assert!(!format!("{err:#?}").contains("nope"));
         Ok(())
     }
 

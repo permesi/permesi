@@ -521,10 +521,8 @@ impl OpenBaoTransport {
 
         if !response.status.is_success() {
             return Err(anyhow!(
-                "{} - {}, {}",
-                response.url,
-                response.status,
-                crate::openbao_error_message(&response.body)
+                "OpenBao token renewal failed (HTTP {})",
+                response.status
             ));
         }
 
@@ -560,10 +558,8 @@ impl OpenBaoTransport {
 
         if !response.status.is_success() {
             return Err(anyhow!(
-                "{} - {}, {}",
-                response.url,
-                response.status,
-                crate::openbao_error_message(&response.body)
+                "OpenBao database lease renewal failed (HTTP {})",
+                response.status
             ));
         }
 

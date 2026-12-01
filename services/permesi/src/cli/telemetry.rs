@@ -221,6 +221,10 @@ pub fn init(verbosity_level: Option<Level>) -> Result<()> {
         .add_directive("hyper=error".parse()?)
         .add_directive("tokio=error".parse()?);
 
+    let registry = Registry::default().with(tracing_subscriber::filter::filter_fn(
+        service_utils::database::safe_driver_event,
+    ));
+
     #[cfg(feature = "telemetry")]
     {
         let filter = filter.add_directive("opentelemetry_sdk=warn".parse()?);
@@ -229,20 +233,17 @@ pub fn init(verbosity_level: Option<Level>) -> Result<()> {
             let tracer = init_tracer()?;
             let otel_layer = tracing_opentelemetry::layer().with_tracer(tracer);
 
-            let subscriber = Registry::default()
-                .with(fmt_layer)
-                .with(otel_layer)
-                .with(filter);
+            let subscriber = registry.with(fmt_layer).with(otel_layer).with(filter);
             tracing::subscriber::set_global_default(subscriber)?;
         } else {
-            let subscriber = Registry::default().with(fmt_layer).with(filter);
+            let subscriber = registry.with(fmt_layer).with(filter);
             tracing::subscriber::set_global_default(subscriber)?;
         }
     }
 
     #[cfg(not(feature = "telemetry"))]
     {
-        let subscriber = Registry::default().with(fmt_layer).with(filter);
+        let subscriber = registry.with(fmt_layer).with(filter);
         tracing::subscriber::set_global_default(subscriber)?;
 
         if var(ENV_OTLP_ENDPOINT).is_ok() {

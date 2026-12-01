@@ -13,6 +13,7 @@
 
 use openbao_client::OpenBaoTransport;
 use secrecy::SecretString;
+use tokio::time::Instant;
 
 /// Container for global runtime arguments and shared state.
 #[derive(Clone)]
@@ -25,12 +26,16 @@ pub struct GlobalArgs {
     pub openbao_token: SecretString,
     /// Lease (in seconds) the token was issued with at login; zero when unknown.
     pub openbao_token_lease_duration: u64,
+    /// Start of the token request used to bound its initial validity.
+    pub(crate) openbao_token_requested_at: Option<Instant>,
     /// The OpenBao Transit secrets engine mount path.
     pub openbao_transit_mount: String,
     /// The lease ID for the current database credentials.
     pub openbao_db_lease_id: String,
     /// The duration (in seconds) of the current database lease.
     pub openbao_db_lease_duration: u64,
+    /// Start of the database credential request used to bound its initial validity.
+    pub(crate) openbao_db_requested_at: Option<Instant>,
     /// The dynamic database username issued by OpenBao.
     pub openbao_db_username: String,
     /// The dynamic database password issued by OpenBao.
@@ -50,9 +55,11 @@ impl GlobalArgs {
             openbao_transport: transport,
             openbao_token: SecretString::default(),
             openbao_token_lease_duration: 0,
+            openbao_token_requested_at: None,
             openbao_transit_mount: String::new(),
             openbao_db_lease_id: String::new(),
             openbao_db_lease_duration: 0,
+            openbao_db_requested_at: None,
             openbao_db_username: String::new(),
             openbao_db_password: SecretString::default(),
         }
@@ -65,8 +72,9 @@ impl GlobalArgs {
 
     /// Record the lease a login issued the token with, so the renewal task knows
     /// how long it may keep retrying if OpenBao is unreachable right after startup.
-    pub fn set_token_lease(&mut self, seconds: u64) {
+    pub fn set_token_lease(&mut self, seconds: u64, requested: Instant) {
         self.openbao_token_lease_duration = seconds;
+        self.openbao_token_requested_at = Some(requested);
     }
 }
 
@@ -83,9 +91,14 @@ impl std::fmt::Debug for GlobalArgs {
                 "openbao_token_lease_duration",
                 &self.openbao_token_lease_duration,
             )
+            .field(
+                "openbao_token_requested_at",
+                &self.openbao_token_requested_at,
+            )
             .field("openbao_transit_mount", &self.openbao_transit_mount)
             .field("openbao_db_lease_id", &self.openbao_db_lease_id)
             .field("openbao_db_lease_duration", &self.openbao_db_lease_duration)
+            .field("openbao_db_requested_at", &self.openbao_db_requested_at)
             .field("openbao_db_username", &self.openbao_db_username)
             .field("openbao_db_password", &"***")
             .finish()

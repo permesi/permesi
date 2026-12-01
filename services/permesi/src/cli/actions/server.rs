@@ -107,6 +107,7 @@ pub async fn execute(args: Args) -> Result<()> {
     let mut globals = GlobalArgs::new(args.openbao_url.clone(), openbao_transport);
     globals.openbao_transit_mount = args.openbao_transit_mount.clone();
 
+    let token_requested_at = tokio::time::Instant::now();
     if let Some(config) = &args.openbao_kubernetes {
         let (token, lease) = openbao_client::kubernetes::kubernetes_login(
             crate::APP_USER_AGENT,
@@ -115,7 +116,7 @@ pub async fn execute(args: Args) -> Result<()> {
         )
         .await?;
         globals.set_token(token);
-        globals.set_token_lease(lease);
+        globals.set_token_lease(lease, token_requested_at);
     } else if args.openbao_target.is_tcp() {
         let openbao_role_id = args
             .openbao_role_id
@@ -135,7 +136,7 @@ pub async fn execute(args: Args) -> Result<()> {
         };
 
         globals.set_token(SecretString::from(openbao_token));
-        globals.set_token_lease(lease);
+        globals.set_token_lease(lease, token_requested_at);
     }
 
     let admission_verifier = start_admission_verifier(&args, &globals, issuer, audience);

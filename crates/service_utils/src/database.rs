@@ -273,20 +273,21 @@ impl PoolConfig {
         }
         let failure = failure.map_or_else(
             || "connection failed".to_string(),
-            |error| connection_failure(&error),
+            |error| safe_error_summary(&error),
         );
         Err(anyhow::anyhow!("Failed to connect to database: {failure}"))
     }
 }
 
-/// What went wrong connecting, without the driver's or the server's text: a message
+/// Summarize a PostgreSQL failure without the driver's or the server's text. A message
 /// from PostgreSQL can quote a setting value taken from the DSN, and an I/O error can
 /// name the address. The SQLSTATE is enough to look the failure up.
-fn connection_failure(error: &sqlx::Error) -> String {
+#[must_use]
+pub fn safe_error_summary(error: &sqlx::Error) -> String {
     match error {
         sqlx::Error::Database(database) => {
             format!(
-                "the server refused the connection (SQLSTATE {})",
+                "the server returned SQLSTATE {}",
                 shown_sqlstate(database.code().as_deref())
             )
         }
@@ -297,6 +298,16 @@ fn connection_failure(error: &sqlx::Error) -> String {
         sqlx::Error::Configuration(_) => "invalid connection settings".to_string(),
         _ => "connection failed".to_string(),
     }
+}
+
+/// Keep raw `SQLx` pool errors and PostgreSQL notice text outside all service telemetry.
+/// Both targets can carry server-supplied configuration values and credentials.
+#[must_use]
+pub fn safe_driver_event(meta: &tracing::Metadata<'_>) -> bool {
+    !matches!(
+        meta.target(),
+        "sqlx_core::pool::inner" | "sqlx::postgres::notice"
+    )
 }
 
 /// A SQLSTATE as sent by the peer, if it is one: five ASCII capitals or digits. The
@@ -1231,7 +1242,7 @@ mod tests {
     /// The connection error carries the kind of failure and nothing of its text.
     #[test]
     fn connection_failures_name_no_value() {
-        use super::connection_failure;
+        use super::safe_error_summary;
         const MARKER: &str = "s3cr3tmarker";
         for (error, says) in [
             (
@@ -1249,7 +1260,7 @@ mod tests {
             (sqlx::Error::Tls(MARKER.into()), "TLS"),
             (sqlx::Error::PoolTimedOut, "timed out"),
         ] {
-            let shown = connection_failure(&error);
+            let shown = safe_error_summary(&error);
             assert!(shown.contains(says) && !shown.contains(MARKER), "{shown}");
         }
     }
@@ -1269,6 +1280,32 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    /// Driver records carrying raw PostgreSQL text stay suppressed at TRACE.
+    #[test]
+    fn driver_diagnostics_omit_raw_server_text() -> anyhow::Result<()> {
+        use tracing_subscriber::{filter::filter_fn, layer::SubscriberExt};
+
+        let output = Captured::default();
+        let writer = output.clone();
+        let subscriber = tracing_subscriber::Registry::default()
+            .with(filter_fn(super::safe_driver_event))
+            .with(tracing_subscriber::fmt::layer().with_writer(move || writer.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!(target: "sqlx_core::pool::inner", "private pool text");
+            tracing::warn!(target: "sqlx::postgres::notice", "private notice text");
+            tracing::info!("safe service diagnostic");
+        });
+        let bytes = output
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("log buffer poisoned"))?;
+        let logged = String::from_utf8_lossy(&bytes);
+        assert!(logged.contains("safe service diagnostic"), "{logged}");
+        assert!(!logged.contains("private pool text"), "{logged}");
+        assert!(!logged.contains("private notice text"), "{logged}");
+        Ok(())
     }
 
     /// The driver logs a parameter it does not know with its value, and repeats an
