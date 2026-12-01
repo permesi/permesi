@@ -33,10 +33,9 @@ SELECT a.usename::text AS role, count(*)::bigint AS sessions,
        (count(*) FILTER (WHERE a.wait_event_type = 'Lock'))::bigint AS lock_waiting,
        COALESCE(max(extract(epoch FROM clock_timestamp() - a.xact_start)) * 1000, 0)::float8 AS open_tx_ms,
        COALESCE(max(extract(epoch FROM clock_timestamp() - a.state_change))
-                FILTER (WHERE a.state = 'idle in transaction') * 1000, 0)::float8 AS idle_tx_ms,
-       (count(*) FILTER (WHERE left(a.query, 900) = left($1, 900)))::bigint AS claim_matches
+                FILTER (WHERE a.state = 'idle in transaction') * 1000, 0)::float8 AS idle_tx_ms
 FROM pg_stat_activity a
-WHERE a.datname = 'permesi' AND a.backend_type = 'client backend'
+WHERE a.datname = 'permesi' AND a.backend_type = 'client backend' AND a.application_name = 'permesi'
   AND EXISTS (SELECT 1 FROM pg_auth_members m
               JOIN pg_roles g ON g.oid = m.roleid AND g.rolname = 'permesi_runtime'
               JOIN pg_roles r ON r.oid = m.member AND r.rolname = a.usename)
@@ -75,7 +74,6 @@ pub(super) struct Activity {
     roles: Vec<Peak>,
     samples: u64,
     failures: u64,
-    claim_matches: i64,
 }
 
 impl Activity {
@@ -108,13 +106,12 @@ impl Activity {
                 })
             })
             .collect();
-        json!({"method": "pg_stat_activity sampled every 25ms; ages are lower bounds at sampling instants", "samples": self.samples, "sampler_failures": self.failures, "samples_showing_claim_statement": self.claim_matches, "roles": roles})
+        json!({"method": "pg_stat_activity sampled every 25ms; ages are lower bounds at sampling instants", "samples": self.samples, "sampler_failures": self.failures, "roles": roles})
     }
 }
 
-/// Samples the candidate's roles until stopped. `claim` is the worker's claim statement
-/// text, matched by prefix so the plan later taken from source is tied to what ran.
-pub(super) fn sessions(pool: PgPool, claim: String) -> Observer<Activity> {
+/// Samples only the served application pools, excluding the OpenBao grantor's own session.
+pub(super) fn sessions(pool: PgPool) -> Observer<Activity> {
     let (stop, mut stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
         let mut seen: BTreeMap<String, Peak> = BTreeMap::new();
@@ -127,11 +124,11 @@ pub(super) fn sessions(pool: PgPool, claim: String) -> Observer<Activity> {
                 _ = &mut stopped => break,
                 _ = ticks.tick() => {}
             }
-            match sqlx::query(SESSIONS).bind(&claim).fetch_all(&pool).await {
+            match sqlx::query(SESSIONS).fetch_all(&pool).await {
                 Ok(rows) => {
                     out.samples += 1;
                     for row in rows {
-                        if absorb(&mut seen, &mut out, &row).is_err() {
+                        if absorb(&mut seen, &row).is_err() {
                             out.failures += 1;
                         }
                     }
@@ -145,11 +142,7 @@ pub(super) fn sessions(pool: PgPool, claim: String) -> Observer<Activity> {
     Observer { stop, task }
 }
 
-fn absorb(
-    seen: &mut BTreeMap<String, Peak>,
-    out: &mut Activity,
-    row: &sqlx::postgres::PgRow,
-) -> Result<()> {
+fn absorb(seen: &mut BTreeMap<String, Peak>, row: &sqlx::postgres::PgRow) -> Result<()> {
     let peak = seen.entry(row.try_get("role")?).or_default();
     peak.sessions = peak.sessions.max(row.try_get("sessions")?);
     peak.active = peak.active.max(row.try_get("active")?);
@@ -160,7 +153,6 @@ fn absorb(
     if open > 0.0 {
         peak.open_tx_ms.push(open);
     }
-    out.claim_matches += row.try_get::<i64, _>("claim_matches")?;
     Ok(())
 }
 
@@ -169,6 +161,8 @@ const IDLE_TX_LIMIT_MS: f64 = 5000.0;
 
 /// The observers of one measured window, started together and finished together.
 pub(super) struct Watch {
+    query_id: i64,
+    initial_claim_calls: i64,
     activity: Observer<Activity>,
     readiness: Observer<Readiness>,
     start: DbStats,
@@ -178,6 +172,7 @@ pub(super) struct Watch {
 
 /// What the observers saw between `Watch::start` and `Watch::finish`.
 pub(super) struct Seen {
+    claim_calls: i64,
     activity: Activity,
     readiness: Readiness,
     start: DbStats,
@@ -185,14 +180,27 @@ pub(super) struct Seen {
     pool_wait: PoolWait,
 }
 
+/// Counts completed calls of the exact planned statement by the independently issued runtime roles.
+async fn claim_calls(pool: &PgPool, query_id: i64) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT coalesce(sum(calls),0)::bigint FROM pg_stat_statements
+         WHERE queryid=$1 AND dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
+           AND userid IN (SELECT member FROM pg_auth_members
+                          WHERE roleid='permesi_runtime'::regrole AND NOT admin_option)",
+    )
+    .bind(query_id)
+    .fetch_one(pool)
+    .await?)
+}
+
 impl Watch {
-    pub(super) async fn start(
-        pool: &PgPool,
-        apps: Arc<Vec<Served>>,
-        claim: String,
-    ) -> Result<Self> {
+    pub(super) async fn start(pool: &PgPool, apps: Arc<Vec<Served>>, claim: &str) -> Result<Self> {
+        let query_id = super::plan::identify_claim(pool, claim).await?;
+        let initial_claim_calls = claim_calls(pool, query_id).await?;
         Ok(Self {
-            activity: sessions(pool.clone(), claim),
+            query_id,
+            initial_claim_calls,
+            activity: sessions(pool.clone()),
             readiness: readiness(Arc::clone(&apps)),
             start: DbStats::read(pool).await?,
             began: Instant::now(),
@@ -208,10 +216,12 @@ impl Watch {
             self.readiness.finish().await.context(Stage("observers"))?,
         );
         let end = DbStats::read(pool).await.context(Stage("observers"))?;
+        let claim_calls = claim_calls(pool, self.query_id).await? - self.initial_claim_calls;
         let pool_wait = poolwait::measure(&self.apps, self.began, workload_end)
             .await
             .context(Stage("pool_wait"))?;
         Ok(Seen {
+            claim_calls,
             activity,
             readiness,
             start: self.start,
@@ -228,7 +238,7 @@ impl Seen {
         self.readiness.failures == 0
             && self.activity.failures == 0
             && self.activity.roles.len() == REPLICAS
-            && self.activity.claim_matches > 0
+            && self.claim_calls > 0
             && self.activity.max_sessions() <= i64::from(POOL_MAX)
             && self.activity.max_idle_tx_ms() < IDLE_TX_LIMIT_MS
             && self.end.deadlocks_since(&self.start) == 0
@@ -238,6 +248,7 @@ impl Seen {
     pub(super) fn json(&self) -> Value {
         json!({
             "database_sessions": self.activity.json(),
+            "worker_claim_calls": self.claim_calls,
             "readiness": self.readiness.json(),
             "database_window": self.end.since(&self.start),
             "pool": {

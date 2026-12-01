@@ -18,6 +18,7 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::{TcpListener, TcpStream},
+    sync::Barrier,
     task::{JoinHandle, JoinSet},
 };
 
@@ -86,12 +87,15 @@ pub(super) struct Sink {
 
 impl Sink {
     /// Binds the exact address a replica was configured with before it was restored.
-    pub(super) async fn bind(address: SocketAddr) -> Result<Self> {
+    pub(super) async fn bind(
+        address: SocketAddr,
+        first_connection: Option<Arc<Barrier>>,
+    ) -> Result<Self> {
         let listener = TcpListener::bind(address)
             .await
             .context("Cannot bind the load relay address")?;
         let shared = Arc::new(Shared::default());
-        let task = tokio::spawn(accept(listener, Arc::clone(&shared)));
+        let task = tokio::spawn(accept(listener, Arc::clone(&shared), first_connection));
         Ok(Self { shared, task })
     }
 
@@ -132,7 +136,11 @@ impl Drop for Sink {
     }
 }
 
-async fn accept(listener: TcpListener, shared: Arc<Shared>) {
+async fn accept(
+    listener: TcpListener,
+    shared: Arc<Shared>,
+    mut first_connection: Option<Arc<Barrier>>,
+) {
     let mut sessions = JoinSet::new();
     loop {
         tokio::select! {
@@ -142,8 +150,9 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
                     break;
                 };
                 let shared = Arc::clone(&shared);
+                let barrier = first_connection.take();
                 sessions.spawn(async move {
-                    if session(socket, &shared).await.is_err() {
+                    if session(socket, &shared, barrier).await.is_err() {
                         shared.errors.fetch_add(1, Relaxed);
                     }
                 });
@@ -154,9 +163,16 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
 }
 
 /// Speaks just enough plain SMTP for lettre: one or many transactions per connection.
-async fn session(socket: TcpStream, shared: &Shared) -> Result<()> {
+async fn session(
+    socket: TcpStream,
+    shared: &Shared,
+    first_connection: Option<Arc<Barrier>>,
+) -> Result<()> {
     shared.connections.fetch_add(1, Relaxed);
     let _open = Gauge::enter(&shared.open, &shared.peak_open);
+    if let Some(barrier) = first_connection {
+        barrier.wait().await;
+    }
     let mut stream = BufReader::new(socket);
     reply(&mut stream, "220 fixture ESMTP").await?;
     let mut recipient = String::new();

@@ -1,9 +1,9 @@
 //! Query and index plans of the worker's normal due path on a plausible dataset.
 //!
 //! Flow Overview: take the claim statement from the product source, so the plan is for
-//! the text the worker runs (the session sampler matches its prefix against live
-//! `pg_stat_activity`); inside one rolled-back transaction fill `email_outbox` to the
-//! size the retention policy allows, run `ANALYZE`, then take the generic plan and one
+//! the text the worker runs (PostgreSQL's statement counters confirm the same query
+//! fingerprint ran under the service roles). In one rolled-back transaction, fill
+//! `email_outbox` to the retention limit, run `ANALYZE`, then take the generic plan and one
 //! executed plan with buffers. Only node types, relation and index names, row counts
 //! and buffer counts leave this module: never a filter, condition, bind value or
 //! literal, so a plan cannot leak a recipient or identifier.
@@ -40,6 +40,26 @@ pub(super) fn claim_sql() -> Result<String> {
         + 1;
     let tail = &SOURCE[start..];
     Ok(tail[..tail.find('"').context("Unterminated claim statement")?].to_owned())
+}
+
+/// Obtains PostgreSQL's query ID for the worker's SQL with its actual bind types.
+/// Runtime role counters for this ID cover claims that finish between session samples.
+pub(super) async fn identify_claim(pool: &PgPool, claim: &str) -> Result<i64> {
+    sqlx::query("CREATE EXTENSION pg_stat_statements")
+        .execute(pool)
+        .await?;
+    let lines: Vec<String> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN (VERBOSE) {claim}")))
+            .bind(uuid::Uuid::nil())
+            .bind(150_i64)
+            .fetch_all(pool)
+            .await?;
+    lines
+        .iter()
+        .find_map(|line| line.strip_prefix("Query Identifier: "))
+        .context("PostgreSQL did not fingerprint the worker claim")?
+        .parse()
+        .context("Invalid PostgreSQL query identifier")
 }
 
 pub(super) struct Plans {
@@ -118,7 +138,7 @@ pub(super) async fn capture(pool: &PgPool, claim: &str) -> Result<Plans> {
     sqlx::query(EXPLAIN).execute(&mut *tx).await?;
     // The statement is the product's own compile-time literal, never user input.
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "PREPARE claim_stmt(uuid, float8) AS {claim}"
+        "PREPARE claim_stmt(uuid, bigint) AS {claim}"
     )))
     .execute(&mut *tx)
     .await

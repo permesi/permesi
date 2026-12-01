@@ -128,6 +128,7 @@ pub struct PostgresConfig {
     user: String,
     password: String,
     db_name: String,
+    statement_stats: bool,
 }
 
 impl fmt::Debug for PostgresConfig {
@@ -152,7 +153,15 @@ impl PostgresConfig {
             user: "postgres".to_string(),
             password: "postgres".to_string(),
             db_name: "postgres".to_string(),
+            statement_stats: false,
         }
+    }
+
+    /// Preloads PostgreSQL's statement counters for workload fixtures that measure executed SQL.
+    #[must_use]
+    pub fn with_statement_stats(mut self) -> Self {
+        self.statement_stats = true;
+        self
     }
 
     #[must_use]
@@ -468,6 +477,15 @@ pub(crate) fn fixture_request(
         .with_env_var("POSTGRES_HOST_AUTH_METHOD", "scram-sha-256")
         .with_env_var("POSTGRES_DB", &config.db_name)
         .with_container_name(container_name);
+    let image = if config.statement_stats {
+        image.with_cmd([
+            "postgres",
+            "-c",
+            "shared_preload_libraries=pg_stat_statements",
+        ])
+    } else {
+        image
+    };
     let files = [
         ("00_init.sql", include_str!("../../../db/sql/00_init.sql")),
         (

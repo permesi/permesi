@@ -10,7 +10,11 @@ use super::relay::{Closed, Sink};
 use crate::fixture::{Fixture, ServeOptions, Served, loopback_address};
 use anyhow::{Context, Result, anyhow};
 use std::{net::SocketAddr, sync::Arc};
-use tokio::time::{Duration, timeout};
+use test_support::postgres::PostgresConfig;
+use tokio::{
+    sync::Barrier,
+    time::{Duration, timeout},
+};
 
 pub(super) const REPLICAS: usize = 2;
 /// Explicit candidate pool size, so the connection bound under test is configured, not assumed.
@@ -34,9 +38,12 @@ impl Cluster {
     /// Starts owned dependencies and both replicas with every relay down, closing the
     /// dependencies if either replica fails. Replicas start healthy: SMTP never gates readiness.
     pub(super) async fn start() -> Result<Self> {
-        let fixture = timeout(FIXTURE_BUDGET, Fixture::start())
-            .await
-            .context("Owned fixture startup exceeded its budget")??;
+        let fixture = timeout(
+            FIXTURE_BUDGET,
+            Fixture::with_database(PostgresConfig::new().with_statement_stats()),
+        )
+        .await
+        .context("Owned fixture startup exceeded its budget")??;
         match assemble(&fixture).await {
             Ok((apps, addresses)) => Ok(Self {
                 fixture,
@@ -49,9 +56,10 @@ impl Cluster {
     }
 
     /// Binds every configured relay address; replicas see the same endpoint come back.
-    pub(super) async fn restore(&mut self) -> Result<()> {
+    pub(super) async fn restore(&mut self, first_connections: Option<Arc<Barrier>>) -> Result<()> {
         for address in self.addresses {
-            self.sinks.push(Sink::bind(address).await?);
+            self.sinks
+                .push(Sink::bind(address, first_connections.clone()).await?);
         }
         Ok(())
     }

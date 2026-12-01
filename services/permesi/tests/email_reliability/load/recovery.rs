@@ -63,7 +63,7 @@ pub(super) async fn run(seed: u64) -> Result<Section> {
 async fn scenario(cluster: &mut Cluster, seed: u64) -> Result<Section> {
     let pool = cluster.fixture.pool.clone();
     let claim = plan::claim_sql().context(Stage("claim_source"))?;
-    let watch = Watch::start(&pool, Arc::clone(&cluster.apps), claim.clone())
+    let watch = Watch::start(&pool, Arc::clone(&cluster.apps), &claim)
         .await
         .context(Stage("observers"))?;
     let outage = enqueue(cluster, seed)
@@ -113,7 +113,12 @@ async fn enqueue(cluster: &Cluster, seed: u64) -> Result<Outage> {
 
 /// Restores the same relay addresses, runs more real signups, and waits for the queue to empty.
 async fn drain(cluster: &mut Cluster, seed: u64, originals: &[String]) -> Result<Drain> {
-    cluster.restore().await?;
+    // Each worker can independently cool down for up to a minute after a refusal. Hold
+    // the first greeting of each restored sink until both workers have a real leased job.
+    // A stopped worker still fails the test, even if its sibling could drain the backlog.
+    cluster
+        .restore(Some(Arc::new(tokio::sync::Barrier::new(REPLICAS))))
+        .await?;
     let restored = Instant::now();
     let load = workload::run(
         &cluster.apps,

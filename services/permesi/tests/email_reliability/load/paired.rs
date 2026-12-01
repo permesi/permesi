@@ -65,10 +65,13 @@ pub(super) async fn run(state: State, round: usize, seed: u64) -> Result<Run> {
 async fn measure(cluster: &mut Cluster, state: State, round: usize, seed: u64) -> Result<Run> {
     let pool = cluster.fixture.pool.clone();
     if state == State::Idle {
-        cluster.restore().await.context(Stage("relay_restore"))?;
+        cluster
+            .restore(None)
+            .await
+            .context(Stage("relay_restore"))?;
     }
     let claim = plan::claim_sql().context(Stage("claim_source"))?;
-    let watch = Watch::start(&pool, Arc::clone(&cluster.apps), claim)
+    let watch = Watch::start(&pool, Arc::clone(&cluster.apps), &claim)
         .await
         .context(Stage("observers"))?;
     let began = Instant::now();

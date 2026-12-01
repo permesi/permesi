@@ -89,19 +89,22 @@ pub(super) struct Fixture {
 impl Fixture {
     /// Provisions fresh containers and uses canonical least-privilege SQL and a disposable issuer.
     pub(super) async fn start() -> Result<Self> {
+        Self::with_database(PostgresConfig::new()).await
+    }
+
+    /// Uses the supplied PostgreSQL instrumentation settings with the ordinary owned fixture.
+    pub(super) async fn with_database(config: PostgresConfig) -> Result<Self> {
         let network = TestNetwork::new("email-reliability");
-        record_fixture(&network, Self::start_on(&network)).await
+        record_fixture(&network, Self::start_on(&network, config)).await
     }
 
     /// Provisions one fixture on its generated network with the existing helpers.
-    async fn start_on(network: &TestNetwork) -> Result<Self> {
+    async fn start_on(network: &TestNetwork, config: PostgresConfig) -> Result<Self> {
         let password = Uuid::new_v4().simple().to_string();
-        let postgres = PostgresContainer::start_with_config(
-            network.name(),
-            PostgresConfig::new().with_password(password),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("Cannot start owned PostgreSQL"))?;
+        let postgres =
+            PostgresContainer::start_with_config(network.name(), config.with_password(password))
+                .await
+                .map_err(|_| anyhow::anyhow!("Cannot start owned PostgreSQL"))?;
         postgres.wait_until_ready().await?;
         postgres.bootstrap().await?;
         let pool = PgPoolOptions::new()

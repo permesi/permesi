@@ -10,8 +10,9 @@
 //!
 //! Measurements come only from the candidate and its database: request wall time,
 //! sampled session and transaction state, server counters, a readiness probe, exact
-//! outbox rows and the claim plan on a retention-sized dataset. What the product does
-//! not expose (pool acquire wait) is reported as unavailable, never estimated. Reports
+//! outbox rows and the claim plan on a retention-sized dataset. PostgreSQL statement
+//! counters measure actual worker claim calls. Pool wait samples come from each
+//! replica’s health monitor. Per-request acquire latency remains unmeasured. Reports
 //! carry counts, aggregates and digests, never recipients, tokens, Message-IDs or SQL
 //! values.
 
@@ -118,6 +119,8 @@ async fn backlog_recovery_under_load() -> Result<()> {
         if mode == Mode::Compare { PAIRS } else { 0 },
     );
     if !failed.is_empty() {
+        eprintln!("Recovery relay counts: {}", report["recovery"]["relays"]);
+        eprintln!("Recovery observers: {}", report["recovery"]["observers"]);
         bail!("Load gates failed: {}", failed.join(", "));
     }
     Ok(())
