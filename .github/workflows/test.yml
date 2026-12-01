@@ -44,6 +44,7 @@ jobs:
           python3 scripts/test-release-chart-guard.py
           python3 scripts/test-release-image-archive.py
           python3 scripts/test-frontend-preview.py
+          python3 scripts/test-email-qualification.py
           python3 .github/actions/ensure-musl-toolchain/test_runtime.py
           python3 .github/actions/ensure-container-runtime/test_runtime.py
 
@@ -212,6 +213,12 @@ jobs:
       - name: test
         run: cargo test --locked ${{ matrix.packages }} --lib --bins
 
+      # `--all-features` below executes the unignored mail targets of the Permesi package, which
+      # need this checkout's own Genesis and scenario runner; without it they fail rather than skip.
+      - name: Build same-candidate mail fixture prerequisites
+        if: matrix.group == 'permesi'
+        run: python3 scripts/email-qualification.py prepare --github-env
+
       - name: Build all-feature test executables
         run: cargo test --locked ${{ matrix.packages }} --all-features --no-run --timings
 
@@ -229,6 +236,151 @@ jobs:
         with:
           name: test-compilation-timings-${{ matrix.group }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: target/cargo-timings/*.html
+          if-no-files-found: ignore
+
+  mail-browser:
+    name: Mail browser
+    # Hosted: the packaged fixture needs a clean VM with unprivileged user namespaces and a private
+    # Podman store. The candidate frontend is built once for the fixture's own origins, staged by
+    # hash into the shipped OCI image and exercised through its real redirects. This job is never
+    # part of the offline or coverage selectors, and no browser case reaches an external service.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs:
+      - format
+      - lint
+      - check
+    env:
+      MAIL_BROWSER_DIST: dist-email-oidc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: inputs.cache || github.event_name == 'pull_request'
+        with:
+          shared-key: mail-browser
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install Trunk
+        run: ./scripts/install-trunk
+
+      - name: Install Just
+        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2
+        with:
+          tool: just@1.58.0
+          fallback: none
+
+      - name: Install fixture tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y zsh socat rsync tmux libnss3-tools jq
+          # Hosted images may restrict unprivileged user namespaces. The stack still fails
+          # closed in its own preflight when isolation is unavailable.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - uses: ./.github/actions/ensure-container-runtime
+        env:
+          PERMESI_TEST_REQUIRE_PODMAN: '1'
+      - uses: ./.github/actions/ensure-browser-runtime
+
+      - name: Install Frontend Dependencies
+        working-directory: apps/web
+        run: npm ci
+
+      # Both cases boot the stack, whose OpenBao bootstrap runs `bao` and `tofu init -lockfile=readonly`
+      # on this VM. The release's SHA256SUMS is verified by the action; the version is the one the
+      # OpenTofu job uses.
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.13.10
+          tofu_wrapper: false
+
+      - name: Stage offline OpenBao and OpenTofu inputs
+        # The OpenBao CLI is taken from the fixture's own image and must match its pinned digest.
+        # Only the provider install may use a registry; it happens here, before any browser case,
+        # and from then on every init resolves through a filesystem-only mirror with no direct
+        # fallback, so neither case start makes a registry request.
+        run: |
+          set -euo pipefail
+          tools="${RUNNER_TEMP}/mail-browser-tools"
+          bash scripts/stage-email-fixture-tools stage-bao "${tools}"
+          bash scripts/stage-email-fixture-tools stage-providers "${tools}"
+          bash scripts/stage-email-fixture-tools prove "${tools}"
+          {
+            echo "TF_CLI_CONFIG_FILE=${tools}/tofurc"
+            echo "CHECKPOINT_DISABLE=1"
+          } >> "${GITHUB_ENV}"
+          echo "${tools}/bin" >> "${GITHUB_PATH}"
+
+      - name: Allocate fixture origins
+        # Fails when a fixed fixture endpoint is already owned by someone else; the frontend
+        # below is compiled for exactly these origins before anything is started.
+        run: |
+          set -euo pipefail
+          origins="$(bash scripts/test-email-dev-stack origins)"
+          printf '%s\n' "${origins}" >> "${GITHUB_ENV}"
+
+      - name: Warm candidate service builds
+        run: |
+          set -euo pipefail
+          for service in permesi genesis; do
+            cargo build --locked -p "${service}" --bin "${service}" --features telemetry
+          done
+
+      - name: Build and hash the candidate frontend
+        run: |
+          set -euo pipefail
+          just web-build "${MAIL_BROWSER_DIST}"
+          dist="${GITHUB_WORKSPACE}/apps/web/${MAIL_BROWSER_DIST}"
+          mkdir -m 700 "${RUNNER_TEMP}/mail-browser"
+          (cd "${dist}" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "${RUNNER_TEMP}/mail-browser/dist.manifest"
+          sha="$(sha256sum "${RUNNER_TEMP}/mail-browser/dist.manifest" | awk '{print $1}')"
+          {
+            echo "PERMESI_WEB_TEST_DIST=${dist}"
+            echo "PERMESI_WEB_TEST_DIST_SHA256=${sha}"
+          } >> "${GITHUB_ENV}"
+
+      - name: Required prefixed mail browser
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          set -euo pipefail
+          log="${RUNNER_TEMP}/mail-browser/oidc-prefixed.log"
+          just test-email-dev-stack oidc-prefixed | tee "${log}"
+          python3 scripts/email-qualification.py verify-browser oidc-prefixed "${log}" \
+            --sha256 "${PERMESI_WEB_TEST_DIST_SHA256}" --receipt "${RUNNER_TEMP}/mail-browser/oidc-prefixed.json"
+
+      - name: Required reset mail browser
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          set -euo pipefail
+          log="${RUNNER_TEMP}/mail-browser/reset.log"
+          just test-email-dev-stack reset | tee "${log}"
+          python3 scripts/email-qualification.py verify-browser reset "${log}" \
+            --sha256 "${PERMESI_WEB_TEST_DIST_SHA256}" --receipt "${RUNNER_TEMP}/mail-browser/reset.json"
+
+      - name: Upload redacted browser receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mail-browser-receipts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/mail-browser/dist.manifest
+            ${{ runner.temp }}/mail-browser/*.json
           if-no-files-found: ignore
 
   integration:
@@ -256,6 +408,24 @@ jobs:
 
       - uses: ./.github/actions/ensure-container-runtime
 
+      # The mail targets run inside the broad selector below too, so they need this checkout's own
+      # Genesis and scenario runner; without it they fail rather than skip. Each case creates and
+      # removes its own private journal, so nothing owned is left for the job to clean up.
+      - name: Build same-candidate mail fixture prerequisites
+        run: python3 scripts/email-qualification.py prepare --github-env
+
+      - name: Required mail qualification
+        # Counted: exactly the contract's cases of mailpit_auth, email_reliability and
+        # email_fresh_deploy must execute and pass, with no ignore, filter or missing target.
+        run: python3 scripts/email-qualification.py run required --receipt "${RUNNER_TEMP}/email-qualification/required.json"
+
+      - name: Upload redacted mail qualification receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mail-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/email-qualification/required.json
+          if-no-files-found: error
+
       - name: integration
         run: cargo test --locked --workspace --test '*' --no-fail-fast
 
@@ -278,63 +448,87 @@ jobs:
 
       - name: DB schema verify
         run: |
+          set +x
           set -euo pipefail
-          CONTAINER_NAME="postgres-permesi-${GITHUB_RUN_ID}"
-          VOLUME_NAME="postgres-permesi-data-${GITHUB_RUN_ID}"
-
-          if [[ -n "$(${CONTAINER_TOOL} ps -q --filter "name=^${CONTAINER_NAME}$")" ]]; then
-            echo "${CONTAINER_NAME} already running"
-          else
-            ${CONTAINER_TOOL} volume create "${VOLUME_NAME}" || true
-            # Ensure no stale container exists (Docker doesn't support --replace)
-            ${CONTAINER_TOOL} rm -f "${CONTAINER_NAME}" || true
-            
-            ${CONTAINER_TOOL} run -d --name "${CONTAINER_NAME}" \
-              -e POSTGRES_USER=postgres \
-              -e POSTGRES_HOST_AUTH_METHOD=trust \
-              -v "${GITHUB_WORKSPACE}/db/sql:/db/sql:ro" \
-              -v "${VOLUME_NAME}:/var/lib/postgresql" \
-              docker.io/library/postgres:19.0 \
-              postgres
-
-            if ! ${CONTAINER_TOOL} ps -a --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
-              echo "Postgres container failed to create"
-              ${CONTAINER_TOOL} ps -a
+          # Use only the fresh fixture ID; never reuse a named container or data volume.
+          cleanup() {
+            if ! "$CONTAINER_TOOL" rm -f "$container_id" >/dev/null 2>&1; then
+              echo "::error::DB Schema fixture cleanup failed."
               exit 1
             fi
+          }
+          if ! container_id=$("$CONTAINER_TOOL" create --pull=never --network none --log-driver none \
+            --tmpfs /var/lib/postgresql:rw,size=512m,mode=1777 \
+            -v "${GITHUB_WORKSPACE}/db/sql:/db/sql:ro" \
+            --user postgres --entrypoint /usr/bin/sleep \
+            docker.io/library/postgres:19.0 infinity 2>/dev/null) ||
+            [[ ! "$container_id" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::DB Schema fixture creation failed."
+            exit 1
+          fi
+          trap cleanup EXIT
+          trap 'exit 1' INT TERM
+          if ! "$CONTAINER_TOOL" start "$container_id" >/dev/null 2>&1; then
+            echo "::error::DB Schema fixture startup failed."
+            exit 1
           fi
 
-          ready=0
-          for _ in {1..150}; do
-            # TCP only: the image's init-time server listens on its Unix socket alone,
-            # so this cannot report ready before the final server is up.
-            if ${CONTAINER_TOOL} exec "${CONTAINER_NAME}" pg_isready -h 127.0.0.1 -U postgres > /dev/null 2>&1; then
-              ready=1
-              break
+          "$CONTAINER_TOOL" exec -i "$container_id" bash -s 2>/dev/null <<'DB_SCHEMA'
+          set +x
+          set -euo pipefail
+          umask 077
+          # Keep raw diagnostics private even on failure; emit only fixed stage messages.
+          exec 3>&1 >/dev/null 2>&1
+          stage='credential setup'
+          trap 'rc=$?; if ((rc)); then printf "::error::DB Schema failed during %s.\n" "$stage" >&3; fi' EXIT
+          fixture=$(mktemp -d /var/lib/postgresql/schema.XXXXXXXX)
+          export LC_ALL=C PGHOST=127.0.0.1 PGPORT=5432 PGPASSFILE="$fixture/pgpass"
+          unset PGPASSWORD
+          admin_password=$(openssl rand -hex 24)
+          PERMESI_DB_OWNER_PASSWORD=$(openssl rand -hex 24)
+          GENESIS_DB_OWNER_PASSWORD=$(openssl rand -hex 24)
+          [[ "$PERMESI_DB_OWNER_PASSWORD" != "$GENESIS_DB_OWNER_PASSWORD" ]]
+          printf '%s\n' "$admin_password" >"$fixture/admin-init"
+          printf '%s\n' \
+            "$PGHOST:$PGPORT:*:postgres:$admin_password" \
+            "$PGHOST:$PGPORT:permesi:openbao_permesi:$PERMESI_DB_OWNER_PASSWORD" \
+            "$PGHOST:$PGPORT:genesis:openbao_genesis:$GENESIS_DB_OWNER_PASSWORD" >"$PGPASSFILE"
+          unset admin_password
+          [[ "$(stat -c '%a' "$PGPASSFILE")" == 600 ]]
+
+          stage='SCRAM server startup'
+          initdb -D "$fixture/data" -U postgres --auth=scram-sha-256 --pwfile="$fixture/admin-init"
+          rm -- "$fixture/admin-init"
+          pg_ctl -D "$fixture/data" -w -t 30 -l /dev/null \
+            -o "-c listen_addresses=127.0.0.1 -c unix_socket_directories=$fixture" start
+
+          psql_run() { psql -Xw -v ON_ERROR_STOP=1 "$@"; }
+          stage='PostgreSQL 19 assertion'
+          server_version=$(psql_run -U postgres -d postgres -Atc 'SHOW server_version_num')
+          [[ "$server_version" =~ ^19[0-9]{4}$ ]]
+
+          # Canonical SQL reconnects to both owners over TCP using the same passfile.
+          stage='canonical bootstrap'
+          export PERMESI_DB_OWNER_PASSWORD GENESIS_DB_OWNER_PASSWORD
+          psql_run -U postgres -d postgres -f /db/sql/00_init.sql
+          unset PERMESI_DB_OWNER_PASSWORD GENESIS_DB_OWNER_PASSWORD
+
+          stage='owner authentication'
+          for db in permesi genesis; do
+            owner="openbao_$db"
+            [[ "$(psql_run -U "$owner" -d "$db" -Atc 'SELECT session_user')" == "$owner" ]]
+            printf '%s\n' "$PGHOST:$PGPORT:$db:$owner:change-me" >"$fixture/wrong-pass"
+            if rejected=$(PGPASSFILE="$fixture/wrong-pass" psql_run -U "$owner" -d "$db" -Atc 'SELECT 1' 2>&1) ||
+              [[ "$rejected" != *"password authentication failed for user \"$owner\""* ]]; then
+              exit 1
             fi
-            sleep 0.2
           done
+          rm -- "$fixture/wrong-pass"
 
-          if [[ "$ready" -ne 1 ]]; then
-            echo "Postgres failed to become ready"
-            ${CONTAINER_TOOL} ps -a
-            ${CONTAINER_TOOL} logs "${CONTAINER_NAME}" || true
-            exit 1
-          fi
-
-          server_version="$(${CONTAINER_TOOL} exec "${CONTAINER_NAME}" psql -h 127.0.0.1 -U postgres -Atc 'SHOW server_version_num')"
-          if [[ "${server_version}" != 19* ]]; then
-            echo "::error::Expected PostgreSQL 19, got server_version_num=${server_version}"
-            exit 1
-          fi
-          ${CONTAINER_TOOL} exec -i "${CONTAINER_NAME}" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -f /db/sql/00_init.sql
-          ${CONTAINER_TOOL} exec -i "${CONTAINER_NAME}" psql -U openbao_permesi -d permesi -v ON_ERROR_STOP=1 -f /db/sql/verify_permesi.sql
-
-      - name: Stop postgres container
-        if: always()
-        run: |
-          CONTAINER_NAME="postgres-permesi-${GITHUB_RUN_ID}"
-          VOLUME_NAME="postgres-permesi-data-${GITHUB_RUN_ID}"
-          ${CONTAINER_TOOL} stop "${CONTAINER_NAME}" || true
-          ${CONTAINER_TOOL} rm "${CONTAINER_NAME}" || true
-          ${CONTAINER_TOOL} volume rm "${VOLUME_NAME}" || true
+          stage='Genesis seed absence'
+          [[ "$(psql_run -U openbao_genesis -d genesis -Atc "SELECT count(*) FROM public.clients WHERE id = 0 OR name = '__test_only__' OR uuid = '00000000-0000-0000-0000-000000000000'")" == 0 ]]
+          stage='Permesi schema verifier'
+          psql_run -U openbao_permesi -d permesi -f /db/sql/verify_permesi.sql
+          rm -- "$PGPASSFILE"
+          echo "PostgreSQL 19: canonical bootstrap and Permesi verifier passed; 2 owners authenticated, 2 wrong passwords rejected, 0 Genesis seed rows." >&3
+          DB_SCHEMA

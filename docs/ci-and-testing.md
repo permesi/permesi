@@ -16,6 +16,8 @@ Module size is treated as a review signal rather than a rigid line-count quota; 
 
 ## CI Test Structure & Caching
 
+`just test-email-mailpit all` emits a bounded `mailpit_teardown` receipt per case, even when the fixture returns a test failure. The receipt uses the fixture UUID to identify its network (`ps-<run_id>`) and containers (`ps-<run_id>-{postgres,openbao,mailpit}`). Teardown evidence is separate from the case verdict: require successful cleanup, resolved creation, complete volume attribution, and confirmed absence by ID and name for each attempted object and by name for each attributed volume. Missing evidence, an unattempted fixture, or an engine error does not establish teardown. The receipt does not remove volumes or change cleanup. The native Mailpit flow starts its three containers with `--image-volume=ignore`, so image `VOLUME` declarations (such as PostgreSQL's) create no anonymous volumes; the containers keep their normal writable layer and the existing cleanup is unchanged.
+
 The reusable native test workflow (`test.yml`) and primary pipeline (`build.yml`) separate compilation, unit/integration execution, and scenario runs so failures are localized and retries avoid redundant work:
 
 - **Unit-test matrix:** Splits Permesi (`-p permesi`) from other workspace crates (`--workspace --exclude permesi`, which automatically covers new workspace members). Each group runs default library/binary tests followed by its complete `--all-features` suite (including standalone integration targets and doctests).
@@ -26,6 +28,25 @@ The reusable native test workflow (`test.yml`) and primary pipeline (`build.yml`
 - **Same-run scenario artifacts:** One `Build scenario binaries` job compiles `permesi`, `genesis`, and `permesi-oauth-scenario` from the workflow checkout, strips debug sections from staged copies, and archives them with executable modes preserved. Both the three- and five-replica scenario matrix jobs download that exact SHA-named archive from the same run.
 - **Branch concurrency:** New pushes to `sandbox` or `develop` cancel superseded runs of the same workflow and branch; `main` and other refs use run-specific groups so release evidence is never canceled by development pushes.
 - **Browser & WASM gates:** Native lint checks `permesi_web` for `wasm32-unknown-unknown` with denied Clippy warnings (`just clippy`). The required `Browser tests` job reuses the commit's compiled frontend artifact via `just web-test-browser-built` on a fresh hosted runner.
+
+## Email Qualification
+
+Mail delivery is qualified against owned fixtures only: a private Mailpit capture, disposable PostgreSQL and OpenBao, and controlled SMTP peers. Nothing contacts a real provider. The Mailpit, reliability and fresh-deploy recipes count the cases they execute and fail on a missing runtime, a skip or a filtered case, so an empty run is never a pass. Delivery behavior is described in [registration security](registration-security.md#email-delivery).
+
+- `just test-email-mailpit signup|resend|reset|all`: real signup, resend and reset against an owned Mailpit.
+- `just test-email-dev-stack [dev|reset|oidc-prefixed]`: the development startup in an isolated snapshot, with the captured link clicked in the original browser.
+- `just test-email-reliability`: outage, restart, replica and recovery cases.
+- `just test-email-fresh-deploy`: fresh-schema restart and invalid-input cases.
+- `just test-email-load compare`: idle versus relay-outage load on the same candidate.
+
+Those three recipes are thin wrappers over `scripts/email-qualification.py`, which builds this checkout's own Genesis and scenario runner and accepts only the exact case names of the `mailpit_auth`, `email_reliability` and `email_fresh_deploy` test targets. The other two take separate paths: `test-email-dev-stack` runs `scripts/test-email-dev-stack`, and CI checks its output against an exact browser receipt with `verify-browser`; `test-email-load compare` runs `scripts/test-email-load`, which runs paired idle and relay-outage workloads, writes a redacted report and log to a new private directory, and fails unless the report names the candidate under test and every gate passed. The hosted workflows run these parts of it, and the definitions in `.github/workflows` are the reference for what each job does:
+
+- The `Test` workflow's `Format` job runs `scripts/test-email-qualification.py`, the checker's own unit tests.
+- Its `Integration Tests` job runs the `Required mail qualification` step (`email-qualification.py run required`) before the broad integration selector and uploads a redacted counts-only receipt.
+- Its `Mail browser` job builds the candidate frontend for the fixture origins, then runs `just test-email-dev-stack oidc-prefixed` and `just test-email-dev-stack reset` on a hosted runner. Each log is checked against an exact receipt (one passed case, no external attempts) and the redacted receipts are uploaded.
+- The `Coverage` workflow runs an unfiltered `cargo llvm-cov`, then `email-qualification.py verify-log required` checks that the same run executed the required mail targets.
+
+A green job means its counted cases ran in that run. The recipes above run only against fixtures, so they say nothing about a real relay or inbox.
 
 ## Fixture Runtime Profiling
 
