@@ -101,8 +101,7 @@ impl TestContext {
 
         let dek_manager = DekManager::new(globals);
 
-        // Rotate DEK to generate initial key (since init() only loads existing)
-        dek_manager.rotate(&pool).await?;
+        dek_manager.init(&pool).await?;
 
         let totp_service = TotpService::new(dek_manager, pool.clone(), "Permesi".to_string());
 

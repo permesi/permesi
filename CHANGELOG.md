@@ -187,6 +187,9 @@ the signed artifacts.
 
 ### Fixed
 
+- Replicas starting together on a fresh database use the same TOTP encryption key.
+  MFA enrollment can start and finish on different replicas.
+
 - Email workers can poll a queue containing only deferred or leased messages with a bounded index lookup.
 
 - Password reset returns HTTP 403 when Genesis admission is missing or invalid. The

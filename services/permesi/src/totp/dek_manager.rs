@@ -1,8 +1,15 @@
+//! Loads TOTP data encryption keys for the local replica. PostgreSQL holds wrapped keys.
+//!
+//! Flow Overview: On an empty installation, replicas obtain candidates from OpenBao
+//! before writing to PostgreSQL. The unique active-key index elects one persisted key.
+//! Every replica unwraps the persisted keys through its own OpenBao identity, so an
+//! enrollment started on one replica can be confirmed on another.
+
 use crate::{
     cli::globals::GlobalArgs,
     totp::models::{TotpDek, TotpDekStatus},
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use base64ct::{Base64, Encoding};
 use http::Method;
 use secrecy::ExposeSecret;
@@ -12,7 +19,7 @@ use std::{
     collections::HashMap,
     sync::{Arc, RwLock},
 };
-use tracing::{error, info, instrument, warn};
+use tracing::{error, info, instrument};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -40,42 +47,25 @@ impl DekManager {
     pub async fn init(&self, pool: &PgPool) -> Result<()> {
         info!("Initializing TOTP DEK manager...");
 
-        // 1. Fetch DEKs from DB
-        let mut deks = sqlx::query_as::<_, TotpDek>(
-            "SELECT * FROM totp_deks WHERE status IN ('active', 'decrypt_only')",
-        )
-        .fetch_all(pool)
-        .await
-        .context("Failed to fetch DEKs from database")?;
-
+        let load = || {
+            sqlx::query_as::<_, TotpDek>(
+                "SELECT * FROM totp_deks WHERE status IN ('active', 'decrypt_only')",
+            )
+            .fetch_all(pool)
+        };
+        let mut deks = load().await.context("Failed to fetch TOTP DEKs")?;
         if deks.is_empty() {
-            info!("No TOTP DEKs found. Bootstrapping initial DEK...");
-            match self.rotate(pool).await {
-                Ok(_) => {
-                    // rotate updates the cache, so we are good.
-                    // But we might want to reload purely for sanity, or just return.
-                    // rotate updates cache directly.
-                    return Ok(());
-                }
-                Err(e) => {
-                    warn!("Bootstrap rotation failed: {e}. Checking if another instance won...");
-                    // Try fetching again
-                    deks = sqlx::query_as::<_, TotpDek>(
-                        "SELECT * FROM totp_deks WHERE status IN ('active', 'decrypt_only')",
-                    )
-                    .fetch_all(pool)
-                    .await
-                    .context("Failed to fetch DEKs from database (retry)")?;
-
-                    if deks.is_empty() {
-                        // Still empty: no replica bootstrapped a key. Startup fails.
-                        return Err(anyhow!(
-                            "Failed to bootstrap TOTP DEK and none found in DB: {e}"
-                        ));
-                    }
-                }
+            let insertion = self.insert_initial_key(pool).await;
+            // Another replica may have succeeded even if our generation or insert failed.
+            deks = load().await.context("Failed to reload TOTP DEKs")?;
+            if deks.is_empty() {
+                insertion?;
             }
         }
+        ensure!(
+            deks.iter().any(|dek| dek.status == TotpDekStatus::Active),
+            "No active TOTP DEK after initialization"
+        );
 
         // 2. Unwrap each DEK (without holding the lock)
         let mut unwrapped = HashMap::new();
@@ -135,56 +125,22 @@ impl DekManager {
         }
     }
 
-    /// Rotates the DEK: generates a new one, marks it active, demotes the old one.
-    ///
-    /// # Errors
-    /// Returns an error if OpenBao key generation fails or if database transaction fails.
-    #[instrument(skip(self, pool))]
-    pub async fn rotate(&self, pool: &PgPool) -> Result<Uuid> {
-        info!("Rotating TOTP DEK...");
-
-        // 1. Generate new datakey from OpenBao
-        let (ciphertext, plaintext) = self.generate_datakey().await?;
-        let plaintext_bytes = Base64::decode_vec(&plaintext)?;
-        let new_dek_id = Uuid::new_v4();
-
-        // 2. Transaction: Demote old active -> decrypt_only, Insert new active
-        let mut tx = service_utils::database::begin(pool).await?;
-
-        // Demote current active
+    /// Publishes one wrapped candidate on an empty installation. A competing insert
+    /// leaves the existing active key intact. No database lock spans the OpenBao call.
+    async fn insert_initial_key(&self, pool: &PgPool) -> Result<()> {
+        let wrapped = self.generate_datakey().await?;
         sqlx::query(
-            "UPDATE totp_deks SET status = 'decrypt_only', rotated_at = NOW() WHERE status = 'active'"
+            "INSERT INTO totp_deks (dek_id, status, wrapped_dek, kek_mount, kek_key)
+             VALUES ($1, 'active', $2, $3, 'totp')
+             ON CONFLICT (status) WHERE status = 'active' DO NOTHING",
         )
-        .execute(&mut *tx)
+        .bind(Uuid::new_v4())
+        .bind(wrapped)
+        .bind(self.globals.openbao_transit_mount.trim_matches('/'))
+        .execute(pool)
         .await?;
-
-        // Insert new
-        let transit_mount = self.globals.openbao_transit_mount.trim_matches('/');
-        sqlx::query(
-            r"
-            INSERT INTO totp_deks (dek_id, status, wrapped_dek, kek_mount, kek_key)
-            VALUES ($1, 'active', $2, $3, 'totp')
-            ",
-        )
-        .bind(new_dek_id)
-        .bind(ciphertext)
-        .bind(transit_mount)
-        .execute(&mut *tx)
-        .await?;
-
-        tx.commit().await?;
-
-        // 3. Update cache
-        {
-            let mut cache = self.cache.write().map_err(|_| anyhow!("Poisoned lock"))?;
-            cache.insert(new_dek_id, plaintext_bytes);
-        }
-
-        info!(new_dek_id = ?new_dek_id, "TOTP DEK rotated successfully.");
-        Ok(new_dek_id)
+        Ok(())
     }
-
-    // --- OpenBao Helpers ---
 
     fn openbao_token(&self) -> Option<&str> {
         self.globals
@@ -193,6 +149,7 @@ impl DekManager {
             .then(|| self.globals.openbao_token.expose_secret())
     }
 
+    /// Unwraps persisted material without including an OpenBao response body in errors.
     async fn unwrap_dek(&self, wrapped_dek: &str) -> Result<Vec<u8>> {
         let mount = self.globals.openbao_transit_mount.trim_matches('/');
         let path = format!("/v1/{mount}/decrypt/totp");
@@ -209,9 +166,8 @@ impl DekManager {
 
         if !response.status.is_success() {
             return Err(anyhow!(
-                "OpenBao decrypt failed: {} - {:?}",
-                response.status,
-                response.body
+                "OpenBao TOTP DEK decrypt failed ({})",
+                response.status
             ));
         }
 
@@ -222,10 +178,14 @@ impl DekManager {
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("No plaintext in OpenBao response"))?;
 
-        Ok(Base64::decode_vec(plaintext_b64)?)
+        let key = Base64::decode_vec(plaintext_b64)?;
+        ensure!(key.len() == 32, "Invalid TOTP DEK length");
+        Ok(key)
     }
 
-    async fn generate_datakey(&self) -> Result<(String, String)> {
+    /// Returns only the wrapped candidate. Plaintext enters the cache only after a
+    /// fresh read and unwrap of the PostgreSQL winner.
+    async fn generate_datakey(&self) -> Result<String> {
         let mount = self.globals.openbao_transit_mount.trim_matches('/');
         let path = format!("/v1/{mount}/datakey/plaintext/totp");
         let response = self
@@ -236,9 +196,8 @@ impl DekManager {
 
         if !response.status.is_success() {
             return Err(anyhow!(
-                "OpenBao datakey gen failed: {} - {:?}",
-                response.status,
-                response.body
+                "OpenBao TOTP DEK generation failed ({})",
+                response.status
             ));
         }
 
@@ -247,21 +206,16 @@ impl DekManager {
             .get("data")
             .ok_or_else(|| anyhow!("No data in response"))?;
 
-        let ciphertext = data
-            .get("ciphertext")
+        data.get("ciphertext")
             .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("No ciphertext in response"))?
-            .to_string();
-
-        let plaintext = data
-            .get("plaintext")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("No plaintext in response"))?
-            .to_string();
-
-        Ok((ciphertext, plaintext))
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .context("No ciphertext in OpenBao datakey response")
     }
 }
+
+#[cfg(test)]
+mod bootstrap_tests;
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
@@ -343,10 +297,7 @@ mod tests {
         globals.openbao_transit_mount = "transit/permesi".to_string();
 
         let manager = DekManager::new(globals);
-        let (ciphertext, plaintext) = manager.generate_datakey().await?;
-
-        assert_eq!(ciphertext, "vault:v1:ciphertext");
-        assert_eq!(plaintext, "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=");
+        assert_eq!(manager.generate_datakey().await?, "vault:v1:ciphertext");
 
         server_handle.abort();
         Ok(())
@@ -394,7 +345,10 @@ mod tests {
             .await;
         Mock::given(method("POST"))
             .and(path("/v1/transit/permesi/decrypt/totp"))
-            .respond_with(ResponseTemplate::new(503).set_body_json(json!({ "errors": ["sealed"] })))
+            .respond_with(
+                ResponseTemplate::new(503)
+                    .set_body_json(json!({ "errors": ["private-test-canary"] })),
+            )
             .mount(&server)
             .await;
 
@@ -421,10 +375,10 @@ mod tests {
             return Ok(());
         };
         let error = outcome.expect_err("startup must not continue without the active key");
-        assert!(
-            format!("{error:#}").contains("active TOTP DEK"),
-            "{error:#}"
-        );
+        let diagnostic = format!("{error:#}");
+        assert!(diagnostic.contains("active TOTP DEK"));
+        assert!(diagnostic.contains("503"));
+        assert!(!diagnostic.contains("private-test-canary"));
         Ok(())
     }
 
