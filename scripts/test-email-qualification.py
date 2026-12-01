@@ -774,6 +774,18 @@ ORACLE_ARGV=(-c "$(declare -f fixture); fixture")
 echo quit >&"${ORACLE[1]}"
 """], check=True, timeout=5)
 
+    def test_service_containers_receive_their_own_generated_tls_bundle(self):
+        staging = re.findall(r"^publish_dir fx-(?:genesis|permesi) .*?$", self.script, re.M)
+        self.assertEqual(len(staging), 2)
+        with tempfile.TemporaryDirectory() as scratch:
+            base = Path(scratch)
+            for name in ("ca.pem", "trust.pem", "relay-ca.pem", "genesis.bundle.pem", "permesi.bundle.pem"):
+                (base / name).write_text(name)
+            subprocess.run(["bash", "-ec", self.helper("publish_dir") + "\n" + "\n".join(staging)],
+                           env={"PATH": os.defpath, "scratch": scratch}, check=True, capture_output=True)
+            for service in ("genesis", "permesi"):
+                self.assertEqual((base / f"fx-{service}/tls.bundle.pem").read_text(), f"{service}.bundle.pem")
+
 
 class MailpitOwnership(unittest.TestCase):
     """Exercise the Just guard against inspect records for two checkouts and an engine failure."""

@@ -1142,8 +1142,8 @@ pass opentofu_apply_with_encrypted_state
 
 # --- Genesis ------------------------------------------------------------------------------------
 stage=genesis
-publish_dir fx-genesis ca.pem=ca.pem trust.pem=trust.pem tls.bundle.pem=genesis.bundle.pem
-publish_dir fx-permesi ca.pem=ca.pem trust.pem=trust.pem tls.bundle.pem=permesi.bundle.pem relay-ca.pem=relay-ca.pem
+publish_dir fx-genesis ca.pem=ca.pem trust.pem=trust.pem genesis.bundle.pem=tls.bundle.pem
+publish_dir fx-permesi ca.pem=ca.pem trust.pem=trust.pem permesi.bundle.pem=tls.bundle.pem relay-ca.pem=relay-ca.pem
 start_service genesis genesis "${IMAGE_ID[genesis]}"
 wait_for 'Genesis readiness' 90 service_ready genesis
 genesis_port=$(published_port genesis 8443)
