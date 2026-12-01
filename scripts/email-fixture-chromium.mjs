@@ -50,11 +50,13 @@ export async function chromium({ root, port, bounded, detached = true }) {
   });
   bridge.listen(tunnel);
   await bounded(once(bridge, "listening"), "Browser bridge startup deadline.");
-  const child = spawn("unshare", ["-Urn", "--kill-child", "--", "bash", "-ec", `
+  // Chromium owns this PID namespace. Its exit reaps the relay and every fork,
+  // including when startup dies before the controller can send Browser.close.
+  const child = spawn("unshare", ["-Urnp", "--kill-child", "--", "bash", "-ec", `
     ip link set lo up
     test "$(ip -o link show | wc -l)" -eq 1
     test -z "$(ip -4 route show)$(ip -6 route show)"
-    socat TCP4-LISTEN:$3,bind=127.0.0.1,reuseaddr,fork "UNIX-CONNECT:$1" &
+    socat TCP4-LISTEN:$3,bind=127.0.0.1,reuseaddr,fork "UNIX-CONNECT:$1" 3>&- 4>&- &
     exec chromium --headless --no-sandbox --disable-dev-shm-usage --disable-background-networking \
       --dns-prefetch-disable --disable-preconnect --disable-features=Prerender2,SpeculationRulesPrefetch \
       --no-first-run --remote-debugging-pipe "--user-data-dir=$2" about:blank

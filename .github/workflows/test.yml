@@ -291,6 +291,7 @@ jobs:
           # Hosted images may restrict unprivileged user namespaces. The stack still fails
           # closed in its own preflight when isolation is unavailable.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          node --test scripts/test-email-browser-exit.mjs
 
       - uses: ./.github/actions/ensure-container-runtime
         env:
