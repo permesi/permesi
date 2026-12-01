@@ -21,7 +21,8 @@
 #      outbox key refusals through the same launch route, then the good boot again, with the
 #      relay absent. A real OPAQUE signup (the `permesi-oauth-scenario --package-signup` oracle)
 #      commits the pending verifier and sealed intent.
-#   7. Mandatory-STARTTLS relay with wrong CA, then wrong SAN: nothing is accepted. Then the
+#   7. With the wrong relay CA and then the wrong SAN, two TLS failures for each new job
+#      and an empty capture prove the mandatory-STARTTLS refusal in each phase. Then the
 #      correct relay at the same alias: the original link is captured, matches the committed
 #      verifier, the original job reaches `sent/smtp_accepted`, and the link is redeemed once
 #      (wrong browser refused, replay refused).
@@ -771,6 +772,7 @@ write_env() { # service secret-id
     printf '%s_ADMISSION_ISS=%s\n' "$prefix" "$ADMISSION_ISSUER"
     printf '%s_ADMISSION_AUD=permesi\n' "$prefix"
     if [[ "$svc" == permesi ]]; then
+      printf 'RUST_LOG=error,permesi::api::email::transport=warn\nNO_COLOR=1\n'
       printf 'PERMESI_OPENBAO_KV_MOUNT=secret/permesi\nPERMESI_OPENBAO_KV_PATH=config\n'
       printf 'PERMESI_OIDC_ISSUER=https://fp-permesi:8443\nPERMESI_OAUTH_AUDIENCE=https://fp-permesi:8443\n'
       printf 'PERMESI_OIDC_SIGNING_KEY=oidc-signing\nPERMESI_OPAQUE_SERVER_ID=api.permesi.dev\n'
@@ -917,13 +919,19 @@ FROM users u JOIN email_verification_tokens v ON v.user_id = u.id WHERE v.id = :
 SQL
 }
 
-# `attempts` is incremented when the worker claims a job (services/permesi/src/api/email/storage.rs),
-# so this counts delivery claims of a job that is still pending, not a TLS error class.
-attempts_at_least() { # email count
-  local count
-  count=$(owner_sql openbao_permesi permesi -v email="$1" -v n="$2" <<<"SELECT count(*) FROM email_outbox WHERE to_email = :'email' AND status = 'pending' AND attempts >= :'n'::bigint;") ||
+# A claim can fail before SMTP. Match distinct TLS failure events for this pending job since
+# the current relay came up, keeping the private service logs out of the receipt.
+tls_failures_at_least() { # email count phase-start
+  local job
+  job=$(owner_sql openbao_permesi permesi -v email="$1" -v n="$2" <<<"SELECT id FROM email_outbox WHERE to_email = :'email' AND status = 'pending' AND attempts >= :'n'::bigint;") ||
     die 'the outbox attempt query failed'
-  [[ "$count" == 1 ]]
+  [[ "$job" =~ ^[0-9a-f-]{36}$ ]] || return 1
+  pm logs --since "$3" "${OWNED[permesi]}" 2>&1 | awk -F ', ' -v job="$job" -v min="$2" '
+    $1 ~ /email delivery attempt$/ && $2 == "job_id: " job &&
+      $3 ~ /^attempt_id: [0-9a-f-]+$/ && length($3) == 48 &&
+      $4 == "outcome: \"smtp_tls_failure\"" && !seen[$3]++ { count++ }
+    END { exit !(count >= min) }
+  '
 }
 
 # The original durable job, still the only one for this recipient, is now `sent/smtp_accepted`.
@@ -1244,9 +1252,11 @@ for leaf in relay relay-san relay-evil; do
 done
 refused_relay() { # case-name relay-leaf
   start_relay "$2"
-  local other
+  local other since
+  since=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
   other=$(signup_only)
-  wait_for "two refused delivery claims for $1" 90 attempts_at_least "$other" 2
+  # Up to three pending jobs share the worker's 60s maximum cooldown and 10s send budget.
+  wait_for "two TLS failures for the new job in $1" 425 tls_failures_at_least "$other" 2 "$since"
   [[ "$(relay_total)" == 0 ]] || die "the relay accepted a message in the $1 case"
   stop_relay
   pass "$1"

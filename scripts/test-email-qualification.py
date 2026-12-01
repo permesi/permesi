@@ -659,6 +659,36 @@ class FreshPackage(unittest.TestCase):
     def helper(self, name):
         return re.search(rf"^{name}\(\) \{{.*?^\}}$", self.script, re.M | re.S).group()
 
+    def test_package_refusal_requires_distinct_tls_failures_for_this_job_and_phase(self):
+        job = "11111111-1111-4111-8111-111111111111"
+        attempts = ["22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"]
+        def event(job_id, attempt, outcome="smtp_tls_failure"):
+            return f'WARN email delivery attempt, job_id: {job_id}, attempt_id: {attempt}, outcome: "{outcome}"'
+        current = [event(job, attempt) for attempt in attempts]
+        prelude = """
+set -eu -o pipefail
+declare -A OWNED=([permesi]=candidate)
+die() { exit 2; }
+owner_sql() { if [[ $(cat) == *'SELECT count('* ]]; then echo 1; else echo "$JOB"; fi; }
+pm() {
+  [[ "$*" == "logs --since phase-start candidate" ]] || { printf '%s\n' "$PREVIOUS"; return; }
+  printf '%s\n' "$CURRENT"
+}
+"""
+        for events, expected in [
+            ([], False),
+            ([event(attempts[0], attempt) for attempt in attempts], False),
+            ([current[0], event(job, attempts[1], "smtp_operational")], False),
+            ([current[0], current[0]], False),
+            (current, True),
+        ]:
+            with self.subTest(events=events):
+                result = subprocess.run(["bash", "-c", prelude + self.helper("tls_failures_at_least")
+                                         + "\ntls_failures_at_least recipient 2 phase-start"],
+                                        env={"PATH": os.defpath, "JOB": job, "PREVIOUS": "\n".join(current),
+                                             "CURRENT": "\n".join(events)}, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0 if expected else 1, result.stderr)
+
     def test_tofu_keeps_only_the_validated_provider_config(self):
         command = """
 set -eu
