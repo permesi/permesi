@@ -18,6 +18,8 @@ use uuid::Uuid;
 
 pub const POSTGRES_IMAGE: &str = "docker.io/library/postgres:19.0";
 pub const OPENBAO_IMAGE: &str = "docker.io/openbao/openbao:2.7.3";
+/// Cache lifetime used by every fixture replica during rotation checks.
+pub const JWKS_CACHE_SECONDS: u64 = 2;
 const GENESIS_SQL: &str = include_str!("../../../db/sql/01_genesis.sql");
 const GENESIS_CLIENT_SQL: &str = include_str!("../../../db/sql/seed_test_client.sql");
 const PERMESI_SQL: &str = include_str!("../../../db/sql/02_permesi.sql");

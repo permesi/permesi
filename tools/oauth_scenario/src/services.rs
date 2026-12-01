@@ -206,6 +206,8 @@ impl Services {
                     infra.openbao_url.clone(),
                     "--oidc-issuer".into(),
                     origin.into(),
+                    "--oidc-jwks-cache-ttl-seconds".into(),
+                    crate::infrastructure::JWKS_CACHE_SECONDS.to_string(),
                     "--oauth-audience".into(),
                     "scenario-api".into(),
                     "--oauth-access-token-ttl-seconds".into(),
@@ -257,6 +259,11 @@ impl Services {
         for index in 0..self.replicas.len() {
             self.spawn_replica(index)?;
         }
+        self.policy(infra)
+    }
+
+    /// Validate the arguments of the first replica through the product's CLI.
+    fn policy(&self, infra: &Infrastructure) -> Result<Policy> {
         let mut args = vec!["permesi".to_owned()];
         args.extend(
             self.replicas

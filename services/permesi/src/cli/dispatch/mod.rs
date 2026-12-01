@@ -341,19 +341,25 @@ fn require_encrypted_openbao(
     Ok(())
 }
 
-/// The HTTP deadlines, checked against the token endpoint's own. That endpoint answers
-/// a slow exchange in the OAuth error format when its deadline passes; a request timeout
-/// at or below that deadline would cut the request off first, with the generic answer.
-fn http_limits(
+/// Validate OAuth's database capacity and deadline against the corresponding service limits.
+fn oauth_http_limits(
     matches: &clap::ArgMatches,
-    oauth: &crate::oauth::config::OAuthConfig,
-) -> Result<service_utils::http_limits::HttpLimits> {
+    max_db_connections: u32,
+) -> Result<(
+    crate::oauth::config::OAuthConfig,
+    service_utils::http_limits::HttpLimits,
+)> {
+    let oauth = crate::oauth::config::OAuthConfig::from_matches(matches)?;
+    anyhow::ensure!(
+        oauth.issuer.is_none() || max_db_connections >= 2,
+        "OIDC requires at least two PostgreSQL pool connections"
+    );
     let http = crate::cli::commands::http::parse(matches)?;
     anyhow::ensure!(
         http.request_timeout() > std::time::Duration::from_millis(oauth.tokens.timeout_ms),
         "--request-timeout-seconds must be longer than --oauth-token-timeout-ms"
     );
-    Ok(http)
+    Ok((oauth, http))
 }
 
 /// Map validated CLI matches to a server action.
@@ -402,8 +408,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
 
     let db_pool = database::parse(matches)?;
     let database = database::connection_target(matches, &dsn)?;
-    let oauth = crate::oauth::config::OAuthConfig::from_matches(matches)?;
-    let http = http_limits(matches, &oauth)?;
+    let (oauth, http) = oauth_http_limits(matches, db_pool.max_connections())?;
     let tenant_mutations = tenant_mutation_policy(matches)?;
 
     let registration = crate::api::handlers::auth::registration::Policy::from_matches(matches)?;

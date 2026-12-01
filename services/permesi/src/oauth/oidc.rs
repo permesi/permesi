@@ -17,13 +17,20 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{sync::Arc, time::Duration};
-use tokio::{sync::Mutex, time::Instant};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
+use tokio::{
+    sync::{Mutex, Semaphore, SemaphorePermit},
+    time::Instant,
+};
 use utoipa::ToSchema;
 
 use super::config::OAuthConfig;
 mod signing;
 mod verify;
+pub(super) use signing::SigningKey;
 pub(crate) use verify::{AccessClaims, AccessVerifyError, MAX_ACCESS_JWT_BYTES};
 
 /// Immutable policy plus shared OpenBao connectivity; contains no locally generated keys.
@@ -36,6 +43,7 @@ pub struct OAuthState {
     token: SecretString,
     transit_mount: String,
     cache: Arc<Mutex<Option<CachedJwks>>>,
+    exchange_slots: Arc<OnceLock<Semaphore>>,
 }
 
 /// Public response cache, never an authoritative signing version or authorization state.
@@ -54,38 +62,49 @@ impl OAuthState {
             token: globals.openbao_token.clone(),
             transit_mount: globals.openbao_transit_mount.clone(),
             cache: Arc::new(Mutex::new(None)),
+            exchange_slots: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// Cap exchanges at one fewer than the service pool's capacity.
+    pub(super) fn try_exchange_slot(&self, pool: &sqlx::PgPool) -> Option<SemaphorePermit<'_>> {
+        let capacity = usize::try_from(pool.options().get_max_connections()).ok()?;
+        self.exchange_slots
+            .get_or_init(|| Semaphore::new(capacity.saturating_sub(1).min(Semaphore::MAX_PERMITS)))
+            .try_acquire()
+            .ok()
     }
 
     /// Reads all retained verification versions, requiring a usable current RSA key.
     /// Only public key fields are returned; neither OpenBao errors nor bodies reach clients.
     pub(crate) async fn jwks(&self) -> Result<Jwks> {
-        let mut cache = self.cache.lock().await;
-        if let Some(cached) = cache
-            .as_ref()
-            .filter(|cached| cached.expires > Instant::now())
-        {
-            return cached.keys.clone().context("OIDC key unavailable");
-        }
-        let ttl = Duration::from_secs(u64::try_from(self.config.jwks_cache_ttl)?);
-        let result = self.fetch_jwks().await;
-        *cache = Some(CachedJwks {
-            expires: Instant::now() + ttl,
-            keys: result.as_ref().ok().cloned(),
-        });
-        result
+        self.jwks_with_max_age(false).await.map(|(keys, _)| keys)
     }
 
     /// Refreshes public metadata after an unknown kid, serializing with ordinary cache writes.
     pub(crate) async fn refresh_jwks(&self) -> Result<Jwks> {
+        self.jwks_with_max_age(true).await.map(|(keys, _)| keys)
+    }
+
+    /// Return the public keys and the remaining cache life, rounded down to seconds.
+    pub(crate) async fn jwks_with_max_age(&self, refresh: bool) -> Result<(Jwks, i64)> {
         let mut cache = self.cache.lock().await;
-        let result = self.fetch_jwks().await;
+        let now = Instant::now();
+        if !refresh && let Some(cached) = cache.as_ref().filter(|cached| cached.expires > now) {
+            let keys = cached.keys.clone().context("OIDC key unavailable")?;
+            return Ok((keys, i64::try_from((cached.expires - now).as_secs())?));
+        }
+        // A slow response must not extend the life of its snapshot.
+        let expires = now + Duration::from_secs(u64::try_from(self.config.jwks_cache_ttl)?);
+        let keys = self.fetch_jwks().await;
         *cache = Some(CachedJwks {
-            expires: Instant::now()
-                + Duration::from_secs(u64::try_from(self.config.jwks_cache_ttl)?),
-            keys: result.as_ref().ok().cloned(),
+            expires,
+            keys: keys.as_ref().ok().cloned(),
         });
-        result
+        Ok((
+            keys?,
+            i64::try_from(expires.saturating_duration_since(Instant::now()).as_secs())?,
+        ))
     }
 
     /// Refreshes shared public versions. Failures are briefly cached and never serve stale keys.
@@ -188,8 +207,7 @@ fn parse_jwks(body: &Value) -> Result<Jwks> {
         ensure!(key.n().bits() == 2048, "invalid RSA modulus");
         let n = URL_SAFE_NO_PAD.encode(key.n().to_bytes_be());
         let e = URL_SAFE_NO_PAD.encode(key.e().to_bytes_be());
-        let thumbprint = format!(r#"{{"e":"{e}","kty":"RSA","n":"{n}"}}"#);
-        let kid = URL_SAFE_NO_PAD.encode(Sha256::digest(thumbprint.as_bytes()));
+        let kid = rsa_kid(&n, &e);
         keys.push(Jwk {
             kty: "RSA",
             usage: "sig",
@@ -200,6 +218,12 @@ fn parse_jwks(body: &Value) -> Result<Jwks> {
         });
     }
     Ok(Jwks { keys })
+}
+
+/// Derive the canonical RSA public-key thumbprint used by JWKS and JWT headers.
+fn rsa_kid(n: &str, e: &str) -> String {
+    let thumbprint = format!(r#"{{"e":"{e}","kty":"RSA","n":"{n}"}}"#);
+    URL_SAFE_NO_PAD.encode(Sha256::digest(thumbprint.as_bytes()))
 }
 
 #[cfg(test)]

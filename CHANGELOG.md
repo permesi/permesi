@@ -188,6 +188,12 @@ the signed artifacts.
 
 ### Fixed
 
+- Newly rotated OIDC keys are published for a JWKS cache window before issuance.
+  JWKS responses announce the remaining cache lifetime. Token exchanges reserve
+  database capacity for other requests when OpenBao responds slowly.
+- Lease-triggered shutdowns in Genesis and Permesi shorten HTTP drain to preserve
+  time for worker and connection cleanup before the known credential expiry.
+
 - Genesis and Permesi pick up listener certificate replacements that arrive during
   startup. Both services check the mounted bundle once per second to accommodate
   short-lived leaves reissued close to expiry.
@@ -229,6 +235,12 @@ the signed artifacts.
   instead of still showing an elevation as active until the page is reloaded.
 
 ### Security
+
+- OpenBao HTTP failures in login, renewal, database credential, and Genesis
+  signing paths report the operation and status without copying response text.
+  Both services omit raw PostgreSQL pool errors and server notices from
+  telemetry. Genesis reports a sanitized database error reason on admission
+  requests.
 
 - OPAQUE and the workspace’s other Curve25519 consumers now use the corrected
   AVX-512 scalar multiplication implementation from curve25519-dalek 5.1.0

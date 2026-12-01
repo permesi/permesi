@@ -599,6 +599,11 @@ pub(super) async fn rotation(context: &mut Context<'_>, fixture: &Fixture) -> Re
     .await?;
     let before = context.resource.verifier.fetches.load(Ordering::SeqCst);
     context.infrastructure.rotate_oidc_key().await?;
+    // The relying party still holds its earlier keys after the publisher's window.
+    tokio::time::sleep(std::time::Duration::from_secs(
+        crate::infrastructure::JWKS_CACHE_SECONDS,
+    ))
+    .await;
     let authorization = party.authorize(fixture.org.id, true);
     let nonce = Nonce::new(authorization.nonce.secret().clone());
     context.gateway.replica_a();

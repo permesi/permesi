@@ -95,6 +95,7 @@ struct IdClaims<'a> {
 /// Uses a fresh shared OpenBao key and DB clock, signing both tokens before receipt/commit.
 pub(super) async fn issue(
     oauth: &OAuthState,
+    key: &crate::oauth::oidc::SigningKey,
     tx: &mut Transaction<'_, Postgres>,
     code: &RedeemedCode,
     include_id: bool,
@@ -115,13 +116,9 @@ pub(super) async fn issue(
         .map(crate::oauth::scope::OAuthScope::as_str)
         .collect::<Vec<_>>()
         .join(" ");
-    let key = oauth
-        .signing_key()
-        .await
-        .map_err(|_| TokenError::Unavailable)?;
     let access_token = oauth
         .sign_jwt(
-            &key,
+            key,
             "at+jwt",
             &AccessClaims {
                 iss: &code.issuer,
@@ -149,7 +146,7 @@ pub(super) async fn issue(
             let digest = Sha256::digest(access_token.expose_secret().as_bytes());
             let token = oauth
                 .sign_jwt(
-                    &key,
+                    key,
                     "JWT",
                     &IdClaims {
                         iss: &code.issuer,

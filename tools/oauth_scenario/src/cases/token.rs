@@ -737,6 +737,11 @@ pub(super) async fn signing(context: &mut Context<'_>, fixture: &Fixture) -> Res
     let old_access = text_field(&original, "access_token")?;
     let (old_header, _) = verify(&old_access, &original_keys, "at+jwt")?;
     context.infrastructure.rotate_oidc_key().await?;
+    // Wait for the configured publication window before requiring a different kid.
+    tokio::time::sleep(std::time::Duration::from_secs(
+        crate::infrastructure::JWKS_CACHE_SECONDS,
+    ))
+    .await;
     context.gateway.replica_a();
     let mut request = Request::new(context, fixture)?;
     request.url = request.changed("prompt", Some("consent"));

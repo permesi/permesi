@@ -92,6 +92,128 @@ impl TokenFixture {
     }
 }
 
+/// A replica with pre-rotation keys can verify tokens issued during the publish window.
+#[tokio::test]
+async fn token_rotation_keeps_warmed_jwks_usable_until_new_key_is_published() -> Result<()> {
+    let fixture = TokenFixture::new().await?;
+    let f = &fixture.f;
+    let code = f.issue().await?;
+    let client = f.client.to_string();
+    let transport = OpenBaoTransport::from_target(
+        "rotation-test",
+        OpenBaoTarget::parse(fixture.openbao.base_url())?,
+    )?;
+    let mut globals =
+        crate::cli::globals::GlobalArgs::new(fixture.openbao.base_url().into(), transport.clone());
+    globals.set_token(SecretString::from("root-token"));
+    globals.openbao_transit_mount = "transit/permesi".into();
+    let verifier = OAuthState::new(f.state.oauth.config.clone(), &globals);
+    let original = serde_json::to_value(verifier.jwks().await?)?;
+    let rotated = transport
+        .request_json(
+            http::Method::POST,
+            "/v1/transit/permesi/keys/oidc-signing/rotate",
+            Some("root-token"),
+            Some(&json!({})),
+        )
+        .await?;
+    ensure!(rotated.status.is_success(), "fixture rotation failed");
+    let (status, body) =
+        exchange(&f.router, &fields(&code, &client, REDIRECT, VERIFIER), None).await?;
+    assert_eq!(status, StatusCode::OK);
+    let warmed = serde_json::to_value(verifier.jwks().await?)?;
+    assert_eq!(warmed, original);
+    verify(
+        body["access_token"].as_str().context("access token")?,
+        &warmed,
+        "at+jwt",
+    )?;
+    assert_eq!(verifier.refresh_jwks().await?.keys.len(), 2);
+    Ok(())
+}
+
+/// A slow exchange reserves capacity without consuming the pending code.
+#[tokio::test]
+async fn token_exchange_leaves_capacity_during_slow_signing() -> Result<()> {
+    use tokio::{
+        sync::Notify,
+        time::{Duration, timeout},
+    };
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+
+    let fixture = TokenFixture::new().await?;
+    let f = &fixture.f;
+    let code = f.issue().await?;
+    let second_code = f.issue().await?;
+    let client = f.client.to_string();
+    let input = fields(&code, &client, REDIRECT, VERIFIER);
+    let second_input = fields(&second_code, &client, REDIRECT, VERIFIER);
+    let server = MockServer::start().await;
+    let key = OpenBaoTransport::from_target(
+        "pool-test",
+        OpenBaoTarget::parse(fixture.openbao.base_url())?,
+    )?
+    .request_json(
+        http::Method::GET,
+        "/v1/transit/permesi/keys/oidc-signing",
+        Some("root-token"),
+        None,
+    )
+    .await?;
+    ensure!(key.status.is_success(), "fixture signing key unavailable");
+    Mock::given(method("GET"))
+        .and(path("/v1/transit/permesi/keys/oidc-signing"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(key.body))
+        .mount(&server)
+        .await;
+    let signing = Arc::new(Notify::new());
+    let observed = signing.clone();
+    Mock::given(method("POST"))
+        .and(path("/v1/transit/permesi/sign/oidc-signing"))
+        .respond_with(move |_: &wiremock::Request| {
+            observed.notify_one();
+            ResponseTemplate::new(503)
+                .set_body_json(json!({}))
+                .set_delay(Duration::from_secs(2))
+        })
+        .mount(&server)
+        .await;
+
+    let mut state = f.state.clone();
+    state.pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&f.postgres.admin_dsn())
+        .await?;
+    let transport =
+        OpenBaoTransport::from_target("pool-test", OpenBaoTarget::parse(&server.uri())?)?;
+    let mut globals = crate::cli::globals::GlobalArgs::new(server.uri(), transport);
+    globals.openbao_transit_mount = "transit/permesi".into();
+    state.oauth = Arc::new(OAuthState::new(state.oauth.config.clone(), &globals));
+    let app = router(&state);
+    let blocked = async {
+        timeout(Duration::from_secs(5), signing.notified()).await?;
+        let (status, _) =
+            timeout(Duration::from_secs(1), exchange(&app, &second_input, None)).await??;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let available: i32 = timeout(
+            Duration::from_secs(1),
+            sqlx::query_scalar("SELECT 1").fetch_one(&state.pool),
+        )
+        .await??;
+        assert_eq!(available, 1);
+        Ok::<(), anyhow::Error>(())
+    };
+    let (slow, other) = tokio::join!(exchange(&app, &input, None), blocked);
+    other?;
+    assert_eq!(slow?.0, StatusCode::SERVICE_UNAVAILABLE);
+    let (retry, _) = exchange(&f.router, &input, None).await?;
+    assert_eq!(retry, StatusCode::OK);
+    Ok(())
+}
+
 /// Builds a distinct HTTP service sharing only durable authority and deployment policy.
 fn router(state: &AppState) -> Router {
     crate::api::router()

@@ -91,13 +91,8 @@ pub(crate) async fn jwks(
     {
         return secured(status.into_response());
     }
-    let keys = if refresh {
-        oauth.refresh_jwks().await
-    } else {
-        oauth.jwks().await
-    };
-    match keys {
-        Ok(keys) => public_metadata(Json(keys).into_response(), oauth.config.jwks_cache_ttl),
+    match oauth.jwks_with_max_age(refresh).await {
+        Ok((keys, max_age)) => public_metadata(Json(keys).into_response(), max_age),
         Err(_) => secured(StatusCode::SERVICE_UNAVAILABLE.into_response()),
     }
 }

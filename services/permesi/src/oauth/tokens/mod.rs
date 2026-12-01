@@ -245,11 +245,18 @@ pub(crate) async fn exchange(
     request: TokenRequest,
     auth: ClientAuthentication,
 ) -> std::result::Result<TokenResponse, TokenError> {
+    let _slot = oauth
+        .try_exchange_slot(pool)
+        .ok_or(TokenError::Unavailable)?;
+    let signing_key = oauth
+        .signing_key()
+        .await
+        .map_err(|_| TokenError::Unavailable)?;
     let mut guard = AuthenticatedExchange::authenticate(pool, oauth, auth).await?;
     let issued = match request {
         TokenRequest::Code(request) => {
             let code = guard.redeem(oauth, &request).await?;
-            let mut issued = claims::issue(oauth, &mut guard.tx, &code, true).await?;
+            let mut issued = claims::issue(oauth, &signing_key, &mut guard.tx, &code, true).await?;
             if code.scopes.iter().any(|s| s.as_str() == "offline_access") {
                 issued.response.refresh_token =
                     Some(refresh::create(&mut guard.tx, oauth, &request).await?);
@@ -263,7 +270,8 @@ pub(crate) async fn exchange(
                 guard.tx.commit().await?;
                 return Err(TokenError::InvalidGrant);
             };
-            let mut issued = claims::issue(oauth, &mut guard.tx, &code, false).await?;
+            let mut issued =
+                claims::issue(oauth, &signing_key, &mut guard.tx, &code, false).await?;
             issued.response.refresh_token = Some(replacement);
             storage::record_refresh(&mut guard.tx, &request, &issued).await?;
             issued

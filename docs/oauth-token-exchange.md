@@ -78,13 +78,25 @@ RSA-2048 version, derives its published thumbprint `kid`, asks transit to sign w
 SHA-256/PKCS#1 v1.5, and locally verifies every returned signature/version. It never
 uses a cached active signing version or exports private keys. Signing reads never write
 the public JWKS cache, so delayed metadata cannot replace a newer refresh. Ordinary JWKS reads
-retain the bounded public cache. On an unknown kid, clients can request `/jwks.json`
+retain the bounded public cache and advertise only the snapshot's remaining lifetime.
+New key versions are published before use. Issuers continue using the previous
+retained signing version for one configured JWKS cache window after OpenBao
+creates the new version. Keep the previous signing version enabled during that
+window, use the same JWKS TTL on all issuer replicas, and synchronize their clocks
+with OpenBao. On an unknown kid, clients can request `/jwks.json`
 with `Cache-Control: no-cache` or `max-age=0`; that forces a fresh read under a separate
 shared `jwks_refresh` IP budget. Directive names are case-insensitive; repeated header
 fields and quoted zero are accepted. Retained old versions verify already-issued tokens.
 Runtime OpenBao policy adds signing permission only; rotation/export/retirement remain
 operator actions. Apply the repository policy/schema updates before deploying this
 binary, using the existing operator workflow; repository tests change only fresh stacks.
+
+Each replica resolves signing metadata before checking out the exchange transaction.
+Actual signing still runs inside the transaction so a refusal preserves the original
+code or refresh token. Concurrent exchanges use at most the pool capacity minus one.
+The remaining connection is available to other database operations. An exhausted
+exchange budget returns OAuth `temporarily_unavailable`. Enabling OIDC requires a
+pool of at least two connections per replica.
 
 Discovery advertises `/token`, `/revoke`, `client_secret_basic` and public `none`,
 the authorization-code and refresh-token grants, and S256. Trusted authorization responses, including errors,
