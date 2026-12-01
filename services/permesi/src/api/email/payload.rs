@@ -12,6 +12,9 @@ use secrecy::{ExposeSecret as _, SecretBox};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+/// The SQL envelope holds 8 KiB including version, XChaCha nonce and authentication tag.
+pub(crate) const MAX_LINK_BYTES: usize = 8192 - 1 - 24 - 16;
+
 /// The workload reads one independent key ring at startup; material is never formatted.
 pub(crate) struct KeyRing {
     active: String,
@@ -115,7 +118,7 @@ impl KeyRing {
     /// A new random nonce per job; SQL receives only this bound, versioned ciphertext.
     pub(crate) fn seal(&self, identity: &Identity, link: &str) -> Result<(&str, Vec<u8>)> {
         ensure!(
-            (1..=8151).contains(&link.len()),
+            (1..=MAX_LINK_BYTES).contains(&link.len()),
             "invalid verification link length"
         );
         let mut nonce = [0u8; 24];

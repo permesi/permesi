@@ -187,6 +187,8 @@ the signed artifacts.
 
 ### Fixed
 
+- Startup rejects a frontend base URL too long to fit a sealed authentication link.
+
 - Signup rejects addresses the SMTP envelope cannot carry. Recovery requests for
   malformed addresses follow the same response and capacity rules as unknown accounts.
 

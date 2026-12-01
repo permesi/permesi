@@ -52,7 +52,14 @@ fn frontend_base_rejects_noncanonical_origin_and_raw_path() -> Result<()> {
         "/tmp/openbao.sock",
         &["--frontend-base-url", "https://frontend.test/console"],
     )?;
+    let origin = "https://frontend.test/";
+    let base_limit =
+        crate::api::email::payload::MAX_LINK_BYTES - "/reset-password#token=".len() - 43;
+    let longest_base = format!("{origin}{}", "a".repeat(base_limit - origin.len()));
+    matches("/tmp/openbao.sock", &["--frontend-base-url", &longest_base])?;
+    let oversize = format!("{longest_base}b");
     for (case, base) in [
+        ("cannot seal a reset link", oversize.as_str()),
         ("scheme", "http://frontend.test/console"),
         ("authority case", "https://Frontend.test/console"),
         ("explicit default port", "https://frontend.test:443/console"),
