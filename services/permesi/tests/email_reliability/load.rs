@@ -125,6 +125,9 @@ async fn backlog_recovery_under_load() -> Result<()> {
         if let Some(observations) = report.pointer("/recovery/observers") {
             eprintln!("Recovery observers: {observations}");
         }
+        if let Some(plans) = report.pointer("/recovery/plans") {
+            eprintln!("Recovery query plans: {plans}");
+        }
         bail!("Load gates failed: {}", failed.join(", "));
     }
     Ok(())

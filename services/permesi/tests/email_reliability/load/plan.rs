@@ -65,30 +65,49 @@ pub(super) async fn identify_claim(pool: &PgPool, claim: &str) -> Result<i64> {
 pub(super) struct Plans {
     pub(super) generic: Vec<Value>,
     pub(super) executed: Vec<Value>,
-    pub(super) buffers: i64,
+    inactive: Vec<Value>,
     rows: i64,
 }
 
 impl Plans {
     /// No sequential scan of the outbox, and the due partial index drives the claim.
-    pub(super) fn uses_due_index(&self) -> bool {
-        let scans = |plan: &[Value]| {
-            plan.iter().all(|n| {
-                !(n["relation"] == "email_outbox"
-                    && n["node"]
-                        .as_str()
-                        .is_some_and(|t| t.starts_with("Seq Scan")))
-            }) && plan.iter().any(|n| n["index"] == "email_outbox_due_idx")
-        };
-        scans(&self.generic) && scans(&self.executed)
+    fn uses_due_index(plan: &[Value]) -> bool {
+        plan.iter().all(|n| {
+            !(n["relation"] == "email_outbox"
+                && n["node"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("Seq Scan")))
+        }) && plan
+            .iter()
+            .any(|n| n["index"] == "email_outbox_ready_idx" && n["index_condition"] == true)
+    }
+
+    /// Bound the full updating statement, including its claim and all index maintenance.
+    pub(super) fn bounded(&self) -> bool {
+        Self::uses_due_index(&self.generic)
+            && Self::uses_due_index(&self.executed)
+            && buffers(&self.executed).is_some_and(|n| n <= BUFFER_LIMIT)
+    }
+
+    /// An idle poll must find zero rows without walking the entire backed-off or leased queue.
+    pub(super) fn inactive_bounded(&self) -> bool {
+        Self::uses_due_index(&self.inactive)
+            && self
+                .inactive
+                .first()
+                .and_then(|r| r["actual_rows"].as_f64())
+                == Some(0.0)
+            && buffers(&self.inactive).is_some_and(|n| n <= BUFFER_LIMIT)
     }
 
     pub(super) fn json(&self) -> Value {
         json!({
-            "method": "prepared claim statement: forced generic plan, then EXPLAIN (ANALYZE, BUFFERS), in a rolled-back transaction after ANALYZE; structure only",
+            "method": "prepared claim after ANALYZE on the post-drain table; generic then executed with BUFFERS. Independent inactive control after transactional truncation and reseeding. All changes roll back; structure only",
             "dataset": {"rows": self.rows, "terminal_retained": TERMINAL_ROWS, "pending_in_backoff": BACKOFF_ROWS, "live_leases": LEASED_ROWS, "due": DUE_ROWS},
             "generic_plan": self.generic, "executed_plan": self.executed,
-            "executed_shared_buffers": self.buffers, "buffer_limit": BUFFER_LIMIT,
+            "executed_shared_buffers": buffers(&self.executed),
+            "inactive_dataset": {"terminal_retained": TERMINAL_ROWS, "pending_in_backoff": BACKOFF_ROWS, "live_leases": LEASED_ROWS, "due": 0},
+            "inactive_executed_plan": self.inactive, "inactive_shared_buffers": buffers(&self.inactive), "buffer_limit": BUFFER_LIMIT,
         })
     }
 }
@@ -99,6 +118,45 @@ pub(super) async fn capture(pool: &PgPool, claim: &str) -> Result<Plans> {
         .begin()
         .await
         .context("Cannot open the plan transaction")?;
+    seed(&mut tx, DUE_ROWS).await?;
+    sqlx::query(EXPLAIN).execute(&mut *tx).await?;
+    // The statement is the product's own compile-time literal, never user input.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PREPARE claim_stmt(uuid, bigint) AS {claim}"
+    )))
+    .execute(&mut *tx)
+    .await
+    .context("Cannot prepare the claim statement")?;
+    sqlx::query("SET LOCAL plan_cache_mode = force_generic_plan")
+        .execute(&mut *tx)
+        .await?;
+    let generic = explain(&mut tx, GENERIC).await?;
+    sqlx::query("SET LOCAL plan_cache_mode = force_custom_plan")
+        .execute(&mut *tx)
+        .await?;
+    let executed = explain(&mut tx, EXECUTED).await?;
+    // Preserve the first plan's real post-drain heap and index history. The empty-poll
+    // control needs independent relation storage; both the queue and its referencing
+    // slot table are restored when this fixture-owned transaction rolls back.
+    sqlx::query("TRUNCATE email_outbox_slot, email_outbox")
+        .execute(&mut *tx)
+        .await?;
+    seed(&mut tx, 0).await?;
+    let inactive = explain(&mut tx, EXECUTED).await?;
+    tx.rollback()
+        .await
+        .context("Cannot discard the plan dataset")?;
+    ensure!(!generic.is_empty() && !executed.is_empty(), "Empty plan");
+    Ok(Plans {
+        generic,
+        executed,
+        inactive,
+        rows: TERMINAL_ROWS + BACKOFF_ROWS + LEASED_ROWS + DUE_ROWS,
+    })
+}
+
+/// Seed the same retained, deferred and leased rows for both controls, then analyze.
+async fn seed(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, due: i64) -> Result<()> {
     sqlx::query(
         "INSERT INTO email_outbox(id, to_email, purpose, user_id, user_revision, deliver_by,
                 message_id, status, attempts, outcome, created_at, terminal_at)
@@ -109,7 +167,7 @@ pub(super) async fn capture(pool: &PgPool, claim: &str) -> Result<Plans> {
          FROM generate_series(1, $1) n",
     )
     .bind(TERMINAL_ROWS)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .context("Cannot add the retained dataset")?;
     sqlx::query(
@@ -128,42 +186,22 @@ pub(super) async fn capture(pool: &PgPool, claim: &str) -> Result<Plans> {
     )
     .bind(BACKOFF_ROWS)
     .bind(LEASED_ROWS)
-    .bind(DUE_ROWS)
-    .execute(&mut *tx)
+    .bind(due)
+    .execute(&mut **tx)
     .await
     .context("Cannot add the pending dataset")?;
     sqlx::query("ANALYZE email_outbox")
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-    sqlx::query(EXPLAIN).execute(&mut *tx).await?;
-    // The statement is the product's own compile-time literal, never user input.
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "PREPARE claim_stmt(uuid, bigint) AS {claim}"
-    )))
-    .execute(&mut *tx)
-    .await
-    .context("Cannot prepare the claim statement")?;
-    sqlx::query("SET LOCAL plan_cache_mode = force_generic_plan")
-        .execute(&mut *tx)
-        .await?;
-    let generic = explain(&mut tx, GENERIC).await?;
-    sqlx::query("SET LOCAL plan_cache_mode = force_custom_plan")
-        .execute(&mut *tx)
-        .await?;
-    let executed = explain(&mut tx, EXECUTED).await?;
-    tx.rollback()
-        .await
-        .context("Cannot discard the plan dataset")?;
-    let buffers = executed.first().map_or(0, |root| {
-        root["shared_hit"].as_i64().unwrap_or(0) + root["shared_read"].as_i64().unwrap_or(0)
-    });
-    ensure!(!generic.is_empty() && !executed.is_empty(), "Empty plan");
-    Ok(Plans {
-        generic,
-        executed,
-        buffers,
-        rows: TERMINAL_ROWS + BACKOFF_ROWS + LEASED_ROWS + DUE_ROWS,
-    })
+    Ok(())
+}
+
+/// Count shared buffer accesses across the whole executed claim, including heap and indexes.
+fn buffers(plan: &[Value]) -> Option<i64> {
+    let root = plan.first()?;
+    root.get("shared_hit")?
+        .as_i64()?
+        .checked_add(root.get("shared_read")?.as_i64()?)
 }
 
 async fn explain(
@@ -191,7 +229,7 @@ fn flatten(node: &Value, out: &mut Vec<Value>) {
     out.push(json!({
         "node": node["Node Type"], "relation": node["Relation Name"], "index": node["Index Name"],
         "plan_rows": node["Plan Rows"], "actual_rows": node["Actual Rows"],
-        "loops": node["Actual Loops"],
+        "loops": node["Actual Loops"], "index_condition": node.get("Index Cond").is_some(),
         "shared_hit": node["Shared Hit Blocks"], "shared_read": node["Shared Read Blocks"],
     }));
     for child in node["Plans"].as_array().into_iter().flatten() {

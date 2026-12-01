@@ -58,6 +58,8 @@ pub(super) async fn maintain(pool: &PgPool, delivery: &DeliveryConfig) -> Result
     .await
 }
 /// A lost commit acknowledgement cannot authorize a send.
+/// PostgreSQL indexes the later of retry and lease expiry and ignores a null lease.
+/// A single statement cutoff lets an idle poll stop before the first future entry.
 pub(super) async fn claim(pool: &PgPool, delivery: &DeliveryConfig) -> Result<Option<Claim>> {
     super::bounded(delivery,async {
         let mut tx=crate::api::handlers::auth::operations::begin(pool,delivery.database_timeout_ms).await?;
@@ -66,9 +68,10 @@ pub(super) async fn claim(pool: &PgPool, delivery: &DeliveryConfig) -> Result<Op
             "WITH candidate AS (
                  SELECT id,claim_id IS NOT NULL AS recovered
                  FROM email_outbox
-                 WHERE status='pending' AND next_attempt_at<=clock_timestamp()
-                   AND (claim_expires_at IS NULL OR claim_expires_at<=clock_timestamp())
-                 ORDER BY next_attempt_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+                 WHERE status='pending'
+                   AND greatest(next_attempt_at,claim_expires_at)<=statement_timestamp()
+                 ORDER BY greatest(next_attempt_at,claim_expires_at),id
+                 LIMIT 1 FOR UPDATE SKIP LOCKED
              )
              UPDATE email_outbox e SET
                  claim_id=$1,claim_expires_at=clock_timestamp()+$2*INTERVAL '1 second',

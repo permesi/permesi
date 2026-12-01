@@ -196,9 +196,10 @@ fn judge(outage: &Outage, drain: &Drain, evidence: (&Seen, &[Closed], &Plans)) -
             }),
     );
     gates.check("readiness_pool_and_transactions_bounded", window.clean());
+    gates.check("due_path_uses_index_with_bounded_buffers", plans.bounded());
     gates.check(
-        "due_path_uses_index_with_bounded_buffers",
-        plans.uses_due_index() && plans.buffers <= plan::BUFFER_LIMIT,
+        "inactive_poll_uses_index_with_bounded_buffers",
+        plans.inactive_bounded(),
     );
     gates
 }

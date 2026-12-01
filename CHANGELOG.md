@@ -187,6 +187,8 @@ the signed artifacts.
 
 ### Fixed
 
+- Email workers can poll a queue containing only deferred or leased messages with a bounded index lookup.
+
 - Password reset returns HTTP 403 when Genesis admission is missing or invalid. The
   browser keeps the reset link available for another attempt.
 

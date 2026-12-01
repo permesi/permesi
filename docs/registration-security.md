@@ -197,6 +197,11 @@ started the signup, because activation needs that browser (see
 
 ### Retry, leases and expiry
 
+The pending index orders jobs by the later of their retry time and any lease expiry.
+Each poll uses the database statement's start time to bound the index scan, including
+when every remaining job is deferred or already leased. Reapplying the schema builds
+this index before removing the former retry-time index.
+
 A worker claims one due row with `SKIP LOCKED`, stamps a random lease with an
 expiry, and commits before any network call. It then re-checks on the database
 clock that the link is still live, submits the stored message, and records the
