@@ -715,7 +715,7 @@ declare -A OWNED=([test]=fixture)
 pm() { if [[ $1 == inspect ]]; then echo 'exited 1'; else echo 'unrelated failure'; fi; }
 """
         for helper, call in [
-            ("refused_bootstrap", "refused_bootstrap equal_owner_password equal equal admin"),
+            ("refused_bootstrap", "refused_bootstrap equal_owner_passwords equal equal admin"),
             ("refuses_to_boot", "refuses_to_boot permesi test image 'invalid email key'"),
         ]:
             with self.subTest(helper=helper), tempfile.TemporaryDirectory() as scratch:
@@ -723,6 +723,42 @@ pm() { if [[ $1 == inspect ]]; then echo 'exited 1'; else echo 'unrelated failur
                                         env={"PATH": os.defpath, "scratch": scratch}, capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn(b"unrelated failure", result.stderr)
+
+    def test_shipped_equal_password_case_records_the_database_refusal(self):
+        prelude = """
+set -eu -o pipefail
+neg_port=5432 neg_admin=fixture other_pw=equal
+die() { echo "$*" >&2; exit 1; }
+pass() { [[ $1 == bootstrap_refuses_equal_owner_passwords ]]; }
+catalog() { echo unchanged; }
+run_snippet() {
+  [[ $3 == "$4" ]] || exit 2
+  echo 'Distinct nonempty non-placeholder database owner passwords are required' >&2
+  return 1
+}
+"""
+        invocation = re.search(r"^refused_bootstrap equal_.*$", self.script, re.M).group()
+        with tempfile.TemporaryDirectory() as scratch:
+            subprocess.run(["bash", "-c", prelude + self.helper("refused_bootstrap") + "\n" + invocation],
+                           env={"PATH": os.defpath, "scratch": scratch}, check=True, capture_output=True)
+
+    def test_recovery_waits_for_job_during_cooldown_before_reading_capture(self):
+        phase = self.script.split("stage=relay-restored\n")[1].split("stage=redemption\n")[0]
+        prelude = """
+set -eu -o pipefail
+relay_api=8025 outbox_id=fixture email=fixture verifier_id=fixture
+digest=$(printf '%064d' 1)
+ready=0
+die() { exit 1; }
+start_relay() { :; }
+# A healthy worker has 45s of relay cooldown left. The oracle's capture poll lasts 25s.
+wait_for() { [[ "$2" -ge 45 && $3 == sent_original ]]; ready=1; }
+oracle_send() { [[ $ready == 1 && "$1" == "capture 8025" ]]; }
+oracle_read() { printf '{"token_sha256":"%s"}\\n' "$digest"; }
+owner_sql() { echo "$digest"; }
+pass() { [[ $1 == restored_relay_delivers_original_link ]]; }
+"""
+        subprocess.run(["bash", "-c", prelude + phase], check=True, capture_output=True)
 
     def test_oracle_first_event_survives_a_pipeline(self):
         command = """

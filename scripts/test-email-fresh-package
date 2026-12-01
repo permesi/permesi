@@ -695,7 +695,7 @@ refused_bootstrap() { # case-name permesi-owner genesis-owner admin-password
   local before after status=0 expected
   case "$1" in
     missing_owner_password|empty_owner_password) expected='set both owner passwords first' ;;
-    equal_owner_password|placeholder_owner_password) expected='Distinct nonempty non-placeholder database owner passwords are required' ;;
+    equal_owner_passwords|placeholder_owner_password) expected='Distinct nonempty non-placeholder database owner passwords are required' ;;
     wrong_admin_password) expected='password authentication failed for user "postgres"' ;;
     *) die 'unknown bootstrap refusal' ;;
   esac
@@ -1267,13 +1267,15 @@ refused_relay relay_wrong_san_accepts_nothing relay-san
 # --- Restore the correct relay at the same alias: the original link, once ------------------------
 stage=relay-restored
 start_relay relay
+# A healthy relay can return while the worker is still in its bounded outage cooldown.
+# Wait for its acknowledged settlement before asking the short-lived capture poll for the link.
+wait_for 'the original job to reach sent/smtp_accepted as the only job' 100 sent_original "$outbox_id" "$email"
 oracle_send "capture $relay_api"
 captured=$(oracle_read captured | jq -r '.token_sha256')
 [[ "$captured" =~ ^[0-9a-f]{64}$ ]] || die 'the oracle reported no capability digest'
 committed_hash=$(owner_sql openbao_permesi permesi -v verifier="$verifier_id" <<<"SELECT encode(token_hash, 'hex') FROM email_verification_tokens WHERE id = :'verifier'::uuid;") ||
   die 'the committed verifier could not be read'
 [[ "$captured" == "$committed_hash" ]] || die 'the mailed link is not the verifier committed before the relay returned'
-wait_for 'the original job to reach sent/smtp_accepted as the only job' 60 sent_original "$outbox_id" "$email"
 pass restored_relay_delivers_original_link
 
 stage=redemption
