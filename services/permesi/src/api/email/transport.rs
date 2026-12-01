@@ -42,6 +42,10 @@ pub(super) enum RelayFailure {
     Transient,
     #[error("smtp_operational")]
     Operational,
+    #[error("smtp_authentication_failure")]
+    Authentication,
+    #[error("smtp_tls_failure")]
+    Tls,
     #[error("smtp_refused_scope_unknown")]
     Refused,
     #[error("smtp_permanent_rejection")]
@@ -52,37 +56,26 @@ pub(super) enum RelayFailure {
 impl RelayFailure {
     /// Before DATA, losing the connection cannot mean the relay accepted the message.
     fn before_body(e: &lettre::transport::smtp::Error) -> Self {
-        match Self::from_smtp(e) {
-            Self::Ambiguous => Self::Operational,
-            failure => failure,
-        }
-    }
-
-    fn from_smtp(e: &lettre::transport::smtp::Error) -> Self {
         match e.status().map(u16::from) {
+            Some(421) => Self::Operational,
             Some(400..=499) => Self::Transient,
-            Some(530 | 534 | 535 | 538) => Self::Operational,
+            Some(530 | 534 | 535 | 538) => Self::Authentication,
             Some(500..=599) => Self::Refused,
-            _ if e.is_tls() => Self::Operational,
+            _ if e.is_tls() => Self::Tls,
             _ => {
+                // Tokio TLS handshakes may wrap rustls in an I/O error.
                 let mut cause = std::error::Error::source(e);
                 while let Some(err) = cause {
-                    if err.downcast_ref::<std::io::Error>().is_some_and(|io| {
-                        io.kind() == std::io::ErrorKind::ConnectionRefused
-                            || io
-                                .get_ref()
-                                .and_then(
-                                    <dyn std::error::Error + Send + Sync>::downcast_ref::<
-                                        rustls::Error,
-                                    >,
-                                )
-                                .is_some()
-                    }) {
-                        return Self::Operational;
+                    if err
+                        .downcast_ref::<std::io::Error>()
+                        .and_then(std::io::Error::get_ref)
+                        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<rustls::Error>)
+                    {
+                        return Self::Tls;
                     }
                     cause = err.source();
                 }
-                Self::Ambiguous
+                Self::Operational
             }
         }
     }
@@ -120,6 +113,8 @@ impl Drop for Attempt<'_> {
             AttemptOutcome::Transient => "smtp_transient",
             AttemptOutcome::UnknownScopeRejection => "smtp_refused_scope_unknown",
             AttemptOutcome::Ambiguous => "smtp_ambiguous",
+            AttemptOutcome::Tls => "smtp_tls_failure",
+            AttemptOutcome::Authentication => "smtp_authentication_failure",
             AttemptOutcome::Operational => "smtp_operational",
             AttemptOutcome::Interrupted => "smtp_interrupted",
         };
@@ -182,12 +177,12 @@ impl Sender {
         .map_err(|err| RelayFailure::before_body(&err))?;
         if let SecurityMode::StartTls(params) = &self.security {
             if !connection.can_starttls() {
-                return Err(RelayFailure::Operational);
+                return Err(RelayFailure::Tls);
             }
             connection
                 .starttls(params.clone(), &hello)
                 .await
-                .map_err(|err| RelayFailure::before_body(&err))?;
+                .map_err(|_| RelayFailure::Tls)?;
         }
         if connection.is_encrypted()
             && let Some(credentials) = self.settings.credentials()
@@ -195,15 +190,9 @@ impl Sender {
             let reply = connection
                 .auth(DEFAULT_MECHANISMS, credentials)
                 .await
-                .map_err(|err| {
-                    if err.is_client() {
-                        RelayFailure::Operational
-                    } else {
-                        RelayFailure::before_body(&err)
-                    }
-                })?;
+                .map_err(|_| RelayFailure::Authentication)?;
             if !reply.has_code(235) {
-                return Err(RelayFailure::Operational);
+                return Err(RelayFailure::Authentication);
             }
         }
         Ok(connection)
@@ -259,6 +248,8 @@ impl Sender {
             Err(RelayFailure::Transient) => AttemptOutcome::Transient,
             Err(RelayFailure::Refused) => AttemptOutcome::UnknownScopeRejection,
             Err(RelayFailure::Operational) => AttemptOutcome::Operational,
+            Err(RelayFailure::Tls) => AttemptOutcome::Tls,
+            Err(RelayFailure::Authentication) => AttemptOutcome::Authentication,
             Err(RelayFailure::Ambiguous) => AttemptOutcome::Ambiguous,
         };
         result

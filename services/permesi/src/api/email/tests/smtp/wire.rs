@@ -21,7 +21,13 @@ async fn smtp_rejects_untrusted_certificate_without_exposing_payload() -> Result
     })
     .await?;
     peer?;
-    assert_eq!(outcome, Err(Failure::Operational));
+    assert_eq!(
+        outcome
+            .err()
+            .context("sent without verified TLS")?
+            .to_string(),
+        "smtp_tls_failure"
+    );
     Ok(())
 }
 
@@ -56,7 +62,13 @@ async fn smtp_starttls_refuses_plaintext_downgrade() -> Result<()> {
     })
     .await?;
     peer?;
-    assert_eq!(outcome, Err(Failure::Operational));
+    assert_eq!(
+        outcome
+            .err()
+            .context("sent without verified TLS")?
+            .to_string(),
+        "smtp_tls_failure"
+    );
     Ok(())
 }
 
@@ -121,7 +133,13 @@ async fn smtp_rejects_wrong_hostname_even_with_trusted_certificate() -> Result<(
     })
     .await?;
     peer?;
-    assert_eq!(outcome, Err(Failure::Operational));
+    assert_eq!(
+        outcome
+            .err()
+            .context("sent without verified TLS")?
+            .to_string(),
+        "smtp_tls_failure"
+    );
     Ok(())
 }
 
@@ -180,7 +198,7 @@ async fn smtp_classifies_negative_replies_by_command() -> Result<()> {
         (
             RejectAt::EncryptedRcpt,
             &b"530 policy\r\n"[..],
-            Failure::Operational,
+            Failure::Authentication,
         ),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").await?;

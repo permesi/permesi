@@ -132,7 +132,7 @@ default relay and no delivery mode to switch.
 | `--smtp-port` | `PERMESI_SMTP_PORT` | Required |
 | `--smtp-from` | `PERMESI_SMTP_FROM` | Required sender mailbox with a valid domain |
 | `--smtp-tls` | `PERMESI_SMTP_TLS` | Required: `implicit`, `starttls` or `none` (local capture only) |
-| `--smtp-ca-pem-file` | `PERMESI_SMTP_CA_PEM_FILE` | Optional private CA, added to the public roots |
+| `--smtp-ca-pem-file` | `PERMESI_SMTP_CA_PEM_FILE` | Optional PEM bundle containing at least one certificate, added to the public roots |
 | `--smtp-credential-source` | `PERMESI_SMTP_CREDENTIAL_SOURCE` | `none` (default) or `openbao` |
 | `--smtp-timeout-seconds` | `PERMESI_SMTP_TIMEOUT_SECONDS` | `10` (1 to 300) |
 | `--email-lease-seconds` | `PERMESI_EMAIL_LEASE_SECONDS` | `60` (5 to 600) |

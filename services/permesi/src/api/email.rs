@@ -244,7 +244,11 @@ impl Batch<'_> {
             self.complete(&claim, result).await?;
             match result {
                 Err(Failure::Relay(
-                    RelayFailure::Operational | RelayFailure::Refused | RelayFailure::Ambiguous,
+                    RelayFailure::Operational
+                    | RelayFailure::Authentication
+                    | RelayFailure::Tls
+                    | RelayFailure::Refused
+                    | RelayFailure::Ambiguous,
                 )) => return Ok(Some(Duration::from_secs(rand::rng().random_range(5..=60)))),
                 Ok(())
                 | Err(

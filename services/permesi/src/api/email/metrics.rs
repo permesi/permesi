@@ -57,6 +57,8 @@ pub(crate) enum AttemptOutcome {
     Permanent,
     Ambiguous,
     Operational,
+    Authentication,
+    Tls,
     Interrupted,
 }
 
@@ -70,7 +72,7 @@ const EVENTS: [(Event, &str); 8] = [
     (Event::LeaseRecovered, "lease_recovered"),
     (Event::LocalFailure, "local_failure"),
 ];
-const OUTCOMES: [(AttemptOutcome, &str); 7] = [
+const OUTCOMES: [(AttemptOutcome, &str); 9] = [
     (AttemptOutcome::Accepted, "accepted"),
     (AttemptOutcome::Transient, "transient"),
     (
@@ -79,6 +81,8 @@ const OUTCOMES: [(AttemptOutcome, &str); 7] = [
     ),
     (AttemptOutcome::Permanent, "permanent_rejection"),
     (AttemptOutcome::Ambiguous, "ambiguous"),
+    (AttemptOutcome::Authentication, "authentication_failure"),
+    (AttemptOutcome::Tls, "tls_failure"),
     (AttemptOutcome::Operational, "operational"),
     (AttemptOutcome::Interrupted, "interrupted"),
 ];
@@ -218,6 +222,8 @@ impl EmailMetrics {
             | AttemptOutcome::Transient
             | AttemptOutcome::UnknownScopeRejection
             | AttemptOutcome::Ambiguous
+            | AttemptOutcome::Tls
+            | AttemptOutcome::Authentication
             | AttemptOutcome::Operational => self.relay.store(DEGRADED, Relaxed),
             AttemptOutcome::Interrupted => {}
         }

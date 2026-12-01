@@ -8,6 +8,7 @@ use lettre::{
     message::Mailbox,
     transport::smtp::{authentication::Credentials, client::Certificate},
 };
+use rustls::pki_types::{CertificateDer, pem::PemObject as _};
 use std::{fmt, net::IpAddr, sync::Arc, time::Duration};
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Security {
@@ -214,6 +215,9 @@ impl DeliveryConfig {
         let ca = val("smtp-ca-pem-file")
             .map(|p| -> Result<Certificate> {
                 let bytes = std::fs::read(p).context("cannot read SMTP CA")?;
+                // Lettre accepts a PEM stream containing zero certificate blocks.
+                CertificateDer::from_pem_slice(&bytes)
+                    .map_err(|_| anyhow::anyhow!("invalid SMTP CA"))?;
                 Certificate::from_pem(&bytes).map_err(|_| anyhow::anyhow!("invalid SMTP CA"))
             })
             .transpose()?;

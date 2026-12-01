@@ -142,8 +142,8 @@ links, job ids or provider text:
   `durable_accepted`, `permanent_failure`, `retry_scheduled`, `expired`, `cancelled`, `lease_recovered` and
   `local_failure`. Nothing is counted before its transaction commits.
 - `attempts_total{purpose,outcome}` counts actual relay submissions: `accepted`,
-  `transient`, `permanent_rejection`, `unknown_scope_rejection`, `ambiguous`, `operational` and
-  `interrupted`. A local failure is not an attempt.
+  `transient`, `permanent_rejection`, `unknown_scope_rejection`, `ambiguous`, `operational`,
+  `tls_failure`, `authentication_failure` and `interrupted`. A local failure is not an attempt.
 - `attempt_seconds`, `queue_wait_seconds` and `time_to_positive_seconds` are histograms
   with buckets 0.01, 0.1, 1, 5, 15, 60, 300, 1800 seconds and `+Inf`.
 - `relay_state{state}` is this replica's last observation: `not_tested` until the first
@@ -154,6 +154,12 @@ links, job ids or provider text:
   `queue_snapshot_stale` describe the shared table. PostgreSQL is sampled every 15
   seconds within a short budget; when a sample is missing or old the gauges are omitted
   and `queue_snapshot_stale` is `1`, never a misleading zero.
+
+For `tls_failure` check relay mode, hostname, trust roots and certificate validity.
+For `authentication_failure` check the OpenBao SMTP username and password, advertised
+authentication mechanisms and relay policy. Reload the workload after rotating its
+startup-cached credentials. For `operational` check reachability, port, connect timeouts
+and protocol settings. These outcomes share the worker's relay cooldown.
 
 Every replica reports the same shared queue, so aggregate those gauges with `max`,
 for example `max(permesi_email_pending_depth)`, and never `sum` them. Event, attempt

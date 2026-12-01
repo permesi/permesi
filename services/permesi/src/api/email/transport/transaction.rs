@@ -92,8 +92,10 @@ pub(super) async fn submit(
     let response = connection.message(&bytes).await.map_err(|e| {
         if e.is_permanent() {
             RelayFailure::Permanent
+        } else if e.is_transient() {
+            RelayFailure::before_body(&e)
         } else {
-            RelayFailure::from_smtp(&e)
+            RelayFailure::Ambiguous
         }
     })?;
     if response.code().severity == Severity::PositiveCompletion && !response.has_code(221) {

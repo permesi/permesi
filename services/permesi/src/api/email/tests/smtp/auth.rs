@@ -80,7 +80,13 @@ async fn smtp_authenticates_after_verified_tls_and_retries_bad_credentials() -> 
             if allow {
                 assert_eq!(outcome, Ok(()));
             } else {
-                assert_eq!(outcome, Err(transport::RelayFailure::Operational));
+                assert_eq!(
+                    outcome
+                        .err()
+                        .context("accepted invalid credentials")?
+                        .to_string(),
+                    "smtp_authentication_failure"
+                );
             }
         }
     }

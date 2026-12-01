@@ -22,6 +22,10 @@ fn smtp_configuration_requires_explicit_secure_delivery() -> Result<()> {
     for (extra, rule) in [
         (vec!["--smtp-tls", "none"], "invalid SMTP TLS policy"),
         (
+            vec!["--smtp-tls", "implicit", "--smtp-ca-pem-file", "/dev/null"],
+            "invalid SMTP CA",
+        ),
+        (
             vec![
                 "--smtp-tls",
                 "implicit",
