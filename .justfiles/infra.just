@@ -158,7 +158,8 @@ jaeger-stop:
 
 # Use the inspected ID for every subsequent operation, so a concurrent replacement is safe.
 _mailpit-guard:
-  @sh "{{root}}/.justfiles/mailpit-guard.sh" "{{mailpit_ctr}}" "{{root}}" "{{mailpit_image}}" "{{net}}" {{mailpit_env}}
+  #!/bin/sh
+  exec sh "{{root}}/.justfiles/mailpit-guard.sh" "{{mailpit_ctr}}" "{{root}}" "{{mailpit_image}}" "{{net}}" {{mailpit_env}}
 
 # Idempotent: a healthy owned container is reused (same container ID), an unhealthy or
 # stopped owned one is recreated, a foreign one or a busy port is a deterministic error.

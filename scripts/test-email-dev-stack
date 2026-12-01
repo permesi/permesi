@@ -212,6 +212,8 @@ start_stack() {
     return "$rc"
   }
 }
+stage=mailpit-preflight
+[[ "$(just --quiet _mailpit-guard)" == absent ]]
 stage=start
 start_stack 300s
 stage=mailpit-inspect; mailpit_before="$(podman inspect --format '{{.Id}}' permesi-mailpit)"
