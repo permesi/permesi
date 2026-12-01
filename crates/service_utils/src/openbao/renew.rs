@@ -458,15 +458,19 @@ mod tests {
         globals.set_token(token);
         globals.openbao_db_lease_id = DB_LEASE_ID.to_string();
         globals.openbao_db_lease_duration = DB_LEASE_DURATION_SECONDS;
-        globals.openbao_db_requested_at = Some(tokio::time::Instant::now());
+        let issued_at = tokio::time::Instant::now();
+        globals.openbao_db_requested_at = Some(issued_at);
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         try_renew(&globals, tx).await?;
 
         let signal = wait_for_shutdown(&mut rx).await?;
-        if !matches!(signal, ShutdownSignal::DbLeaseRenewalFailed(..)) {
-            bail!("expected DB lease renewal failure, got {signal:?}");
-        }
+        assert_eq!(
+            signal,
+            ShutdownSignal::DbLeaseRenewalFailed(Some(
+                issued_at + Duration::from_secs(DB_LEASE_DURATION_SECONDS)
+            ))
+        );
 
         let Some(requests) = server.received_requests().await else {
             bail!("wiremock request recording is disabled");

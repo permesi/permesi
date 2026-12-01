@@ -15,6 +15,10 @@ the signed artifacts.
 
 ### Breaking
 
+- Permesi instances with OIDC enabled require a PostgreSQL pool of at least two
+  connections. One connection remains available when token exchanges fill their
+  local concurrency budget.
+
 - The database bootstrap has no default owner passwords and loads no test client.
   `db/sql/00_init.sql` no longer ships the `change-me` placeholder and no longer
   seeds the all-zero Genesis test client. Run it unchanged as the cluster

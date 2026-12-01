@@ -410,7 +410,8 @@ mod tests {
             .context("the request never reached its handler")?;
 
         let started = std::time::Instant::now();
-        let _ = tx.send(ShutdownSignal::TokenRenewalFailed(None));
+        let expiry = tokio::time::Instant::now() + Duration::from_mins(1);
+        let _ = tx.send(ShutdownSignal::TokenRenewalFailed(Some(expiry)));
         let result = timeout(Duration::from_secs(10), server)
             .await
             .context("the server kept draining past its limit")??;
