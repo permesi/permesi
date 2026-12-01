@@ -31,6 +31,8 @@ SPEC.loader.exec_module(Q)
 LLVM_COV = "cargo llvm-cov --workspace --lcov --output-path coverage.lcov"
 BROAD = "cargo test --locked --workspace --test '*' --no-fail-fast"
 PREPARE = "email-qualification.py prepare --github-env"
+PODMAN_RUNTIME = ("      - uses: ./.github/actions/ensure-container-runtime\n"
+                  "        env:\n          PERMESI_TEST_REQUIRE_PODMAN: '1'\n")
 CONSUMER = re.compile(r"cargo (?:test|llvm-cov)\b[^\n]*")
 HEADER = "     Running tests/mini.rs (t/debug/build/probe/c30f75bc6122a767/out/mini-c30f75bc6122a767)\n"
 MINI = ("alpha", "beta", "gamma", "nested_case")
@@ -108,6 +110,8 @@ def consumer_errors(label, text):
                 continue
             if body.find(PREPARE) < 0 or body.find(PREPARE) > line.start():
                 errors.append(f"{label}:{name} runs `{line[0].strip()}` without the same-candidate prerequisites")
+            if PODMAN_RUNTIME not in body[:line.start()]:
+                errors.append(f"{label}:{name} runs the mail targets without their private Podman API")
     return errors
 
 
@@ -1051,7 +1055,11 @@ class Workflows(unittest.TestCase):
         extra = "name: Extra\njobs:\n  tests:\n    steps:\n      - run: cargo test --locked --workspace\n"
         self.assertTrue(self.errors(others=[("extra.yml", extra)]))
         prepared = extra.replace("      - run: cargo test", f"      - run: python3 scripts/{PREPARE}\n      - run: cargo test")
-        self.assertEqual(self.errors(others=[("extra.yml", prepared)]), [])
+        self.assertIn("extra.yml:tests runs the mail targets without their private Podman API",
+                      self.errors(others=[("extra.yml", prepared)]))
+        self.assertTrue(self.errors(others=[("extra.yml", prepared + PODMAN_RUNTIME)]))
+        with_podman = prepared.replace("    steps:\n", "    steps:\n" + PODMAN_RUNTIME)
+        self.assertEqual(self.errors(others=[("extra.yml", with_podman)]), [])
         late = extra + f"      - run: python3 scripts/{PREPARE}\n"
         self.assertTrue(self.errors(others=[("extra.yml", late)]))
 

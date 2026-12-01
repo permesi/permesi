@@ -224,10 +224,12 @@ fallback, port validation and cleanup locally with
 
 Container jobs use `./.github/actions/ensure-container-runtime` to verify the API
 used by testcontainers before exporting `DOCKER_HOST` and `CONTAINER_TOOL`.
-GitHub-hosted runners use their existing system Docker API. Self-hosted runners
-use Podman, installing it when missing and configuring a private `XDG_RUNTIME_DIR`.
+GitHub-hosted jobs use the system Docker API by default. Unit, integration and
+coverage jobs that run the mail scenarios request the private Podman API. Their
+fixture uses the Podman CLI on the same socket as testcontainers. Self-hosted
+runners also use Podman, installing it when missing and configuring a private `XDG_RUNTIME_DIR`.
 
-Each self-hosted job starts its own Podman service with no inactivity timeout on
+Each job that requests Podman starts its own service with no inactivity timeout on
 a private Unix socket under `/run/user/<uid>` (or the `/tmp` fallback). Runtime,
 runroot, and libpod temporary state stay there so rootless networking can access
 them under the host's AppArmor policy. Image storage and network configuration

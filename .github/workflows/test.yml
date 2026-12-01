@@ -204,6 +204,8 @@ jobs:
           node-version: 24
 
       - uses: ./.github/actions/ensure-container-runtime
+        env:
+          PERMESI_TEST_REQUIRE_PODMAN: '1'
 
       - name: Build default test executables
         run: |
@@ -409,6 +411,8 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
 
       - uses: ./.github/actions/ensure-container-runtime
+        env:
+          PERMESI_TEST_REQUIRE_PODMAN: '1'
 
       # The mail targets run inside the broad selector below too, so they need this checkout's own
       # Genesis and scenario runner; without it they fail rather than skip. Each case creates and
