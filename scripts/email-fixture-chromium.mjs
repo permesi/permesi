@@ -4,6 +4,26 @@ import { once } from "node:events";
 import { connect, createServer } from "node:net";
 import { resolve } from "node:path";
 
+// Track only opaque request IDs and timing. A paused subresource can be in flight
+// before its Fetch event reaches the process. Disposing its context then loses
+// the acknowledgement even though interception selected the right action.
+export function pageNetworkActivity() {
+  const active = new Set();
+  let changedAt = 0;
+  return {
+    observe(method, event, now) {
+      if (method === "Network.requestWillBeSent") active.add(event.requestId);
+      else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") active.delete(event.requestId);
+      else return;
+      changedAt = now;
+    },
+    // Match the half-second quiet window of Chromium's network-idle condition.
+    idle(closeStartedAt, now) {
+      return !active.size && now - Math.max(closeStartedAt, changedAt) >= 500;
+    },
+  };
+}
+
 export async function chromium({ root, port, bounded, detached = true }) {
   // No external network interface exists in the browser namespace. A filesystem
   // socket bridges only the owned HTTPS edge; it is not a proxy to arbitrary destinations.

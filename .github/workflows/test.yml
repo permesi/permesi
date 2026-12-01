@@ -132,8 +132,8 @@ jobs:
         working-directory: apps/web
         run: npm audit --audit-level=high
 
-      - name: Test browser file isolation
-        run: node apps/web/tests/browser_files.test.mjs
+      - name: Test browser fixture isolation and teardown
+        run: node --test apps/web/tests/browser_files.test.mjs scripts/email-fixture-chromium.test.mjs
 
   opentofu:
     name: OpenTofu Module

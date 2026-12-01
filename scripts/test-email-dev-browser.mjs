@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { request as requestHttps } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
 import { resolve } from "node:path";
-import { chromium } from "./email-fixture-chromium.mjs";
+import { chromium, pageNetworkActivity } from "./email-fixture-chromium.mjs";
 import { assertOAuthContract } from "./test-email-oidc-contract.mjs";
 import { assertOwnedResetFixture, resetBrowser, resetNetwork } from "./test-email-dev-reset.mjs";
 
@@ -133,6 +133,7 @@ function browserCase(browser) {
   const observed = { blocked: 0, decisionFailures: 0, verifyPosts: 0, statuses: [] };
   const recovery = isReset ? resetNetwork({ api, admission }) : null;
   const pendingDecisions = new Set();
+  const activity = new Map();
   let control, controlAcks = 0;
   let installResumeFailures = 0, continueFailures = 0, failFailures = 0;
   let unexpectedNetwork = 0, unexpectedOtherScheme = 0;
@@ -157,7 +158,7 @@ function browserCase(browser) {
     return action();
   }
   function armControl(tab) {
-    const url = `${web.replace(/^https:/, "http:")}/fixture-only.png`;
+    const url = isReset ? `${web.replace(/^https:/, "http:")}/fixture-only.png` : "https://off-origin.invalid/fixture-only.png";
     const { promise, resolve: acknowledge } = Promise.withResolvers();
     control = { sessionId: tab.sessionId, url, acknowledge };
     return { url, acknowledged: promise };
@@ -175,13 +176,14 @@ function browserCase(browser) {
       reset_unexpected_network: unexpectedNetwork,
       reset_unexpected_other_scheme: unexpectedOtherScheme,
     }));
-    demand(passed, "Reset browser egress invariant failed.");
+    demand(passed, "Browser egress invariant failed.");
   });
   async function install(session) {
     await browser.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] }, session);
     await browser.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, session);
   }
   browser.listen(({ method, params, sessionId }) => {
+    activity.get(sessionId)?.observe(method, params, performance.now());
     if (method === "Target.attachedToTarget") {
       trackDecision(install(params.sessionId).then(() =>
         browser.send("Runtime.runIfWaitingForDebugger", {}, params.sessionId)), "install_resume");
@@ -210,6 +212,8 @@ function browserCase(browser) {
     const { targetId } = await browser.send("Target.createTarget", { browserContextId, url: "about:blank" });
     const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true });
     const send = (method, params) => browser.send(method, params, sessionId);
+    const requests = pageNetworkActivity();
+    activity.set(sessionId, requests);
     await install(sessionId);
     await send("Network.enable");
     await send("Page.enable");
@@ -240,7 +244,12 @@ function browserCase(browser) {
       await send("Input.dispatchMouseEvent", { ...point, type: "mouseReleased", button: "left", clickCount: 1 });
     };
     return { evaluate, navigate, realClick, send, sessionId,
-      close: () => afterDecisions(() => browser.send("Target.disposeBrowserContext", { browserContextId })) };
+      close: async () => {
+        const started = performance.now();
+        await until(() => requests.idle(started, performance.now()), "Browser page network did not drain.");
+        await afterDecisions(() => browser.send("Target.disposeBrowserContext", { browserContextId }));
+        activity.delete(sessionId);
+      } };
   }
   return { page, observed, recovery, armControl, assertEgress };
 }
@@ -257,13 +266,11 @@ async function run() {
     const negative = await page();
     // The recovery case tests the origin distinction against the owned edge
     // address itself, but with an unapproved scheme. No external host is used.
-    const control = isReset ? armControl(negative) : null;
-    const negativeUrl = control?.url ?? "https://off-origin.invalid/fixture-only.png";
+    const control = armControl(negative);
     await negative.evaluate(`(() => {
-      const resource = new Image(); resource.src = ${JSON.stringify(negativeUrl)}; document.body.append(resource);
+      const resource = new Image(); resource.src = ${JSON.stringify(control.url)}; document.body.append(resource);
     })()`);
-    if (control) await bounded(control.acknowledged, "Off-origin negative control was not acknowledged.");
-    else await until(() => observed.blocked === 1, "Off-origin negative control escaped interception.");
+    await bounded(control.acknowledged, "Off-origin negative control was not acknowledged.");
     await negative.close();
     const original = await page();
     await original.navigate(`${web}/signup`);
@@ -315,6 +322,7 @@ async function run() {
     "Replay, egress, or protected-state invariant failed.");
     const callbackChecks = prefix ? await assertOAuthContract({request: https, email, web, api}) : 0;
     await original.close();
+    await assertEgress();
     console.log(JSON.stringify({ case: caseId, passed: 1, fragmentRetained: true, fragmentCleared: true,
       verifyBeforeClick: 0, verifyPosts: 2, verified: 204, replay: 400, externalAttempts: 0, blockedNegative: 1,
       callbackChecks, packagedAliasChecks: prefix ? 2 : 0, canonicalDiscovery: Boolean(prefix) }));
