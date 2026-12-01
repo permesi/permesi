@@ -133,7 +133,7 @@ impl AckLock {
                     "SELECT pid FROM pg_stat_activity
                      WHERE datname=current_database() AND state='active'
                        AND $1=ANY(pg_blocking_pids(pid))
-                       AND query LIKE 'UPDATE email_outbox SET status=CASE%'",
+                       AND query ~ '^UPDATE email_outbox SET status[[:space:]]*=[[:space:]]*CASE[[:space:]]'",
                 )
                 .bind(self.blocker)
                 .fetch_optional(&fixture.pool)
