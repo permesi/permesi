@@ -1,5 +1,6 @@
 //! Actual HTTP, runtime-role privileges, rollback and identity-lock ordering regressions.
 use super::*;
+use crate::api::email::metrics::EmailMetrics;
 use anyhow::{Context as _, Result};
 use axum::{Router, body::Body, extract::FromRef, http::Request, routing::post};
 use sha2::{Digest as _, Sha256};
@@ -18,6 +19,7 @@ struct Fixture {
     admin: PgPool,
     pool: PgPool,
     router: Router,
+    metrics: Arc<EmailMetrics>,
     actor: Uuid,
     target: Uuid,
     cookie: String,
@@ -57,8 +59,12 @@ impl Fixture {
                 postgres.host_port()
             ))
             .await?;
+        let metrics = Arc::new(EmailMetrics::default());
+        let mut config =
+            AuthConfig::new("https://permesi.test".into()).with_opaque_exchange_timeout_ms(1000);
+        config.email_metrics = Some(Arc::clone(&metrics));
         let auth = Arc::new(AuthState::new(
-            AuthConfig::new("https://permesi.test".into()).with_opaque_exchange_timeout_ms(1000),
+            config,
             OpaqueState::from_seed(
                 [31; 32],
                 "permesi.test".into(),
@@ -80,6 +86,7 @@ impl Fixture {
             admin,
             pool,
             router,
+            metrics,
             actor,
             target,
             cookie,
@@ -100,6 +107,25 @@ impl Fixture {
                     .body(Body::from(r#"{"reason":"administrative"}"#))?,
             )
             .await?)
+    }
+
+    /// Checks both exported cancellation counters on the fixture's real metrics route.
+    async fn assert_mail_cancellations(&self, expected: u64) -> Result<()> {
+        let response = self
+            .metrics
+            .router()
+            .oneshot(Request::get("/metrics").body(Body::empty())?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 32_768).await?;
+        let text = std::str::from_utf8(&body)?;
+        for purpose in ["verify_email", "password_reset"] {
+            let sample = format!(
+                r#"permesi_email_events_total{{purpose="{purpose}",event="cancelled"}} {expected}"#
+            );
+            assert!(text.lines().any(|line| line == sample), "missing {sample}");
+        }
+        Ok(())
     }
 
     /// A status/revision/audit snapshot proves rejected requests did not mutate protected state.
@@ -190,6 +216,7 @@ async fn lifecycle_retires_sessions_verifiers_and_pending_proofs_with_runtime_pr
         f.call(f.target, "suspend", &f.cookie).await?.status(),
         StatusCode::NO_CONTENT
     );
+    f.assert_mail_cancellations(1).await?;
     let after = f.snapshot().await?;
     assert_eq!(after.0, "disabled");
     assert_ne!(before.1, after.1);
@@ -208,6 +235,7 @@ async fn lifecycle_retires_sessions_verifiers_and_pending_proofs_with_runtime_pr
         StatusCode::NO_CONTENT
     );
     assert_eq!(f.snapshot().await?.0, "active");
+    f.assert_mail_cancellations(1).await?;
     let retained: i64 = sqlx::query_scalar("SELECT count(*) FROM user_sessions WHERE user_id=$1")
         .bind(f.target)
         .fetch_one(&f.admin)
@@ -332,13 +360,23 @@ async fn lifecycle_denies_nonoperators_stale_sessions_and_self_containment_witho
 async fn lifecycle_audit_failure_rolls_back_status_and_revocation() -> Result<()> {
     let f = Fixture::new().await?;
     session(&f.admin, f.target, "target-cookie").await?;
-    sqlx::raw_sql("CREATE FUNCTION fail_containment_audit() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected audit failure'; END $$; CREATE TRIGGER fail_containment_audit BEFORE INSERT ON user_lifecycle_audit_log FOR EACH ROW EXECUTE FUNCTION fail_containment_audit();")
+    pending_authority(&f).await?;
+    crate::api::email::fixtures::pending_reset(&f.admin, f.target).await?;
+    sqlx::raw_sql("CREATE FUNCTION fail_containment_audit() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected audit failure'; END $$; CREATE CONSTRAINT TRIGGER fail_containment_audit AFTER INSERT ON user_lifecycle_audit_log DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_containment_audit();")
         .execute(&f.admin).await?;
     let before = f.snapshot().await?;
     let response = f.call(f.target, "suspend", &f.cookie).await?;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(!response.headers().contains_key("set-cookie"));
     assert_eq!(f.snapshot().await?, before);
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM email_outbox WHERE user_id=$1 AND status='pending'",
+    )
+    .bind(f.target)
+    .fetch_one(&f.admin)
+    .await?;
+    assert_eq!(pending, 2);
+    f.assert_mail_cancellations(0).await?;
     let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM user_sessions WHERE user_id=$1")
         .bind(f.target)
         .fetch_one(&f.admin)

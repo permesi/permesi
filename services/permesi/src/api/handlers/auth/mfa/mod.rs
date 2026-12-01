@@ -764,16 +764,18 @@ pub async fn mfa_recovery(
         .execute(guard.connection())
         .await
         .is_err()
-        || crate::oauth::tokens::revoke_user_authority(
-            guard.connection(),
-            principal.user_id,
-            crate::oauth::tokens::UserRevocation::Recovery,
-        )
-        .await
-        .is_err()
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
+    let Ok(cancelled) = crate::oauth::tokens::revoke_user_authority(
+        guard.connection(),
+        principal.user_id,
+        crate::oauth::tokens::UserRevocation::Recovery,
+    )
+    .await
+    else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     if let Err(err) = storage::delete_full_sessions(guard.connection(), principal.user_id).await {
         error!("Failed to revoke full sessions after recovery: {err}");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -822,6 +824,10 @@ pub async fn mfa_recovery(
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
             response_headers.insert(axum::http::header::SET_COOKIE, cookie);
+            auth_state.config().record_cancelled(
+                crate::api::email::payload::Purpose::PasswordReset,
+                cancelled,
+            );
             info!(user_id = %principal.user_id, "MFA recovery accepted");
             (StatusCode::NO_CONTENT, response_headers).into_response()
         }

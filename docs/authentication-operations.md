@@ -138,9 +138,12 @@ It has no effect on readiness.
 Series carry the prefix `permesi_email_` and only fixed labels, never addresses,
 links, job ids or provider text:
 
-- `events_total{purpose,event}` counts committed transitions: `enqueued`,
+- `events_total{purpose,event}` counts outbox events: `enqueued`,
   `durable_accepted`, `permanent_failure`, `retry_scheduled`, `expired`, `cancelled`, `lease_recovered` and
-  `local_failure`. Nothing is counted before its transaction commits.
+  `local_failure`. Workers and authentication handlers count the jobs they retire
+  after PostgreSQL acknowledges the transaction. This includes verification, password
+  changes, recovery and account suspension. A local preparation failure counts when
+  the worker observes it.
 - `attempts_total{purpose,outcome}` counts actual relay submissions: `accepted`,
   `transient`, `permanent_rejection`, `unknown_scope_rejection`, `ambiguous`, `operational`,
   `tls_failure`, `authentication_failure` and `interrupted`. A local failure is not an attempt.

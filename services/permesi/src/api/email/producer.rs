@@ -122,15 +122,6 @@ pub(crate) async fn retire_reset(
 pub(crate) async fn retire_verification(
     connection: &mut PgConnection,
     user: Uuid,
-) -> Result<(), sqlx::Error> {
-    cancel_verification(connection, user).await.map(drop)
-}
-
-/// Same retirement as [`retire_verification`], returning the pending jobs cancelled so a
-/// producer can count them only after commit.
-pub(crate) async fn cancel_verification(
-    connection: &mut PgConnection,
-    user: Uuid,
 ) -> Result<u64, sqlx::Error> {
     let cancelled = sqlx::query(
         "WITH retired AS (

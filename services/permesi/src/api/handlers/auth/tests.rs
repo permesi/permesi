@@ -281,7 +281,7 @@ async fn consume_bound(
         binding.as_ref().map(<[u8; 32]>::as_slice),
     )
     .await?;
-    Ok(outcome == VerificationOutcome::Activated)
+    Ok(matches!(outcome, VerificationOutcome::Activated(_)))
 }
 
 async fn issue_verification_token(

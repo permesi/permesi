@@ -100,7 +100,7 @@ pub async fn verify_email(
             let mut tx =
                 super::operations::begin(&pool, auth_state.config().registration().timeout_ms)
                     .await?;
-            match consume_verification_token(
+            let cancelled = match consume_verification_token(
                 &mut tx,
                 &token_hash,
                 auth_state.opaque(),
@@ -108,12 +108,15 @@ pub async fn verify_email(
             )
             .await?
             {
-                VerificationOutcome::Activated => {}
+                VerificationOutcome::Activated(cancelled) => cancelled,
                 VerificationOutcome::Invalid => return Ok(StatusCode::BAD_REQUEST),
                 // Not an error state to persist: the link stays usable in the right browser.
                 VerificationOutcome::UnboundBrowser => return Ok(StatusCode::CONFLICT),
-            }
+            };
             tx.commit().await?;
+            auth_state
+                .config()
+                .record_cancelled(crate::api::email::payload::Purpose::Verification, cancelled);
             Ok(StatusCode::NO_CONTENT)
         })
         .await;

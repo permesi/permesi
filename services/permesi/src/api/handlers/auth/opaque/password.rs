@@ -255,15 +255,19 @@ pub async fn opaque_password_finish(
     )
     .await
     {
-        Ok(true) => {
+        Ok(Some(cancelled)) => {
             if guard.commit().await.is_err() {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
+            auth_state.config().record_cancelled(
+                crate::api::email::payload::Purpose::PasswordReset,
+                cancelled,
+            );
             let mut response_headers = HeaderMap::new();
             response_headers.insert(SET_COOKIE, cookie);
             (StatusCode::NO_CONTENT, response_headers).into_response()
         }
-        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(_) => {
             error!("Password rotation storage unavailable");
             StatusCode::SERVICE_UNAVAILABLE.into_response()

@@ -174,7 +174,7 @@ async fn transition(
             crate::api::handlers::auth::authority_guard::FACTOR_RECENT_AUTH_SECONDS,
         )
         .await?;
-    apply(
+    let (verification, reset) = apply(
         guard.connection(),
         principal.user_id,
         target,
@@ -183,6 +183,12 @@ async fn transition(
     )
     .await?;
     guard.commit().await.map_err(unavailable)?;
+    auth.config().record_cancelled(
+        crate::api::email::payload::Purpose::Verification,
+        verification,
+    );
+    auth.config()
+        .record_cancelled(crate::api::email::payload::Purpose::PasswordReset, reset);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -193,7 +199,7 @@ async fn apply(
     target: Uuid,
     action: Action,
     reason: LifecycleReason,
-) -> Result<(), StatusCode> {
+) -> Result<(u64, u64), StatusCode> {
     let (previous, verified): (String, bool) =
         sqlx::query_as("SELECT status::text,email_verified_at IS NOT NULL FROM users WHERE id=$1")
             .bind(target)
@@ -212,7 +218,7 @@ async fn apply(
         }
         Action::Reactivate => &previous,
     };
-    if matches!(action, Action::Suspend) || previous != next {
+    let cancellations = if matches!(action, Action::Suspend) || previous != next {
         // Advancing the revision also covers old codes/receipts; the schema trigger
         // advances the login cutoff whenever status changes, including reactivation.
         sqlx::query(
@@ -225,18 +231,24 @@ async fn apply(
         .map_err(unavailable)?;
         retire_authority(connection, target)
             .await
-            .map_err(unavailable)?;
-    }
+            .map_err(unavailable)?
+    } else {
+        (0, 0)
+    };
     sqlx::query("INSERT INTO user_lifecycle_audit_log(actor_id,target_id,action,reason,previous_status,new_status,outcome) VALUES($1,$2,$3,$4,$5::user_status,$6::user_status,$7)")
         .bind(actor).bind(target).bind(action.as_str()).bind(reason.as_str())
         .bind(&previous).bind(next).bind(if previous == next { "unchanged" } else { "changed" })
         .execute(connection).await.map_err(unavailable)?;
-    Ok(())
+    Ok(cancellations)
 }
 
 /// Permanently retires delegated and pending authority without erasing retained token history.
-async fn retire_authority(connection: &mut PgConnection, user: Uuid) -> Result<(), sqlx::Error> {
-    crate::oauth::tokens::revoke_user_authority(
+/// Returns cancelled verification and reset email counts for recording after commit.
+async fn retire_authority(
+    connection: &mut PgConnection,
+    user: Uuid,
+) -> Result<(u64, u64), sqlx::Error> {
+    let reset = crate::oauth::tokens::revoke_user_authority(
         connection,
         user,
         crate::oauth::tokens::UserRevocation::Suspension,
@@ -258,7 +270,8 @@ async fn retire_authority(connection: &mut PgConnection, user: Uuid) -> Result<(
             .execute(&mut *connection)
             .await?;
     }
-    crate::api::email::producer::retire_verification(connection, user).await
+    let verification = crate::api::email::producer::retire_verification(connection, user).await?;
+    Ok((verification, reset))
 }
 
 /// Keeps SQL/credential details out of both responses and diagnostic logging.

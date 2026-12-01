@@ -187,6 +187,9 @@ the signed artifacts.
 
 ### Fixed
 
+- Mail cancellation counters include pending jobs retired by verification,
+  password changes, recovery and account suspension after the transaction commits.
+
 - Password reset keeps a valid link usable when the account’s login budget is
   exhausted. The browser can retry after the rate-limit window.
 

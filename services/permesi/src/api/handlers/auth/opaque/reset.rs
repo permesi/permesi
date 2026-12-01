@@ -232,14 +232,9 @@ pub(crate) async fn finish(
             .map_err(|_| StatusCode::BAD_REQUEST)?;
     let record = ServerRegistration::finish(upload).serialize();
     let clear = clear_session_cookie(auth.config()).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    if !storage::finish(
-        &pool,
-        &hash,
-        &record,
-        auth.config().registration().timeout_ms,
-    )
-    .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    if !storage::finish(&pool, &hash, &record, auth.config())
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
     {
         return Err(StatusCode::BAD_REQUEST);
     }

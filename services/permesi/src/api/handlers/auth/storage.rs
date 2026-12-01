@@ -40,7 +40,8 @@ pub(super) enum SignupOutcome {
 /// Outcome of presenting a verification link.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum VerificationOutcome {
-    Activated,
+    /// Number of pending verification messages retired by the activation.
+    Activated(u64),
     /// Unknown, expired, consumed or retired link, or an account that is not pending.
     Invalid,
     /// A live link presented without the binding of the browser that registered the
@@ -205,7 +206,7 @@ async fn replace_pending_registration(
     .execute(&mut **tx)
     .await
     .context("failed to replace pending registration record")?;
-    let cancelled = crate::api::email::producer::cancel_verification(tx, user_id)
+    let cancelled = crate::api::email::producer::retire_verification(tx, user_id)
         .await
         .context("failed to retire verification authority")?;
     Ok(Some((user_id, cancelled)))
@@ -615,16 +616,17 @@ pub(super) async fn rotate_password_and_clear_sessions(
     tx.commit()
         .await
         .context("commit password rotation transaction")?;
-    Ok(changed)
+    Ok(changed.is_some())
 }
 
 /// Replaces the password and revokes sessions/proofs/refresh families on the caller's transaction.
 /// The caller holds the user lock and either recent full-session or live reset authority until commit.
+/// A changed account returns its pending reset cancellation count, including zero.
 pub(super) async fn rotate_password_and_clear_sessions_on(
     connection: &mut PgConnection,
     user_id: Uuid,
     opaque_record: &[u8],
-) -> Result<bool> {
+) -> Result<Option<u64>> {
     let query = "UPDATE users SET opaque_registration_record = $1, authorization_revision = uuidv4() WHERE id = $2";
     let span = tracing::info_span!(
         "db.query",
@@ -640,10 +642,10 @@ pub(super) async fn rotate_password_and_clear_sessions_on(
         .await
         .context("failed to update registration record")?;
     if result.rows_affected() == 0 {
-        return Ok(false);
+        return Ok(None);
     }
 
-    crate::oauth::tokens::revoke_user_authority(
+    let cancelled = crate::oauth::tokens::revoke_user_authority(
         &mut *connection,
         user_id,
         crate::oauth::tokens::UserRevocation::Password,
@@ -678,7 +680,7 @@ pub(super) async fn rotate_password_and_clear_sessions_on(
             .context("failed to revoke pending authentication authority")?;
     }
 
-    Ok(true)
+    Ok(Some(cancelled))
 }
 
 pub(super) async fn delete_full_session(pool: &PgPool, token_hash: &[u8]) -> Result<()> {
@@ -784,8 +786,8 @@ pub(super) async fn consume_verification_token(
     }
     sqlx::query("UPDATE users SET email_verified_at=clock_timestamp(),status='active' WHERE id=$1 AND status='pending_verification'")
         .bind(user).execute(&mut **tx).await?;
-    crate::api::email::producer::retire_verification(tx, user).await?;
-    Ok(VerificationOutcome::Activated)
+    let cancelled = crate::api::email::producer::retire_verification(tx, user).await?;
+    Ok(VerificationOutcome::Activated(cancelled))
 }
 
 /// Resolves only the rate-limit bucket before a transaction; activation revalidates identity under lock.

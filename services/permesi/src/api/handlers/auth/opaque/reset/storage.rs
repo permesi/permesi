@@ -12,7 +12,7 @@ use crate::api::{
         utils::{generate_verification_token, hash_verification_token},
     },
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -77,8 +77,9 @@ pub(super) async fn finish(
     pool: &PgPool,
     hash: &[u8],
     record: &[u8],
-    timeout: i64,
+    config: &AuthConfig,
 ) -> Result<bool> {
+    let timeout = config.registration().timeout_ms;
     bounded(timeout, async {
         let mut tx = operations::begin(pool, timeout).await?;
         let account: Option<(Uuid, Uuid)> = sqlx::query_as(
@@ -114,11 +115,11 @@ pub(super) async fn finish(
         {
             return Ok(false);
         }
-        ensure!(
-            rotate_password_and_clear_sessions_on(&mut tx, user, record).await?,
-            "reset identity unavailable"
-        );
+        let cancelled = rotate_password_and_clear_sessions_on(&mut tx, user, record)
+            .await?
+            .context("reset identity unavailable")?;
         tx.commit().await?;
+        config.record_cancelled(Purpose::PasswordReset, cancelled);
         Ok(true)
     })
     .await

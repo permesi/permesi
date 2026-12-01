@@ -61,6 +61,17 @@ pub struct ResetWindow {
 }
 
 impl AuthConfig {
+    /// Records purpose-specific retirements only after the owning transaction commits.
+    pub(crate) fn record_cancelled(
+        &self,
+        purpose: crate::api::email::payload::Purpose,
+        count: u64,
+    ) {
+        if let Some(metrics) = &self.email_metrics {
+            metrics.record(purpose, crate::api::email::metrics::Event::Cancelled, count);
+        }
+    }
+
     /// Build unit fixtures through the same parser used at service startup.
     #[cfg(test)]
     #[must_use]

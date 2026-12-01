@@ -303,18 +303,19 @@ pub(crate) enum UserRevocation {
 }
 
 /// Retires reset capabilities and refresh families on the caller's identity-locked transaction.
+/// Returns the pending reset emails cancelled, which callers count only after commit.
 pub(crate) async fn revoke_user_authority(
     connection: &mut sqlx::PgConnection,
     user: Uuid,
     cause: UserRevocation,
-) -> Result<(), sqlx::Error> {
+) -> Result<u64, sqlx::Error> {
     let reason = match cause {
         UserRevocation::Password => "password",
         UserRevocation::Recovery => "recovery",
         UserRevocation::Suspension => "suspension",
     };
-    crate::api::email::producer::retire_reset(connection, user).await?;
+    let cancelled = crate::api::email::producer::retire_reset(connection, user).await?;
     sqlx::query("UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE user_id=$1 AND revoked_at IS NULL")
         .bind(user).bind(reason).execute(connection).await?;
-    Ok(())
+    Ok(cancelled)
 }
