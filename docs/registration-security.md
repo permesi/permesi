@@ -142,7 +142,11 @@ default relay and no delivery mode to switch.
 The lease must exceed the send deadline plus two database phase budgets
 (`--auth-registration-timeout-ms`) plus one second. The first replica to start fixes
 the two caps in PostgreSQL; a replica configured with different values refuses to
-start, so set them identically everywhere. The worker flags (poll interval, batch
+start, so set them identically everywhere. Each pending or terminal message occupies
+a retained slot until purge, normally seven days after it becomes terminal. At the
+default cap, even a healthy relay can exhaust admission after 20,000 messages in
+that window. Monitor `permesi_email_retained_depth` against
+`permesi_email_retained_capacity` as well as pending depth. The worker flags (poll interval, batch
 size, backoff) are listed in the [service README](../services/permesi/README.md#email-outbox-worker-flags).
 
 Normal QA uses owned local fixtures. The separately authorized
@@ -199,6 +203,11 @@ clock that the link is still live, submits the stored message, and records the
 result with a compare-and-set on its own live lease. No lock or pooled connection
 is held during SMTP. A late result from a stale worker cannot overwrite a newer
 claim, and a crashed worker's lease expires so another replica takes the row.
+
+The worker reuses one healthy relay connection per replica. If an idle socket loses
+its first MAIL reply or reports 421, the worker opens one replacement within the same
+submission deadline. Once MAIL is confirmed, a transport failure goes through durable
+settlement. A disconnect after DATA can leave relay acceptance unknown.
 
 Retryable failures move the due time with exponential backoff and jitter. Each retry
 reuses the original one-time token, expiry and Message-ID until the capability expires,

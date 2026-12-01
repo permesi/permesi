@@ -148,6 +148,47 @@ async fn expired_lease_recovers_after_one_hundred_attempts_then_erases_authority
     );
     Ok(())
 }
+/// A fully acknowledged queue can still exhaust admission until retained rows are purged.
+#[tokio::test]
+async fn queue_metrics_expose_retained_admission_pressure() -> Result<()> {
+    let (_pg, pool) = database().await?;
+    sqlx::query("UPDATE email_outbox_policy SET pending_cap=1,retained_cap=1")
+        .execute(&pool)
+        .await?;
+    enqueue(&pool).await?;
+    sqlx::query("UPDATE email_outbox SET status='sent',outcome='smtp_accepted'")
+        .execute(&pool)
+        .await?;
+    let metrics = Arc::new(EmailMetrics::default());
+    let stop = CancellationToken::new();
+    let monitor = metrics.monitor(&pool, &stop);
+    let inspect = async {
+        loop {
+            let samples = metric_samples(&metrics).await?;
+            if metric_sample(&samples, "permesi_email_queue_snapshot_stale")? == "0" {
+                assert_eq!(metric_sample(&samples, "permesi_email_pending_depth")?, "0");
+                assert_eq!(
+                    metric_sample(&samples, "permesi_email_retained_depth")?,
+                    "1"
+                );
+                assert_eq!(
+                    metric_sample(&samples, "permesi_email_retained_capacity")?,
+                    "1"
+                );
+                return anyhow::Ok(());
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    let (_, result) = tokio::join!(monitor, async {
+        let checked = tokio::time::timeout(Duration::from_secs(3), inspect).await;
+        stop.cancel();
+        checked
+    });
+    result??;
+    Ok(())
+}
+
 /// Lost authority never becomes sendable, even with a valid lease and a different live sibling verifier.
 #[tokio::test]
 async fn only_exact_live_verifier_and_current_identity_authorize_delivery() -> Result<()> {

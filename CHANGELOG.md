@@ -187,6 +187,14 @@ the signed artifacts.
 
 ### Fixed
 
+- Permanent SMTP recipient and content rejections retire the affected job and release its
+  pending slot. Reapply the sealed schema before rolling out new workers. TLS and
+  authentication failures have separate metrics, and startup rejects an empty custom CA.
+- Retained-depth and capacity gauges expose admission pressure from completed jobs
+  awaiting purge, even when no messages are pending.
+- The local Mailpit recipes verify the owning checkout and capture settings before
+  reusing or removing a container. Browser CI installs the watcher used by both services.
+
 - Mail cancellation counters include pending jobs retired by verification,
   password changes, recovery and account suspension after the transaction commits.
 

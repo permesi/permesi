@@ -153,6 +153,7 @@ links, job ids or provider text:
   real attempt, `healthy` after an accepted submission, `degraded` after a transient,
   rejected, ambiguous or operational result. It is not a network probe.
 - `worker_heartbeat_timestamp_seconds` advances on every worker pass, idle or not.
+- `retained_depth` and `retained_capacity` show shared slot usage and its limit, including terminal jobs awaiting purge.
 - `pending_depth`, `oldest_pending_seconds`, `live_leases`, `expired_leases` and
   `queue_snapshot_stale` describe the shared table. PostgreSQL is sampled every 15
   seconds within a short budget; when a sample is missing or old the gauges are omitted

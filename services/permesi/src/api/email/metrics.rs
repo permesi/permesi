@@ -152,6 +152,8 @@ struct Series {
 
 #[derive(Clone, Copy)]
 struct Queue {
+    retained: i64,
+    retained_capacity: i32,
     pending: i64,
     oldest: f64,
     live_leases: i64,
@@ -332,6 +334,8 @@ impl EmailMetrics {
         let fresh = (*self.queue.borrow()).filter(|(at, _)| at.elapsed() < PERIOD + BUDGET);
         gauge(out, "queue_snapshot_stale", u8::from(fresh.is_none()))?;
         if let Some((_, q)) = fresh {
+            gauge(out, "retained_depth", q.retained)?;
+            gauge(out, "retained_capacity", q.retained_capacity)?;
             gauge(out, "pending_depth", q.pending)?;
             gauge(out, "oldest_pending_seconds", q.oldest)?;
             gauge(out, "live_leases", q.live_leases)?;
@@ -346,7 +350,9 @@ async fn read_queue(pool: &PgPool) -> anyhow::Result<Queue> {
     let mut tx =
         crate::api::handlers::auth::operations::begin(pool, i64::try_from(BUDGET_MS)?).await?;
     let row = sqlx::query(
-        "SELECT count(*) AS pending,
+        "SELECT (SELECT count(*) FROM public.email_outbox) AS retained,
+         (SELECT retained_cap FROM public.email_outbox_policy WHERE singleton) AS retained_capacity,
+         count(*) AS pending,
          CASE WHEN isfinite(min(created_at)) IS FALSE THEN NULL
               ELSE greatest(0, extract(epoch FROM statement_timestamp() - min(created_at)))::float8 END AS oldest,
          count(*) FILTER (WHERE claim_expires_at > statement_timestamp()) AS live_leases,
@@ -357,6 +363,8 @@ async fn read_queue(pool: &PgPool) -> anyhow::Result<Queue> {
     .await?;
     tx.commit().await?;
     Ok(Queue {
+        retained: row.try_get("retained")?,
+        retained_capacity: row.try_get("retained_capacity")?,
         pending: row.try_get("pending")?,
         oldest: row.try_get("oldest")?,
         live_leases: row.try_get("live_leases")?,
