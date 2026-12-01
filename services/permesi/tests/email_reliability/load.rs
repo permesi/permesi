@@ -119,8 +119,12 @@ async fn backlog_recovery_under_load() -> Result<()> {
         if mode == Mode::Compare { PAIRS } else { 0 },
     );
     if !failed.is_empty() {
-        eprintln!("Recovery relay counts: {}", report["recovery"]["relays"]);
-        eprintln!("Recovery observers: {}", report["recovery"]["observers"]);
+        if let Some(counts) = report.pointer("/recovery/relays") {
+            eprintln!("Recovery relay counts: {counts}");
+        }
+        if let Some(observations) = report.pointer("/recovery/observers") {
+            eprintln!("Recovery observers: {observations}");
+        }
         bail!("Load gates failed: {}", failed.join(", "));
     }
     Ok(())
