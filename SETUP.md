@@ -2,11 +2,19 @@
 
 This guide describes how to set up the Permesi IAM stack. It remains agnostic of your specific orchestration (systemd, Podman, Kubernetes) and focuses on the core requirements: **Postgres 19** and **OpenBao**. For architecture, security policies, and feature guides, see the [Documentation Index](docs/README.md).
 
+Use a disposable environment while the deployment is being prototyped. For local
+development, [`just start`](README.md#quick-start-full-local-stack) provisions
+PostgreSQL and generates the two database owner passwords automatically.
+
 ## 1. Prerequisites
 
 - **Postgres 19**: The primary data store.
 - **OpenBao**: Used for secret storage and cryptographic operations (Transit engine).
 - **OpenTofu** (1.11 or later; 1.13 is tested): Required to provision and configure the OpenBao instance.
+- **SMTP relay.** Permesi requires SMTP configuration for verification mail. The
+  local stack uses Mailpit. For other environments, use a relay with verified
+  TLS and provision the outbox key ring in OpenBao. See [registration and
+  delivery setup](docs/registration-security.md).
 - **Container Runtime**: Podman, to run the pre-built service images.
 - **Web Server**: (Nginx, HAProxy, or similar) To serve the static frontend assets.
 
@@ -14,7 +22,7 @@ This guide describes how to set up the Permesi IAM stack. It remains agnostic of
 
 ## 2. Artifacts & Images
 
-Permesi provides production-ready artifacts for every release. You do not need to compile code.
+Permesi publishes container images and build artifacts for testing deployments.
 
 - **Genesis Service**: `ghcr.io/permesi/genesis` ([Package Info](https://github.com/orgs/permesi/packages/container/package/genesis))
 - **Permesi Service**: `ghcr.io/permesi/permesi` ([Package Info](https://github.com/orgs/permesi/packages/container/package/permesi))
@@ -83,8 +91,19 @@ PostgreSQL 19 warns at login when a role's password expires within `password_exp
 
     The snippet switches tracing off before it touches a secret and unsets `ADMIN_PW` before reading it, so neither a traced shell nor an exported variable of that name can expose or pass on the administrator password. It also clears every inherited `PG*` variable first, because libpq prefers an ambient `PGPASSWORD`, service file, host or SSL setting over the passfile and the `verify-full` check. It escapes `:` and `\` in each passfile field and rejects an empty field or one containing a carriage return or line feed. Any failure exits the subshell nonzero, prints `bootstrap FAILED` with that status and leaves the last command failing. The status is read after the subshell, not through `&&`, because `set -e` is ignored inside a subshell that is part of an `&&` list. The SQL itself rejects a missing, empty, equal or placeholder owner password before it changes anything. The bootstrap creates what's missing, never drops a database or role, and refuses an unsupported existing layout instead of migrating it. A rerun against the same cluster needs the original owner values and doesn't rotate them. This is the procedure for a fresh cluster: once OpenBao has rotated its root credentials (`rotate-root`, see section 4) it owns those passwords, and changing or recovering the credentials of an existing production cluster is a separate, reviewed operation that this guide doesn't cover. The administrator commands in the steps below prompt for the administrator password themselves.
 
-2.  **Connectivity**: Ensure the services can reach the DB via a standard DSN:
-    `postgres://<user>:<pass>@<host>:<port>/permesi`
+2.  **Connectivity.** Configure each service with a URL for its database.
+    OpenBao supplies the runtime login, so leave the username and password
+    out of the URL. Use verified TLS for remote PostgreSQL, as in this example.
+
+    ```text
+    postgres://db.internal:5432/permesi?sslmode=verify-full&sslrootcert=/etc/permesi/db-ca.pem
+    ```
+
+    Use the `genesis` database in the Genesis URL. Supported query parameters
+    include `sslmode`, `sslrootcert`, `sslcert`, `sslkey`, `host`, `hostaddr`,
+    `port`, `dbname`, `application_name`, `options` and
+    `statement-cache-capacity`. The services reject `connect_timeout`, `user`
+    and `password` in the query.
 
 3.  **Load pg_cron jobs** (see the pg_cron setup section below):
 

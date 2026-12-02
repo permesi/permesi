@@ -48,8 +48,9 @@ full before a first contribution:
   docs for non-obvious invariants, and the relevant guide under `docs/`.
 - **Regenerate the contract.** After changing an endpoint, run `just openapi`
   and commit the updated `docs/openapi/*.json`. Schema changes go in `db/sql/`.
-- **Record what users need to know.** Add an entry to [CHANGELOG.md](CHANGELOG.md)
-  for anything an operator, integrator or contributor has to know about.
+- **Keep setup instructions current.** Document changes to prerequisites,
+  configuration and startup in the guide someone will follow to run the
+  prototype. Keep examples aligned with the current code.
 
 ## Checks before you submit
 
@@ -122,7 +123,8 @@ locally with `python3 .github/actions/ensure-container-runtime/test_runtime.py`.
 
 ## Releasing
 
-This section is for maintainers. Work lands on `sandbox`; when its CI run is
+Use this procedure once the prototype is ready for a public release.
+Work lands on `sandbox`; when its CI run is
 green it is fast-forwarded into `develop`, and `just release` releases from
 `develop`. The release rule is that the commit released is exactly the commit CI
 tested, and the workflow changes nothing in the repository:
@@ -131,10 +133,9 @@ tested, and the workflow changes nothing in the repository:
    their choice (`cargo set-version --workspace --bump patch`, or `gbump`) in
    `Cargo.toml` and `Cargo.lock`, and sets `info.version` in
    `docs/openapi/permesi.json` and `docs/openapi/genesis.json` to the same value
-   (`just openapi` regenerates them). The same commit gives the release its
-   section in `CHANGELOG.md`: the version heading with the release date and the
-   link at the foot of the file. The reviewer checks that the bump is present and
-   complete.
+   (`just openapi` regenerates them). When 0.7.0 is ready to release, create
+   `CHANGELOG.md` in that commit with a short summary of what users can do and
+   what they need to run it. The reviewer checks that the bump is complete.
 2. Verify that `cargo audit --deny unsound --deny yanked` passes.
 3. Merge `sandbox` into `develop` as a fast-forward and push. `CI OK` is a check
    on the commit, so the CI run that passed on `sandbox` already counts for the

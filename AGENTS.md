@@ -130,7 +130,7 @@ Container builds (local):
 - Report passed, failed, skipped, and blocked checks separately. For CI changes, confirm the required checks still run on pull requests.
 - For read-only audits, run builds and fixtures in a disposable checkout at the audited commit.
 - Keep diffs minimal; update docs when behavior or endpoints change.
-- Record changes an operator, integrator or contributor has to know about in `CHANGELOG.md`, in the section of the version being prepared: anything breaking under **Breaking**, then Added, Changed, Fixed or Security. Describe the effect, not the commit; internal refactors and test-only changes do not need an entry.
+- During prototyping, document the current requirements and behavior in the relevant guide. Maintainers will add the changelog when preparing 0.7.0.
 
 ## Security & Configuration Tips
 - Never commit secrets or tokens; keep PASERK/telemetry credentials in env vars or your secret manager.

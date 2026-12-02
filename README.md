@@ -2,6 +2,9 @@
 
 Identity and Access Management (IAM) and OpenID Connect (OIDC) provider.
 
+Permesi is a prototype. APIs, configuration, and database schemas can change
+as the design evolves. Use the local stack or a disposable deployment for testing.
+
 [![Test & Build](https://github.com/permesi/permesi/actions/workflows/build.yml/badge.svg)](https://github.com/permesi/permesi/actions/workflows/build.yml)
 [![Security Audit](https://github.com/permesi/permesi/actions/workflows/security-audit.yml/badge.svg)](https://github.com/permesi/permesi/actions/workflows/security-audit.yml)
 [![codecov](https://codecov.io/gh/permesi/permesi/graph/badge.svg?token=ODC4S2YHPF)](https://codecov.io/gh/permesi/permesi)
@@ -186,5 +189,4 @@ Frontend configuration (`PERMESI_API_BASE_URL`, `PERMESI_TOKEN_BASE_URL`, `PERME
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Development workflow, test gates, commit rules, and release process.
 - [AGENTS.md](AGENTS.md) — Mandatory coding, documentation, and security invariants.
 - [AI_POLICY.md](AI_POLICY.md) — Policy on AI-assisted contributions and human accountability.
-- [CHANGELOG.md](CHANGELOG.md) — Release history.
 - [Security Policy](.github/SECURITY.md) — Private vulnerability reporting procedure.

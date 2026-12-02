@@ -7,7 +7,6 @@ This directory holds the engineering, security, protocol, and operational docume
 - [Project Overview & Quick Start](../README.md) — Local development stack (`just start`), remote VM workflow, workspace layout, and common commands.
 - [Setup & Deployment Guide](../SETUP.md) — Production prerequisites (PostgreSQL 19 and OpenBao 2.7), database bootstrap, OpenTofu provisioning, systemd/Quadlet deployment, and initial operator bootstrap.
 - [Contributing Guide](../CONTRIBUTING.md) — Development workflow, required checks (`just test`, native/WASM Clippy, OpenAPI drift), commit rules, and release process.
-- [Changelog](../CHANGELOG.md) — Release history and operator-facing changes.
 - [Roadmap & Open Findings](../TODO.md) — Planned milestones and tracked security/engineering follow-ups.
 
 ## Architecture & Data Model
