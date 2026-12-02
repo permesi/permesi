@@ -11,7 +11,7 @@
       "name": "BSD-3-Clause",
       "identifier": "BSD-3-Clause"
     },
-    "version": "0.6.1"
+    "version": "0.6.2"
   },
   "paths": {
     "/.well-known/openid-configuration": {
@@ -1592,7 +1592,7 @@
         },
         "responses": {
           "200": {
-            "description": "Admin token issued.",
+            "description": "The session is elevated until `expires_at`. Cache-Control: no-store.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1612,7 +1612,7 @@
             }
           },
           "401": {
-            "description": "Missing or invalid session.",
+            "description": "Missing or invalid session, including one that ended during the request, or an OpenBao token that OpenBao rejects.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1622,7 +1622,17 @@
             }
           },
           "403": {
-            "description": "Not an operator.",
+            "description": "Not an operator, the OpenBao token lacks the policy or has no remaining lifetime, or the session or designation stopped qualifying during the request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1632,7 +1642,17 @@
             }
           },
           "429": {
-            "description": "Rate limited.",
+            "description": "Rate limited or in cooldown; also answered when the attempt log cannot be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "OpenBao answered the token lookup with an invalid response.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1642,7 +1662,7 @@
             }
           },
           "503": {
-            "description": "OpenBao unavailable.",
+            "description": "OpenBao or authentication storage unavailable. No elevation is recorded unless the failure was the loss of the commit's acknowledgement; the attempt reserved before the failure still counts toward the limits.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1662,7 +1682,7 @@
         "operationId": "admin_infra",
         "responses": {
           "200": {
-            "description": "Detailed infrastructure status.",
+            "description": "Detailed infrastructure status. Cache-Control: no-store.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1672,7 +1692,7 @@
             }
           },
           "401": {
-            "description": "Missing or invalid admin token.",
+            "description": "Missing, expired or limited session, or inactive account.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1682,7 +1702,17 @@
             }
           },
           "403": {
-            "description": "Inactive account, disabled operator, or stale designation revision.",
+            "description": "The session holds no current elevation: never elevated, expired, disabled operator, or stale designation revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authorization storage unavailable; the read is refused.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2374,6 +2404,245 @@
           },
           "503": {
             "description": "Authentication storage unavailable; no exchange is issued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/opaque/password-reset/finish": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Consume mailbox proof to rotate the stored registration; clear, but never create, a browser session.",
+        "operationId": "finish",
+        "parameters": [
+          {
+            "name": "X-Permesi-Zero-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordResetFinish"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Password reset"
+          },
+          "400": {
+            "description": "Invalid request or authority",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admission required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/opaque/password-reset/request": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Accept a request opaquely; only a verified active account can produce mail, to its stored address.",
+        "operationId": "request",
+        "parameters": [
+          {
+            "name": "X-Permesi-Zero-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordResetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Request accepted"
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admission required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/opaque/password-reset/start": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Disclose the canonical registration identifier only to a current verifier with remaining OPRF budget.",
+        "operationId": "start",
+        "parameters": [
+          {
+            "name": "X-Permesi-Zero-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordResetStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Registration started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordResetRegistration"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or authority",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admission required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -8289,16 +8558,14 @@
       },
       "AdminElevateResponse": {
         "type": "object",
+        "description": "The elevation is held server-side against the session; nothing here is a credential.",
         "required": [
-          "admin_token",
           "expires_at"
         ],
         "properties": {
-          "admin_token": {
-            "type": "string"
-          },
           "expires_at": {
-            "type": "string"
+            "type": "string",
+            "description": "When the session's elevation ends (RFC 3339, UTC, to the microsecond)."
           }
         }
       },
@@ -9507,6 +9774,65 @@
           }
         }
       },
+      "PasswordResetFinish": {
+        "type": "object",
+        "required": [
+          "token",
+          "registration_record"
+        ],
+        "properties": {
+          "registration_record": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PasswordResetRegistration": {
+        "type": "object",
+        "required": [
+          "registration_response",
+          "client_identifier"
+        ],
+        "properties": {
+          "client_identifier": {
+            "type": "string"
+          },
+          "registration_response": {
+            "type": "string"
+          }
+        }
+      },
+      "PasswordResetRequest": {
+        "type": "object",
+        "required": [
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PasswordResetStart": {
+        "type": "object",
+        "required": [
+          "token",
+          "registration_request"
+        ],
+        "properties": {
+          "registration_request": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "PatchClientRequest": {
         "type": "object",
         "properties": {
@@ -9545,12 +9871,20 @@
         ],
         "properties": {
           "operator_count": {
-            "type": "integer",
-            "format": "int64"
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Operator designations, enabled or not; `null` when the count could not be read."
           },
           "recent_attempts_count": {
-            "type": "integer",
-            "format": "int64"
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bootstrap and elevation attempts in the last hour; `null` when unreadable."
           }
         }
       },
