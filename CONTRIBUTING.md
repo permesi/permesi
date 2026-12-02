@@ -130,13 +130,14 @@ green it is fast-forwarded into `develop`, and `just release` releases from
 `develop`. The release rule is that the commit released is exactly the commit CI
 tested, and the workflow changes nothing in the repository:
 
-1. As the last commit of the work, the operator bumps the version with a tool of
-   their choice (`cargo set-version --workspace --bump patch`, or `gbump`) in
-   `Cargo.toml` and `Cargo.lock`, and sets `info.version` in
-   `docs/openapi/permesi.json` and `docs/openapi/genesis.json` to the same value
-   (`just openapi` regenerates them). When 0.7.0 is ready to release, create
-   `CHANGELOG.md` in that commit with a short summary of what users can do and
-   what they need to run it. The reviewer checks that the bump is complete.
+1. On a clean `sandbox`, run `just bump` for a patch release. Use
+   `just bump-minor` or `just bump-major` for the corresponding version
+   change. The recipes use Cargo Edit (`cargo set-version`), check the
+   candidate tag, and regenerate and verify both OpenAPI specs. They
+   create one signed local commit with the version files. Dependency
+   refreshes use a separate `cargo update` commit. When 0.7.0 is ready,
+   prepare the short changelog before running the bump. Push the bump
+   commit to `sandbox` and wait for CI on that exact commit.
 2. Verify that `cargo audit --deny unsound --deny yanked` passes.
 3. Merge `sandbox` into `develop` as a fast-forward and push. `CI OK` is a check
    on the commit, so the CI run that passed on `sandbox` already counts for the

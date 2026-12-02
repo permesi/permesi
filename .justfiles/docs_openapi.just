@@ -24,8 +24,8 @@ openapi-check:
 
 openapi-permesi:
   mkdir -p docs/openapi
-  cargo run -p permesi --bin permesi-openapi > docs/openapi/permesi.json
+  cargo run --locked -p permesi --bin permesi-openapi > docs/openapi/permesi.json
 
 openapi-genesis:
   mkdir -p docs/openapi
-  cargo run -p genesis --bin genesis-openapi > docs/openapi/genesis.json
+  cargo run --locked -p genesis --bin genesis-openapi > docs/openapi/genesis.json
