@@ -1,10 +1,32 @@
 # Setup & Deployment Guide
 
-This guide describes how to set up the Permesi IAM stack. It remains agnostic of your specific orchestration (systemd, Podman, Kubernetes) and focuses on the core requirements: **Postgres 19** and **OpenBao**. For architecture, security policies, and feature guides, see the [Documentation Index](docs/README.md).
+Use [`just start`](README.md#quick-start-full-local-stack) for local development.
+This guide describes a fresh deployment rehearsal with matching application
+images, PostgreSQL 19, and OpenBao. For Kubernetes, use the
+[Helm candidate procedure](https://github.com/permesi/permesi-helm/blob/sandbox/docs/install-guide.md#qualifying-candidate-application-images).
 
-Use a disposable environment while the deployment is being prototyped. For local
-development, [`just start`](README.md#quick-start-full-local-stack) provisions
-PostgreSQL and generates the two database owner passwords automatically.
+1. Provision an empty PostgreSQL cluster, OpenBao, an SMTP relay, and HTTPS
+   origins for the services and browser.
+2. Run [`00_init.sql`](#3-database-configuration-postgres-19) with two distinct
+   owner passwords. It creates the schemas and verifies grants. The services
+   expect that schema to exist when they start. They do not run migrations.
+   For an incompatible prototype schema, initialize a fresh database.
+   [Create the frontend’s Genesis client](#register-the-frontend-with-genesis)
+   while the bootstrap owner credentials are available.
+3. [Provision OpenBao](#4-openbao-configuration-opentofu) with OpenTofu. It needs
+   the database roles from the previous step.
+   [Initialize admission authority](#initialize-admission-authority) and [provision the mail key ring](#c2-provision-the-mail-records) before
+   starting the services.
+4. Configure and start Genesis, Permesi, and the web console from the same
+   application revision. Use the [service settings](#5-service-configuration)
+   and [frontend guide](#6-frontend-deployment) for URLs and TLS. Check
+   `/ready` on the HTTPS origin of each service before testing signup.
+5. Verify a signup, then
+   [claim the first operator](#7-initial-platform-bootstrap) from that account.
+
+![Fresh deployment from dependencies through the first operator](docs/diagrams/fresh-install.svg)
+
+[Diagram source](docs/diagrams/fresh-install.d2)
 
 ## 1. Prerequisites
 
@@ -89,7 +111,14 @@ PostgreSQL 19 warns at login when a role's password expires within `password_exp
     status=$?; [ "$status" -eq 0 ] && echo 'bootstrap finished' || { echo "bootstrap FAILED with status $status, see the error above" >&2; false; }
     ```
 
-    The snippet switches tracing off before it touches a secret and unsets `ADMIN_PW` before reading it, so neither a traced shell nor an exported variable of that name can expose or pass on the administrator password. It also clears every inherited `PG*` variable first, because libpq prefers an ambient `PGPASSWORD`, service file, host or SSL setting over the passfile and the `verify-full` check. It escapes `:` and `\` in each passfile field and rejects an empty field or one containing a carriage return or line feed. Any failure exits the subshell nonzero, prints `bootstrap FAILED` with that status and leaves the last command failing. The status is read after the subshell, not through `&&`, because `set -e` is ignored inside a subshell that is part of an `&&` list. The SQL itself rejects a missing, empty, equal or placeholder owner password before it changes anything. The bootstrap creates what's missing, never drops a database or role, and refuses an unsupported existing layout instead of migrating it. A rerun against the same cluster needs the original owner values and doesn't rotate them. This is the procedure for a fresh cluster: once OpenBao has rotated its root credentials (`rotate-root`, see section 4) it owns those passwords, and changing or recovering the credentials of an existing production cluster is a separate, reviewed operation that this guide doesn't cover. The administrator commands in the steps below prompt for the administrator password themselves.
+    The snippet keeps shell tracing off, clears inherited PostgreSQL connection
+    settings, and deletes the temporary passfile when the subshell exits. It
+    returns a nonzero status on failure.
+
+    The SQL creates missing databases and roles and rejects an unsupported
+    layout. Reapplying the bootstrap requires the current owner credentials
+    and does not rotate them. If OpenBao rotated those credentials after the
+    first apply, follow your credential recovery procedure before rerunning.
 
 2.  **Connectivity.** Configure each service with a URL for its database.
     OpenBao supplies the runtime login, so leave the username and password
@@ -127,6 +156,24 @@ PostgreSQL 19 warns at login when a role's password expires within `password_exp
     ```
 
     These reads are safe in production; they only request short-lived credentials.
+
+### Register the frontend with Genesis
+
+For the first install, run this immediately after the bootstrap `psql`
+command inside the same subshell. It connects as the Genesis owner using the
+temporary passfile and verified TLS settings.
+
+```bash
+psql -X --no-password -v ON_ERROR_STOP=1 -U openbao_genesis -d genesis <<'SQL'
+INSERT INTO public.clients (name, is_reserved)
+VALUES ('Permesi web', false)
+RETURNING uuid;
+SQL
+```
+
+Run the insert once per frontend. Set `PERMESI_CLIENT_ID` to the returned UUID
+when building the frontend and reuse it for later builds. The disposable local
+stack configures its own test client.
 
 ### pg_cron setup (one-time)
 
@@ -266,9 +313,10 @@ Repeat with the Genesis bootstrap certificate and the `genesis-agent` role.
 
 ### OpenBao Agent sidecar (cert auth)
 
-Use OpenBao Agent as a sidecar to authenticate via cert auth and render templates. This removes the
-need for a local proxy and lets you generate TLS material from a single config. The minimal agent
-configs in `openbao/contrib/opentofu/README.md` already include cert-auth and TLS templates.
+Use OpenBao Agent to authenticate with a client certificate, proxy requests
+through a local socket, and render the service TLS material. The [OpenTofu
+examples](openbao/contrib/opentofu/README.md) include certificate authentication
+and TLS templates.
 
 Keep the agent running continuously so it can renew the cert-auth token and re-issue TLS
 certificates before the 24h TTL expires. If the agent stops long enough for the runtime certs or
@@ -281,98 +329,19 @@ Run the agent as a long-lived service so it can renew tokens and rotate certific
 bao agent -config=/etc/openbao/agent.hcl
 ```
 
-### Quadlet example (systemd)
+### Initialize admission authority
 
-Below is a tuned Quadlet setup that assumes OpenBao Agent writes TLS material under `/run/permesi`
-and `/run/genesis`.
+Before starting the services, initialize the core OpenBao KV record using
+`scripts/admission-authority initialize 1` with the bootstrap operator identity
+for a fresh Transit key. Set `GENESIS_ADMISSION_SIGNING_VERSION=1` so Genesis
+signs with the version Permesi approves. The local provisioning recipe performs
+this step automatically.
 
-`/root/permesi.env` (static, long-lived values; required values shown first):
-```
-PERMESI_DSN=postgres://postgres@localhost:5432/permesi
-PERMESI_OPENBAO_URL=https://openbao.example.com:8200
-PERMESI_ADMISSION_ISS=https://genesis.permesi.localhost
-PERMESI_ADMISSION_AUD=permesi
-PERMESI_FRONTEND_BASE_URL=https://permesi.example.com
-```
-The admission and frontend settings are optional but recommended for typical deployments.
-For reference: Issuer (`ISS`) identifies the token issuer, and audience (`AUD`) is the expected
-intended recipient of the token.
+### Manual OpenBao commands (reference)
 
-`/root/genesis.env` (static, long-lived values; required values shown first):
-```
-GENESIS_DSN=postgres://postgres@localhost:5432/genesis
-GENESIS_OPENBAO_URL=https://openbao.example.com:8200
-```
-
-Both services require OpenBao-issued TLS material and must trust a single OpenBao PKI CA shared by the services. Defaults are:
-`/run/permesi/tls.bundle.pem` and `/run/genesis/tls.bundle.pem`.
-Override paths with:
-`PERMESI_TLS_PEM_BUNDLE` and `GENESIS_TLS_PEM_BUNDLE`.
-Before enabling admission, initialize its authority in the core KV mount using
-`scripts/admission-authority initialize 1` with the bootstrap operator identity for a fresh key. For an existing install, initialize with its active Transit version and set the same `GENESIS_ADMISSION_SIGNING_VERSION`.
-The local OpenBao recipe performs the initial create with compare-and-set.
-
-Genesis serves public zero-token endpoints used by the frontend, and it is expected to sit
-behind Cloudflare or HAProxy for scale and edge protection.
-
-Quadlet unit (`permesi.container`):
-```
-[Unit]
-Description=permesi
-After=network.target
-Wants=network.target
-Requires=openbao.service
-Requires=openbao-agent-permesi.service
-
-[Container]
-Image=ghcr.io/permesi/permesi:latest
-Network=host
-AutoUpdate=registry
-EnvironmentFile=/root/permesi.env
-
-[Service]
-Restart=always
-
-[Install]
-WantedBy=default.target
-```
-
-Quadlet unit (`genesis.container`):
-```
-[Unit]
-Description=genesis
-After=network.target
-Wants=network.target
-Requires=openbao.service
-Requires=openbao-agent-genesis.service
-
-[Container]
-Image=ghcr.io/permesi/genesis:latest
-Network=host
-AutoUpdate=registry
-EnvironmentFile=/root/genesis.env
-
-[Service]
-Restart=always
-
-[Install]
-WantedBy=default.target
-```
-
-Notes:
-- Keep `/root/permesi.env` and `/root/genesis.env` owned by root with `0600` permissions.
-- **Agent Mode**: Set `PERMESI_OPENBAO_URL` to a socket path (e.g., `/run/openbao/proxy.sock`). AppRole credentials (`OPENBAO_ROLE_ID`, etc.) are not needed. Ensure OpenBao Agent is configured with `use_auto_auth_token = true` in its `api_proxy` stanza. This is the preferred mode as it avoids writing secrets to disk.
-- **TCP Mode**: If using AppRole without an Agent, ensure `OPENBAO_ROLE_ID` and `OPENBAO_SECRET_ID` (or `OPENBAO_WRAPPED_TOKEN`) are provided in the environment files.
-
-
-### Manual Configuration Recipe (Reference)
-
-If you cannot use OpenTofu, this section gives the manual steps for the mounts, Transit
-keys, KV secrets, policies and certificate login roles. Run every command from the
-repository root. It is not a complete replacement for the module: the PKI hierarchy and
-roles, the AppRole roles, the database engine and the Genesis rate-limit quotas are
-described only in section F, by the settings that matter for security, and have to be
-created from the module's files.
+The commands below document individual OpenBao resources. For a fresh install,
+use the OpenTofu procedure above. The manual commands omit resources listed in
+section F, including the PKI hierarchy, database engine and quotas.
 
 ### A. Enable Secret Engines and Auth Methods
 ```bash
@@ -520,9 +489,10 @@ Both services are configured via environment variables.
 
 ### Common OpenBao Variables
 Each service reads its own copy of these, prefixed with `PERMESI_` or `GENESIS_` (for example `PERMESI_OPENBAO_URL`). Unprefixed names are not read.
-- `<PREFIX>_OPENBAO_URL`: The OpenBao API endpoint. Supports two modes:
-  - **TCP**: `https://openbao.internal:8200` (requires a RoleID and a SecretID or wrapped token).
+- `<PREFIX>_OPENBAO_URL`: The OpenBao API endpoint. Selects the transport and authentication method:
+  - **TCP with AppRole**: `https://openbao.internal:8200` with a RoleID and a SecretID or wrapped token. This is the default for TCP.
   - **Agent**: `/run/openbao/proxy.sock` or `unix:///run/openbao/proxy.sock` (Recommended; requires OpenBao Agent with `api_proxy`).
+- **Native Kubernetes login (opt-in).** Use an HTTPS OpenBao origin, set `<PREFIX>_OPENBAO_AUTH_METHOD=kubernetes` and `<PREFIX>_OPENBAO_KUBERNETES_ROLE`, and mount a projected service-account token. Omit AppRole credentials. See the [OpenBao Kubernetes guide](openbao/README.md#native-kubernetes-authentication).
 - `<PREFIX>_OPENBAO_WRAPPED_TOKEN`: A short-lived wrapped token provided by OpenBao Agent (TCP mode only).
 - `<PREFIX>_OPENBAO_ROLE_ID`: AppRole RoleID (TCP mode only).
 - `<PREFIX>_OPENBAO_SECRET_ID`: AppRole SecretID (TCP mode only).
@@ -609,7 +579,7 @@ For the first two paths, expect status `308` and a `Location` that points at the
 
 Use matching application images, canonical SQL and the durable-SMTP
 `permesi-helm` chart. The published 0.6.1 image and SQL pins predate this
-contract. For unpublished builds, prepare a candidate fixture from the exact
+contract. Treat those artifacts as prototype snapshots. For unpublished builds, prepare a candidate fixture from the exact
 application commit and all three locally built image digests. The chart
 repository documents the [candidate procedure](https://github.com/permesi/permesi-helm/blob/sandbox/docs/install-guide.md#qualifying-candidate-application-images).
 
@@ -633,14 +603,14 @@ describes the deployment values.
 
 ## 7. Initial Platform Bootstrap
 
-Once the services are running:
+Once the services are ready, sign up with the configured frontend and verify the email. Then sign in with that account.
 
 1.  **Generate Operator Token**: Create a short-lived OpenBao token with the `permesi-operators` policy:
     ```bash
-    bao token create -policy=permesi-operators -period=24h
+    bao token create -policy=permesi-operators -ttl=10m
     ```
 2.  **Claim Admin**:
     - Visit `https://your-domain.com/console/admin/claim`.
     - Provide the OpenBao token.
-    - This process will promote your user account to a **Platform Operator**.
+    - While bootstrap is open, this claims the first **Platform Operator** for your signed-in account.
 3.  **Elevate**: Whenever you need to perform sensitive tasks, use the "Elevate" feature with a fresh OpenBao token to gain temporary admin privileges.

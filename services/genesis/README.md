@@ -70,12 +70,16 @@ admission tokens.
 
 ## Configuration
 
+The standalone binary defaults to port `8080`. The `just start` stack uses
+`8000` behind its HTTPS proxy. Use the [local endpoints](../../README.md#quick-start-full-local-stack)
+for browser and health checks.
+
 ### Service / CLI
 
 CLI args (also available via env vars):
 
 - `GENESIS_PORT` (default: `8080`)
-- `GENESIS_DSN` (required) base DSN; username/password are overwritten with OpenBao DB creds (e.g. `postgres://postgres@localhost:5432/genesis`)
+- `GENESIS_DSN` (required) base DSN; username/password are overwritten with OpenBao DB creds (e.g. `postgres://localhost:5432/genesis`)
 - `GENESIS_OPENBAO_URL` (required) OpenBao base URL (`https://openbao.tld:8200`) or unix socket path (`/run/openbao/proxy.sock` or `unix:///run/openbao/proxy.sock`)
 - `GENESIS_TLS_PEM_BUNDLE` (required) Path to TLS bundle (Key + Cert + CA) (PEM)
 - `GENESIS_OPENBAO_ROLE_ID` (required for AppRole TCP mode only)
@@ -119,7 +123,7 @@ Use when connecting via HTTP/HTTPS. Requires `role-id` and `secret-id` (or wrapp
 ```sh
 cargo run -p genesis --bin genesis -- \
   --port 8000 \
-  --dsn "postgres://postgres@localhost:5432/genesis" \
+  --dsn "postgres://localhost:5432/genesis" \
   --tls-pem-bundle "certs/genesis/tls.bundle.pem" \
   --openbao-url "https://openbao:8200" \
   --openbao-role-id "$GENESIS_ROLE_ID" \
@@ -133,7 +137,7 @@ Use when connecting via an OpenBao Agent `api_proxy` socket. No credentials requ
 ```sh
 cargo run -p genesis --bin genesis -- \
   --port 8000 \
-  --dsn "postgres://postgres@localhost:5432/genesis" \
+  --dsn "postgres://localhost:5432/genesis" \
   --tls-pem-bundle "/run/genesis/tls.bundle.pem" \
   --openbao-url "/run/openbao/proxy.sock"
 ```
@@ -340,7 +344,7 @@ either not implemented yet in this service or need hardening:
 Current production posture expects abuse filtering at the network edge (for example, Cloudflare WAF),
 with service-native controls tracked below.
 
-- Add strict rate limiting (per IP / per `client_id`) and configurable policies
+- Add per-IP and per-`client_id` limits alongside the current per-process request ceilings
 - Add PoW (proof-of-work) challenge flow for abuse prevention
 - Improve issuance semantics (explicit allow/deny for unknown `client_id`, avoid silent fallbacks)
 - Optional internal-only token introspection/revocation tooling (auth + rate limits)

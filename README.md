@@ -14,14 +14,14 @@ as the design evolves. Use the local stack or a disposable deployment for testin
 
 ![Permesi — Admission at the edge. Identity in the core.](docs/diagrams/permesi-overview.svg)
 
-> **Documentation:** Browse the full **[Documentation Index](docs/README.md)** for system architecture, authentication, OAuth 2.0 / OIDC, database hardening, governance, and CI guides. For production deployment, see [SETUP.md](SETUP.md).
+> **Documentation:** Browse the full **[Documentation Index](docs/README.md)** for system architecture, authentication, OAuth 2.0 / OIDC, database hardening, governance, and CI guides. For a fresh deployment rehearsal, see [SETUP.md](SETUP.md).
 
 ## Architecture
 
 Permesi uses a **split-trust architecture** backed by **PostgreSQL 19** and **OpenBao 2.7** to isolate public edge traffic from core identity logic while keeping all service replicas stateless.
 
-- **`genesis` (Edge Admission Mint):** Accepts public admission requests, persists short-term audit metadata in partitioned PostgreSQL tables, signs short-lived PASETO `v4.public` (Ed25519) admission/zero tokens via OpenBao Transit, and publishes its PASERK public keyset at `GET /paserk.json`.
-- **`permesi` (Core IAM & OIDC Authority):** Verifies Genesis tokens **locally** via a PASERK keyset (inline JSON for fully offline operation, or cached `/paserk.json` refreshed on startup, stale TTL—including `/ready` and `/health` probes—or unknown `kid`), and manages OPAQUE password auth, discoverable passkeys/MFA, multi-tenant resources, and OAuth 2.0 / OIDC protocol flows using shared PostgreSQL state across replicas.
+- **`genesis` (Edge Admission Mint):** Accepts public admission requests, persists short-term audit metadata in partitioned PostgreSQL tables, signs short-lived PASETO `v4.public` (Ed25519) admission/zero tokens via OpenBao Transit, and publishes its PASERK public keyset for inspection at `GET /paserk.json`.
+- **`permesi` (Core IAM & OIDC Authority):** Verifies Genesis tokens **locally** using approved keys and the withdrawal floor from the core OpenBao KV record `admission-authority`, and manages OPAQUE password auth, discoverable passkeys/MFA, multi-tenant resources, and OAuth 2.0 / OIDC protocol flows using shared PostgreSQL state across replicas.
 - **`apps/web` (Web Console):** Static client-side-rendered (CSR) Leptos WebAssembly admin console built with Trunk and Tailwind CSS.
 
 See [System Architecture](docs/architecture.md) for trust boundaries, cryptography, multi-replica authentication flows, and authority separation.
@@ -81,10 +81,6 @@ just start
 just firefox
 ```
 
-*Historical local startup walkthrough (recorded before the OpenBao and Herdr migration):*
-
-[![asciicast](https://asciinema.org/a/782038.svg)](https://asciinema.org/a/782038)
-
 **Local endpoints** (append `:$PERMESI_HTTPS_PORT` when not using `443`):
 
 - **Web Console:** `https://permesi.localhost`
@@ -99,7 +95,7 @@ just firefox
 - **Multiplexer:** `just start` opens panes in a `permesi-dev` Herdr workspace and falls back to a `tmux` session named `permesi`. Override with `PERMESI_MUX=herdr|tmux|none` (`none` starts only infra and prints service commands) or `PERMESI_NO_ATTACH=1`. Re-attach with `just attach`, inspect output with `just logs [genesis|permesi|web]`, or start infra alone with `just infra` followed by `just genesis`, `just permesi`, and `just web` in your own terminals.
 - **Host binding & ports:** `PERMESI_BIND_ADDR` (default `127.0.0.1`) controls where infra containers publish ports. **Do not set `PERMESI_BIND_ADDR=0.0.0.0` on an untrusted network:** local PostgreSQL runs with `POSTGRES_HOST_AUTH_METHOD=trust` (passwordless `postgres` superuser) and `openbao/keys.json` holds the OpenBao root token; use the SSH tunnel in [Remote VM Development](#remote-vm-development) instead. `PERMESI_HTTPS_PORT` (default `443`) controls the browser-facing HAProxy port and is propagated into `.envrc`, CORS, and passkey origins. On shared or cloud hosts, keep the host firewall closed to everything except SSH, because the dev `genesis`, `permesi`, and `trunk` processes bind all interfaces so HAProxy can reach them via `host.containers.internal`.
 - **Isolated browser helper:** `just firefox-install` installs Firefox Developer Edition under `~/.local/opt`; `just firefox` launches an isolated `dev` profile importing the laptop's mkcert public CA only (`TRUST_MKCERT_CA=0 just firefox` disables import) and opens the console, API health, Jaeger, and OpenBao tabs (defaulting to port `8443`; set `PERMESI_HTTPS_PORT=443` when using `443`).
-- **Platform operator claim:** `just dev-envrc` exports `PERMESI_OPERATOR_TOKEN` (never printed to startup logs). Navigate to `https://permesi.localhost/admin/claim` (or mint a fresh token with `just operator-token`) and submit it to claim the platform operator role.
+- **Platform operator claim:** `just dev-envrc` exports `PERMESI_OPERATOR_TOKEN` (never printed to startup logs). Navigate to `https://permesi.localhost/console/admin/claim` (or mint a fresh token with `just operator-token`) and submit it to claim the platform operator role.
 - **Database connection:** Run `PGSERVICEFILE="$PWD/.pg_service.conf" psql service=permesi-dev` from the repo root.
 - **Local database bootstrap:** `just postgres` creates two distinct dev-only owner passwords for a fresh cluster in the checkout's mode-0600 `db/data/19.pgpass`. Keep that file with the cluster: `just db-bootstrap` and `just openbao-tofu-apply` reuse it, and a cluster without its owner file is not adopted or reset. The dev bootstrap explicitly seeds the test client used by the local web and `just genesis-token`; the canonical SQL does not seed it. This does not change the local container's trust authentication or provide production credentials.
 - **Container network & cleanup:** Dev containers run on the dedicated `permesi-net` (`172.31.20.0/24`) network (override with `PERMESI_NET` / `PERMESI_SUBNET`). Integration tests use isolated `permesi-test-*` networks; `just test-clean` (also invoked by `just stop`) removes **every** `permesi-test-*` container and network owned by your Podman user, so do not run it while tests in any Permesi checkout are active.
@@ -179,7 +175,7 @@ Frontend configuration (`PERMESI_API_BASE_URL`, `PERMESI_TOKEN_BASE_URL`, `PERME
 - **Browser tests:** `just web-test-browser` builds the console and runs the Chromium fixture suite plus real PostgreSQL authorization, OPAQUE deletion, and admin inspection browser tests (`just web-test-browser-built` reuses an existing build).
 - **Isolated multi-replica OAuth & HA scenarios:** On a clean checkout, install the Better Auth fixture's Node 24 dependencies once with `just oauth-scenario-better-auth-setup` before running the default `full` or `interop` suites. Then run `just oauth-scenario` to launch disposable PostgreSQL 19, OpenBao 2.7, Genesis, 3–5 Permesi replicas, the compiled Web console, and Chromium (`--suite smoke`, `--suite ha`, `--suite token`, `--suite refresh`, `--suite interop --access-token-ttl-seconds 10`, or `--replicas 5 --suite full`). See [docs/oauth-scenarios.md](docs/oauth-scenarios.md).
 
-### Containers & Production Bootstrap
+### Containers & Fresh Database Bootstrap
 
 - **Images:** `just image-permesi`, `just image-genesis`, or `just images` compile static `x86_64-unknown-linux-musl` binaries into `dist-bin/` and package them with Podman (`podman build -f apps/web/Dockerfile -t web:dev .` builds the nginx web image). Dockerfiles copy `dist-bin/<service>` rather than compiling Rust.
 - **Database bootstrap:** `db/sql/` is the canonical schema source for both local dev and bare-metal/Kubernetes deployments. Run `db/sql/00_init.sql` unchanged, using the fresh-cluster invocation in [SETUP.md](SETUP.md#3-database-configuration-postgres-19). It needs two explicit, distinct, nonempty owner passwords and loads neither a default credential nor a test client, and nothing in the production bootstrap seeds one automatically. Seeding the test client is an explicit, separate step reserved for disposable development or test databases. [docs/database-hardening.md](docs/database-hardening.md) covers the ownership, reapply and grant notes. Register scheduled maintenance via `db/sql/cron_jobs.sql`.

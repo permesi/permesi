@@ -48,7 +48,7 @@ The OpenTofu module provisions the policy, and the `just` recipes generate a lon
 
 - **Environment**: Available as `$PERMESI_OPERATOR_TOKEN` in your shell if you run `just dev-envrc` (or `just start`).
 
-Copy this token into the "OpenBao token" field at `/admin/claim` to become an operator.
+Copy this token into the "OpenBao token" field at `/console/admin/claim` to become an operator.
 
 ## What gets provisioned (via OpenTofu)
 

@@ -23,6 +23,23 @@ inactive memberships, unauthorized writes, wrong ancestry, and foreign-client ID
 return 404; missing/partial sessions return 401. Database details and submitted
 security configuration are excluded from error logs.
 
+## Try a first authorization-code flow
+
+1. Start the [local stack](../README.md#quick-start-full-local-stack), sign in as
+   an organization owner or administrator, and open your application's
+   **OAuth Configuration** in the console.
+2. Register a public client. Add your test app's exact callback URL to its
+   redirect allow-list and assign the `openid` scope.
+3. Set your OIDC library's issuer to the configured HTTPS Permesi API origin.
+   The local default is `https://api.permesi.localhost`, with the same port
+   override as the local stack. Load the issuer's OpenID discovery document.
+4. Start a browser sign-in through the library with authorization code, S256
+   PKCE, state, and a nonce. After consent, have the library check the callback
+   and exchange the code once using the original redirect URI and PKCE verifier.
+   Use its OIDC validation for the returned ID token before opening a session.
+
+For an executable local example, run the [isolated OAuth smoke suite](oauth-scenarios.md#running).
+
 ## Persistence and identifiers
 
 `oauth_clients` belongs to `applications`. The internal `id` and public `client_id`

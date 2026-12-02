@@ -14,7 +14,7 @@
 //! - `/verify-email`: Token consumption and resend logic.
 //! - `/forgot-password` / `/reset-password`: Request a reset link and use one; neither signs in.
 //! - `/users` / `/users/:id`: User management.
-//! - `/admin/claim`: Administrative elevation (operator step-up).
+//! - `/console/admin/claim`: Administrative elevation (operator step-up).
 //!
 //! Global context is managed here so routes can stay focused on UI handling.
 //! Session state is propagated via the `AuthProvider`.

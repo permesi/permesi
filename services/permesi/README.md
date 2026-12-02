@@ -19,7 +19,11 @@ Two more deadlines apply to every request. `--request-timeout-seconds` / `PERMES
 
 ## CLI example
 
-The `dsn` can omit username/password because OpenBao injects DB creds (e.g. `postgres://postgres@localhost:5432/permesi`).
+The standalone binary defaults to port `8080`. The `just start` stack uses
+`8001` behind its HTTPS proxy. Use the [local endpoints](../../README.md#quick-start-full-local-stack)
+for browser and health checks.
+
+The `dsn` can omit username/password because OpenBao injects DB creds (e.g. `postgres://localhost:5432/permesi`).
 Core OpenBao supplies the approved admission versions and withdrawal floor.
 Admission tokens use RFC3339 `iat` / `exp` claims.
 
@@ -36,7 +40,7 @@ not provide a usable IPv6 stack, it falls back to `0.0.0.0:PORT`.
 ```sh
  cargo run -p permesi --bin permesi -- \
    --port 8001 \
-   --dsn "postgres://postgres@localhost:5432/permesi" \
+   --dsn "postgres://localhost:5432/permesi" \
    --tls-pem-bundle "certs/permesi/tls.bundle.pem" \
    --openbao-url "https://openbao:8200/v1/auth/approle/login" \
    --openbao-role-id "$PERMESI_ROLE_ID" \
@@ -50,7 +54,7 @@ not provide a usable IPv6 stack, it falls back to `0.0.0.0:PORT`.
  ```sh
  cargo run -p permesi --bin permesi -- \
    --port 8001 \
-   --dsn "postgres://postgres@localhost:5432/permesi" \
+   --dsn "postgres://localhost:5432/permesi" \
    --tls-pem-bundle "/run/permesi/tls.bundle.pem" \
    --openbao-url "/run/openbao/proxy.sock"
  ```

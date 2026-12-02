@@ -277,7 +277,7 @@ sequenceDiagram
     participant API as api.permesi.dev
     participant OpenBao
   
-    User->>Web: Enter OpenBao token at /admin/claim
+    User->>Web: Enter OpenBao token at /console/admin/claim
     Web->>API: POST /v1/auth/admin/elevate (openbao_token)
     Note over API,OpenBao: Session elevation check
     API->>OpenBao: GET /v1/auth/token/lookup-self (X-Vault-Token)

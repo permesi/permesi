@@ -1,0 +1,23 @@
+direction: down
+
+dependencies: "Provision dependencies\nPostgreSQL 19 · OpenBao · SMTP" {
+  style.fill: "#f8fafc"
+  style.stroke: "#64748b"
+}
+database: "Initialize PostgreSQL\nSchemas, grants, Genesis client" {
+  style.fill: "#eff6ff"
+  style.stroke: "#2563eb"
+}
+secrets: "Provision OpenBao\nDB leases, keys, admission authority" {
+  style.fill: "#eff6ff"
+  style.stroke: "#2563eb"
+}
+services: "Start matching builds\nGenesis · Permesi · web" {
+  style.fill: "#eff6ff"
+  style.stroke: "#2563eb"
+}
+operator: "Verify signup\nClaim the first operator" {
+  style.fill: "#f0fdf4"
+  style.stroke: "#15803d"
+}
+dependencies -> database -> secrets -> services -> operator

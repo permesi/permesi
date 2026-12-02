@@ -32,7 +32,8 @@ These guidelines are mandatory for contributors and for any AI coding agent oper
 Documentation is mandatory. Code that changes behavior or flow without corresponding documentation updates is incomplete.
 
 Style:
-- Write documentation as concise narrative paragraphs.
+- Prefer D2 source with a rendered SVG for diagrams under `docs/diagrams/`. Use Mermaid when D2 is impractical.
+- Use concise paragraphs for explanations and numbered steps for procedures.
 - Do not use checklist-style labels repeated on every item (for example, repeated "Purpose / Context / Rationale / Security / ...").
 
 Module-level docs (`//!`):
@@ -117,10 +118,11 @@ Container builds (local):
 - OpenTofu state (`.terraform/`, `terraform.tfstate*`, `terraform.tfvars`; OpenTofu keeps these names) is local-only, encrypted with an OpenBao Transit key, and must remain untracked. The provider lock file `.terraform.lock.hcl` is tracked; init with `-lockfile=readonly`.
 - Run `just openbao-tofu-test` after changing the module, and `just openbao-tofu-test-live` when the change affects what gets provisioned.
 
-## OpenBao Connectivity & AppRole Usage
-- `--openbao-url` (or `PERMESI_OPENBAO_URL` / `GENESIS_OPENBAO_URL`) supports two modes:
-  - **TCP Mode**: Starts with `http://` or `https://`. Plain `http://` is refused unless the host is loopback or `--openbao-allow-insecure-http` is set. Requires `--openbao-role-id` and either `--openbao-secret-id` or `--openbao-wrapped-token`. The app performs AppRole login and manages token/lease renewals.
+## OpenBao Connectivity & Authentication
+- `--openbao-url` (or `PERMESI_OPENBAO_URL` / `GENESIS_OPENBAO_URL`) selects the transport:
+  - **TCP Mode**: Starts with `http://` or `https://`. Plain `http://` is refused unless the host is loopback or `--openbao-allow-insecure-http` is set. TCP defaults to AppRole. Use `--openbao-role-id` with either `--openbao-secret-id` or `--openbao-wrapped-token`.
   - **Agent Mode**: Starts with `/` or `unix://`. Points to an OpenBao Agent `api_proxy` socket. No role/secret IDs required; the app delegates authentication and renewals to the Agent (which must be configured with `use_auto_auth_token = true`).
+- Native Kubernetes login uses an HTTPS OpenBao origin, `--openbao-auth-method kubernetes`, a configured `--openbao-kubernetes-role`, and a projected service-account token. Omit AppRole inputs. See the [OpenBao guide](openbao/README.md#native-kubernetes-authentication).
 - Wrapped tokens provided via `--openbao-wrapped-token` are unwrapped into a `secret_id` before login (TCP mode only).
 
 ## Commit & Pull Request Guidelines

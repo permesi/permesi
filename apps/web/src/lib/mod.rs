@@ -18,7 +18,7 @@
 //! ### Admin Elevation (Step-up)
 //!
 //! Platform operators must elevate their session to access administrative routes.
-//! 1. **Claim:** The operator provides an OpenBao token at `/admin/claim`.
+//! 1. **Claim:** The operator provides an OpenBao token at `/console/admin/claim`.
 //! 2. **Exchange:** The API validates the OpenBao token, records a short-lived elevation
 //!    for the current session and returns its expiry.
 //! 3. **Usage:** The session cookie authorizes elevated admin routes such as
