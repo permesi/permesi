@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use http::Method;
 use openbao_client::OpenBaoTransport;
-use rsa::{RsaPublicKey, pkcs8::DecodePublicKey, traits::PublicKeyParts};
+use rsa::{PublicKey, pkcs8::DecodePublicKey, traits::PublicKeyParts};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use serde_json::Value;
@@ -206,10 +206,10 @@ fn parse_jwks(body: &Value) -> Result<Jwks> {
             .get("public_key")
             .and_then(Value::as_str)
             .context("missing public key")?;
-        let key = RsaPublicKey::from_public_key_pem(pem)?;
-        ensure!(key.n().bits() == 2048, "invalid RSA modulus");
-        let n = URL_SAFE_NO_PAD.encode(key.n().to_bytes_be());
-        let e = URL_SAFE_NO_PAD.encode(key.e().to_bytes_be());
+        let key = PublicKey::from_public_key_pem(pem)?;
+        ensure!(key.n().bit_width_vartime() == 2048, "invalid RSA modulus");
+        let n = URL_SAFE_NO_PAD.encode(key.n_bytes());
+        let e = URL_SAFE_NO_PAD.encode(key.e_bytes());
         let kid = rsa_kid(&n, &e);
         keys.push(Jwk {
             kty: "RSA",

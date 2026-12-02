@@ -4,7 +4,7 @@
 use super::*;
 use crate::webauthn::exchange::{Binding, ExchangeStore, Purpose};
 use crate::webauthn::{PasskeyConfig, PasskeyService, SecurityKeyService};
-use rsa::{Pkcs1v15Sign, RsaPrivateKey, traits::PublicKeyParts};
+use rsa::{Pkcs1v15Sign, PrivateKey, traits::PublicKeyParts};
 use serde_cbor_2::Value as Cbor;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -303,7 +303,7 @@ async fn webauthn_dependency_errors_are_503_and_capacity_has_retry_after() -> Re
 
 /// A minimal test-only authenticator with real RSA signatures and UV/UP assertions.
 struct Authenticator {
-    key: RsaPrivateKey,
+    key: PrivateKey,
     id: Vec<u8>,
     counter: u32,
 }
@@ -311,7 +311,7 @@ struct Authenticator {
 impl Authenticator {
     fn new() -> Result<Self> {
         Ok(Self {
-            key: RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048)?,
+            key: PrivateKey::new(&mut rand::rngs::SysRng, 2048)?,
             id: Uuid::new_v4().as_bytes().to_vec(),
             counter: 0,
         })
@@ -330,8 +330,8 @@ impl Authenticator {
         let cose = Cbor::Map(std::collections::BTreeMap::from([
             (Cbor::Integer(1), Cbor::Integer(3)),
             (Cbor::Integer(3), Cbor::Integer(-257)),
-            (Cbor::Integer(-1), Cbor::Bytes(public.n().to_bytes_be())),
-            (Cbor::Integer(-2), Cbor::Bytes(public.e().to_bytes_be())),
+            (Cbor::Integer(-1), Cbor::Bytes(public.n_bytes().into_vec())),
+            (Cbor::Integer(-2), Cbor::Bytes(public.e_bytes().into_vec())),
         ]));
         let mut data = Sha256::digest(b"example.com").to_vec();
         data.push(0x45); // user presence, verification, and attested credential data
@@ -365,10 +365,9 @@ impl Authenticator {
         data.extend(self.counter.to_be_bytes());
         let mut signed = data.clone();
         signed.extend(Sha256::digest(&client));
-        let signature = self.key.sign(
-            Pkcs1v15Sign::new::<rsa_sha2::Sha256>(),
-            &Sha256::digest(&signed),
-        )?;
+        let signature = self
+            .key
+            .sign(Pkcs1v15Sign::new::<Sha256>(), &Sha256::digest(&signed))?;
         Ok(serde_json::from_value(
             json!({"id":URL_SAFE_NO_PAD.encode(&self.id),"rawId":URL_SAFE_NO_PAD.encode(&self.id),"type":"public-key","response":{"authenticatorData":URL_SAFE_NO_PAD.encode(data),"clientDataJSON":URL_SAFE_NO_PAD.encode(client),"signature":URL_SAFE_NO_PAD.encode(signature),"userHandle":URL_SAFE_NO_PAD.encode(user.as_bytes())}}),
         )?)

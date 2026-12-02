@@ -4,9 +4,8 @@
 
 use super::*;
 use rsa::{
-    RsaPrivateKey,
+    PrivateKey,
     pkcs8::{EncodePublicKey, LineEnding},
-    rand_core::OsRng,
 };
 use serde_json::json;
 
@@ -18,10 +17,10 @@ async fn oidc_review_regression_signing_read_cannot_downgrade_refreshed_jwks() -
         atomic::{AtomicUsize, Ordering},
     };
     use tokio::sync::Notify;
-    let first_key = RsaPrivateKey::new(&mut OsRng, 2048)?
+    let first_key = PrivateKey::new(&mut rand::rngs::SysRng, 2048)?
         .to_public_key()
         .to_public_key_pem(LineEnding::LF)?;
-    let next_key = RsaPrivateKey::new(&mut OsRng, 2048)?
+    let next_key = PrivateKey::new(&mut rand::rngs::SysRng, 2048)?
         .to_public_key()
         .to_public_key_pem(LineEnding::LF)?;
     let first = json!({"data":{"type":"rsa-2048","latest_version":1,"keys":{"1":{"public_key":first_key}}}});
@@ -83,7 +82,7 @@ async fn oidc_signer_rejects_wrong_version_missing_and_invalid_signatures() -> R
         matchers::{method, path},
     };
     let server = MockServer::start().await;
-    let key = RsaPrivateKey::new(&mut OsRng, 2048)?;
+    let key = PrivateKey::new(&mut rand::rngs::SysRng, 2048)?;
     let pem = key.to_public_key().to_public_key_pem(LineEnding::LF)?;
     Mock::given(method("GET"))
         .and(path("/v1/transit/permesi/keys/oidc-signing"))
@@ -136,7 +135,7 @@ fn oidc_jwks_rejects_incompatible_or_incomplete_keysets() {
 
 #[test]
 fn oidc_jwks_retains_prior_versions_and_never_exports_private_material() -> Result<()> {
-    let key = RsaPrivateKey::new(&mut OsRng, 2048)?;
+    let key = PrivateKey::new(&mut rand::rngs::SysRng, 2048)?;
     let pem = key.to_public_key().to_public_key_pem(LineEnding::LF)?;
     let body = json!({"data":{"type":"rsa-2048","latest_version":2,"keys":{"2":{"public_key":pem},"1":{"public_key":pem}}}});
     let keys = parse_jwks(&body)?;
@@ -147,6 +146,10 @@ fn oidc_jwks_retains_prior_versions_and_never_exports_private_material() -> Resu
         assert!(encoded["keys"][0].get(field).is_none());
     }
     assert_eq!(encoded["keys"][0]["alg"], "RS256");
+    // OpenBao RSA uses exponent 65537. JWK integers must have no limb padding.
+    assert_eq!(encoded["keys"][0]["e"], "AQAB");
+    let modulus = encoded["keys"][0]["n"].as_str().context("modulus")?;
+    assert_eq!(URL_SAFE_NO_PAD.decode(modulus)?.len(), 256);
     Ok(())
 }
 
@@ -201,7 +204,7 @@ async fn oidc_review_regression_concurrent_jwks_requests_coalesce_openbao_reads(
         matchers::{method, path},
     };
     let server = MockServer::start().await;
-    let key = RsaPrivateKey::new(&mut OsRng, 2048)?;
+    let key = PrivateKey::new(&mut rand::rngs::SysRng, 2048)?;
     let pem = key.to_public_key().to_public_key_pem(LineEnding::LF)?;
     Mock::given(method("GET"))
         .and(path("/v1/transit/permesi/keys/oidc-signing"))

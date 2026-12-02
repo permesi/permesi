@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rcgen::{CertificateParams, KeyPair};
 use reqwest::StatusCode;
-use rsa::{RsaPublicKey, pkcs8::DecodePublicKey, traits::PublicKeyParts};
+use rsa::{PublicKey, pkcs8::DecodePublicKey, traits::PublicKeyParts};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use std::{
@@ -388,10 +388,10 @@ async fn assert_jwks_matches_provisioned_key(
         .pointer(&format!("/data/keys/{latest}/public_key"))
         .and_then(Value::as_str)
         .context("provisioned key has no public_key for the active version")?;
-    let public_key = RsaPublicKey::from_public_key_pem(pem)
-        .context("provisioned public key is not an RSA PEM")?;
-    let expected_n = URL_SAFE_NO_PAD.encode(public_key.n().to_bytes_be());
-    let expected_e = URL_SAFE_NO_PAD.encode(public_key.e().to_bytes_be());
+    let public_key =
+        PublicKey::from_public_key_pem(pem).context("provisioned public key is not an RSA PEM")?;
+    let expected_n = URL_SAFE_NO_PAD.encode(public_key.n_bytes());
+    let expected_e = URL_SAFE_NO_PAD.encode(public_key.e_bytes());
 
     let jwks: Value = client
         .get(format!("{base}/jwks.json"))

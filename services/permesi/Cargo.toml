@@ -78,7 +78,6 @@ clap = { workspace = true, features = ["env"] }
 getrandom = { workspace = true }
 http = { workspace = true }
 opaque-ke = { workspace = true }
-rsa_sha2 = { workspace = true, features = ["oid"] }
 opentelemetry = { workspace = true, optional = true }
 opentelemetry-otlp = { workspace = true, features = ["tls-roots", "tls-ring"], optional = true }
 opentelemetry_sdk = { workspace = true, features = ["rt-tokio"], optional = true }
@@ -86,7 +85,7 @@ rand = { workspace = true }
 rand_chacha = { workspace = true }
 rand_core = { workspace = true }
 regex = "1.13"
-rsa = "0.9.10"
+rsa = "0.10.0"
 subtle = "2.6"
 rustls = { workspace = true }
 secrecy = { workspace = true }

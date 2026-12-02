@@ -7,8 +7,7 @@
 //! an unverified payload nor a database-only fabricated receipt is sufficient.
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rsa::{BigUint, Pkcs1v15Sign, RsaPublicKey};
-use rsa_sha2::Sha256 as RsaSha256;
+use rsa::{BoxedUint, Pkcs1v15Sign, PublicKey};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
@@ -142,15 +141,16 @@ fn verify_signature(
     }
     let modulus = decode(&key.n)?;
     let exponent = decode(&key.e)?;
-    let public = RsaPublicKey::new(
-        BigUint::from_bytes_be(&modulus),
-        BigUint::from_bytes_be(&exponent),
+    let public = PublicKey::new_with_size_limits(
+        BoxedUint::from_be_slice_vartime(&modulus),
+        BoxedUint::from_be_slice_vartime(&exponent),
+        2048..=2048,
     )
     .map_err(|_| AccessVerifyError::Invalid)?;
     let signing_input = format!("{header}.{claims}");
     public
         .verify(
-            Pkcs1v15Sign::new::<RsaSha256>(),
+            Pkcs1v15Sign::new::<Sha256>(),
             &Sha256::digest(signing_input.as_bytes()),
             &decode(signature)?,
         )

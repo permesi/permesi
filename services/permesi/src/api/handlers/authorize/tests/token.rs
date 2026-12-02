@@ -8,7 +8,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use openbao_client::{OpenBaoTarget, OpenBaoTransport};
-use rsa::{BigUint, Pkcs1v15Sign, RsaPublicKey};
+use rsa::{BoxedUint, Pkcs1v15Sign, PublicKey};
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 use test_support::openbao::OpenBaoContainer;
@@ -423,13 +423,13 @@ fn verify(token: &str, keys: &Value, typ: &str) -> Result<Value> {
         .iter()
         .find(|v| v["kid"] == header["kid"])
         .context("unknown kid")?;
-    let rsa = RsaPublicKey::new(
-        BigUint::from_bytes_be(&URL_SAFE_NO_PAD.decode(key["n"].as_str().context("n")?)?),
-        BigUint::from_bytes_be(&URL_SAFE_NO_PAD.decode(key["e"].as_str().context("e")?)?),
+    let rsa = PublicKey::new(
+        BoxedUint::from_be_slice_vartime(&URL_SAFE_NO_PAD.decode(key["n"].as_str().context("n")?)?),
+        BoxedUint::from_be_slice_vartime(&URL_SAFE_NO_PAD.decode(key["e"].as_str().context("e")?)?),
     )?;
     let input = format!("{}.{}", parts[0], parts[1]);
     rsa.verify(
-        Pkcs1v15Sign::new::<rsa_sha2::Sha256>(),
+        Pkcs1v15Sign::new::<Sha256>(),
         &Sha256::digest(input.as_bytes()),
         &URL_SAFE_NO_PAD.decode(parts[2])?,
     )?;
@@ -973,7 +973,7 @@ async fn token_exchange_shared_budget_and_body_limits_preserve_code() -> Result<
 }
 
 /// A fake transport signs access correctly but fails identity signing, exercising late rollback.
-struct FailIdentity(rsa::RsaPrivateKey);
+struct FailIdentity(rsa::PrivateKey);
 
 impl wiremock::Respond for FailIdentity {
     fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
@@ -997,7 +997,7 @@ impl wiremock::Respond for FailIdentity {
             return wiremock::ResponseTemplate::new(503);
         }
         let Ok(signature) = self.0.sign(
-            Pkcs1v15Sign::new::<rsa_sha2::Sha256>(),
+            Pkcs1v15Sign::new::<Sha256>(),
             &Sha256::digest(input.as_bytes()),
         ) else {
             return wiremock::ResponseTemplate::new(503);
@@ -1027,7 +1027,7 @@ async fn token_exchange_identity_signing_failure_rolls_back_already_signed_acces
     let code = parameter(redirect.location.as_deref().context("callback")?, "code")?;
     let client = f.client.to_string();
     let server = MockServer::start().await;
-    let key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048)?;
+    let key = rsa::PrivateKey::new(&mut rand::rngs::SysRng, 2048)?;
     let pem = key.to_public_key().to_public_key_pem(LineEnding::LF)?;
     Mock::given(method("GET"))
         .and(path("/v1/transit/permesi/keys/oidc-signing"))

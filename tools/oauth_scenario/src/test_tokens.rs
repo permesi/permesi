@@ -7,15 +7,15 @@
 
 use crate::error::{Result, Safe};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rsa::{Pkcs1v15Sign, RsaPrivateKey, rand_core::OsRng, traits::PublicKeyParts as _};
+use rsa::{Pkcs1v15Sign, PrivateKey, traits::PublicKeyParts as _};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::sync::OnceLock;
 
 /// Reuses one freshly generated unit-test key, without a checked-in private signing key.
-fn key() -> Result<&'static RsaPrivateKey> {
-    static KEY: OnceLock<std::result::Result<RsaPrivateKey, rsa::Error>> = OnceLock::new();
-    KEY.get_or_init(|| RsaPrivateKey::new(&mut OsRng, 2048))
+fn key() -> Result<&'static PrivateKey> {
+    static KEY: OnceLock<std::result::Result<PrivateKey, rsa::Error>> = OnceLock::new();
+    KEY.get_or_init(|| PrivateKey::new(&mut rand::rngs::SysRng, 2048))
         .as_ref()
         .safe("Cannot generate test RSA key.")
 }
@@ -24,7 +24,7 @@ fn key() -> Result<&'static RsaPrivateKey> {
 pub fn jwks() -> Result<Value> {
     let key = key()?;
     Ok(
-        json!({"keys":[{"kty":"RSA","alg":"RS256","use":"sig","kid":"test-key","n":URL_SAFE_NO_PAD.encode(key.n().to_bytes_be()),"e":URL_SAFE_NO_PAD.encode(key.e().to_bytes_be())}]}),
+        json!({"keys":[{"kty":"RSA","alg":"RS256","use":"sig","kid":"test-key","n":URL_SAFE_NO_PAD.encode(key.n_bytes()),"e":URL_SAFE_NO_PAD.encode(key.e_bytes())}]}),
     )
 }
 
@@ -45,7 +45,7 @@ pub fn sign_raw(header: &str, claims: &str) -> Result<String> {
     );
     let signature = key()?
         .sign(
-            Pkcs1v15Sign::new::<rsa_sha2::Sha256>(),
+            Pkcs1v15Sign::new::<Sha256>(),
             &Sha256::digest(message.as_bytes()),
         )
         .safe("Test signing failed.")?;

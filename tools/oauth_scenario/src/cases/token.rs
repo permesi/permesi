@@ -7,7 +7,7 @@
 
 use super::*;
 use base64::engine::general_purpose::STANDARD;
-use rsa::{BigUint, Pkcs1v15Sign, RsaPublicKey};
+use rsa::{BoxedUint, Pkcs1v15Sign, PublicKey};
 
 /// Missing JSON members compare as null and never panic or print supplied material.
 fn value(object: &Value, key: &str) -> Value {
@@ -105,21 +105,22 @@ pub(super) fn verify(token: &str, keys: &Value, typ: &str) -> Result<(Value, Val
         .iter()
         .find(|v| value(v, "kid") == value(&decoded, "kid"))
         .ok_or_else(|| Failure::assertion("JWT kid not published."))?;
-    let rsa = RsaPublicKey::new(
-        BigUint::from_bytes_be(
+    let rsa = PublicKey::new_with_size_limits(
+        BoxedUint::from_be_slice_vartime(
             &URL_SAFE_NO_PAD
                 .decode(text_field(key, "n")?)
                 .safe("Invalid JWK modulus.")?,
         ),
-        BigUint::from_bytes_be(
+        BoxedUint::from_be_slice_vartime(
             &URL_SAFE_NO_PAD
                 .decode(text_field(key, "e")?)
                 .safe("Invalid JWK exponent.")?,
         ),
+        0..=4096,
     )
     .safe("Invalid RSA key.")?;
     rsa.verify(
-        Pkcs1v15Sign::new::<rsa_sha2::Sha256>(),
+        Pkcs1v15Sign::new::<Sha256>(),
         &Sha256::digest(format!("{header}.{payload}").as_bytes()),
         &URL_SAFE_NO_PAD
             .decode(signature)

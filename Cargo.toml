@@ -34,9 +34,6 @@ hmac = "0.13"
 pasetors = "0.8"
 # Keep the backend, browser and scenario runner on the same published prerelease.
 opaque-ke = { version = "=5.0.0-pre.0", features = ["argon2", "std"] }
-# RS256 uses rsa 0.9's digest 0.10 traits. Stable rsa 0.10 cannot coexist with
-# the rsa 0.10 prerelease required by webauthn-rs 0.6.2 via crypto-glue.
-rsa_sha2 = { package = "sha2", version = "0.10" }
 clap = { version = "4", features = ["env"] }
 opentelemetry = "0.33"
 opentelemetry-otlp = { version = "0.33", features = ["tls-roots", "tls-ring", "grpc-tonic", "gzip-tonic", "trace"] }

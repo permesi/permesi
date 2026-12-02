@@ -21,7 +21,7 @@ use axum::{
 };
 use axum_server::{Handle, tls_rustls::RustlsConfig};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rsa::{BigUint, Pkcs1v15Sign, RsaPublicKey};
+use rsa::{BoxedUint, Pkcs1v15Sign, PublicKey};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -73,7 +73,7 @@ struct Jwk {
 
 #[derive(Default)]
 struct Cache {
-    keys: HashMap<String, RsaPublicKey>,
+    keys: HashMap<String, PublicKey>,
     loaded: Option<Instant>,
     unknown_refresh: Option<Instant>,
 }
@@ -98,7 +98,7 @@ impl Verifier {
     }
 
     /// Serializes fetches and negative lookups; unknown kid strings are never retained as cache entries.
-    async fn key(&self, kid: &str) -> Result<RsaPublicKey> {
+    async fn key(&self, kid: &str) -> Result<PublicKey> {
         let mut cache = self.cache.lock().await;
         if cache
             .loaded
@@ -164,7 +164,7 @@ impl Verifier {
         )?;
         let key = self.key(&decoded.kid).await?;
         key.verify(
-            Pkcs1v15Sign::new::<rsa_sha2::Sha256>(),
+            Pkcs1v15Sign::new::<Sha256>(),
             &Sha256::digest(format!("{header}.{payload}").as_bytes()),
             &decode(signature)?,
         )
@@ -223,7 +223,7 @@ fn parts(token: &str) -> Result<(&str, &str, &str)> {
 }
 
 /// Installs only unique public RSA signature keys, with bounded count and modulus size.
-fn parse_keys(document: &Value) -> Result<HashMap<String, RsaPublicKey>> {
+fn parse_keys(document: &Value) -> Result<HashMap<String, PublicKey>> {
     let rows = document
         .get("keys")
         .and_then(Value::as_array)
@@ -249,8 +249,11 @@ fn parse_keys(document: &Value) -> Result<HashMap<String, RsaPublicKey>> {
             (256..=512).contains(&n.len()) && e.len() <= 8,
             "Public RSA key outside fixture bounds.",
         )?;
-        let rsa = RsaPublicKey::new(BigUint::from_bytes_be(&n), BigUint::from_bytes_be(&e))
-            .safe("Invalid public RSA key.")?;
+        let rsa = PublicKey::new(
+            BoxedUint::from_be_slice_vartime(&n),
+            BoxedUint::from_be_slice_vartime(&e),
+        )
+        .safe("Invalid public RSA key.")?;
         check(
             keys.insert(key.kid, rsa).is_none(),
             "Duplicate public key identifier.",

@@ -10,8 +10,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use http::Method;
-use rsa::{Pkcs1v15Sign, RsaPublicKey, pkcs8::DecodePublicKey as _, traits::PublicKeyParts as _};
-use rsa_sha2::Sha256 as RsaSha256;
+use rsa::{Pkcs1v15Sign, PublicKey, pkcs8::DecodePublicKey as _, traits::PublicKeyParts as _};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -22,7 +21,7 @@ use super::{OAuthState, parse_jwks, rsa_kid};
 /// Public verification material for one exchange; it confers no signing authority.
 pub(crate) struct SigningKey {
     version: u64,
-    key: RsaPublicKey,
+    key: PublicKey,
     kid: String,
 }
 
@@ -71,10 +70,10 @@ impl OAuthState {
             .get("public_key")
             .and_then(Value::as_str)
             .context("missing public key")?;
-        let key = RsaPublicKey::from_public_key_pem(pem)?;
+        let key = PublicKey::from_public_key_pem(pem)?;
         let kid = rsa_kid(
-            &URL_SAFE_NO_PAD.encode(key.n().to_bytes_be()),
-            &URL_SAFE_NO_PAD.encode(key.e().to_bytes_be()),
+            &URL_SAFE_NO_PAD.encode(key.n_bytes()),
+            &URL_SAFE_NO_PAD.encode(key.e_bytes()),
         );
         Ok(SigningKey { version, key, kid })
     }
@@ -122,7 +121,7 @@ impl OAuthState {
                 .context("wrong signing version")?,
         )?;
         key.key.verify(
-            Pkcs1v15Sign::new::<RsaSha256>(),
+            Pkcs1v15Sign::new::<Sha256>(),
             &Sha256::digest(input.as_bytes()),
             &signature,
         )?;
