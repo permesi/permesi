@@ -1,59 +1,93 @@
-# Roadmap & TODO
+# Permesi Roadmap
 
-Authoritative tracker for planned milestones, open security/stabilization findings, and completed work. See the [Documentation Index](docs/README.md) for design and operations guides.
+Permesi is prototyping on the `0.6.x` line. The next milestone is a small beta
+that another person can install, use, and recover. Evaluate `0.7.0` after the
+beta rehearsal. Setup and operating instructions live in the
+[documentation index](docs/README.md).
 
-## Open Findings from the 2026-11 Stabilization Review
+## Before inviting beta users
 
-Confirmed during the OpenBao 2.7 and PostgreSQL 19 stabilization and left open because each changes a trust boundary, default, or user-visible flow:
+- [ ] **Repeat a fresh installation.** Align the Helm guide with the current
+  PostgreSQL bootstrap. Have someone else follow the [setup guide](SETUP.md) on
+  an empty environment with external PostgreSQL and OpenBao. Use matching
+  application images, SQL, and chart revisions. Record how to reach readiness
+  and claim the first operator. Choose one OpenBao authentication mode for
+  the beta, and qualify any other mode before offering it.
+- [ ] **Exercise the core identity flows.** Verify signup, sign-in, password
+  recovery, and one OIDC client using authorization code with S256 PKCE,
+  refresh, and revocation. Use a disposable mailbox on a real SMTP relay if
+  the beta will send external email. List the browsers that passed the
+  flows offered in the beta.
+- [ ] **Set the tenant self-service scope.** If beta users can create or edit
+  tenant resources, confirm that a concurrent role revocation prevents stale
+  authority from committing a mutation. Cover organization, project,
+  environment, and application writes that rely on the affected authority.
+  Keep unqualified flows out of the beta scope.
+- [ ] **Rehearse recovery and verify alerts.** Restore PostgreSQL and OpenBao
+  together into a fresh environment, then confirm sign-in and mail delivery
+  with the restored keys and data. Separate PostgreSQL and OpenBao restores
+  have passed. Verify that the operator sees outbox backlog and credential
+  renewal failures and can confirm recovery.
+- [ ] **Qualify the exact beta candidate.** Require green hosted CI and
+  containment checks for the candidate commit and matching Helm revision.
+  Verify that the selected ingress limits unfinished HTTP/2 headers or
+  prevents untrusted HTTP/2 from reaching the backend listeners. Record the
+  revisions, supported configuration, and results used to make the beta decision.
 
-- [ ] **Error diagnostics hygiene:** Upstream OpenBao error bodies (KV, TOTP, Transit, and the login and renewal calls) are copied into error messages and can reach logs/spans. Map them to fixed codes. The same applies to database errors after startup: a refused reconnect is logged with the server's message by request handlers (for example Genesis's token handler) and by sqlx at debug level, and that message can quote a DSN setting. Startup already reports the SQLSTATE only.
-- [ ] **Drain against a short lease:** A failing renewal keeps 60 s of validity, or half of a lease shorter than two minutes, and the shutdown signal carries no expiry. A drain of up to 50 s plus 8 s of cleanup can outlast that half. Carry the lease expiry with the signal and cut the drain to the time left.
-- [ ] **JWKS cache window during signing-key rotation:** A warmed replica can serve an older key set for one cache TTL while issuing tokens with a new `kid`, and HTTP `max-age` is not capped by remaining cache life.
-- [ ] **`/token` pool holding across OpenBao calls:** `/token` holds its PostgreSQL transaction and pool connection across OpenBao signing calls, bounded only by the handler timeout. Fetch signing metadata first and gate exchanges below `max_connections`.
-- [ ] **OAuth answer under contention:** The request timeout starts before the shared work budget admits a request, and `--oauth-token-timeout-ms` starts in the handler. A request that waits for admission can reach the request timeout first and get the generic `503` (still `no-store`) instead of the OAuth `temporarily_unavailable` answer. Give the token routes their own outer timeout response, or one deadline shared by admission and handler.
-- [ ] **HTTP/2 header deadline:** Requests after the first on an HTTP/2 connection have no header-read deadline in either service (hyper offers one for HTTP/1 only), so an open stream with an unfinished header block is not timed out. Bound it at the ingress, or add a deadline when the server library supports one.
-- [ ] **Smaller hardening items:** declare the session cookie as an OpenAPI security scheme on every cookie-authorized operation (none declares one today); paginate `GET /v1/users`; reduce per-request session auth DB checkouts/writes; zeroize OPAQUE seed, MFA pepper, and TOTP keys in memory; remove unused Genesis `tokens` indexes.
-- [ ] **Deployment follow-ups:** Run the browser upgrade qualification once an OpenBao-era release exists to upgrade from; track OpenBao's migration of `api_proxy` from `bao agent` to `bao proxy`; exercise native Kubernetes auth against a live cluster.
+## Stabilization follow-ups
 
-## Planned Milestones
+- [ ] Give MFA security-key enrollment and passkey enrollment distinct
+  OpenAPI operation IDs. Both finish routes currently use `register_finish`.
+  Keep the HTTP paths and regenerate the contract. Verify operation IDs are
+  unique before publishing generated clients.
+- [ ] Verify the timeout response on admitted `/token` and `/revoke`
+  requests if the outer HTTP deadline expires first. A full admission budget
+  rejects immediately. If an admitted request receives a generic `503`,
+  preserve the OAuth error envelope and `Cache-Control: no-store` on that path.
+- [ ] Add a session-cookie security scheme to cookie-authorized OpenAPI operations.
+- [ ] Paginate `GET /v1/users` and measure session-authentication database
+  checkouts and writes. Review the lifetime of secrets in memory and verify
+  which Genesis token indexes are unused before removing any.
+- [ ] Run browser upgrade qualification when a supported upgrade path is
+  offered. Qualify native Kubernetes authentication on a live cluster if it
+  enters scope. Track OpenBao's move from Agent to Proxy for `api_proxy`.
+- [ ] Verify passkey activation in Firefox and Safari before listing them as
+  supported. Extend MFA, account-switching, and network-fault scenarios
+  according to beta feedback.
+- [ ] Profile the slowest CI groups. Evaluate signed build manifests and
+  cross-branch reuse of exact-commit results. Track upstream replacements for
+  `paste` and `astral-tokio-tar` and adoption of stable `opaque-ke` 5.0 when
+  available.
 
-### OAuth 2.0 & OIDC
+## Later feature work
 
-- [ ] **Introspection & immediate access-token revocation:** Define authenticated resource-server caller/disclosure policy and revocation semantics for already-issued JWTs.
-- [ ] **Client credentials (M2M) grant:** Define explicit service-principal and resource policy; confidential secret management alone does not authorize machine grants.
-- [ ] **Device authorization flow:** Durable device state, user approval, polling/expiry limits, and replay/tenant-boundary tests.
-- [ ] **Administrator grant management & consent history:** Define tenant-manager authority, historical grant visibility, and refresh-family management without widening consent.
-- [ ] **Formal OIDC conformance & broader interoperability:** Additional client libraries/browsers, formal OIDC conformance suite, and key-retirement/cache-window testing.
+- **OAuth and OIDC.** Token introspection and immediate JWT revocation,
+  machine-to-machine grants, device authorization, tenant-admin grant
+  management and consent history, and formal conformance testing.
+- **Tenant operations.** Hierarchical lock fairness under load, mutation UX
+  after ambiguous results, PostgreSQL row-level security, and an audit viewer.
+- **Authentication operations.** Signup abuse controls, retention and incident
+  policy, fleet-scale benchmarks and dashboards, and exchange-key rotation
+  independent of the OPAQUE seed.
 
-### Authentication, Tenants & Operations
+## Completed on sandbox
 
-- [ ] **Registration follow-ups:** CAPTCHA integration, distributed signup analytics/alerts, pending-account/outbox retention, and incident recovery policy.
-- [ ] **Authentication operational follow-ups:** Multi-host load/fault benchmarks, aggregated outcome dashboards, and independent OpenBao exchange-key provisioning/rotation decoupled from the permanent OPAQUE seed.
-- [ ] **Tenant create/edit authority ordering:** Evaluate locked active-membership/role revalidation during concurrent role revocation, matching the existing deletion boundary.
-- [ ] **Tenant mutation UX follow-ups:** Optional expected-account check on final submit, immutable UUID conditions for slug-addressed child deletion, recoverable capability refresh, and reconciliation after ambiguous `DELETE` timeouts.
-- [ ] **Fair hierarchical coordination & load testing:** Prevent overlapping subtree readers from starving ancestor writes under sustained load; add sanitized operational metrics and alerts.
-- [ ] **Tenant isolation (RLS):** Evaluate PostgreSQL Row-Level Security on org-scoped tables as defense in depth.
-- [ ] **Audit log viewer:** Dashboard view for `admin_attempts` and lifecycle audit trails.
-- [ ] **Passkey browser follow-ups:** Validate transient user activation for asynchronous first-click passkey login preparation across Firefox and Safari.
-
-### Testing, CI & Maintenance
-
-- [ ] **Scenario & cross-browser expansion:** Browser WebAuthn/passkey and MFA/account-switching scenarios, Firefox/Safari coverage, multi-host/network-partition tests, and in-flight crash/response-loss coverage.
-- [ ] **CI runtime & provenance follow-ups:** Profile remaining slow test groups, evaluate signed build manifests/checksums, and evaluate exact-commit cross-branch reuse policy.
-- [ ] **OpenAPI operation-ID cleanup:** Resolve the pre-existing WebAuthn `register_finish` operation-ID collision between MFA and passkey enrollment with client compatibility handled separately.
-- [ ] **Transitive maintenance advisories:** Track upstream removal of `paste` (via Leptos) and `astral-tokio-tar` (via `testcontainers`), and move `opaque-ke` from `5.0.0-pre.0` to a stable 5.0 release when published.
-
-## Completed Milestones
-
-- [x] **Database ownership & least privilege:** Non-superuser service owners, canonical explicit runtime grants, immutable saved-consent bindings, and `ON DELETE RESTRICT` foreign keys protecting retained receipt/refresh history ([database hardening](docs/database-hardening.md)).
-- [x] **Registration & verification security:** Reserved-domain denial by default, public/restricted/closed admission, pending-only single-use verification, credential-free logging, and outbox/TLS SMTP delivery with durable leases ([registration security](docs/registration-security.md)).
-- [x] **Auditable account suspension & containment:** Recently authenticated operator suspension/reactivation, atomic session/proof/grant/refresh retirement, database-clock login proof cutoff, and append-only audit ([account containment](docs/account-containment.md)).
-- [x] **Operator privilege lifecycle:** Two-operator request/approval workflow with sole-bootstrap exception, immediate disable, session-bound cross-replica admin elevation with designation revision binding, and append-only audit ([operator designation](docs/operator-designation.md)).
-- [x] **Read-only platform tenant inspection:** Global operator `/v1/admin/orgs` hierarchy browsing with active-ancestry filtering and bounded pagination ([admin tenant inspection](docs/admin-tenant-inspection.md)).
-- [x] **Durable OPAQUE & WebAuthn exchanges:** Shared XChaCha20-Poly1305 AEAD-sealed PostgreSQL state, hashed references, atomic single-attempt consumption, discoverable passkey enforcement, and cross-replica support ([OPAQUE](docs/opaque-exchanges.md), [WebAuthn](docs/webauthn-exchanges.md)).
-- [x] **Password/MFA lifecycle & lockout:** Atomic full/limited session and refresh revocation on password rotation/recovery, 10-minute recency rechecks on factor mutations, single-use TOTP time steps, and PostgreSQL-backed primary-login MFA challenge attempt limits ([MFA lifecycle](docs/mfa-lifecycle.md)).
-- [x] **Authentication admission & transport trust:** Shared HMAC per-subject and per-purpose pending quotas, explicit trusted-proxy CIDR / Unix-proxy IP verification, bounded DB waits, and sanitized outcome tracing ([authentication operations](docs/authentication-operations.md)).
-- [x] **Tenant resource lifecycle & bounded mutations:** Explicit bottom-up soft deletion, capability-aware typed confirmations with inline OPAQUE reauthentication, and configurable lock/handler deadlines with cancellation-safe transaction startup ([resource lifecycle](docs/resource-lifecycle.md), [mutation deadlines](docs/tenant-mutation-deadlines.md)).
-- [x] **OAuth/OIDC foundation, token exchange, refresh & UserInfo:** Client/scope management, `<resource>:<action>` convention, confidential Argon2id secrets with overlap rotation, Authorization Code + S256 PKCE, transactional OpenBao RS256 `/token`, `/jwks.json` and discovery, rotating refresh families with reuse revocation, `POST /revoke`, `GET`/`POST /userinfo`, and Connected apps user grant revocation ([OAuth foundation](docs/oauth-foundation.md), [token exchange](docs/oauth-token-exchange.md), [refresh tokens](docs/oauth-refresh-tokens.md)).
-- [x] **Isolated multi-replica OAuth/HA scenario runner:** Standalone `permesi-oauth-scenario` binary with 3–5 replicas, 40 protocol/security/lifecycle/HA/interop cases (including `openidconnect-rs` and Better Auth fixtures), rolling restarts, replica outages, and `pidfd_open` recovery ([OAuth scenarios](docs/oauth-scenarios.md)).
-- [x] **CI, browser, WASM & contract gates:** Required hosted Chromium/PostgreSQL browser gate, strict native and `wasm32-unknown-unknown` Clippy, OpenAPI byte-for-byte drift check, fixture profiling, cached build-identity checks, hosted timing helper, and `rustls-pki-types` PEM parsing ([CI & testing](docs/ci-and-testing.md)).
+- [x] Redact dependency diagnostics in login, renewal, database credential,
+  and Genesis Transit paths. Bound shutdown by remaining lease validity.
+  Regression coverage was added in `23df575` and `301ddf0`.
+- [x] Publish OIDC keys for a full JWKS cache window before using them and
+  reserve database capacity during slow token signing when the pool has
+  multiple connections. Read signing metadata before opening the transaction
+  and keep signing and redemption atomic. The [slow-signing regression](services/permesi/src/api/handlers/authorize/tests/token.rs)
+  checks that another database query can complete and a code remains usable
+  after signing fails. Rotation and pool changes are in `00f7745` and `8d84bed`.
+- [x] Build durable signup verification and the TLS SMTP outbox, including
+  outage and restart coverage. [Registration and mail](docs/registration-security.md)
+- [x] Implement OPAQUE, WebAuthn and MFA, tenant resource lifecycle, and
+  operator governance with least-privilege database roles.
+  [Architecture](docs/architecture.md)
+- [x] Implement OAuth client and scope management, code exchange, refresh
+  rotation, revocation, and UserInfo. [OAuth foundation](docs/oauth-foundation.md)
+- [x] Exercise multi-replica OAuth and browser flows and enforce native,
+  WASM, and OpenAPI gates. [OAuth scenarios](docs/oauth-scenarios.md) ·
+  [CI and testing](docs/ci-and-testing.md)
