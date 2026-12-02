@@ -3,6 +3,7 @@
 
 import importlib.util
 from pathlib import Path
+import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -97,7 +98,8 @@ class Wiring(unittest.TestCase):
         self.assertIn("statuses: read", guard_job)
 
     def test_the_recipe_checks_before_dispatching_the_release(self):
-        recipe = (ROOT / ".justfiles/core.just").read_text().split("\nrelease:\n", 1)[1]
+        recipes = (ROOT / ".justfiles/core.just").read_text()
+        recipe = re.split(r"\nrelease(?: [^:\n]+)?:\n", recipes, maxsplit=1)[1]
         guard = recipe.index("scripts/release-chart-guard.py")
         self.assertLess(guard, recipe.index("gh workflow run release.yml"))
 

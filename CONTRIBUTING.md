@@ -206,6 +206,12 @@ next version and release that. The production steps (the `latest` image tag,
 Cloudflare Pages, Helm and the docs) run only while the version is the highest
 release tag, checked right before each acts, so a re-run of an older release
 never rolls production back. The tag is created by GitHub and is not signed.
+If the local watcher loses contact with GitHub, the hosted run continues.
+The watcher reconnects automatically. If it exits, run
+`just release <run-id>` to resume the existing Release run for the current
+`develop` commit. This also resumes the final push to `main` after Release and
+Test & Build pass.
+
 Releases need `just` and `gh` (logged in). Dependency updates (`cargo update`)
 are ordinary changes made on `sandbox`, so CI tests them before a release.
 
