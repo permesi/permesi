@@ -114,7 +114,8 @@ explicit policy and reject invalid limits/networks. Run
 
 Advisory locking serializes starts within each store. Contention regressions
 verify safety and bounded waits rather than production throughput; multi-host load/fault
-exercises and independent exchange-key rotation remain tracked in [TODO.md](../TODO.md).
+exercises and independent exchange-key rotation are tracked in
+[load benchmarks](https://github.com/permesi/permesi/issues/52) and [exchange-key rotation](https://github.com/permesi/permesi/issues/53).
 
 ## Registration and delivery
 

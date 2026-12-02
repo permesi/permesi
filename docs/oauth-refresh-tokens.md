@@ -137,4 +137,4 @@ password write while still requiring a real database blocker before releasing is
 Run `just oauth-scenario-build`, then
 `target/debug/permesi-oauth-scenario --suite refresh` for actual Web offline consent and
 runtime-role multi-replica rotation, replay, and lifecycle cases. The full suite includes these cases.
-See [TODO.md](../TODO.md) for remaining OAuth milestones.
+See the [open issues](https://github.com/permesi/permesi/issues) for remaining OAuth milestones.

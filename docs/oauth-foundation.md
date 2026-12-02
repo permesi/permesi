@@ -494,7 +494,7 @@ transaction until their operation completes. Credentials establish no user conse
 
 ## Roadmap
 
-[TODO.md](../TODO.md) is the authoritative roadmap checklist.
+See the [controlled beta tracker](https://github.com/permesi/permesi/issues/22) and [open issues](https://github.com/permesi/permesi/issues) for progress and design work.
 
 ### Implemented
 

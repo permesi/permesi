@@ -37,7 +37,8 @@ See [System Architecture](docs/architecture.md) for trust boundaries, cryptograp
 
 ### Planned
 
-Tracked in [TODO.md](TODO.md): OAuth token introspection and immediate access-token revocation, `client_credentials` (M2M) and Device Authorization grants, formal OIDC conformance testing, broader administrator grant/audit views, fair hierarchical lock coordination, PostgreSQL RLS evaluation, and open stabilization items.
+The [controlled beta tracker](https://github.com/permesi/permesi/issues/22) defines what needs to pass before inviting
+beta users. Browse [open issues](https://github.com/permesi/permesi/issues) for stabilization work and future designs.
 
 ## Workspace Layout
 

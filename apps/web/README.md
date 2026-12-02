@@ -114,8 +114,8 @@ deadline; the UI never retries issuance automatically or stores plaintext in bro
 Minimal authorization consent is rendered by the backend and login/MFA resume is supported.
 Authorization-code token exchange and signed access/ID tokens are implemented by the service;
 hashed rotating refresh families require explicit offline consent. Broader grants and
-refresh-family management screens remain planned. [TODO](../../TODO.md) tracks
-completion; the [OAuth roadmap](../../docs/oauth-foundation.md#roadmap) describes dependencies.
+refresh-family management screens remain planned. [Grant administration](https://github.com/permesi/permesi/issues/45)
+tracks the policy decision.
 Confidential secret management does not implement the OAuth `client_credentials` M2M grant.
 
 `src/features/oauth/client.rs` uses the existing cookie-authenticated HTTP helpers;
@@ -382,7 +382,7 @@ host-only HttpOnly binding cookie; browser state confers no authority. Deploy th
 API base URL against the same HTTPS issuer origin. Minimal consent is rendered by
 the backend, with read-only registry descriptions and Allow/Cancel. Users can review
 and revoke their saved grants under Connected apps; broader administrator grant
-management remains tracked in [TODO.md](../../TODO.md).
+management is tracked in [the grant administration issue](https://github.com/permesi/permesi/issues/45).
 
 `just web-test-browser` runs both the compiled console/login-resume fixtures and
 a real Chromium consent flow against an isolated PostgreSQL-backed authorization

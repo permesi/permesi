@@ -353,5 +353,5 @@ bounded waits and secret-free reporting intact as scenarios grow.
 Broader scenario coverage for WebAuthn/passkey browser flows, MFA-required variants,
 Firefox/Safari, multi-host load/fault tests, additional third-party OIDC clients,
 introspection/immediate JWT revocation, device authorization, and M2M grants remains
-tracked in [TODO.md](../TODO.md). Current scenarios preserve default MFA policy and
+tracked in [open issues](https://github.com/permesi/permesi/issues). Current scenarios preserve default MFA policy and
 require a genuine full session; they do not establish formal OIDC conformance.

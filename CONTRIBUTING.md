@@ -22,9 +22,10 @@ full before a first contribution:
    [Quick Start](README.md#quick-start-full-local-stack): `just doctor` checks
    the host, `just start` brings up PostgreSQL 19, OpenBao, Genesis, Permesi and
    the web console, and `just status` shows whether everything is healthy.
-2. Pick something to work on from [TODO.md](TODO.md) or the open issues. For a
-   larger change, open an issue first so the approach can be agreed before the
-   work is done.
+2. Pick an [open issue](https://github.com/permesi/permesi/issues) or start with the
+   [controlled beta tracker](https://github.com/permesi/permesi/issues/22). For a larger change, agree on the
+   approach in an issue before implementing it. Link the PR and record
+   validation in that issue.
 3. Work on a branch of your own. Maintainers integrate through `sandbox`; see
    [Releasing](#releasing).
 

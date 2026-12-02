@@ -141,5 +141,5 @@ and `ha` suites. Run `just oauth-scenario-build`, then
 It uses real OpenBao, Genesis, and three Permesi replicas with runtime-role PostgreSQL
 access: login on A→B, reauthenticate on B→C, and reject replay or another session of
 the same user across all three replicas. No exchange or session is seeded in SQL.
-See [scenario instructions](oauth-scenarios.md) and [TODO](../TODO.md) for coverage
-and remaining operational work.
+See [scenario instructions](oauth-scenarios.md) for coverage and
+[open issues](https://github.com/permesi/permesi/issues) for remaining operational work.

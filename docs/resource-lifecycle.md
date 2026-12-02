@@ -131,7 +131,7 @@ contract supplies presentation hints without changing mutation authorization.
 OPAQUE login and reauthentication now use [shared encrypted PostgreSQL exchanges](opaque-exchanges.md).
 Start/finish can reach different replicas; elevation is bound to the original session
 and expires with the server-issued exchange. [WebAuthn/passkey ceremonies](webauthn-exchanges.md)
-also persist in shared PostgreSQL; remaining MFA/quota milestones are tracked in TODO.md.
+also persist in shared PostgreSQL. See [identity scenario follow-ups](https://github.com/permesi/permesi/issues/38).
 OAuth authorization requests/codes and tenant lifecycle coordination remain PostgreSQL-backed.
 
 ## Testing and scope limits
@@ -144,7 +144,7 @@ accessibility, dark/mobile styling, typed confirmation, pending-dialog protectio
 409 child-list refresh, held-Enter repeat rejection, and real OPAQUE/PostgreSQL
 organization deletion.
 
-Current UX scope limits tracked in [TODO.md](../TODO.md):
+The [tenant mutation UX issue](https://github.com/permesi/permesi/issues/48) tracks these follow-ups.
 
 - Organization DELETE authorizes the active session cookie even if another browser tab
   switched accounts after the last refresh (only an owner of the pinned UUID with recent
