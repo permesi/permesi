@@ -43,7 +43,8 @@ rand_chacha = "0.10"
 rand_core = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rcgen = "0.14"
-rustls = "0.23"
+# Both service binaries install the ring provider, deprecated in rustls 0.23.48.
+rustls = "=0.23.47"
 rustls-pki-types = "1.16.0"
 socket2 = "0.6"
 axum-server = { version = "0.9", features = ["tls-rustls"] }
