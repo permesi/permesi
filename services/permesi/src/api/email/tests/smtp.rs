@@ -203,7 +203,7 @@ fn settings_with_options(port: u16, tls: &str, extra: &[&str]) -> Result<Deliver
 
 /// Issues an owned short-lived identity; the peer binds only to IPv4 loopback.
 fn tls_fixture(hostname: &str) -> Result<(tokio_rustls::TlsAcceptor, Vec<u8>)> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let certificate = rcgen::generate_simple_self_signed(vec![hostname.into()])?;
     let der = certificate.cert.der().to_vec();
     let config = rustls::ServerConfig::builder()

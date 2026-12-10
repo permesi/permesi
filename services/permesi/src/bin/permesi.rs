@@ -1,11 +1,11 @@
 use anyhow::{Context, Result};
 use permesi::cli;
-use rustls::crypto::ring;
+use rustls::crypto::aws_lc_rs;
 
-// Main function
+/// Installs the process-wide TLS provider before starting the Permesi CLI.
 #[tokio::main]
 async fn main() -> Result<()> {
-    ring::default_provider()
+    aws_lc_rs::default_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("Failed to install rustls crypto provider"))
         .context("TLS crypto provider initialization failed")?;

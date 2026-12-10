@@ -74,7 +74,7 @@ jiff.workspace = true
 clap = { workspace = true, features = ["env"] }
 http = { workspace = true }
 opentelemetry = { workspace = true, optional = true }
-opentelemetry-otlp = { workspace = true, features = ["tls-roots", "tls-ring"], optional = true }
+opentelemetry-otlp = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, features = ["rt-tokio"], optional = true }
 secrecy = { workspace = true }
 serde = { workspace = true }
@@ -82,7 +82,6 @@ serde_json = { workspace = true }
 rustls = { workspace = true }
 sqlx = { workspace = true, features = [
     "runtime-tokio",
-    "tls-rustls",
     "postgres",
     "ipnetwork",
     "uuid",

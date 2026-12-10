@@ -86,6 +86,12 @@ Key invariants:
 
 ## Cryptography Summary
 
+Permesi and Genesis install Rustls's AWS-LC provider at startup. PostgreSQL,
+SMTP, and OTLP clients also select AWS-LC through their TLS features. Rustls
+prefers hybrid X25519 and ML-KEM-768 key exchange and can negotiate classical
+groups with peers that lack hybrid support. The listener and each client
+continue to use their configured trust roots and certificate verification rules.
+
 | Surface | Primitive / Backing | Key Custody & Notes |
 | --- | --- | --- |
 | Admission / Zero Tokens | PASETO `v4.public` (Ed25519) | Signed in OpenBao Transit (`transit/genesis/keys/genesis-signing`); verified locally using a fresh core OpenBao snapshot. |

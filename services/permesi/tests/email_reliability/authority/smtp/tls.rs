@@ -8,7 +8,7 @@ use super::{
     envelope, greeting, line, reply,
 };
 use anyhow::{Context, Result, ensure};
-use rustls::{ServerConfig, crypto::ring::default_provider, pki_types::PrivatePkcs8KeyDer};
+use rustls::{ServerConfig, crypto::aws_lc_rs::default_provider, pki_types::PrivatePkcs8KeyDer};
 use std::{fs, net::Ipv4Addr, os::unix::fs::DirBuilderExt as _, path::PathBuf, sync::Arc};
 use test_support::mailpit::CapturedMessage;
 use tokio::{
