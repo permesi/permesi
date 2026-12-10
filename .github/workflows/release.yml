@@ -26,8 +26,7 @@ permissions:
 jobs:
   # Everything that can be known before building: the branch, the version, that no
   # release of it exists, that the commit passed Test & Build, and that the committed
-  # OpenAPI specs already carry the version (the bump touches Cargo.toml, Cargo.lock and
-  # both specs' info.version).
+  # OpenAPI specs already carry the version and the changelog has notes when present.
   guard:
     name: Release guard
     runs-on: ubuntu-latest
@@ -96,6 +95,9 @@ jobs:
               exit 1
             fi
           done
+          if [[ -e CHANGELOG.md || -L CHANGELOG.md ]]; then
+            bash scripts/release-changelog.sh notes "${version}" >/dev/null
+          fi
           if ! git merge-base --is-ancestor origin/main "${GITHUB_SHA}"; then
             echo "::error::main has commits that develop does not; merge main into develop first."
             exit 1
@@ -251,7 +253,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
 
       - name: Set up Rust
         uses: ./.github/actions/rust-toolchain
@@ -499,6 +501,8 @@ jobs:
 
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
 
       # Sign each immutable image digest keylessly with this workflow's identity.
       - name: Sign the images
@@ -561,7 +565,7 @@ jobs:
       RUST: ${{ needs.guard.outputs.rust }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      # Full history and tags: the release notes list the commits since the previous release.
+      # Full history and tags for the comparison link and commit-subject fallback.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -620,16 +624,20 @@ jobs:
         with:
           subject-path: dist/*
 
-      # The notes use the commit subjects since the previous release, omitting
-      # version bumps so every re-run writes the same text.
+      # Use the notes committed with the version. Before the changelog is introduced,
+      # use commit subjects since the previous release.
       - name: Write the release notes
         shell: bash
         run: |
           set -euo pipefail
-          previous="$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' "${GITHUB_SHA}" 2>/dev/null || true)"
-          range="${GITHUB_SHA}"
-          [[ -z "${previous}" ]] || range="${previous}..${GITHUB_SHA}"
-          changes="$(git log --no-merges --format='- %s (%h)' "${range}" | grep -vE '^- bump version to [0-9]+\.[0-9]+\.[0-9]+ ' || true)"
+          previous="$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' --exclude "${VERSION}" "${GITHUB_SHA}" 2>/dev/null || true)"
+          if [[ -e CHANGELOG.md || -L CHANGELOG.md ]]; then
+            changes="$(bash scripts/release-changelog.sh notes "${VERSION}")"
+          else
+            range="${GITHUB_SHA}"
+            [[ -z "${previous}" ]] || range="${previous}..${GITHUB_SHA}"
+            changes="$(git log --no-merges --format='- %s (%h)' "${range}" | sed -E '/^- [Bb]ump version to [0-9]+\.[0-9]+\.[0-9]+ \([0-9a-f]+\)$/d')"
+          fi
           {
             echo "## Changes"
             echo
@@ -803,7 +811,7 @@ jobs:
         if: steps.latest.outputs.latest == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
 
       - name: Cloudflare Pages
         if: steps.latest.outputs.latest == 'true'

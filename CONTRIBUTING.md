@@ -133,11 +133,15 @@ tested, and the workflow changes nothing in the repository:
 1. On a clean `sandbox`, run `just bump` for a patch release. Use
    `just bump-minor` or `just bump-major` for the corresponding version
    change. The recipes use Cargo Edit (`cargo set-version`), check the
-   candidate tag, and regenerate and verify both OpenAPI specs. They
-   create one signed local commit with the version files. Dependency
-   refreshes use a separate `cargo update` commit. When 0.7.0 is ready,
-   prepare the short changelog before running the bump. Push the bump
-   commit to `sandbox` and wait for CI on that exact commit.
+   candidate tag, and regenerate and verify both OpenAPI specs in a temporary
+   Git worktree. They create one signed local commit and fast-forward `sandbox`
+   after the checks pass. Dependency refreshes use a separate `cargo update`
+   commit. Starting with 0.7.0, commit release notes under `## Unreleased` as
+   the first section in `CHANGELOG.md` before running the bump. The bump turns
+   that section into `## [X.Y.Z] - YYYY-MM-DD` using the UTC date and includes
+   it in the signed commit. An empty or absent `Unreleased` section gets a
+   short entry for the version and OpenAPI update. Push the bump commit to
+   `sandbox` and wait for CI on that exact commit.
 2. Verify that `cargo audit --deny unsound --deny yanked` passes.
 3. Merge `sandbox` into `develop` as a fast-forward and push. `CI OK` is a check
    on the commit, so the CI run that passed on `sandbox` already counts for the
@@ -196,6 +200,11 @@ The Rust toolchain is `stable`, resolved once by the guard: every Rust job of th
 run installs exactly that version, a re-run of failed jobs keeps it (the guard's
 output is kept), and the release notes end with "Built with Rust X.Y.Z". Nothing
 has to be bumped when Rust releases a new stable.
+
+The release guard requires notes for the workspace version when `CHANGELOG.md`
+is present. GitHub publishes that section with the comparison link and download
+verification instructions. Until the changelog is introduced, the notes use
+commit subjects since the previous tag.
 
 Nothing is published before every build job has succeeded. If a job fails, fix
 the cause and use "Re-run failed jobs" on the run: a draft release left by a

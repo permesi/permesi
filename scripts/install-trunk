@@ -6,7 +6,7 @@ set -euo pipefail
 # dependencies while keeping local and CI frontend builds reproducible. Trunk 0.22
 # retries its own tool downloads (wasm-bindgen, wasm-opt) on HTTP 5xx with backoff;
 # 0.21 failed on the first 504 from GitHub's release CDN.
-trunk_version="${TRUNK_VERSION:-0.22.1}"
+trunk_version="${TRUNK_VERSION:-0.22.2}"
 cargo_home="${CARGO_HOME:-${HOME}/.cargo}"
 install_dir="${TRUNK_INSTALL_DIR:-${cargo_home}/bin}"
 

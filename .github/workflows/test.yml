@@ -41,6 +41,7 @@ jobs:
         run: |
           python3 scripts/check-action-pins.py
           python3 scripts/test-ci-timings.py
+          python3 scripts/test-release-changelog.py
           python3 scripts/test-release-chart-guard.py
           python3 scripts/test-release-watch.py
           python3 scripts/test-release-image-archive.py
@@ -121,7 +122,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
           cache-dependency-path: apps/web/package-lock.json
 
@@ -149,7 +150,7 @@ jobs:
       # The release's SHA256SUMS is verified by the action; the version matches mise.toml.
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
-          tofu_version: 1.13.10
+          tofu_version: 1.13.11
           tofu_wrapper: false
 
       # Same checks as `just openbao-tofu-test`, on a clean checkout: mocked
@@ -202,7 +203,7 @@ jobs:
       - name: Set up Node for Better Auth fixture unit tests
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
 
       - uses: ./.github/actions/ensure-container-runtime
         env:
@@ -272,7 +273,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
           cache-dependency-path: apps/web/package-lock.json
 
@@ -280,9 +281,9 @@ jobs:
         run: ./scripts/install-trunk
 
       - name: Install Just
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: just@1.58.0
+          tool: just@1.59.0
           fallback: none
 
       - name: Install fixture tools
@@ -310,7 +311,7 @@ jobs:
       # OpenTofu job uses.
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
-          tofu_version: 1.13.10
+          tofu_version: 1.13.11
           tofu_wrapper: false
 
       - name: Stage offline OpenBao and OpenTofu inputs

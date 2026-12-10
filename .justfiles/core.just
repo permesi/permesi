@@ -146,31 +146,25 @@ _bump-version kind:
         fail "Prepare the version bump on sandbox."
     just check-clean
 
+    checkout={{quote(root)}}
     start="$(git rev-parse HEAD)"
-    previous="$(just version)"
-    version_files=(Cargo.toml Cargo.lock docs/openapi/permesi.json docs/openapi/genesis.json)
-    exclusions=()
-    for file in "${version_files[@]}"; do
-        exclusions+=(":(exclude,literal)$file")
-    done
-    same_checkout() {
-        [[ "$(git symbolic-ref --quiet --short HEAD)" == sandbox && "$(git rev-parse HEAD)" == "$start" ]]
-    }
-    restore_on_failure() {
-        local status=$?
-        if (( status != 0 )); then
-            if same_checkout; then
-                git restore --source="$start" --worktree -- "${version_files[@]}" ||
-                    printf 'Could not restore version files. Inspect git status.\n' >&2
-            else
-                printf 'Checkout changed during the bump. Inspect git status.\n' >&2
-            fi
+    scratch="$(mktemp -d)"
+    candidate_checkout="$scratch/candidate"
+    cleanup() {
+        cd "$checkout"
+        if [[ -d "$candidate_checkout" ]]; then
+            git worktree remove --force "$candidate_checkout"
         fi
+        rmdir "$scratch"
     }
-    trap restore_on_failure EXIT
+    trap cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    git worktree add --quiet --detach "$candidate_checkout" "$start"
+    cd "$candidate_checkout"
 
+    version_files=(Cargo.toml Cargo.lock docs/openapi/permesi.json docs/openapi/genesis.json)
+    previous="$(just version)"
     cargo set-version --workspace --bump {{quote(kind)}}
     version="$(just version)"
     [[ "$version" != "$previous" && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
@@ -180,18 +174,32 @@ _bump-version kind:
     if [[ -n "$latest" && "$(printf '%s\n' "$latest" "$version" | sort -V | tail -n 1)" != "$version" ]]; then
         fail "Version $version is below the latest stable tag $latest."
     fi
+    if git ls-files --error-unmatch -- CHANGELOG.md >/dev/null 2>&1; then
+        bash scripts/release-changelog.sh release "$version"
+        bash scripts/release-changelog.sh notes "$version" >/dev/null
+        version_files+=(CHANGELOG.md)
+    fi
     just openapi
     just openapi-check
     for spec in docs/openapi/permesi.json docs/openapi/genesis.json; do
         jq -e --arg version "$version" '.info.version == $version' "$spec" >/dev/null ||
             fail "$spec does not match the workspace version."
     done
-    same_checkout || fail "Checkout changed during the bump."
+    exclusions=()
+    for file in "${version_files[@]}"; do
+        exclusions+=(":(exclude,literal)$file")
+    done
     [[ -z "$(git status --porcelain -- . "${exclusions[@]}")" ]] ||
         fail "The bump touched unexpected files. Inspect git status."
     git diff --check
     git commit -S --only -m "Bump version to $version" -- "${version_files[@]}"
-    printf 'Prepared %s at %s. Push the candidate to sandbox for CI.\n' "$version" "$(git rev-parse HEAD)"
+    candidate="$(git rev-parse HEAD)"
+    cd "$checkout"
+    [[ "$(git symbolic-ref --quiet --short HEAD)" == sandbox && "$(git rev-parse HEAD)" == "$start" ]] ||
+        fail "Checkout changed during the bump."
+    just check-clean
+    git merge --ff-only "$candidate"
+    printf 'Prepared %s at %s. Push the candidate to sandbox for CI.\n' "$version" "$candidate"
 
 # Check if working directory is clean
 check-clean:

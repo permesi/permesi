@@ -88,7 +88,7 @@ before interpreting queue or wall-time differences as a speedup.
   checks `permesi_web` with the same denied warnings as the native workspace. Locally,
   `just clippy` runs both targets after `just web-setup` installs the browser target.
   Coverage still runs the full default workspace. Unit tests and coverage explicitly
-  install Node 24 for the Better Auth fixture command's private-storage ownership
+  install Node 26 LTS for the Better Auth fixture command's private-storage ownership
   regression; it validates the real command builder without installing npm dependencies.
   The format job also runs the container-runtime setup, isolation and cleanup
   regressions with hermetic fake engines, without changing the host's container engine.
@@ -119,9 +119,8 @@ before interpreting queue or wall-time differences as a speedup.
   authorization consent/redirects, OPAQUE organization-deletion reauthentication and
   read-only platform tenant inspection. The inspection test follows the admin dashboard
   through foreign resources and checks that ordinary owner controls remain available.
-  Node 24, pinned
-  Just 1.58.0 and zsh run on the hosted job; the existing container action requires a private Podman
-  API and owns dependency cleanup. The thirty-minute job timeout bounds setup and execution. Backend
+  The hosted job runs Node 26 LTS, pinned Just 1.59.0, and zsh. The container action requires a
+  private Podman API and owns dependency cleanup. The thirty-minute job timeout bounds setup and execution. Backend
   test names are checked by exact discovery before execution, so a renamed or missing test fails the job.
   The browser action tests its selection policy, then requires an empty private profile with a
   host-visible DevTools port file and reachable loopback endpoint. A version-capable binary that
@@ -133,7 +132,7 @@ before interpreting queue or wall-time differences as a speedup.
   alongside tests, service/frontend builds and OAuth scenarios, so failure, cancellation or skipping
   the browser gate cannot produce a successful aggregate check.
   OAuth scenarios run as a required three/five-replica matrix with fail-fast disabled.
-  Each matrix member installs prebuilt Just 1.58.0 with the existing pinned installer
+  Each matrix member installs prebuilt Just 1.59.0 with the existing pinned installer
   and source-build fallback disabled, and installs zsh through apt with sudo only when
   missing. These tools run the documented Better Auth setup recipe in the recovery
   regressions. Runners need Debian/Ubuntu package access and noninteractive sudo when

@@ -129,7 +129,7 @@ def workflow_errors(test, coverage, recipes, core, others=()):
     if "    name: Mail browser\n" not in browser or "runs-on: ubuntu-24.04" not in browser:
         errors.append("mail-browser must be the hosted job named Mail browser")
     for needle in ("./.github/actions/ensure-browser-runtime", "./.github/actions/ensure-container-runtime",
-                   "node-version: 24", "wasm32-unknown-unknown", "just@1.58.0", "scripts/install-trunk",
+                   "node-version: 26", "wasm32-unknown-unknown", "just@1.59.0", "scripts/install-trunk",
                    "cargo install --locked --version 8.5.3 cargo-watch", "npm ci", 'verify-browser oidc-prefixed "${log}"', 'verify-browser reset "${log}"',
                    '--receipt "${RUNNER_TEMP}/mail-browser/oidc-prefixed.json"',
                    '--receipt "${RUNNER_TEMP}/mail-browser/reset.json"'):
@@ -1007,7 +1007,7 @@ class Workflows(unittest.TestCase):
                 (" ripgrep\n", "\n"),
                 (matrix_step, ""),
                 ("          tofu_wrapper: false\n\n      - name: Stage offline", "          tofu_wrapper: true\n\n      - name: Stage offline"),
-                ("      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2\n        with:\n          tofu_version: 1.13.10\n          tofu_wrapper: false\n\n      - name: Stage", "      - name: Stage"),
+                ("      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2\n        with:\n          tofu_version: 1.13.11\n          tofu_wrapper: false\n\n      - name: Stage", "      - name: Stage"),
                 ("          bash scripts/stage-email-fixture-tools stage-bao \"${tools}\"\n", ""),
                 ("          bash scripts/stage-email-fixture-tools stage-providers \"${tools}\"\n", ""),
                 ("          bash scripts/stage-email-fixture-tools prove \"${tools}\"\n", ""),

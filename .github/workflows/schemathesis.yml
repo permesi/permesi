@@ -84,7 +84,7 @@ jobs:
           fi
 
       - name: Run Schemathesis (permesi core)
-        uses: schemathesis/action@b0cacf86f25caaa79ac110cc2077afd70fdd67ff # v3
+        uses: schemathesis/action@0ae0aafe768ff69cb62fe19d470761981d651466 # v3.2.0
         with:
           schema: docs/openapi/permesi.json
           base-url: ${{ steps.permesi_base.outputs.base_url }}
@@ -99,7 +99,7 @@ jobs:
             --report-dir schemathesis-report/core
 
       - name: Run Schemathesis (permesi logout)
-        uses: schemathesis/action@b0cacf86f25caaa79ac110cc2077afd70fdd67ff # v3
+        uses: schemathesis/action@0ae0aafe768ff69cb62fe19d470761981d651466 # v3.2.0
         with:
           schema: docs/openapi/permesi.json
           base-url: ${{ steps.permesi_base.outputs.base_url }}
@@ -201,7 +201,7 @@ jobs:
           fi
 
       - name: Run Schemathesis (genesis)
-        uses: schemathesis/action@b0cacf86f25caaa79ac110cc2077afd70fdd67ff # v3
+        uses: schemathesis/action@0ae0aafe768ff69cb62fe19d470761981d651466 # v3.2.0
         with:
           schema: docs/openapi/genesis.json
           base-url: ${{ steps.genesis_base.outputs.base_url }}
