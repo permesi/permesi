@@ -37,7 +37,9 @@ Mail delivery is qualified against owned fixtures only: a private Mailpit captur
 - `just test-email-mailpit signup|resend|reset|all`: real signup, resend and reset against an owned Mailpit.
 - `just test-email-dev-stack [dev|reset|oidc-prefixed]`: the development startup in an isolated snapshot, with the captured link clicked in the original browser.
 - `just test-email-reliability`: outage, restart, replica and recovery cases. During an outage the fixture holds a bound loopback socket, so connections get a real refusal and parallel suites cannot take the port. Recovery enables the listener on that socket.
-- `just test-email-fresh-deploy`: fresh-schema restart and invalid-input cases.
+- `just test-email-fresh-deploy`: fresh-schema restart and invalid-input cases. The restart case
+  observes a live outbox lease before enabling the silent relay's accept loop. It waits for the
+  relay connection and a still-live lease before reapplying SQL.
 - `just test-email-load compare`: idle versus relay-outage load on the same candidate.
 
 Those three recipes are thin wrappers over `scripts/email-qualification.py`, which builds this checkout's own Genesis and scenario runner and accepts only the exact case names of the `mailpit_auth`, `email_reliability` and `email_fresh_deploy` test targets. The other two take separate paths: `test-email-dev-stack` runs `scripts/test-email-dev-stack`, and CI checks its output against an exact browser receipt with `verify-browser`; `test-email-load compare` runs `scripts/test-email-load`, which runs paired idle and relay-outage workloads, writes a redacted report and log to a new private directory, and fails unless the report names the candidate under test and every gate passed. The hosted workflows run these parts of it, and the definitions in `.github/workflows` are the reference for what each job does:

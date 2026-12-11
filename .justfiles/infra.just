@@ -1025,14 +1025,25 @@ reset: stop
   rm -rf "{{root}}/db/data/{{postgres_major}}" "{{root}}/db/log"
   rm -rf "{{root}}/config/haproxy/certs"
 
+# Initialize markers in each recipe so the terminal check uses its stdout.
+status_marks := '''
+  ok_mark='✓'
+  fail_mark='✗'
+  if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-}" != dumb ]]; then
+    ok_mark=$'\e[32m✓\e[0m'
+    fail_mark=$'\e[31m✗\e[0m'
+  fi
+'''
+
 # Read-only health summary of the dev stack; exits non-zero when something is down.
 [doc("Show container, PostgreSQL, OpenBao and service health for the dev stack")]
 status:
   #!/usr/bin/env zsh
   set -uo pipefail
   failed=0
-  ok()   { print -r -- "  ✓ $1"; }
-  fail() { print -r -- "  ✗ $1"; failed=1; }
+  {{status_marks}}
+  ok()   { print -r -- "  ${ok_mark} $1"; }
+  fail() { print -r -- "  ${fail_mark} $1"; failed=1; }
   running() { [[ -n "$(podman ps -q --filter "name=^$1$" 2>/dev/null)" ]]; }
 
   print "Containers"
@@ -1134,9 +1145,10 @@ doctor:
   root="${root:A}"
   fails=0
   warns=0
-  ok() { print -r -- "  ✓ $*"; }
+  {{status_marks}}
+  ok() { print -r -- "  ${ok_mark} $*"; }
   warn() { print -r -- "  ! $*"; (( warns++ )); }
-  fail() { print -r -- "  ✗ $*"; (( fails++ )); }
+  fail() { print -r -- "  ${fail_mark} $*"; (( fails++ )); }
   section() { print -r -- ""; print -r -- "$*"; }
   have() { command -v "$1" >/dev/null 2>&1; }
   os="$(uname -s)"
@@ -1367,7 +1379,7 @@ doctor:
 
   print -r -- ""
   if (( fails )); then
-    print -r -- "✗ ${fails} problem(s), ${warns} warning(s)."
+    print -r -- "${fail_mark} ${fails} problem(s), ${warns} warning(s)."
     exit 1
   fi
-  print -r -- "✓ Ready (${warns} warning(s))."
+  print -r -- "${ok_mark} Ready (${warns} warning(s))."

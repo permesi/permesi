@@ -155,9 +155,9 @@ tested, and the workflow changes nothing in the repository:
    workflow) refuses to release until that `main` contains the recorded
    revision. Merge shortly before releasing: until the bump lands, the chart
    `main` carries the new charts with the previous release's images.
-5. Run `just release`. It starts `.github/workflows/release.yml` on `develop`,
-   follows the run and, once it has succeeded and `develop`'s own Test & Build
-   has finished, fast-forwards `main` to the released commit. `main` only allows
+5. Run `just release`. It finds the Release run for the current `develop`
+   commit or dispatches one if needed. Once Release and `develop`'s own
+   Test & Build pass, it fast-forwards `main` to the released commit. `main` only allows
    the operator to push (the workflow's token cannot), and a protected branch
    refuses an update while a `CI OK` check of that commit is still pending, so
    this push waits for `develop`'s run and runs from the operator's machine.
@@ -206,20 +206,22 @@ is present. GitHub publishes that section with the comparison link and download
 verification instructions. Until the changelog is introduced, the notes use
 commit subjects since the previous tag.
 
-Nothing is published before every build job has succeeded. If a job fails, fix
-the cause and use "Re-run failed jobs" on the run: a draft release left by a
-failed run is replaced, an already published release is kept, and images are
-retagged to the same digests. A failure after the tag exists (the release is
+Nothing is published before every build job has succeeded. After fixing a
+transient failure, run `just release` again. It retries the failed jobs once
+on the same run and reuses the successful build jobs. A draft release left
+by a failed run is replaced, an already published release is kept, and
+images are retagged to the same digests. A failure after the tag exists (the release is
 public) cannot be repaired by changing code under the same version: bump to the
 next version and release that. The production steps (the `latest` image tag,
 Cloudflare Pages, Helm and the docs) run only while the version is the highest
 release tag, checked right before each acts, so a re-run of an older release
 never rolls production back. The tag is created by GitHub and is not signed.
 If the local watcher loses contact with GitHub, the hosted run continues.
-The watcher reconnects automatically. If it exits, run
-`just release <run-id>` to resume the existing Release run for the current
-`develop` commit. This also resumes the final push to `main` after Release and
-Test & Build pass.
+The watcher reconnects automatically. Running `just release` again follows
+an active run or resumes the final push to `main` after a successful run.
+Use `just release <run-id>` to follow a specific run for the current
+`develop` commit. If a failed qualification needs to resolve a new Helm
+chart revision, use `just release fresh` to start a new run.
 
 Releases need `just` and `gh` (logged in). Dependency updates (`cargo update`)
 are ordinary changes made on `sandbox`, so CI tests them before a release.

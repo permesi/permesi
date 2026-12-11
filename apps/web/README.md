@@ -48,6 +48,13 @@ Neutral pills distinguish unset values ("Not set"), empty collections ("None")
 and unavailable history; effective platform-role defaults remain "user". Locale
 has no configured server default and remains unset when absent.
 
+The shared header places the sun/moon button beside the menu on mobile. On
+desktop, matching dividers separate the sun/moon button, account email, and
+Sign Out at the far right. The button has a 44px target with a 36px hover and
+focus circle. The console follows the system color scheme until you
+choose light or dark. The choice is saved in this browser and applies across
+pages and reloads.
+
 Global Organizations shows current active owner memberships, including multiple
 owners, with links to user details; creators are not inferred to be owners.
 Administrator user metadata shows Joined, Last Updated and Last Login. Last Login
@@ -143,8 +150,8 @@ tests. Node 22 or later and `chromium` in PATH are required. Set
 running `node apps/web/tests/oauth_console.mjs` from the repository root.
 The test recipe passes its selected build directory explicitly so an older
 `dist-build` cannot shadow a fresh `dist`; direct Node runs default to `dist`.
-Dark-mode verification emulates `prefers-color-scheme` and checks actual card and
-heading colors rather than toggling a class the stylesheet does not use.
+Theme verification emulates `prefers-color-scheme`, checks actual card and
+heading colors, and exercises the narrow-screen toggle and persistence on reload.
 
 The same recipe explicitly runs the normally ignored real PostgreSQL browser tests for
 authorization consent/redirects and organization deletion with OPAQUE reauthentication.

@@ -20,7 +20,7 @@ built = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 leptos = { version = "0.8", features = ["csr"] }
 leptos_router = { version = "0.8" }
-lucide-leptos = { version = "3.63", default-features = false, features = ["account", "arrows", "development", "devices", "files", "layout", "navigation", "notifications", "security", "text", "time"] }
+lucide-leptos = { version = "3.63", default-features = false, features = ["accessibility", "account", "arrows", "development", "devices", "files", "layout", "navigation", "notifications", "security", "text", "time"] }
 leptos_dom = { version = "0.8" }
 gloo-net = { version = "0.8", default-features = false, features = ["http", "json"] }
 gloo-timers = { version = "0.4", features = ["futures"] }
@@ -35,4 +35,4 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 sha2 = "0.11"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3.107", features = ["AbortController", "AbortSignal", "Clipboard", "HtmlDialogElement", "History", "Location", "Storage", "UrlSearchParams", "Window", "CredentialsContainer", "PublicKeyCredential", "AuthenticatorAttestationResponse", "AuthenticatorAssertionResponse", "PublicKeyCredentialCreationOptions", "PublicKeyCredentialRequestOptions", "PublicKeyCredentialDescriptor", "PublicKeyCredentialUserEntity", "PublicKeyCredentialRpEntity", "PublicKeyCredentialParameters", "AuthenticatorSelectionCriteria", "PublicKeyCredentialType", "AuthenticatorTransport", "Navigator", "CredentialCreationOptions", "CredentialRequestOptions"] }
+web-sys = { version = "0.3.107", features = ["AbortController", "AbortSignal", "Clipboard", "HtmlDialogElement", "History", "Location", "MediaQueryList", "Storage", "UrlSearchParams", "Window", "CredentialsContainer", "PublicKeyCredential", "AuthenticatorAttestationResponse", "AuthenticatorAssertionResponse", "PublicKeyCredentialCreationOptions", "PublicKeyCredentialRequestOptions", "PublicKeyCredentialDescriptor", "PublicKeyCredentialUserEntity", "PublicKeyCredentialRpEntity", "PublicKeyCredentialParameters", "AuthenticatorSelectionCriteria", "PublicKeyCredentialType", "AuthenticatorTransport", "Navigator", "CredentialCreationOptions", "CredentialRequestOptions"] }

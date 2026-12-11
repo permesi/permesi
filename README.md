@@ -59,44 +59,64 @@ SQL schemas and bootstrap scripts live in `db/sql/` ([README](db/sql/README.md))
 
 ### Prerequisites
 
-- **System:** `zsh` (required by the justfile), `podman`, `jq`, `curl`, `xh`, `ripgrep` (`rg`), and [`herdr`](https://herdr.dev) (or `tmux` as fallback)
-- **Languages:** `rust` (stable) with `cargo-watch`, `node` (LTS, for Tailwind CSS builds)
-- **Infrastructure:** `just`, `tofu` ([OpenTofu](https://opentofu.org) v1.11+), `openbao` (`bao` CLI), `mkcert`, `direnv`
+- Install Git, `zsh`, rootless Podman, `jq`, `curl`, and a C compiler and linker from your host package manager. `tmux` is an optional fallback for Herdr.
+- [Install mise](https://mise.jdx.dev/installing-mise.html) and [activate it in your shell](https://mise.jdx.dev/getting-started.html#_4-activate-mise) if you haven't already. The repo's [`mise.toml`](mise.toml) supplies Rust, Node.js, `cargo-watch`, `just`, `rg`, Herdr, OpenTofu, OpenBao, `mkcert`, and the other project CLI tools.
+
+Mise keeps installed tools in your user directory. Inside the checkout, the project's version wins for any tool also defined in `~/.config/mise/config.toml`. Other global tools are still available. Run `mise config ls` from the checkout to see which configs apply. For a one-off check without shell activation, use `mise exec -- just doctor`.
 
 ```bash
 # 1. Clone the repository
 git clone https://github.com/permesi/permesi.git
 cd permesi
 
-# 2. Check the host: tools, ports, name resolution, network, and OpenBao state
+# 2. Install the project tools and prepare Rust's WebAssembly target and Trunk
+mise trust
+mise install
+just web-setup
+
+# 3. Check the host: tools, ports, name resolution, network, and OpenBao state
 just doctor
 
-# 3. Allow binding to privileged port 443 on Linux for local HAProxy,
+# 4. Allow binding to privileged port 443 on Linux for local HAProxy,
 #    or skip this step by setting: export PERMESI_HTTPS_PORT=8443
 just haproxy-sysctl
 
-# 4. Start PostgreSQL 19, OpenBao, Jaeger, HAProxy, genesis, permesi, and the web console
+# 5. Start the local stack, including Mailpit, and generate .envrc
 just start
 
-# 5. (Optional) Launch Firefox Developer Edition with an isolated profile trusting local mkcert
+# 6. (Optional) Launch Firefox Developer Edition with an isolated profile trusting local mkcert
 just firefox
 ```
 
-**Local endpoints** (append `:$PERMESI_HTTPS_PORT` when not using `443`):
+On a fresh start, `just start` creates or replaces `.envrc` in the checkout with the local service settings, OpenBao credentials, and `PERMESI_OPERATOR_TOKEN`. Keep this file private. The service recipes load it automatically.
+
+**Local endpoints** (use `PERMESI_HTTPS_PORT` for the HTTPS endpoints if you configured a port other than `443`):
 
 - **Web Console:** `https://permesi.localhost`
 - **Permesi API:** `https://api.permesi.localhost/health`
 - **Genesis API:** `https://genesis.permesi.localhost/health`
+- **Mailpit UI:** `http://127.0.0.1:8025`
 - **Jaeger Tracing UI:** `http://localhost:16686`
 - **OpenBao UI:** `http://localhost:8200`
 
+### Register and claim the first platform operator
+
+`just start` launches a private, capture-only Mailpit container and configures Permesi to send development mail to it over loopback SMTP (`127.0.0.1:1025`). Run `just status` to check that Mailpit and the services are ready.
+
+1. Open `/signup` on the web console and select **Create account** with a synthetic address such as `operator@example.test`. The default Mailpit setup accepts signup addresses only at the exact domains `example.test` and `permesi.test`. Other domains return `403 Registration not available`.
+2. Open Mailpit and find the verification message for that address. You can also open the message with `just signup-verify-url operator@example.test`. Follow the link in the same browser profile that started signup and select **Verify email**.
+3. Sign in to the web console with the verified account and open `/console/admin/claim` on the same HTTPS origin and port.
+4. Copy the value of `PERMESI_OPERATOR_TOKEN` from your local `.envrc` into **OpenBao token** and select **Bootstrap operator**. If the token has expired, mint a fresh one with `just operator-token` in a private terminal. When the claim succeeds, select **Go Admin**.
+
+Bootstrap is available until the first platform operator is assigned. On later visits, use **Elevate** with a valid operator token to start a temporary admin session. See [Initial Platform Bootstrap](SETUP.md#7-initial-platform-bootstrap) for deployed environments.
+
 ### Local Development Notes
 
+- `just doctor` and `just status` show a green ✓ for passing checks and a red ✗ for failures in color terminals. Set `NO_COLOR=1` for plain output.
 - **Transport:** `just start` runs HAProxy with mkcert TLS termination and forwards to `genesis` (`:8000`) and `permesi` (`:8001`) over OpenBao-issued TLS (matching production/Kubernetes) and to the local Trunk `web` dev server (`:8081`) over HTTP. `just start-socket` is an opt-in same-host alternative using Unix domain sockets under `.tmp/` (not portable across pods/hosts). `just start-http` is an alias for `just start`.
 - **Multiplexer:** `just start` opens panes in a `permesi-dev` Herdr workspace and falls back to a `tmux` session named `permesi`. Override with `PERMESI_MUX=herdr|tmux|none` (`none` starts only infra and prints service commands) or `PERMESI_NO_ATTACH=1`. Re-attach with `just attach`, inspect output with `just logs [genesis|permesi|web]`, or start infra alone with `just infra` followed by `just genesis`, `just permesi`, and `just web` in your own terminals.
 - **Host binding & ports:** `PERMESI_BIND_ADDR` (default `127.0.0.1`) controls where infra containers publish ports. **Do not set `PERMESI_BIND_ADDR=0.0.0.0` on an untrusted network:** local PostgreSQL runs with `POSTGRES_HOST_AUTH_METHOD=trust` (passwordless `postgres` superuser) and `openbao/keys.json` holds the OpenBao root token; use the SSH tunnel in [Remote VM Development](#remote-vm-development) instead. `PERMESI_HTTPS_PORT` (default `443`) controls the browser-facing HAProxy port and is propagated into `.envrc`, CORS, and passkey origins. On shared or cloud hosts, keep the host firewall closed to everything except SSH, because the dev `genesis`, `permesi`, and `trunk` processes bind all interfaces so HAProxy can reach them via `host.containers.internal`.
-- **Isolated browser helper:** `just firefox-install` installs Firefox Developer Edition under `~/.local/opt`; `just firefox` launches an isolated `dev` profile importing the laptop's mkcert public CA only (`TRUST_MKCERT_CA=0 just firefox` disables import) and opens the console, API health, Jaeger, and OpenBao tabs (defaulting to port `8443`; set `PERMESI_HTTPS_PORT=443` when using `443`).
-- **Platform operator claim:** `just dev-envrc` exports `PERMESI_OPERATOR_TOKEN` (never printed to startup logs). Navigate to `https://permesi.localhost/console/admin/claim` (or mint a fresh token with `just operator-token`) and submit it to claim the platform operator role.
+- **Isolated browser helper:** `just firefox-install` installs Firefox Developer Edition under `~/.local/opt`. `just firefox` launches an isolated `dev` profile, imports the laptop's mkcert public CA into it, and opens tabs for the console, API health, Jaeger, OpenBao, and Mailpit. Set `TRUST_MKCERT_CA=0` to skip the import and `PERMESI_HTTPS_PORT=443` if the stack uses port `443` instead of `8443`.
 - **Database connection:** Run `PGSERVICEFILE="$PWD/.pg_service.conf" psql service=permesi-dev` from the repo root.
 - **Local database bootstrap:** `just postgres` creates two distinct dev-only owner passwords for a fresh cluster in the checkout's mode-0600 `db/data/19.pgpass`. Keep that file with the cluster: `just db-bootstrap` and `just openbao-tofu-apply` reuse it, and a cluster without its owner file is not adopted or reset. The dev bootstrap explicitly seeds the test client used by the local web and `just genesis-token`; the canonical SQL does not seed it. This does not change the local container's trust authentication or provide production credentials.
 - **Container network & cleanup:** Dev containers run on the dedicated `permesi-net` (`172.31.20.0/24`) network (override with `PERMESI_NET` / `PERMESI_SUBNET`). Integration tests use isolated `permesi-test-*` networks; `just test-clean` (also invoked by `just stop`) removes **every** `permesi-test-*` container and network owned by your Podman user, so do not run it while tests in any Permesi checkout are active.
@@ -131,11 +151,17 @@ On the laptop:
 
 ```bash
 export PERMESI_HTTPS_PORT=8443     # set the same port on the VM (e.g. ~/.zshenv)
-scripts/dev-remote --start <vm>    # push leaf cert + public CA, forward ports, start session
-scripts/dev-remote --stop <vm>     # close the SSH tunnel; remote services keep running
+scripts/dev-remote --start user@vm    # push leaf cert + public CA, forward ports, start session
+scripts/dev-remote --stop user@vm     # close the SSH tunnel; remote services keep running
 ```
 
 `just remote-start <vm> [remote-repo-path]` wraps this flow (defaulting to port `8443` and `~/permesi`). Disable automatic IDE port forwarding (such as `"remote.autoForwardPorts": false` in VS Code) so CORS and passkey origins stay on the exact forwarded port.
+
+To read Mailpit from your laptop, open a separate loopback-only SSH forward to the VM and then browse `http://127.0.0.1:8025`. Close the tunnel when finished.
+
+```bash
+ssh -N -L 127.0.0.1:8025:127.0.0.1:8025 user@vm
+```
 
 ## OpenBao Dependency
 

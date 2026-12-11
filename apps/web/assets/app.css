@@ -3,6 +3,27 @@
 @source "../src/**/*.rs";
 @import "tailwindcss";
 
+/* Use the system preference until the user chooses a theme. */
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme]), :root:not([data-theme]) *) {
+      @slot;
+    }
+  }
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+    @variant dark {
+      color-scheme: dark;
+    }
+  }
+}
+
 /* Lucide defaults to a 2px stroke; 1.5 matches the lighter Material Symbols weight used before. */
 .lucide {
   stroke-width: 1.5;

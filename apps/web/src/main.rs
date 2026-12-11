@@ -24,6 +24,7 @@ use leptos::prelude::mount_to_body;
 /// Mounts the root `App` into the document body for wasm builds.
 #[cfg(target_arch = "wasm32")]
 pub fn main() {
+    app_lib::theme::restore_preference();
     mount_to_body(App);
 }
 

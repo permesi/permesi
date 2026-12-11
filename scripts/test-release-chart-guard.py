@@ -100,8 +100,10 @@ class Wiring(unittest.TestCase):
     def test_the_recipe_checks_before_dispatching_the_release(self):
         recipes = (ROOT / ".justfiles/core.just").read_text()
         recipe = re.split(r"\nrelease(?: [^:\n]+)?:\n", recipes, maxsplit=1)[1]
-        guard = recipe.index("scripts/release-chart-guard.py")
-        self.assertLess(guard, recipe.index("gh workflow run release.yml"))
+        self.assertIn("scripts/release.sh", recipe)
+        release = (ROOT / "scripts/release.sh").read_text()
+        guard = release.index("release-chart-guard.py")
+        self.assertLess(guard, release.index("gh workflow run release.yml"))
 
     def test_the_recorded_status_format_is_the_one_the_guard_reads(self):
         record = (ROOT / ".github/workflows/build.yml").read_text().split("\n  containment-record:\n", 1)[1]

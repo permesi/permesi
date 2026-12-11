@@ -234,48 +234,9 @@ check-tag-not-exists version:
 # this recipe waits for that run and then fast-forwards `main` to the released commit. The
 # operator bumps the version beforehand, as the last commit of the work.
 
-# Start or resume the Release workflow, then fast-forward main.
+# Reuse or start the Release workflow, then fast-forward main.
 release run_id="":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    git fetch --quiet origin develop
-    sha="$(git rev-parse origin/develop)"
-    run={{quote(run_id)}}
-    if [[ -z "$run" ]]; then
-        # The charts used for qualification must already be on Helm main.
-        python3 "{{root}}/scripts/release-chart-guard.py" "$sha"
-        last="$(gh run list --workflow release.yml --branch develop --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // 0')"
-        gh workflow run release.yml --ref develop
-        # Use a new run for this commit rather than following the latest run.
-        for _ in $(seq 30); do
-            run="$(gh run list --workflow release.yml --branch develop --event workflow_dispatch --limit 10 --json databaseId,headSha --jq "[.[] | select(.databaseId > ${last} and .headSha == \"${sha}\")][0].databaseId // empty")"
-            [[ -z "$run" ]] || break
-            sleep 2
-        done
-        [[ -n "$run" ]] || { echo "The dispatched release run did not appear." >&2; exit 1; }
-    else
-        [[ "$run" =~ ^[0-9]+$ ]] || { echo "Supply a numeric Release run ID." >&2; exit 1; }
-        gh api "repos/{owner}/{repo}/actions/runs/$run" |
-            jq -e --arg sha "$sha" '
-                .path == ".github/workflows/release.yml" and
-                .event == "workflow_dispatch" and .head_branch == "develop" and
-                .head_sha == $sha' >/dev/null ||
-            { echo "Run $run must be a Release dispatch for the current develop commit $sha." >&2; exit 1; }
-    fi
-    echo "Following Release run $run. To resume it, run: just release $run"
-    bash "{{root}}/scripts/watch-action-run.sh" "$run"
-    # develop's own Test & Build must have finished, and passed, before main can move.
-    ci=""
-    for _ in $(seq 30); do
-        ci="$(gh run list --workflow build.yml --branch develop --commit "$sha" --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
-        [[ -z "$ci" ]] || break
-        sleep 2
-    done
-    [[ -n "$ci" ]] || { echo "No Test & Build run for $sha. Resume with: just release $run" >&2; exit 1; }
-    echo "Waiting for develop's Test & Build (run $ci) before moving main..."
-    bash "{{root}}/scripts/watch-action-run.sh" "$ci" ||
-        { echo "Check Test & Build for $sha and resume with: just release $run" >&2; exit 1; }
-    git push origin "$sha:refs/heads/main"
+    bash "{{root}}/scripts/release.sh" {{quote(run_id)}}
 
 # ----------------------
 # Sandbox branch helpers

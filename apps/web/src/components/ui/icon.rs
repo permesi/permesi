@@ -23,9 +23,9 @@ use lucide_leptos::{
     Activity, ArrowLeft, Building, CalendarDays, Check, ChevronDown, ChevronRight, CircleAlert,
     CircleCheck, CircleUser, Clock3, Copy, Database, FingerprintPattern, Globe, GraphStar, House,
     IdCardLanyard, Info, KeyRound, Layers, LayoutDashboard, LayoutPanelLeft, ListChecks, Lock,
-    LogIn, LogOut, Mail, Pencil, RectangleEllipsis, RefreshCw, RotateCcw, Settings2, Shield,
-    ShieldCheck, ShieldKeyhole, ShieldUser, Smartphone, Tag, Trash, TriangleAlert, Unlink, User,
-    UserKey, UserPlus, UserRound, UserX, Users, Workflow, X,
+    LogIn, LogOut, Mail, Moon, Pencil, RectangleEllipsis, RefreshCw, RotateCcw, Settings2, Shield,
+    ShieldCheck, ShieldKeyhole, ShieldUser, Smartphone, Sun, Tag, Trash, TriangleAlert, Unlink,
+    User, UserKey, UserPlus, UserRound, UserX, Users, Workflow, X,
 };
 
 /// Icon pixel sizes for the contexts used across the console.
@@ -98,6 +98,8 @@ pub enum IconName {
     Globe,
     Shield,
     ChevronRight,
+    Sun,
+    Moon,
 }
 
 /// Renders a decorative Lucide icon at `size` pixels with optional wrapper classes.
@@ -161,6 +163,8 @@ pub fn Icon(
         IconName::Globe => view! { <Globe size=size /> }.into_any(),
         IconName::Shield => view! { <Shield size=size /> }.into_any(),
         IconName::ChevronRight => view! { <ChevronRight size=size /> }.into_any(),
+        IconName::Sun => view! { <Sun size=size /> }.into_any(),
+        IconName::Moon => view! { <Moon size=size /> }.into_any(),
     };
     view! { <span class=move || format!("inline-flex shrink-0 items-center justify-center align-middle {}", class.get()) aria-hidden="true">{svg}</span> }
 }

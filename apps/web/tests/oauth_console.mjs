@@ -168,7 +168,9 @@ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const origin=`http://127.0.0.1:${server.address().port}`;
 const workspace=createBrowserWorkspace('permesi-oauth-ui-');
 const profile=workspace.profile;
-const browser=spawn('chromium',['--headless','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost, EXCLUDE ::1, EXCLUDE [::1]','--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{stdio:'ignore'});
+// Give headless Chromium a desktop pointer so hover media queries match.
+const desktopPointer='--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2';
+const browser=spawn('chromium',['--headless',desktopPointer,'--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost, EXCLUDE ::1, EXCLUDE [::1]','--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{stdio:'ignore'});
 let socket;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 try {
@@ -342,6 +344,42 @@ try {
  await fill('redirect-uri-input','https://EXAMPLE:443/a/../callback?x=%2f');await click('Add URI');
  assert(await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent==='Save Redirect URIs').disabled"),'Unchanged URI set must not be saved');
  await fill('client-edit-name','renamed-web');await click('Save Name');await wait("document.body.innerText.includes('Client name saved.')");
+ await evaluate('window.scrollTo(0, 0)');
+ const themeEdge = await evaluateWith(() => {
+  const toggle = document.querySelector('#theme-toggle');
+  const account = document.querySelector('#navbar-default');
+  const signOut = [...account.querySelectorAll('button')].find(button => button.textContent.trim() === 'Sign Out');
+  const email = account.querySelector('a[href="/console/me"]');
+  const themeIcon = [...toggle.querySelectorAll('svg')].find(icon => icon.getClientRects().length);
+  const hitArea = toggle.getBoundingClientRect();
+  const circle = toggle.firstElementChild.getBoundingClientRect();
+  const center = rect => rect.top + rect.height / 2;
+  const horizontalCenter = rect => rect.left + rect.width / 2;
+  if (hitArea.width !== 44 || hitArea.height !== 44 || circle.width !== 36 || circle.height !== 36) throw Error('The 36px theme circle must sit inside a 44px button');
+  const icon = themeIcon.getBoundingClientRect();
+  if ([circle, icon].some(rect => center(rect) !== center(hitArea) || horizontalCenter(rect) !== horizontalCenter(hitArea))) throw Error('The theme circle and icon must be centered inside the button');
+  const dividers = [toggle.nextElementSibling, email.nextElementSibling];
+  if (dividers[0].nextElementSibling !== account || account.parentElement.lastElementChild !== account || dividers[1].nextElementSibling !== signOut) throw Error('A divider must separate the theme icon, email, and Sign Out');
+  const sequence = [circle, ...[dividers[0], email, dividers[1], signOut].map(element => element.getBoundingClientRect())];
+  if (sequence[1].width !== 1 || sequence[3].width !== 1 || sequence[1].height === 0 || sequence[1].height !== sequence[3].height || getComputedStyle(dividers[0]).backgroundColor !== getComputedStyle(dividers[1]).backgroundColor) throw Error('Account dividers must match');
+  const gaps = sequence.slice(1).map((rect, index) => rect.left - sequence[index].right);
+  if (gaps[0] < 8 || gaps.slice(1).some(gap => gap <= 0 || Math.abs(gap - gaps[1]) > 1)) throw Error('The theme circle must clear the first divider and account actions must have matching gaps');
+  if (sequence.some(rect => Math.abs(center(rect) - center(sequence[0])) > 1)) throw Error('Header actions must share a vertical center');
+  return {x: hitArea.left + 2, y: center(hitArea)};
+ });
+ assert(await evaluate("matchMedia('(hover: hover)').matches"),'The browser fixture must support hover');
+ await call('Input.dispatchMouseEvent',{type:'mouseMoved',...themeEdge});
+ await wait("getComputedStyle(document.querySelector('#theme-toggle > span')).backgroundColor !== 'rgba(0, 0, 0, 0)'");
+ await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:0,y:0});
+ await evaluate("document.querySelector('header a').focus()");
+ await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+ await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+ assert(await evaluate(`(() => {
+  const toggle = document.activeElement;
+  const focus = getComputedStyle(toggle.firstElementChild);
+  return toggle.id === 'theme-toggle' && focus.outlineStyle === 'solid' && focus.outlineWidth === '2px' && focus.outlineOffset === '-2px';
+ })()`), 'Keyboard focus must stay inside the theme circle');
+ await evaluate('document.activeElement.blur()');
  const desktop=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});workspace.writeScreenshot('permesi-oauth-ui-client-desktop.png',Buffer.from(desktop.data,'base64'));
  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});await delay(400);
  assert(await evaluate('document.documentElement.scrollWidth <= 390'), 'Mobile page overflows the configured 390px viewport');
@@ -353,6 +391,7 @@ try {
  await wait("document.querySelector('#lifecycle-error').innerText.includes('organization role')");assert(await evaluate("document.querySelector('#client-lifecycle').open"),'Failed lifecycle request must remain visible');await click('Cancel');
  await click('Disable Client');await wait("document.querySelector('#client-lifecycle').open");await click('Confirm');await wait("document.body.innerText.includes('Enable Client')");assert(clients[0].disabled_at);
  await click('Enable Client');await wait("document.querySelector('#client-lifecycle').open");await click('Confirm');await wait("document.body.innerText.includes('Disable Client')");assert.equal(clients[0].disabled_at,null);
+ await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
  const lightCardColor=await evaluate("getComputedStyle(document.querySelector('#client-settings-heading').closest('section')).backgroundColor");
  const lightTextColor=await evaluate("getComputedStyle(document.querySelector('#client-settings-heading')).color");
  await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});
@@ -361,6 +400,24 @@ try {
  assert.notEqual(await evaluate("getComputedStyle(document.querySelector('#client-settings-heading').closest('section')).backgroundColor"), lightCardColor, 'Cards must render the dark theme');
  assert.notEqual(await evaluate("getComputedStyle(document.querySelector('#client-settings-heading')).color"), lightTextColor, 'Headings must remain readable in dark mode');
  const dark=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});workspace.writeScreenshot('permesi-oauth-ui-client-dark.png',Buffer.from(dark.data,'base64'));
+ await evaluate("document.querySelector('#theme-toggle').focus()");
+ assert(await evaluate(`(() => {
+  const button = document.activeElement;
+  const bounds = button.getBoundingClientRect();
+  return button.id === 'theme-toggle' && bounds.width >= 44 && bounds.right <= innerWidth;
+ })()`), 'The theme button must be available without opening the mobile menu');
+ await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',windowsVirtualKeyCode:13});
+ await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+ await wait("getComputedStyle(document.documentElement).colorScheme === 'light'");
+ assert.equal(await evaluate("getComputedStyle(document.querySelector('#client-settings-heading').closest('section')).backgroundColor"),lightCardColor,'A light override must win over the system dark preference');
+ await goto(`${route}/oauth/clients/${clientId}?theme-check=reload`);
+ await wait("location.search === '?theme-check=reload' && document.querySelector('#client-settings-heading')");
+ assert.equal(await evaluate("getComputedStyle(document.documentElement).colorScheme"),'light','The chosen theme must survive a reload');
+ await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
+ await evaluate("document.querySelector('#theme-toggle').click()");
+ await wait("getComputedStyle(document.documentElement).colorScheme === 'dark'");
+ assert.notEqual(await evaluate("getComputedStyle(document.querySelector('#client-settings-heading').closest('section')).backgroundColor"),lightCardColor,'A dark override must win over the system light preference');
+ await evaluate("localStorage.removeItem('permesi.theme'); document.documentElement.removeAttribute('data-theme')");
  await call('Emulation.setEmulatedMedia',{features:[]});
  await click('Scopes');await wait("document.body.innerText.includes('No application scopes')");await assertNavigation('Scopes');
  assert(await evaluate("[...document.querySelectorAll('h3')].filter(e=>['openid','profile','email','address','phone','offline_access'].includes(e.textContent)).every(e=>!e.closest('div.rounded-lg').querySelector('button'))"),'System OIDC scopes must remain immutable');

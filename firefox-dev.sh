@@ -9,8 +9,8 @@ set -euo pipefail
 #   FIREFOX_BIN=firefox-developer-edition
 #   PERMESI_HTTPS_PORT=8443
 #   START_URL=https://permesi.localhost:8443
-#   START_URLS=https://permesi.localhost:8443,https://api.permesi.localhost:8443/health,https://genesis.permesi.localhost:8443/health,http://localhost:16686,http://localhost:8200
-#   HOME_URLS=https://permesi.localhost:8443|https://api.permesi.localhost:8443/health|https://genesis.permesi.localhost:8443/health|http://localhost:16686|http://localhost:8200
+#   START_URLS=https://permesi.localhost:8443,https://api.permesi.localhost:8443/health,https://genesis.permesi.localhost:8443/health,http://localhost:16686,http://localhost:8200,http://127.0.0.1:8025/
+#   HOME_URLS=https://permesi.localhost:8443|https://api.permesi.localhost:8443/health|https://genesis.permesi.localhost:8443/health|http://localhost:16686|http://localhost:8200|http://127.0.0.1:8025/
 #   FORCE_LIGHT_THEME=1 (default: force Light theme)
 #   FIREFOX_THEME_ID=firefox-compact-light@mozilla.org
 #   TRUST_MKCERT_CA=1 (trust the local mkcert CA in this profile only)
@@ -43,7 +43,7 @@ https_suffix=":${PERMESI_HTTPS_PORT}"
 if [[ "$PERMESI_HTTPS_PORT" == "443" ]]; then
     https_suffix=""
 fi
-HOME_URLS="${HOME_URLS:-https://permesi.localhost${https_suffix}|https://api.permesi.localhost${https_suffix}/health|https://genesis.permesi.localhost${https_suffix}/health|http://localhost:16686|http://localhost:8200}"
+HOME_URLS="${HOME_URLS:-https://permesi.localhost${https_suffix}|https://api.permesi.localhost${https_suffix}/health|https://genesis.permesi.localhost${https_suffix}/health|http://localhost:16686|http://localhost:8200|http://127.0.0.1:8025/}"
 FORCE_LIGHT_THEME="${FORCE_LIGHT_THEME:-1}"
 FIREFOX_THEME_ID="${FIREFOX_THEME_ID:-firefox-compact-light@mozilla.org}"
 TRUST_MKCERT_CA="${TRUST_MKCERT_CA:-1}"

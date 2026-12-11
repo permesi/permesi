@@ -463,9 +463,9 @@ jobs:
   # fresh build of it. Run both containment profiles against exactly these digests, with
   # the charts on permesi-helm's main that the bump will be built from, before the tag
   # exists. Signing and every publishing job below wait for it, so a failure here leaves
-  # only unsigned images tagged `:sha-<commit>` behind. Fix the cause and dispatch the
-  # release again; a re-run of the failed jobs would reuse the chart revision already
-  # resolved for this run.
+  # only unsigned images tagged `:sha-<commit>` behind. If the fix requires a new chart
+  # revision, use `just release fresh` so the run resolves it again. A re-run of failed
+  # jobs reuses the chart revision already resolved for this run.
   qualify:
     name: Qualify the release images
     needs: [guard, images]

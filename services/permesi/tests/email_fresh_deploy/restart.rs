@@ -20,7 +20,10 @@ use sha2::{Digest as _, Sha256};
 use sqlx::PgPool;
 use std::{fs, net::SocketAddr};
 use test_support::mailpit::synthetic_recipient;
-use tokio::time::{Duration, Instant, interval, timeout};
+use tokio::{
+    net::TcpListener,
+    time::{Duration, Instant, interval, timeout},
+};
 
 const FIXTURE_BUDGET: Duration = Duration::from_secs(150);
 // Two relay cooldowns, a 40s held send, the 70s lease that outlives the stopped process and delivery.
@@ -101,16 +104,21 @@ impl<'a> Case<'a> {
         Ok((signup, original, outage))
     }
 
-    /// A silent relay holds one original job under a live lease while the canonical SQL is applied
-    /// again; the process then dies mid-lease and the lease and both payloads must survive.
+    /// Observes a live lease before the silent relay accepts its connection.
+    /// The same lease and both payloads must survive schema reapplication and shutdown.
     async fn lease_and_reapply(&self, schema: &str) -> Result<(Rows, Duration)> {
         let (fixture, pool) = (self.fixture, &self.fixture.pool);
-        let hold = Relay::hold(self.address).await?;
-        let leased = wait_for(pool, |rows| rows.live_leases() == 1, "a live lease").await?;
-        ensure!(
-            hold.accepted() >= 1,
-            "The lease did not come from a connection"
-        );
+        let listener = TcpListener::bind(self.address)
+            .await
+            .context("Cannot bind the silent relay")?;
+        wait_for(pool, |rows| rows.live_leases() == 1, "a live lease").await?;
+        let hold = Relay::hold(listener)?;
+        let leased = wait_for(
+            pool,
+            |rows| rows.live_leases() == 1 && hold.accepted() >= 1,
+            "a live lease with a connection accepted by the silent relay",
+        )
+        .await?;
         let started = Instant::now();
         fixture.reapply_bootstrap().await?;
         let reapply = started.elapsed();

@@ -3,8 +3,9 @@
 //! Flow Overview: the address chosen at launch stays fixed for the whole case. Forwarding
 //! restores it by copying bytes to the owned Mailpit SMTP port, so Mailpit itself speaks
 //! SMTP with the candidate and nothing is simulated. Holding accepts but never greets, to
-//! keep an original job under a live lease. Stopping drops the listener and every
-//! connection it accepted, which is the outage.
+//! keep an original job under a live lease. The caller can bind the hold listener
+//! before enabling acceptance to exercise that ordering. Stopping drops the listener
+//! and every connection it accepted, which is the outage.
 
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -29,18 +30,22 @@ pub(super) struct Relay {
 impl Relay {
     /// Relays each accepted connection to the Mailpit SMTP port.
     pub(super) async fn forward(address: SocketAddr, mailpit: u16) -> Result<Self> {
-        Self::serve(address, Some(mailpit)).await
-    }
-
-    /// Accepts connections and leaves them unanswered until the relay stops.
-    pub(super) async fn hold(address: SocketAddr) -> Result<Self> {
-        Self::serve(address, None).await
-    }
-
-    async fn serve(address: SocketAddr, upstream: Option<u16>) -> Result<Self> {
         let listener = TcpListener::bind(address)
             .await
             .context("Cannot restore the original relay address")?;
+        Self::serve(listener, Some(mailpit))
+    }
+
+    /// Starts accepting on a bound listener and leaves connections unanswered until stopped.
+    pub(super) fn hold(listener: TcpListener) -> Result<Self> {
+        Self::serve(listener, None)
+    }
+
+    /// Takes ownership of the listener and starts the accept task.
+    fn serve(listener: TcpListener, upstream: Option<u16>) -> Result<Self> {
+        let address = listener
+            .local_addr()
+            .context("Cannot read the relay address")?;
         let accepted = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&accepted);
         let accept = tokio::spawn(async move {
