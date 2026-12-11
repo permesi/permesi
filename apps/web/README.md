@@ -343,8 +343,8 @@ Session hydration happens once on app mount by calling `/v1/auth/session`. Navig
 - Build-time: `PERMESI_API_BASE_URL=https://api.permesi.dev trunk build --release`
 - Fallback: `PERMESI_API_HOST` is also supported.
 - Default: empty base URL (uses relative `/api/...`).
-- CI default: `main` builds use `https://api.permesi.com`, `develop` builds use `https://api.permesi.dev` unless `PERMESI_API_BASE_URL` is set as a GitHub Actions Variable.
-- OPAQUE server identifier: `PERMESI_OPAQUE_SERVER_ID` (default `api.permesi.dev`).
+- CI defaults: production releases and ordinary `main` builds use `https://api.permesi.dev`; other CI refs use `https://api.permesi.org`. The GitHub Actions variable `PERMESI_API_BASE_URL`, if set, overrides both defaults.
+- The OPAQUE server identifier defaults to `api.permesi.dev` for production CI builds and `api.permesi.org` for development CI builds. If set, the shared `PERMESI_OPAQUE_SERVER_ID` override must match the backend's configured identity in both environments.
 
 ## Runtime config (optional)
 
@@ -364,8 +364,8 @@ inherited `add_header` directives from a location that declares any of its own.
 - Token host: `PERMESI_TOKEN_BASE_URL=https://genesis.permesi.dev`.
 - Client ID: `PERMESI_CLIENT_ID=<uuid>` (required to mint `/token`).
 - These values are compile-time (`option_env!`). Set them before `trunk build`.
-- `PERMESI_CLIENT_ID` is public (embedded in the WASM). In CI, store it as a GitHub Actions **Variable**, not a Secret.
-- CI default: `main` builds use `https://genesis.permesi.com`, `develop` builds use `https://genesis.permesi.dev` unless `PERMESI_TOKEN_BASE_URL` is set as a GitHub Actions Variable.
+- `PERMESI_CLIENT_ID` is public (embedded in the WASM). Store it as a GitHub Actions **Variable**, not a Secret. Both builds use the same variable, so configure that ID in both Genesis deployments.
+- CI defaults: production releases and ordinary `main` builds use `https://genesis.permesi.dev`; other CI refs use `https://genesis.permesi.org`. The GitHub Actions variable `PERMESI_TOKEN_BASE_URL`, if set, overrides both defaults.
 
 ## Styling
 

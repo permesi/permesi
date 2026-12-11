@@ -270,7 +270,7 @@ jobs:
         working-directory: apps/web
         run: npm ci
 
-      # A release is built for production (permesi.com).
+      # Releases run on develop but always build for production.
       - name: Set Frontend Env
         shell: bash
         env:
@@ -279,7 +279,7 @@ jobs:
           PERMESI_TOKEN_BASE_URL: ${{ vars.PERMESI_TOKEN_BASE_URL }}
           PERMESI_OPAQUE_SERVER_ID: ${{ vars.PERMESI_OPAQUE_SERVER_ID }}
         run: |
-          domain="permesi.com"
+          domain="permesi.dev"
           api_base="${PERMESI_API_BASE_URL:-https://api.${domain}}"
           token_base="${PERMESI_TOKEN_BASE_URL:-https://genesis.${domain}}"
           opaque_id="${PERMESI_OPAQUE_SERVER_ID:-api.${domain}}"

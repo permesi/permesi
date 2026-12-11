@@ -101,7 +101,8 @@ before interpreting queue or wall-time differences as a speedup.
   pushes `ghcr.io/permesi/permesi:develop`, `ghcr.io/permesi/genesis:develop`, and `ghcr.io/permesi/web:develop`,
   then starts `release-qualify.yml` against those three digests as a run of its own (`Qualify published images`),
   so a failure there is visible without changing the result of `Test & Build`.
-  On `sandbox`, CI keeps candidate OCI images as workflow artifacts. Pages, GHCR and external coverage uploads are disabled.
+  On `sandbox`, CI publishes a Pages preview and keeps candidate OCI images as workflow artifacts.
+  GHCR and external coverage uploads remain disabled.
   Frontend deployments from ordinary CI are previews only: `main` still builds and tests the frontend,
   but only `release.yml` publishes the signed release build to the production `main` Pages branch.
   The preview publisher rejects `main`, including explicit branch
@@ -165,13 +166,48 @@ before interpreting queue or wall-time differences as a speedup.
   It waits for each service `/health` endpoint (up to 10 minutes for genesis), verifies the deployed
   commit hash matches the selected workflow ref SHA (`github.sha`), and then runs GET-only checks.
   Base URLs are resolved from the selected run branch
-  (`develop` -> `*.permesi.dev`, all others -> `*.permesi.com`).
+  (`main` -> `*.permesi.dev`, `develop` -> `*.permesi.org`). Other refs are rejected.
   Commit metadata parsing in the `/health` verification step requires `python3` on the runner.
 - **`coverage.yml`**: Generates and uploads code coverage reports.
 - **`frontend.yml`**: Handles integrity checks (signing) and deployment of the web frontend to Cloudflare Pages.
 - **`release-qualify.yml`**: Runs the chart repository's containment suite against image digests already pushed to GHCR. `release.yml` calls it after its images exist by digest and before the tag, so the digests that ship are the digests that were qualified; it can also be started by hand (`gh workflow run release-qualify.yml -f app_sha=... -f permesi_digest=sha256:... -f genesis_digest=... -f web_digest=...`) to try it against other published images such as `:develop`. `scripts/release-image-archive.py` follows each published digest through its index to the linux/amd64 image manifest, checks every manifest, config and layer against the digest that names it, and writes OCI archives under the candidate name the suite's loader already verifies. Both profiles then run from one chart revision (permesi-helm `main` by default, resolved once to a SHA), and each job finally requires that the fixture recorded exactly those platform digests, the same application commit and a passing outcome. The workflow has read-only permissions and receives no secrets. The index must hold exactly one linux/amd64 image besides its attestation; publishing another platform stops the release until the qualification covers it. `release.yml` signs and attests the images only after this passes, and dispatches the chart bump only if permesi-helm `main` is still the qualified revision. After a failure, fix the cause and dispatch the release again: a re-run of the failed jobs keeps the chart revision resolved the first time.
 - **`release.yml`**: The release pipeline, one manual run on `develop` (started by `just release`). Its guard checks the branch, that the workspace version is new and above the latest tag, that both OpenAPI specs carry it, that `main` is an ancestor, that the `CI OK` check passed on the exact commit and (`scripts/release-chart-guard.py`) that `permesi/permesi-helm`'s `main` contains the chart revision sandbox containment recorded for that commit. It then builds from source with no build cache the musl archives, Debian packages and RPM packages for x86_64 and aarch64 (native runners), the signed production web build and the three images (pushed to GHCR only as `:sha-<commit>`, with `github.sha` injected so `/health` and CLI build metadata carry the commit), qualifies those digests with both containment profiles (`release-qualify.yml`), then keylessly signs each qualified image digest and pushes its OCI build-provenance attestation, checks the exact release file set, attests the build provenance of the release files and publishes the GitHub release, which creates the tag. Afterwards it tags the tested image digests with the version (and `latest` for the highest release), deploys the signed web build to Cloudflare Pages, dispatches Helm with the digests, publishes the API docs. `just release` then fast-forwards `main`, which only the operator may push to. Each production step runs only while the version is the highest release tag.
 - **`dispatch-helm-release.yml`**: Manual (or `workflow_call`) entry point that sends the `repository_dispatch` event to `permesi/permesi-helm` through the same `.github/actions/dispatch-helm` composite action the release uses; the payload carries the image digests so Helm can pin exact artifacts.
+
+## Production and development domains
+
+| Environment | Frontend | Cloudflare Pages target | Permesi API | Genesis |
+| --- | --- | --- | --- | --- |
+| Production | `permesi.dev` | `permesi.pages.dev` (`main`) | `api.permesi.dev` | `genesis.permesi.dev` |
+| Development | `permesi.org` | `develop.permesi.pages.dev` | `api.permesi.org` | `genesis.permesi.org` |
+
+`permesi.com` is the landing page and is not deployed by these workflows.
+`release.yml` uses production build settings even though it runs on `develop`.
+Ordinary `main` CI uses production settings but does not publish to Pages.
+Other CI refs use development settings. The `sandbox` preview is published at
+`sandbox.permesi.pages.dev` and uses the same backend defaults as `develop`.
+
+1. Provision the two backend environments with separate data stores and credentials.
+   Configure their ingress hostnames and TLS, primary frontend URL
+   (`PERMESI_FRONTEND_BASE_URL`), and exact allowed browser origin
+   (`PERMESI_CORS_ALLOWED_ORIGINS`). On each backend, verify its issuer settings,
+   OIDC redirect registrations, passkey RP ID and allowed origins before cutover.
+   An existing passkey registered under the old RP ID does not move to a new RP ID.
+2. Check the existing GitHub Actions variables before building. Both workflows
+   use `PERMESI_CLIENT_ID`; make sure that ID is configured in both Genesis
+   deployments. Leave `PERMESI_API_BASE_URL`, `PERMESI_TOKEN_BASE_URL`, and
+   `PERMESI_OPAQUE_SERVER_ID` unset to use the workflow defaults. If set, these
+   overrides apply to both environments. The frontend's OPAQUE server ID must
+   match the backend's configured identity; don't change a live backend's
+   OPAQUE identity solely because its DNS name is changing.
+3. In the `permesi` Pages project, attach both apex domains as custom domains.
+   Point the `permesi.dev` apex at `permesi.pages.dev` and the `permesi.org` apex
+   at the `develop.permesi.pages.dev` branch alias using a proxied Cloudflare DNS
+   record. Confirm `main` is the Pages production branch.
+4. Verify login and session persistence from each custom domain, then run
+   Schemathesis on the branch whose exact commit is deployed to that backend.
+   A normal `develop` push publishes candidate images but does not deploy the
+   development backends; apply the development Helm configuration separately.
 
 ## Hardening
 

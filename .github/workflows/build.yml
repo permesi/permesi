@@ -123,9 +123,9 @@ jobs:
           PERMESI_OPAQUE_SERVER_ID: ${{ vars.PERMESI_OPAQUE_SERVER_ID }}
         run: |
           if [[ "${GITHUB_REF}" == "refs/heads/main" ]]; then
-            domain="permesi.com"
-          else
             domain="permesi.dev"
+          else
+            domain="permesi.org"
           fi
           api_base="${PERMESI_API_BASE_URL:-https://api.${domain}}"
           token_base="${PERMESI_TOKEN_BASE_URL:-https://genesis.${domain}}"
@@ -165,7 +165,7 @@ jobs:
   deploy-frontend:
     name: Deploy Frontend
     needs: [test, frontend-build]
-    if: github.ref_name != 'main' && github.ref_name != 'sandbox'
+    if: github.ref_name != 'main'
     uses: ./.github/workflows/frontend.yml
     permissions:
       contents: read
