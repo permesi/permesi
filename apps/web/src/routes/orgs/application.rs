@@ -4,7 +4,9 @@
 //! application metadata to nested configuration pages. No roles are inferred from
 //! platform scopes; the backend enforces every mutation independently.
 //! Environment headers resolve display metadata through the existing project collection;
-//! application cards stay whole-card links, with copyable IDs reserved for the overview.
+//! application cards stay whole-card links. The application header fetches the immutable
+//! organization ID independently, using the scoped, membership-checked endpoint so an
+//! unavailable ID does not block the application or its OAuth pages.
 
 use super::deletion::{DeleteResource, DeleteTarget};
 
@@ -201,7 +203,7 @@ pub fn ApplicationLayout() -> impl IntoView {
     </Suspense> }
 }
 
-/// Provides scoped context and consistent application navigation to nested routes.
+/// Provides scoped navigation and a copyable organization ID to nested routes.
 #[component]
 fn ApplicationFrame(context: ApplicationContext) -> impl IntoView {
     provide_context(context.clone());
@@ -211,6 +213,17 @@ fn ApplicationFrame(context: ApplicationContext) -> impl IntoView {
     let environment_href = path.environment.console();
     let navigation_paths = path.clone();
     let org_name = path.environment.org.clone();
+    let organization_id = LocalResource::new({
+        let org_slug = org_name.clone();
+        move || {
+            let slug = org_slug.clone();
+            async move {
+                client::capabilities(&slug)
+                    .await
+                    .map(|organization| organization.organization_id)
+            }
+        }
+    });
     let project_name = path.environment.project.clone();
     let environment_name = path.environment.environment.clone();
     let environment_subtitle = path.environment.environment;
@@ -225,6 +238,15 @@ fn ApplicationFrame(context: ApplicationContext) -> impl IntoView {
             <h1 class="break-words text-2xl font-semibold">{context.application.name}</h1>
             <dl class="mt-3">
                 <MetaItem icon=IconName::Environments label="Environment" mono=true>{environment_subtitle}</MetaItem>
+                <MetaItem icon=IconName::Identifier label="Organization ID">
+                    <Suspense fallback=|| view! { <EmptyValue text="Loading…" /> }>
+                        {move || match organization_id.get() {
+                            Some(Ok(id)) => view! { <CopyValue value=id label="organization ID" compact=true /> }.into_any(),
+                            Some(Err(_)) => view! { <EmptyValue text="Unavailable" /> }.into_any(),
+                            None => ().into_any(),
+                        }}
+                    </Suspense>
+                </MetaItem>
             </dl>
         </header>
         <ApplicationNav paths=navigation_paths />

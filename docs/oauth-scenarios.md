@@ -85,8 +85,10 @@ environments, with inherited deployment/proxy/OpenBao settings cleared. The runn
 selects local Podman or verifies a local Unix Podman API for CI; remote TCP/Docker
 engines are rejected. It never adopts existing resources or prunes the shared engine.
 The run CA is trusted only by its native clients and disposable Chromium container.
-TLS verification stays enabled. Chromium uses host networking to reach the owned
-loopback listeners; this local test transport does not provide network sandboxing.
+Podman mounts the public CA certificate read-only and applies a private SELinux
+label so Chromium can import it on enforcing hosts. TLS verification stays enabled.
+Chromium uses host networking to reach the owned loopback listeners; this local
+test transport does not provide network sandboxing.
 Build artifacts are trusted local inputs. `--expected-commit` (or
 `PERMESI_SCENARIO_EXPECTED_COMMIT`) optionally
 requires the runner and both services to match a full commit and workspace version

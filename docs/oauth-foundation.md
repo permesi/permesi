@@ -27,7 +27,9 @@ security configuration are excluded from error logs.
 
 1. Start the [local stack](../README.md#quick-start-full-local-stack), sign in as
    an organization owner or administrator, and open your application's
-   **OAuth Configuration** in the console.
+   **OAuth Configuration** in the console. If your integration supplies an
+   explicit organization ID, copy it from the application header next to the
+   environment.
 2. Register a public client. Add your test app's exact callback URL to its
    redirect allow-list and assign the `openid` scope.
 3. Set your OIDC library's issuer to the configured HTTPS Permesi API origin.

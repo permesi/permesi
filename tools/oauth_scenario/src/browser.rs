@@ -40,7 +40,8 @@ pub fn expect_stage(result: &Value, expected: &str, fallback: &'static str) -> R
 }
 
 impl Browser {
-    /// Uses host networking to reach owned loopback listeners; mounts the public CA, never keys.
+    /// Uses host networking to reach owned loopback listeners. Mounts only the public CA
+    /// read-only with a private `SELinux` label for the container.
     /// Returns the owned host controller before any readiness await so the runtime can journal it.
     pub fn spawn(engine: &mut Podman, image: &str, ca: &Path, seconds: u64) -> Result<Self> {
         let name = format!("ps-{}-browser", engine.run_id);
@@ -59,7 +60,7 @@ impl Browser {
                 "host",
                 "--volume",
             ])
-            .arg(format!("{}:/scenario-ca.pem:ro", ca.display()))
+            .arg(format!("{}:/scenario-ca.pem:ro,Z", ca.display()))
             .arg(image);
         let mut child = command
             .kill_on_drop(true)
@@ -174,6 +175,33 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{files::PrivateDir, tls::Tls};
+
+    /// Starts Chromium with a freshly generated CA in the runner's private directory.
+    #[tokio::test]
+    #[ignore = "requires local Podman and the Chromium image"]
+    async fn browser_starts_with_private_run_ca() -> Result<()> {
+        let directory = PrivateDir::new()?;
+        let tls = Tls::new(&directory)?;
+        let mut engine = Podman::new(uuid::Uuid::new_v4().simple().to_string()).await?;
+        let context = Path::new(env!("CARGO_MANIFEST_DIR")).join("browser");
+        let image = engine
+            .browser_image("localhost/permesi-scenario-browser:1", &context)
+            .await?;
+        let result = match Browser::spawn(&mut engine, &image, &tls.ca, 15) {
+            Ok(mut browser) => {
+                let ready = browser.ready().await;
+                ready.and(browser.stop().await)
+            }
+            Err(error) => Err(error),
+        };
+        let cleanup = engine.cleanup_bounded(15).await;
+        check(
+            cleanup.is_empty(),
+            "Browser regression test cleanup failed.",
+        )?;
+        result
+    }
 
     #[test]
     fn navigation_diagnostics_distinguish_status_without_disclosing_browser_values() {

@@ -98,7 +98,9 @@ pub(super) fn CredentialSection(
             Some(Err(err)) => view! { <p class="text-sm text-red-600">{error_message(&err)}</p> }.into_any(),
             None => view! { <p>"Loading credential metadata…"</p> }.into_any(),
         }}</Suspense>
-        <button type="button" class=SECONDARY disabled=busy on:click=move |_| refresh.update(|version| *version += 1)><Icon name=IconName::Refresh size=icon_size::INLINE class="text-gray-400 dark:text-gray-500" />"Refresh Secret Metadata"</button>
+        <div class="mt-4">
+            <button type="button" class=SECONDARY disabled=busy on:click=move |_| refresh.update(|version| *version += 1)><Icon name=IconName::Refresh size=icon_size::INLINE class="text-gray-400 dark:text-gray-500" />"Refresh Secret Metadata"</button>
+        </div>
         <Dialog id="client-secret-issue" title="Issue client secret" open=open busy=issue.pending()>
             <Show when=move || secret.get().is_some() fallback=move || view! {
                 <p class="mb-4 text-sm">"Create a new secret? Save it securely when shown. A replacement retires the current secret using the configured overlap."</p>

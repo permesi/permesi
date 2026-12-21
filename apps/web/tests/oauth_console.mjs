@@ -295,8 +295,15 @@ try {
  await wait(`[...document.querySelectorAll('a')].some(e=>e.href.endsWith('/apps/${app}'))`);
  await evaluate(`[...document.querySelectorAll('a')].find(e=>e.href.endsWith('/apps/${app}')).click()`);
  await wait("document.body.innerText.includes('Application overview')");
+ const copyOrganizationId = `document.querySelector('header button[aria-label="Copy organization ID"]')`;
+ await wait(copyOrganizationId);
  assert.equal(await evaluate("document.querySelector('nav[aria-label=Application] a[aria-current=page]').getAttribute('aria-label')"),'Overview');
  await click('OAuth Configuration');await wait("document.body.innerText.includes('Manage clients →')");
+ await wait(copyOrganizationId);
+ await evaluate(`Object.defineProperty(navigator, 'clipboard', {configurable:true,value:{writeText:async(value)=>{window.copiedOrganizationId=value;}}}); ${copyOrganizationId}.click()`);
+ await wait('window.copiedOrganizationId');
+ assert.equal(await evaluate('window.copiedOrganizationId'),orgId,'The application header must copy the organization ID, including on OAuth pages');
+ await evaluate('delete navigator.clipboard');
  const assertNavigation=async(subsection)=>{
   assert.equal(await evaluate("document.querySelector('nav[aria-label=Application] a[aria-current=page]').getAttribute('aria-label')"),'OAuth Configuration');
   assert.equal(await evaluate("document.querySelector('nav[aria-label=\"OAuth configuration\"] a[aria-current=page]').getAttribute('aria-label')"),subsection);
@@ -328,6 +335,12 @@ try {
  await evaluate("delete navigator.clipboard");
  await click('Clients');await wait("[...document.querySelectorAll('h3')].some(e=>e.textContent==='crono-web')");
  assert(await evaluateWith((href,id)=>{const card=[...document.querySelectorAll('a')].find(e=>e.getAttribute('href')===href);return card && !card.querySelector('button') && !card.textContent.includes(id) && card.querySelector('time')?.textContent==='Oct 5, 2026 · 07:04 UTC' && card.textContent.includes('Public') && card.textContent.includes('Active');},`${route}/oauth/clients/${clientId}`,clientId),'Client link cards must show names, type, status and readable dates without nested copy actions');
+ assert(await evaluateWith(name => {
+   const title = [...document.querySelectorAll('h3')].find(heading => heading.textContent === name);
+   const titleBounds = title.getBoundingClientRect();
+   const iconBounds = title.previousElementSibling.querySelector('svg').getBoundingClientRect();
+   return Math.abs((titleBounds.top + titleBounds.height / 2) - (iconBounds.top + iconBounds.height / 2)) <= 1;
+ }, 'crono-web'), 'The key icon must be vertically centered with the OAuth client name');
  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});assert(await evaluate('document.documentElement.scrollWidth <= 390'),'OAuth client cards must fit narrow screens');
  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  await evaluateWith(href=>{[...document.querySelectorAll('a')].find(e=>e.getAttribute('href')===href).click();},`${route}/oauth/clients/${clientId}`);await wait("document.body.innerText.includes('Allowed Scopes')");
@@ -473,6 +486,12 @@ try {
  await fill('oauth-client-name','confidential-worker');
  await evaluate("document.querySelector('input[name=client-type][value=confidential]').click()");await click('Create Client');
  await wait("document.body.innerText.includes('No usable client secrets.')");
+ assert(await evaluate(`(() => {
+   const controls = [...document.querySelectorAll('section[aria-labelledby="credential-heading"] button')];
+   const create = controls.find(button => button.textContent.trim() === 'Create Secret');
+   const refresh = controls.find(button => button.textContent.trim() === 'Refresh Secret Metadata');
+   return refresh.getBoundingClientRect().top - create.getBoundingClientRect().bottom >= 12;
+ })()`), 'Refresh Secret Metadata must have a visible gap below Create Secret');
  delaySecretIssue=true;await click('Create Secret');await click('Confirm Issuance');
  await evaluate("[...document.querySelectorAll('#client-secret-issue button')].find(e=>e.textContent==='Issuing…').click()");
  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
