@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise release recovery against scripted GitHub CLI responses."""
+
 import json
 import os
 from pathlib import Path
@@ -52,8 +53,15 @@ print(json.dumps(response))
 """
 
 
-def release_run(run_id=42, status="completed", conclusion="failure", attempt=1):
-    return dict(databaseId=run_id, status=status, conclusion=conclusion, attempt=attempt)
+def release_run(
+    run_id=42, status="completed", conclusion="failure", attempt=1
+):
+    return dict(
+        databaseId=run_id,
+        status=status,
+        conclusion=conclusion,
+        attempt=attempt,
+    )
 
 
 class Release(unittest.TestCase):
@@ -81,38 +89,60 @@ class Release(unittest.TestCase):
                 },
                 text=True, capture_output=True, check=False, timeout=15,
             )
-            calls = [json.loads(line) for line in calls_path.read_text().splitlines()]
+            calls = [
+                json.loads(line)
+                for line in calls_path.read_text().splitlines()
+            ]
             return result, calls
 
     def assert_released(self, result, calls, run_id="42"):
         self.assertEqual(result.returncode, 0, result.stderr)
         discovery = calls[2]
         self.assertEqual(discovery[:3], ["gh", "run", "list"])
-        for flag, value in (("--commit", SHA), ("--branch", "develop"), ("--event", "workflow_dispatch")):
+        for flag, value in (
+            ("--commit", SHA),
+            ("--branch", "develop"),
+            ("--event", "workflow_dispatch"),
+        ):
             self.assertEqual(discovery[discovery.index(flag) + 1], value)
         self.assertLess(
             calls.index(["gh", "run", "watch", run_id, "--exit-status"]),
             calls.index(["gh", "run", "watch", "99", "--exit-status"]),
         )
-        self.assertEqual(calls[-1], ["git", "push", "origin", f"{SHA}:refs/heads/main"])
+        self.assertEqual(
+            calls[-1], ["git", "push", "origin", f"{SHA}:refs/heads/main"]
+        )
 
     def test_dispatches_once_when_no_release_exists(self):
         result, calls = self.run_release({
-            "list:release.yml": [[], [], [release_run(status="queued", conclusion="")]],
+            "list:release.yml": [
+                [],
+                [],
+                [release_run(status="queued", conclusion="")],
+            ],
             "workflow run": [0],
         })
         self.assert_released(result, calls)
-        self.assertEqual(calls.count(["gh", "workflow", "run", "release.yml", "--ref", "develop"]), 1)
+        self.assertEqual(
+            calls.count(
+                ["gh", "workflow", "run", "release.yml", "--ref", "develop"]
+            ),
+            1,
+        )
 
     def test_follows_an_active_release(self):
         result, calls = self.run_release({
-            "list:release.yml": [[release_run(status="in_progress", conclusion="")]],
+            "list:release.yml": [
+                [release_run(status="in_progress", conclusion="")]
+            ],
         })
         self.assert_released(result, calls)
 
     def test_reuses_success_even_after_a_redundant_release_failed(self):
         result, calls = self.run_release({
-            "list:release.yml": [[release_run(run_id=43), release_run(conclusion="success")]],
+            "list:release.yml": [
+                [release_run(run_id=43), release_run(conclusion="success")]
+            ],
         })
         self.assert_released(result, calls)
 
@@ -127,27 +157,61 @@ class Release(unittest.TestCase):
         self.assertEqual(
             calls[retry + 1:retry + 5],
             [
-                ["gh", "run", "view", "42", "--json", "attempt", "--jq", ".attempt"],
+                [
+                    "gh",
+                    "run",
+                    "view",
+                    "42",
+                    "--json",
+                    "attempt",
+                    "--jq",
+                    ".attempt",
+                ],
                 ["sleep", "2"],
-                ["gh", "run", "view", "42", "--json", "attempt", "--jq", ".attempt"],
+                [
+                    "gh",
+                    "run",
+                    "view",
+                    "42",
+                    "--json",
+                    "attempt",
+                    "--jq",
+                    ".attempt",
+                ],
                 ["gh", "run", "watch", "42", "--exit-status"],
             ],
         )
 
     def test_fresh_dispatch_skips_the_failed_run(self):
-        result, calls = self.run_release({
-            "list:release.yml": [[release_run(run_id=41)], [release_run(run_id=41)], [release_run()]],
-            "workflow run": [0],
-        }, "fresh")
+        result, calls = self.run_release(
+            {
+                "list:release.yml": [
+                    [release_run(run_id=41)],
+                    [release_run(run_id=41)],
+                    [release_run()],
+                ],
+                "workflow run": [0],
+            },
+            "fresh",
+        )
         self.assert_released(result, calls)
-        self.assertIn(["gh", "workflow", "run", "release.yml", "--ref", "develop"], calls)
+        self.assertIn(
+            ["gh", "workflow", "run", "release.yml", "--ref", "develop"], calls
+        )
 
     def test_fresh_dispatch_refuses_an_active_or_successful_release(self):
-        for run in (release_run(status="queued", conclusion=""), release_run(conclusion="success")):
+        for run in (
+            release_run(status="queued", conclusion=""),
+            release_run(conclusion="success"),
+        ):
             with self.subTest(run=run):
-                result, calls = self.run_release({"list:release.yml": [[run]]}, "fresh")
+                result, calls = self.run_release(
+                    {"list:release.yml": [[run]]}, "fresh"
+                )
                 self.assertEqual(result.returncode, 1)
-                self.assertIn("active or successful Release run", result.stderr)
+                self.assertIn(
+                    "active or successful Release run", result.stderr
+                )
                 self.assertEqual(len(calls), 3)
 
     def test_lookup_error_stops_before_dispatching(self):
@@ -156,26 +220,39 @@ class Release(unittest.TestCase):
         self.assertEqual(len(calls), 3)
 
     def test_explicit_run_must_match_the_develop_commit(self):
-        result, calls = self.run_release({
-            "api repos/{owner}/{repo}/actions/runs/42": [{
-                "path": ".github/workflows/release.yml", "event": "workflow_dispatch",
-                "head_branch": "develop", "head_sha": "2" * 40,
-            }],
-        }, "42")
+        result, calls = self.run_release(
+            {
+                "api repos/{owner}/{repo}/actions/runs/42": [{
+                    "path": ".github/workflows/release.yml",
+                    "event": "workflow_dispatch",
+                    "head_branch": "develop",
+                    "head_sha": "2" * 40,
+                }],
+            },
+            "42",
+        )
         self.assertEqual(result.returncode, 1)
-        self.assertIn("must be a Release dispatch for the current develop commit", result.stderr)
+        self.assertIn(
+            "must be a Release dispatch for the current develop commit",
+            result.stderr,
+        )
         self.assertEqual(len(calls), 3)
 
     def test_failed_retry_stops_without_advancing_main(self):
         result, calls = self.run_release({
             "list:release.yml": [[release_run()]],
             "run rerun": [0],
-            "run view:42": [{"attempt": 2}, {"status": "completed", "conclusion": "failure"}],
+            "run view:42": [
+                {"attempt": 2},
+                {"status": "completed", "conclusion": "failure"},
+            ],
             "run watch:42": [1],
         })
         self.assertEqual(result.returncode, 1)
         self.assertIn("finished with failure", result.stderr)
-        self.assertEqual(calls.count(["gh", "run", "rerun", "42", "--failed"]), 1)
+        self.assertEqual(
+            calls.count(["gh", "run", "rerun", "42", "--failed"]), 1
+        )
         self.assertFalse(any(call[:2] == ["git", "push"] for call in calls))
 
     def test_failed_develop_ci_stops_without_advancing_main(self):

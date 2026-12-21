@@ -1,20 +1,31 @@
 #!/usr/bin/env python3
-"""Refuse a release whose qualified chart revision is not on the chart repository's main.
+"""Refuse a release whose qualified chart revision is not on the chart
+repository's main.
 
-Flow: read the commit statuses of the application commit being released, take the
-newest successful `containment/<run>/<attempt>` status that sandbox CI recorded (its
-description names the chart revision the images were qualified with), then ask GitHub
+Flow: read the commit statuses of the application commit being released, take
+the
+newest successful `containment/<run>/<attempt>` status that sandbox CI recorded
+(its
+description names the chart revision the images were qualified with), then ask
+GitHub
 whether the chart repository's `main` contains that revision.
 
-Why: the release dispatches its image digests to `permesi/permesi-helm`, which builds
-the chart bump from its `main`. The charts that were tested with these images live on
-that repository's `sandbox` until the operator merges them. Without this check a
-release pairs new images with whatever older charts `main` still holds. The guard
-fails closed: no qualification, or a qualified revision that `main` lacks, stops the
+Why: the release dispatches its image digests to `permesi/permesi-helm`, which
+builds
+the chart bump from its `main`. The charts that were tested with these images
+live on
+that repository's `sandbox` until the operator merges them. Without this check
+a
+release pairs new images with whatever older charts `main` still holds. The
+guard
+fails closed: no qualification, or a qualified revision that `main` lacks,
+stops the
 release before anything is built or tagged.
 
-Only statuses written by the Actions bot count; a status is otherwise something any
-collaborator can set. The chart repository is public, so the comparison needs no
+Only statuses written by the Actions bot count; a status is otherwise something
+any
+collaborator can set. The chart repository is public, so the comparison needs
+no
 extra credentials.
 """
 
@@ -32,14 +43,18 @@ RECORDER = "github-actions[bot]"
 
 
 class Refused(Exception):
-    """The release must not proceed; the message tells the operator what to do."""
+    """The release must not proceed; the message tells the operator what to do.
+    """
 
 
 def qualified_chart(statuses):
-    """Return the chart revision of the newest trusted containment status, or None.
+    """Return the chart revision of the newest trusted containment status, or
+    None.
 
-    GitHub lists statuses newest first. A context can be re-recorded, so only the
-    newest entry of each context counts, and it must be a success from the Actions bot.
+    GitHub lists statuses newest first. A context can be re-recorded, so only
+    the
+    newest entry of each context counts, and it must be a success from the
+    Actions bot.
     """
     seen = set()
     for status in statuses:
@@ -55,20 +70,23 @@ def qualified_chart(statuses):
 
 
 def check(commit, statuses, compare):
-    """Decide from API data alone; `compare(base)` returns the comparison of base...main."""
+    """Decide from API data alone; `compare(base)` returns the comparison of
+    base...main.
+    """
     chart = qualified_chart(statuses)
     if chart is None:
         raise Refused(
-            f"{commit} has no containment qualification. Push it to sandbox, wait for "
-            "'containment / record' to pass, fast-forward develop, then release."
+            f"{commit} has no containment qualification. Push it to sandbox,"
+            " wait for 'containment / record' to pass, fast-forward develop,"
+            " then release."
         )
     comparison = compare(chart)
     state = comparison.get("status")
     if state not in ("identical", "ahead"):
         raise Refused(
-            f"{CHART_REPO} main does not contain chart revision {chart}, which these images "
-            f"were qualified with (main is {state}). Merge that repository's sandbox into "
-            "main, then release."
+            f"{CHART_REPO} main does not contain chart revision {chart}, which"
+            f" these images were qualified with (main is {state}). Merge that"
+            " repository's sandbox into main, then release."
         )
     return chart, int(comparison.get("ahead_by") or 0)
 
@@ -87,7 +105,9 @@ def api(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("commit", help="full SHA of the application commit to release")
+    parser.add_argument(
+        "commit", help="full SHA of the application commit to release"
+    )
     commit = parser.parse_args().commit
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         parser.error("commit must be a full 40-character SHA")
@@ -100,14 +120,26 @@ def main():
     except Refused as refused:
         print(f"::error::{refused}", file=sys.stderr)
         return 1
-    except (subprocess.CalledProcessError, ValueError, KeyError, IndexError) as error:
-        print(f"::error::Could not verify the qualified chart revision: {error}", file=sys.stderr)
+    except (
+        subprocess.CalledProcessError,
+        ValueError,
+        KeyError,
+        IndexError,
+    ) as error:
+        print(
+            f"::error::Could not verify the qualified chart revision: {error}",
+            file=sys.stderr,
+        )
         return 1
-    print(f"Chart revision {chart} was qualified with {commit} and is on {CHART_REPO} main.")
+    print(
+        f"Chart revision {chart} was qualified with {commit} and is on"
+        f" {CHART_REPO} main."
+    )
     if ahead:
         print(
-            f"::warning::{CHART_REPO} main has {ahead} commit(s) after the qualified "
-            f"revision {chart}; they were not part of this qualification."
+            f"::warning::{CHART_REPO} main has {ahead} commit(s) after the"
+            f" qualified revision {chart}; they were not part of this"
+            " qualification."
         )
     return 0
 

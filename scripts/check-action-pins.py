@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Reject mutable remote action references in workflows and composite actions."""
+"""Reject mutable remote action references in workflows and composite actions.
+"""
 
 from pathlib import Path
 import re
@@ -7,7 +8,9 @@ import sys
 
 
 def unpinned_references(content):
-    """Local actions use the checkout; every remote action must name an immutable digest."""
+    """Local actions use the checkout; every remote action must name an
+    immutable digest.
+    """
     for number, line in enumerate(content.splitlines(), 1):
         match = re.match(r"^\s*(?:-\s*)?uses:\s*(.*?)\s*$", line)
         if not match:
@@ -23,14 +26,18 @@ def unpinned_references(content):
 
 
 def main():
-    """Check both workflow jobs and steps nested in repository-owned actions."""
+    """Check both workflow jobs and steps nested in repository-owned actions.
+    """
     root = Path(__file__).resolve().parents[1]
     errors = []
     for path in sorted((root / ".github").rglob("*")):
         if path.suffix not in {".yml", ".yaml"}:
             continue
         for number, reference in unpinned_references(path.read_text()):
-            errors.append(f"{path.relative_to(root)}:{number}: unpinned action {reference}")
+            errors.append(
+                f"{path.relative_to(root)}:{number}: unpinned action"
+                f" {reference}"
+            )
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1

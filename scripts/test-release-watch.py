@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check watcher recovery with a stub GitHub CLI and no network."""
+
 import os
 from pathlib import Path
 import subprocess
@@ -31,7 +32,10 @@ class ReleaseWatch(unittest.TestCase):
         """Return the exit status and recorded actions for a simulated 502."""
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)
-            for name, contents in (("gh", GH), ("sleep", "#!/bin/sh\nexit 0\n")):
+            for name, contents in (
+                ("gh", GH),
+                ("sleep", "#!/bin/sh\nexit 0\n"),
+            ):
                 command = folder / name
                 command.write_text(contents)
                 command.chmod(0o700)
