@@ -10,10 +10,10 @@
 //
 // Example:
 // window.PERMESI_CONFIG = {
-//   api_base_url: "https://api.permesi.dev",
+//   api_base_url: "https://auth.permesi.dev",
 //   token_base_url: "https://genesis.permesi.dev",
 //   client_id: "00000000-0000-0000-0000-000000000000",
-//   opaque_server_id: "api.permesi.dev",
+//   opaque_server_id: "auth.permesi.dev",
 // };
 window.PERMESI_CONFIG = {
   api_base_url: "",

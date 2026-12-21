@@ -437,7 +437,7 @@ impl Actor {
                 None,
                 Identifiers {
                     client: Some(self.email.as_bytes()),
-                    server: Some(b"api.permesi.dev"),
+                    server: Some(b"auth.permesi.dev"),
                 },
                 Some(&ksf),
             ),
@@ -481,7 +481,7 @@ impl Actor {
         let params = ClientRegistrationFinishParameters::new(
             Identifiers {
                 client: Some(email.as_bytes()),
-                server: Some(b"api.permesi.dev"),
+                server: Some(b"auth.permesi.dev"),
             },
             Some(&ksf),
         );

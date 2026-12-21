@@ -458,7 +458,7 @@ async fn start_better_auth(
     // versions instead of a stale replica cache.
     let primed = api
         .client
-        .get(format!("{}/jwks.json", api.origin))
+        .get(format!("{}/.well-known/jwks.json", api.origin))
         .header(reqwest::header::CACHE_CONTROL, "no-cache")
         .send()
         .await

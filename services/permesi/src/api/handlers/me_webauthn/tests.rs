@@ -187,7 +187,7 @@ async fn register_options_returns_public_key() -> anyhow::Result<()> {
         auth_config.clone(),
         OpaqueState::from_seed(
             [0u8; 32],
-            "api.permesi.dev".to_string(),
+            "auth.permesi.dev".to_string(),
             Duration::from_mins(5),
             10_000,
         ),
@@ -348,7 +348,7 @@ async fn delete_credential_requires_zero_token() -> anyhow::Result<()> {
         auth_config.clone(),
         OpaqueState::from_seed(
             [0u8; 32],
-            "api.permesi.dev".to_string(),
+            "auth.permesi.dev".to_string(),
             Duration::from_mins(5),
             10_000,
         ),
@@ -417,7 +417,7 @@ async fn delete_credential_rejects_invalid_credential_id() -> anyhow::Result<()>
         auth_config.clone(),
         OpaqueState::from_seed(
             [0u8; 32],
-            "api.permesi.dev".to_string(),
+            "auth.permesi.dev".to_string(),
             Duration::from_mins(5),
             10_000,
         ),

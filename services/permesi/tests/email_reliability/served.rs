@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 pub(in super::super) const SEND_SECONDS: u64 = 120;
 pub(in super::super) const FRONTEND: &str = "https://permesi.localhost";
-const API_HOST: &str = "api.permesi.localhost";
+const API_HOST: &str = "auth.permesi.localhost";
 
 pub(in super::super) struct Served {
     process: Child,

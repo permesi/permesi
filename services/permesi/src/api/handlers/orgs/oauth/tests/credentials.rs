@@ -757,7 +757,7 @@ async fn oauth_credentials_http_revocation_survives_exhausted_issuance_budget() 
         AuthConfig::new("https://permesi.dev".to_owned()),
         OpaqueState::from_seed(
             [1; 32],
-            "api.permesi.dev".to_owned(),
+            "auth.permesi.dev".to_owned(),
             Duration::from_secs(30),
             10_000,
         ),

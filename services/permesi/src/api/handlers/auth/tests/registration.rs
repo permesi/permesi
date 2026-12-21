@@ -73,7 +73,7 @@ async fn signup_rejects_ninety_two_synthetic_accounts_without_side_effects() -> 
         config.clone(),
         OpaqueState::from_seed(
             [0; 32],
-            "api.permesi.dev".into(),
+            "auth.permesi.dev".into(),
             Duration::from_secs(300),
             1000,
         ),
@@ -309,7 +309,7 @@ async fn pending_signup_password_cannot_obtain_session() -> Result<()> {
                 proof,
                 ClientLoginFinishParameters::new(
                     None,
-                    identifiers(email.as_bytes(), b"api.permesi.dev"),
+                    identifiers(email.as_bytes(), b"auth.permesi.dev"),
                     Some(&ksf)
                 )
             )
@@ -439,7 +439,7 @@ async fn verification_succeeds_with_single_connection_pool() -> Result<()> {
         config,
         OpaqueState::from_seed(
             [0; 32],
-            "api.permesi.dev".into(),
+            "auth.permesi.dev".into(),
             Duration::from_secs(300),
             100,
         ),

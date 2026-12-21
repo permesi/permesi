@@ -49,7 +49,7 @@ impl Fixture {
             password.as_bytes(),
             response.message,
             ClientRegistrationFinishParameters::new(
-                identifiers(EMAIL.as_bytes(), b"api.permesi.dev"),
+                identifiers(EMAIL.as_bytes(), b"auth.permesi.dev"),
                 Some(&ksf),
             ),
         )?;
@@ -185,7 +185,7 @@ impl Fixture {
             credential,
             ClientLoginFinishParameters::new(
                 None,
-                identifiers(EMAIL.as_bytes(), b"api.permesi.dev"),
+                identifiers(EMAIL.as_bytes(), b"auth.permesi.dev"),
                 Some(&ksf),
             ),
         );
@@ -311,7 +311,7 @@ async fn organization_reauthentication_requires_real_proof_and_separate_delete()
         credential,
         ClientLoginFinishParameters::new(
             None,
-            identifiers(EMAIL.as_bytes(), b"api.permesi.dev"),
+            identifiers(EMAIL.as_bytes(), b"auth.permesi.dev"),
             Some(&ksf),
         ),
     )?;

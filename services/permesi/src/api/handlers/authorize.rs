@@ -39,9 +39,26 @@ use uuid::Uuid;
 
 const BROWSER_COOKIE: &str = "__Host-permesi_oauth";
 
-#[utoipa::path(get, path="/.well-known/openid-configuration", responses((status=200, description="Implemented authorization-code, token and signing metadata", body=Discovery),(status=503,description="OAuth issuer is not configured")), tag="oauth")]
+/// Canonical public JWKS location advertised as `jwks_uri`; `/jwks.json` stays an alias.
+pub(crate) const JWKS_PATH: &str = "/.well-known/jwks.json";
+
+#[utoipa::path(get, path="/.well-known/openid-configuration", responses((status=200, description="OpenID Connect Discovery 1.0 metadata for the implemented authorization-code, token and signing capabilities", body=Discovery),(status=429,description="Shared protocol work budget exhausted; retry after the Retry-After delay",headers(("Retry-After"=String,description="Seconds to wait"))),(status=503,description="OAuth issuer is not configured")), tag="oauth")]
 /// Returns static public issuer metadata without database budgets or header-derived identity.
 pub(crate) async fn discovery(State(oauth): State<Arc<OAuthState>>) -> Response {
+    issuer_metadata(&oauth)
+}
+
+#[utoipa::path(get, path="/.well-known/oauth-authorization-server", responses((status=200, description="RFC 8414 authorization server metadata; the same document as OIDC discovery", body=Discovery),(status=429,description="Shared protocol work budget exhausted; retry after the Retry-After delay",headers(("Retry-After"=String,description="Seconds to wait"))),(status=503,description="OAuth issuer is not configured")), tag="oauth")]
+/// Serves RFC 8414 metadata for OAuth clients that do not use the OIDC discovery path.
+pub(crate) async fn authorization_server_metadata(
+    State(oauth): State<Arc<OAuthState>>,
+) -> Response {
+    issuer_metadata(&oauth)
+}
+
+/// Builds both discovery documents from the configured issuer alone.
+/// Request headers never contribute; no database, OpenBao or NATS call is made.
+fn issuer_metadata(oauth: &OAuthState) -> Response {
     let Some(issuer) = &oauth.config.issuer else {
         return secured(StatusCode::SERVICE_UNAVAILABLE.into_response());
     };
@@ -52,7 +69,21 @@ pub(crate) async fn discovery(State(oauth): State<Arc<OAuthState>>) -> Response 
             token_endpoint: format!("{issuer}/token"),
             revocation_endpoint: format!("{issuer}/revoke"),
             userinfo_endpoint: format!("{issuer}/userinfo"),
-            jwks_uri: format!("{issuer}/jwks.json"),
+            jwks_uri: format!("{issuer}{JWKS_PATH}"),
+            scopes_supported: vec!["openid", "profile", "email", "offline_access"],
+            claims_supported: vec![
+                "sub",
+                "iss",
+                "aud",
+                "exp",
+                "iat",
+                "auth_time",
+                "nonce",
+                "at_hash",
+                "name",
+                "email",
+                "email_verified",
+            ],
             response_types_supported: vec!["code"],
             response_modes_supported: vec!["query"],
             subject_types_supported: vec!["public"],
@@ -73,7 +104,17 @@ pub(crate) async fn discovery(State(oauth): State<Arc<OAuthState>>) -> Response 
     )
 }
 
-#[utoipa::path(get,path="/jwks.json",responses((status=200,description="Retained OpenBao RSA public signing versions",body=crate::oauth::oidc::Jwks),(status=429,description="Shared JWKS refresh budget exhausted"),(status=503,description="OAuth/key source unavailable")),tag="oauth")]
+#[utoipa::path(get,path="/.well-known/jwks.json",responses((status=200,description="Retained OpenBao RSA public signing versions (advertised jwks_uri)",body=crate::oauth::oidc::Jwks),(status=429,description="Forced-refresh IP limit or shared protocol work budget exhausted"),(status=503,description="OAuth/key source unavailable")),tag="oauth")]
+/// Serves the advertised `jwks_uri`; identical to `/jwks.json`, including refresh limits.
+pub(crate) async fn well_known_jwks(
+    oauth: State<Arc<OAuthState>>,
+    auth: State<Arc<AuthState>>,
+    headers: HeaderMap,
+) -> Response {
+    jwks(oauth, auth, headers).await
+}
+
+#[utoipa::path(get,path="/jwks.json",responses((status=200,description="Retained OpenBao RSA public signing versions; compatibility alias of /.well-known/jwks.json",body=crate::oauth::oidc::Jwks),(status=429,description="Forced-refresh IP limit or shared protocol work budget exhausted"),(status=503,description="OAuth/key source unavailable")),tag="oauth")]
 /// Publishes cached public OpenBao key versions without using the authentication database.
 /// Single-flight refresh and negative caching bound upstream reads; malformed keys fail closed.
 pub(crate) async fn jwks(

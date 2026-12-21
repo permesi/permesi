@@ -14,6 +14,96 @@
     "version": "0.6.3"
   },
   "paths": {
+    "/.well-known/jwks.json": {
+      "get": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Serves the advertised `jwks_uri`; identical to `/jwks.json`, including refresh limits.",
+        "operationId": "well_known_jwks",
+        "responses": {
+          "200": {
+            "description": "Retained OpenBao RSA public signing versions (advertised jwks_uri)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Jwks"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Forced-refresh IP limit or shared protocol work budget exhausted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "OAuth/key source unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/.well-known/oauth-authorization-server": {
+      "get": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Serves RFC 8414 metadata for OAuth clients that do not use the OIDC discovery path.",
+        "operationId": "authorization_server_metadata",
+        "responses": {
+          "200": {
+            "description": "RFC 8414 authorization server metadata; the same document as OIDC discovery",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Discovery"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Shared protocol work budget exhausted; retry after the Retry-After delay",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Seconds to wait"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "OAuth issuer is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/.well-known/openid-configuration": {
       "get": {
         "tags": [
@@ -23,11 +113,29 @@
         "operationId": "discovery",
         "responses": {
           "200": {
-            "description": "Implemented authorization-code, token and signing metadata",
+            "description": "OpenID Connect Discovery 1.0 metadata for the implemented authorization-code, token and signing capabilities",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Discovery"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Shared protocol work budget exhausted; retry after the Retry-After delay",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Seconds to wait"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -421,7 +529,7 @@
         "operationId": "jwks",
         "responses": {
           "200": {
-            "description": "Retained OpenBao RSA public signing versions",
+            "description": "Retained OpenBao RSA public signing versions; compatibility alias of /.well-known/jwks.json",
             "content": {
               "application/json": {
                 "schema": {
@@ -431,7 +539,7 @@
             }
           },
           "429": {
-            "description": "Shared JWKS refresh budget exhausted",
+            "description": "Forced-refresh IP limit or shared protocol work budget exhausted",
             "content": {
               "application/json": {
                 "schema": {
@@ -8965,6 +9073,8 @@
               "revocation_endpoint",
               "userinfo_endpoint",
               "jwks_uri",
+              "scopes_supported",
+              "claims_supported",
               "response_types_supported",
               "response_modes_supported",
               "subject_types_supported",
@@ -8981,6 +9091,13 @@
               },
               "claims_parameter_supported": {
                 "type": "boolean"
+              },
+              "claims_supported": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Claims an ID token or `UserInfo` response can carry."
               },
               "code_challenge_methods_supported": {
                 "type": "array",
@@ -9027,6 +9144,13 @@
               "revocation_endpoint": {
                 "type": "string"
               },
+              "scopes_supported": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Protocol scopes with an effect; application scopes live in per-application registries."
+              },
               "subject_types_supported": {
                 "type": "array",
                 "items": {
@@ -9042,7 +9166,7 @@
             }
           }
         ],
-        "description": "Metadata advertises only implemented code/token behavior and public key location."
+        "description": "Metadata advertises only implemented code/token behavior and public key location.\nOne document serves OIDC Discovery and RFC 8414: it carries both specifications'\nrequired members, and RFC 8414 registers the OIDC members it shares."
       },
       "EnvironmentResponse": {
         "type": "object",

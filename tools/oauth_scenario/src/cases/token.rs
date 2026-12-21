@@ -138,7 +138,9 @@ pub(super) fn verify(token: &str, keys: &Value, typ: &str) -> Result<(Value, Val
 
 /// Reads keys through a verified HTTPS client; force refresh supports an unknown rotated kid.
 async fn keys(api: &Api, refresh: bool) -> Result<Value> {
-    let mut request = api.client.get(format!("{}/jwks.json", api.origin));
+    let mut request = api
+        .client
+        .get(format!("{}/.well-known/jwks.json", api.origin));
     if refresh {
         request = request.header(reqwest::header::CACHE_CONTROL, "no-cache");
     }

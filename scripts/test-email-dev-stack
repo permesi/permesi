@@ -22,9 +22,9 @@ esac
 # to allocate them before its candidate build, so the build and this stack cannot disagree.
 fixture_origins() {
   printf '%s\n' \
-    PERMESI_API_BASE_URL=https://api.permesi.localhost:8443 \
+    PERMESI_API_BASE_URL=https://auth.permesi.localhost:8443 \
     PERMESI_TOKEN_BASE_URL=https://genesis.permesi.localhost:8443 \
-    PERMESI_OPAQUE_SERVER_ID=api.permesi.localhost \
+    PERMESI_OPAQUE_SERVER_ID=auth.permesi.localhost \
     PERMESI_CLIENT_ID=00000000-0000-0000-0000-000000000000
 }
 fixed_ports=':(1025|5432|5778|6831|6832|8000|8001|8025|8081|8200|8443|9411|4317|4318|14250|14268|14269|16686)$'
@@ -149,7 +149,7 @@ mkdir -p "$cert" "$base/home/.pki/nssdb"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Permesi email fixture root' \
   -addext 'basicConstraints=critical,CA:TRUE' -keyout "$base/ca.key" -out "$base/ca.pem" 2>/dev/null
 openssl req -new -newkey rsa:2048 -nodes -subj '/CN=permesi.localhost' \
-  -addext 'subjectAltName=DNS:permesi.localhost,DNS:api.permesi.localhost,DNS:genesis.permesi.localhost' \
+  -addext 'subjectAltName=DNS:permesi.localhost,DNS:auth.permesi.localhost,DNS:genesis.permesi.localhost' \
   -keyout "$base/edge.key" -out "$base/edge.csr" 2>/dev/null
 openssl x509 -req -in "$base/edge.csr" -CA "$base/ca.pem" -CAkey "$base/ca.key" \
   -days 1 -copy_extensions copy -out "$base/edge.pem" 2>/dev/null
@@ -234,7 +234,7 @@ if ! podman inspect --format '{{.State.Running}}' permesi-haproxy | awk '$0=="tr
   exit 1
 fi
 index=0
-for host_path in api.permesi.localhost/health genesis.permesi.localhost/health permesi.localhost/; do
+for host_path in auth.permesi.localhost/health genesis.permesi.localhost/health permesi.localhost/; do
   host="${host_path%%/*}"
   curl --noproxy '*' --cacert "$base/ca.pem" --resolve "$host:8443:127.0.0.1" \
     --retry 210 --retry-all-errors --retry-delay 1 --retry-max-time 225 --max-time 3 \

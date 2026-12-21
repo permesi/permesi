@@ -41,7 +41,7 @@ const PERMESI_SCHEMA_SQL: &str = include_str!(concat!(
 const OIDC_SIGNING_KEY: &str = "oidc-signing";
 const OIDC_AUDIENCE: &str = "permesi-integration-test";
 const FRONTEND_ORIGIN: &str = "https://permesi.localhost";
-const API_HOST: &str = "api.permesi.localhost";
+const API_HOST: &str = "auth.permesi.localhost";
 
 #[path = "integration_server/mail.rs"]
 mod mail;
@@ -394,7 +394,7 @@ async fn assert_jwks_matches_provisioned_key(
     let expected_e = URL_SAFE_NO_PAD.encode(public_key.e_bytes());
 
     let jwks: Value = client
-        .get(format!("{base}/jwks.json"))
+        .get(format!("{base}/.well-known/jwks.json"))
         .send()
         .await?
         .error_for_status()?
@@ -611,9 +611,32 @@ async fn server_starts_and_connects_to_deps() -> Result<()> {
     );
     assert_eq!(
         discovery.get("jwks_uri").and_then(Value::as_str),
-        Some(format!("{issuer}/jwks.json").as_str())
+        Some(format!("{issuer}/.well-known/jwks.json").as_str())
     );
     assert_jwks_matches_provisioned_key(&client, &base, &provisioned).await?;
+    let mut published = Vec::new();
+    for path in ["/.well-known/jwks.json", "/jwks.json"] {
+        let keys: Value = client
+            .get(format!("{base}{path}"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        published.push(keys);
+    }
+    assert!(
+        published.windows(2).all(|pair| pair.first() == pair.last()),
+        "JWKS alias diverged"
+    );
+    let authorization_server: Value = client
+        .get(format!("{base}/.well-known/oauth-authorization-server"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(authorization_server, discovery);
 
     // 4. Pool connections are labelled for pg_stat_activity.
     let mut admin = PgConnection::connect(&ctx.postgres.admin_dsn_for_db("permesi")).await?;

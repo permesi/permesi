@@ -31,6 +31,7 @@ use crate::{
 };
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+mod discovery;
 mod grants;
 mod lifecycle;
 mod token;

@@ -251,7 +251,7 @@ mod tests {
         let config = AuthConfig::new("https://permesi.dev".to_string());
         let opaque = OpaqueState::from_seed(
             [1u8; 32],
-            "api.permesi.dev".to_string(),
+            "auth.permesi.dev".to_string(),
             Duration::from_secs(30),
             10_000,
         );

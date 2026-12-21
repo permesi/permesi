@@ -20,7 +20,7 @@ const server=http.createServer(async(req,res)=>{
   const p=new URL(req.url,'http://localhost').pathname;
   if(p==='/config.js') {
    res.writeHead(200,{'Content-Type':'application/javascript'});
-   res.end("window.PERMESI_CONFIG={api_base_url:location.origin,token_base_url:location.origin,client_id:'00000000-0000-0000-0000-000000000000',opaque_server_id:'api.permesi.dev'};");return;
+   res.end("window.PERMESI_CONFIG={api_base_url:location.origin,token_base_url:location.origin,client_id:'00000000-0000-0000-0000-000000000000',opaque_server_id:'auth.permesi.dev'};");return;
   }
   if(p.startsWith('/v1/')) {
    if(p.startsWith('/v1/admin/orgs')&&!['GET','HEAD'].includes(req.method))inspectionWrites++;

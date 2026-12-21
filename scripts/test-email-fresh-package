@@ -780,7 +780,7 @@ write_env() { # service secret-id
       printf 'RUST_LOG=error,permesi::api::email::transport=warn\nNO_COLOR=1\n'
       printf 'PERMESI_OPENBAO_KV_MOUNT=secret/permesi\nPERMESI_OPENBAO_KV_PATH=config\n'
       printf 'PERMESI_OIDC_ISSUER=https://fp-permesi:8443\nPERMESI_OAUTH_AUDIENCE=https://fp-permesi:8443\n'
-      printf 'PERMESI_OIDC_SIGNING_KEY=oidc-signing\nPERMESI_OPAQUE_SERVER_ID=api.permesi.dev\n'
+      printf 'PERMESI_OIDC_SIGNING_KEY=oidc-signing\nPERMESI_OPAQUE_SERVER_ID=auth.permesi.dev\n'
       printf 'PERMESI_FRONTEND_BASE_URL=%s\n' "$LINK_ORIGIN"
       printf 'PERMESI_SMTP_HOST=fp-relay\nPERMESI_SMTP_PORT=1025\nPERMESI_SMTP_TLS=starttls\n'
       printf 'PERMESI_SMTP_CA_PEM_FILE=/fixture/relay-ca.pem\nPERMESI_SMTP_CREDENTIAL_SOURCE=none\n'

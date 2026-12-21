@@ -27,7 +27,7 @@ This directory holds the engineering, security, protocol, and operational docume
 ## OAuth 2.0 & OpenID Connect
 
 - [OAuth/OIDC Foundation](oauth-foundation.md) — Client registrations, exact redirect and `<resource>:<action>` scope policies, Authorization Code + S256 PKCE, OIDC discovery/JWKS, confidential-client credentials, and implemented vs. planned scope.
-- [Authorization-Code Token Exchange](oauth-token-exchange.md) — Transactional `POST /token`, RS256 access (`at+jwt`) and ID tokens, `GET`/`POST /userinfo`, OpenBao signing and `/jwks.json` refresh, and token rate-limit configuration.
+- [Authorization-Code Token Exchange](oauth-token-exchange.md) — Transactional `POST /token`, RS256 access (`at+jwt`) and ID tokens, `GET`/`POST /userinfo`, OpenBao signing and JWKS refresh, and token rate-limit configuration.
 - [Refresh-Token Families & Revocation](oauth-refresh-tokens.md) — Hashed rotating refresh families, reuse-triggered family revocation, `POST /revoke`, absolute/idle lifetimes, and offline JWT revocation boundaries.
 
 ## Platform Administration & Governance

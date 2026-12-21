@@ -161,11 +161,25 @@ async fn oidc_metadata(api: &Api) -> Result<()> {
             && discovery
                 .get("authorization_response_iss_parameter_supported")
                 .and_then(Value::as_bool)
-                == Some(true),
+                == Some(true)
+            && discovery.get("jwks_uri").and_then(Value::as_str)
+                == Some(format!("{}/.well-known/jwks.json", api.origin).as_str()),
         "Discovery overstates implementation or changes issuer.",
     )?;
+    let authorization_server: Value = api
+        .json(
+            Method::GET,
+            "/.well-known/oauth-authorization-server",
+            None,
+            StatusCode::OK,
+        )
+        .await?;
+    check(
+        authorization_server == discovery,
+        "RFC 8414 metadata diverges from OIDC discovery.",
+    )?;
     let jwks: Value = api
-        .json(Method::GET, "/jwks.json", None, StatusCode::OK)
+        .json(Method::GET, "/.well-known/jwks.json", None, StatusCode::OK)
         .await?;
     check(
         jwks.get("keys")

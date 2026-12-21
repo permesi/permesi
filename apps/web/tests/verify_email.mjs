@@ -49,7 +49,7 @@ const web = await listen((req, res) => {
   const pathname = new URL(req.url, 'http://fixture').pathname;
   if (pathname === '/config.js') {
     res.writeHead(200, {'Content-Type': 'application/javascript'});
-    return res.end(`window.PERMESI_CONFIG=${JSON.stringify({api_base_url: api.origin, token_base_url: genesis.origin, client_id: '00000000-0000-0000-0000-000000000000', opaque_server_id: 'api.permesi.dev'})};`);
+    return res.end(`window.PERMESI_CONFIG=${JSON.stringify({api_base_url: api.origin, token_base_url: genesis.origin, client_id: '00000000-0000-0000-0000-000000000000', opaque_server_id: 'auth.permesi.dev'})};`);
   }
   const target = path.join(root, pathname);
   const file = target.startsWith(root + path.sep) && fs.existsSync(target) && fs.statSync(target).isFile() ? target : path.join(root, 'index.html');

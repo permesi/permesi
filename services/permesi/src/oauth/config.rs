@@ -147,10 +147,24 @@ mod tests {
             "https://issuer.test?x",
             "https://ISSUER.test",
             "https://issuer.test:443",
+            "https://issuer.test#x",
+            "https://user:pass@issuer.test",
+            "https://issuer.test/.well-known/openid-configuration",
+            "auth.permesi.dev",
+            "ftp://issuer.test",
+            "https://",
+            "",
         ] {
             assert!(parse_issuer(value).is_err(), "{value}");
         }
-        assert!(parse_issuer("https://issuer.test:8443").is_ok());
+        for value in [
+            "https://issuer.test:8443",
+            "https://auth.permesi.dev",
+            "https://id.example.org",
+            "https://[::1]:8443",
+        ] {
+            assert!(parse_issuer(value).is_ok(), "{value}");
+        }
         assert!(parse_audience("jobs-api").is_ok());
         assert!(parse_audience("jobs api").is_err());
         assert!(parse_key_name("../other").is_err());

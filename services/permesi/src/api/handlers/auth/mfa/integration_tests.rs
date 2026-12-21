@@ -132,7 +132,7 @@ fn auth_state() -> AuthState {
         .with_resend_cooldown_seconds(300);
     let opaque_state = OpaqueState::from_seed(
         [0u8; 32],
-        "api.permesi.dev".to_string(),
+        "auth.permesi.dev".to_string(),
         Duration::from_mins(5),
         10_000,
     );
@@ -246,7 +246,7 @@ fn limited_auth(limiter: crate::api::handlers::auth::RateLimiter) -> AuthState {
         base.config().clone(),
         OpaqueState::from_seed(
             [0; 32],
-            "api.permesi.dev".into(),
+            "auth.permesi.dev".into(),
             Duration::from_secs(300),
             10000,
         ),

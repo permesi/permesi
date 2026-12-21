@@ -155,7 +155,7 @@ impl Identity {
     fn identifiers(&self) -> Identifiers<'_> {
         Identifiers {
             client: Some(self.email.as_bytes()),
-            server: Some(b"api.permesi.dev"),
+            server: Some(b"auth.permesi.dev"),
         }
     }
 }

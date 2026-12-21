@@ -217,7 +217,7 @@ sequenceDiagram
   participant User
   participant Web as permesi.dev (CSR)
   participant Genesis as genesis.permesi.dev
-  participant API as api.permesi.dev
+  participant API as auth.permesi.dev
   participant DB as Postgres
   participant Outbox as Email outbox worker
   participant Mail as Email provider
@@ -281,7 +281,7 @@ sequenceDiagram
     autonumber
     participant User
     participant Web as permesi.dev (CSR)
-    participant API as api.permesi.dev
+    participant API as auth.permesi.dev
     participant OpenBao
   
     User->>Web: Enter OpenBao token at /console/admin/claim
@@ -340,11 +340,11 @@ Session hydration happens once on app mount by calling `/v1/auth/session`. Navig
 
 ## API base URL configuration
 
-- Build-time: `PERMESI_API_BASE_URL=https://api.permesi.dev trunk build --release`
+- Build-time: `PERMESI_API_BASE_URL=https://auth.permesi.dev trunk build --release`
 - Fallback: `PERMESI_API_HOST` is also supported.
 - Default: empty base URL (uses relative `/api/...`).
-- CI defaults: production releases and ordinary `main` builds use `https://api.permesi.dev`; other CI refs use `https://api.permesi.org`. The GitHub Actions variable `PERMESI_API_BASE_URL`, if set, overrides both defaults.
-- The OPAQUE server identifier defaults to `api.permesi.dev` for production CI builds and `api.permesi.org` for development CI builds. If set, the shared `PERMESI_OPAQUE_SERVER_ID` override must match the backend's configured identity in both environments.
+- CI defaults: production releases and ordinary `main` builds use `https://auth.permesi.dev`; other CI refs use `https://auth.permesi.org`. This host is also the backend's OIDC issuer (`PERMESI_OIDC_ISSUER`), so the console session and `/authorize` share one host-only session cookie. The GitHub Actions variable `PERMESI_API_BASE_URL`, if set, overrides both defaults.
+- The OPAQUE server identifier defaults to `auth.permesi.dev` for production CI builds and `auth.permesi.org` for development CI builds. If set, the shared `PERMESI_OPAQUE_SERVER_ID` override must match the backend's configured identity in both environments.
 
 ## Runtime config (optional)
 

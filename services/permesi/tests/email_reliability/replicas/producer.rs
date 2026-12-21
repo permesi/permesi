@@ -120,13 +120,13 @@ pub(super) async fn iam_during_outage(fixture: &Fixture) -> Result<()> {
     app.healthy().await?;
     account.login(&app, fixture).await?;
     let metadata = oidc_json(&app, "/.well-known/openid-configuration").await?;
-    let jwks_uri = format!("{}/jwks.json", app.origin);
+    let jwks_uri = format!("{}/.well-known/jwks.json", app.origin);
     ensure!(
         metadata.get("issuer").and_then(Value::as_str) == Some(app.origin.as_str())
             && metadata.get("jwks_uri").and_then(Value::as_str) == Some(jwks_uri.as_str()),
         "OIDC metadata did not identify the serving candidate and key endpoint"
     );
-    let jwks = oidc_json(&app, "/jwks.json").await?;
+    let jwks = oidc_json(&app, "/.well-known/jwks.json").await?;
     let keys = jwks
         .get("keys")
         .and_then(Value::as_array)

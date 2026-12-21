@@ -11,10 +11,10 @@ just schemathesis-permesi
 The workspace recipe is version-aware: it uses `--config-file` on older Schemathesis releases and switches to equivalent inline CLI flags on Schemathesis `4.x`, where `--config-file` is no longer available.
 By default, it runs `examples,coverage` so tests still run even when OpenAPI examples are sparse.
 
-By default, the command targets `https://api.permesi.localhost` and disables TLS certificate verification to support local mkcert setups behind HAProxy. Override this behavior with:
+By default, the command targets `https://auth.permesi.localhost` and disables TLS certificate verification to support local mkcert setups behind HAProxy. Override this behavior with:
 
 ```sh
-export PERMESI_API_BASE_URL="https://api.permesi.localhost"
+export PERMESI_API_BASE_URL="https://auth.permesi.localhost"
 export PERMESI_API_TLS_VERIFY=true
 export PERMESI_SCHEMATHESIS_PHASES="examples,coverage"
 export PERMESI_SCHEMATHESIS_MAX_EXAMPLES=25

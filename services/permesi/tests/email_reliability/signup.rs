@@ -204,7 +204,7 @@ fn verify_post(
 pub(super) fn identifiers(email: &str) -> Identifiers<'_> {
     Identifiers {
         client: Some(email.as_bytes()),
-        server: Some(b"api.permesi.dev"),
+        server: Some(b"auth.permesi.dev"),
     }
 }
 

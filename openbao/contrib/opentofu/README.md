@@ -176,7 +176,7 @@ cannot re-issue certs until restarted with valid bootstrap certificates.
 Example bootstrap issuance (run with an operator token):
 ```bash
 bao write pki-int/issue/permesi-bootstrap \
-  common_name="api.permesi.localhost" \
+  common_name="auth.permesi.localhost" \
   ttl=168h --format=json
 
 
@@ -234,7 +234,7 @@ template {
   # Note: set to 0640 or 0600 to protect the private key.
   perms = "0640"
   contents = <<EOH
-{{- with secret "pki-int/issue/permesi-runtime" "ttl=24h" "common_name=api.permesi.localhost" -}}
+{{- with secret "pki-int/issue/permesi-runtime" "ttl=24h" "common_name=auth.permesi.localhost" -}}
 {{ .Data.private_key }}
 {{ .Data.certificate }}
 {{- range .Data.ca_chain }}
@@ -245,7 +245,7 @@ EOH
 }
 ```
 
-The requested names must be allowed by the PKI role: the module ships `api.permesi.localhost` and `genesis.permesi.localhost` (`local.permesi_dns_sans` / `local.genesis_dns_sans` in `pki.tf`). Change those locals to your production names, and the cert-auth roles follow.
+The requested names must be allowed by the PKI role: the module ships `auth.permesi.localhost` and `genesis.permesi.localhost` (`local.permesi_dns_sans` / `local.genesis_dns_sans` in `pki.tf`). Change those locals to your production names, and the cert-auth roles follow.
 
 `genesis`:
 ```hcl

@@ -115,7 +115,7 @@ pub(super) async fn redeem(fixture: &Fixture, app: &Served, email: &str) -> Resu
         ClientRegistrationFinishParameters::new(
             Identifiers {
                 client: Some(transcript.client_identifier.as_bytes()),
-                server: Some(b"api.permesi.dev"),
+                server: Some(b"auth.permesi.dev"),
             },
             Some(&ksf),
         ),

@@ -395,7 +395,7 @@ Maintenance:
 - `--frontend-base-url` / `PERMESI_FRONTEND_BASE_URL` (exact HTTPS origin with an optional mail-link prefix, default `https://permesi.dev`; only mail links use the prefix)
 - `--email-token-ttl-seconds` / `PERMESI_EMAIL_TOKEN_TTL_SECONDS`
 - `--email-resend-cooldown-seconds` / `PERMESI_EMAIL_RESEND_COOLDOWN_SECONDS`
-- `--opaque-server-id` / `PERMESI_OPAQUE_SERVER_ID` (default `api.permesi.dev`)
+- `--opaque-server-id` / `PERMESI_OPAQUE_SERVER_ID` (default `auth.permesi.dev`; bound into every password registration, so changing it on a live deployment invalidates existing passwords)
 - `--opaque-login-ttl-seconds` / `PERMESI_OPAQUE_LOGIN_TTL_SECONDS`
 
 ### MFA config flags
@@ -458,10 +458,13 @@ org roles (`owner`/`admin` mutate, active members read, unauthorized requests
 return `404`). OAuth scopes are completely separate from internal `Principal.scopes`.
 
 When `PERMESI_OIDC_ISSUER` and `PERMESI_OAUTH_AUDIENCE` are configured, Permesi
-exposes `/.well-known/openid-configuration`, `/jwks.json`, `/authorize`
+exposes `/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server`,
+`/.well-known/jwks.json` (alias `/jwks.json`), `/authorize`
 (Authorization Code + mandatory S256 PKCE), `/token` (OpenBao-signed RS256 access
 and ID tokens, plus rotating refresh-token families after explicit offline consent),
-`/revoke`, and `/userinfo`. See:
+`/revoke`, and `/userinfo`. Production uses `https://auth.permesi.dev` as both the
+issuer and the Permesi host that serves the console API, so discovery lives at
+`https://auth.permesi.dev/.well-known/openid-configuration`. See:
 
 - [OAuth/OIDC foundation](../../docs/oauth-foundation.md)
 - [Authorization-code token exchange](../../docs/oauth-token-exchange.md)

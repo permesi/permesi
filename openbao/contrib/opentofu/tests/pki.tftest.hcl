@@ -37,7 +37,7 @@ run "pki_roles_and_cert_auth" {
   }
 
   assert {
-    condition     = toset(vault_pki_secret_backend_role.permesi_runtime.allowed_domains) == toset(["api.permesi.localhost"])
+    condition     = toset(vault_pki_secret_backend_role.permesi_runtime.allowed_domains) == toset(["auth.permesi.localhost"])
     error_message = "Permesi runtime role must only allow the permesi DNS SANs."
   }
 

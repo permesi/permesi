@@ -27,7 +27,7 @@ schemathesis-permesi:
     exit 1
   fi
 
-  : "${PERMESI_API_BASE_URL:=https://api.permesi.localhost{{https_suffix}}}"
+  : "${PERMESI_API_BASE_URL:=https://auth.permesi.localhost{{https_suffix}}}"
   : "${PERMESI_API_TLS_VERIFY:=false}"
   : "${PERMESI_SCHEMATHESIS_PHASES:=examples,coverage}"
   : "${PERMESI_SCHEMATHESIS_MAX_EXAMPLES:=25}"
@@ -224,7 +224,7 @@ schemathesis-permesi-auth-env email="schemathesis.local@example.com" role="owner
           ON CONFLICT (user_id) DO UPDATE SET enabled = TRUE;" >/dev/null
 
     openbao_token="$(just --quiet operator-token)"
-    api_base="${PERMESI_API_BASE_URL:-https://api.permesi.localhost{{https_suffix}}}"
+    api_base="${PERMESI_API_BASE_URL:-https://auth.permesi.localhost{{https_suffix}}}"
     # Elevation is recorded server-side for this session; the cookie above is the
     # only credential the run needs.
     curl -fsS -k \

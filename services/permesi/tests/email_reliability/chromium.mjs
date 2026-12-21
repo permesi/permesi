@@ -24,7 +24,7 @@ async function bounded(work, label) {
 
 async function launch() {
   const api = new URL(origin);
-  demand(api.origin === origin && api.protocol === "https:" && api.hostname === "api.permesi.localhost" && api.port, "Invalid API origin");
+  demand(api.origin === origin && api.protocol === "https:" && api.hostname === "auth.permesi.localhost" && api.port, "Invalid API origin");
   const browser = await chromium({ root, port: Number(api.port), bounded, detached: false });
   try {
     await browser.send("Browser.getVersion");

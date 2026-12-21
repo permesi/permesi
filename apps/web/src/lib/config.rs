@@ -20,7 +20,8 @@ impl AppConfig {
             .unwrap_or("");
         let token_base_url = option_env!("PERMESI_TOKEN_BASE_URL").unwrap_or("");
         let client_id = option_env!("PERMESI_CLIENT_ID").unwrap_or("");
-        let opaque_server_id = option_env!("PERMESI_OPAQUE_SERVER_ID").unwrap_or("api.permesi.dev");
+        let opaque_server_id =
+            option_env!("PERMESI_OPAQUE_SERVER_ID").unwrap_or("auth.permesi.dev");
 
         let mut config = Self {
             api_base_url: api_base_url.to_string(),
@@ -111,8 +112,8 @@ mod tests {
         assert_eq!(normalize_runtime_value(""), None);
         assert_eq!(normalize_runtime_value("   "), None);
         assert_eq!(
-            normalize_runtime_value("  https://api.permesi.dev "),
-            Some("https://api.permesi.dev".to_string())
+            normalize_runtime_value("  https://auth.permesi.dev "),
+            Some("https://auth.permesi.dev".to_string())
         );
     }
 

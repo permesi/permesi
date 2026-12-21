@@ -11,7 +11,7 @@ openbao: OpenBao Transit
 resource: Resource Server
 
 # Phase 1: Discovery & Authorization
-client -> permesi: "GET /.well-known/openid-configuration & /jwks.json"
+client -> permesi: "GET /.well-known/openid-configuration & jwks_uri"
 permesi -> client: "Issuer metadata & RS256 public keys (cached)"
 
 browser -> permesi: "GET /authorize (response_type=code, S256 PKCE, exact redirect_uri, nonce iff openid)"
@@ -33,7 +33,7 @@ permesi -> postgres: "Save hash receipt (+ refresh if openid offline_access + pr
 permesi -> client: "200 access_token, id_token (if openid), optional refresh_token"
 
 # Phase 4: Offline Resource Verification, Live UserInfo & Refresh/Revoke
-resource -> permesi: "GET /jwks.json (cached; Cache-Control: no-cache on unknown kid)"
+resource -> permesi: "GET jwks_uri (cached; Cache-Control: no-cache on unknown kid)"
 client -> resource: "API request with Bearer <access_token> (offline RS256 verify: iss, aud, exp, org/app, scope)"
 
 client -> permesi: "GET/POST /userinfo (Bearer access_token)"

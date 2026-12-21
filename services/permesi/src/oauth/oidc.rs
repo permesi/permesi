@@ -145,6 +145,8 @@ pub(crate) struct Jwk {
 }
 
 /// Metadata advertises only implemented code/token behavior and public key location.
+/// One document serves OIDC Discovery and RFC 8414: it carries both specifications'
+/// required members, and RFC 8414 registers the OIDC members it shares.
 #[derive(Serialize, ToSchema)]
 pub(crate) struct Discovery {
     pub issuer: String,
@@ -153,6 +155,10 @@ pub(crate) struct Discovery {
     pub revocation_endpoint: String,
     pub userinfo_endpoint: String,
     pub jwks_uri: String,
+    /// Protocol scopes with an effect; application scopes live in per-application registries.
+    pub scopes_supported: Vec<&'static str>,
+    /// Claims an ID token or `UserInfo` response can carry.
+    pub claims_supported: Vec<&'static str>,
     pub response_types_supported: Vec<&'static str>,
     pub response_modes_supported: Vec<&'static str>,
     pub subject_types_supported: Vec<&'static str>,

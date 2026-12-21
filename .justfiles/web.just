@@ -16,7 +16,7 @@ web: web-clean
   # inherited from a long-lived Herdr or tmux server may carry an older port. A URL
   # pointing anywhere but the local stack is an intentional override and kept.
   if [[ -z "${PERMESI_API_BASE_URL:-}" || "${PERMESI_API_BASE_URL}" == https://*.permesi.localhost* ]]; then
-    PERMESI_API_BASE_URL="https://api.permesi.localhost{{https_suffix}}"
+    PERMESI_API_BASE_URL="https://auth.permesi.localhost{{https_suffix}}"
   fi
   if [[ -z "${PERMESI_TOKEN_BASE_URL:-}" || "${PERMESI_TOKEN_BASE_URL}" == https://*.permesi.localhost* ]]; then
     PERMESI_TOKEN_BASE_URL="https://genesis.permesi.localhost{{https_suffix}}"
@@ -47,7 +47,7 @@ web-build dist_dir="": web-node-setup
   mkdir -p "${dist_dir}"
   rm -rf "${dist_dir}/.stage"
   mkdir -p "${dist_dir}/.stage"
-  : "${PERMESI_API_BASE_URL:=https://api.permesi.localhost{{https_suffix}}}"
+  : "${PERMESI_API_BASE_URL:=https://auth.permesi.localhost{{https_suffix}}}"
   : "${PERMESI_TOKEN_BASE_URL:=https://genesis.permesi.localhost{{https_suffix}}}"
   : "${PERMESI_CLIENT_ID:=00000000-0000-0000-0000-000000000000}"
   XDG_CACHE_HOME="{{root}}/.tmp/xdg-cache" \

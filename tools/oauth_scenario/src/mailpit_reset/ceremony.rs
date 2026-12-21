@@ -80,7 +80,7 @@ pub(super) async fn replace_password(
             ClientRegistrationFinishParameters::new(
                 Identifiers {
                     client: Some(canonical.as_bytes()),
-                    server: Some(b"api.permesi.dev"),
+                    server: Some(b"auth.permesi.dev"),
                 },
                 Some(&ksf),
             ),

@@ -89,7 +89,7 @@ pub(super) async fn proof(
         CredentialResponse::deserialize(&message)?,
         ClientLoginFinishParameters::new(
             None,
-            identifiers(email.as_bytes(), b"api.permesi.dev"),
+            identifiers(email.as_bytes(), b"auth.permesi.dev"),
             Some(&ksf),
         ),
     )?;
@@ -644,12 +644,12 @@ impl Fixture {
         let (admission, signing, kid) = test_admission_context()?;
         let zero = issue_zero_token(&signing, &kid)?;
         let a = opaque_router(
-            state_with([0; 32], "api.permesi.dev", ttl, maximum),
+            state_with([0; 32], "auth.permesi.dev", ttl, maximum),
             admission.clone(),
             db.pool.clone(),
         );
         let b = opaque_router(
-            state_with([0; 32], "api.permesi.dev", ttl, maximum),
+            state_with([0; 32], "auth.permesi.dev", ttl, maximum),
             admission.clone(),
             db.pool.clone(),
         );
@@ -701,7 +701,7 @@ fn replica_with_mfa(f: &Fixture, required: bool) -> Router {
             auth_config(),
             OpaqueState::from_seed(
                 [0; 32],
-                "api.permesi.dev".into(),
+                "auth.permesi.dev".into(),
                 Duration::from_secs(300),
                 100,
             ),
@@ -1117,7 +1117,7 @@ async fn opaque_exchange_rejects_wrong_seed_or_server_id() -> Result<()> {
         return Ok(());
     };
     for (seed, server) in [
-        ([1; 32], "api.permesi.dev"),
+        ([1; 32], "auth.permesi.dev"),
         ([0; 32], "another.permesi.dev"),
     ] {
         let proof = f.proof(None).await?;
@@ -1242,7 +1242,7 @@ async fn opaque_pending_subject_quotas_preserve_other_accounts_and_reauthenticat
             config.clone(),
             OpaqueState::from_seed(
                 [0; 32],
-                "api.permesi.dev".into(),
+                "auth.permesi.dev".into(),
                 Duration::from_secs(300),
                 100,
             ),
@@ -1257,7 +1257,7 @@ async fn opaque_pending_subject_quotas_preserve_other_accounts_and_reauthenticat
             config,
             OpaqueState::from_seed(
                 [0; 32],
-                "api.permesi.dev".into(),
+                "auth.permesi.dev".into(),
                 Duration::from_secs(300),
                 100,
             ),
@@ -1340,7 +1340,7 @@ async fn opaque_capacity_reservation_serializes_check_and_insert_across_replicas
                 auth_config().with_opaque_exchange_timeout_ms(10_000),
                 OpaqueState::from_seed(
                     [0; 32],
-                    "api.permesi.dev".into(),
+                    "auth.permesi.dev".into(),
                     Duration::from_secs(300),
                     1,
                 ),
@@ -1419,7 +1419,7 @@ async fn opaque_exchange_persists_no_plaintext_reference_or_transcript() -> Resu
     };
     let state = OpaqueState::from_seed(
         [0; 32],
-        "api.permesi.dev".to_owned(),
+        "auth.permesi.dev".to_owned(),
         Duration::from_secs(300),
         10,
     );
@@ -1463,7 +1463,7 @@ async fn opaque_exchange_persists_no_plaintext_reference_or_transcript() -> Resu
     assert!(!ciphertext.windows(16).any(|value| value == id.as_bytes()));
     let other = OpaqueState::from_seed(
         [0; 32],
-        "api.permesi.dev".to_owned(),
+        "auth.permesi.dev".to_owned(),
         Duration::from_secs(300),
         10,
     );
@@ -1648,7 +1648,7 @@ async fn opaque_login_http_issuance_retains_identity_guard_until_commit() -> Res
             auth_config().with_opaque_exchange_timeout_ms(10_000),
             OpaqueState::from_seed(
                 [0; 32],
-                "api.permesi.dev".into(),
+                "auth.permesi.dev".into(),
                 Duration::from_secs(300),
                 100,
             ),
@@ -1720,7 +1720,7 @@ async fn opaque_reauth_http_elevation_retains_identity_guard_until_commit() -> R
             auth_config().with_opaque_exchange_timeout_ms(10_000),
             OpaqueState::from_seed(
                 [0; 32],
-                "api.permesi.dev".into(),
+                "auth.permesi.dev".into(),
                 Duration::from_secs(300),
                 100,
             ),
@@ -1898,7 +1898,7 @@ fn guess_budget_router(f: &Fixture, account_attempts: i64) -> Result<Router> {
         auth_config(),
         OpaqueState::from_seed(
             [0; 32],
-            "api.permesi.dev".into(),
+            "auth.permesi.dev".into(),
             Duration::from_secs(300),
             100,
         ),

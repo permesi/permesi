@@ -41,7 +41,7 @@ impl Fixture {
         });
         let state = AuthState::new(
             config,
-            OpaqueState::from_seed(seed, "api.permesi.dev".into(), Duration::from_mins(5), 100),
+            OpaqueState::from_seed(seed, "auth.permesi.dev".into(), Duration::from_mins(5), 100),
             Arc::new(RateLimiter::postgres(
                 db.pool.clone(),
                 RateLimitConfig::new(600, 100, 50),
@@ -123,7 +123,7 @@ impl Fixture {
             password,
             msg,
             ClientRegistrationFinishParameters::new(
-                identifiers(identifier.as_bytes(), b"api.permesi.dev"),
+                identifiers(identifier.as_bytes(), b"auth.permesi.dev"),
                 Some(&argon2::Argon2::default()),
             ),
         )?;

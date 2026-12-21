@@ -21,7 +21,7 @@ fn registration_upload() -> Result<String> {
         &password,
         response.message,
         ClientRegistrationFinishParameters::new(
-            identifiers(b"password-lifecycle@example.com", b"api.permesi.dev"),
+            identifiers(b"password-lifecycle@example.com", b"auth.permesi.dev"),
             Some(&ksf),
         ),
     )?;
@@ -219,7 +219,7 @@ async fn recovery_regeneration_storage_failures_preserve_batch_and_return_unavai
             auth_config(),
             OpaqueState::from_seed(
                 [0; 32],
-                "api.permesi.dev".into(),
+                "auth.permesi.dev".into(),
                 Duration::from_mins(5),
                 10000,
             ),
@@ -288,7 +288,7 @@ async fn mfa_mutation_http_revalidates_recent_auth_after_identity_lock_wait() ->
             auth_config(),
             OpaqueState::from_seed(
                 [0; 32],
-                "api.permesi.dev".into(),
+                "auth.permesi.dev".into(),
                 Duration::from_mins(5),
                 10000,
             ),

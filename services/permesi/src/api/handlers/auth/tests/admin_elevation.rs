@@ -96,7 +96,7 @@ fn replica_with_deadline(
                 .with_opaque_exchange_timeout_ms(deadline_ms),
             OpaqueState::from_seed(
                 [1u8; 32],
-                "api.permesi.dev".to_string(),
+                "auth.permesi.dev".to_string(),
                 Duration::from_secs(30),
                 10_000,
             ),

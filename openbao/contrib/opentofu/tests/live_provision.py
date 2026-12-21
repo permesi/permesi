@@ -262,7 +262,7 @@ def main():
                   for path in ("transit/permesi/sign/oidc-signing", "transit/permesi/datakey/plaintext/totp")]
         check("genesis cannot use the permesi OIDC or TOTP keys", denied == [403, 403], str(denied))
 
-        names = {"permesi": "api.permesi.localhost", "genesis": "genesis.permesi.localhost"}
+        names = {"permesi": "auth.permesi.localhost", "genesis": "genesis.permesi.localhost"}
         certs = {}
         for svc, other in (("permesi", "genesis"), ("genesis", "permesi")):
             st, _ = bao.call("POST", f"pki-int/issue/{svc}-runtime", body={"common_name": names[other]})

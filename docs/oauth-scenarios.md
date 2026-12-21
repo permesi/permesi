@@ -313,7 +313,7 @@ registered through management after the fixture binds its port and read back.
 Missing or drifted package dependencies fail the selected cases with a static
 setup error instead of counting as coverage. Fixture startup revalidates the
 issuer's cached key set once with the documented `Cache-Control: no-cache`
-refresh contract, because `/jwks.json` serves a bounded per-replica cache and
+refresh contract, because the JWKS endpoint serves a bounded per-replica cache and
 the preceding `interop.signing_key_rotation` case can otherwise leave fresh
 clients verifying against retired key versions for up to the cache TTL; this
 covers that specific suite precondition, not universal key rotation for

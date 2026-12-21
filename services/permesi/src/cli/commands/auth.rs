@@ -205,7 +205,7 @@ impl Options {
                 server_id: matches
                     .get_one::<String>(ARG_OPAQUE_SERVER_ID)
                     .cloned()
-                    .unwrap_or_else(|| "api.permesi.dev".to_string()),
+                    .unwrap_or_else(|| "auth.permesi.dev".to_string()),
                 login_ttl_seconds: matches
                     .get_one::<u64>(ARG_OPAQUE_LOGIN_TTL)
                     .copied()
@@ -359,7 +359,7 @@ fn with_auth_opaque_args(command: Command) -> Command {
                 .long(ARG_OPAQUE_SERVER_ID)
                 .help("OPAQUE server identifier")
                 .env("PERMESI_OPAQUE_SERVER_ID")
-                .default_value("api.permesi.dev"),
+                .default_value("auth.permesi.dev"),
         )
         .arg(
             Arg::new(ARG_OPAQUE_LOGIN_TTL)

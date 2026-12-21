@@ -13,7 +13,7 @@ const [caseId, root] = [process.argv[2], process.env.EMAIL_FIXTURE_ROOT];
 const isReset = caseId === "mailpit_password_reset_dev_link";
 const prefix = isReset || caseId === "mailpit_signup_oidc_prefixed_link" ? "/console" : "";
 const web = "https://permesi.localhost:8443";
-const api = "https://api.permesi.localhost:8443";
+const api = "https://auth.permesi.localhost:8443";
 const admission = "https://genesis.permesi.localhost:8443";
 const origins = new Set([web, api, admission]);
 const verifyPath = "/v1/auth/verify-email";
@@ -72,8 +72,8 @@ async function probe() {
   const neighbor = await https(`${prefix}/verify-emails`);
   demand(neighbor.status === 200 && !neighbor.headers.location, "Neighbor was redirected.");
   const discovery = JSON.parse((await https("/.well-known/openid-configuration", api)).body);
-  demand(discovery.issuer === api && discovery.jwks_uri === `${api}/jwks.json`, "Discovery did not retain canonical issuer.");
-  const jwks = JSON.parse((await https("/jwks.json", api)).body);
+  demand(discovery.issuer === api && discovery.jwks_uri === `${api}/.well-known/jwks.json`, "Discovery did not retain canonical issuer.");
+  const jwks = JSON.parse((await https("/.well-known/jwks.json", api)).body);
   demand(jwks.keys.some(key => key.kid && key.kty === "RSA" && key.n && key.e), "OIDC signing key is missing.");
   for (const candidate of [web, `${web}/console`]) {
     const cors = await https(verifyPath, api, { method: "OPTIONS", headers: {

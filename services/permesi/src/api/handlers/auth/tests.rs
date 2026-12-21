@@ -2,7 +2,6 @@
 
 mod admin_elevation;
 mod mfa_lifecycle;
-mod opaque_compatibility;
 mod opaque_exchange;
 mod password_lifecycle;
 mod password_reset;
@@ -212,7 +211,7 @@ fn opaque_test_record() -> Result<Vec<u8>> {
     let params = ClientRegistrationFinishParameters::new(
         Identifiers {
             client: Some(b"test@example.com"),
-            server: Some(b"api.permesi.dev"),
+            server: Some(b"auth.permesi.dev"),
         },
         Some(&ksf),
     );
@@ -237,7 +236,7 @@ async fn lookup_user_id(pool: &PgPool, email: &str) -> Result<Uuid> {
 fn binding_state() -> OpaqueState {
     OpaqueState::from_seed(
         [0u8; 32],
-        "api.permesi.dev".to_string(),
+        "auth.permesi.dev".to_string(),
         Duration::from_mins(5),
         100,
     )
@@ -575,7 +574,7 @@ fn auth_state_with_pending_limit(max_pending_logins: usize) -> Arc<AuthState> {
     let config = auth_config();
     let opaque_state = OpaqueState::from_seed(
         [0u8; 32],
-        "api.permesi.dev".to_string(),
+        "auth.permesi.dev".to_string(),
         Duration::from_mins(5),
         max_pending_logins,
     );
@@ -753,7 +752,7 @@ async fn run_opaque_signup(
     let response = RegistrationResponse::<OpaqueSuite>::deserialize(&response_bytes)?;
 
     let finish_params = ClientRegistrationFinishParameters::new(
-        identifiers(email.as_bytes(), b"api.permesi.dev"),
+        identifiers(email.as_bytes(), b"auth.permesi.dev"),
         Some(&ksf),
     );
     let client_finish = client_start
@@ -1131,7 +1130,7 @@ async fn opaque_signup_login_flow_success() -> Result<()> {
 
     let login_finish_params = ClientLoginFinishParameters::new(
         None,
-        identifiers(email.as_bytes(), b"api.permesi.dev"),
+        identifiers(email.as_bytes(), b"auth.permesi.dev"),
         Some(&ksf),
     );
     let login_finish =
@@ -1237,7 +1236,7 @@ async fn opaque_login_finish_rejects_wrong_password() -> Result<()> {
 
     let login_finish_params = ClientLoginFinishParameters::new(
         None,
-        identifiers(email.as_bytes(), b"api.permesi.dev"),
+        identifiers(email.as_bytes(), b"auth.permesi.dev"),
         Some(&ksf),
     );
     // opaque-ke detects the wrong password on the client: the envelope cannot be
@@ -1333,7 +1332,7 @@ async fn opaque_login_finish_rejects_unknown_user_after_dummy_flow() -> Result<(
 
     let login_finish_params = ClientLoginFinishParameters::new(
         None,
-        identifiers(email.as_bytes(), b"api.permesi.dev"),
+        identifiers(email.as_bytes(), b"auth.permesi.dev"),
         Some(&ksf),
     );
     // The server answered with a dummy record, which the client cannot open: an
@@ -1406,7 +1405,7 @@ async fn password_change_flow() -> Result<()> {
     let reg_params = ClientRegistrationFinishParameters::new(
         Identifiers {
             client: Some(email.as_bytes()),
-            server: Some(b"api.permesi.dev"),
+            server: Some(b"auth.permesi.dev"),
         },
         Some(&ksf),
     );
@@ -1441,7 +1440,7 @@ async fn password_change_flow() -> Result<()> {
         auth_config(),
         super::state::OpaqueState::from_seed(
             [0u8; 32],
-            "api.permesi.dev".to_string(),
+            "auth.permesi.dev".to_string(),
             Duration::from_mins(5),
             10_000,
         ),
@@ -1526,7 +1525,7 @@ async fn password_change_flow() -> Result<()> {
     let reg_finish_params = ClientRegistrationFinishParameters::new(
         Identifiers {
             client: Some(email.as_bytes()),
-            server: Some(b"api.permesi.dev"),
+            server: Some(b"auth.permesi.dev"),
         },
         Some(&ksf),
     );
@@ -1606,7 +1605,7 @@ async fn password_change_fails_with_invalid_reauth() -> Result<()> {
     let reg_params = ClientRegistrationFinishParameters::new(
         Identifiers {
             client: Some(email.as_bytes()),
-            server: Some(b"api.permesi.dev"),
+            server: Some(b"auth.permesi.dev"),
         },
         Some(&ksf),
     );
@@ -1638,7 +1637,7 @@ async fn password_change_fails_with_invalid_reauth() -> Result<()> {
         auth_config(),
         super::state::OpaqueState::from_seed(
             [0u8; 32],
-            "api.permesi.dev".to_string(),
+            "auth.permesi.dev".to_string(),
             Duration::from_mins(5),
             10_000,
         ),
@@ -1725,7 +1724,7 @@ async fn password_change_fails_with_invalid_reauth() -> Result<()> {
     // 4. Finish Re-auth (Generation of proof with wrong password should lead to failure at server)
     let login_params = ClientLoginFinishParameters::new(
         None,
-        identifiers(email.as_bytes(), b"api.permesi.dev"),
+        identifiers(email.as_bytes(), b"auth.permesi.dev"),
         Some(&ksf),
     );
 

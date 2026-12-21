@@ -32,7 +32,7 @@ See [System Architecture](docs/architecture.md) for trust boundaries, cryptograp
 
 - **Authentication & Registration:** Client-side OPAQUE signup/login/reauthentication and discoverable WebAuthn passkeys backed by AEAD-sealed shared PostgreSQL exchanges ([OPAQUE](docs/opaque-exchanges.md), [WebAuthn](docs/webauthn-exchanges.md)), TOTP/security-key/recovery MFA with recency checks and terminal challenge lockouts ([MFA lifecycle](docs/mfa-lifecycle.md)), signup admission modes and TLS SMTP/outbox delivery ([registration security](docs/registration-security.md)), and shared IP/account/pending-state quotas ([authentication operations](docs/authentication-operations.md)).
 - **Multi-Tenant Resources:** Organization → Project → Environment (`0..1` active `production`, unlimited `non_production`) → Application hierarchy with explicit bottom-up soft deletion ([resource lifecycle](docs/resource-lifecycle.md)) and configurable handler/lock deadlines ([tenant mutation deadlines](docs/tenant-mutation-deadlines.md)).
-- **OAuth 2.0 & OIDC:** Application-owned public/confidential clients, exact redirect allow-lists, `<resource>:<action>` API scopes and immutable OIDC scopes, confidential-client Argon2id secret rotation, Authorization Code + S256 PKCE with tenant-bound consent, transactional `POST /token` with OpenBao-signed RS256 access (`at+jwt`) and ID tokens, `/jwks.json` and discovery, rotating refresh-token families with reuse revocation, `POST /revoke`, `GET`/`POST /userinfo`, and user Connected apps grant revocation ([OAuth foundation](docs/oauth-foundation.md), [token exchange](docs/oauth-token-exchange.md), [refresh tokens](docs/oauth-refresh-tokens.md)).
+- **OAuth 2.0 & OIDC:** Application-owned public/confidential clients, exact redirect allow-lists, `<resource>:<action>` API scopes and immutable OIDC scopes, confidential-client Argon2id secret rotation, Authorization Code + S256 PKCE with tenant-bound consent, transactional `POST /token` with OpenBao-signed RS256 access (`at+jwt`) and ID tokens, `/.well-known/jwks.json` with OIDC and RFC 8414 discovery, rotating refresh-token families with reuse revocation, `POST /revoke`, `GET`/`POST /userinfo`, and user Connected apps grant revocation ([OAuth foundation](docs/oauth-foundation.md), [token exchange](docs/oauth-token-exchange.md), [refresh tokens](docs/oauth-refresh-tokens.md)).
 - **Platform Governance & Security:** Read-only global tenant inspection for platform operators ([tenant inspection](docs/admin-tenant-inspection.md)), auditable account suspension/reactivation ([account containment](docs/account-containment.md)), two-operator designation lifecycle ([operator designation](docs/operator-designation.md)), and non-superuser PostgreSQL ownership with least-privilege runtime grants ([database hardening](docs/database-hardening.md)).
 
 ### Planned
@@ -93,7 +93,7 @@ On a fresh start, `just start` creates or replaces `.envrc` in the checkout with
 **Local endpoints** (use `PERMESI_HTTPS_PORT` for the HTTPS endpoints if you configured a port other than `443`):
 
 - **Web Console:** `https://permesi.localhost`
-- **Permesi API:** `https://api.permesi.localhost/health`
+- **Permesi API:** `https://auth.permesi.localhost/health`
 - **Genesis API:** `https://genesis.permesi.localhost/health`
 - **Mailpit UI:** `http://127.0.0.1:8025`
 - **Jaeger Tracing UI:** `http://localhost:16686`

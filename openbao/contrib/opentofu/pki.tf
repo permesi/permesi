@@ -2,7 +2,7 @@ locals {
   pki_root_path = "pki-root"
   pki_int_path  = "pki-int"
 
-  permesi_dns_sans = ["api.permesi.localhost"]
+  permesi_dns_sans = ["auth.permesi.localhost"]
   genesis_dns_sans = ["genesis.permesi.localhost"]
 }
 

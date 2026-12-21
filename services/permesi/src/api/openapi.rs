@@ -198,6 +198,8 @@ fn oauth_router() -> OpenApiRouter<AppState> {
             orgs::oauth::credentials::prevent_cache,
         ))
         .routes(routes!(authorize::discovery))
+        .routes(routes!(authorize::authorization_server_metadata))
+        .routes(routes!(authorize::well_known_jwks))
         .routes(routes!(authorize::jwks))
         .routes(routes!(authorize::authorize))
         .routes(routes!(authorize::resume))
@@ -585,6 +587,8 @@ mod tests {
             "/authorize/resume",
             "/authorize/consent",
             "/.well-known/openid-configuration",
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/jwks.json",
             "/jwks.json",
         ] {
             assert!(spec.paths.paths.contains_key(path));

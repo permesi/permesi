@@ -19,7 +19,7 @@ const DEFAULT_RESEND_COOLDOWN_SECONDS: i64 = 60;
 const DEFAULT_OPAQUE_LOGIN_TTL_SECONDS: u64 = 5 * 60;
 const DEFAULT_AUTH_MAX_PENDING_STATES: usize = 10_000;
 const DEFAULT_SESSION_TTL_SECONDS: i64 = 12 * 60 * 60;
-const DEFAULT_OPAQUE_SERVER_ID: &str = "api.permesi.dev";
+const DEFAULT_OPAQUE_SERVER_ID: &str = "auth.permesi.dev";
 const DEFAULT_RATE_LIMIT_WINDOW_SECONDS: i64 = 10 * 60;
 const DEFAULT_RATE_LIMIT_IP_ATTEMPTS: i64 = 100;
 const DEFAULT_RATE_LIMIT_ACCOUNT_ATTEMPTS: i64 = 10;
@@ -533,13 +533,13 @@ mod tests {
         let config = AuthConfig::new("https://permesi.dev".to_string());
         let opaque = OpaqueState::from_seed(
             [7u8; 32],
-            "api.permesi.dev".to_string(),
+            "auth.permesi.dev".to_string(),
             Duration::from_secs(5),
             10,
         );
         let limiter = Arc::new(RateLimiter::noop());
         let state = AuthState::new(config, opaque, limiter, super::MfaConfig::new());
-        assert_eq!(state.opaque().server_id(), b"api.permesi.dev");
+        assert_eq!(state.opaque().server_id(), b"auth.permesi.dev");
     }
 
     #[test]

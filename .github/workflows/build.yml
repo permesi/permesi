@@ -127,9 +127,10 @@ jobs:
           else
             domain="permesi.org"
           fi
-          api_base="${PERMESI_API_BASE_URL:-https://api.${domain}}"
+          # The Permesi host is also the OIDC issuer and the OPAQUE server identity.
+          api_base="${PERMESI_API_BASE_URL:-https://auth.${domain}}"
           token_base="${PERMESI_TOKEN_BASE_URL:-https://genesis.${domain}}"
-          opaque_id="${PERMESI_OPAQUE_SERVER_ID:-api.${domain}}"
+          opaque_id="${PERMESI_OPAQUE_SERVER_ID:-auth.${domain}}"
           client_id="${PERMESI_CLIENT_ID:-00000000-0000-0000-0000-000000000000}"
           {
             echo "PERMESI_API_BASE_URL=${api_base}"
@@ -242,7 +243,7 @@ jobs:
           node-version: 26
           package-manager-cache: false
       - name: Install Just for OAuth recipe tests
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: just@1.59.0
           fallback: none

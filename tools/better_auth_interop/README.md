@@ -70,7 +70,7 @@ above, never on a secret-bearing surface.
 Fixture startup revalidates the issuer's cached key set once with
 `Cache-Control: no-cache` — the issuer's documented refresh contract, the
 same directive the openidconnect fixture uses for its unknown-kid refresh.
-The precondition is specific: `/jwks.json` serves a bounded per-replica
+The precondition is specific: the JWKS endpoint serves a bounded per-replica
 cache, and the full suite's `interop.signing_key_rotation` case runs directly
 before these cases, so a replica's cache can hold retired key versions for up
 to the cache TTL after that rotation. Without the revalidation, the library's

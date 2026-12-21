@@ -83,7 +83,7 @@ New key versions are published before use. Issuers continue using the previous
 retained signing version for one configured JWKS cache window after OpenBao
 creates the new version. Keep the previous signing version enabled during that
 window, use the same JWKS TTL on all issuer replicas, and synchronize their clocks
-with OpenBao. On an unknown kid, clients can request `/jwks.json`
+with OpenBao. On an unknown kid, clients can request the advertised `jwks_uri` (`/.well-known/jwks.json`, or its `/jwks.json` alias)
 with `Cache-Control: no-cache` or `max-age=0`; that forces a fresh read under a separate
 shared `jwks_refresh` IP budget. Directive names are case-insensitive; repeated header
 fields and quoted zero are accepted. Retained old versions verify already-issued tokens.

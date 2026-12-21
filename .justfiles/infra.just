@@ -278,7 +278,7 @@ mkcert-local:
   mkcert -key-file {{root}}/config/haproxy/certs/permesi.localhost-key.pem \
     -cert-file {{root}}/config/haproxy/certs/permesi.localhost-cert.pem \
     "localhost" "127.0.0.1" "::1" "*.localhost" \
-    "permesi.localhost" "api.permesi.localhost" "genesis.permesi.localhost" "*.permesi.localhost"
+    "permesi.localhost" "auth.permesi.localhost" "genesis.permesi.localhost" "*.permesi.localhost"
   # The combined file holds the private key: owner-only. HAProxy runs with your
   # uid (--userns keep-id), so it can still read it.
   (umask 077 && cat {{root}}/config/haproxy/certs/permesi.localhost-cert.pem \
@@ -421,7 +421,7 @@ dev-tls-certs:
     write_file "${out_dir}/tls.bundle.pem" 0600 "${bundle_content}"
   }
 
-  issue_cert permesi "api.permesi.localhost" "api.permesi.localhost"
+  issue_cert permesi "auth.permesi.localhost" "auth.permesi.localhost"
   issue_cert genesis "genesis.permesi.localhost" "genesis.permesi.localhost"
   echo "Wrote TLS certs and bundles to ${certs_dir}/permesi and ${certs_dir}/genesis."
 
@@ -1087,7 +1087,7 @@ status:
   fi
 
   print "Services"
-  for spec in "genesis https://genesis.permesi.localhost:8000/health" "permesi https://api.permesi.localhost:8001/health"; do
+  for spec in "genesis https://genesis.permesi.localhost:8000/health" "permesi https://auth.permesi.localhost:8001/health"; do
     name="${spec%% *}"; url="${spec#* }"
     body="$(curl -s --max-time 3 --cacert "{{root}}/certs/${name}/ca.pem" "$url" 2>/dev/null)"
     # Public health reports only status and commit; database checks stay internal.
@@ -1252,16 +1252,21 @@ doctor:
       ok "unprivileged binds allowed from port ${start}"
     fi
   fi
-  resolved=""
-  if [[ "$os" == "Darwin" ]]; then
-    resolved="$(dscacheutil -q host -a name genesis.permesi.localhost 2>/dev/null | awk '/address:/{print $2}')"
-  elif have getent; then
-    resolved="$(getent hosts genesis.permesi.localhost 2>/dev/null | awk '{print $1}')"
-  fi
-  if print -r -- "$resolved" | grep -Eq '^(127\.|::1$)'; then
-    ok "*.permesi.localhost resolves to loopback for the services"
+  # Check each name: a hosts file can list some names without a wildcard resolver.
+  unresolved=()
+  for name in permesi.localhost auth.permesi.localhost genesis.permesi.localhost; do
+    resolved=""
+    if [[ "$os" == "Darwin" ]]; then
+      resolved="$(dscacheutil -q host -a name "$name" 2>/dev/null | awk '/address:/{print $2}')"
+    elif have getent; then
+      resolved="$(getent hosts "$name" 2>/dev/null | awk '{print $1}')"
+    fi
+    print -r -- "$resolved" | grep -Eq '^(127\.|::1$)' || unresolved+=("$name")
+  done
+  if (( ${#unresolved} == 0 )); then
+    ok "permesi.localhost, auth.permesi.localhost and genesis.permesi.localhost resolve to loopback"
   else
-    fail "genesis.permesi.localhost does not resolve to loopback (permesi fetches PASERK by that name); add '127.0.0.1 permesi.localhost api.permesi.localhost genesis.permesi.localhost' to /etc/hosts"
+    fail "${unresolved[*]} not resolving to loopback (permesi fetches PASERK from genesis.permesi.localhost); add '127.0.0.1 permesi.localhost auth.permesi.localhost genesis.permesi.localhost' to /etc/hosts"
   fi
   if [[ -n "${SSH_CONNECTION:-}" ]] && have loginctl; then
     if [[ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" == "yes" ]]; then

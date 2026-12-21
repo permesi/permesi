@@ -57,7 +57,7 @@ core: Core IAM Trust Boundary {
   }
 
   permesi: permesi (Stateless Replicas) {
-    label: "permesi\nCore IAM & OIDC Authority\nLocal PASERK verify · OPAQUE · WebAuthn · MFA\nTenants · /authorize · /token · /userinfo · /revoke · /jwks.json\nIn-process email outbox worker per replica"
+    label: "permesi\nCore IAM & OIDC Authority\nLocal PASERK verify · OPAQUE · WebAuthn · MFA\nTenants · /authorize · /token · /userinfo · /revoke · /.well-known\nIn-process email outbox worker per replica"
     style: {
       fill: "#dbeafe"
       stroke: "#1d4ed8"
@@ -114,7 +114,7 @@ mail: Operator SMTP Relay {
 internet.browser -> edge.genesis: "1. Request admission / zero token"
 edge.genesis -> internet.browser: "2. Signed PASETO v4.public"
 internet.browser -> core.permesi: "3. Auth POST + Zero Token\nor Session Cookie"
-internet.client -> core.permesi: "OAuth / OIDC protocol\n& /jwks.json"
+internet.client -> core.permesi: "OAuth / OIDC protocol\n& discovery/JWKS"
 
 core.permesi -> edge.genesis: "Local PASERK verify\nInline JSON = fully offline\nURL mode: refresh /paserk.json on startup,\nstale TTL (incl. /ready & /health -> 503 if unreachable),\nor unknown kid" {
   style: {

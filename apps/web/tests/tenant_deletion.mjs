@@ -19,7 +19,7 @@ let fault=0;let deletes=0;let finishing=false;const statuses=[];
 const server=http.createServer(async(req,res)=>{
  try {
   const p=new URL(req.url,'http://localhost').pathname;
-  if(p==='/config.js') {res.writeHead(200,{'Content-Type':'application/javascript'});res.end("window.PERMESI_CONFIG={api_base_url:location.origin,token_base_url:location.origin,client_id:'00000000-0000-0000-0000-000000000000',opaque_server_id:'api.permesi.dev'};");return;}
+  if(p==='/config.js') {res.writeHead(200,{'Content-Type':'application/javascript'});res.end("window.PERMESI_CONFIG={api_base_url:location.origin,token_base_url:location.origin,client_id:'00000000-0000-0000-0000-000000000000',opaque_server_id:'auth.permesi.dev'};");return;}
   if(p.startsWith('/v1/')||p.startsWith('/test/')||p==='/token') {
    if(p===endpoint&&req.method==='DELETE')deletes++;
    if(p.endsWith('/reauth/start')&&fault) {const status=fault;fault=0;res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify({error:{code:status===429?'rate_limited':'unavailable',message:status===429?'Too many attempts. Please try again.':'Service unavailable. Please try again.'}}));return;}

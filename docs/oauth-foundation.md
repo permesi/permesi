@@ -33,7 +33,7 @@ security configuration are excluded from error logs.
 2. Register a public client. Add your test app's exact callback URL to its
    redirect allow-list and assign the `openid` scope.
 3. Set your OIDC library's issuer to the configured HTTPS Permesi API origin.
-   The local default is `https://api.permesi.localhost`, with the same port
+   The local default is `https://auth.permesi.localhost`, with the same port
    override as the local stack. Load the issuer's OpenID discovery document.
 4. Start a browser sign-in through the library with authorization code, S256
    PKCE, state, and a nonce. After consent, have the library check the callback
@@ -368,7 +368,11 @@ without path, trailing slash, userinfo, query or fragment. `PERMESI_OAUTH_AUDIEN
 `--oauth-audience` is the explicit delegated access-token resource audience; ID
 tokens use the requesting public client ID as `aud`, not this resource audience. Both
 must be configured together; without them protocol routes return 503 while management
-remains available. Clap validates values and dispatch validates them again. TTL settings
+remains available. Clap validates values and dispatch validates them again.
+The issuer must be the public origin that serves Permesi itself (production:
+`https://auth.permesi.dev`), not the frontend: every advertised endpoint is derived
+from it, and `/authorize` reads the host-only `permesi_session` cookie set by that
+same host. Discovery is therefore at `<issuer>/.well-known/openid-configuration`. TTL settings
 are `PERMESI_OAUTH_CODE_TTL_SECONDS` / `--oauth-code-ttl-seconds` and
 `PERMESI_OAUTH_REQUEST_TTL_SECONDS` / `--oauth-request-ttl-seconds`.
 `PERMESI_OAUTH_LOCK_TIMEOUT_MS` / `--oauth-lock-timeout-ms` defaults to 1000 ms and
@@ -383,7 +387,8 @@ default `oidc-signing`, under the existing configured OpenBao transit mount. Ope
 provisions a distinct nonexportable, nondeletable RSA-2048 key with 30-day automatic
 rotation. Runtime reads public key metadata and signs through transit, but cannot rotate, retire or export.
 Private key material stays in OpenBao. Startup fails if enabled OAuth cannot load a usable
-key. `/jwks.json` converts all retained shared OpenBao public versions to RS256 JWKs and
+key. `/.well-known/jwks.json` (the advertised `jwks_uri`; `/jwks.json` is a compatibility
+alias with the same cache and refresh limits) converts all retained shared OpenBao public versions to RS256 JWKs and
 uses RFC 7638 thumbprints as stable `kid` values. A per-replica single-flight cache absorbs
 concurrent reads; it contains only public response data, never authoritative signing or
 authorization state. `PERMESI_OIDC_JWKS_CACHE_TTL_SECONDS` / `--oidc-jwks-cache-ttl-seconds`
@@ -405,12 +410,92 @@ Unknown-kid clients can force a rate-limited fresh JWKS read using `Cache-Contro
 See [token exchange](oauth-token-exchange.md) for cache/rotation policy and bounded lifetimes.
 Admission-token PASERK keys and internal admin signing keys remain separate trust domains.
 
-`/.well-known/openid-configuration` advertises explicit issuer, working authorization/token
-endpoints, JWKS, code/query/S256/RS256/public-subject support, `client_secret_basic` and
-public `none`, authorization-code and refresh grants, plus RFC 9207 issuer response
-identification, plus the implemented UserInfo endpoint. It does not advertise implicit
-or machine grants. OIDC conformance and additional claim disclosure
-remain separately tracked; protocol metadata does not claim certification.
+### Discovery metadata
+
+The backend serves one metadata document at two public paths:
+`/.well-known/openid-configuration` (OpenID Connect Discovery 1.0) and
+`/.well-known/oauth-authorization-server` (RFC 8414). The document carries the required
+members of both specifications, and RFC 8414 registers the OIDC members it shares, so
+both paths return identical JSON. Every URL is derived from the configured issuer: the
+handler reads no request header, database, OpenBao or NATS state. Responses are
+`application/json` with `Cache-Control: public, max-age=<JWKS cache TTL>`; an
+unconfigured issuer returns 503 with `no-store`. Neither path depends on the frontend or
+its SPA fallback.
+
+The document advertises only implemented behavior:
+
+- Endpoints: `authorization_endpoint`, `token_endpoint`, `revocation_endpoint`,
+  `userinfo_endpoint`, and `jwks_uri` at `<issuer>/.well-known/jwks.json`.
+- Flows: response type `code`, response mode `query`, PKCE `S256`, and the
+  `authorization_code` and `refresh_token` grants. Implicit, hybrid and machine grants
+  are not advertised.
+- Signing and subjects: RS256 ID tokens and `public` subjects.
+- Client authentication: `client_secret_basic` and `none` (public clients), for both the
+  token and revocation endpoints.
+- Issuer identification: RFC 9207 `iss` on authorization responses.
+- Scopes: `openid`, `profile`, `email` and `offline_access`. Application scopes are
+  registered per application and are not listed. `address` and `phone` are accepted
+  scope names but release no claims, so they are not advertised.
+- Claims: `sub`, `iss`, `aud`, `exp`, `iat`, `auth_time`, `nonce`, `at_hash`, `name`,
+  `email` and `email_verified`.
+- `request`, `request_uri` and `claims` parameters are explicitly unsupported. There is
+  no end-session, introspection, registration, device or PAR endpoint.
+
+OIDC conformance and additional claim disclosure remain separately tracked; protocol
+metadata does not claim certification.
+
+Verify a deployment with:
+
+```sh
+curl -fsS https://auth.permesi.dev/.well-known/openid-configuration | jq
+curl -fsS https://auth.permesi.dev/.well-known/oauth-authorization-server | jq
+curl -fsS https://auth.permesi.dev/.well-known/jwks.json | jq
+```
+
+The first two must be identical and `issuer` must equal `PERMESI_OIDC_ISSUER` exactly.
+Every advertised endpoint must answer on that host. The JWKS must contain only public
+RSA members (`kty`, `use`, `alg`, `kid`, `n`, `e`).
+
+### Issuer host and migration
+
+Permesi serves the OAuth protocol, console login and management API from one backend
+on one host, and that host's origin is the issuer. The hosted deployments use
+`https://auth.permesi.dev` (production) and `https://auth.permesi.org` (development),
+with the console at `permesi.dev` / `permesi.org`. A self-hosted deployment sets
+`PERMESI_OIDC_ISSUER` to its own HTTPS origin; the issuer and every discovery URL derive
+from it. The OPAQUE server ID is configured separately: set the backend's
+`PERMESI_OPAQUE_SERVER_ID` and the frontend's build value to the same string (by
+convention the issuer host), because the backend default is `auth.permesi.dev`.
+
+One host is required because `permesi_session` and the OAuth browser-binding cookie
+are host-only. `/authorize` must see the session created by console login, and the
+console resumes authorization at `<API base URL>/authorize/resume`. The frontend's
+`PERMESI_API_BASE_URL` must therefore equal the issuer. The session cookie is also
+`SameSite=Lax`, so the console's credentialed API calls work only when the console and
+the issuer are on the same site (for example `permesi.dev` and `auth.permesi.dev`).
+Self-hosted deployments must keep both under one registrable domain. Splitting management and
+protocol across hosts would require widening the session cookie's scope, a separate
+trust-boundary decision.
+
+Ingress must route every path on the issuer host, including `/.well-known/*`, to the
+Permesi backend without path rewriting. It must not send them to the frontend or its
+SPA fallback. A previous issuer hostname can remain as a temporary alias to the same
+backend; it serves the same routes, but discovery and tokens always name the
+configured issuer.
+
+Changing the issuer of a live deployment has these effects:
+
+1. Relying parties must be reconfigured with the new issuer and rediscover it.
+2. Access tokens issued under the old issuer fail `UserInfo` and any resource-server
+   `iss` check. Refresh families record their issuer and stop rotating, so clients must
+   authorize again. Pending authorization requests and codes also bind the old issuer.
+3. Console sessions are host-only, so users sign in again on the new host.
+4. Registered redirect URIs, client credentials, consent grants and scope registries
+   are unaffected.
+5. `PERMESI_OPAQUE_SERVER_ID` is bound into every password registration. Changing it
+   with the host invalidates existing passwords, and users must reset them. Frontend
+   and backend must change it in the same deployment. Passkeys are unaffected because
+   their RP ID follows the frontend origin.
 
 ## Confidential-client credentials
 
@@ -502,7 +587,7 @@ See the [controlled beta tracker](https://github.com/permesi/permesi/issues/22) 
 
 - **Client & scope management:** Application-owned public and confidential clients, exact redirect URI allow-lists, `<resource>:<action>` API scopes, immutable OIDC system scopes, and confidential-client secret creation/rotation/revocation.
 - **Authorization Code + S256 PKCE:** Durable PostgreSQL authorization requests across login/MFA, explicit tenant/resource binding, minimal consent and saved grants, hashed single-use codes, RFC 9207 `iss` callback parameters, and Connected apps user self-service grant review/revocation (`/v1/me/oauth/grants`).
-- **Token exchange & OIDC:** Transactional `POST /token` with OpenBao-signed RS256 access tokens (`at+jwt`) and OIDC ID tokens, `/jwks.json` with single-flight caching and forced refresh, accurate `/.well-known/openid-configuration` discovery, [rotating refresh-token families](oauth-refresh-tokens.md), `POST /revoke` for refresh families, and header-only `GET`/`POST /userinfo`.
+- **Token exchange & OIDC:** Transactional `POST /token` with OpenBao-signed RS256 access tokens (`at+jwt`) and OIDC ID tokens, `/.well-known/jwks.json` (alias `/jwks.json`) with single-flight caching and forced refresh, accurate OIDC and RFC 8414 discovery, [rotating refresh-token families](oauth-refresh-tokens.md), `POST /revoke` for refresh families, and header-only `GET`/`POST /userinfo`.
 - **Shared multi-replica state & governance:** AEAD-sealed PostgreSQL [OPAQUE](opaque-exchanges.md) and [WebAuthn](webauthn-exchanges.md) ceremonies, [MFA lifecycle](mfa-lifecycle.md), [shared admission quotas](authentication-operations.md), [bottom-up resource deletion](resource-lifecycle.md) with [bounded mutation deadlines](tenant-mutation-deadlines.md), [database least privilege](database-hardening.md), [account containment](account-containment.md), and the [isolated multi-replica OAuth scenario suite](oauth-scenarios.md) (including `openidconnect-rs` and Better Auth fixtures).
 
 ### Planned

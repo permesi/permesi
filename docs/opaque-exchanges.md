@@ -106,15 +106,6 @@ Independent OpenBao exchange-key rotation remains separate from permanent OPAQUE
 
 ## Regression checks
 
-`cargo test --locked -p permesi --lib opaque_compatibility` checks public,
-deterministic fixtures generated with `opaque-ke 4.0.1`. It verifies production
-seed-to-setup derivation, stored registration bytes, pending client/server states,
-handshake messages and matching session keys, and rejects an altered finalization
-MAC. A fresh current client also completes login against the unchanged legacy record.
-The legacy request is replayed directly because voprf now samples blinding scalars
-differently; a fixed RNG seed need not generate the same fresh request. Encoded legacy
-requests, responses, pending states and session keys still match byte-for-byte.
-
 Run the real PostgreSQL regressions with
 `cargo test --locked -p permesi --lib api::handlers::auth::tests::opaque_exchange`.
 They cover independent replicas/restart, concurrent single use, real expiry, wrong

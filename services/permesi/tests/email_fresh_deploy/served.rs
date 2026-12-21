@@ -28,7 +28,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub(in super::super) const BINARY: &str = env!("CARGO_BIN_EXE_permesi");
-const API_HOST: &str = "api.permesi.localhost";
+const API_HOST: &str = "auth.permesi.localhost";
 
 /// A disposable certificate pinned by the native HTTPS witness.
 struct Scratch(PathBuf);

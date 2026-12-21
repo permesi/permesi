@@ -9,7 +9,7 @@ set -eu
 # containers, genesis, permesi, trunk) runs on the VM with `just start`.
 #
 # Flow overview
-#   1. Issue, or reuse, a TLS leaf for permesi.localhost, api.permesi.localhost,
+#   1. Issue, or reuse, a TLS leaf for permesi.localhost, auth.permesi.localhost,
 #      genesis.permesi.localhost and *.permesi.localhost from the laptop's own mkcert
 #      CA. An existing leaf is reused only while it chains to that CA, has more than
 #      30 days left, names exactly those four hosts and matches its key.
@@ -209,7 +209,7 @@ leaf="${cert_dir}/permesi.localhost.pem"
 sans_of() {
     tr -d ' ' | tr ',' '\n' | LC_ALL=C sort | tr '\n' ','
 }
-expected_sans="$(printf '%s' 'DNS:permesi.localhost,DNS:api.permesi.localhost,DNS:genesis.permesi.localhost,DNS:*.permesi.localhost' | sans_of)"
+expected_sans="$(printf '%s' 'DNS:permesi.localhost,DNS:auth.permesi.localhost,DNS:genesis.permesi.localhost,DNS:*.permesi.localhost' | sans_of)"
 # Reuse a leaf only if it chains to the laptop CA, has more than 30 days left, names
 # exactly the four permesi hosts and matches the key stored with it. Without openssl
 # nothing can be checked, so a fresh leaf is issued every time.
@@ -234,7 +234,7 @@ if [ "$issue" = 1 ]; then
     tmp="$(mktemp -d "${cert_dir}/.issue.XXXXXX")"
     trap 'rm -rf "$tmp"' EXIT
     if ! (umask 077 && mkcert -cert-file "${tmp}/cert.pem" -key-file "${tmp}/key.pem" \
-        permesi.localhost api.permesi.localhost genesis.permesi.localhost '*.permesi.localhost' >/dev/null 2>&1); then
+        permesi.localhost auth.permesi.localhost genesis.permesi.localhost '*.permesi.localhost' >/dev/null 2>&1); then
         die "mkcert could not issue the permesi.localhost certificate."
     fi
     # A new owner-only file renamed over the old leaf: rewriting in place would keep
@@ -368,7 +368,7 @@ fi
 echo ""
 echo "Forwarding to ${host}:"
 echo "  Web console  https://permesi.localhost${suffix}"
-echo "  API          https://api.permesi.localhost${suffix}/health"
+echo "  API          https://auth.permesi.localhost${suffix}/health"
 echo "  Genesis      https://genesis.permesi.localhost${suffix}/health"
 if [ "$ui" = 1 ]; then
     echo "  Jaeger       http://localhost:16686"

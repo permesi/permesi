@@ -69,6 +69,59 @@ async fn jwks_review_regression_refresh_accepts_http_cache_directives() -> Resul
     Ok(())
 }
 
+/// Discovery's issuer and advertised `jwks_uri` are what a relying party verifies against:
+/// keys fetched from that URL verify real ID and access tokens whose `iss` matches.
+#[tokio::test]
+async fn discovery_jwks_uri_publishes_keys_that_verify_issued_tokens() -> Result<()> {
+    let t = TokenFixture::new().await?;
+    let f = &t.f;
+    let get = |uri: String| async move {
+        let response = f
+            .router
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty())?)
+            .await?;
+        ensure!(response.status() == StatusCode::OK, "metadata unavailable");
+        Ok::<Value, anyhow::Error>(serde_json::from_slice(
+            &to_bytes(response.into_body(), 65536).await?,
+        )?)
+    };
+    let discovery = get("/.well-known/openid-configuration".into()).await?;
+    let issuer = discovery["issuer"].as_str().context("issuer")?;
+    let jwks_path = discovery["jwks_uri"]
+        .as_str()
+        .and_then(|uri| uri.strip_prefix(issuer))
+        .context("jwks_uri must be served by the issuer")?;
+    assert_eq!(jwks_path, "/.well-known/jwks.json");
+    let keys = get(jwks_path.into()).await?;
+    assert_eq!(keys, get("/jwks.json".into()).await?);
+    assert_eq!(keys, serde_json::to_value(f.state.oauth.jwks().await?)?);
+
+    let page = f
+        .start(&[
+            ("scope", Some("openid jobs:read".into())),
+            ("nonce", Some("discovery-nonce".into())),
+        ])
+        .await?;
+    let redirect = f.decide(&page, "allow", "").await?;
+    let location = redirect.location.as_deref().context("redirect")?;
+    assert_eq!(parameter(location, "iss")?, issuer);
+    let code = parameter(location, "code")?;
+    let client = f.client.to_string();
+    let (status, body) =
+        exchange(&f.router, &fields(&code, &client, REDIRECT, VERIFIER), None).await?;
+    assert_eq!(status, StatusCode::OK);
+    let identity = verify(body["id_token"].as_str().context("ID")?, &keys, "JWT")?;
+    let access = verify(
+        body["access_token"].as_str().context("access")?,
+        &keys,
+        "at+jwt",
+    )?;
+    assert_eq!(identity["iss"], issuer);
+    assert_eq!(access["iss"], issuer);
+    Ok(())
+}
+
 impl TokenFixture {
     /// Starts isolated storage and a real nonexportable RSA key for the production router.
     async fn new() -> Result<Self> {
@@ -865,7 +918,7 @@ async fn token_exchange_shared_budget_and_body_limits_preserve_code() -> Result<
         f.state.auth.config().clone(),
         crate::api::handlers::auth::OpaqueState::from_seed(
             [1; 32],
-            "api.permesi.dev".into(),
+            "auth.permesi.dev".into(),
             Duration::from_secs(30),
             100,
         ),
@@ -888,7 +941,7 @@ async fn token_exchange_shared_budget_and_body_limits_preserve_code() -> Result<
         f.state.auth.config().clone(),
         crate::api::handlers::auth::OpaqueState::from_seed(
             [1; 32],
-            "api.permesi.dev".into(),
+            "auth.permesi.dev".into(),
             Duration::from_secs(30),
             100,
         ),

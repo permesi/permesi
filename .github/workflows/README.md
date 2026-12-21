@@ -178,10 +178,17 @@ before interpreting queue or wall-time differences as a speedup.
 
 | Environment | Frontend | Cloudflare Pages target | Permesi API | Genesis |
 | --- | --- | --- | --- | --- |
-| Production | `permesi.dev` | `permesi.pages.dev` (`main`) | `api.permesi.dev` | `genesis.permesi.dev` |
-| Development | `permesi.org` | `develop.permesi.pages.dev` | `api.permesi.org` | `genesis.permesi.org` |
+| Production | `permesi.dev` | `permesi.pages.dev` (`main`) | `auth.permesi.dev` | `genesis.permesi.dev` |
+| Development | `permesi.org` | `develop.permesi.pages.dev` | `auth.permesi.org` | `genesis.permesi.org` |
 
 `permesi.com` is the landing page and is not deployed by these workflows.
+The Permesi host is also the OIDC issuer: set `PERMESI_OIDC_ISSUER` to
+`https://auth.permesi.dev` (or `https://auth.permesi.org`) so discovery, `/authorize`
+and the console share one host-only session cookie. The frontend build's OPAQUE
+server ID follows the same host name (`auth.permesi.dev` / `auth.permesi.org`). The
+backend's `PERMESI_OPAQUE_SERVER_ID` defaults to `auth.permesi.dev` whatever its
+issuer, so the development backend must set `PERMESI_OPAQUE_SERVER_ID=auth.permesi.org`
+explicitly; a mismatch rejects every password login.
 `release.yml` uses production build settings even though it runs on `develop`.
 Ordinary `main` CI uses production settings but does not publish to Pages.
 Other CI refs use development settings. The `sandbox` preview is published at

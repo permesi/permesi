@@ -65,7 +65,7 @@
   <text x="399.0" y="369.5" text-anchor="middle" class="node-body">Local PASERK verify</text>
   <text x="399.0" y="384.5" text-anchor="middle" class="node-body">OPAQUE · WebAuthn · MFA</text>
   <text x="399.0" y="399.5" text-anchor="middle" class="node-body">Tenants · /authorize · /token</text>
-  <text x="399.0" y="414.5" text-anchor="middle" class="node-body">/userinfo · /revoke · /jwks.json</text>
+  <text x="399.0" y="414.5" text-anchor="middle" class="node-body">/userinfo · /revoke · /.well-known</text>
   <text x="399.0" y="429.5" text-anchor="middle" class="node-body">In-process email outbox</text>
   <text x="399.0" y="444.5" text-anchor="middle" class="node-body">worker per replica</text>
   <rect x="544" y="192" width="196" height="128" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.5" filter="url(#shadow)"/>
@@ -104,7 +104,7 @@
   <path d="M 226 382 L 302 382" fill="none" stroke="#1d4ed8" stroke-width="1.6" marker-end="url(#arrow-blue)"/>
   <rect x="219.2" y="394.0" width="89.6" height="36.0" rx="4" fill="#ffffff" fill-opacity="0.95" stroke="#e2e8f0" stroke-width="0.8"/>
   <text x="264.0" y="407.0" text-anchor="middle" class="edge-label" fill="#1d4ed8">OAuth / OIDC</text>
-  <text x="264.0" y="421.0" text-anchor="middle" class="edge-label" fill="#1d4ed8">&amp; /jwks.json</text>
+  <text x="264.0" y="421.0" text-anchor="middle" class="edge-label" fill="#1d4ed8">&amp; discovery/JWKS</text>
   <path d="M 496 342 L 528 342 L 528 256 L 544 256" fill="none" stroke="#d97706" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrow-amber)"/>
   <path d="M 544 226 L 528 226 L 528 166 L 496 166" fill="none" stroke="#d97706" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrow-amber)"/>
   <path d="M 496 138 L 812 138" fill="none" stroke="#047857" stroke-width="1.6" marker-end="url(#arrow-emerald)"/>

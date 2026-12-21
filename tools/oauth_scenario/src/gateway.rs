@@ -84,7 +84,7 @@ impl Gateway {
         };
         let config = format!(
             "window.PERMESI_CONFIG = {};",
-            json!({"api_base_url":origin,"token_base_url":format!("{origin}/admission"),"client_id":UuidString::ZERO,"opaque_server_id":"api.permesi.dev"})
+            json!({"api_base_url":origin,"token_base_url":format!("{origin}/admission"),"client_id":UuidString::ZERO,"opaque_server_id":"auth.permesi.dev"})
         );
         let token_clients = topology
             .replicas
@@ -279,6 +279,23 @@ async fn callback_response() -> Response {
         .into_response()
 }
 
+/// Selects the Permesi backend routes; everything else is a frontend asset.
+fn permesi_path(path: &str) -> bool {
+    path.starts_with("/v1/")
+        || path.starts_with("/authorize")
+        || matches!(
+            path,
+            "/.well-known/openid-configuration"
+                | "/.well-known/oauth-authorization-server"
+                | "/.well-known/jwks.json"
+                | "/jwks.json"
+                | "/health"
+                | "/token"
+                | "/userinfo"
+                | "/revoke"
+        )
+}
+
 /// Forwards controlled route prefixes without following Location or emitting access logs.
 async fn forward(State(proxy): State<Proxy>, request: Request) -> Response {
     let path = request.uri().path();
@@ -296,19 +313,7 @@ async fn forward(State(proxy): State<Proxy>, request: Request) -> Response {
             .into_response();
     }
     let is_genesis = path.starts_with("/admission/");
-    if !is_genesis
-        && !path.starts_with("/v1/")
-        && !path.starts_with("/authorize")
-        && !matches!(
-            path,
-            "/.well-known/openid-configuration"
-                | "/jwks.json"
-                | "/health"
-                | "/token"
-                | "/userinfo"
-                | "/revoke"
-        )
-    {
+    if !is_genesis && !permesi_path(path) {
         let Some(assets) = proxy.assets else {
             return StatusCode::NOT_FOUND.into_response();
         };

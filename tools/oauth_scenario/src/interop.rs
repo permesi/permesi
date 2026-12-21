@@ -41,9 +41,12 @@ impl Transport {
     pub async fn send(&self, request: HttpRequest) -> Result<HttpResponse> {
         let destination = request.uri().to_string();
         let allowed = match request.method().as_str() {
-            "GET" => ["/.well-known/openid-configuration", "/jwks.json"]
-                .iter()
-                .any(|path| destination == format!("{}{path}", self.issuer)),
+            "GET" => [
+                "/.well-known/openid-configuration",
+                "/.well-known/jwks.json",
+            ]
+            .iter()
+            .any(|path| destination == format!("{}{path}", self.issuer)),
             "POST" => destination == format!("{}/token", self.issuer),
             _ => false,
         };
@@ -79,7 +82,9 @@ impl Transport {
 
     /// Fetches only the configured issuer's keys; no token header can supply a URL.
     pub async fn keys(&self, refresh: bool) -> Result<serde_json::Value> {
-        let mut request = self.client.get(format!("{}/jwks.json", self.issuer));
+        let mut request = self
+            .client
+            .get(format!("{}/.well-known/jwks.json", self.issuer));
         if refresh {
             request = request.header(reqwest::header::CACHE_CONTROL, "no-cache");
         }
@@ -141,7 +146,8 @@ impl RelyingParty {
                 && metadata
                     .token_endpoint()
                     .is_some_and(|url| url.as_str() == format!("{}/token", transport.issuer))
-                && metadata.jwks_uri().as_str() == format!("{}/jwks.json", transport.issuer),
+                && metadata.jwks_uri().as_str()
+                    == format!("{}/.well-known/jwks.json", transport.issuer),
             "OIDC discovery advertised an untrusted endpoint.",
         )?;
         let client = CoreClient::from_provider_metadata(
@@ -342,13 +348,13 @@ mod tests {
         ] {
             let issuer = crate::test_http::Issuer::start(body, status).await?;
             let request = axum::http::Request::builder()
-                .uri(format!("{}/jwks.json", issuer.transport.issuer))
+                .uri(format!("{}/.well-known/jwks.json", issuer.transport.issuer))
                 .body(Vec::new())
                 .safe("Invalid test request.")?;
             assert!(issuer.transport.send(request).await.is_err());
             assert_eq!(issuer.requests.load(std::sync::atomic::Ordering::SeqCst), 1);
             let cookie = axum::http::Request::builder()
-                .uri(format!("{}/jwks.json", issuer.transport.issuer))
+                .uri(format!("{}/.well-known/jwks.json", issuer.transport.issuer))
                 .header(reqwest::header::COOKIE, "session=untrusted")
                 .body(Vec::new())
                 .safe("Invalid test request.")?;
@@ -362,7 +368,7 @@ mod tests {
     fn party() -> Result<RelyingParty> {
         let metadata: CoreProviderMetadata = serde_json::from_value(serde_json::json!({
             "issuer":"https://localhost:1234","authorization_endpoint":"https://localhost:1234/authorize",
-            "token_endpoint":"https://localhost:1234/token","jwks_uri":"https://localhost:1234/jwks.json",
+            "token_endpoint":"https://localhost:1234/token","jwks_uri":"https://localhost:1234/.well-known/jwks.json",
             "response_types_supported":["code"],"subject_types_supported":["public"],"id_token_signing_alg_values_supported":["RS256"]
         })).safe("Invalid test metadata.")?;
         let keys =
@@ -528,8 +534,9 @@ mod tests {
         let issuer = crate::test_http::Issuer::start("{}".into(), reqwest::StatusCode::OK).await?;
         for (method, path) in [
             ("GET", "/authorize"),
-            ("GET", "/jwks.json?url=evil"),
-            ("POST", "/jwks.json"),
+            ("GET", "/.well-known/jwks.json?url=evil"),
+            ("GET", "/jwks.json"),
+            ("POST", "/.well-known/jwks.json"),
             ("GET", "/token"),
         ] {
             let request = axum::http::Request::builder()
@@ -542,7 +549,7 @@ mod tests {
         }
         for (method, path) in [
             ("POST", "/token"),
-            ("GET", "/jwks.json"),
+            ("GET", "/.well-known/jwks.json"),
             ("GET", "/.well-known/openid-configuration"),
         ] {
             let request = axum::http::Request::builder()
@@ -571,7 +578,10 @@ mod tests {
             issuer: issuer.transport.issuer.clone(),
         };
         let request = axum::http::Request::builder()
-            .uri(format!("{}/jwks.json", foreign.transport.issuer))
+            .uri(format!(
+                "{}/.well-known/jwks.json",
+                foreign.transport.issuer
+            ))
             .body(Vec::new())
             .safe("Invalid test request.")?;
         assert!(transport.send(request).await.is_err());
@@ -580,7 +590,7 @@ mod tests {
             0
         );
         let request = axum::http::Request::builder()
-            .uri(format!("{}/jwks.json", issuer.transport.issuer))
+            .uri(format!("{}/.well-known/jwks.json", issuer.transport.issuer))
             .body(Vec::new())
             .safe("Invalid test request.")?;
         assert_eq!(
