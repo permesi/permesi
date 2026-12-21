@@ -19,7 +19,10 @@ printf '%s\n' "$inspect" | jq -er --arg root "$root" --arg image "$image" --arg 
       and (($c.Config.Env // [] | map(select(startswith("MP_"))) | sort) == $env)
       and (($c.NetworkSettings.Networks // {} | keys) == [$net])
       and (($c.Mounts // []) == [])
-      and ($c.Path == "/mailpit" and $c.Args == ["/mailpit"])
+      # Older Podman repeats the executable in Args when there are no arguments.
+      and ($c.Path == "/mailpit"
+        and ($c.Args == [] or $c.Args == ["/mailpit"])
+        and ($c.Config.Cmd == null or $c.Config.Cmd == []))
       and (($c.HostConfig.PortBindings // {} | with_entries(.value |= map([.HostIp, .HostPort])))
         == {"1025/tcp": [["127.0.0.1", "1025"]], "8025/tcp": [["127.0.0.1", "8025"]]})
     ) | $c.Id | select(type == "string" and test("^[a-f0-9]{64}$"))

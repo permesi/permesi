@@ -103,6 +103,8 @@ On a fresh start, `just start` creates or replaces `.envrc` in the checkout with
 
 `just start` launches a private, capture-only Mailpit container and configures Permesi to send development mail to it over loopback SMTP (`127.0.0.1:1025`). Run `just status` to check that Mailpit and the services are ready.
 
+The startup check recognizes both ways Podman reports the default Mailpit entrypoint with no arguments. Reusing a container also requires it to belong to this checkout and match the capture-only settings.
+
 1. Open `/signup` on the web console and select **Create account** with a synthetic address such as `operator@example.test`. The default Mailpit setup accepts signup addresses only at the exact domains `example.test` and `permesi.test`. Other domains return `403 Registration not available`.
 2. Open Mailpit and find the verification message for that address. You can also open the message with `just signup-verify-url operator@example.test`. Follow the link in the same browser profile that started signup and select **Verify email**.
 3. Sign in to the web console with the verified account and open `/console/admin/claim` on the same HTTPS origin and port.

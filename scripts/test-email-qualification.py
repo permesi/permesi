@@ -859,7 +859,7 @@ class MailpitOwnership(unittest.TestCase):
         env_args = re.search(r'^mailpit_env := "([^"]+)"', (ROOT / ".justfile").read_text(), re.M)[1].split()
         container = {"Id": "1" * 64, "Path": "/mailpit", "Args": ["/mailpit"],
                      "Config": {"Labels": {"io.permesi.stack": "dev", "io.permesi.dev-root": str(ROOT)},
-                                "Env": env_args},
+                                "Env": env_args, "Cmd": None},
                      "ImageName": "docker.io/axllent/mailpit:v1.34.0",
                      "NetworkSettings": {"Networks": {"permesi-net": {}}}, "Mounts": [],
                      "HostConfig": {"PortBindings": {f"{p}/tcp": [{"HostIp": "127.0.0.1", "HostPort": p}]
@@ -878,7 +878,19 @@ class MailpitOwnership(unittest.TestCase):
                                                           PATH=f"{scratch}:{os.environ['PATH']}"))
             self.assertNotEqual(guard(125).returncode, 0)
             self.assertEqual(guard(1).stdout.strip(), "absent")
-            self.assertEqual(guard().stdout.strip(), container["Id"])
+            for args in (["/mailpit"], []):
+                with self.subTest(args=args):
+                    container["Args"] = args
+                    result = guard()
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), container["Id"])
+            container["Args"] = ["/mailpit"]
+            container["Config"]["Cmd"] = ["/mailpit"]
+            self.assertNotEqual(guard().returncode, 0)
+            container["Config"]["Cmd"] = None
+            container["Args"] = ["--unexpected"]
+            self.assertNotEqual(guard().returncode, 0)
+            container["Args"] = []
             container["Config"]["Labels"]["io.permesi.dev-root"] += "-other"
             self.assertNotEqual(guard().returncode, 0)
             container["Config"]["Labels"]["io.permesi.dev-root"] = str(ROOT)
