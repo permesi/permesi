@@ -7,6 +7,9 @@
 //! Flow Overview:
 //! 1. `try_renew` determines the connectivity mode (Agent vs Direct).
 //! 2. In Direct (TCP) mode, it spawns a task to renew the application's OpenBao token.
+//!    In Agent mode the Agent renews its own token, but that token still owns the
+//!    database lease and takes it along when it ends. A task therefore watches it and
+//!    requests a restart before then, see [`super::agent_token`].
 //! 3. In all modes, it spawns a task to renew the dynamic database lease.
 //! 4. After a successful renewal the task sleeps for a jittered 70-90% of the
 //!    lease, so replicas do not renew in step.
@@ -38,7 +41,7 @@ use tracing::{debug, error, info, instrument, warn};
 
 /// Validity kept in hand before a lease's final expiry, sized for the HTTP drain,
 /// worker stop and pool close that follow a shutdown signal.
-const DRAIN_MARGIN: Duration = Duration::from_mins(1);
+pub(super) const DRAIN_MARGIN: Duration = Duration::from_mins(1);
 /// Renewal attempts made even when the lease leaves no time to wait.
 const MIN_ATTEMPTS: u32 = 3;
 /// Ceiling for the doubling retry backoff.
@@ -58,6 +61,9 @@ pub enum ShutdownSignal {
     DbLeaseRenewalFailed(Option<Instant>),
     /// The OpenBao auth token reached its max TTL and is about to expire.
     TokenExhausted(Option<Instant>),
+    /// The OpenBao Agent uses a new token; the one that owns the database lease
+    /// is no longer renewed and expires at the given time.
+    AgentTokenReplaced(Option<Instant>),
     /// The OpenBao database lease reached its max TTL and is about to expire.
     DbLeaseExhausted(Option<Instant>),
     /// A service-level database liveness probe failed and requested shutdown.
@@ -72,6 +78,7 @@ impl ShutdownSignal {
             Self::TokenRenewalFailed(expiry)
             | Self::DbLeaseRenewalFailed(expiry)
             | Self::TokenExhausted(expiry)
+            | Self::AgentTokenReplaced(expiry)
             | Self::DbLeaseExhausted(expiry) => expiry,
             Self::DatabaseHealthcheckFailed => return None,
         };
@@ -90,6 +97,7 @@ impl ShutdownSignal {
             ShutdownSignal::TokenRenewalFailed(..) => "openbao_token_renewal_failed",
             ShutdownSignal::DbLeaseRenewalFailed(..) => "openbao_db_lease_renewal_failed",
             ShutdownSignal::TokenExhausted(..) => "openbao_token_max_ttl_reached",
+            ShutdownSignal::AgentTokenReplaced(..) => "openbao_agent_token_replaced",
             ShutdownSignal::DbLeaseExhausted(..) => "openbao_db_lease_max_ttl_reached",
             ShutdownSignal::DatabaseHealthcheckFailed => "database_healthcheck_failed",
         }
@@ -98,21 +106,29 @@ impl ShutdownSignal {
 
 /// Spawn background tasks to keep OpenBao and database leases renewed.
 ///
-/// If running in Agent mode, the OpenBao token renewal is skipped as the Agent
-/// handles its own authentication. Database renewal is always performed by the
+/// In Agent mode the Agent renews its own token, so the application only watches the
+/// one that owns its database lease. Database renewal is always performed by the
 /// application to ensure connection continuity.
 ///
 /// # Errors
-/// Returns an error if the tasks cannot be initialized.
+/// Returns an error in Agent mode if `globals` does not hold credentials fetched with
+/// [`super::database::database_creds`], because the owner of the lease is then unknown.
 #[instrument(skip(globals, tx))]
 pub async fn try_renew(
     globals: &GlobalArgs,
     tx: mpsc::UnboundedSender<ShutdownSignal>,
 ) -> Result<()> {
-    // In Agent Proxy mode, the Agent handles its own auth token renewal.
-    // The app only needs to renew its own (TCP mode) token.
     if globals.openbao_transport.is_agent_proxy() {
-        info!("OpenBao agent proxy mode enabled; skipping token renewals");
+        let owner = globals
+            .openbao_agent_token
+            .clone()
+            .ok_or_else(|| anyhow!("no OpenBao Agent token is known to own the database lease"))?;
+        info!("OpenBao agent proxy mode enabled; watching the Agent's token");
+        tokio::spawn(super::agent_token::watch(
+            globals.openbao_transport.clone(),
+            owner,
+            tx.clone(),
+        ));
     } else {
         tokio::spawn(renew_until_shutdown(
             globals.openbao_transport.clone(),

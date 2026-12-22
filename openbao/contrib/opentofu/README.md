@@ -177,6 +177,9 @@ The PKI hierarchy provides short-lived runtime roles (`permesi-runtime`, `genesi
 OpenBao Agent renders templates when the underlying secret changes. For PKI templates, that means the first render issues a certificate, and subsequent renders happen when the agent renews and re-issues the certificate before the TTL expires. Keep the agent running continuously so it can renew its auth token and rotate certificates on schedule.
 If the agent is stopped long enough for the cert-auth token and runtime certificates to expire, it
 cannot re-issue certs until restarted with valid bootstrap certificates.
+After an Agent restart, and when the Agent logs in again at its token's max TTL, the service
+[restarts once](../../README.md#agent-tokens-and-database-leases) to move its database lease
+to the new token.
 
 Example bootstrap issuance (run with an operator token):
 ```bash

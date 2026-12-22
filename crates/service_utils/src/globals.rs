@@ -11,6 +11,7 @@
 //! This struct is passed around to various subsystems (API handlers, background tasks)
 //! to provide access to these shared resources.
 
+use crate::openbao::agent_token::AgentToken;
 use openbao_client::OpenBaoTransport;
 use secrecy::SecretString;
 use tokio::time::Instant;
@@ -36,6 +37,8 @@ pub struct GlobalArgs {
     pub openbao_db_lease_duration: u64,
     /// Start of the database credential request used to bound its initial validity.
     pub(crate) openbao_db_requested_at: Option<Instant>,
+    /// In Agent mode, the Agent token that owns the database lease.
+    pub(crate) openbao_agent_token: Option<AgentToken>,
     /// The dynamic database username issued by OpenBao.
     pub openbao_db_username: String,
     /// The dynamic database password issued by OpenBao.
@@ -60,6 +63,7 @@ impl GlobalArgs {
             openbao_db_lease_id: String::new(),
             openbao_db_lease_duration: 0,
             openbao_db_requested_at: None,
+            openbao_agent_token: None,
             openbao_db_username: String::new(),
             openbao_db_password: SecretString::default(),
         }
@@ -96,9 +100,13 @@ impl std::fmt::Debug for GlobalArgs {
                 &self.openbao_token_requested_at,
             )
             .field("openbao_transit_mount", &self.openbao_transit_mount)
-            .field("openbao_db_lease_id", &self.openbao_db_lease_id)
+            .field("openbao_db_lease_id", &"***")
             .field("openbao_db_lease_duration", &self.openbao_db_lease_duration)
             .field("openbao_db_requested_at", &self.openbao_db_requested_at)
+            .field(
+                "openbao_agent_token",
+                &self.openbao_agent_token.as_ref().map(|_| "***"),
+            )
             .field("openbao_db_username", &self.openbao_db_username)
             .field("openbao_db_password", &"***")
             .finish()
@@ -132,6 +140,7 @@ mod tests {
         let mut args = GlobalArgs::new(url.to_string(), transport);
         args.set_token(SecretString::from("client-token-value".to_string()));
         args.openbao_db_password = SecretString::from("database-password-value".to_string());
+        args.openbao_db_lease_id = "database-lease-value".to_string();
         let shown = format!("{args:?} {args:#?}");
         assert!(shown.contains("https://openbao.internal:8200/"));
         for secret in [
@@ -141,6 +150,7 @@ mod tests {
             "proxy_token",
             "client-token-value",
             "database-password-value",
+            "database-lease-value",
         ] {
             assert!(!shown.contains(secret), "{secret}");
         }

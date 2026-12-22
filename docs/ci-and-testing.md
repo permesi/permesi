@@ -60,6 +60,18 @@ report outside the source directory when qualifying an archive.
 
 A green job means its counted cases ran in that run. The recipes above run only against fixtures, so they say nothing about a real relay or inbox.
 
+## OpenBao Agent Lease Tests
+
+The `openbao_agent_lease` target of each service runs the real binary with PostgreSQL, OpenBao
+2.7.4 and an OpenBao Agent whose token lives for one minute. It lets the Agent log in again and
+restarts only the Agent, and requires the service to stop while its database user still exists and
+to come back with a lease of the Agent's new token. The Agent logs in with AppRole; Genesis also
+covers certificate and Kubernetes logins, the latter with a stubbed `TokenReview`.
+
+```sh
+cargo test --locked -p genesis -p permesi --test openbao_agent_lease
+```
+
 ## Fixture Runtime Profiling
 
 Integration tests spin up disposable PostgreSQL 19 and OpenBao 2.7.3 containers using `crates/test_support`. To profile fixture startup and teardown phases before tuning concurrency or container setup:

@@ -17,6 +17,21 @@ async fn mock_agent_service(
     let path = req.uri().path();
     let method = req.method();
 
+    // The Agent's own token, as the Agent reveals it: without the token or its accessor.
+    if method == Method::GET && path == "/v1/auth/token/lookup-self" {
+        let body = json!({
+            "data": {
+                "ttl": 3000,
+                "creation_ttl": 3600,
+                "creation_time": 1_800_000_000,
+                "issue_time": "2027-01-15T08:00:00.000000001Z"
+            }
+        });
+        return Ok(Response::new(Full::new(Bytes::from(
+            serde_json::to_vec(&body).expect("failed to serialize json"),
+        ))));
+    }
+
     if method == Method::GET && path == "/v1/database/creds/genesis" {
         // We can verify that no X-Vault-Token header is sent if we want,
         // but the main goal is to return creds.

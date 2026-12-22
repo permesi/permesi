@@ -199,7 +199,8 @@ SecretID with a one-hour TTL.
    unread wrappers after eight minutes. Wrappers expire
    after ten minutes. Run one helper and delivery directory per replica. This
    supplies the wrapper on first start, after an Agent restart, and during
-   reauthentication at the four-hour cap. Application
+   reauthentication at the four-hour cap. In the last two cases the application
+   [restarts once](#agent-tokens-and-database-leases). Application
    restarts and normal token renewals use the existing Agent token.
 4. Configure the workload Agent. Keep the listener, auto-authenticated API proxy
    and TLS templates from the [PKI guide](contrib/opentofu/README.md#4-pki-bootstrap-and-openbao-agent-cert-auth).
@@ -270,6 +271,51 @@ lifetime. If it disappears or becomes unreadable, OpenBao Agent can fall back to
 its cached SecretID. An expired or wrong-path wrapper also fails before login,
 and `exit_on_err = true` ends that Agent process on the first failure.
 Use restart backoff and wait for fresh delivery before restarting the Agent.
+
+## Agent tokens and database leases
+
+OpenBao ties a database lease to the token that requested it. In Agent mode that is the
+Agent's token. When it ends, OpenBao drops the database user, even if the Agent has
+already logged in again and the lease has time left. Renewing the lease through the new
+token succeeds until then but does not change its owner. This applies to every auth
+method the Agent can use.
+
+Permesi and Genesis therefore watch the Agent's token through the socket and restart
+before the token that owns their lease expires:
+
+1. At startup the service looks up the Agent's token before and after it requests
+   database credentials, and requests them again if the token changed or came close to its
+   expiry in between. While the token is about to expire, it waits for the next one, at most
+   until ten seconds after the expiry.
+2. While running, it repeats the lookup every 30 seconds, or every twentieth of the token
+   TTL for TTLs under ten minutes. The Agent hides its token and accessor, so the service
+   compares the token's issue and creation times, which renewals do not change.
+3. After the Agent logged in again or restarted, the service picks a random moment within
+   the first 80% of the time the old token has left, less one minute for the drain. It
+   then stops with `openbao_agent_token_replaced`. The supervisor's next start gets a
+   lease that belongs to the new token.
+4. If the token comes within one minute of its expiry (a fifth of the TTL for TTLs under
+   five minutes) and no new one appeared, the service stops with
+   `openbao_token_max_ttl_reached`. This leaves no time for a random delay, so replicas
+   behind one Agent that is down can stop together.
+
+Failed lookups never count as a new token. While the Agent is down or restarting, the
+service keeps running until the last known expiry of the token or the lease comes near.
+
+Operational requirements:
+
+- The Agent's policy must allow `read` on `auth/token/lookup-self`. The policies in this
+  repository do. Startup fails with a message naming the path if it is refused.
+- Use a `token_ttl` of at least 30 minutes; the default is one hour. The Agent can log in
+  again with only about a tenth of the TTL left, which has to cover the lookup interval, a
+  slow lookup and the drain. With less, the service may miss the new token and use step 4.
+  TTLs under five minutes also shorten the drain and suit tests only.
+- Let the Agent log in with a method that issues expiring service tokens, such as AppRole,
+  Kubernetes or cert. Batch tokens and the development-only `token_file` method are not
+  supported, because their logins cannot be told apart reliably.
+- Keep a supervisor restart policy for the service; it exits with an error on purpose.
+- After a new login, replicas choose their moment independently. Overlapping restarts are unlikely but
+  possible, also when all Agents restarted together, so size replicas for it.
 
 ## Configuration knobs
 

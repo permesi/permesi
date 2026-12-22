@@ -13,6 +13,7 @@ if [[ "${PERMESI_TEST_REQUIRE_PODMAN:-0}" != 1 && "${RUNNER_ENVIRONMENT:-}" == g
     } >> "${GITHUB_ENV}"
     docker --host unix:///var/run/docker.sock pull docker.io/library/postgres:19.0 || true
     docker --host unix:///var/run/docker.sock pull docker.io/openbao/openbao:2.7.3 || true
+    docker --host unix:///var/run/docker.sock pull docker.io/openbao/openbao:2.7.4 || true
     exit 0
 fi
 
@@ -92,7 +93,8 @@ fi
 
 # A fresh store needs these images; retry transient registry failures and fail
 # setup if they remain unavailable instead of exporting an unusable test runtime.
-for image in docker.io/library/postgres:19.0 docker.io/openbao/openbao:2.7.3; do
+# The Agent lease tests pin OpenBao 2.7.4, whose lookup responses they depend on.
+for image in docker.io/library/postgres:19.0 docker.io/openbao/openbao:2.7.3 docker.io/openbao/openbao:2.7.4; do
     pulled=0
     for attempt in {1..3}; do
         if podman --url "${endpoint}" pull "${image}"; then

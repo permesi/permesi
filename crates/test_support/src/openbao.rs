@@ -17,6 +17,7 @@ pub struct OpenBaoConfig {
     image: String,
     tag: String,
     root_token: String,
+    config_files: Vec<(String, Vec<u8>)>,
 }
 
 impl OpenBaoConfig {
@@ -26,7 +27,22 @@ impl OpenBaoConfig {
             image: "openbao/openbao".to_string(),
             tag: "2.7.3".to_string(),
             root_token: "root-token".to_string(),
+            config_files: Vec::new(),
         }
+    }
+
+    /// Run another OpenBao release than the default one.
+    #[must_use]
+    pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
+        self.tag = tag.into();
+        self
+    }
+
+    /// Place files in `/fixture` and load `/fixture/server.hcl` next to the dev settings.
+    #[must_use]
+    pub(crate) fn with_config_files(mut self, files: Vec<(String, Vec<u8>)>) -> Self {
+        self.config_files = files;
+        self
     }
 
     #[must_use]
@@ -121,6 +137,7 @@ impl DatabaseConfig {
 #[derive(Debug)]
 pub struct OpenBaoContainer {
     container: ContainerAsync<GenericImage>,
+    container_name: String,
     base_url: String,
     root_token: String,
     client: reqwest::Client,
@@ -160,10 +177,11 @@ impl OpenBaoContainer {
     pub async fn start_with_config(network: &str, config: OpenBaoConfig) -> Result<Self> {
         crate::runtime::ensure_container_runtime()?;
 
-        let (container, _) = start_with_port_retry("OpenBao", "openbao", |container_name| {
-            fixture_request(&config, container_name, network)
-        })
-        .await?;
+        let (container, container_name) =
+            start_with_port_retry("OpenBao", "openbao", |container_name| {
+                fixture_request(&config, container_name, network)
+            })
+            .await?;
 
         let host_port = resolve_host_port(&container).await?;
 
@@ -172,6 +190,7 @@ impl OpenBaoContainer {
 
         Ok(Self {
             container,
+            container_name,
             base_url,
             root_token: config.root_token,
             client,
@@ -181,6 +200,12 @@ impl OpenBaoContainer {
     #[must_use]
     pub fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    /// Name under which other containers on the same network reach this server.
+    #[must_use]
+    pub fn container_name(&self) -> &str {
+        &self.container_name
     }
 
     #[must_use]
@@ -641,7 +666,7 @@ impl OpenBaoContainer {
         bail!("OpenBao fixture did not become healthy after restart")
     }
 
-    async fn request(
+    pub(crate) async fn request(
         &self,
         method: Method,
         path: &str,
@@ -755,12 +780,15 @@ pub(crate) fn fixture_request(
     container_name: &str,
     network: &str,
 ) -> ContainerRequest<GenericImage> {
-    let command = vec![
+    let mut command = vec![
         "server".to_string(),
         "-dev".to_string(),
         format!("-dev-root-token-id={}", config.root_token),
         "-dev-listen-address=0.0.0.0:8200".to_string(),
     ];
+    if !config.config_files.is_empty() {
+        command.push("-config=/fixture/server.hcl".to_string());
+    }
 
     let image = GenericImage::new(&config.image, &config.tag)
         .with_exposed_port(OPENBAO_PORT.tcp())
@@ -772,7 +800,10 @@ pub(crate) fn fixture_request(
         ))
         .with_cmd(command.clone())
         .with_container_name(container_name);
-    let image = with_loopback_port(image, OPENBAO_PORT);
+    let mut image = with_loopback_port(image, OPENBAO_PORT);
+    for (name, content) in &config.config_files {
+        image = image.with_copy_to(format!("/fixture/{name}"), content.clone());
+    }
     if network != "bridge" && network != "default" {
         image.with_network(network)
     } else {

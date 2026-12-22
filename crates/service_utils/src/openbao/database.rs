@@ -2,10 +2,15 @@
 //!
 //! Handles fetching dynamic database credentials from OpenBao's database secrets engine.
 //! Supports different roles (e.g. "permesi", "genesis") via the `role` parameter.
+//!
+//! OpenBao ends a lease together with the token that requested it. With direct
+//! access that is the service's own token. In Agent mode it is the Agent's, so the
+//! request also establishes which Agent token owns the lease; the renewal tasks need
+//! it to restart the service in time.
 
 use crate::globals::GlobalArgs;
 use anyhow::{Result, anyhow};
-use openbao_client::DatabaseCreds;
+use openbao_client::{DatabaseCreds, OpenBaoTransport};
 use secrecy::ExposeSecret;
 use serde_json::Value;
 use tracing::instrument;
@@ -15,26 +20,46 @@ use tracing::instrument;
 /// This function calls the OpenBao endpoint `/v1/database/creds/{role}` to obtain
 /// a username, password, and lease information. It then updates the `GlobalArgs`
 /// struct with these credentials for use by the application's database pool.
+/// In Agent mode it also records the Agent token that owns the lease, which requires
+/// the Agent's policy to allow `auth/token/lookup-self`.
 ///
 /// # Errors
 /// Returns an error if:
 /// - The OpenBao request fails (network error, 4xx/5xx response).
 /// - The OpenBao response body is not valid JSON or is missing required fields
 ///   (`lease_id`, `lease_duration`, `username`, `password`).
+/// - In Agent mode, the token that owns the lease cannot be established.
 #[instrument(skip(globals))]
 pub async fn database_creds(globals: &mut GlobalArgs, role: &str) -> Result<()> {
-    let token_str = globals.openbao_token.expose_secret();
-    let token = if token_str.is_empty() {
-        None
+    let (creds, requested) = if globals.openbao_transport.is_agent_proxy() {
+        let (creds, requested, owner) =
+            super::agent_token::owned_creds(&globals.openbao_transport, role).await?;
+        globals.openbao_agent_token = Some(owner);
+        (creds, requested)
     } else {
-        Some(token_str)
+        let token = Some(globals.openbao_token.expose_secret()).filter(|token| !token.is_empty());
+        let requested = tokio::time::Instant::now();
+        let creds = request_creds(&globals.openbao_transport, token, role).await?;
+        (creds, requested)
     };
 
-    let path = format!("/v1/database/creds/{role}");
+    globals.openbao_db_lease_id = creds.lease_id;
+    globals.openbao_db_lease_duration = creds.lease_duration;
+    globals.openbao_db_requested_at = Some(requested);
+    globals.openbao_db_username = creds.username;
+    globals.openbao_db_password = creds.password;
 
-    let requested = tokio::time::Instant::now();
-    let response = globals
-        .openbao_transport
+    Ok(())
+}
+
+/// Request one set of credentials. `token` is absent in Agent mode.
+pub(super) async fn request_creds(
+    transport: &OpenBaoTransport,
+    token: Option<&str>,
+    role: &str,
+) -> Result<DatabaseCreds> {
+    let path = format!("/v1/database/creds/{role}");
+    let response = transport
         .request_json(http::Method::GET, &path, token, None)
         .await?;
 
@@ -45,15 +70,7 @@ pub async fn database_creds(globals: &mut GlobalArgs, role: &str) -> Result<()> 
         ));
     }
 
-    let creds = parse_database_creds(&response.body)?;
-
-    globals.openbao_db_lease_id = creds.lease_id;
-    globals.openbao_db_lease_duration = creds.lease_duration;
-    globals.openbao_db_requested_at = Some(requested);
-    globals.openbao_db_username = creds.username;
-    globals.openbao_db_password = creds.password;
-
-    Ok(())
+    parse_database_creds(&response.body)
 }
 
 fn parse_database_creds(json_response: &Value) -> Result<DatabaseCreds> {
