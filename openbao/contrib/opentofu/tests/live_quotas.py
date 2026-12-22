@@ -26,7 +26,8 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TF_", "VAULT_", "BAO_"))}
     env.update({"BAO_DEV_ROOT_TOKEN_ID": token, "VAULT_TOKEN": token, "BAO_TOKEN": token,
            "TF_VAR_genesis_database_password": secrets.token_hex(16),
-           "TF_VAR_permesi_database_password": secrets.token_hex(16)})
+           "TF_VAR_permesi_database_password": secrets.token_hex(16),
+           "TF_VAR_genesis_kubernetes_agent": json.dumps({"namespace": "edge", "service_account": "genesis"})})
     with tempfile.TemporaryDirectory(prefix="permesi-quotas-") as directory:
         work = Path(directory)
         for source in [*module.glob("*.tf"), module / ".terraform.lock.hcl"]:
@@ -48,9 +49,11 @@ def main():
                         raise
                     time.sleep(.25)
             env["BAO_ADDR"] = env["VAULT_ADDR"]
-            # The module only writes encrypted state, under this Transit key.
+            # The module only writes encrypted state, under this Transit key, and expects an
+            # existing Kubernetes auth mount.
             for path, body in [("sys/mounts/transit/opentofu", {"type": "transit"}),
-                               ("transit/opentofu/keys/permesi-state", {"type": "aes256-gcm96"})]:
+                               ("transit/opentofu/keys/permesi-state", {"type": "aes256-gcm96"}),
+                               ("sys/auth/kubernetes", {"type": "kubernetes"})]:
                 urlopen(Request(env["VAULT_ADDR"] + "/v1/" + path, data=json.dumps(body).encode(), method="POST",
                                 headers={"X-Vault-Token": token}), timeout=5).close()
             if providers.is_dir():
@@ -64,7 +67,8 @@ def main():
                         "credentials": ("database/creds/genesis", ""), "pki": ("pki-int/issue/genesis-runtime", ""),
                         "bootstrap": ("pki-int/issue/genesis-bootstrap", ""), "cert": ("auth/cert", "genesis-agent"),
                         "approle": ("auth/approle", "genesis"),
-                        "approle-agent": ("auth/approle", "genesis-agent")}
+                        "approle-agent": ("auth/approle", "genesis-agent"),
+                        "kubernetes-agent": ("auth/kubernetes", "genesis-agent")}
             for key, (path, role) in expected.items():
                 query = Request(env["VAULT_ADDR"] + "/v1/sys/quotas/rate-limit/genesis-" + key,
                                 headers={"X-Vault-Token": token})

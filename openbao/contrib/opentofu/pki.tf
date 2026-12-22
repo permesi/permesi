@@ -1,9 +1,6 @@
 locals {
   pki_root_path = "pki-root"
   pki_int_path  = "pki-int"
-
-  permesi_dns_sans = ["auth.permesi.localhost"]
-  genesis_dns_sans = ["genesis.permesi.localhost"]
 }
 
 # ----------------------------------------------------------------------------
@@ -84,7 +81,7 @@ resource "vault_pki_secret_backend_config_urls" "pki_int" {
 resource "vault_pki_secret_backend_role" "permesi_runtime" {
   backend                     = vault_mount.pki_int.path
   name                        = "permesi-runtime"
-  allowed_domains             = local.permesi_dns_sans
+  allowed_domains             = var.permesi_dns_sans
   allow_bare_domains          = true
   allow_subdomains            = false
   allow_glob_domains          = false
@@ -105,7 +102,7 @@ resource "vault_pki_secret_backend_role" "permesi_runtime" {
 resource "vault_pki_secret_backend_role" "genesis_runtime" {
   backend                     = vault_mount.pki_int.path
   name                        = "genesis-runtime"
-  allowed_domains             = local.genesis_dns_sans
+  allowed_domains             = var.genesis_dns_sans
   allow_bare_domains          = true
   allow_subdomains            = false
   allow_glob_domains          = false
@@ -129,7 +126,7 @@ resource "vault_pki_secret_backend_role" "genesis_runtime" {
 resource "vault_pki_secret_backend_role" "permesi_bootstrap" {
   backend                     = vault_mount.pki_int.path
   name                        = "permesi-bootstrap"
-  allowed_domains             = local.permesi_dns_sans
+  allowed_domains             = var.permesi_dns_sans
   allow_bare_domains          = true
   allow_subdomains            = false
   allow_glob_domains          = false
@@ -148,7 +145,7 @@ resource "vault_pki_secret_backend_role" "permesi_bootstrap" {
 resource "vault_pki_secret_backend_role" "genesis_bootstrap" {
   backend                     = vault_mount.pki_int.path
   name                        = "genesis-bootstrap"
-  allowed_domains             = local.genesis_dns_sans
+  allowed_domains             = var.genesis_dns_sans
   allow_bare_domains          = true
   allow_subdomains            = false
   allow_glob_domains          = false

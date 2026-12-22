@@ -3,7 +3,7 @@
 # OpenBao stores a mount path with its trailing slash; without it every apply
 # would replace the auth quotas and briefly leave those paths unlimited.
 resource "vault_quota_rate_limit" "genesis" {
-  for_each = {
+  for_each = merge({
     signing       = { path = "${vault_mount.transit_genesis.path}/sign/genesis-signing", role = null }
     credentials   = { path = "${vault_mount.db.path}/creds/genesis", role = null }
     pki           = { path = "${vault_mount.pki_int.path}/issue/${vault_pki_secret_backend_role.genesis_runtime.name}", role = null }
@@ -11,7 +11,9 @@ resource "vault_quota_rate_limit" "genesis" {
     cert          = { path = "auth/${vault_auth_backend.cert.path}/", role = vault_cert_auth_backend_role.genesis_agent.name }
     approle       = { path = "auth/${vault_auth_backend.approle.path}/", role = vault_approle_auth_backend_role.genesis.role_name }
     approle-agent = { path = "auth/${vault_auth_backend.approle.path}/", role = vault_approle_auth_backend_role.genesis_agent.role_name }
-  }
+    }, var.genesis_kubernetes_agent == null ? {} : {
+    kubernetes-agent = { path = "auth/${var.kubernetes_auth_mount}/", role = vault_kubernetes_auth_backend_role.genesis_agent[0].role_name }
+  })
   name     = "genesis-${each.key}"
   path     = each.value.path
   role     = each.value.role

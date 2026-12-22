@@ -18,3 +18,11 @@ pki_root_issuing_certificates_url = "https://openbao.example.invalid/v1/pki-root
 pki_root_crl_distribution_points_url = "https://openbao.example.invalid/v1/pki-root/crl"
 pki_int_issuing_certificates_url = "https://openbao.example.invalid/v1/pki-int/ca"
 pki_int_crl_distribution_points_url = "https://openbao.example.invalid/v1/pki-int/crl"
+
+# Production DNS names, exact and different for each service.
+# permesi_dns_sans = ["auth.example.com"]
+# genesis_dns_sans = ["genesis.example.com"]
+
+# Kubernetes auth roles for the Agents, on an existing Kubernetes auth mount.
+# permesi_kubernetes_agent = { namespace = "permesi", service_account = "permesi" }
+# genesis_kubernetes_agent = { namespace = "permesi", service_account = "genesis" }

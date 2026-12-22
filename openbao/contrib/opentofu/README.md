@@ -6,6 +6,7 @@ This OpenTofu module provides a production-ready configuration for OpenBao to su
 
 - **AppRole**: Configures direct login roles, runtime PKI Agent roles, and dedicated
   wrapped-SecretID issuers for both services. See the [Agent AppRole guide](../../README.md#agent-approle-with-single-use-secretids).
+- **Kubernetes auth (optional)**: Adds an Agent role per service to an existing Kubernetes auth mount. Off by default; see [Kubernetes auth roles for the Agent](#kubernetes-auth-roles-for-the-agent).
 - **Transit**: Sets up the TOTP protection key (`totp`) and admission token signing key (`genesis-signing`).
 - **KV Store**: Generates and stores the persistent OPAQUE seed and MFA recovery pepper under `secret/permesi/config`.
 - **Database Engine**: Configures dynamic Postgres credentials for both services, including lease renewals that extend the Postgres role expiration and the statements OpenBao uses to rotate its root database credentials. OpenBao does not rotate them on a schedule (that is a Vault Enterprise feature): run `bao write -f database/rotate-root/permesi` and `.../genesis` once after the first apply, so only OpenBao knows the passwords, and again on your own schedule. The root passwords are write-only attributes from ephemeral variables, so they never reach the state or a saved plan.
@@ -52,7 +53,7 @@ The first apply also moves the root passwords to write-only attributes. OpenBao 
    This module uses the API-compatible `hashicorp/vault` provider, which keeps its `vault_*` resource names and reads `VAULT_ADDR`/`VAULT_TOKEN` rather than the `BAO_*` variables of the `bao` CLI. The state encryption key provider reads `BAO_ADDR`/`BAO_TOKEN`. Use a real TLS certificate and keep TLS verification enabled. For private PKI, set `VAULT_CACERT` (or `VAULT_CAPATH`) instead of disabling verification.
 
 2. **Configure Variables**:
-   You can provide required variables in two ways. Both examples below are generic, and neither is a step in the guarded production apply. That apply follows [SETUP.md](../../../SETUP.md#running-opentofu) directly and may pre-export only the nonsecret `TF_VAR_pki_*` inputs it allows:
+   You can provide required variables in two ways. Both examples below are generic, and neither is a step in the guarded production apply. That apply follows [SETUP.md](../../../SETUP.md#running-opentofu) directly and may pre-export only the nonsecret PKI, DNS name and Kubernetes role inputs it allows:
 
    In production, keep OpenBao TLS verification enabled, use Postgres TLS
    (`database_sslmode = "verify-full"` or `"verify-ca"`) and ensure OpenBao trusts the
@@ -94,7 +95,7 @@ The first apply also moves the root passwords to write-only attributes. OpenBao 
    pki_int_crl_distribution_points_url = "https://openbao.example.invalid/v1/pki-int/crl"
    ```
 
-   **Precedence.** `TF_VAR_*` is the lowest-precedence input. `terraform.tfvars`, `*.auto.tfvars`, `-var`, `-var-file` and arguments injected through `TF_CLI_ARGS` or `TF_CLI_ARGS_apply` all override it, so a leftover file can silently replace `database_host` or weaken `database_sslmode`. The [SETUP.md apply snippet](../../../SETUP.md#running-opentofu) refuses to run when any of them, `TF_LOG*` or an inherited `TF_VAR_*` other than the nonsecret `TF_VAR_pki_*` settings is present, and it takes no variable file. A production setup therefore passes its reviewed PKI URLs as `TF_VAR_pki_*` environment variables instead of a local `terraform.tfvars`. `just openbao-tofu-apply` passes its own `-var-file`, which outranks local tfvars by design.
+   **Precedence.** `TF_VAR_*` is the lowest-precedence input. `terraform.tfvars`, `*.auto.tfvars`, `-var`, `-var-file` and arguments injected through `TF_CLI_ARGS` or `TF_CLI_ARGS_apply` all override it, so a leftover file can silently replace `database_host` or weaken `database_sslmode`. The [SETUP.md apply snippet](../../../SETUP.md#running-opentofu) refuses to run when any of them, `TF_LOG*` or an inherited `TF_VAR_*` other than the nonsecret PKI, DNS name and Kubernetes role settings it lists is present, and it takes no variable file. A production setup therefore passes its reviewed values for those as environment variables instead of a local `terraform.tfvars`. `just openbao-tofu-apply` passes its own `-var-file`, which outranks local tfvars by design.
 
 3. **Initialize and Apply** (after creating the state key, see [State encryption](#state-encryption)):
    ```bash
@@ -104,11 +105,36 @@ The first apply also moves the root passwords to write-only attributes. OpenBao 
 
    `.terraform.lock.hcl` is committed with checksums for every platform, and `-lockfile=readonly` refuses any provider build that does not match it. After changing a provider version, run `tofu init -upgrade` and commit the updated lock file.
 
-4. **OpenBao audit device**:
+4. **Set the DNS names**:
+   `permesi_dns_sans` and `genesis_dns_sans` list the exact names each service's certificates may carry. The runtime and bootstrap PKI roles issue only those, and the cert-auth role accepts only those. They default to the development names `auth.permesi.localhost` and `genesis.permesi.localhost`. Wildcards, IP addresses, single labels such as `localhost` and a name used by both services are refused.
+   ```bash
+   export TF_VAR_permesi_dns_sans='["auth.example.com"]'
+   export TF_VAR_genesis_dns_sans='["genesis.example.com"]'
+   ```
+
+   A changed name applies to new certificates and logins at once. An Agent that uses cert auth can no longer log in with a bootstrap certificate for a removed name, and its template can no longer renew that name. List the old and the new name together, issue a new bootstrap certificate and update the Agent's template, then remove the old name.
+
+5. **OpenBao audit device**:
    OpenBao does not allow audit devices to be enabled through the API, so this module does not
    manage one. Declare it in the server configuration instead (see `openbao/audit.hcl` for the
    development example) and make sure the OpenBao service user can write to the log path.
 
+### Kubernetes auth roles for the Agent
+
+Use Kubernetes auth for an OpenBao Agent that runs in a pod, and AppRole for one on a VM. With Kubernetes auth the pod's own projected token is the credential, so there is no SecretID to deliver.
+
+The auth mount belongs to the cluster operator: this module neither creates nor configures it. Prepare it first, as described in the [OpenBao guide](../../README.md#agent-with-kubernetes-auth), then name the exact pod identity of each service:
+
+```bash
+export TF_VAR_permesi_kubernetes_agent='{namespace="permesi",service_account="permesi"}'
+export TF_VAR_genesis_kubernetes_agent='{namespace="permesi",service_account="permesi-genesis"}'
+# Only when they differ from these defaults:
+export TF_VAR_kubernetes_auth_mount="kubernetes" TF_VAR_kubernetes_auth_audience="openbao"
+```
+
+Each variable adds one role, `permesi-agent` or `genesis-agent`, with the policies and token limits of the Agent AppRole of the same name: one hour, renewable up to four hours, without the `default` policy. Leaving a variable unset creates no role, and unsetting it later removes the role. The Genesis role also gets the `genesis-kubernetes-agent` rate-limit quota.
+
+A role accepts one ServiceAccount in one namespace, with one audience. The module refuses wildcards, lists and one ServiceAccount for both services. Give each service its own ServiceAccount, because every pod that runs under it can log in. The default audience `openbao` matches the Helm chart's `openbao.agent.auth.audience`; set the chart's `openbao.agent.auth.role` to the role name.
 
 ## Post-Deployment
 
@@ -253,7 +279,7 @@ EOH
 }
 ```
 
-The requested names must be allowed by the PKI role: the module ships `auth.permesi.localhost` and `genesis.permesi.localhost` (`local.permesi_dns_sans` / `local.genesis_dns_sans` in `pki.tf`). Change those locals to your production names, and the cert-auth roles follow.
+The requested names must be allowed by the PKI role: the defaults are `auth.permesi.localhost` and `genesis.permesi.localhost`. Set `permesi_dns_sans` and `genesis_dns_sans` to your production names, and the PKI and cert-auth roles follow.
 
 `genesis`:
 ```hcl
@@ -397,9 +423,9 @@ For `smtp`, feed the same stdin form from your secret manager's output, or from 
 A KV v2 write replaces the whole record, so every key you keep must be sent again. Carry the current ring forward through a pipe, never a terminal or a file in the checkout, and write with `-cas` set to the record's current version, the compare and set `scripts/admission-authority` uses, so an edit that raced yours fails. KV v2 also keeps earlier versions of the record, which still hold older key material, so apply your mount's version retention to match. To change the relay login, replace `smtp` the same way and restart the replicas.
 
 ## Tests
-`just openbao-tofu-test` runs `tofu fmt -check`, `tofu validate` and the plan-time assertions in `tests/pki.tftest.hcl`. It checks PKI and cert-auth wiring, Agent and issuer AppRole limits, verified database TLS by default, write-only root passwords and the stored form of the auth quota paths. It mocks both providers and initializes without an OpenBao server, token or state key. CI runs the same checks in the OpenTofu Module job.
+`just openbao-tofu-test` runs `tofu fmt -check`, `tofu validate` and the plan-time assertions in `tests/`. It checks PKI and cert-auth wiring, the default and custom DNS names, the optional Kubernetes roles and the inputs they refuse, Agent and issuer AppRole limits, verified database TLS by default, write-only root passwords and the stored form of the auth quota paths. It mocks both providers and initializes without an OpenBao server, token or state key. CI runs the same checks in the OpenTofu Module job.
 
-`just openbao-tofu-test-live` runs `tests/live_quotas.py` and `tests/live_provision.py` against throwaway Podman containers. The second provisions OpenBao with TLS and PostgreSQL with password authentication from zero. It checks encryption of state and plans, absence of root passwords in state, service policy isolation, and that a plan and apply after database root password rotation have no changes. It also runs the local `bao` Agent and issuer helper to verify wrapped login, runtime PKI, Agent restart, renewal and reauthentication at the token cap. Five Agents sharing a role must fail before login when delivery is offline at the cap. A fresh wrapper must still log in afterward. Use the `bao` version pinned for the deployment.
+`just openbao-tofu-test-live` runs `tests/live_quotas.py` and `tests/live_provision.py` against throwaway Podman containers. The second provisions OpenBao with TLS and PostgreSQL with password authentication from zero. It checks encryption of state and plans, absence of root passwords in state, service policy isolation, and that a plan and apply after database root password rotation have no changes. It then enables the Kubernetes roles and custom DNS names on the same install, with a stand-in for the cluster's TokenReview API, and checks that only the exact ServiceAccount, namespace and audience log in, that the Genesis quota limits those logins, and that the former names are refused. No Kubernetes cluster is involved. It also runs the local `bao` Agent and issuer helper to verify wrapped login, runtime PKI, Agent restart, renewal and reauthentication at the token cap. Five Agents sharing a role must fail before login when delivery is offline at the cap. A fresh wrapper must still log in afterward. Use the `bao` version pinned for the deployment.
 
 ### OIDC public signing-key lifecycle
 
@@ -453,13 +479,13 @@ application digest is eligible for rollback only after it enforces withdrawal.
 Drain legacy replicas and check every serving replica with the same unexpired
 token before declaring eviction complete.
 
-The signing, credential, runtime and bootstrap PKI, certificate-login and AppRole quotas apply per reachable OpenBao node
+The signing, credential, runtime and bootstrap PKI, certificate-login, AppRole and optional Kubernetes-login quotas apply per reachable OpenBao node
 and source IP. Restrict edge egress and size the rate times both counts against
 the shared service budget. Keep management and core reads on a separately
 budgeted path. Existing isolated endpoints require equivalent constraints.
 
-The fresh-bootstrap regression applies the seven Genesis quotas and their
-prerequisites to an empty disposable OpenBao. It verifies the stored paths,
+The fresh-bootstrap regression applies the seven default Genesis quotas and
+the optional Kubernetes one, with their prerequisites, to an empty disposable OpenBao. It verifies the stored paths,
 auth roles, rate and interval. `just openbao-tofu-test-live` runs it with the
 pinned OpenBao image by digest, using Podman and OpenTofu. Intermediate signing depends on
 the generated root issuer, including during a targeted quota apply.

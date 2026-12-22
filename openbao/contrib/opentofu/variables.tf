@@ -119,6 +119,102 @@ variable "pki_int_crl_distribution_points_url" {
   default = "https://openbao.example.invalid/v1/pki-int/crl"
 }
 
+# DNS names of each service. Both of its PKI roles issue only these names and its cert
+# auth role accepts only these. A name shared by both services, or "localhost", which
+# every PKI role allows by default, would let one service log in as the other.
+variable "permesi_dns_sans" {
+  description = "Exact DNS names Permesi certificates may carry, for PKI issuance and cert auth."
+  type        = list(string)
+  default     = ["auth.permesi.localhost"]
+  nullable    = false
+  validation {
+    condition     = length(var.permesi_dns_sans) > 0 && alltrue([for name in var.permesi_dns_sans : can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$", name)) && length(name) <= 253])
+    error_message = "Use at least one full lowercase DNS name, without wildcards, ports or IP addresses."
+  }
+}
+
+variable "genesis_dns_sans" {
+  description = "Exact DNS names Genesis certificates may carry, for PKI issuance and cert auth."
+  type        = list(string)
+  default     = ["genesis.permesi.localhost"]
+  nullable    = false
+  validation {
+    condition     = length(var.genesis_dns_sans) > 0 && alltrue([for name in var.genesis_dns_sans : can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$", name)) && length(name) <= 253])
+    error_message = "Use at least one full lowercase DNS name, without wildcards, ports or IP addresses."
+  }
+  validation {
+    condition     = length(setintersection(var.genesis_dns_sans, var.permesi_dns_sans)) == 0
+    error_message = "Permesi and Genesis must not share a DNS name: its certificate could log in as either."
+  }
+}
+
+# Kubernetes auth for an OpenBao Agent in a pod. The mount must already exist.
+variable "kubernetes_auth_mount" {
+  description = "Path of the existing Kubernetes auth mount, without the auth/ prefix."
+  type        = string
+  default     = "kubernetes"
+  nullable    = false
+  validation {
+    condition = (
+      can(regex("^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$", var.kubernetes_auth_mount)) &&
+      !startswith(var.kubernetes_auth_mount, "auth/")
+    )
+    error_message = "Use the mount path alone, such as \"kubernetes\", without auth/ or outer slashes."
+  }
+  # AppRole roles live under the same path layout, so this would overwrite them.
+  validation {
+    condition     = !contains(["approle", "cert"], var.kubernetes_auth_mount)
+    error_message = "approle and cert are this module's own mounts, not Kubernetes auth mounts."
+  }
+}
+
+variable "kubernetes_auth_audience" {
+  description = "Exact audience of the projected ServiceAccount token. Matches the Helm chart's default."
+  type        = string
+  default     = "openbao"
+  nullable    = false
+  validation {
+    condition     = can(regex("^[^\\s*,]+$", var.kubernetes_auth_audience))
+    error_message = "Use one exact audience, without spaces, commas or wildcards."
+  }
+}
+
+variable "permesi_kubernetes_agent" {
+  description = "Exact pod identity of the Permesi Agent. Null creates no Kubernetes auth role."
+  type = object({
+    namespace       = string
+    service_account = string
+  })
+  default = null
+  validation {
+    condition = var.permesi_kubernetes_agent == null || (
+      can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", var.permesi_kubernetes_agent.namespace)) &&
+      can(regex("^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$", var.permesi_kubernetes_agent.service_account))
+    )
+    error_message = "Name one exact namespace and ServiceAccount; wildcards and lists are not accepted."
+  }
+}
+
+variable "genesis_kubernetes_agent" {
+  description = "Exact pod identity of the Genesis Agent. Null creates no Kubernetes auth role."
+  type = object({
+    namespace       = string
+    service_account = string
+  })
+  default = null
+  validation {
+    condition = var.genesis_kubernetes_agent == null || (
+      can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", var.genesis_kubernetes_agent.namespace)) &&
+      can(regex("^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$", var.genesis_kubernetes_agent.service_account))
+    )
+    error_message = "Name one exact namespace and ServiceAccount; wildcards and lists are not accepted."
+  }
+  validation {
+    condition     = var.genesis_kubernetes_agent == null || var.genesis_kubernetes_agent != var.permesi_kubernetes_agent
+    error_message = "Permesi and Genesis need different ServiceAccounts: a shared one could log in as either."
+  }
+}
+
 variable "genesis_login_connection_limit" {
   description = "Maximum simultaneous PostgreSQL connections per Genesis lease."
   type        = number

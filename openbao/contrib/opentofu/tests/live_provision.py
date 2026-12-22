@@ -1,7 +1,8 @@
 """Provision a throwaway OpenBao and PostgreSQL from zero with this module, then check
 what the services rely on: encrypted state without root passwords, AppRole and cert
 auth, dynamic database credentials, Transit, PKI and quotas, the refusals between
-the two services, and that OpenBao's root rotation leaves later applies empty.
+the two services, and that OpenBao's root rotation leaves later applies empty. Then
+turn on the optional Kubernetes Agent roles and custom DNS names on the same install.
 PostgreSQL initializes via the canonical SQL with SCRAM and ephemeral owner
 inputs. OpenTofu uses the same inputs, and diagnostics report only safe fields."""
 import argparse
@@ -26,7 +27,7 @@ MODULE = Path(__file__).resolve().parents[1]
 REPO = MODULE.parents[2]
 # The permesi-test- prefix lets `just test-clean` and `just doctor` find leftovers.
 ID = "permesi-test-e2e-" + uuid.uuid4().hex[:8]
-NET, PG, BAO = ID + "-net", ID + "-pg", ID + "-bao"
+NET, PG, BAO, REVIEW = ID + "-net", ID + "-pg", ID + "-bao", ID + "-review"
 ROOT = secrets.token_hex(24)
 RETIRED_PASSWORD: Final = "change-me"
 RESULTS = []
@@ -310,6 +311,149 @@ def agent_approle(bao, ca, work_root, outputs, tokens, names):
                       bool(wait_for_file(sink, recovered)))
 
 
+# Stands in for the cluster's TokenReview API: it vouches only for the tokens it was given,
+# so a login proves that OpenBao asked, and a token with a made-up signature is refused.
+REVIEWER = r"""
+cr=$(printf '\r'); length=0
+while IFS= read -r line; do
+  line=${line%"$cr"}
+  [ -n "$line" ] || break
+  case "$line" in [Cc]ontent-[Ll]ength:*) length=${line#*: } ;; esac
+done
+body=$(head -c "$length")
+status='{"authenticated":false}'
+while IFS=' ' read -r jwt known; do
+  case "$body" in *"\"$jwt\""*) status=$known ;; esac
+done <<KNOWN
+$KNOWN_TOKENS
+KNOWN
+reply='{"apiVersion":"authentication.k8s.io/v1","kind":"TokenReview","status":'$status'}'
+printf 'HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' "${#reply}" "$reply"
+"""
+
+
+def service_account_jwt(namespace, name, audience):
+    """A synthetic projected token. Only the reviewer decides whether its signature counts."""
+    now = int(time.time())
+    parts = ({"alg": "RS256", "kid": "fixture"},
+             {"iss": "https://kubernetes.default.svc", "aud": [audience], "iat": now, "nbf": now, "exp": now + 3600,
+              "sub": f"system:serviceaccount:{namespace}:{name}",
+              "kubernetes.io": {"namespace": namespace, "serviceaccount": {"name": name, "uid": f"uid-{namespace}-{name}"}}})
+    encoded = [base64.urlsafe_b64encode(json.dumps(p).encode()) for p in parts] + [
+        base64.urlsafe_b64encode(secrets.token_bytes(256))]
+    return b".".join(e.rstrip(b"=") for e in encoded).decode()
+
+
+def kubernetes_and_dns(bao, image, tofu, env, certs, cert_login, work_root):
+    """Turn on the optional roles and custom names; return a DNS name per service."""
+    identities = {"permesi": ("identity", "permesi"), "genesis": ("edge", "permesi-genesis")}
+    names = {"permesi": ["auth.example.test", "permesi.identity.svc"], "genesis": ["genesis.example.test"]}
+    defaults = {"permesi": "auth.permesi.localhost", "genesis": "genesis.permesi.localhost"}
+    # The reviewer vouches for the near misses too, so only the role's binding refuses them.
+    known = {}
+    for svc, (namespace, name) in identities.items():
+        for label, identity in {"exact": (namespace, name, "openbao"),
+                                "another ServiceAccount": (namespace, name + "-x", "openbao"),
+                                "another namespace": (namespace + "-x", name, "openbao"),
+                                "another audience": (namespace, name, "https://kubernetes.default.svc")}.items():
+            known[svc, label] = service_account_jwt(*identity), identity
+    review_env = dict(os.environ, REVIEWER=REVIEWER, KNOWN_TOKENS="\n".join(
+        jwt + " " + json.dumps({"authenticated": True, "audiences": [audience], "user": {
+            "username": f"system:serviceaccount:{namespace}:{name}", "uid": f"uid-{namespace}-{name}",
+            "groups": ["system:serviceaccounts", f"system:serviceaccounts:{namespace}"]}}, separators=(",", ":"))
+        for jwt, (namespace, name, audience) in known.values()))
+    run(["podman", "run", "-d", "--rm", "--name", REVIEW, "--network", NET, "--pull=never", "-e", "REVIEWER", "-e", "KNOWN_TOKENS",
+         "--entrypoint", "sh", image, "-c", 'printf "%s" "$REVIEWER" >/tmp/review.sh; exec nc -lk -p 8400 -e sh /tmp/review.sh'], env=review_env)
+
+    # The operator owns the mount and its cluster settings; the module only adds roles.
+    bao.call("POST", "sys/auth/kubernetes", body={"type": "kubernetes"})
+    _, ca = bao.call("GET", "pki-int/cert/ca")
+    st, _ = bao.call("POST", "auth/kubernetes/config", body={
+        "kubernetes_host": f"http://{REVIEW}:8400", "disable_local_ca_jwt": True,
+        "kubernetes_ca_cert": ca["data"]["certificate"]})
+    check("operator configures the Kubernetes auth mount", st in (200, 204), str(st))
+    before = [bao.call("GET", path)[1].get("data") for path in ("auth/kubernetes/config", "sys/auth/kubernetes/tune")]
+    st, _ = bao.call("GET", "auth/kubernetes/role?list=true")
+    check("default apply created no Kubernetes role", st == 404, str(st))
+
+    for svc, (namespace, name) in identities.items():
+        env[f"TF_VAR_{svc}_kubernetes_agent"] = json.dumps({"namespace": namespace, "service_account": name})
+        env[f"TF_VAR_{svc}_dns_sans"] = json.dumps(names[svc])
+    r = tofu("apply", "-auto-approve", "-input=false")
+    # Two roles and a quota; four PKI and two cert auth roles take the names in place.
+    check("enabling both options adds three resources, updates six and replaces none",
+          r.returncode == 0 and "3 added, 6 changed, 0 destroyed" in r.stdout, f"rc={r.returncode}")
+    if r.returncode:
+        return defaults
+    check("module leaves the Kubernetes mount and its configuration alone", all(before) and before == [
+        bao.call("GET", path)[1].get("data") for path in ("auth/kubernetes/config", "sys/auth/kubernetes/tune")])
+
+    login = lambda role, jwt: bao.call("POST", "auth/kubernetes/login", token=None, body={"role": role, "jwt": jwt})
+    limits = ("token_ttl", "token_max_ttl", "token_period", "token_explicit_max_ttl", "token_num_uses",
+              "token_no_default_policy", "token_policies")
+    for svc, other in (("permesi", "genesis"), ("genesis", "permesi")):
+        namespace, name = identities[svc]
+        role = bao.call("GET", f"auth/kubernetes/role/{svc}-agent")[1].get("data", {})
+        approle = bao.call("GET", f"auth/approle/role/{svc}-agent")[1]["data"]
+        check(f"{svc} Kubernetes role is bound to one ServiceAccount, namespace and audience",
+              (role.get("bound_service_account_names"), role.get("bound_service_account_namespaces"), role.get("audience"))
+              == ([name], [namespace], "openbao"))
+        differing = [k for k in limits if (sorted(role.get(k)) != sorted(approle[k]) if k == "token_policies"
+                                           else role.get(k) != approle[k])]
+        check(f"{svc} Kubernetes role has the policies and token limits of its Agent AppRole", not differing, str(differing))
+        st, granted = login(f"{svc}-agent", known[svc, "exact"][0])
+        auth = granted.get("auth", {})
+        check(f"{svc} ServiceAccount logs in with only its service and runtime PKI policies",
+              st == 200 and sorted(auth["policies"]) == sorted([svc, f"{svc}-agent"])
+              and auth["lease_duration"] == 3600 and auth["renewable"] and auth["token_type"] == "service", str(st))
+        if st == 200:
+            st, _ = bao.call("POST", f"pki-int/issue/{svc}-runtime", token=auth["client_token"], body={"common_name": names[svc][0]})
+            check(f"{svc} Kubernetes login issues the runtime certificate for the custom name", st == 200, str(st))
+            check(f"{svc} Kubernetes login gets its own database credentials and not the {other} ones",
+                  [bao.call("GET", f"database/creds/{x}", token=auth["client_token"])[0] for x in (svc, other)] == [200, 403])
+        refused = {label: jwt for (owner, label), (jwt, _) in known.items() if owner == svc and label != "exact"}
+        refused["the other service's token"] = known[other, "exact"][0]
+        refused["a forged token with the right claims"] = service_account_jwt(namespace, name, "openbao")
+        for label, jwt in refused.items():
+            st, _ = login(f"{svc}-agent", jwt)
+            check(f"{svc} Kubernetes role refuses {label}", st in (400, 403), str(st))
+
+    quota = "sys/quotas/rate-limit/genesis-kubernetes-agent"
+    fields = ("path", "role", "rate", "interval")
+    stored, sibling = (bao.call("GET", path)[1].get("data", {}) for path in (quota, "sys/quotas/rate-limit/genesis-approle-agent"))
+    check("genesis Kubernetes logins have the same quota as its Agent AppRole",
+          stored.get("path") == "auth/kubernetes/" and all(stored.get(k) == sibling.get(k) for k in fields[1:]))
+    # At one request per second the limit shows without a load test, and only for Genesis.
+    limited = {k: stored.get(k) for k in fields}
+    bao.call("POST", quota, body=dict(limited, rate=1))
+    codes = {svc: [login(f"{svc}-agent", "invalid")[0] for _ in range(8)] for svc in identities}
+    check("genesis quota limits Kubernetes logins of its own role only",
+          429 in codes["genesis"] and 429 not in codes["permesi"], str(codes))
+    bao.call("POST", quota, body=limited)
+
+    for svc, other in (("permesi", "genesis"), ("genesis", "permesi")):
+        for kind in ("runtime", "bootstrap"):
+            issue = lambda name: bao.call("POST", f"pki-int/issue/{svc}-{kind}", body={"common_name": name, "ttl": "1h"})
+            issued = [issue(name) for name in names[svc]]
+            check(f"{svc}-{kind} issues every custom name", all(st == 200 for st, _ in issued))
+            first = names[svc][0]
+            denied = [issue(name)[0] for name in (defaults[svc], names[other][0], "x." + first, "*." + first)]
+            check(f"{svc}-{kind} refuses the former, other service's, subdomain and wildcard names", denied == [400] * 4, str(denied))
+        check(f"{svc} cert auth refuses a certificate for the former name", cert_login(f"{svc}-bootstrap", f"{svc}-agent")[0] != 200)
+        for index, (st, cert) in enumerate(issued):
+            if st == 200:
+                key = f"{svc}-custom-{index}"
+                certs[key] = work_root / key
+                certs[key].mkdir()
+                (certs[key] / "cert.pem").write_text(cert["data"]["certificate"])
+                (certs[key] / "key.pem").write_text(cert["data"]["private_key"])
+                check(f"{svc} cert auth accepts {names[svc][index]} for its own role only",
+                      cert_login(key, f"{svc}-agent")[0] == 200 and cert_login(key, f"{other}-agent")[0] != 200)
+    r = tofu("plan", "-input=false", "-detailed-exitcode")
+    check("plan is empty with both options enabled", r.returncode == 0, f"rc={r.returncode}")
+    return {svc: values[0] for svc, values in names.items()}
+
+
 def start_postgres(image: str) -> dict[str, str]:
     """Start the canonical bootstrap with isolated SCRAM inputs; return only owner inputs."""
     admin, permesi, genesis = (secrets.token_hex(32) for _ in range(3))
@@ -552,9 +696,10 @@ def main():
                   st == 200 and psql_login(creds["data"]["username"], creds["data"]["password"], svc) == "accepted")
             check(f"{svc} rotated owner refuses its initial password",
                   psql_login(f"openbao_{svc}", owner_passwords[svc], svc) == "refused")
+        names = kubernetes_and_dns(bao, args.openbao_image, tofu, env, certs, cert_login, work_root)
         agent_approle(bao, ca, work_root, outputs, tokens, names)
     finally:
-        subprocess.run(["podman", "rm", "-f", PG, BAO], capture_output=True)
+        subprocess.run(["podman", "rm", "-f", PG, BAO, REVIEW], capture_output=True)
         subprocess.run(["podman", "network", "rm", NET], capture_output=True)
         shutil.rmtree(work_root, ignore_errors=True)
         failed = [n for n, ok in RESULTS if not ok]

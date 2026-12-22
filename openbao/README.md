@@ -58,6 +58,7 @@ The resources are defined in `openbao/contrib/opentofu/`:
   - Direct roles: `permesi`, `genesis`
   - Agent roles: `permesi-agent`, `genesis-agent`, with service and runtime PKI policies
   - Each Agent role has a dedicated AppRole issuer and a response-wrapped bootstrap policy
+- **Kubernetes auth roles** (optional, off by default): `permesi-agent`, `genesis-agent` on an existing Kubernetes auth mount
 - **Transit (permesi)**: mounted at `transit/permesi`
   - Key: `totp` (type `chacha20-poly1305`)
   - Key: `oidc-signing` (type `rsa-2048`, non-exportable, non-deletable)
@@ -163,9 +164,60 @@ To generate a wrapped SecretID token (example: 5 minute wrap TTL):
 
 Then pass that wrapping token to the service via `*_OPENBAO_WRAPPED_TOKEN`.
 
+## Choosing the Agent's login
+
+- **Kubernetes: Kubernetes auth.** The kubelet provides and rotates the pod's token, so
+  there is no credential to deliver. See [Agent with Kubernetes auth](#agent-with-kubernetes-auth).
+- **VMs: AppRole** with wrapped, single-use SecretIDs. See
+  [Agent AppRole](#agent-approle-with-single-use-secretids). It also runs on Kubernetes, for
+  clusters whose API server OpenBao cannot reach.
+
+Both give the Agent the same policies and token limits.
+
+## Agent with Kubernetes auth
+
+1. As the cluster operator, enable and configure the auth mount. The OpenTofu module does
+   not manage it. OpenBao asks the cluster's TokenReview API about every login, so it needs
+   the API address, its CA and a reviewer identity that may create TokenReviews (typically
+   `system:auth-delegator`). The service pods need no such permission. For an OpenBao outside
+   the cluster:
+
+   ```bash
+   bao auth enable kubernetes
+   bao write auth/kubernetes/config \
+     kubernetes_host="https://kubernetes.example.com:6443" \
+     kubernetes_ca_cert=@/path/to/cluster-ca.pem \
+     token_reviewer_jwt=@/path/to/reviewer-token \
+     disable_local_ca_jwt=true
+   ```
+
+2. Apply the module with `permesi_kubernetes_agent` and `genesis_kubernetes_agent` set to
+   each pod's exact namespace and ServiceAccount, as in the
+   [module guide](contrib/opentofu/README.md#kubernetes-auth-roles-for-the-agent).
+3. Mount a projected `serviceAccountToken` with the audience `openbao` into the Agent
+   container only, and disable the pod's token automount. Configure the Agent's login:
+
+   ```hcl
+   auto_auth {
+     method "kubernetes" {
+       mount_path = "auth/kubernetes"
+       config = {
+         role       = "permesi-agent"
+         token_path = "/var/run/secrets/openbao-token/token"
+       }
+     }
+   }
+   ```
+
+   The Helm chart renders this for `openbao.agent.auth.method=kubernetes`. Set its
+   `openbao.agent.auth.role` to `permesi-agent` or `genesis-agent`.
+
+The Agent reads the token file again for each login, so it follows the kubelet's rotation.
+
 ## Agent AppRole with single-use SecretIDs
 
-The same AppRole flow runs on VMs and Kubernetes. OpenBao authenticates both
+Use this flow on VMs. It also runs on Kubernetes, but prefer
+[Kubernetes auth](#agent-with-kubernetes-auth) there. OpenBao authenticates both
 the workload Agent and its issuer with AppRole. Permesi and Genesis use the
 workload Agent's Unix socket. Each workload Agent role adds its runtime PKI
 policy and caps tokens at four hours. All roles in this flow require a single-use
