@@ -147,5 +147,5 @@ test_support = { workspace = true }
 wiremock = "0.6"
 
 [build-dependencies]
-built = { workspace = true, features = ["git2"] }
+built.workspace = true
 git2.workspace = true

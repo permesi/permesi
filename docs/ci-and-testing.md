@@ -83,8 +83,11 @@ Each pair measures container start/port discovery, PostgreSQL TCP readiness, can
 
 Both `services/permesi` and `services/genesis` share `services/build_identity.rs` in their build scripts to embed the build commit hash into `--version` and `/health`:
 
-- **Precedence:** Explicit `BUILD_GIT_COMMIT_HASH` environment variable → discovered Git commit (via `git2`, requiring no `git` binary inside container builds) → `unknown`.
+- **Precedence:** Explicit `BUILD_GIT_COMMIT_HASH` environment variable → Git commit discovered with the workspace's `git2` dependency → `unknown`. The shared build script generates Git metadata for the services and frontend separately from `built`'s Cargo metadata. Container builds can discover the commit without calling the Git executable.
 - **Cache invalidation:** Build scripts explicitly track `BUILD_GIT_COMMIT_HASH` addition, change, and removal as well as Git `HEAD`, loose/packed refs, and linked worktree markers.
+
+Service TLS configuration passes the process's installed crypto provider to
+`rustls` explicitly, with the services' AWS-LC provider as the default.
 
 Verify build-script invalidation locally (requires Python 3.11+, Git, and an already-fetched Cargo dependency graph):
 

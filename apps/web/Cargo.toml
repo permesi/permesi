@@ -16,6 +16,7 @@ serde_json = { workspace = true }
 
 [build-dependencies]
 built = { workspace = true }
+git2.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 leptos = { version = "0.8", features = ["csr"] }

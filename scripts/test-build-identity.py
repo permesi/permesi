@@ -67,9 +67,8 @@ def prepare(directory):
         )
         (package / "Cargo.toml").write_text(
             f'[package]\nname = "{service}_identity_fixture"\nversion ='
-            ' "0.0.0"\nedition = "2024"\n[build-dependencies]\nbuilt = {'
-            f' version = "{dependencies["built"]["version"]}", features ='
-            ' ["git2"] }\ngit2 = { version ='
+            ' "0.0.0"\nedition = "2024"\n[build-dependencies]\nbuilt ='
+            f' "{dependencies["built"]}"\ngit2 = {{ version ='
             f' "{dependencies["git2"]["version"]}", default-features = false'
             ' }\n'
         )

@@ -206,12 +206,15 @@ fn tls_fixture(hostname: &str) -> Result<(tokio_rustls::TlsAcceptor, Vec<u8>)> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let certificate = rcgen::generate_simple_self_signed(vec![hostname.into()])?;
     let der = certificate.cert.der().to_vec();
-    let config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![certificate.cert.der().clone()],
-            rustls::pki_types::PrivateKeyDer::Pkcs8(certificate.signing_key.serialize_der().into()),
-        )?;
+    let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![certificate.cert.der().clone()],
+        rustls::pki_types::PrivateKeyDer::Pkcs8(certificate.signing_key.serialize_der().into()),
+    )?;
     let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
     Ok((acceptor, der))
 }

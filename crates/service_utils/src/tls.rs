@@ -233,6 +233,7 @@ fn io_error_is_ipv6_unavailable(err: &io::Error) -> bool {
     ) || matches!(err.raw_os_error(), Some(1 | 43 | 47 | 49 | 93 | 97 | 99))
 }
 
+/// Loads server TLS using the installed provider or the services' AWS-LC default.
 fn load_server_config_from(paths: &TlsPaths) -> Result<ServerConfig> {
     let (cert_chain, key) = load_cert_key_pair(paths)?;
 
@@ -250,7 +251,11 @@ fn load_server_config_from(paths: &TlsPaths) -> Result<ServerConfig> {
 
     let _ca = load_root_store(paths.pem_bundle_path())?;
 
-    let mut config = ServerConfig::builder()
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_cert_resolver(resolver);
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
