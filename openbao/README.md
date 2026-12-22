@@ -55,8 +55,9 @@ Copy this token into the "OpenBao token" field at `/console/admin/claim` to beco
 The resources are defined in `openbao/contrib/opentofu/`:
 
 - **AppRole auth**: mounted at `auth/approle`
-  - Roles: `permesi`, `genesis`
-  - Policies: `permesi`, `genesis`
+  - Direct roles: `permesi`, `genesis`
+  - Agent roles: `permesi-agent`, `genesis-agent`, with service and runtime PKI policies
+  - Each Agent role has a dedicated AppRole issuer and a response-wrapped bootstrap policy
 - **Transit (permesi)**: mounted at `transit/permesi`
   - Key: `totp` (type `chacha20-poly1305`)
   - Key: `oidc-signing` (type `rsa-2048`, non-exportable, non-deletable)
@@ -153,7 +154,7 @@ the dev root token), use:
 - Create a new `genesis` SecretID:
   - `BAO_ADDR=http://127.0.0.1:8200 BAO_TOKEN=dev-root bao write -field=secret_id -f auth/${OPENBAO_APPROLE_MOUNT}/role/genesis/secret-id`
 
-### Wrapped SecretID (optional)
+### Wrapped SecretID for direct service login
 
 Both services support passing a wrapped token instead of a raw SecretID.
 To generate a wrapped SecretID token (example: 5 minute wrap TTL):
@@ -161,6 +162,114 @@ To generate a wrapped SecretID token (example: 5 minute wrap TTL):
 - `BAO_ADDR=http://127.0.0.1:8200 BAO_TOKEN=dev-root bao write -wrap-ttl=5m -field=wrapping_token -f auth/${OPENBAO_APPROLE_MOUNT}/role/permesi/secret-id`
 
 Then pass that wrapping token to the service via `*_OPENBAO_WRAPPED_TOKEN`.
+
+## Agent AppRole with single-use SecretIDs
+
+The same AppRole flow runs on VMs and Kubernetes. OpenBao authenticates both
+the workload Agent and its issuer with AppRole. Permesi and Genesis use the
+workload Agent's Unix socket. Each workload Agent role adds its runtime PKI
+policy and caps tokens at four hours. All roles in this flow require a single-use
+SecretID with a one-hour TTL.
+
+1. Apply [the OpenTofu module](contrib/opentofu/README.md). Supply the Agent's RoleID
+   from `permesi_agent_role_id` or `genesis_agent_role_id`. Supply the issuer's
+   RoleID to its own OpenBao Agent from `auth/approle/role/<service>-agent-secret-id-issuer/role-id`.
+   A provisioning administrator reads these values. Use verified HTTPS for both Agents
+   and the issuer.
+2. Bootstrap the issuer's Agent using an operator credential assigned
+   `<service>-agent-secret-id-issuer-bootstrap`. Write the wrapping token directly
+   into a private memory directory. For Permesi, mint it with
+   `bao write -wrap-ttl=10m -field=wrapping_token -f auth/approle/role/permesi-agent-secret-id-issuer/secret-id`,
+   with stdout redirected to the issuer's staged file. Use mode `0600` and rename
+   the staged file into place before starting the issuer's Agent. Configure its
+   AppRole method as below, using the issuer's RoleID, private wrapper file and
+   exact issuer creation path. Give it a file sink with mode `0600` in that
+   private directory. Its token has a one-hour renewal period and a hard 24-hour cap. Arrange
+   fresh wrapped bootstrap delivery and recreate the issuer's Agent before that
+   cap, and after loss of that Agent. Each running issuer Agent needs its own
+   bootstrap wrapper.
+3. Run the [issuer helper](../scripts/openbao-agent-secret-id-issuer.py) under a
+   deployment identity with access to the private sink file. Pass
+   `--service permesi` (or `genesis`), `--openbao-url https://openbao.example.com:8200`,
+   `--ca-file /path/to/openbao-ca.pem` when using private trust, `--token-file`
+   pointing to the issuer's sink, and `--directory` pointing to the workload
+   Agent's private delivery volume. The helper reads the current issuer token
+   for each mint request. It publishes `wrapped` by atomic rename, checks for
+   consumption every five seconds through OpenBao's wrapping lookup, and refreshes
+   unread wrappers after eight minutes. Wrappers expire
+   after ten minutes. Run one helper and delivery directory per replica. This
+   supplies the wrapper on first start, after an Agent restart, and during
+   reauthentication at the four-hour cap. Application
+   restarts and normal token renewals use the existing Agent token.
+4. Configure the workload Agent. Keep the listener, auto-authenticated API proxy
+   and TLS templates from the [PKI guide](contrib/opentofu/README.md#4-pki-bootstrap-and-openbao-agent-cert-auth).
+   Replace its auth method with the following. For Genesis, use its RoleID and
+   `auth/approle/role/genesis-agent/secret-id`.
+
+   ```hcl
+   auto_auth {
+     method "approle" {
+       mount_path  = "auth/approle"
+       exit_on_err = true
+       config = {
+         role_id_file_path                   = "/var/run/secrets/openbao-approle/role-id"
+         secret_id_file_path                 = "/var/run/openbao-secret-id/wrapped"
+         remove_secret_id_file_after_reading = false
+         secret_id_response_wrapping_path    = "auth/approle/role/permesi-agent/secret-id"
+       }
+     }
+   }
+   ```
+
+### Delivery on a VM and on Kubernetes
+
+- On a VM, supervise the two Agents and the issuer separately, for example with
+  systemd. Give each workload Agent a distinct directory on `/run` or another
+  tmpfs. Set its owner to the issuer, group to the workload Agent's dedicated
+  group and mode to `2750`. The setgid bit gives new files that group and the
+  Agent reads the mode-`0640` wrapper. The directory must survive issuer restarts
+  and stops. Create it through `tmpfiles.d`, or set `RuntimeDirectoryPreserve=yes`
+  if the issuer's systemd unit owns it. Remove the directory only after the
+  workload Agent has stopped.
+  Start the workload Agent after the first wrapper arrives. Use a separate
+  private directory for the issuer's bootstrap credentials and token sink.
+- On Kubernetes, use a per-pod `emptyDir` with `medium: Memory` at
+  `/var/run/openbao-secret-id`. Mount it writable in the trusted delivery
+  component and read-only in the workload Agent. Set the same directory
+  ownership and permissions as on a VM. Keep
+  the issuer's token file in a separate credential volume mounted only in the
+  issuer compartment. The platform adapter binds the delivery instance and its
+  service-specific issuer credential to the intended Pod UID. With a colocated
+  delivery component, the trusted deployment controller does this through pod
+  admission and volume placement. With a remote issuer, the adapter must verify
+  the workload identity and Pod UID before transferring a wrapper over an
+  authenticated channel. Namespace and pod names supplied by callers are
+  insufficient. OpenBao receives AppRole authentication in either layout.
+  The managed chart integration is tracked in
+  [permesi-helm#46](https://github.com/permesi/permesi-helm/issues/46).
+
+Keep both the delivery volume and issuer credentials out of the application
+container. The issuer policy grants only wrapped issuance for its own workload
+role, plus renewal of the issuer's own token through a separate policy. A
+wrapping token is a bearer credential. OpenBao enforces wrapping for the mint
+request, and the issuer and delivery component must protect the returned token
+until the named Agent reads it. Never store a raw SecretID in Helm values, a
+Kubernetes Secret, environment variables, logs or command arguments.
+
+Transient connection, rate-limit and server errors trigger logged issuer retries
+with backoff up to one minute. Supervise the issuer for credential or filesystem
+failures that require intervention. Monitor issuer failures and Agent auto-auth
+errors. OpenBao counts
+AppRole login failures across every replica sharing a RoleID. Five failed logins
+with a spent SecretID lock the entire role for 15 minutes under the defaults.
+Keep the user lockout enabled. Preserve `remove_secret_id_file_after_reading = false`
+and leave the last wrapper in the file until its atomic replacement. If delivery
+stops, a running Agent finds the consumed wrapper and fails wrapping lookup
+before trying a cached SecretID. The file must stay readable for the Agent's
+lifetime. If it disappears or becomes unreadable, OpenBao Agent can fall back to
+its cached SecretID. An expired or wrong-path wrapper also fails before login,
+and `exit_on_err = true` ends that Agent process on the first failure.
+Use restart backoff and wait for fresh delivery before restarting the Agent.
 
 ## Configuration knobs
 

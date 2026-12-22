@@ -4,7 +4,8 @@ This OpenTofu module provides a production-ready configuration for OpenBao to su
 
 ## Features
 
-- **AppRole**: Configures roles for both `permesi` and `genesis`.
+- **AppRole**: Configures direct login roles, runtime PKI Agent roles, and dedicated
+  wrapped-SecretID issuers for both services. See the [Agent AppRole guide](../../README.md#agent-approle-with-single-use-secretids).
 - **Transit**: Sets up the TOTP protection key (`totp`) and admission token signing key (`genesis-signing`).
 - **KV Store**: Generates and stores the persistent OPAQUE seed and MFA recovery pepper under `secret/permesi/config`.
 - **Database Engine**: Configures dynamic Postgres credentials for both services, including lease renewals that extend the Postgres role expiration and the statements OpenBao uses to rotate its root database credentials. OpenBao does not rotate them on a schedule (that is a Vault Enterprise feature): run `bao write -f database/rotate-root/permesi` and `.../genesis` once after the first apply, so only OpenBao knows the passwords, and again on your own schedule. The root passwords are write-only attributes from ephemeral variables, so they never reach the state or a saved plan.
@@ -53,7 +54,11 @@ The first apply also moves the root passwords to write-only attributes. OpenBao 
 2. **Configure Variables**:
    You can provide required variables in two ways. Both examples below are generic, and neither is a step in the guarded production apply. That apply follows [SETUP.md](../../../SETUP.md#running-opentofu) directly and may pre-export only the nonsecret `TF_VAR_pki_*` inputs it allows:
 
-   This module is security-sensitive. In production, keep OpenBao TLS verification enabled, use Postgres TLS (`database_sslmode = "verify-full"` or `"verify-ca"`) and ensure OpenBao trusts the database CA. For service authentication, AppRole SecretIDs are single-use with a 1-hour TTL (`secret_id_num_uses = 1`, `secret_id_ttl = 3600` in `approle.tf`), so ensure your automation can mint fresh SecretIDs (or tune `approle.tf` to match your rotation process).
+   In production, keep OpenBao TLS verification enabled, use Postgres TLS
+   (`database_sslmode = "verify-full"` or `"verify-ca"`) and ensure OpenBao trusts the
+   database CA. AppRole SecretIDs are single-use with a one-hour TTL
+   (`secret_id_num_uses = 1`, `secret_id_ttl = 3600` in `approle.tf`). Arrange
+   fresh delivery for each authentication.
 
    For PKI, set the issuing/CRL URLs to routable endpoints served by OpenBao. The defaults in `variables.tf` and `terraform.tfvars.example` are placeholders (`*.example.invalid`) and must be overridden for real deployments. The PKI hierarchy uses ECDSA P-256 by default to keep interoperability strong with HAProxy and Cloudflare. If you want to move to Ed25519 later, update the PKI key parameters in `openbao/contrib/opentofu/pki.tf` only after confirming downstream compatibility.
 
@@ -389,9 +394,9 @@ For `smtp`, feed the same stdin form from your secret manager's output, or from 
 A KV v2 write replaces the whole record, so every key you keep must be sent again. Carry the current ring forward through a pipe, never a terminal or a file in the checkout, and write with `-cas` set to the record's current version, the compare and set `scripts/admission-authority` uses, so an edit that raced yours fails. KV v2 also keeps earlier versions of the record, which still hold older key material, so apply your mount's version retention to match. To change the relay login, replace `smtp` the same way and restart the replicas.
 
 ## Tests
-`just openbao-tofu-test` runs `tofu fmt -check`, `tofu validate` and the plan-time assertions in `tests/pki.tftest.hcl`: PKI and cert-auth wiring, verified database TLS by default, write-only root passwords and the stored form of the auth quota paths. The test mocks both providers and initializes without a backend, so it needs no OpenBao server, token or state key; CI runs the same checks in the OpenTofu Module job.
+`just openbao-tofu-test` runs `tofu fmt -check`, `tofu validate` and the plan-time assertions in `tests/pki.tftest.hcl`. It checks PKI and cert-auth wiring, Agent and issuer AppRole limits, verified database TLS by default, write-only root passwords and the stored form of the auth quota paths. It mocks both providers and initializes without an OpenBao server, token or state key. CI runs the same checks in the OpenTofu Module job.
 
-`just openbao-tofu-test-live` runs `tests/live_quotas.py` and `tests/live_provision.py` against throwaway Podman containers, never the dev stack. The second provisions OpenBao (with TLS) and PostgreSQL (with password authentication) from zero. It checks that the state and a saved plan are encrypted, that the state holds no root password and cannot be read without a token, and that the next plan is empty. It then checks, for each service, AppRole login, the configuration secret, dynamic database credentials, its Transit keys, its runtime and bootstrap PKI roles and cert-auth login, and that the other service's credentials, keys, names and cert-auth role, as well as the OpenTofu state key, are refused. It ends by letting OpenBao rotate both root passwords and checking that a further plan and apply change nothing.
+`just openbao-tofu-test-live` runs `tests/live_quotas.py` and `tests/live_provision.py` against throwaway Podman containers. The second provisions OpenBao with TLS and PostgreSQL with password authentication from zero. It checks encryption of state and plans, absence of root passwords in state, service policy isolation, and that a plan and apply after database root password rotation have no changes. It also runs the local `bao` Agent and issuer helper to verify wrapped login, runtime PKI, Agent restart, renewal and reauthentication at the token cap. Five Agents sharing a role must fail before login when delivery is offline at the cap. A fresh wrapper must still log in afterward. Use the `bao` version pinned for the deployment.
 
 ### OIDC public signing-key lifecycle
 
@@ -450,7 +455,7 @@ and source IP. Restrict edge egress and size the rate times both counts against
 the shared service budget. Keep management and core reads on a separately
 budgeted path. Existing isolated endpoints require equivalent constraints.
 
-The fresh-bootstrap regression applies the six Genesis quotas and their
+The fresh-bootstrap regression applies the seven Genesis quotas and their
 prerequisites to an empty disposable OpenBao. It verifies the stored paths,
 auth roles, rate and interval. `just openbao-tofu-test-live` runs it with the
 pinned OpenBao image by digest, using Podman and OpenTofu. Intermediate signing depends on

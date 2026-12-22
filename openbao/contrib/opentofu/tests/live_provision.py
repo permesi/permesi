@@ -6,6 +6,7 @@ PostgreSQL initializes via the canonical SQL with SCRAM and ephemeral owner
 inputs. OpenTofu uses the same inputs, and diagnostics report only safe fields."""
 import argparse
 import base64
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -44,10 +45,13 @@ class Bao:
     def __init__(self, addr, ca):
         self.addr, self.ctx = addr, ssl.create_default_context(cafile=ca)
 
-    def call(self, method, path, token=ROOT, body=None, ctx=None):
+    def call(self, method, path, token=ROOT, body=None, ctx=None, wrap=None):
+        headers = {"X-Vault-Token": token} if token else {}
+        if wrap:
+            headers["X-Vault-Wrap-TTL"] = wrap
         req = Request(self.addr + "/v1/" + path, method=method,
                       data=None if body is None else json.dumps(body).encode(),
-                      headers={"X-Vault-Token": token} if token else {})
+                      headers=headers)
         try:
             with urlopen(req, timeout=10, context=ctx or self.ctx) as r:
                 raw = r.read()
@@ -69,6 +73,241 @@ def psql_login(user: str, password: str, db: str) -> Literal["accepted", "refuse
     if r.returncode == 2 and "password authentication failed" in r.stderr:
         return "refused"
     return "unavailable"
+
+
+def issuer_login(bao, ca, work_root, service, other):
+    """Bootstrap the issuer via its own AppRole and verify its server-enforced boundary."""
+    role = f"{service}-agent-secret-id-issuer"
+    path = f"auth/approle/role/{role}/secret-id"
+    _, bootstrap = bao.call("POST", "auth/token/create-orphan", body={
+        "policies": [f"{role}-bootstrap"], "no_default_policy": True, "ttl": "10m",
+    })
+    bootstrap_token = bootstrap["auth"]["client_token"]
+    agent_path = f"auth/approle/role/{service}-agent/secret-id"
+    check(f"{service} bootstrap operator can only make wrapped issuer SecretIDs",
+          bao.call("POST", path, token=bootstrap_token)[0] == 403
+          and bao.call("POST", agent_path, token=bootstrap_token, wrap="1m")[0] == 403)
+    _, wrapped = bao.call("POST", path, token=bootstrap_token, wrap="10m")
+    _, role_id = bao.call("GET", f"auth/approle/role/{role}/role-id")
+
+    directory = work_root / role
+    command = agent_command(bao, ca, directory, role_id["data"]["role_id"], path)
+    (directory / "wrapped").write_text(wrapped["wrap_info"]["token"])
+    with process(command) as issuer_agent:
+        token = wait_for_file(directory / "agent-token", issuer_agent)
+        check(f"{service} issuer Agent bootstraps from its own AppRole", bool(token))
+    status, lookup = bao.call("POST", "auth/token/lookup", body={"token": token})
+    check(f"{service} issuer AppRole has only issuance and self-renewal policies",
+          status == 200 and set(lookup["data"]["policies"]) == {role, "agent-secret-id-issuer-renew"})
+
+    check(f"{service} issuer refuses unwrapped, excessive TTL and parameterized requests",
+          all(bao.call("POST", agent_path, token=token, wrap=wrap, body=body)[0] == 403
+              for wrap, body in ((None, None), ("11m", None), ("1m", {"num_uses": 0}))))
+    denied = (f"auth/approle/role/{other}-agent/secret-id", path, f"auth/approle/role/{service}/secret-id")
+    check(f"{service} issuer cannot mint for the other Agent, itself or direct login",
+          all(bao.call("POST", denied_path, token=token, wrap="1m")[0] == 403 for denied_path in denied))
+    reads = (f"database/creds/{service}", "secret/permesi/data/config")
+    check(f"{service} issuer cannot obtain service secrets or issue runtime certificates",
+          all(bao.call("GET", resource, token=token)[0] == 403 for resource in reads)
+          and bao.call("POST", f"pki-int/issue/{service}-runtime", token=token)[0] == 403)
+    check(f"{service} issuer can renew its own token",
+          bao.call("POST", "auth/token/renew-self", token=token)[0] == 200)
+    return token
+
+
+@contextmanager
+def process(command):
+    """Reap each local fixture process even when readiness or an assertion fails."""
+    child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.PIPE, text=True,
+                             env={k: v for k, v in os.environ.items() if not k.startswith(("VAULT_", "BAO_"))})
+    try:
+        yield child
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        child.stderr.close()
+
+
+def wait_for_file(path, child, previous="", seconds=15):
+    """Wait for the issuer or Agent to write a fresh fixture credential."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and child.poll() is None:
+        try:
+            value = path.read_text().strip()
+        except FileNotFoundError:
+            value = ""
+        if value and value != previous:
+            return value
+        time.sleep(.1)
+    return ""
+
+
+def wait_for_wrapper(bao, path, issuer):
+    """Wait for a published wrapper that OpenBao still recognizes."""
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        wrapper = wait_for_file(path, issuer, seconds=1)
+        if wrapper and bao.call("GET", "sys/wrapping/lookup", token=wrapper)[0] == 200:
+            return True
+        time.sleep(.1)
+    return False
+
+
+def agent_command(bao, ca, directory, role_id, creation_path):
+    """Configure a fixture Agent and private sink using the documented wrapping contract."""
+    directory.mkdir(mode=0o700)
+    (directory / "role-id").write_text(role_id)
+    agent_config = directory / "agent.hcl"
+    agent_config.write_text(f"""
+vault {{
+  address = "{bao.addr}"
+  ca_cert = "{ca}"
+}}
+auto_auth {{
+  method "approle" {{
+    mount_path = "auth/approle"
+    exit_on_err = true
+    config = {{
+      role_id_file_path = "{directory / 'role-id'}"
+      secret_id_file_path = "{directory / 'wrapped'}"
+      remove_secret_id_file_after_reading = false
+      secret_id_response_wrapping_path = "{creation_path}"
+    }}
+  }}
+  sink "file" {{
+    config = {{ path = "{directory / 'agent-token'}", mode = 0600 }}
+  }}
+}}
+""")
+    return ["bao", "agent", f"-config={agent_config}"]
+
+
+def check_issuer_outage(bao, ca, work_root, role_id, path, issuer_token):
+    """Verify five replicas on one RoleID fail before login while delivery is offline."""
+    with ExitStack() as fleet:
+        replicas = []
+        for index in range(5):
+            directory = work_root / f"outage-replica-{index}"
+            command = agent_command(bao, ca, directory, role_id, path)
+            _, pending = bao.call("POST", path, token=issuer_token, wrap="1m")
+            (directory / "wrapped").write_text(pending["wrap_info"]["token"])
+            child = fleet.enter_context(process(command))
+            replicas.append((directory / "agent-token", child))
+        started = [bool(wait_for_file(sink, child)) for sink, child in replicas]
+        check("five Permesi Agents authenticate before delivery stops", all(started))
+        errors = [child.communicate(timeout=35)[1] for _, child in replicas]
+        check("all five running Agents exit before AppRole login when only spent wrappers remain",
+              all(child.returncode != 0 and "error looking up wrapped secret ID" in diagnostic
+                  and "auth/approle/login" not in diagnostic
+                  for (_, child), diagnostic in zip(replicas, errors, strict=True)))
+
+
+def agent_approle(bao, ca, work_root, outputs, tokens, names):
+    """Exercise a real Agent, issuer, token renewal and failure handling against the applied module."""
+    paths = [f"auth/approle/role/{role}/{endpoint}" for role in (
+        "permesi", "genesis", "permesi-agent", "genesis-agent",
+        "permesi-agent-secret-id-issuer", "genesis-agent-secret-id-issuer")
+        for endpoint in ("secret-id", "custom-secret-id")]
+
+    def check_no_mint(label, token):
+        check(f"{label} cannot mint any SecretID",
+              all(bao.call("POST", path, token=token, wrap="1m")[0] == 403 for path in paths))
+
+    for service, other in (("permesi", "genesis"), ("genesis", "permesi")):
+        issuer_token = issuer_login(bao, ca, work_root, service, other)
+        check_no_mint(service, tokens[service])
+        agent_path = f"auth/approle/role/{service}-agent"
+        _, role = bao.call("GET", agent_path)
+        cfg = role["data"]
+        check(f"{service} Agent has single-use, one-hour SecretIDs and a four-hour non-periodic token cap",
+              cfg["bind_secret_id"] and cfg["secret_id_num_uses"] == 1 and cfg["secret_id_ttl"] == 3600
+              and cfg["token_max_ttl"] == 14400 and cfg["token_period"] == 0)
+        directory = work_root / f"{service}-agent"
+        wrapped = directory / "wrapped"
+        sink = directory / "agent-token"
+        role_id = outputs[f"{service}_agent_role_id"]["value"]
+        agent = agent_command(bao, ca, directory, role_id, f"{agent_path}/secret-id")
+        issuer_file = work_root / f"{service}-agent-secret-id-issuer" / "agent-token"
+        issuer = [sys.executable, "-I", str(REPO / "scripts/openbao-agent-secret-id-issuer.py"),
+                  "--service", service, "--openbao-url", bao.addr, "--ca-file", str(ca),
+                  "--token-file", str(issuer_file), "--directory", str(directory)]
+        # Shorten just this disposable role after verifying the production values and no-op applies.
+        if service == "permesi":
+            status, _ = bao.call("POST", agent_path, body={"token_ttl": 5, "token_max_ttl": 15})
+            check("shortened the disposable Permesi Agent token TTL for reauthentication", status == 204)
+        with process(issuer) as delivery:
+            initial = wait_for_file(wrapped, delivery)
+            check(f"{service} issuer publishes a group-readable wrapper", bool(initial) and
+                  wrapped.stat().st_mode & 0o777 == 0o640)
+            if not initial:
+                continue
+            with process(agent) as running:
+                started_at = time.monotonic()
+                token = wait_for_file(sink, running)
+                check(f"{service} Agent consumes the wrapper and authenticates", bool(token))
+                if not token:
+                    continue
+                st, lookup = bao.call("GET", "auth/token/lookup-self", token=token)
+                check(f"{service} Agent token has only its service and runtime PKI policies",
+                      st == 200 and set(lookup["data"]["policies"]) == {service, f"{service}-agent"})
+                check_no_mint(f"{service} Agent", token)
+                st, _ = bao.call("POST", f"pki-int/issue/{service}-runtime", token=token,
+                                 body={"common_name": names[service]})
+                check(f"{service} Agent can issue its runtime certificate and read the CA chain",
+                      st == 200 and bao.call("GET", "pki-int/cert/ca_chain", token=token)[0] == 200)
+                if service == "permesi":
+                    time.sleep(max(0, started_at + 7 - time.monotonic()))
+                    check("Permesi Agent renews its original token past the initial TTL",
+                          sink.read_text().strip() == token and bao.call("GET", "auth/token/lookup-self", token=token)[0] == 200)
+                    renewed = wait_for_file(sink, running, token, seconds=35)
+                    check("Permesi Agent reauthenticates with a fresh wrapper at max TTL", bool(renewed))
+            sink.unlink(missing_ok=True)
+            check(f"{service} issuer replenishes the wrapper before Agent restart",
+                  wait_for_wrapper(bao, wrapped, delivery))
+            with process(agent) as restarted:
+                check(f"{service} restarted Agent logs in with a new token",
+                      bool(wait_for_file(sink, restarted)))
+
+        if service == "permesi":
+            check_issuer_outage(bao, ca, work_root, role_id, f"{agent_path}/secret-id", issuer_token)
+
+        # Make at least five starts with unusable wrappers, plus a start without a file.
+        # A fresh wrapper must still work at the default five-failure lockout threshold.
+        wrong_path = f"auth/approle/role/{other}-agent/secret-id"
+        _, wrong = bao.call("POST", wrong_path, wrap="1m")
+        _, expired = bao.call("POST", f"{agent_path}/secret-id", token=issuer_token, wrap="1s")
+        _, intercepted = bao.call("POST", f"{agent_path}/secret-id", token=issuer_token, wrap="1m")
+        stolen = intercepted["wrap_info"]["token"]
+        st, _ = bao.call("POST", "sys/wrapping/unwrap", token=stolen)
+        check(f"{service} interception fixture consumes the wrapper before the Agent can read it", st == 200)
+        time.sleep(1.25)
+        bad_wrappers = (("spent", initial), ("expired", expired["wrap_info"]["token"]),
+                        ("intercepted", stolen), ("wrong-path", wrong["wrap_info"]["token"]),
+                        ("replayed", initial), ("missing", None))
+        for kind, bad in bad_wrappers:
+            if bad is None:
+                wrapped.unlink(missing_ok=True)
+            else:
+                wrapped.write_text(bad)
+            with process(agent) as rejected:
+                _, diagnostic = rejected.communicate(timeout=12)
+                reason = {"wrong-path": "unable to validate wrapping token creation path",
+                          "missing": "no known secret ID"}.get(kind, "error looking up wrapped secret ID")
+                check(f"{service} Agent exits visibly for {kind} wrapper input",
+                      rejected.returncode != 0 and reason in diagnostic and (bad is None or bad not in diagnostic))
+
+        sink.unlink(missing_ok=True)
+        with process(issuer) as delivery:
+            check(f"{service} issuer recovers after restart", bool(wait_for_file(wrapped, delivery)))
+            with process(agent) as recovered:
+                check(f"{service} role still accepts a fresh wrapped SecretID after all failed starts",
+                      bool(wait_for_file(sink, recovered)))
 
 
 def start_postgres(image: str) -> dict[str, str]:
@@ -313,6 +552,7 @@ def main():
                   st == 200 and psql_login(creds["data"]["username"], creds["data"]["password"], svc) == "accepted")
             check(f"{svc} rotated owner refuses its initial password",
                   psql_login(f"openbao_{svc}", owner_passwords[svc], svc) == "refused")
+        agent_approle(bao, ca, work_root, outputs, tokens, names)
     finally:
         subprocess.run(["podman", "rm", "-f", PG, BAO], capture_output=True)
         subprocess.run(["podman", "network", "rm", NET], capture_output=True)

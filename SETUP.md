@@ -470,14 +470,14 @@ named here are the ones a hand-made equivalent most easily gets wrong.
   and DNS SAN with the bootstrap certificate, so one that also allowed client
   authentication could be presented to cert auth to obtain the service's OpenBao
   token. Only the `*-bootstrap` roles issue client certificates.
-- **AppRole** (`approle.tf`), for services that log in without an Agent: each role has
-  `token_no_default_policy=true`, `secret_id_num_uses=1` and `secret_id_ttl=3600`, so
-  a SecretID works once and expires within the hour.
+- **AppRole** (`approle.tf`), with roles for direct service login, separate roles for
+  Agents with runtime PKI access, and dedicated issuers. Each role has
+  `token_no_default_policy=true`, `secret_id_num_uses=1` and `secret_id_ttl=3600`.
 - **Database engine** (`databases.tf`): the connections, and the roles whose creation
   statements grant each dynamic user only its service's runtime role (section 3).
-- **Rate-limit quotas** (`quotas.tf`): six `genesis-*` quotas on the Genesis edge
+- **Rate-limit quotas** (`quotas.tf`): seven `genesis-*` quotas on the Genesis edge
   paths: signing, database credentials, the runtime PKI role its Agent issues from,
-  the bootstrap PKI role an operator issues from, and its two login roles. The
+  the bootstrap PKI role an operator issues from, and its three login roles. The
   quotas limit those paths; they grant nothing. Neither Genesis nor its Agent may
   issue bootstrap certificates.
 
@@ -486,6 +486,16 @@ named here are the ones a hand-made equivalent most easily gets wrong.
 ## 5. Service Configuration
 
 Both services are configured via environment variables.
+
+### Agent AppRole on VMs and Kubernetes
+
+Deploy one wrapped SecretID delivery stream per Agent into a private memory
+volume. On a VM, supervise delivery and the Agent as separate processes. On
+Kubernetes, use a memory-backed per-pod volume shared by the Agent and the
+operator-supplied delivery component. OpenBao authenticates the Agents and the
+issuer with AppRole on both platforms. Configure the application with its
+Agent's Unix socket. Follow the [Agent AppRole guide](openbao/README.md#agent-approle-with-single-use-secretids)
+for role selection, issuer bootstrap, Agent configuration and recovery.
 
 ### Common OpenBao Variables
 Each service reads its own copy of these, prefixed with `PERMESI_` or `GENESIS_` (for example `PERMESI_OPENBAO_URL`). Unprefixed names are not read.

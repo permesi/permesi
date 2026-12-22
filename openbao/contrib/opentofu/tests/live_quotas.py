@@ -63,7 +63,8 @@ def main():
             expected = {"signing": ("transit/genesis/sign/genesis-signing", ""),
                         "credentials": ("database/creds/genesis", ""), "pki": ("pki-int/issue/genesis-runtime", ""),
                         "bootstrap": ("pki-int/issue/genesis-bootstrap", ""), "cert": ("auth/cert", "genesis-agent"),
-                        "approle": ("auth/approle", "genesis")}
+                        "approle": ("auth/approle", "genesis"),
+                        "approle-agent": ("auth/approle", "genesis-agent")}
             for key, (path, role) in expected.items():
                 query = Request(env["VAULT_ADDR"] + "/v1/sys/quotas/rate-limit/genesis-" + key,
                                 headers={"X-Vault-Token": token})

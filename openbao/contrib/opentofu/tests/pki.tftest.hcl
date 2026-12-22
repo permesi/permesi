@@ -22,7 +22,7 @@ run "pki_roles_and_cert_auth" {
   }
 
   assert {
-    condition     = alltrue([for k in ["cert", "approle"] : endswith(vault_quota_rate_limit.genesis[k].path, "/")])
+    condition     = alltrue([for k in ["cert", "approle", "approle-agent"] : endswith(vault_quota_rate_limit.genesis[k].path, "/")])
     error_message = "Auth quota paths must match the trailing slash OpenBao stores, or every apply replaces them."
   }
 
@@ -79,5 +79,53 @@ run "pki_roles_and_cert_auth" {
   assert {
     condition     = contains(vault_cert_auth_backend_role.genesis_agent.token_policies, "genesis-agent") && contains(vault_cert_auth_backend_role.genesis_agent.token_policies, "genesis")
     error_message = "Genesis cert-auth role must use the genesis-agent and genesis policies."
+  }
+}
+
+run "agent_approle_roles_and_issuers" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for service, role in {
+        permesi = vault_approle_auth_backend_role.permesi_agent
+        genesis = vault_approle_auth_backend_role.genesis_agent
+        } : (
+        role.role_name == "${service}-agent" &&
+        toset(role.token_policies) == toset([service, "${service}-agent"]) &&
+        role.token_no_default_policy && role.bind_secret_id &&
+        role.secret_id_num_uses == 1 && role.secret_id_ttl == 3600 &&
+        role.token_ttl == 3600 && role.token_max_ttl == 14400 && role.token_period == 0
+      )
+    ])
+    error_message = "Agent AppRoles must have only the service and PKI policies, single-use one-hour SecretIDs and a four-hour non-periodic token cap."
+  }
+
+  assert {
+    condition     = vault_quota_rate_limit.genesis["approle-agent"].role == "genesis-agent"
+    error_message = "Genesis Agent AppRole logins need their own quota."
+  }
+
+  assert {
+    condition = alltrue([
+      for service, issuer in vault_policy.agent_secret_id_issuer :
+      issuer.name == "${service}-agent-secret-id-issuer" &&
+      strcontains(issuer.policy, "auth/approle/role/${service}-agent/secret-id") &&
+      strcontains(issuer.policy, "min_wrapping_ttl") &&
+      strcontains(issuer.policy, "max_wrapping_ttl")
+    ]) && toset(keys(vault_policy.agent_secret_id_issuer)) == toset(["permesi", "genesis"])
+    error_message = "Each Agent AppRole needs its own bounded response-wrapping issuer policy."
+  }
+
+  assert {
+    condition = alltrue([
+      for service, role in vault_approle_auth_backend_role.agent_secret_id_issuer :
+      role.role_name == "${service}-agent-secret-id-issuer" &&
+      toset(role.token_policies) == toset(["${service}-agent-secret-id-issuer", "agent-secret-id-issuer-renew"]) &&
+      role.token_no_default_policy && role.bind_secret_id &&
+      role.secret_id_num_uses == 1 && role.secret_id_ttl == 3600 &&
+      role.token_period == 3600 && role.token_explicit_max_ttl == 86400
+    ])
+    error_message = "Issuer AppRoles need isolated issuance and renewal, single-use SecretIDs and a hard one-day token cap."
   }
 }
