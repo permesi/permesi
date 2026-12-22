@@ -4,7 +4,7 @@
 # contain dist-bin/genesis, a static x86_64-unknown-linux-musl release binary.
 
 # Stage 1: grab CA certs from Alpine (for TLS).
-FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS certs
+FROM docker.io/library/alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS certs
 RUN apk add --no-cache ca-certificates
 
 # Stage 2: ultra-small runtime (scratch + prebuilt binary + certs).
