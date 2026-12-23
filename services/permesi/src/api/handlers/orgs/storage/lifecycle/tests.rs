@@ -29,6 +29,7 @@ async fn organization_deletion_lock_rejects_a_reused_slug_with_stale_context() -
         .context("original tenant context")?;
     update_org_record(
         &db.pool,
+        owner,
         &original,
         None,
         Some("renamed"),

@@ -54,6 +54,14 @@ clients, PostgreSQL serialization guarantees that creation wins and deletion ret
 409, or deletion wins and creation returns 404. Scope creation also rejects a deletion
 that wins first; a scope created before deletion remains retained metadata and does
 not prevent application deletion.
+
+Creation, organization edits and OAuth client/scope management check the caller's authority
+before opening a transaction, then check it again inside. That transaction share-locks
+the active user, membership and role rows through commit, as deletion and client secret
+operations do. If a demotion, suspension or account disablement commits first, a request
+already in progress returns 404 and changes nothing. Tenant writers lock the organization
+before these rows; writers to an existing OAuth client lock that client first.
+
 This works across independent replicas without local state. The coordination is in
 the API storage layer; arbitrary administrative SQL is not a supported lifecycle API.
 
@@ -137,7 +145,8 @@ OAuth authorization requests/codes and tenant lifecycle coordination remain Post
 ## Testing and scope limits
 
 PostgreSQL regressions cover both queue orders for child/client creation against
-deletion, post-wait membership/role/user revalidation, resolved organization UUID
+deletion, post-wait membership/role/user revalidation for deletion, creation and
+management edits, refusals on other replicas after a role change, resolved organization UUID
 pinning across slug reuse, and rejection of pending consent and outstanding codes
 after teardown. Browser tests (`just web-test-browser`) cover keyboard/focus
 accessibility, dark/mobile styling, typed confirmation, pending-dialog protection,

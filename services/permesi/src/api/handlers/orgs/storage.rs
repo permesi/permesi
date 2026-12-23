@@ -6,7 +6,7 @@
 //! commit; deletion exclusively locks the target and requires no immediate active
 //! children. Rows remain retained, and normal API resolution filters deleted ancestry.
 
-use crate::api::tenant::MutationPolicy;
+use crate::api::tenant::{MutationPolicy, ORG_ROLE_ADMIN, ORG_ROLE_OWNER, can_manage};
 use axum::{http::StatusCode, response::IntoResponse};
 use sqlx::{PgPool, Row};
 use tracing::error;
@@ -16,7 +16,7 @@ mod lifecycle;
 pub(super) use lifecycle::{Deletion, delete_resource};
 
 use super::{
-    ORG_ROLE_ADMIN, ORG_ROLE_OWNER, ORG_SLUG_MAX,
+    ORG_SLUG_MAX,
     slug::with_suffix,
     types::{
         ApplicationResponse, EnvironmentResponse, EnvironmentTier, OrgResponse, ProjectResponse,
@@ -42,9 +42,7 @@ impl OrgContext {
     /// Returns `true` when the member holds an elevated org role (owner/admin).
     /// Use this ACL helper to guard privileged org writes (projects, envs, apps, settings).
     pub(super) fn can_manage(&self) -> bool {
-        self.roles
-            .iter()
-            .any(|role| role == ORG_ROLE_OWNER || role == ORG_ROLE_ADMIN)
+        can_manage(&self.roles)
     }
 
     /// Authorizes deletion of the tenant itself only for a server-assigned owner.
@@ -331,11 +329,13 @@ pub(super) async fn resolve_org_context(
 }
 
 /// Updates an organization's name and/or slug and returns the latest `OrgResponse`.
-/// The caller must verify `context.can_manage()`; local deadlines bound each update attempt.
+/// The caller must verify `context.can_manage()`; every attempt rechecks it for `user`
+/// under the organization lock, and local deadlines bound each attempt.
 /// Only slug collisions retry within the configured candidate cap; name conflicts return `409`.
 /// Omitted slugs preserve the current locked row value rather than stale preflight metadata.
 pub(super) async fn update_org_record(
     pool: &PgPool,
+    user: Uuid,
     context: &OrgContext,
     name: Option<&str>,
     slug: Option<&str>,
@@ -360,6 +360,7 @@ pub(super) async fn update_org_record(
         };
 
         let mut tx = policy.begin(pool).await.map_err(OrgError::from)?;
+        lifecycle::lock_org_edit(&mut tx, context.id, user).await?;
         let update = sqlx::query(
             r#"
             UPDATE organizations
@@ -408,17 +409,18 @@ pub(super) async fn update_org_record(
 
 /// Inserts a project under the given org id and returns a `ProjectResponse`.
 /// Caller must ensure the org id is authorized (typically via `OrgContext::can_manage`).
-/// Deadline-bound active-parent locks serialize insertion with organization deletion.
+/// Deadline-bound active-parent locks recheck `user` and serialize with organization deletion.
 /// Uniqueness violations on slug are mapped to `409` without exposing database details.
 pub(super) async fn insert_project(
     pool: &PgPool,
+    user: Uuid,
     org_id: Uuid,
     name: &str,
     slug: &str,
     policy: MutationPolicy,
 ) -> Result<ProjectResponse, OrgError> {
     let mut tx = policy.begin(pool).await.map_err(OrgError::from)?;
-    lifecycle::lock_parent(&mut tx, lifecycle::Parent::Organization(org_id)).await?;
+    lifecycle::lock_parent(&mut tx, user, lifecycle::Parent::Organization(org_id)).await?;
     let insert = sqlx::query(
         r#"
         INSERT INTO projects (org_id, slug, name)
@@ -513,10 +515,11 @@ pub(super) async fn resolve_project(
 /// Both tiers can be created independently. The partial unique index remains the
 /// authoritative guard against multiple active production rows, including concurrent inserts.
 /// Caller must have already enforced org/project access; active ancestors are share-locked
-/// inside the insertion transaction to serialize with parent deletion.
+/// inside the insertion transaction, which rechecks `user` and serializes with deletion.
 /// Production and slug uniqueness violations are mapped to `409`.
 pub(super) async fn insert_environment(
     pool: &PgPool,
+    user: Uuid,
     project_id: Uuid,
     name: &str,
     slug: &str,
@@ -524,7 +527,7 @@ pub(super) async fn insert_environment(
     policy: MutationPolicy,
 ) -> Result<EnvironmentResponse, OrgError> {
     let mut tx = policy.begin(pool).await.map_err(OrgError::from)?;
-    lifecycle::lock_parent(&mut tx, lifecycle::Parent::Project(project_id)).await?;
+    lifecycle::lock_parent(&mut tx, user, lifecycle::Parent::Project(project_id)).await?;
     if matches!(tier, EnvironmentTier::Production) {
         let production_exists = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM environments WHERE project_id = $1 AND tier = 'production' AND deleted_at IS NULL)",
@@ -645,16 +648,22 @@ pub(super) async fn resolve_environment(
 
 /// Inserts an application within an environment and returns an `ApplicationResponse`.
 /// Caller must have already verified org/project/environment access; active ancestors
-/// are share-locked with local deadlines through commit; a deleted parent cannot gain a child.
+/// are share-locked with local deadlines through commit, and `user` is rechecked under them.
 /// Uniqueness violations are mapped to `409` without surfacing database details.
 pub(super) async fn insert_application(
     pool: &PgPool,
+    user: Uuid,
     environment_id: Uuid,
     name: &str,
     policy: MutationPolicy,
 ) -> Result<ApplicationResponse, OrgError> {
     let mut tx = policy.begin(pool).await.map_err(OrgError::from)?;
-    lifecycle::lock_parent(&mut tx, lifecycle::Parent::Environment(environment_id)).await?;
+    lifecycle::lock_parent(
+        &mut tx,
+        user,
+        lifecycle::Parent::Environment(environment_id),
+    )
+    .await?;
     let insert = sqlx::query(
         r#"
         INSERT INTO applications (environment_id, name)

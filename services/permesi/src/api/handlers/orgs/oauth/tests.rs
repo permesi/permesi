@@ -337,6 +337,7 @@ async fn oauth_management_requires_active_membership_and_org_manager() -> Result
         if role != "outsider" {
             insert_member_role(&f.db.pool, f.org, user, role).await?;
         }
+        let before = authority::configuration(&f.db.pool).await?;
         for (method, suffix, payload) in &mutations {
             assert_eq!(
                 f.call(method, suffix, &token, payload.clone()).await?.0,
@@ -344,6 +345,11 @@ async fn oauth_management_requires_active_membership_and_org_manager() -> Result
                 "{role} {method} {suffix}"
             );
         }
+        assert_eq!(
+            authority::configuration(&f.db.pool).await?,
+            before,
+            "{role}"
+        );
         for suffix in [
             "/clients".to_owned(),
             format!("/clients/{client_id}"),
@@ -1228,6 +1234,7 @@ async fn oauth_management_json_rejections_match_documented_status_codes() -> Res
     Ok(())
 }
 
+mod authority;
 mod capabilities;
 mod credentials;
 mod lifecycle;

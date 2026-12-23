@@ -115,6 +115,7 @@ async fn tenant_deletion_is_bottom_up_retains_rows_and_hides_deleted_ancestry() 
     assert!(matches!(
         super::super::super::storage::update_org_record(
             &f.db.pool,
+            f.owner,
             &old_context,
             Some("Changed after deletion"),
             None,
@@ -126,6 +127,7 @@ async fn tenant_deletion_is_bottom_up_retains_rows_and_hides_deleted_ancestry() 
     assert!(matches!(
         super::super::super::storage::insert_project(
             &f.db.pool,
+            f.owner,
             f.org,
             "Stale",
             "stale",
@@ -137,6 +139,7 @@ async fn tenant_deletion_is_bottom_up_retains_rows_and_hides_deleted_ancestry() 
     assert!(matches!(
         super::super::super::storage::insert_environment(
             &f.db.pool,
+            f.owner,
             f.project,
             "Stale",
             "stale",
@@ -149,6 +152,7 @@ async fn tenant_deletion_is_bottom_up_retains_rows_and_hides_deleted_ancestry() 
     assert!(matches!(
         super::super::super::storage::insert_application(
             &f.db.pool,
+            f.owner,
             f.environment,
             "Stale",
             crate::api::tenant::MutationPolicy::for_tests()
@@ -433,7 +437,7 @@ async fn application_deletion_and_oauth_client_creation_have_only_valid_race_out
 }
 
 /// Waits for actual PostgreSQL lock contention; no scheduler timing assumptions authorize a race.
-async fn wait_for_waiters(pool: &PgPool, count: i64) -> Result<()> {
+pub(super) async fn wait_for_waiters(pool: &PgPool, count: i64) -> Result<()> {
     timeout(Duration::from_secs(10),async {
         loop {
             let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'")

@@ -275,6 +275,7 @@ async fn tenant_mutation_name_only_update_preserves_concurrently_changed_slug() 
             .map_err(|error| anyhow::anyhow!("{error:?}"))?;
     let updated = storage::update_org_record(
         &f.db.pool,
+        f.owner,
         &context,
         Some("Changed name only"),
         None,
@@ -355,6 +356,7 @@ async fn tenant_mutation_storage_deadline_is_enforced_before_parent_locks() -> R
         Duration::from_secs(2),
         storage::insert_project(
             &f.db.pool,
+            f.owner,
             f.org,
             "Blocked",
             "blocked",
@@ -435,7 +437,14 @@ async fn tenant_mutation_pool_deadline_precedes_handler_and_recovers() -> Result
     }
     let write = timeout(
         Duration::from_secs(1),
-        storage::insert_project(&pool, f.org, "Pool recovery", "pool-recovery", policy),
+        storage::insert_project(
+            &pool,
+            f.owner,
+            f.org,
+            "Pool recovery",
+            "pool-recovery",
+            policy,
+        ),
     )
     .await
     .context("Write storage escaped pool acquisition deadline")?;

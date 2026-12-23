@@ -97,7 +97,7 @@ pub async fn create_application(
                 }
             };
 
-            match insert_application(&pool, env.id(), name, policy.0).await {
+            match insert_application(&pool, principal.user_id, env.id(), name, policy.0).await {
                 Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
                 Err(err) => err.into_response(),
             }

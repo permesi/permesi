@@ -205,7 +205,16 @@ pub async fn patch_org(
                 return (StatusCode::BAD_REQUEST, "No updates provided.").into_response();
             }
 
-            match update_org_record(&pool, &context, name, slug.as_deref(), policy.0).await {
+            match update_org_record(
+                &pool,
+                principal.user_id,
+                &context,
+                name,
+                slug.as_deref(),
+                policy.0,
+            )
+            .await
+            {
                 Ok(response) => (StatusCode::OK, Json(response)).into_response(),
                 Err(err) => err.into_response(),
             }

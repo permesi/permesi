@@ -9,6 +9,10 @@
 //! A lost response or deadline during commit can have an ambiguous outcome: callers
 //! must reconcile state rather than automatically replay a mutation. These bounds
 //! do not establish writer fairness, a body-read timeout or a production load SLO.
+//!
+//! Handlers check authority before opening a transaction, so unauthorized callers never
+//! join a lock queue. `lock_roles` repeats that check inside the transaction: a role,
+//! membership or account change that commits first wins over the waiting mutation.
 
 use std::{future::Future, time::Duration};
 
@@ -18,6 +22,42 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+pub(crate) const ORG_ROLE_OWNER: &str = "owner";
+pub(crate) const ORG_ROLE_ADMIN: &str = "admin";
+
+/// Returns `true` for roles that may create, edit and delete resources in a tenant.
+pub(crate) fn can_manage(roles: &[String]) -> bool {
+    roles
+        .iter()
+        .any(|role| role == ORG_ROLE_OWNER || role == ORG_ROLE_ADMIN)
+}
+
+/// Share-locks the active user, membership and roles until the caller's transaction ends.
+/// Returns no roles when the user or membership is not active. Callers must already hold
+/// the organization or client lock, so all writers take these rows in the same order.
+pub(crate) async fn lock_roles(
+    tx: &mut Transaction<'_, Postgres>,
+    org: Uuid,
+    user: Uuid,
+) -> Result<Vec<String>, sqlx::Error> {
+    let member = sqlx::query_scalar::<_, Uuid>(
+        "SELECT m.user_id FROM org_memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.user_id=$2 AND m.status='active' AND u.status='active' FOR SHARE OF m,u",
+    )
+    .bind(org)
+    .bind(user)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if member.is_none() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar("SELECT role_name FROM org_member_roles WHERE org_id=$1 AND user_id=$2 ORDER BY role_name FOR SHARE")
+        .bind(org)
+        .bind(user)
+        .fetch_all(&mut **tx)
+        .await
+}
 
 /// Validated policy for hierarchy creation, organization edits and bottom-up deletion.
 #[derive(Clone, Copy, Debug)]

@@ -82,7 +82,16 @@ pub async fn create_project(
                 return StatusCode::NOT_FOUND.into_response();
             }
 
-            match insert_project(&pool, context.id(), name, &slug, policy.0).await {
+            match insert_project(
+                &pool,
+                principal.user_id,
+                context.id(),
+                name,
+                &slug,
+                policy.0,
+            )
+            .await
+            {
                 Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
                 Err(err) => err.into_response(),
             }

@@ -37,8 +37,5 @@ const PROJECT_SLUG_MAX: usize = 63;
 const ENV_SLUG_MIN: usize = 2;
 const ENV_SLUG_MAX: usize = 32;
 
-const ORG_ROLE_OWNER: &str = "owner";
-const ORG_ROLE_ADMIN: &str = "admin";
-
 #[cfg(test)]
 mod tests;

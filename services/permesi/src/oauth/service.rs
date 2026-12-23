@@ -16,6 +16,7 @@ use super::{
     redirect_uri::RedirectUri,
     scope::{ApplicationScope, OAuthScope, PROTOCOL_SCOPES, ScopeRecord},
 };
+use crate::api::tenant::{can_manage, lock_roles};
 
 /// Trusted application boundary resolved from session membership and active ancestry.
 pub(crate) struct ApplicationContext {
@@ -90,16 +91,21 @@ pub(crate) async fn create_client(
     Ok(client)
 }
 
-/// Rechecks active application ancestry while blocking a concurrent application deletion.
-/// Resolved HTTP context grants no permission after its resource has been deleted.
+/// Rechecks active ancestry and the current manager while blocking a concurrent deletion.
+/// Resolved HTTP context grants no permission after its resource or the role is gone.
+/// Existing clients must be locked first, in the same order as credential management.
 async fn lock_application(
     tx: &mut Transaction<'_, Postgres>,
     context: &ApplicationContext,
 ) -> Result<(), Error> {
-    let application: Option<Uuid> = sqlx::query_scalar("SELECT a.id FROM applications a JOIN environments e ON e.id=a.environment_id JOIN projects p ON p.id=e.project_id JOIN organizations o ON o.id=p.org_id WHERE a.id=$1 AND a.deleted_at IS NULL AND e.deleted_at IS NULL AND p.deleted_at IS NULL AND o.deleted_at IS NULL FOR SHARE OF a,e,p,o")
-        .bind(context.application_id).fetch_optional(&mut **tx).await?;
-    application.ok_or(Error::NotFound)?;
-    Ok(())
+    let org: Uuid = sqlx::query_scalar("SELECT o.id FROM applications a JOIN environments e ON e.id=a.environment_id JOIN projects p ON p.id=e.project_id JOIN organizations o ON o.id=p.org_id WHERE a.id=$1 AND a.deleted_at IS NULL AND e.deleted_at IS NULL AND p.deleted_at IS NULL AND o.deleted_at IS NULL FOR SHARE OF a,e,p,o")
+        .bind(context.application_id).fetch_optional(&mut **tx).await?
+        .ok_or(Error::NotFound)?;
+    if can_manage(&lock_roles(tx, org, context.user_id).await?) {
+        Ok(())
+    } else {
+        Err(Error::NotFound)
+    }
 }
 
 /// Lists registrations including disabled clients, excluding soft-deleted rows.
@@ -122,7 +128,8 @@ pub(crate) async fn get_client(
         .ok_or(Error::NotFound)
 }
 
-/// Checks immutable tenant ownership before advisory coordination, then reloads under row lock.
+/// Checks immutable tenant ownership before advisory coordination, then reloads under row lock
+/// and rechecks the current manager.
 /// Operator deadlines bound advisory/row coordination. Afterwards the database's previous
 /// statement policy is restored for bulk consent work; individual lock waits stay bounded.
 async fn lock_client(
@@ -142,6 +149,7 @@ async fn lock_client(
     let client = sqlx::query_as("SELECT * FROM oauth_clients WHERE application_id = $1 AND client_id = $2 AND deleted_at IS NULL FOR UPDATE")
         .bind(context.application_id).bind(client_id).fetch_optional(&mut **tx).await?
         .ok_or(Error::NotFound)?;
+    lock_application(tx, context).await?;
     sqlx::query("SELECT set_config('statement_timeout',$1,true)")
         .bind(statement_policy)
         .execute(&mut **tx)
@@ -409,9 +417,13 @@ pub(crate) async fn patch_scope(
     description: String,
 ) -> Result<ScopeRecord, Error> {
     validate_description(&description)?;
-    sqlx::query_as("UPDATE oauth_scopes SET description = $3 WHERE application_id = $1 AND id = $2 AND kind = 'application' RETURNING *")
-        .bind(context.application_id).bind(scope_id).bind(description).fetch_optional(pool).await?
-        .ok_or(Error::NotFound)
+    let mut tx = service_utils::database::begin(pool).await?;
+    lock_application(&mut tx, context).await?;
+    let scope = sqlx::query_as("UPDATE oauth_scopes SET description = $3 WHERE application_id = $1 AND id = $2 AND kind = 'application' RETURNING *")
+        .bind(context.application_id).bind(scope_id).bind(description).fetch_optional(&mut *tx).await?
+        .ok_or(Error::NotFound)?;
+    tx.commit().await?;
+    Ok(scope)
 }
 
 /// Deletes API authority and cascades its allow-list/grant edges. Recreating the name
@@ -421,15 +433,18 @@ pub(crate) async fn delete_scope(
     context: &ApplicationContext,
     scope_id: Uuid,
 ) -> Result<(), Error> {
+    let mut tx = service_utils::database::begin(pool).await?;
+    lock_application(&mut tx, context).await?;
     let deleted = sqlx::query(
         "DELETE FROM oauth_scopes WHERE application_id = $1 AND id = $2 AND kind = 'application'",
     )
     .bind(context.application_id)
     .bind(scope_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
     if deleted.rows_affected() == 0 {
         return Err(Error::NotFound);
     }
+    tx.commit().await?;
     Ok(())
 }

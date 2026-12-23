@@ -92,7 +92,16 @@ pub async fn create_environment(
                 }
             };
 
-            match insert_environment(&pool, project.id(), name, &slug, payload.tier, policy.0).await
+            match insert_environment(
+                &pool,
+                principal.user_id,
+                project.id(),
+                name,
+                &slug,
+                payload.tier,
+                policy.0,
+            )
+            .await
             {
                 Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
                 Err(err) => err.into_response(),

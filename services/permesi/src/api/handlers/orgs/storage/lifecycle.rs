@@ -1,7 +1,7 @@
 //! Bottom-up tenant lifecycle transactions, shared by creation and deletion.
 //!
 //! Flow Overview: lock active ancestry from organization to leaf, verify current
-//! membership/roles for deletion, exclusively lock the target, check its immediate
+//! membership/roles, exclusively lock a deletion target, check its immediate
 //! active children, and soft-delete. Creators hold SHARE on the same parents until
 //! commit, so no successful creation can outlive a concurrent parent deletion.
 //! Application deletion requires explicit OAuth client deletion first; that existing
@@ -11,11 +11,12 @@ use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::{MutationPolicy, OrgContext, OrgError, resolve_org_context};
+use crate::api::tenant::{can_manage, lock_roles};
 
 #[cfg(test)]
 mod tests;
 
-/// Trusted database IDs used only after the caller's tenant authorization checks.
+/// Trusted database IDs resolved after the caller's first tenant authorization check.
 pub(super) enum Parent {
     Organization(Uuid),
     Project(Uuid),
@@ -30,10 +31,40 @@ pub(in super::super) enum Deletion<'a> {
     Application(&'a str, &'a str, Uuid),
 }
 
+/// Requires current owner/admin authority for a caller that holds the organization lock.
+async fn require_manager(
+    tx: &mut Transaction<'_, Postgres>,
+    org: Uuid,
+    user: Uuid,
+) -> Result<(), OrgError> {
+    if can_manage(&lock_roles(tx, org, user).await.map_err(OrgError::from)?) {
+        Ok(())
+    } else {
+        Err(OrgError::NotFound)
+    }
+}
+
+/// Locks one active organization for an edit and rechecks the manager under that lock.
+/// Pinned by ID, so a concurrent slug change cannot redirect or reject the edit.
+pub(super) async fn lock_org_edit(
+    tx: &mut Transaction<'_, Postgres>,
+    org: Uuid,
+    user: Uuid,
+) -> Result<(), OrgError> {
+    lock_id(
+        tx,
+        "SELECT id FROM organizations WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
+        org,
+    )
+    .await?;
+    require_manager(tx, org, user).await
+}
+
 /// Locks every active ancestor in root-to-leaf order until creation commits.
-/// IDs grant no authority; HTTP callers must separately enforce owner/admin membership.
+/// Rechecks the manager after the organization lock, in the same order as deletion.
 pub(super) async fn lock_parent(
     tx: &mut Transaction<'_, Postgres>,
+    user: Uuid,
     parent: Parent,
 ) -> Result<(), OrgError> {
     let (org, project, environment) = match parent {
@@ -60,6 +91,7 @@ pub(super) async fn lock_parent(
         org,
     )
     .await?;
+    require_manager(tx, org, user).await?;
     if let Some(project) = project {
         lock_id(
             tx,
@@ -115,19 +147,7 @@ async fn lock_org(
         .map_err(OrgError::from)?
         .ok_or(OrgError::NotFound)?;
     let org: Uuid = row.get("id");
-    let status = sqlx::query_scalar::<_, String>(
-        "SELECT m.status::text FROM org_memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.user_id=$2 AND u.status='active' FOR SHARE OF m,u",
-    )
-    .bind(org)
-    .bind(user)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(OrgError::from)?;
-    if status.as_deref() != Some("active") {
-        return Err(OrgError::NotFound);
-    }
-    let roles = sqlx::query_scalar("SELECT role_name FROM org_member_roles WHERE org_id=$1 AND user_id=$2 ORDER BY role_name FOR SHARE")
-        .bind(org).bind(user).fetch_all(&mut **tx).await.map_err(OrgError::from)?;
+    let roles = lock_roles(tx, org, user).await.map_err(OrgError::from)?;
     let context = OrgContext {
         id: org,
         slug: row.get("slug"),
