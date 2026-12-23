@@ -199,9 +199,7 @@ impl LeaseFixture {
         )
         .await?;
         provision(&openbao, &postgres, &service).await?;
-        let (provisioned, agent_files) = materials
-            .provision(&openbao, network.name(), service.name)
-            .await?;
+        let (provisioned, agent_files) = materials.provision(&openbao, service.name).await?;
         let relay = Relay::start(directory.0.join("agent.sock"))?;
         let mut fixture = Self {
             service,
@@ -327,8 +325,14 @@ impl LeaseFixture {
         self.agent = Some(container);
         let client = reqwest::Client::new();
         let url = format!("http://127.0.0.1:{port}/v1/auth/token/lookup-self");
-        for _ in 0..80 {
-            if let Ok(response) = client.get(&url).send().await
+        // Room for the Agent to retry after one login that timed out inside OpenBao.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline {
+            if let Ok(response) = client
+                .get(&url)
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await
                 && response.status().is_success()
             {
                 return Ok(());
@@ -340,9 +344,19 @@ impl LeaseFixture {
             log.extend(agent.stdout_to_vec().await.unwrap_or_default());
             log.extend(agent.stderr_to_vec().await.unwrap_or_default());
         }
+        let server = self.openbao.container();
+        let mut server_log = server.stdout_to_vec().await.unwrap_or_default();
+        server_log.extend(server.stderr_to_vec().await.unwrap_or_default());
+        // Only login refusals: the start of a dev server's log holds its root token.
+        let refusals: Vec<_> = String::from_utf8_lossy(&server_log)
+            .lines()
+            .filter(|line| line.contains("login unauthorized"))
+            .map(str::to_string)
+            .collect();
         anyhow::bail!(
-            "the Agent did not log in: {}",
-            String::from_utf8_lossy(&log)
+            "the Agent did not log in: {}\nOpenBao refused: {}",
+            String::from_utf8_lossy(&log),
+            refusals.join("\n")
         )
     }
 

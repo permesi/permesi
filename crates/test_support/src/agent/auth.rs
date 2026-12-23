@@ -1,17 +1,18 @@
 //! The Agent's login methods, each reduced to what a fixture needs to run it for real.
 
-use super::{AGENT_PORT, OPENBAO_TAG, TOKEN_MAX_TTL, TOKEN_TTL};
-use crate::{container::start_with_port_retry, openbao::OpenBaoContainer};
-use anyhow::{Context, Result};
+use super::{AGENT_PORT, TOKEN_MAX_TTL, TOKEN_TTL};
+use crate::openbao::OpenBaoContainer;
+use anyhow::{Context, Result, ensure};
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair};
 use reqwest::Method;
 use serde_json::{Value, json};
 use std::net::IpAddr;
-use testcontainers::{ContainerAsync, GenericImage, ImageExt, core::ExecCommand};
+use testcontainers::core::ExecCommand;
 
 /// TLS listener for certificate logins; dev mode keeps its plain listener besides it.
 const TLS_PORT: u16 = 8300;
 const TLS_NAME: &str = "openbao.fixture.test";
+/// Loopback port of the `TokenReview` stub inside the server container.
 const REVIEW_PORT: u16 = 8400;
 
 /// How the Agent logs in.
@@ -35,10 +36,9 @@ pub(super) struct Materials {
     tls: Option<Tls>,
 }
 
-/// What a login method needs while Agents run: its containers and host name.
+/// What a login method needs while Agents run.
 #[derive(Default)]
 pub(super) struct Provisioned {
-    _reviewer: Option<ContainerAsync<GenericImage>>,
     /// Name in the server certificate, resolved to the server inside the Agent.
     pub(super) host: Option<(&'static str, IpAddr)>,
 }
@@ -72,7 +72,6 @@ impl Materials {
     pub(super) async fn provision(
         self,
         openbao: &OpenBaoContainer,
-        network: &str,
         service: &str,
     ) -> Result<(Provisioned, Vec<(String, Vec<u8>)>)> {
         let token = json!({
@@ -87,7 +86,7 @@ impl Materials {
         let (login, cache) = match self.tls {
             Some(tls) => (cert(openbao, tls, &role, &token).await?, "cache {}"),
             None if self.method == AgentAuth::Kubernetes => {
-                (kubernetes(openbao, network, &role, &token).await?, "")
+                (kubernetes(openbao, &role, &token).await?, "")
             }
             None => (approle(openbao, &role, &token).await?, ""),
         };
@@ -198,21 +197,17 @@ async fn cert(openbao: &OpenBaoContainer, tls: Tls, role: &str, token: &Value) -
         ],
         provisioned: Provisioned {
             host: Some((TLS_NAME, address)),
-            ..Provisioned::default()
         },
     })
 }
 
-async fn kubernetes(
-    openbao: &OpenBaoContainer,
-    network: &str,
-    role: &str,
-    token: &Value,
-) -> Result<Login> {
-    let (reviewer, name) = start_reviewer(network).await?;
+async fn kubernetes(openbao: &OpenBaoContainer, role: &str, token: &Value) -> Result<Login> {
+    start_reviewer(openbao).await?;
+    // OpenBao logs why it refused a Kubernetes login only at this level.
+    post(openbao, "sys/loggers", &json!({"level": "debug"})).await?;
     openbao.enable_auth("kubernetes", "kubernetes").await?;
     let config = json!({
-        "kubernetes_host": format!("http://{name}:{REVIEW_PORT}"),
+        "kubernetes_host": format!("http://127.0.0.1:{REVIEW_PORT}"),
         "disable_local_ca_jwt": true,
         // Required by OpenBao, unused for the plain HTTP stub.
         "kubernetes_ca_cert": certificates()?.ca,
@@ -236,10 +231,7 @@ async fn kubernetes(
   }}"#
         ),
         files: vec![("jwt".to_string(), SERVICE_ACCOUNT_JWT.as_bytes().to_vec())],
-        provisioned: Provisioned {
-            _reviewer: Some(reviewer),
-            ..Provisioned::default()
-        },
+        provisioned: Provisioned::default(),
     })
 }
 
@@ -290,8 +282,23 @@ fn certificates() -> Result<Tls> {
 /// Claims: `system:serviceaccount:fixture:fixture` with UID `fixture-uid`.
 const SERVICE_ACCOUNT_JWT: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImZpeHR1cmUifQ.eyJpc3MiOiJmaXh0dXJlIiwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmZpeHR1cmU6Zml4dHVyZSIsImF1ZCI6WyJmaXh0dXJlIl0sImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzAwMDAwMDAwLCJuYmYiOjE3MDAwMDAwMDAsImt1YmVybmV0ZXMuaW8iOnsibmFtZXNwYWNlIjoiZml4dHVyZSIsInNlcnZpY2VhY2NvdW50Ijp7Im5hbWUiOiJmaXh0dXJlIiwidWlkIjoiZml4dHVyZS11aWQifX19.Zml4dHVyZQ";
 
-/// Answers every request with a successful `TokenReview` for the fixture account.
-async fn start_reviewer(network: &str) -> Result<(ContainerAsync<GenericImage>, String)> {
+/// Reads one request to its end, so closing the connection cannot reset it, then answers.
+const REVIEW_SCRIPT: &str = r#"cr=$(printf '\r')
+length=0
+while IFS= read -r line; do
+  line=${line%"$cr"}
+  [ -n "$line" ] || break
+  case "$line" in [Cc]ontent-[Ll]ength:*) length=${line#*: } ;; esac
+done
+head -c "$length" >/dev/null
+cat /tmp/review-response
+"#;
+
+/// Answer every `TokenReview` with success for the fixture account.
+///
+/// The stub runs inside the server container and listens on its loopback, so a login
+/// depends on neither container name resolution nor the container network.
+async fn start_reviewer(openbao: &OpenBaoContainer) -> Result<()> {
     let review = json!({
         "apiVersion": "authentication.k8s.io/v1",
         "kind": "TokenReview",
@@ -310,16 +317,33 @@ async fn start_reviewer(network: &str) -> Result<(ContainerAsync<GenericImage>, 
         "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{review}",
         review.len()
     );
-    start_with_port_retry("TokenReview stub", "review", |name| {
-        GenericImage::new("openbao/openbao", OPENBAO_TAG)
-            .with_entrypoint("sh")
-            .with_cmd([
-                "-c".to_string(),
-                format!("exec nc -lk -p {REVIEW_PORT} -e cat /fixture/response"),
-            ])
-            .with_container_name(name)
-            .with_network(network)
-            .with_copy_to("/fixture/response", response.clone().into_bytes())
-    })
-    .await
+    let start = format!(
+        r#"set -e
+printf '%s' "$1" >/tmp/review-response
+printf '%s' "$2" >/tmp/review.sh
+nc -lk -s 127.0.0.1 -p {REVIEW_PORT} -e sh /tmp/review.sh </dev/null >/dev/null 2>&1 &
+for _ in $(seq 1 50); do
+  if wget -q -T 2 -O /dev/null --post-data '{{}}' http://127.0.0.1:{REVIEW_PORT}/; then exit 0; fi
+  sleep 0.1
+done
+exit 1"#
+    );
+    let mut started = openbao
+        .container()
+        .exec(ExecCommand::new([
+            "sh",
+            "-c",
+            start.as_str(),
+            "sh",
+            response.as_str(),
+            REVIEW_SCRIPT,
+        ]))
+        .await?;
+    let output = started.stderr_to_vec().await?;
+    ensure!(
+        started.exit_code().await? == Some(0),
+        "the TokenReview stub does not answer: {}",
+        String::from_utf8_lossy(&output)
+    );
+    Ok(())
 }
