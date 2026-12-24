@@ -356,6 +356,103 @@ fn http_limits(
     Ok(http)
 }
 
+/// Revalidates public identity URLs, upload limits, and optional S3 object storage settings.
+///
+/// Defaults `--public-base-url` to the configured OAuth issuer (which serves `/a/*`,
+/// `/u/*/avatar`, `profile.json`, and `vcard` on split static-frontend deployments),
+/// falling back to the frontend origin when no OAuth issuer is configured. Operators
+/// who proxy those paths on the root platform domain pass `--public-base-url` explicitly.
+fn public_identity_config(
+    matches: &clap::ArgMatches,
+    auth_opts: &auth::Options,
+    oauth: &crate::oauth::config::OAuthConfig,
+) -> Result<std::sync::Arc<crate::public_identity::PublicIdentityConfig>> {
+    let base_url = matches
+        .get_one::<String>("public-base-url")
+        .map(String::as_str)
+        .or(oauth.issuer.as_deref())
+        .unwrap_or_else(|| auth_opts.frontend_urls.origin());
+    let max_upload = usize::try_from(
+        *matches
+            .get_one::<u64>("avatar-max-upload-bytes")
+            .context("missing avatar-max-upload-bytes")?,
+    )
+    .context("avatar-max-upload-bytes exceeds platform usize")?;
+    let quarantine_days = *matches
+        .get_one::<i64>("username-quarantine-days")
+        .context("missing username-quarantine-days")?;
+    let backend = matches
+        .get_one::<String>("avatar-storage")
+        .map(String::as_str)
+        .context("missing avatar-storage")?;
+
+    let config = match backend {
+        "postgres" => crate::public_identity::PublicIdentityConfig::postgres(
+            base_url,
+            max_upload,
+            quarantine_days,
+        )?,
+        "s3" => {
+            let endpoint = matches
+                .get_one::<String>("avatar-s3-endpoint")
+                .cloned()
+                .context("--avatar-s3-endpoint is required when --avatar-storage=s3")?;
+            let bucket = matches
+                .get_one::<String>("avatar-s3-bucket")
+                .cloned()
+                .context("--avatar-s3-bucket is required when --avatar-storage=s3")?;
+            let region = matches
+                .get_one::<String>("avatar-s3-region")
+                .cloned()
+                .context("missing --avatar-s3-region")?;
+            let access_key_id = matches
+                .get_one::<String>("avatar-s3-access-key-id")
+                .cloned()
+                .context("--avatar-s3-access-key-id is required when --avatar-storage=s3")?;
+            let secret_access_key = matches
+                .get_one::<String>("avatar-s3-secret-access-key")
+                .cloned()
+                .context("--avatar-s3-secret-access-key is required when --avatar-storage=s3")?;
+            let force_path_style = *matches
+                .get_one::<bool>("avatar-s3-force-path-style")
+                .context("missing --avatar-s3-force-path-style")?;
+            let s3 = crate::public_identity::s3_config(
+                endpoint,
+                bucket,
+                region,
+                secrecy::SecretString::from(access_key_id),
+                secrecy::SecretString::from(secret_access_key),
+                force_path_style,
+            );
+            crate::public_identity::PublicIdentityConfig::s3(
+                base_url,
+                max_upload,
+                quarantine_days,
+                s3,
+            )?
+        }
+        _ => return Err(anyhow!("invalid --avatar-storage value")),
+    };
+    Ok(std::sync::Arc::new(config))
+}
+
+fn validate_rate_limits(auth_opts: &auth::Options) -> Result<(i64, i64, i64)> {
+    Ok((
+        require_positive(
+            auth::ARG_AUTH_RATE_LIMIT_WINDOW,
+            auth_opts.rate_limit.window_seconds,
+        )?,
+        require_positive(
+            auth::ARG_AUTH_RATE_LIMIT_IP_ATTEMPTS,
+            auth_opts.rate_limit.ip_attempts,
+        )?,
+        require_positive(
+            auth::ARG_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS,
+            auth_opts.rate_limit.account_attempts,
+        )?,
+    ))
+}
+
 /// Map validated CLI matches to a server action.
 ///
 /// # Errors
@@ -384,18 +481,11 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
     let auth_opts = auth::Options::parse(matches)?;
     validate_opaque_limits(&auth_opts)?;
     let auth_max_pending_states = pending_state_limit(auth_opts.max_pending_states)?;
-    let auth_rate_limit_window_seconds = require_positive(
-        auth::ARG_AUTH_RATE_LIMIT_WINDOW,
-        auth_opts.rate_limit.window_seconds,
-    )?;
-    let auth_rate_limit_ip_attempts = require_positive(
-        auth::ARG_AUTH_RATE_LIMIT_IP_ATTEMPTS,
-        auth_opts.rate_limit.ip_attempts,
-    )?;
-    let auth_rate_limit_account_attempts = require_positive(
-        auth::ARG_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS,
-        auth_opts.rate_limit.account_attempts,
-    )?;
+    let (
+        auth_rate_limit_window_seconds,
+        auth_rate_limit_ip_attempts,
+        auth_rate_limit_account_attempts,
+    ) = validate_rate_limits(&auth_opts)?;
     let passkeys = passkey_config(matches, &auth_opts)?;
     let mfa_challenge_max_attempts = mfa_challenge_limit(matches)?;
     let tls_opts = tls::Options::parse(matches)?;
@@ -405,6 +495,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
     let oauth = crate::oauth::config::OAuthConfig::from_matches(matches)?;
     let http = http_limits(matches, &oauth)?;
     let tenant_mutations = tenant_mutation_policy(matches)?;
+    let public_identity = public_identity_config(matches, &auth_opts, &oauth)?;
 
     let registration = crate::api::handlers::auth::registration::Policy::from_matches(matches)?;
     auth_opts.check_mail_bounds()?;
@@ -426,6 +517,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         http,
         oauth,
         tenant_mutations,
+        public_identity,
         openbao_url: openbao_opts.url,
         openbao_target,
         openbao_kubernetes,
@@ -1110,5 +1202,108 @@ mod tests {
         if let Err(err) = result {
             assert!(err.to_string().contains("--openbao-transit-mount"));
         }
+    }
+
+    #[test]
+    fn public_identity_dispatch_validates_base_url_and_avatar_storage() -> Result<()> {
+        let command = smtp_fixture_command().mut_args(|arg| arg.env(None::<&str>));
+        let base = [
+            "permesi",
+            "--dsn",
+            "postgres://localhost/app",
+            "--socket-path",
+            "/tmp/permesi-public-identity.sock",
+            "--openbao-url",
+            "/tmp/permesi-public-identity-agent.sock",
+        ];
+
+        // Default postgres mode inherits frontend base URL and validates cleanly.
+        let matches = command.clone().try_get_matches_from(base)?;
+        let Action::Server(args) = handler(&matches)?;
+        assert_eq!(args.public_identity.public_base_url, "https://permesi.dev");
+        assert!(matches!(
+            *args.public_identity.avatar_store,
+            crate::public_identity::AvatarStore::Postgres
+        ));
+
+        // Explicit --public-base-url normalizes trailing slashes and rejects paths/queries.
+        let matches = command.clone().try_get_matches_from(
+            base.into_iter()
+                .chain(["--public-base-url", "https://permesi.com/"]),
+        )?;
+        let Action::Server(args) = handler(&matches)?;
+        assert_eq!(args.public_identity.public_base_url, "https://permesi.com");
+
+        let bad_base = command.clone().try_get_matches_from(
+            base.into_iter()
+                .chain(["--public-base-url", "https://permesi.com/subpath"]),
+        )?;
+        assert!(handler(&bad_base).is_err());
+
+        // S3 mode requires endpoint, bucket, and credentials, and refuses remote plain HTTP.
+        let missing_s3 = command
+            .clone()
+            .try_get_matches_from(base.into_iter().chain(["--avatar-storage", "s3"]))?;
+        assert!(handler(&missing_s3).is_err());
+
+        let insecure_s3 = command
+            .clone()
+            .try_get_matches_from(base.into_iter().chain([
+                "--avatar-storage",
+                "s3",
+                "--avatar-s3-endpoint",
+                "http://s3.example.com",
+                "--avatar-s3-bucket",
+                "avatars",
+                "--avatar-s3-access-key-id",
+                "ak",
+                "--avatar-s3-secret-access-key",
+                "sk",
+            ]))?;
+        assert!(handler(&insecure_s3).is_err());
+
+        let valid_s3 = command
+            .clone()
+            .try_get_matches_from(base.into_iter().chain([
+                "--avatar-storage",
+                "s3",
+                "--avatar-s3-endpoint",
+                "https://s3.example.com",
+                "--avatar-s3-bucket",
+                "avatars",
+                "--avatar-s3-region",
+                "auto",
+                "--avatar-s3-access-key-id",
+                "ak",
+                "--avatar-s3-secret-access-key",
+                "sk",
+                "--avatar-s3-force-path-style",
+                "true",
+            ]))?;
+        let Action::Server(args) = handler(&valid_s3)?;
+        assert!(matches!(
+            *args.public_identity.avatar_store,
+            crate::public_identity::AvatarStore::S3(_)
+        ));
+
+        // Out-of-bounds upload limit and quarantine days are rejected by clap.
+        assert!(
+            command
+                .clone()
+                .try_get_matches_from(
+                    base.into_iter()
+                        .chain(["--avatar-max-upload-bytes", "1024"])
+                )
+                .is_err()
+        );
+        assert!(
+            command
+                .try_get_matches_from(
+                    base.into_iter()
+                        .chain(["--username-quarantine-days", "400"])
+                )
+                .is_err()
+        );
+        Ok(())
     }
 }

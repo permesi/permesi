@@ -1400,6 +1400,171 @@ CREATE TABLE IF NOT EXISTS passkey_audit_log (
 
 CREATE INDEX IF NOT EXISTS idx_passkey_audit_user_time ON passkey_audit_log (user_id, created_at);
 
+-- Optional public identity profiles and universal avatar storage metadata.
+-- Privacy is the default: profile_public and avatar_public are independent opt-ins
+-- and public_id is strictly separate from users.id (and OIDC sub).
+CREATE TABLE IF NOT EXISTS user_public_profiles (
+    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    public_id UUID NOT NULL UNIQUE DEFAULT uuidv4(),
+    username TEXT UNIQUE
+        CHECK (
+            username IS NULL OR (
+                username = LOWER(username)
+                AND username ~ '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+                AND position('--' in username) = 0
+            )
+        ),
+    profile_public BOOLEAN NOT NULL DEFAULT FALSE,
+    avatar_public BOOLEAN NOT NULL DEFAULT FALSE,
+    headline TEXT CHECK (headline IS NULL OR char_length(headline) <= 120),
+    bio TEXT CHECK (bio IS NULL OR char_length(bio) <= 500),
+    location TEXT CHECK (location IS NULL OR char_length(location) <= 100),
+    website_url TEXT CHECK (
+        website_url IS NULL OR (
+            char_length(website_url) <= 255
+            AND website_url ~* '^https?://'
+        )
+    ),
+    links JSONB NOT NULL DEFAULT '[]'::jsonb
+        CHECK (jsonb_typeof(links) = 'array' AND jsonb_array_length(links) <= 8),
+    show_display_name BOOLEAN NOT NULL DEFAULT TRUE,
+    show_avatar BOOLEAN NOT NULL DEFAULT TRUE,
+    show_headline BOOLEAN NOT NULL DEFAULT FALSE,
+    show_bio BOOLEAN NOT NULL DEFAULT FALSE,
+    show_location BOOLEAN NOT NULL DEFAULT FALSE,
+    show_website BOOLEAN NOT NULL DEFAULT FALSE,
+    show_links BOOLEAN NOT NULL DEFAULT FALSE,
+    username_changed_at TIMESTAMPTZ,
+    profile_version BIGINT NOT NULL DEFAULT 1 CHECK (profile_version >= 1),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK (public_id <> user_id)
+);
+
+DROP TRIGGER IF EXISTS update_user_public_profiles_updated_at ON user_public_profiles;
+CREATE TRIGGER update_user_public_profiles_updated_at
+    BEFORE UPDATE ON user_public_profiles
+    FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+
+-- Bump public profile revision whenever users.display_name changes so public ETags invalidate cleanly.
+CREATE OR REPLACE FUNCTION bump_public_profile_on_display_name()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    IF NEW.display_name IS DISTINCT FROM OLD.display_name THEN
+        UPDATE user_public_profiles
+        SET profile_version = profile_version + 1
+        WHERE user_id = NEW.id;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_bump_public_profile_on_display_name ON users;
+CREATE TRIGGER trg_bump_public_profile_on_display_name
+    AFTER UPDATE OF display_name ON users
+    FOR EACH ROW EXECUTE FUNCTION bump_public_profile_on_display_name();
+
+-- Quarantine table preventing immediate username reuse and impersonation after handle changes or deletion.
+CREATE TABLE IF NOT EXISTS username_reservations (
+    username TEXT PRIMARY KEY
+        CHECK (
+            username = LOWER(username)
+            AND username ~ '^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$'
+            AND position('--' in username) = 0
+        ),
+    previous_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    reserved_until TIMESTAMPTZ NOT NULL CHECK (reserved_until > reserved_at)
+);
+
+CREATE INDEX IF NOT EXISTS idx_username_reservations_until
+    ON username_reservations (reserved_until);
+
+CREATE OR REPLACE FUNCTION quarantine_deleted_public_username()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    IF OLD.username IS NOT NULL THEN
+        INSERT INTO username_reservations (username, previous_user_id, reserved_at, reserved_until)
+        VALUES (OLD.username, NULL, NOW(), NOW() + INTERVAL '90 days')
+        ON CONFLICT (username) DO UPDATE
+        SET previous_user_id = NULL,
+            reserved_at = NOW(),
+            reserved_until = GREATEST(username_reservations.reserved_until, NOW() + INTERVAL '90 days');
+    END IF;
+    RETURN OLD;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_quarantine_deleted_public_username ON user_public_profiles;
+CREATE TRIGGER trg_quarantine_deleted_public_username
+    BEFORE DELETE ON user_public_profiles
+    FOR EACH ROW EXECUTE FUNCTION quarantine_deleted_public_username();
+
+-- Metadata and bounded variant pointers for a user's uploaded avatar.
+CREATE TABLE IF NOT EXISTS user_avatars (
+    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    avatar_version UUID NOT NULL DEFAULT uuidv4(),
+    storage_backend TEXT NOT NULL CHECK (storage_backend IN ('s3', 'postgres')),
+    storage_key_prefix TEXT NOT NULL CHECK (char_length(storage_key_prefix) BETWEEN 1 AND 255),
+    content_type TEXT NOT NULL CHECK (content_type = 'image/png'),
+    byte_size_64 INTEGER NOT NULL CHECK (byte_size_64 > 0),
+    byte_size_128 INTEGER NOT NULL CHECK (byte_size_128 > 0),
+    byte_size_256 INTEGER NOT NULL CHECK (byte_size_256 > 0),
+    byte_size_512 INTEGER NOT NULL CHECK (byte_size_512 > 0),
+    sha256_etag TEXT NOT NULL CHECK (sha256_etag ~ '^[0-9a-f]{64}$'),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+DROP TRIGGER IF EXISTS update_user_avatars_updated_at ON user_avatars;
+CREATE TRIGGER update_user_avatars_updated_at
+    BEFORE UPDATE ON user_avatars
+    FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+
+-- Self-hosted PostgreSQL binary storage for bounded pre-rendered avatar variants (64/128/256/512px).
+CREATE TABLE IF NOT EXISTS user_avatar_blobs (
+    user_id UUID NOT NULL REFERENCES user_avatars(user_id) ON DELETE CASCADE,
+    size SMALLINT NOT NULL CHECK (size IN (64, 128, 256, 512)),
+    data BYTEA NOT NULL CHECK (octet_length(data) > 0 AND octet_length(data) <= 1572864),
+    PRIMARY KEY (user_id, size)
+);
+
+-- Durable deletion queue for S3-compatible avatar object cleanup on replace, delete, or account cascade.
+CREATE TABLE IF NOT EXISTS avatar_storage_deletions (
+    object_key TEXT PRIMARY KEY CHECK (char_length(object_key) BETWEEN 1 AND 512),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE OR REPLACE FUNCTION enqueue_s3_avatar_deletions()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    IF OLD.storage_backend = 's3' THEN
+        INSERT INTO avatar_storage_deletions (object_key)
+        VALUES
+            (OLD.storage_key_prefix || '/64.png'),
+            (OLD.storage_key_prefix || '/128.png'),
+            (OLD.storage_key_prefix || '/256.png'),
+            (OLD.storage_key_prefix || '/512.png')
+        ON CONFLICT (object_key) DO NOTHING;
+    END IF;
+    RETURN OLD;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_enqueue_s3_avatar_deletions ON user_avatars;
+CREATE TRIGGER trg_enqueue_s3_avatar_deletions
+    BEFORE DELETE ON user_avatars
+    FOR EACH ROW EXECUTE FUNCTION enqueue_s3_avatar_deletions();
+
 -- Runtime privilege policy. Reapplication removes legacy broad table and column grants.
 -- Only actual service operations are granted; new tables/sequences require an explicit migration.
 -- Users retain their existing administrative DELETE API, but retained-history RESTRICT
@@ -1432,7 +1597,9 @@ BEGIN
             oauth_scopes,oauth_client_scopes,oauth_grants,oauth_authorization_requests,
             oauth_authorization_codes,user_sessions,email_verification_tokens,email_outbox,
             auth_rate_limits,user_mfa_state,user_mfa_recovery_codes,user_mfa_bootstrap_sessions,
-            user_mfa_challenge_sessions,totp_deks,totp_credentials,security_keys,passkeys
+            user_mfa_challenge_sessions,totp_deks,totp_credentials,security_keys,passkeys,
+            user_public_profiles,username_reservations,user_avatars,user_avatar_blobs,
+            avatar_storage_deletions
             TO permesi_runtime;
         GRANT INSERT ON TABLE platform_operators,platform_operator_enable_requests,
             platform_operator_audit_log,role_audit_log,user_lifecycle_audit_log,oauth_grant_scopes,
@@ -1442,7 +1609,8 @@ BEGIN
         GRANT DELETE ON TABLE users,user_sessions,platform_operator_enable_requests,
             oauth_client_redirect_uris,oauth_client_scopes,
             oauth_scopes,auth_rate_limits,opaque_exchanges,webauthn_exchanges,
-            user_mfa_bootstrap_sessions,user_mfa_challenge_sessions,totp_credentials,security_keys,passkeys
+            user_mfa_bootstrap_sessions,user_mfa_challenge_sessions,totp_credentials,security_keys,passkeys,
+            username_reservations,user_avatars,user_avatar_blobs,avatar_storage_deletions
             TO permesi_runtime;
         GRANT UPDATE (expires_at,revoked_at) ON TABLE oauth_client_secrets TO permesi_runtime;
         GRANT UPDATE (is_failure) ON TABLE admin_attempts TO permesi_runtime;

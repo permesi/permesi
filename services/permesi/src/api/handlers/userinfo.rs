@@ -27,9 +27,10 @@ pub(crate) async fn get(
     State(pool): State<PgPool>,
     State(oauth): State<Arc<OAuthState>>,
     State(auth): State<Arc<AuthState>>,
+    State(public_identity): State<Arc<crate::public_identity::PublicIdentityConfig>>,
     request: Request,
 ) -> Response {
-    respond(&pool, &oauth, &auth, request).await
+    respond(&pool, &oauth, &auth, &public_identity, request).await
 }
 
 /// Supports OIDC POST with header-carried Bearer credentials, without form or URL tokens.
@@ -38,9 +39,10 @@ pub(crate) async fn post(
     State(pool): State<PgPool>,
     State(oauth): State<Arc<OAuthState>>,
     State(auth): State<Arc<AuthState>>,
+    State(public_identity): State<Arc<crate::public_identity::PublicIdentityConfig>>,
     request: Request,
 ) -> Response {
-    respond(&pool, &oauth, &auth, request).await
+    respond(&pool, &oauth, &auth, &public_identity, request).await
 }
 
 /// Bounds the complete disclosure path and prevents caching even for rejected requests.
@@ -48,11 +50,12 @@ async fn respond(
     pool: &PgPool,
     oauth: &OAuthState,
     auth: &AuthState,
+    public_identity: &crate::public_identity::PublicIdentityConfig,
     request: Request,
 ) -> Response {
     let result = tokio::time::timeout(
         Duration::from_millis(oauth.config.tokens.timeout_ms),
-        resolve(pool, oauth, auth, request),
+        resolve(pool, oauth, auth, public_identity, request),
     )
     .await;
     let response = match result {
@@ -73,6 +76,7 @@ async fn resolve(
     pool: &PgPool,
     oauth: &OAuthState,
     auth: &AuthState,
+    public_identity: &crate::public_identity::PublicIdentityConfig,
     request: Request,
 ) -> Result<userinfo::UserInfo, UserInfoError> {
     let (parts, body) = request.into_parts();
@@ -106,7 +110,7 @@ async fn resolve(
     if !body.is_empty() {
         return Err(UserInfoError::InvalidToken);
     }
-    userinfo::resolve(pool, oauth, token).await
+    userinfo::resolve(pool, oauth, public_identity, token).await
 }
 
 /// Authorizes one header-carried access token; duplicate or malformed headers fail closed.

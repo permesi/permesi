@@ -74,9 +74,13 @@ axum = { version = "0.8", features = ["macros", "tracing"] }
 axum-server = { workspace = true }
 base64 = { workspace = true }
 base64ct = { version = "1.8.3", features = ["alloc"] }
+bytes = { workspace = true }
 clap = { workspace = true, features = ["env"] }
 getrandom = { workspace = true }
 http = { workspace = true }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+png = "0.18.1"
+reqwest = { workspace = true }
 opaque-ke = { workspace = true }
 opentelemetry = { workspace = true, optional = true }
 opentelemetry-otlp = { workspace = true, optional = true }

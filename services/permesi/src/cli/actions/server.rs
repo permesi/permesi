@@ -27,6 +27,7 @@ pub struct Args {
     pub http: service_utils::http_limits::HttpLimits,
     pub oauth: crate::oauth::config::OAuthConfig,
     pub tenant_mutations: api::tenant::MutationPolicy,
+    pub public_identity: std::sync::Arc<crate::public_identity::PublicIdentityConfig>,
     pub openbao_url: String,
     pub openbao_target: openbao_client::OpenBaoTarget,
     pub openbao_kubernetes: Option<openbao_client::kubernetes::KubernetesAuth>,
@@ -240,6 +241,7 @@ fn build_app_config(args: &Args, openbao_addr: String) -> api::AppConfig {
         http: args.http,
         oauth: args.oauth.clone(),
         tenant_mutations: args.tenant_mutations,
+        public_identity: std::sync::Arc::clone(&args.public_identity),
     }
 }
 
@@ -560,6 +562,9 @@ mod tests {
         Ok(Args {
             public_limits: service_utils::work_limit::Limits::new(20, 20, 5)?,
             protocol_limits: service_utils::work_limit::Limits::new(20, 20, 5)?,
+            public_identity: std::sync::Arc::new(
+                crate::public_identity::PublicIdentityConfig::for_tests(),
+            ),
             registration: crate::api::handlers::auth::registration::Policy::default(),
             email_delivery: api::email::fixtures::delivery(1)?,
             email_metrics_addr: None,

@@ -115,6 +115,8 @@ pub struct AppConfig {
     pub oauth: crate::oauth::config::OAuthConfig,
     /// Bounded hierarchy mutation policy, independent of OAuth protocol configuration.
     pub tenant_mutations: tenant::MutationPolicy,
+    /// Public identity profiles and universal avatar configuration.
+    pub public_identity: Arc<crate::public_identity::PublicIdentityConfig>,
 }
 
 /// Require a usable OIDC signing key before serving a configured issuer.
@@ -209,16 +211,14 @@ pub async fn new(
         service_utils::health::Observation::monitor(pool.clone(), shutdown_tx.clone(), || async {
             true
         });
+    let public_identity = Arc::clone(&config.public_identity);
+    let make_budget = |limits| Arc::new(service_utils::work_limit::Budget::new(limits));
     let app = build_router(
         AppState {
-            public_budget: Arc::new(service_utils::work_limit::Budget::new(config.public_limits)),
-            management_budget: Arc::new(service_utils::work_limit::Budget::new(
-                config.protocol_limits,
-            )),
-            protocol_budget: Arc::new(service_utils::work_limit::Budget::new(
-                config.protocol_limits,
-            )),
-
+            public_budget: make_budget(config.public_limits),
+            public_identity_budget: make_budget(config.protocol_limits),
+            management_budget: make_budget(config.protocol_limits),
+            protocol_budget: make_budget(config.protocol_limits),
             observation,
             tenant_mutations: config.tenant_mutations,
             oauth: oauth_state,
@@ -230,12 +230,18 @@ pub async fn new(
             totp: totp_service,
             security_keys: Arc::new(security_key_service),
             passkeys: Arc::new(passkey_service),
+            public_identity: Arc::clone(&public_identity),
         },
         config.http,
     )?;
 
     // Only SMTP consumes durable claims. The listener never waits on the relay.
     let workers = CancellationToken::new();
+    handlers::public_profile::spawn_avatar_cleanup_worker(
+        pool.clone(),
+        public_identity,
+        workers.child_token(),
+    );
     let email_worker = email::spawn_outbox_worker(
         pool.clone(),
         config.email_delivery,
@@ -245,15 +251,23 @@ pub async fn new(
         workers.child_token(),
     )?;
 
-    let iam = async move {
-        match socket_path {
-            Some(path) => serve_socket(app, path, rx, config.http.drain_timeout()).await,
-            None => serve_tls(app, port, rx, config.http).await,
-        }
-    };
+    let iam = serve_iam(app, socket_path, port, rx, config.http);
     let metrics = email_metrics::Listener::new(config.email_metrics_addr, &pool, &email_metrics)
         .serve_alongside(iam, workers, email_worker);
     Box::pin(metrics).await
+}
+
+async fn serve_iam(
+    app: Router,
+    socket_path: Option<String>,
+    port: u16,
+    rx: mpsc::UnboundedReceiver<openbao::renew::ShutdownSignal>,
+    http: service_utils::http_limits::HttpLimits,
+) -> Result<()> {
+    match socket_path {
+        Some(path) => serve_socket(app, path, rx, http.drain_timeout()).await,
+        None => serve_tls(app, port, rx, http).await,
+    }
 }
 
 /// A replica without its cached TOTP key could not enrol or verify until restart.
@@ -433,6 +447,12 @@ async fn limit_public_work(
         }) =>
         {
             &state.management_budget
+        }
+        _ if ["/u/", "/p/", "/a/"]
+            .iter()
+            .any(|prefix| path.starts_with(prefix)) =>
+        {
+            &state.public_identity_budget
         }
         _ => &state.public_budget,
     };

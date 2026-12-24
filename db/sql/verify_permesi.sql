@@ -886,4 +886,55 @@ BEGIN
     END IF;
 END $$;
 
+-- Public profile privacy defaults, username constraints, avatar storage cascade, and runtime grants.
+DO $$
+DECLARE
+    v_user UUID;
+    v_pub UUID;
+BEGIN
+    INSERT INTO users(email,opaque_registration_record,status)
+        VALUES ('public-id-schema-'||uuidv4()::text||'@test.invalid',decode('01','hex'),'active')
+        RETURNING id INTO v_user;
+    INSERT INTO user_public_profiles(user_id,username)
+        VALUES (v_user,'nico-test')
+        RETURNING public_id INTO v_pub;
+    IF v_pub = v_user THEN
+        RAISE EXCEPTION 'public_id must remain distinct from internal user_id';
+    END IF;
+    IF EXISTS (SELECT 1 FROM user_public_profiles WHERE user_id=v_user AND (profile_public OR avatar_public)) THEN
+        RAISE EXCEPTION 'public profile and avatar visibility must default to private';
+    END IF;
+    BEGIN
+        UPDATE user_public_profiles SET username='Invalid_Handle' WHERE user_id=v_user;
+        RAISE EXCEPTION 'expected uppercase/underscore username to be rejected';
+    EXCEPTION WHEN check_violation THEN
+        -- expected
+    END;
+    BEGIN
+        UPDATE user_public_profiles SET website_url='javascript:alert(1)' WHERE user_id=v_user;
+        RAISE EXCEPTION 'expected non-http(s) website_url to be rejected';
+    EXCEPTION WHEN check_violation THEN
+        -- expected
+    END;
+    INSERT INTO user_avatars(user_id,storage_backend,storage_key_prefix,content_type,byte_size_64,byte_size_128,byte_size_256,byte_size_512,sha256_etag)
+        VALUES (v_user,'s3','avatars/'||v_pub::text||'/v1','image/png',10,20,30,40,repeat('a',64));
+    DELETE FROM users WHERE id=v_user;
+    IF EXISTS (SELECT 1 FROM user_public_profiles WHERE user_id=v_user) THEN
+        RAISE EXCEPTION 'public profile must cascade on user delete';
+    END IF;
+    IF (SELECT count(*) FROM avatar_storage_deletions WHERE object_key LIKE 'avatars/'||v_pub::text||'/v1/%') <> 4 THEN
+        RAISE EXCEPTION 'deleting an S3-backed avatar must queue all four variant keys for cleanup';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='permesi_runtime') AND (
+        NOT has_table_privilege('permesi_runtime','user_public_profiles','INSERT')
+        OR NOT has_table_privilege('permesi_runtime','user_public_profiles','UPDATE')
+        OR has_table_privilege('permesi_runtime','user_public_profiles','DELETE')
+        OR NOT has_table_privilege('permesi_runtime','user_avatars','DELETE')
+        OR NOT has_table_privilege('permesi_runtime','user_avatar_blobs','DELETE')
+        OR NOT has_table_privilege('permesi_runtime','username_reservations','DELETE')
+        OR NOT has_table_privilege('permesi_runtime','avatar_storage_deletions','DELETE')) THEN
+        RAISE EXCEPTION 'invalid runtime public-identity/avatar privileges';
+    END IF;
+END $$;
+
 ROLLBACK;

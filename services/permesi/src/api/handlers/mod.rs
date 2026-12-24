@@ -9,6 +9,7 @@ pub mod health;
 pub mod me;
 pub mod me_webauthn;
 pub mod orgs;
+pub mod public_profile;
 pub mod root;
 pub(crate) mod token;
 pub(crate) mod userinfo;

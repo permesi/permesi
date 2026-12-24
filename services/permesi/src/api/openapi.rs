@@ -1,5 +1,6 @@
 use super::handlers::{
-    MAX_WEBAUTHN_JSON_BYTES, auth, authorize, health, me, me_webauthn, orgs, token, userinfo, users,
+    MAX_WEBAUTHN_JSON_BYTES, auth, authorize, health, me, me_webauthn, orgs, public_profile, token,
+    userinfo, users,
 };
 use super::state::AppState;
 use axum::extract::DefaultBodyLimit;
@@ -58,6 +59,7 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(me::patch_me))
         .routes(routes!(me::list_sessions))
         .routes(routes!(me::revoke_session))
+        .merge(public_identity_routes())
         .merge(
             OpenApiRouter::new()
                 .routes(routes!(me::grants::list_grants))
@@ -93,46 +95,67 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(orgs::oauth::scopes::patch_scope))
         .routes(routes!(orgs::oauth::scopes::delete_scope));
 
-    let mut permesi_tag = Tag::new("permesi");
-    permesi_tag.description = Some("Identity and access management API".to_string());
+    router.get_openapi_mut().tags = Some(openapi_tags());
+    register_access_token_scheme(&mut router);
+    router
+}
 
-    let mut auth_tag = Tag::new("auth");
-    auth_tag.description = Some("Signup and email verification".to_string());
-
-    let mut me_tag = Tag::new("me");
-    me_tag.description = Some("Current user self-service endpoints".to_string());
-
-    let mut users_tag = Tag::new("users");
-    users_tag.description = Some("Global user management".to_string());
-
-    let mut orgs_tag = Tag::new("orgs");
-    orgs_tag.description = Some("Organization endpoints".to_string());
-
-    let mut projects_tag = Tag::new("projects");
-    projects_tag.description = Some("Project endpoints".to_string());
-
-    let mut environments_tag = Tag::new("environments");
-    environments_tag.description = Some("Environment endpoints".to_string());
-
-    let mut applications_tag = Tag::new("applications");
-    applications_tag.description = Some("Application endpoints".to_string());
-
-    router.get_openapi_mut().tags = Some(vec![
-        permesi_tag,
-        auth_tag,
-        me_tag,
-        users_tag,
-        orgs_tag,
-        projects_tag,
-        environments_tag,
-        applications_tag,
+fn openapi_tags() -> Vec<Tag> {
+    let tagged = |name: &str, desc: &str| {
+        let mut tag = Tag::new(name);
+        tag.description = Some(desc.to_string());
+        tag
+    };
+    vec![
+        tagged("permesi", "Identity and access management API"),
+        tagged("auth", "Signup and email verification"),
+        tagged("me", "Current user self-service endpoints"),
+        tagged(
+            "public-identity",
+            "Optional public profiles and universal avatar endpoints",
+        ),
+        tagged("users", "Global user management"),
+        tagged("orgs", "Organization endpoints"),
+        tagged("projects", "Project endpoints"),
+        tagged("environments", "Environment endpoints"),
+        tagged("applications", "Application endpoints"),
         Tag::new("oauth-clients"),
         Tag::new("oauth-scopes"),
-    ]);
+    ]
+}
 
-    register_access_token_scheme(&mut router);
-
-    router
+/// Registers self-service and public unauthenticated identity/avatar endpoints.
+fn public_identity_routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(public_profile::get_my_public_profile))
+        .routes(routes!(public_profile::update_my_public_profile))
+        .routes(routes!(public_profile::check_username_available))
+        .routes(routes!(public_profile::delete_my_avatar))
+        .merge(
+            OpenApiRouter::new()
+                .routes(routes!(public_profile::upload_my_avatar))
+                .layer(DefaultBodyLimit::max(
+                    public_profile::MAX_AVATAR_ROUTE_BYTES,
+                )),
+        )
+        .routes(routes!(public_profile::delivery::get_public_profile_html))
+        .routes(routes!(
+            public_profile::delivery::get_public_profile_html_by_id
+        ))
+        .routes(routes!(public_profile::delivery::get_public_profile_json))
+        .routes(routes!(
+            public_profile::delivery::get_public_profile_json_by_id
+        ))
+        .routes(routes!(public_profile::delivery::get_public_profile_vcard))
+        .routes(routes!(
+            public_profile::delivery::get_public_profile_vcard_by_id
+        ))
+        .routes(routes!(public_profile::delivery::get_avatar_by_username))
+        .routes(routes!(public_profile::delivery::get_avatar_by_public_id))
+        .routes(routes!(public_profile::delivery::get_my_avatar))
+        .routes(routes!(
+            public_profile::delivery::get_avatar_by_public_id_alias
+        ))
 }
 
 /// Keep account and designation lifecycle routes in the generated live contract.

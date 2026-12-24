@@ -23,6 +23,14 @@ pub(crate) struct UserInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub website: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email_verified: Option<bool>,
@@ -36,9 +44,15 @@ pub(crate) enum UserInfoError {
 }
 
 /// Resolves only a live, originally issued OIDC access token under current authority.
+///
+/// Publishing public profile attributes never expands an application's OAuth scopes:
+/// `preferred_username`, `profile`, `picture`, and `website` are included only when
+/// BOTH the issued access token carries the `profile` scope AND the user explicitly
+/// published the corresponding attribute.
 pub(crate) async fn resolve(
     pool: &PgPool,
     oauth: &OAuthState,
+    public_identity: &crate::public_identity::PublicIdentityConfig,
     token: &str,
 ) -> Result<UserInfo, UserInfoError> {
     let issuer = oauth
@@ -73,14 +87,123 @@ pub(crate) async fn resolve(
     let verified: bool = row
         .try_get("email_verified")
         .map_err(|_| UserInfoError::Unavailable)?;
-    let profile = scopes.iter().any(|scope| scope == "profile");
+    let public_id: Option<Uuid> = row
+        .try_get("public_id")
+        .map_err(|_| UserInfoError::Unavailable)?;
+    let username: Option<String> = row
+        .try_get("public_username")
+        .map_err(|_| UserInfoError::Unavailable)?;
+    let profile_public: bool = row
+        .try_get("profile_public")
+        .map_err(|_| UserInfoError::Unavailable)?;
+    let avatar_public: bool = row
+        .try_get("avatar_public")
+        .map_err(|_| UserInfoError::Unavailable)?;
+    let has_avatar: bool = row
+        .try_get("has_avatar")
+        .map_err(|_| UserInfoError::Unavailable)?;
+    let show_website: bool = row
+        .try_get("show_website")
+        .map_err(|_| UserInfoError::Unavailable)?;
+    let website_url: Option<String> = row
+        .try_get("website_url")
+        .map_err(|_| UserInfoError::Unavailable)?;
+
+    let profile_scope = scopes.iter().any(|scope| scope == "profile");
     let email_allowed = scopes.iter().any(|scope| scope == "email");
+    let public_claims = select_public_claims(
+        profile_scope,
+        &PublicClaimSource {
+            public_id,
+            username,
+            profile_public,
+            avatar_public,
+            has_avatar,
+            website_visibility: if show_website {
+                crate::api::handlers::public_profile::FieldVisibility::Public
+            } else {
+                crate::api::handlers::public_profile::FieldVisibility::Private
+            },
+            website_url,
+        },
+        public_identity,
+    );
     Ok(UserInfo {
         sub: claims.sub.to_string(),
-        name: if profile { name } else { None },
+        name: if profile_scope { name } else { None },
+        preferred_username: public_claims.preferred_username,
+        profile: public_claims.profile,
+        picture: public_claims.picture,
+        website: public_claims.website,
         email: email_allowed.then_some(email),
         email_verified: email_allowed.then_some(verified),
     })
+}
+
+struct PublicClaimSource {
+    public_id: Option<Uuid>,
+    username: Option<String>,
+    profile_public: bool,
+    avatar_public: bool,
+    has_avatar: bool,
+    website_visibility: crate::api::handlers::public_profile::FieldVisibility,
+    website_url: Option<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SelectedPublicClaims {
+    preferred_username: Option<String>,
+    profile: Option<String>,
+    picture: Option<String>,
+    website: Option<String>,
+}
+
+/// Selects OIDC profile claims derived from optional public identity attributes.
+/// Publishing public attributes never expands an application's OAuth scopes: every
+/// claim requires BOTH `profile` scope AND explicit user publication.
+fn select_public_claims(
+    profile_scope: bool,
+    source: &PublicClaimSource,
+    public_identity: &crate::public_identity::PublicIdentityConfig,
+) -> SelectedPublicClaims {
+    if !profile_scope {
+        return SelectedPublicClaims::default();
+    }
+    let preferred_username = if source.profile_public {
+        source.username.clone()
+    } else {
+        None
+    };
+    let profile = if source.profile_public {
+        source
+            .username
+            .as_deref()
+            .map(|handle| public_identity.profile_url(handle))
+    } else {
+        None
+    };
+    let picture = if source.avatar_public && source.has_avatar {
+        source
+            .public_id
+            .map(|id| public_identity.stable_avatar_url(id, 256))
+    } else {
+        None
+    };
+    let website = if source.profile_public
+        && matches!(
+            source.website_visibility,
+            crate::api::handlers::public_profile::FieldVisibility::Public
+        ) {
+        source.website_url.clone()
+    } else {
+        None
+    };
+    SelectedPublicClaims {
+        preferred_username,
+        profile,
+        picture,
+        website,
+    }
 }
 
 /// Loads only a currently authorized receipt and user profile by exact token hash.
@@ -94,10 +217,18 @@ async fn load_receipt(
         "SELECT clock_timestamp() AS db_now,i.user_id,u.email::text AS email,u.display_name,
                 u.email_verified_at IS NOT NULL AS email_verified,i.scope_names,
                 i.access_jti,c.client_id AS public_client_id,i.application_id,
-                i.organization_id,i.grant_id,i.issued_at,i.access_expires_at
+                i.organization_id,i.grant_id,i.issued_at,i.access_expires_at,
+                pp.public_id,pp.username AS public_username,
+                COALESCE(pp.profile_public, FALSE) AS profile_public,
+                COALESCE(pp.avatar_public, FALSE) AS avatar_public,
+                COALESCE(pp.show_website, FALSE) AS show_website,
+                pp.website_url,
+                (ua.user_id IS NOT NULL) AS has_avatar
          FROM oauth_token_issuances i
          JOIN users u ON u.id=i.user_id AND u.status='active'
             AND u.authorization_revision=i.authorization_revision
+         LEFT JOIN user_public_profiles pp ON pp.user_id=u.id
+         LEFT JOIN user_avatars ua ON ua.user_id=u.id
          JOIN oauth_grants g ON g.id=i.grant_id AND g.user_id=i.user_id AND g.revoked_at IS NULL
          JOIN org_memberships m ON m.user_id=i.user_id AND m.org_id=i.organization_id AND m.status='active'
          JOIN oauth_clients c ON c.id=i.client_id AND c.application_id=i.application_id
@@ -163,4 +294,76 @@ fn check_receipt(row: &PgRow, claims: &AccessClaims) -> Result<Vec<String>, User
         return Err(UserInfoError::InvalidToken);
     }
     Ok(scopes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::public_identity::PublicIdentityConfig;
+
+    #[test]
+    fn public_userinfo_claims_require_both_profile_scope_and_explicit_publication()
+    -> anyhow::Result<()> {
+        let cfg = PublicIdentityConfig::postgres("https://permesi.com", 2 * 1024 * 1024, 90)?;
+        let public_id = Uuid::new_v4();
+        let all_public = PublicClaimSource {
+            public_id: Some(public_id),
+            username: Some("nico".to_owned()),
+            profile_public: true,
+            avatar_public: true,
+            has_avatar: true,
+            website_visibility: crate::api::handlers::public_profile::FieldVisibility::Public,
+            website_url: Some("https://nico.example".to_owned()),
+        };
+
+        // Without `profile` scope, public attributes are never added to OIDC UserInfo.
+        assert_eq!(
+            select_public_claims(false, &all_public, &cfg),
+            SelectedPublicClaims::default()
+        );
+
+        // With `profile` scope and everything published, all four claims resolve.
+        assert_eq!(
+            select_public_claims(true, &all_public, &cfg),
+            SelectedPublicClaims {
+                preferred_username: Some("nico".to_owned()),
+                profile: Some("https://permesi.com/u/nico".to_owned()),
+                picture: Some(format!("https://permesi.com/a/{public_id}?s=256")),
+                website: Some("https://nico.example".to_owned()),
+            }
+        );
+
+        // Avatar published independently of public profile releases only `picture`.
+        let avatar_only = PublicClaimSource {
+            profile_public: false,
+            ..all_public
+        };
+        assert_eq!(
+            select_public_claims(true, &avatar_only, &cfg),
+            SelectedPublicClaims {
+                preferred_username: None,
+                profile: None,
+                picture: Some(format!("https://permesi.com/a/{public_id}?s=256")),
+                website: None,
+            }
+        );
+
+        // Public profile with website private and `avatar_public = false` withholds both.
+        let profile_no_website_or_avatar = PublicClaimSource {
+            profile_public: true,
+            avatar_public: false,
+            website_visibility: crate::api::handlers::public_profile::FieldVisibility::Private,
+            ..avatar_only
+        };
+        assert_eq!(
+            select_public_claims(true, &profile_no_website_or_avatar, &cfg),
+            SelectedPublicClaims {
+                preferred_username: Some("nico".to_owned()),
+                profile: Some("https://permesi.com/u/nico".to_owned()),
+                picture: None,
+                website: None,
+            }
+        );
+        Ok(())
+    }
 }

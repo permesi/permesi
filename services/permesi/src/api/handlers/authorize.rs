@@ -81,6 +81,10 @@ fn issuer_metadata(oauth: &OAuthState) -> Response {
                 "nonce",
                 "at_hash",
                 "name",
+                "preferred_username",
+                "profile",
+                "picture",
+                "website",
                 "email",
                 "email_verified",
             ],
@@ -494,6 +498,8 @@ struct ConsentPage<'a> {
     scopes: &'a [RequestedScope],
 }
 
+pub(crate) const BRAND_MARK_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 4h3a2 2 0 0 1 2 2v14"/><path d="M2 20h3"/><path d="M13 20h9"/><path d="M10 12v.01"/><path d="M13 4.562v16.157a1 1 0 0 1-1.242.97L5 20V5.562a2 2 0 0 1 1.515-1.94l4-1A2 2 0 0 1 13 4.561Z"/></svg>"#;
+
 /// Renders only server-validated identity, callback origin and immutable requested scopes.
 fn consent_page(page: &ConsentPage<'_>) -> Response {
     let mut items = String::new();
@@ -515,7 +521,7 @@ fn consent_page(page: &ConsentPage<'_>) -> Response {
         };
         let _ = write!(items, "<li>{}</li>", escape_html(label));
     }
-    let mut response = secured(Html(format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Authorize access · Permesi</title><style>body{{font:18px system-ui;max-width:38rem;margin:4rem auto;padding:1rem}}button{{cursor:pointer;padding:.7rem 1.2rem;margin:.5rem}}button:hover{{background:#ddd}}button:focus-visible{{outline:3px solid #345}}</style></head><body><h1>Authorize access</h1><p>{} / {}</p><p>Organization: {}</p><p>Signed in as: <strong>{}</strong></p><p>Return to: <strong>{}</strong></p><p>To use another account, cancel, sign out of Permesi, then start again from the application. This request cannot be transferred between accounts.</p><h2>Requesting access to</h2><ul>{items}</ul><form method=\"post\" action=\"/authorize/consent\"><input type=\"hidden\" name=\"request_id\" value=\"{}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button class=\"cursor-pointer\" name=\"decision\" value=\"allow\">Allow</button><button class=\"cursor-pointer\" name=\"decision\" value=\"cancel\">Cancel</button></form></body></html>", escape_html(page.application), escape_html(page.client), escape_html(page.organization), escape_html(page.account), escape_html(page.callback_origin), page.id, page.csrf.expose())).into_response());
+    let mut response = secured(Html(format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Authorize access · Permesi</title><style>body{{font:18px system-ui;max-width:38rem;margin:4rem auto;padding:1rem;color:#0f172a;background:#fff}}.brand{{display:inline-flex;align-items:center;gap:.5rem;font-weight:600;margin-bottom:1.5rem}}button{{cursor:pointer;padding:.7rem 1.2rem;margin:.5rem}}button:hover{{background:#ddd}}button:focus-visible{{outline:3px solid #345}}@media(prefers-color-scheme:dark){{body{{color:#f8fafc;background:#0f172a}}button{{color:#f8fafc;background:#1e293b;border:1px solid #475569}}button:hover{{background:#334155}}}}</style></head><body><div class=\"brand\">{BRAND_MARK_SVG}<span>Permesi</span></div><h1>Authorize access</h1><p>{} / {}</p><p>Organization: {}</p><p>Signed in as: <strong>{}</strong></p><p>Return to: <strong>{}</strong></p><p>To use another account, cancel, sign out of Permesi, then start again from the application. This request cannot be transferred between accounts.</p><h2>Requesting access to</h2><ul>{items}</ul><form method=\"post\" action=\"/authorize/consent\"><input type=\"hidden\" name=\"request_id\" value=\"{}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button class=\"cursor-pointer\" name=\"decision\" value=\"allow\">Allow</button><button class=\"cursor-pointer\" name=\"decision\" value=\"cancel\">Cancel</button></form></body></html>", escape_html(page.application), escape_html(page.client), escape_html(page.organization), escape_html(page.account), escape_html(page.callback_origin), page.id, page.csrf.expose())).into_response());
     response
         .headers_mut()
         .insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"));
@@ -549,7 +555,7 @@ fn direct_invalid() -> Response {
 /// Explains an unavailable browser request without reconstructing OAuth authority
 /// from a stale locator or sending the user to an unverified application URL.
 fn authorization_unavailable() -> Response {
-    secured((StatusCode::BAD_REQUEST, Html("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Authorization unavailable · Permesi</title><h1>Authorization unavailable</h1><p>This authorization request has expired or is no longer available.</p><p>Open the application that requested access and start sign-in again. Do not reuse this page.</p></html>")).into_response())
+    secured((StatusCode::BAD_REQUEST, Html(format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Authorization unavailable · Permesi</title><style>body{{font:18px system-ui;max-width:38rem;margin:4rem auto;padding:1rem;color:#0f172a;background:#fff}}.brand{{display:inline-flex;align-items:center;gap:.5rem;font-weight:600;margin-bottom:1.5rem}}@media(prefers-color-scheme:dark){{body{{color:#f8fafc;background:#0f172a}}}}</style></head><body><div class=\"brand\">{BRAND_MARK_SVG}<span>Permesi</span></div><h1>Authorization unavailable</h1><p>This authorization request has expired or is no longer available.</p><p>Open the application that requested access and start sign-in again. Do not reuse this page.</p></body></html>"))).into_response())
 }
 
 /// Applies shared IP protection before OAuth transactions or OpenBao/cache work.

@@ -373,7 +373,14 @@ pub fn new() -> Command {
     let command = openbao::with_args(command);
     let command = with_native_openbao_args(command);
     let command = auth::with_args(command);
-    let mut command = command;
+    let command = work_limit_args(command);
+    let command = database::with_args(command);
+    let command = public_identity_args(command);
+    let command = http::with_args(command);
+    logging::with_args(command)
+}
+
+fn work_limit_args(mut command: Command) -> Command {
     for (name, env, default) in [
         (
             "public-requests-per-second",
@@ -402,9 +409,83 @@ pub fn new() -> Command {
                 .value_parser(clap::value_parser!(u32).range(1..=65535)),
         );
     }
-    let command = database::with_args(command);
-    let command = http::with_args(command);
-    logging::with_args(command)
+    command
+}
+
+/// Defines public identity and universal avatar storage options; dispatch revalidates every bound.
+fn public_identity_args(command: Command) -> Command {
+    command
+        .arg(
+            Arg::new("public-base-url")
+                .long("public-base-url")
+                .env("PERMESI_PUBLIC_BASE_URL")
+                .help("Public origin for shareable /u/{username} and /a/{public_id} URLs (defaults to primary frontend URL)"),
+        )
+        .arg(
+            Arg::new("avatar-storage")
+                .long("avatar-storage")
+                .env("PERMESI_AVATAR_STORAGE")
+                .default_value("postgres")
+                .value_parser(["postgres", "s3"])
+                .help("Avatar binary storage backend: postgres (self-hosted default) or s3 (S3-compatible object store)"),
+        )
+        .arg(
+            Arg::new("avatar-s3-endpoint")
+                .long("avatar-s3-endpoint")
+                .env("PERMESI_AVATAR_S3_ENDPOINT")
+                .help("S3-compatible endpoint URL (required when --avatar-storage=s3)"),
+        )
+        .arg(
+            Arg::new("avatar-s3-bucket")
+                .long("avatar-s3-bucket")
+                .env("PERMESI_AVATAR_S3_BUCKET")
+                .help("S3 bucket name for avatar variants (required when --avatar-storage=s3)"),
+        )
+        .arg(
+            Arg::new("avatar-s3-region")
+                .long("avatar-s3-region")
+                .env("PERMESI_AVATAR_S3_REGION")
+                .default_value("auto")
+                .help("S3 signing region (default: auto)"),
+        )
+        .arg(
+            Arg::new("avatar-s3-access-key-id")
+                .long("avatar-s3-access-key-id")
+                .env("PERMESI_AVATAR_S3_ACCESS_KEY_ID")
+                .hide_env_values(true)
+                .help("S3 access key ID (required when --avatar-storage=s3)"),
+        )
+        .arg(
+            Arg::new("avatar-s3-secret-access-key")
+                .long("avatar-s3-secret-access-key")
+                .env("PERMESI_AVATAR_S3_SECRET_ACCESS_KEY")
+                .hide_env_values(true)
+                .help("S3 secret access key (required when --avatar-storage=s3)"),
+        )
+        .arg(
+            Arg::new("avatar-s3-force-path-style")
+                .long("avatar-s3-force-path-style")
+                .env("PERMESI_AVATAR_S3_FORCE_PATH_STYLE")
+                .default_value("true")
+                .value_parser(clap::value_parser!(bool))
+                .help("Use path-style S3 bucket URLs (recommended for MinIO, Garage, and R2)"),
+        )
+        .arg(
+            Arg::new("avatar-max-upload-bytes")
+                .long("avatar-max-upload-bytes")
+                .env("PERMESI_AVATAR_MAX_UPLOAD_BYTES")
+                .default_value("2097152")
+                .value_parser(clap::value_parser!(u64).range(65_536..=5_242_880))
+                .help("Maximum avatar upload size in bytes (65536..=5242880)"),
+        )
+        .arg(
+            Arg::new("username-quarantine-days")
+                .long("username-quarantine-days")
+                .env("PERMESI_USERNAME_QUARANTINE_DAYS")
+                .default_value("90")
+                .value_parser(clap::value_parser!(i64).range(0..=365))
+                .help("Days a changed public username stays quarantined from claim by another account"),
+        )
 }
 
 /// Defines opt-in OAuth runtime policy; dispatch independently validates every value.
@@ -502,6 +583,8 @@ mod tests {
             "openbao-role-id",
             "openbao-secret-id",
             "openbao-wrapped-token",
+            "avatar-s3-access-key-id",
+            "avatar-s3-secret-access-key",
         ] {
             let argument = command
                 .get_arguments()

@@ -31,6 +31,8 @@ pub struct AppState {
     #[from_ref(skip)]
     pub public_budget: Arc<service_utils::work_limit::Budget>,
     #[from_ref(skip)]
+    pub public_identity_budget: Arc<service_utils::work_limit::Budget>,
+    #[from_ref(skip)]
     pub management_budget: Arc<service_utils::work_limit::Budget>,
     #[from_ref(skip)]
     pub protocol_budget: Arc<service_utils::work_limit::Budget>,
@@ -57,6 +59,8 @@ pub struct AppState {
     pub security_keys: Arc<SecurityKeyService>,
     /// Passkey (primary credential) `WebAuthn` flows.
     pub passkeys: Arc<PasskeyService>,
+    /// Public identity profiles and universal avatar configuration.
+    pub public_identity: Arc<crate::public_identity::PublicIdentityConfig>,
 }
 
 #[cfg(test)]
@@ -102,6 +106,7 @@ impl AppState {
         };
         Ok(Self {
             public_budget: budget()?,
+            public_identity_budget: budget()?,
             protocol_budget: budget()?,
             management_budget: budget()?,
             observation: service_utils::health::Observation::default(),
@@ -160,6 +165,7 @@ impl AppState {
                 1000,
             )?),
             pool,
+            public_identity: Arc::new(crate::public_identity::PublicIdentityConfig::for_tests()),
         })
     }
 }
