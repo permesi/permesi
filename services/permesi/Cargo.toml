@@ -81,6 +81,7 @@ http = { workspace = true }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 png = "0.18.1"
 reqwest = { workspace = true }
+s3m-core = { workspace = true }
 opaque-ke = { workspace = true }
 opentelemetry = { workspace = true, optional = true }
 opentelemetry-otlp = { workspace = true, optional = true }

@@ -15,13 +15,58 @@ pub mod username;
 
 use anyhow::{Result, anyhow};
 use secrecy::SecretString;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use url::Url;
 
 /// Default maximum avatar upload payload (2 MiB).
 pub const DEFAULT_AVATAR_MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
 /// Default quarantine duration (days) after a username is changed before reuse.
 pub const DEFAULT_USERNAME_QUARANTINE_DAYS: i64 = 90;
+
+/// Tunable lifecycle timings for staged upload leases and background deletion cleanup.
+///
+/// Production uses [`AvatarLifecycleTiming::default`]; tests can inject short durations
+/// to exercise lease expiry, claim recovery, and backoff deterministically.
+#[derive(Clone, Copy, Debug)]
+pub struct AvatarLifecycleTiming {
+    /// How long a staged upload holds its claim before a cleanup worker may reclaim it.
+    pub upload_lease: std::time::Duration,
+    /// How long a cleanup worker holds a claim while deleting a batch of S3 objects.
+    pub cleanup_claim_ttl: std::time::Duration,
+    /// Grace delay before deleting replaced avatar keys so concurrent readers finish cleanly.
+    pub replacement_grace: std::time::Duration,
+    /// Base backoff interval after a failed S3 deletion attempt.
+    pub retry_base_backoff: std::time::Duration,
+    /// Maximum backoff interval for repeatedly failing deletion rows.
+    pub retry_max_backoff: std::time::Duration,
+    /// Overall deadline across uploading all four PNG variants during a single PUT.
+    pub upload_deadline: std::time::Duration,
+}
+
+impl Default for AvatarLifecycleTiming {
+    fn default() -> Self {
+        Self {
+            upload_lease: std::time::Duration::from_secs(300),
+            cleanup_claim_ttl: std::time::Duration::from_secs(180),
+            replacement_grace: std::time::Duration::from_secs(5),
+            retry_base_backoff: std::time::Duration::from_secs(30),
+            retry_max_backoff: std::time::Duration::from_secs(3600),
+            upload_deadline: std::time::Duration::from_secs(20),
+        }
+    }
+}
+
+/// Default number of concurrent S3 read operations (public and owner avatar GETs) per instance.
+const DEFAULT_AVATAR_S3_READ_CONCURRENCY: usize = 16;
+/// Default number of concurrent S3 avatar upload operations (`PUT /v1/me/avatar`) per instance.
+const DEFAULT_AVATAR_S3_UPLOAD_CONCURRENCY: usize = 4;
+/// Bounded wait when acquiring an S3 read permit so bursty multi-avatar pages absorb brief spikes.
+const AVATAR_S3_READ_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+/// Number of deletion queue rows claimed per cleanup worker batch.
+pub const AVATAR_CLEANUP_BATCH_LIMIT: u32 = 8;
 
 /// Validated runtime configuration for public profiles and universal avatar delivery.
 #[derive(Clone)]
@@ -32,8 +77,17 @@ pub struct PublicIdentityConfig {
     pub avatar_max_upload_bytes: usize,
     /// Days a changed username stays quarantined from being claimed by another account.
     pub username_quarantine_days: i64,
-    /// Configured avatar binary storage backend (`postgres` or S3-compatible object store).
+    /// Configured S3-compatible avatar object store (`Disabled` when omitted).
     pub avatar_store: Arc<AvatarStore>,
+    /// Lifecycle durations for upload staging leases and deletion worker backoff.
+    pub timing: AvatarLifecycleTiming,
+    /// Dedicated concurrency pool for S3 avatar reads (isolated from uploads and core IAM).
+    avatar_s3_read_permits: Arc<tokio::sync::Semaphore>,
+    /// Dedicated concurrency pool for S3 avatar uploads (isolated from reads and core IAM).
+    avatar_s3_upload_permits: Arc<tokio::sync::Semaphore>,
+    /// Set to `true` when the startup probe detects S3 bucket versioning (`Enabled`/`Suspended`),
+    /// disabling new avatar uploads without affecting core IAM or existing reads/deletes.
+    bucket_versioning_blocked: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for PublicIdentityConfig {
@@ -43,16 +97,32 @@ impl std::fmt::Debug for PublicIdentityConfig {
             .field("avatar_max_upload_bytes", &self.avatar_max_upload_bytes)
             .field("username_quarantine_days", &self.username_quarantine_days)
             .field("storage_backend", &self.avatar_store.backend_name())
+            .field("timing", &self.timing)
+            .field(
+                "avatar_s3_read_permits_available",
+                &self.avatar_s3_read_permits.available_permits(),
+            )
+            .field(
+                "avatar_s3_upload_permits_available",
+                &self.avatar_s3_upload_permits.available_permits(),
+            )
+            .field(
+                "bucket_versioning_blocked",
+                &self.bucket_versioning_blocked.load(Ordering::Relaxed),
+            )
             .finish()
     }
 }
 
 impl PublicIdentityConfig {
-    /// Builds validated configuration using PostgreSQL variant storage (self-hosted default).
+    /// Builds validated configuration with avatar binary uploads disabled.
+    ///
+    /// Core IAM, personal account settings, public profile metadata, and deterministic SVG
+    /// fallback avatars remain fully operational without an S3 object store.
     ///
     /// # Errors
     /// Returns an error if `public_base_url` is not a valid HTTP(S) origin or limits are out of range.
-    pub fn postgres(
+    pub fn disabled(
         public_base_url: &str,
         avatar_max_upload_bytes: usize,
         username_quarantine_days: i64,
@@ -63,11 +133,19 @@ impl PublicIdentityConfig {
             public_base_url: base,
             avatar_max_upload_bytes,
             username_quarantine_days,
-            avatar_store: Arc::new(AvatarStore::Postgres),
+            avatar_store: Arc::new(AvatarStore::Disabled),
+            timing: AvatarLifecycleTiming::default(),
+            avatar_s3_read_permits: Arc::new(tokio::sync::Semaphore::new(
+                DEFAULT_AVATAR_S3_READ_CONCURRENCY,
+            )),
+            avatar_s3_upload_permits: Arc::new(tokio::sync::Semaphore::new(
+                DEFAULT_AVATAR_S3_UPLOAD_CONCURRENCY,
+            )),
+            bucket_versioning_blocked: Arc::new(AtomicBool::new(false)),
         })
     }
 
-    /// Builds validated configuration using S3-compatible object storage.
+    /// Builds validated configuration using S3-compatible object storage via `s3m-core`.
     ///
     /// # Errors
     /// Returns an error if URLs, limits, or S3 settings are invalid.
@@ -75,20 +153,77 @@ impl PublicIdentityConfig {
         public_base_url: &str,
         avatar_max_upload_bytes: usize,
         username_quarantine_days: i64,
-        s3_config: s3::S3Config,
+        s3_config: &s3::S3Config,
     ) -> Result<Self> {
         let base = normalize_public_base_url(public_base_url)?;
         validate_limits(avatar_max_upload_bytes, username_quarantine_days)?;
         let client = s3::S3AvatarClient::new(s3_config)?;
+        let req_timeout = client.request_timeout();
+        let upload_deadline = req_timeout.saturating_mul(2).clamp(
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(30),
+        );
+        // Derive cleanup claim TTL from the configured per-request S3 timeout so a
+        // worst-case full batch of sequential timeouts cannot expire its own claim.
+        let cleanup_claim_ttl = req_timeout
+            .saturating_mul(AVATAR_CLEANUP_BATCH_LIMIT)
+            .saturating_add(std::time::Duration::from_secs(30))
+            .max(std::time::Duration::from_secs(180));
+        let timing = AvatarLifecycleTiming {
+            cleanup_claim_ttl,
+            upload_deadline,
+            ..AvatarLifecycleTiming::default()
+        };
         Ok(Self {
             public_base_url: base,
             avatar_max_upload_bytes,
             username_quarantine_days,
-            avatar_store: Arc::new(AvatarStore::S3(client)),
+            avatar_store: Arc::new(AvatarStore::S3(Box::new(client))),
+            timing,
+            avatar_s3_read_permits: Arc::new(tokio::sync::Semaphore::new(
+                DEFAULT_AVATAR_S3_READ_CONCURRENCY,
+            )),
+            avatar_s3_upload_permits: Arc::new(tokio::sync::Semaphore::new(
+                DEFAULT_AVATAR_S3_UPLOAD_CONCURRENCY,
+            )),
+            bucket_versioning_blocked: Arc::new(AtomicBool::new(false)),
         })
     }
 
-    /// Builds a clean test configuration without network or external storage.
+    /// Marks the configured bucket as versioned so new avatar uploads fail closed
+    /// instead of writing objects that cannot be permanently deleted by key.
+    pub fn mark_bucket_versioning_blocked(&self) {
+        self.bucket_versioning_blocked
+            .store(true, Ordering::Release);
+    }
+
+    /// Returns `true` when the bucket versioning probe confirmed versioning is active.
+    #[must_use]
+    pub fn is_bucket_versioning_blocked(&self) -> bool {
+        self.bucket_versioning_blocked.load(Ordering::Acquire)
+    }
+
+    /// Acquires an S3 read permit with a short bounded wait so multi-avatar pages absorb
+    /// brief bursts while hung S3 reads still fail fast.
+    pub async fn acquire_s3_read_permit(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        tokio::time::timeout(
+            AVATAR_S3_READ_WAIT,
+            Arc::clone(&self.avatar_s3_read_permits).acquire_owned(),
+        )
+        .await
+        .ok()
+        .and_then(std::result::Result::ok)
+    }
+
+    /// Non-blocking S3 upload permit acquisition isolated from anonymous avatar reads.
+    #[must_use]
+    pub fn try_acquire_s3_upload_permit(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        Arc::clone(&self.avatar_s3_upload_permits)
+            .try_acquire_owned()
+            .ok()
+    }
+
+    /// Builds a clean test configuration with avatar storage disabled.
     #[cfg(test)]
     #[must_use]
     pub fn for_tests() -> Self {
@@ -96,7 +231,15 @@ impl PublicIdentityConfig {
             public_base_url: "https://permesi.dev".to_owned(),
             avatar_max_upload_bytes: DEFAULT_AVATAR_MAX_UPLOAD_BYTES,
             username_quarantine_days: DEFAULT_USERNAME_QUARANTINE_DAYS,
-            avatar_store: Arc::new(AvatarStore::Postgres),
+            avatar_store: Arc::new(AvatarStore::Disabled),
+            timing: AvatarLifecycleTiming::default(),
+            avatar_s3_read_permits: Arc::new(tokio::sync::Semaphore::new(
+                DEFAULT_AVATAR_S3_READ_CONCURRENCY,
+            )),
+            avatar_s3_upload_permits: Arc::new(tokio::sync::Semaphore::new(
+                DEFAULT_AVATAR_S3_UPLOAD_CONCURRENCY,
+            )),
+            bucket_versioning_blocked: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -131,21 +274,33 @@ impl PublicIdentityConfig {
     }
 }
 
-/// Configured binary storage backend for bounded pre-rendered avatar variants.
+/// Configured binary storage for bounded pre-rendered avatar variants.
+///
+/// S3-compatible object storage (via `s3m-core`) is the sole binary storage backend;
+/// when omitted, avatar uploads are disabled while core IAM and public profiles remain active.
 pub enum AvatarStore {
-    /// Stores bounded PNG variants inside `user_avatar_blobs` in PostgreSQL.
-    Postgres,
-    /// Stores bounded PNG variants in an S3-compatible object store (`MinIO`, R2, Garage, AWS S3).
-    S3(s3::S3AvatarClient),
+    /// Object storage is not configured; avatar uploads return 503 and public endpoints serve SVG fallbacks.
+    Disabled,
+    /// Stores bounded PNG variants in an S3-compatible object store (`RustFS`, AWS S3, R2, etc.).
+    S3(Box<s3::S3AvatarClient>),
 }
 
 impl AvatarStore {
-    /// Stable SQL storage backend identifier stored in `user_avatars.storage_backend`.
+    /// Human-readable storage mode label for diagnostics.
     #[must_use]
     pub const fn backend_name(&self) -> &'static str {
         match self {
-            Self::Postgres => "postgres",
+            Self::Disabled => "disabled",
             Self::S3(_) => "s3",
+        }
+    }
+
+    /// Returns the configured S3 client when object storage is enabled.
+    #[must_use]
+    pub fn s3(&self) -> Option<&s3::S3AvatarClient> {
+        match self {
+            Self::Disabled => None,
+            Self::S3(client) => Some(client.as_ref()),
         }
     }
 }
@@ -220,6 +375,7 @@ pub fn s3_config(
     access_key_id: SecretString,
     secret_access_key: SecretString,
     force_path_style: bool,
+    timeout: std::time::Duration,
 ) -> s3::S3Config {
     s3::S3Config {
         endpoint,
@@ -228,5 +384,6 @@ pub fn s3_config(
         access_key_id,
         secret_access_key,
         force_path_style,
+        timeout,
     }
 }

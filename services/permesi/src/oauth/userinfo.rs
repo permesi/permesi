@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn public_userinfo_claims_require_both_profile_scope_and_explicit_publication()
     -> anyhow::Result<()> {
-        let cfg = PublicIdentityConfig::postgres("https://permesi.com", 2 * 1024 * 1024, 90)?;
+        let cfg = PublicIdentityConfig::disabled("https://permesi.com", 2 * 1024 * 1024, 90)?;
         let public_id = Uuid::new_v4();
         let all_public = PublicClaimSource {
             public_id: Some(public_id),

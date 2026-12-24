@@ -14,8 +14,9 @@ use super::PublicProfileResponse;
 use crate::{
     api::handlers::authorize::BRAND_MARK_SVG,
     public_identity::{
-        AvatarStore, PublicIdentityConfig,
+        PublicIdentityConfig,
         avatar::{AvatarFallbackMode, quantize_size, render_fallback_svg},
+        s3::S3AvatarError,
         username::{PublicProfileLink, VCardInput, normalize_lookup_username, render_vcard},
     },
 };
@@ -251,10 +252,19 @@ pub async fn get_avatar_by_username(
     let size = query.quantized_size();
     let fallback = AvatarFallbackMode::parse(query.d.as_deref());
     let Some(normalized) = normalize_lookup_username(&username) else {
-        return fallback_avatar_response("permesi", fallback, size, &headers);
+        return fallback_avatar_response("permesi", fallback, size, &headers, false);
     };
-    let lookup = load_avatar_by_username(&pool, &normalized, size).await;
-    serve_avatar(lookup, &normalized, fallback, size, &headers, &config).await
+    let lookup = AvatarLookup::Username(normalized.clone());
+    serve_public_avatar(
+        &lookup,
+        &normalized,
+        fallback,
+        size,
+        &headers,
+        &pool,
+        &config,
+    )
+    .await
 }
 
 /// Universal avatar lookup by immutable `public_id` (`GET /a/{public_id}`).
@@ -319,91 +329,104 @@ async fn serve_avatar_by_id(
     let size = query.quantized_size();
     let fallback = AvatarFallbackMode::parse(query.d.as_deref());
     let Ok(id) = Uuid::parse_str(raw_id.trim()) else {
-        return fallback_avatar_response("permesi", fallback, size, headers);
+        return fallback_avatar_response("permesi", fallback, size, headers, false);
     };
-    let lookup = load_avatar_by_id(pool, id, size).await;
-    serve_avatar(lookup, &id.to_string(), fallback, size, headers, config).await
+    let lookup = AvatarLookup::PublicId(id);
+    serve_public_avatar(
+        &lookup,
+        &id.to_string(),
+        fallback,
+        size,
+        headers,
+        pool,
+        config,
+    )
+    .await
+}
+
+enum AvatarLookup {
+    Username(String),
+    PublicId(Uuid),
 }
 
 struct AvatarRecord {
-    storage_backend: String,
     storage_key_prefix: String,
     sha256_etag: String,
-    postgres_bytes: Option<Vec<u8>>,
+    expected_len: Option<usize>,
 }
 
-/// Fetches visibility authorization, version metadata, and PostgreSQL PNG bytes
-/// in a single atomic query so a concurrent unpublish+replace can never leak private bytes.
-async fn load_avatar_by_username(
+fn expected_size_column(row: &sqlx::postgres::PgRow, size: u16) -> Option<usize> {
+    let raw: i32 = match size {
+        64 => row.get("byte_size_64"),
+        256 => row.get("byte_size_256"),
+        512 => row.get("byte_size_512"),
+        _ => row.get("byte_size_128"),
+    };
+    usize::try_from(raw).ok()
+}
+
+async fn load_public_avatar_record(
     pool: &PgPool,
-    username: &str,
+    lookup: &AvatarLookup,
     size: u16,
 ) -> Result<Option<AvatarRecord>, sqlx::Error> {
-    let size_i16 = i16::try_from(size).unwrap_or(128);
-    let row = sqlx::query(
-        "SELECT a.storage_backend, a.storage_key_prefix, a.sha256_etag, b.data AS blob_data
-         FROM user_public_profiles p
-         JOIN users u ON u.id = p.user_id AND u.status = 'active'
-         JOIN user_avatars a ON a.user_id = p.user_id
-         LEFT JOIN user_avatar_blobs b
-           ON b.user_id = a.user_id AND b.size = $2 AND a.storage_backend = 'postgres'
-         WHERE p.username = $1 AND p.avatar_public = TRUE
-         LIMIT 1",
-    )
-    .bind(username)
-    .bind(size_i16)
-    .fetch_optional(pool)
-    .await?;
+    let row = match lookup {
+        AvatarLookup::Username(username) => {
+            sqlx::query(
+                "SELECT a.storage_key_prefix, a.sha256_etag,
+                        a.byte_size_64, a.byte_size_128, a.byte_size_256, a.byte_size_512
+                 FROM user_public_profiles p
+                 JOIN users u ON u.id = p.user_id AND u.status = 'active'
+                 JOIN user_avatars a ON a.user_id = p.user_id
+                 WHERE p.username = $1 AND p.avatar_public = TRUE
+                 LIMIT 1",
+            )
+            .bind(username)
+            .fetch_optional(pool)
+            .await?
+        }
+        AvatarLookup::PublicId(public_id) => {
+            sqlx::query(
+                "SELECT a.storage_key_prefix, a.sha256_etag,
+                        a.byte_size_64, a.byte_size_128, a.byte_size_256, a.byte_size_512
+                 FROM user_public_profiles p
+                 JOIN users u ON u.id = p.user_id AND u.status = 'active'
+                 JOIN user_avatars a ON a.user_id = p.user_id
+                 WHERE p.public_id = $1 AND p.avatar_public = TRUE
+                 LIMIT 1",
+            )
+            .bind(public_id)
+            .fetch_optional(pool)
+            .await?
+        }
+    };
     Ok(row.map(|r| AvatarRecord {
-        storage_backend: r.get("storage_backend"),
         storage_key_prefix: r.get("storage_key_prefix"),
         sha256_etag: r.get("sha256_etag"),
-        postgres_bytes: r.get("blob_data"),
+        expected_len: expected_size_column(&r, size),
     }))
 }
 
-async fn load_avatar_by_id(
-    pool: &PgPool,
-    public_id: Uuid,
-    size: u16,
-) -> Result<Option<AvatarRecord>, sqlx::Error> {
-    let size_i16 = i16::try_from(size).unwrap_or(128);
-    let row = sqlx::query(
-        "SELECT a.storage_backend, a.storage_key_prefix, a.sha256_etag, b.data AS blob_data
-         FROM user_public_profiles p
-         JOIN users u ON u.id = p.user_id AND u.status = 'active'
-         JOIN user_avatars a ON a.user_id = p.user_id
-         LEFT JOIN user_avatar_blobs b
-           ON b.user_id = a.user_id AND b.size = $2 AND a.storage_backend = 'postgres'
-         WHERE p.public_id = $1 AND p.avatar_public = TRUE
-         LIMIT 1",
-    )
-    .bind(public_id)
-    .bind(size_i16)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row.map(|r| AvatarRecord {
-        storage_backend: r.get("storage_backend"),
-        storage_key_prefix: r.get("storage_key_prefix"),
-        sha256_etag: r.get("sha256_etag"),
-        postgres_bytes: r.get("blob_data"),
-    }))
-}
-
-async fn serve_avatar(
-    lookup: Result<Option<AvatarRecord>, sqlx::Error>,
+async fn serve_public_avatar(
+    lookup: &AvatarLookup,
     seed: &str,
     fallback: AvatarFallbackMode,
     size: u16,
     headers: &HeaderMap,
+    pool: &PgPool,
     config: &PublicIdentityConfig,
 ) -> Response {
-    let record = match lookup {
+    let Some(s3) = config.avatar_store.s3() else {
+        // Storage disabled: never take the PNG 304 shortcut and never long-cache a fallback.
+        return fallback_avatar_response(seed, fallback, size, headers, true);
+    };
+
+    let record = match load_public_avatar_record(pool, lookup, size).await {
         Ok(Some(record)) => record,
-        Ok(None) => return fallback_avatar_response(seed, fallback, size, headers),
+        Ok(None) => return fallback_avatar_response(seed, fallback, size, headers, false),
         Err(err) => {
             error!("Failed to lookup public avatar metadata: {err}");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            return transient_avatar_unavailable();
         }
     };
 
@@ -412,33 +435,65 @@ async fn serve_avatar(
         return not_modified_avatar(&etag);
     }
 
-    let bytes = match resolve_avatar_bytes(config, record, size).await {
-        Ok(Some(bytes)) => bytes,
-        Ok(None) => return fallback_avatar_response(seed, fallback, size, headers),
-        Err(err) => {
-            error!("Failed to fetch public avatar bytes: {err}");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
+    let Some(_permit) = config.acquire_s3_read_permit().await else {
+        return transient_avatar_unavailable();
     };
 
-    let mut response = (StatusCode::OK, bytes).into_response();
-    apply_avatar_headers(response.headers_mut(), "image/png", &etag);
-    response
+    match fetch_s3_variant(s3, &record, size).await {
+        Ok(bytes) => {
+            let mut response = (StatusCode::OK, bytes).into_response();
+            apply_avatar_headers(response.headers_mut(), "image/png", &etag);
+            response
+        }
+        Err(S3AvatarError::MissingObject) => {
+            // Re-read metadata once in case this GET raced an avatar replacement or deletion.
+            match load_public_avatar_record(pool, lookup, size).await {
+                Ok(Some(fresh)) if fresh.storage_key_prefix != record.storage_key_prefix => {
+                    let fresh_etag = format!("\"a-{}-{size}\"", fresh.sha256_etag);
+                    match fetch_s3_variant(s3, &fresh, size).await {
+                        Ok(bytes) => {
+                            let mut response = (StatusCode::OK, bytes).into_response();
+                            apply_avatar_headers(response.headers_mut(), "image/png", &fresh_etag);
+                            response
+                        }
+                        Err(S3AvatarError::MissingObject) => {
+                            fallback_avatar_response(seed, fallback, size, headers, true)
+                        }
+                        Err(err) => {
+                            error!(error = %err, "Failed to fetch refreshed public avatar from S3");
+                            transient_avatar_unavailable()
+                        }
+                    }
+                }
+                Ok(_) => fallback_avatar_response(seed, fallback, size, headers, true),
+                Err(err) => {
+                    error!("Failed to re-read public avatar metadata: {err}");
+                    transient_avatar_unavailable()
+                }
+            }
+        }
+        Err(err) => {
+            error!(error = %err, "Failed to fetch public avatar from S3");
+            transient_avatar_unavailable()
+        }
+    }
 }
 
-async fn resolve_avatar_bytes(
-    config: &PublicIdentityConfig,
-    record: AvatarRecord,
+async fn fetch_s3_variant(
+    s3: &crate::public_identity::s3::S3AvatarClient,
+    record: &AvatarRecord,
     size: u16,
-) -> anyhow::Result<Option<Vec<u8>>> {
-    if record.storage_backend == "s3" {
-        if let AvatarStore::S3(s3) = config.avatar_store.as_ref() {
-            let key = format!("{}/{size}.png", record.storage_key_prefix);
-            return s3.get_png(&key).await;
-        }
-        return Ok(None);
-    }
-    Ok(record.postgres_bytes)
+) -> Result<Vec<u8>, S3AvatarError> {
+    let key = format!("{}/{size}.png", record.storage_key_prefix);
+    s3.get_png(&key, record.expected_len).await
+}
+
+fn transient_avatar_unavailable() -> Response {
+    let mut response = StatusCode::SERVICE_UNAVAILABLE.into_response();
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 /// Authenticated owner preview (`GET /v1/me/avatar`) returning the owner's uploaded
@@ -464,35 +519,64 @@ pub async fn get_my_avatar(
         Ok(principal) => principal,
         Err(status) => return status.into_response(),
     };
+    let Some(s3) = config.avatar_store.s3() else {
+        return super::avatar_storage_unavailable_response("Avatar storage is not configured.");
+    };
     let size: u16 = 256;
-    let row = match sqlx::query(
-        "SELECT a.storage_backend, a.storage_key_prefix, a.sha256_etag, b.data AS blob_data
-         FROM user_avatars a
-         LEFT JOIN user_avatar_blobs b
-           ON b.user_id = a.user_id AND b.size = 256 AND a.storage_backend = 'postgres'
-         WHERE a.user_id = $1
-         LIMIT 1",
-    )
-    .bind(principal.user_id)
-    .fetch_optional(&*pool)
-    .await
-    {
+    let load_owner = || async {
+        sqlx::query(
+            "SELECT storage_key_prefix, sha256_etag,
+                    byte_size_64, byte_size_128, byte_size_256, byte_size_512
+             FROM user_avatars
+             WHERE user_id = $1
+             LIMIT 1",
+        )
+        .bind(principal.user_id)
+        .fetch_optional(&*pool)
+        .await
+    };
+    let row = match load_owner().await {
         Ok(Some(row)) => row,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(err) => return super::db_error_response(&err, "load owner avatar preview"),
     };
     let record = AvatarRecord {
-        storage_backend: row.get("storage_backend"),
         storage_key_prefix: row.get("storage_key_prefix"),
         sha256_etag: row.get("sha256_etag"),
-        postgres_bytes: row.get("blob_data"),
+        expected_len: expected_size_column(&row, size),
     };
-    let bytes = match resolve_avatar_bytes(&config, record, size).await {
-        Ok(Some(bytes)) => bytes,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+    let Some(_permit) = config.acquire_s3_read_permit().await else {
+        return transient_avatar_unavailable();
+    };
+    let bytes = match fetch_s3_variant(s3, &record, size).await {
+        Ok(bytes) => bytes,
+        Err(S3AvatarError::MissingObject) => match load_owner().await {
+            Ok(Some(fresh_row)) => {
+                let fresh = AvatarRecord {
+                    storage_key_prefix: fresh_row.get("storage_key_prefix"),
+                    sha256_etag: fresh_row.get("sha256_etag"),
+                    expected_len: expected_size_column(&fresh_row, size),
+                };
+                if fresh.storage_key_prefix == record.storage_key_prefix {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                match fetch_s3_variant(s3, &fresh, size).await {
+                    Ok(bytes) => bytes,
+                    Err(S3AvatarError::MissingObject) => {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
+                    Err(err) => {
+                        error!(error = %err, "Failed to read refreshed owner avatar from S3");
+                        return transient_avatar_unavailable();
+                    }
+                }
+            }
+            Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+            Err(err) => return super::db_error_response(&err, "reload owner avatar preview"),
+        },
         Err(err) => {
-            error!("Failed to read owner avatar bytes: {err}");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            error!(error = %err, "Failed to read owner avatar from S3");
+            return transient_avatar_unavailable();
         }
     };
     let mut response = (StatusCode::OK, bytes).into_response();
@@ -512,12 +596,17 @@ fn fallback_avatar_response(
     mode: AvatarFallbackMode,
     size: u16,
     headers: &HeaderMap,
+    no_store: bool,
 ) -> Response {
     if mode == AvatarFallbackMode::NotFound {
         let mut resp = StatusCode::NOT_FOUND.into_response();
         resp.headers_mut().insert(
             CACHE_CONTROL,
-            HeaderValue::from_static(PROFILE_CACHE_CONTROL),
+            HeaderValue::from_static(if no_store {
+                "no-store"
+            } else {
+                PROFILE_CACHE_CONTROL
+            }),
         );
         resp.headers_mut()
             .insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
@@ -528,7 +617,7 @@ fn fallback_avatar_response(
         AvatarFallbackMode::Initials | AvatarFallbackMode::NotFound => "initials",
     };
     let etag = format!("\"f-{mode_tag}-{size}-{}\"", short_seed_hash(seed));
-    if if_none_match_hit(headers, &etag) {
+    if !no_store && if_none_match_hit(headers, &etag) {
         return not_modified_avatar(&etag);
     }
     let svg = render_fallback_svg(seed, mode, size);
@@ -538,6 +627,11 @@ fn fallback_avatar_response(
         "image/svg+xml; charset=utf-8",
         &etag,
     );
+    if no_store {
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     response
 }
 

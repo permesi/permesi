@@ -916,21 +916,29 @@ BEGIN
     EXCEPTION WHEN check_violation THEN
         -- expected
     END;
-    INSERT INTO user_avatars(user_id,storage_backend,storage_key_prefix,content_type,byte_size_64,byte_size_128,byte_size_256,byte_size_512,sha256_etag)
-        VALUES (v_user,'s3','avatars/'||v_pub::text||'/v1','image/png',10,20,30,40,repeat('a',64));
-    DELETE FROM users WHERE id=v_user;
-    IF EXISTS (SELECT 1 FROM user_public_profiles WHERE user_id=v_user) THEN
-        RAISE EXCEPTION 'public profile must cascade on user delete';
+    IF to_regclass('public.user_avatar_blobs') IS NOT NULL THEN
+        RAISE EXCEPTION 'legacy PostgreSQL user_avatar_blobs table must not exist';
     END IF;
-    IF (SELECT count(*) FROM avatar_storage_deletions WHERE object_key LIKE 'avatars/'||v_pub::text||'/v1/%') <> 4 THEN
-        RAISE EXCEPTION 'deleting an S3-backed avatar must queue all four variant keys for cleanup';
-    END IF;
+    DECLARE
+        v_ver UUID := uuidv4();
+        v_prefix TEXT;
+    BEGIN
+        v_prefix := 'avatars/'||v_pub::text||'/'||v_ver::text;
+        INSERT INTO user_avatars(user_id,avatar_version,storage_key_prefix,content_type,width,height,byte_size_64,byte_size_128,byte_size_256,byte_size_512,sha256_etag)
+            VALUES (v_user,v_ver,v_prefix,'image/png',512,512,10,20,30,40,repeat('a',64));
+        DELETE FROM users WHERE id=v_user;
+        IF EXISTS (SELECT 1 FROM user_public_profiles WHERE user_id=v_user) THEN
+            RAISE EXCEPTION 'public profile must cascade on user delete';
+        END IF;
+        IF (SELECT count(*) FROM avatar_storage_deletions WHERE storage_key_prefix = v_prefix AND claim_id IS NULL) <> 4 THEN
+            RAISE EXCEPTION 'deleting an avatar must queue all four variant keys for cleanup';
+        END IF;
+    END;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='permesi_runtime') AND (
         NOT has_table_privilege('permesi_runtime','user_public_profiles','INSERT')
         OR NOT has_table_privilege('permesi_runtime','user_public_profiles','UPDATE')
         OR has_table_privilege('permesi_runtime','user_public_profiles','DELETE')
         OR NOT has_table_privilege('permesi_runtime','user_avatars','DELETE')
-        OR NOT has_table_privilege('permesi_runtime','user_avatar_blobs','DELETE')
         OR NOT has_table_privilege('permesi_runtime','username_reservations','DELETE')
         OR NOT has_table_privilege('permesi_runtime','avatar_storage_deletions','DELETE')) THEN
         RAISE EXCEPTION 'invalid runtime public-identity/avatar privileges';

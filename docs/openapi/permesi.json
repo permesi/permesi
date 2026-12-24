@@ -4155,7 +4155,8 @@
         "tags": [
           "public-identity"
         ],
-        "summary": "Deletes the authenticated user's uploaded avatar and disables public avatar delivery.",
+        "summary": "Deletes the authenticated user's uploaded avatar metadata and disables public avatar delivery.",
+        "description": "The `BEFORE DELETE ON user_avatars` trigger durably enqueues all four S3 variant keys\ninto `avatar_storage_deletions` for the background cleanup worker (even if S3 is temporarily\nunreachable or disabled).",
         "operationId": "delete_my_avatar",
         "responses": {
           "204": {

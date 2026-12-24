@@ -54,20 +54,29 @@ impl<'a> Listener<'a> {
         }
     }
 
-    /// Run both listeners without detaching telemetry; stop the worker and monitor before
-    /// closing the pool, and return only the result of the IAM listener.
+    /// Run both listeners without detaching telemetry; stop all background workers and the
+    /// metrics monitor within the bounded shutdown timeout before closing the pool, and
+    /// return only the result of the IAM listener.
     pub(super) async fn serve_alongside(
         self,
         iam: impl Future<Output = anyhow::Result<()>>,
         stop: CancellationToken,
-        worker: JoinHandle<()>,
+        email_worker: JoinHandle<()>,
+        avatar_worker: Option<JoinHandle<()>>,
     ) -> anyhow::Result<()> {
         let (served, ()) = tokio::join!(
             biased;
             async {
                 let result = iam.await;
                 stop.cancel();
-                super::stop_worker("email outbox", worker).await;
+                tokio::join!(
+                    super::stop_worker("email outbox", email_worker),
+                    async {
+                        if let Some(worker) = avatar_worker {
+                            super::stop_worker("avatar cleanup", worker).await;
+                        }
+                    },
+                );
                 result
             },
             async {

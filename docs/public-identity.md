@@ -160,16 +160,39 @@ Permesi never hardcodes production domains into application logic. All public UR
 
 Keep production and development databases, OpenBao keys, and avatar object storage completely isolated.
 
-### Database Migration & Upgrade Order
+### Clean-Slate Database Schema
 
-Public identity and universal avatars are additive in `db/sql/02_permesi.sql` (`user_public_profiles`, `username_reservations`, `user_avatars`, `user_avatar_blobs`, `avatar_storage_deletions`, triggers, and least-privilege `permesi_runtime` grants). Permesi intentionally never executes DDL from runtime credentials:
+Public identity and universal avatar metadata live in `db/sql/02_permesi.sql` (`user_public_profiles`, `username_reservations`, `user_avatars`, `avatar_storage_deletions`, triggers, and least-privilege `permesi_runtime` grants). PostgreSQL stores **only metadata and versioned S3 object key prefixes** (`avatars/{public_id}/{avatar_version}`)—never image binaries:
 
-1. Before rolling out the new `permesi` binary (or after pulling changes onto a running local dev cluster), reapply `db/sql/02_permesi.sql` as `openbao_permesi` (locally: `just db-bootstrap && just db-verify`).
-2. `permesi` checks for the required public-identity tables at startup and fails fast with an actionable remediation message rather than booting into HTTP 500 errors.
-3. No backfill is required for existing accounts: `GET /v1/me/public-profile` is read-only and returns `state: "uninitialized"` until a user explicitly creates a public profile or uploads an avatar.
+1. Initialize the database from `db/sql/02_permesi.sql` as `openbao_permesi` (in local dev, `just reset` then `just start` or `just infra && just db-verify`).
+2. `permesi` verifies the required S3-only tables, columns, enabled `trg_enqueue_s3_avatar_deletions` trigger, absence of legacy binary tables/columns, and runtime privileges at startup and fails fast if the database does not match.
+3. Existing accounts without a `user_public_profiles` row stay private (`state: "uninitialized"`) until the user explicitly opts in.
 
-### Storage Backends (`--avatar-storage`)
+### S3-Only Object Storage (`s3m-core` & RustFS)
 
-- **`postgres` (default, self-hosted friendly):** Stores the four pre-rendered PNG variants (`64`, `128`, `256`, `512`) in `user_avatar_blobs` with foreign-key `ON DELETE CASCADE` cleanup and single-query atomic visibility + blob reads. No external object store is required.
-- **`s3` (cloud-agnostic S3-compatible):** Uses a pure-Rust AWS Signature Version 4 client (redirects disabled, bounded 1.5 MiB response reads) compatible with MinIO, Cloudflare R2, Garage, Ceph RGW, and Amazon S3 (`--avatar-s3-endpoint`, `--avatar-s3-bucket`, `--avatar-s3-region`, `--avatar-s3-access-key-id`, `--avatar-s3-secret-access-key`, `--avatar-s3-force-path-style`). Non-loopback plain `http://` endpoints are refused.
-- **Durable staging & cleanup worker:** Before writing S3 variants, Permesi durably stages their keys in `avatar_storage_deletions`, removes the active keys atomically upon metadata commit, and enqueues replaced or account-deleted keys (including via a `BEFORE DELETE ON user_avatars` database trigger). A bounded background cleanup worker drains aged rows (`> 5 minutes`) from `avatar_storage_deletions` so partial uploads, failed deletes, and account deletions are always reclaimed.
+All avatar image binaries (`64.png`, `128.png`, `256.png`, `512.png`) are stored exclusively in S3-compatible object storage using [`s3m-core`](https://docs.rs/s3m-core) (`default-features = false`, OpenSSL-free `rustls` + `aws-lc-rs`, strict HTTP status validation, redirects disabled):
+
+- **Configuration flags / environment variables:**
+  - `--avatar-s3-endpoint` / `PERMESI_AVATAR_S3_ENDPOINT` (HTTPS required; plain `http://` permitted only on loopback with `--avatar-s3-force-path-style=true`)
+  - `--avatar-s3-bucket` / `PERMESI_AVATAR_S3_BUCKET` (dedicated **private, unversioned** bucket; dot-free in virtual-hosted mode)
+  - `--avatar-s3-region` / `PERMESI_AVATAR_S3_REGION` (default `us-east-1`)
+  - `--avatar-s3-access-key-id` / `PERMESI_AVATAR_S3_ACCESS_KEY_ID`
+  - `--avatar-s3-secret-access-key` / `PERMESI_AVATAR_S3_SECRET_ACCESS_KEY`
+  - `--avatar-s3-force-path-style` / `PERMESI_AVATAR_S3_FORCE_PATH_STYLE` (default `false`; set `true` for RustFS, MinIO, or loopback endpoints)
+  - `--avatar-s3-timeout-seconds` / `PERMESI_AVATAR_S3_TIMEOUT_SECONDS` (default `10`, range `1..=60`)
+- **Required bucket policy & permissions:** Keep the bucket private with Block Public Access enabled and bucket versioning **disabled** (Permesi checks bucket versioning asynchronously on worker startup and refuses delete markers so permanent avatar deletion guarantees object removal). Grant the runtime principal least-privilege permissions scoped to `avatars/*`: `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject`, `s3:ListBucket` (so AWS S3 returns explicit `NoSuchKey` rather than `403` for absent objects), and optionally `s3:GetBucketVersioning`.
+- **Ambient `AWS_*` guard:** Because `s3m-core`'s `Credentials::new` reads ambient `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, Permesi verifies at startup that the effective credential pair matches the configured `--avatar-s3-*` values and refuses to boot on conflict.
+- **Core IAM independence:** Omit all `--avatar-s3-*` variables to run with avatar uploads disabled. Both disabled storage and S3 outages leave authentication, OAuth/OIDC authorization, token issuance, personal account settings, public profile metadata, and the Developer Console fully operational. Avatar routes use a dedicated router concurrency budget and separate S3 read/upload permit pools so slow or failing object storage cannot exhaust management or public-profile budgets.
+- **Local development with RustFS:** `just infra` / `just start` automatically starts pinned `ghcr.io/rustfs/rustfs:1.0.0` on `127.0.0.1:9000` with persistent volume `permesi-rustfs-data`, provisions the `permesi-avatars` bucket, and writes `PERMESI_AVATAR_S3_*` into `.envrc`. Use `just rustfs-reset` (or `just reset`) to flush local avatar objects cleanly.
+
+### Cross-System Consistency & Failure Recovery
+
+PostgreSQL and S3 do not share a distributed transaction, so Permesi coordinates lifecycle transitions with claim-fenced staging and an asynchronous background cleanup worker:
+
+1. **Staged upload lease:** Before any S3 `PUT`, `PUT /v1/me/avatar` atomically inserts all four versioned keys (`avatars/{public_id}/{avatar_version}/{64,128,256,512}.png`) into `avatar_storage_deletions` owned by a unique `claim_id = upload_id` with a 5-minute `claim_expires_at` lease.
+2. **Upload & atomic metadata switch:** All four PNG variants are uploaded via `PutObjectReader` (`x-amz-content-sha256` + `If-None-Match: *`) within one overall deadline. The commit transaction locks `users -> user_public_profiles -> user_avatars`, atomically deletes the four staged rows **only if all four still hold `claim_id = upload_id` and `claim_expires_at > NOW()`**, switches `user_avatars`, bumps `profile_version`, and enqueues replaced avatar keys with a brief grace window so concurrent readers finish cleanly.
+3. **Failure & crash recovery:**
+   - Definitive upload failures release staged rows for immediate cleanup; ambiguous timeouts/transport errors leave the 5-minute lease intact so a late PUT cannot land after an early delete.
+   - If the upload lease expires and a worker reclaims it before commit, the ownership check aborts the commit so reclaimed objects never become active.
+   - Account deletion cascades `user_avatars` and triggers `enqueue_s3_avatar_deletions()` unconditionally.
+   - The background cleanup worker claims bounded batches (`LIMIT 8`) with `FOR UPDATE SKIP LOCKED`, skips any prefix referenced by `user_avatars` via indexed equality (`NOT EXISTS`), fences completions and capped exponential backoff on `claim_id`, and treats only explicit S3 `200`/`204` or `NoSuchKey` (never `NoSuchBucket`, codeless `404`, or versioned delete markers) as confirmed removal.

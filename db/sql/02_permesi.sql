@@ -1506,13 +1506,17 @@ CREATE TRIGGER trg_quarantine_deleted_public_username
     BEFORE DELETE ON user_public_profiles
     FOR EACH ROW EXECUTE FUNCTION quarantine_deleted_public_username();
 
--- Metadata and bounded variant pointers for a user's uploaded avatar.
+-- Metadata and versioned S3 object key prefix for a user's uploaded avatar.
+-- All image binaries reside in S3-compatible object storage (never in PostgreSQL).
 CREATE TABLE IF NOT EXISTS user_avatars (
     user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     avatar_version UUID NOT NULL DEFAULT uuidv4(),
-    storage_backend TEXT NOT NULL CHECK (storage_backend IN ('s3', 'postgres')),
-    storage_key_prefix TEXT NOT NULL CHECK (char_length(storage_key_prefix) BETWEEN 1 AND 255),
-    content_type TEXT NOT NULL CHECK (content_type = 'image/png'),
+    storage_key_prefix TEXT NOT NULL UNIQUE CHECK (
+        storage_key_prefix ~ '^avatars/[0-9a-f-]{36}/[0-9a-f-]{36}$'
+    ),
+    content_type TEXT NOT NULL DEFAULT 'image/png' CHECK (content_type = 'image/png'),
+    width SMALLINT NOT NULL DEFAULT 512 CHECK (width = 512),
+    height SMALLINT NOT NULL DEFAULT 512 CHECK (height = 512),
     byte_size_64 INTEGER NOT NULL CHECK (byte_size_64 > 0),
     byte_size_128 INTEGER NOT NULL CHECK (byte_size_128 > 0),
     byte_size_256 INTEGER NOT NULL CHECK (byte_size_256 > 0),
@@ -1527,19 +1531,24 @@ CREATE TRIGGER update_user_avatars_updated_at
     BEFORE UPDATE ON user_avatars
     FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
 
--- Self-hosted PostgreSQL binary storage for bounded pre-rendered avatar variants (64/128/256/512px).
-CREATE TABLE IF NOT EXISTS user_avatar_blobs (
-    user_id UUID NOT NULL REFERENCES user_avatars(user_id) ON DELETE CASCADE,
-    size SMALLINT NOT NULL CHECK (size IN (64, 128, 256, 512)),
-    data BYTEA NOT NULL CHECK (octet_length(data) > 0 AND octet_length(data) <= 1572864),
-    PRIMARY KEY (user_id, size)
+-- Durable, claim-fenced deletion queue for S3 avatar object cleanup on staged/failed uploads,
+-- replacement, explicit deletion, or account cascade.
+CREATE TABLE IF NOT EXISTS avatar_storage_deletions (
+    object_key TEXT PRIMARY KEY CHECK (
+        object_key ~ '^avatars/[0-9a-f-]{36}/[0-9a-f-]{36}/(64|128|256|512)\.png$'
+    ),
+    storage_key_prefix TEXT NOT NULL CHECK (
+        storage_key_prefix ~ '^avatars/[0-9a-f-]{36}/[0-9a-f-]{36}$'
+    ),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    claim_id UUID,
+    claim_expires_at TIMESTAMPTZ,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0)
 );
 
--- Durable deletion queue for S3-compatible avatar object cleanup on replace, delete, or account cascade.
-CREATE TABLE IF NOT EXISTS avatar_storage_deletions (
-    object_key TEXT PRIMARY KEY CHECK (char_length(object_key) BETWEEN 1 AND 512),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
+CREATE INDEX IF NOT EXISTS idx_avatar_storage_deletions_due
+    ON avatar_storage_deletions (next_attempt_at);
 
 CREATE OR REPLACE FUNCTION enqueue_s3_avatar_deletions()
 RETURNS TRIGGER
@@ -1547,15 +1556,18 @@ LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
 BEGIN
-    IF OLD.storage_backend = 's3' THEN
-        INSERT INTO avatar_storage_deletions (object_key)
-        VALUES
-            (OLD.storage_key_prefix || '/64.png'),
-            (OLD.storage_key_prefix || '/128.png'),
-            (OLD.storage_key_prefix || '/256.png'),
-            (OLD.storage_key_prefix || '/512.png')
-        ON CONFLICT (object_key) DO NOTHING;
-    END IF;
+    INSERT INTO avatar_storage_deletions (
+        object_key, storage_key_prefix, next_attempt_at, claim_id, claim_expires_at
+    )
+    VALUES
+        (OLD.storage_key_prefix || '/64.png', OLD.storage_key_prefix, NOW(), NULL, NULL),
+        (OLD.storage_key_prefix || '/128.png', OLD.storage_key_prefix, NOW(), NULL, NULL),
+        (OLD.storage_key_prefix || '/256.png', OLD.storage_key_prefix, NOW(), NULL, NULL),
+        (OLD.storage_key_prefix || '/512.png', OLD.storage_key_prefix, NOW(), NULL, NULL)
+    ON CONFLICT (object_key) DO UPDATE SET
+        next_attempt_at = LEAST(avatar_storage_deletions.next_attempt_at, NOW()),
+        claim_id = NULL,
+        claim_expires_at = NULL;
     RETURN OLD;
 END;
 $$;
@@ -1598,7 +1610,7 @@ BEGIN
             oauth_authorization_codes,user_sessions,email_verification_tokens,email_outbox,
             auth_rate_limits,user_mfa_state,user_mfa_recovery_codes,user_mfa_bootstrap_sessions,
             user_mfa_challenge_sessions,totp_deks,totp_credentials,security_keys,passkeys,
-            user_public_profiles,username_reservations,user_avatars,user_avatar_blobs,
+            user_public_profiles,username_reservations,user_avatars,
             avatar_storage_deletions
             TO permesi_runtime;
         GRANT INSERT ON TABLE platform_operators,platform_operator_enable_requests,
@@ -1610,7 +1622,7 @@ BEGIN
             oauth_client_redirect_uris,oauth_client_scopes,
             oauth_scopes,auth_rate_limits,opaque_exchanges,webauthn_exchanges,
             user_mfa_bootstrap_sessions,user_mfa_challenge_sessions,totp_credentials,security_keys,passkeys,
-            username_reservations,user_avatars,user_avatar_blobs,avatar_storage_deletions
+            username_reservations,user_avatars,avatar_storage_deletions
             TO permesi_runtime;
         GRANT UPDATE (expires_at,revoked_at) ON TABLE oauth_client_secrets TO permesi_runtime;
         GRANT UPDATE (is_failure) ON TABLE admin_attempts TO permesi_runtime;

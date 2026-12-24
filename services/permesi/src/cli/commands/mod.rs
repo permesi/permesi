@@ -422,53 +422,53 @@ fn public_identity_args(command: Command) -> Command {
                 .help("Public origin for shareable /u/{username} and /a/{public_id} URLs (defaults to --oidc-issuer, or primary frontend URL when unset)"),
         )
         .arg(
-            Arg::new("avatar-storage")
-                .long("avatar-storage")
-                .env("PERMESI_AVATAR_STORAGE")
-                .default_value("postgres")
-                .value_parser(["postgres", "s3"])
-                .help("Avatar binary storage backend: postgres (self-hosted default) or s3 (S3-compatible object store)"),
-        )
-        .arg(
             Arg::new("avatar-s3-endpoint")
                 .long("avatar-s3-endpoint")
                 .env("PERMESI_AVATAR_S3_ENDPOINT")
-                .help("S3-compatible endpoint URL (required when --avatar-storage=s3)"),
+                .help("S3-compatible endpoint URL for avatar binaries (omit all S3 flags to disable avatar uploads)"),
         )
         .arg(
             Arg::new("avatar-s3-bucket")
                 .long("avatar-s3-bucket")
                 .env("PERMESI_AVATAR_S3_BUCKET")
-                .help("S3 bucket name for avatar variants (required when --avatar-storage=s3)"),
+                .help("Private unversioned S3 bucket name for avatar variants"),
         )
         .arg(
             Arg::new("avatar-s3-region")
                 .long("avatar-s3-region")
                 .env("PERMESI_AVATAR_S3_REGION")
-                .default_value("auto")
-                .help("S3 signing region (default: auto)"),
+                .default_value("us-east-1")
+                .help("S3 signing region (default: us-east-1)"),
         )
         .arg(
             Arg::new("avatar-s3-access-key-id")
                 .long("avatar-s3-access-key-id")
                 .env("PERMESI_AVATAR_S3_ACCESS_KEY_ID")
                 .hide_env_values(true)
-                .help("S3 access key ID (required when --avatar-storage=s3)"),
+                .help("S3 access key ID for avatar storage"),
         )
         .arg(
             Arg::new("avatar-s3-secret-access-key")
                 .long("avatar-s3-secret-access-key")
                 .env("PERMESI_AVATAR_S3_SECRET_ACCESS_KEY")
                 .hide_env_values(true)
-                .help("S3 secret access key (required when --avatar-storage=s3)"),
+                .help("S3 secret access key for avatar storage"),
         )
         .arg(
             Arg::new("avatar-s3-force-path-style")
                 .long("avatar-s3-force-path-style")
                 .env("PERMESI_AVATAR_S3_FORCE_PATH_STYLE")
-                .default_value("true")
+                .default_value("false")
                 .value_parser(clap::value_parser!(bool))
-                .help("Use path-style S3 bucket URLs (recommended for MinIO, Garage, and R2)"),
+                .help("Use path-style S3 bucket URLs (required for RustFS, MinIO, and loopback endpoints)"),
+        )
+        .arg(
+            Arg::new("avatar-s3-timeout-seconds")
+                .long("avatar-s3-timeout-seconds")
+                .env("PERMESI_AVATAR_S3_TIMEOUT_SECONDS")
+                .default_value("10")
+                .value_parser(clap::value_parser!(u64).range(1..=60))
+                .help("Per-request S3 timeout in seconds for avatar operations (1..=60)"),
         )
         .arg(
             Arg::new("avatar-max-upload-bytes")

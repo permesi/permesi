@@ -33,6 +33,10 @@ pub struct AppState {
     #[from_ref(skip)]
     pub public_identity_budget: Arc<service_utils::work_limit::Budget>,
     #[from_ref(skip)]
+    pub avatar_storage_budget: Arc<service_utils::work_limit::Budget>,
+    #[from_ref(skip)]
+    pub avatar_mutation_budget: Arc<service_utils::work_limit::Budget>,
+    #[from_ref(skip)]
     pub management_budget: Arc<service_utils::work_limit::Budget>,
     #[from_ref(skip)]
     pub protocol_budget: Arc<service_utils::work_limit::Budget>,
@@ -107,6 +111,8 @@ impl AppState {
         Ok(Self {
             public_budget: budget()?,
             public_identity_budget: budget()?,
+            avatar_storage_budget: budget()?,
+            avatar_mutation_budget: budget()?,
             protocol_budget: budget()?,
             management_budget: budget()?,
             observation: service_utils::health::Observation::default(),

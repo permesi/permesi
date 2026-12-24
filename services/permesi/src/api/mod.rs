@@ -165,28 +165,7 @@ pub async fn new(
         .context("Failed to load configuration secrets from OpenBao")?;
 
     let (mail_keys, email_metrics) = Box::pin(initialize_mail(globals, &pool, &mut config)).await?;
-    let opaque_state = auth::OpaqueState::from_seed(
-        secrets.opaque_server_seed,
-        config.auth.opaque_server_id().to_string(),
-        Duration::from_secs(config.auth.opaque_login_ttl_seconds()),
-        config.auth.auth_max_pending_states(),
-    );
-
-    let mfa_config = initialize_mfa(config.auth.mfa_required(), secrets.mfa_recovery_pepper)?;
-    let auth_state = Arc::new(auth::AuthState::new(
-        config.auth.clone(),
-        opaque_state,
-        Arc::new(auth::RateLimiter::postgres(
-            pool.clone(),
-            auth::RateLimitConfig::new(
-                config.auth.rate_limit_window_seconds(),
-                config.auth.rate_limit_ip_attempts(),
-                config.auth.rate_limit_account_attempts(),
-            ),
-            auth::SubjectKey::derive(&secrets.opaque_server_seed)?,
-        )),
-        mfa_config,
-    ));
+    let auth_state = build_auth_state(&config.auth, &pool, &secrets)?;
     let admin_state = Arc::new(
         auth::AdminState::new(
             config.admin.clone(),
@@ -218,6 +197,8 @@ pub async fn new(
         AppState {
             public_budget: make_budget(config.public_limits),
             public_identity_budget: make_budget(config.protocol_limits),
+            avatar_storage_budget: make_budget(config.protocol_limits),
+            avatar_mutation_budget: make_budget(config.protocol_limits),
             management_budget: make_budget(config.protocol_limits),
             protocol_budget: make_budget(config.protocol_limits),
             observation,
@@ -238,7 +219,7 @@ pub async fn new(
 
     // Only SMTP consumes durable claims. The listener never waits on the relay.
     let workers = CancellationToken::new();
-    handlers::public_profile::spawn_avatar_cleanup_worker(
+    let avatar_worker = handlers::public_profile::spawn_avatar_cleanup_worker(
         pool.clone(),
         public_identity,
         workers.child_token(),
@@ -253,8 +234,60 @@ pub async fn new(
     )?;
 
     let iam = serve_iam(app, socket_path, port, rx, config.http);
-    let metrics = email_metrics::Listener::new(config.email_metrics_addr, &pool, &email_metrics)
-        .serve_alongside(iam, workers, email_worker);
+    serve_with_workers(
+        config.email_metrics_addr,
+        &pool,
+        &email_metrics,
+        iam,
+        workers,
+        email_worker,
+        avatar_worker,
+    )
+    .await
+}
+
+fn build_auth_state(
+    auth_config: &auth::AuthConfig,
+    pool: &sqlx::PgPool,
+    secrets: &openbao::kv::ConfigSecrets,
+) -> Result<Arc<auth::AuthState>> {
+    let opaque_state = auth::OpaqueState::from_seed(
+        secrets.opaque_server_seed,
+        auth_config.opaque_server_id().to_string(),
+        Duration::from_secs(auth_config.opaque_login_ttl_seconds()),
+        auth_config.auth_max_pending_states(),
+    );
+    let mfa_config = initialize_mfa(
+        auth_config.mfa_required(),
+        secrets.mfa_recovery_pepper.clone(),
+    )?;
+    Ok(Arc::new(auth::AuthState::new(
+        auth_config.clone(),
+        opaque_state,
+        Arc::new(auth::RateLimiter::postgres(
+            pool.clone(),
+            auth::RateLimitConfig::new(
+                auth_config.rate_limit_window_seconds(),
+                auth_config.rate_limit_ip_attempts(),
+                auth_config.rate_limit_account_attempts(),
+            ),
+            auth::SubjectKey::derive(&secrets.opaque_server_seed)?,
+        )),
+        mfa_config,
+    )))
+}
+
+async fn serve_with_workers(
+    email_metrics_addr: Option<email_metrics::EmailMetricsAddr>,
+    pool: &sqlx::PgPool,
+    email_metrics: &Arc<email::metrics::EmailMetrics>,
+    iam: impl std::future::Future<Output = Result<()>>,
+    workers: CancellationToken,
+    email_worker: JoinHandle<()>,
+    avatar_worker: Option<JoinHandle<()>>,
+) -> Result<()> {
+    let metrics = email_metrics::Listener::new(email_metrics_addr, pool, email_metrics)
+        .serve_alongside(iam, workers, email_worker, avatar_worker);
     Box::pin(metrics).await
 }
 
@@ -432,6 +465,13 @@ async fn limit_public_work(
         | "/authorize"
         | "/authorize/resume"
         | "/authorize/consent" => &state.protocol_budget,
+        // Separate authenticated owner avatar mutations (/v1/me/avatar) from anonymous
+        // public avatar delivery (/a/*, /u/*/avatar) so public reads cannot block owner
+        // uploads/deletions, and neither can starve management or public profile budgets.
+        "/v1/me/avatar" => &state.avatar_mutation_budget,
+        _ if path.starts_with("/a/") || (path.starts_with("/u/") && path.ends_with("/avatar")) => {
+            &state.avatar_storage_budget
+        }
         _ if [
             "/v1/admin",
             "/v1/auth/admin",
@@ -449,10 +489,7 @@ async fn limit_public_work(
         {
             &state.management_budget
         }
-        _ if ["/u/", "/p/", "/a/"]
-            .iter()
-            .any(|prefix| path.starts_with(prefix)) =>
-        {
+        _ if ["/u/", "/p/"].iter().any(|prefix| path.starts_with(prefix)) => {
             &state.public_identity_budget
         }
         _ => &state.public_budget,

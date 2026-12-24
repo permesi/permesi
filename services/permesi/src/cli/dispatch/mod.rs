@@ -381,57 +381,65 @@ fn public_identity_config(
     let quarantine_days = *matches
         .get_one::<i64>("username-quarantine-days")
         .context("missing username-quarantine-days")?;
-    let backend = matches
-        .get_one::<String>("avatar-storage")
-        .map(String::as_str)
-        .context("missing avatar-storage")?;
 
-    let config = match backend {
-        "postgres" => crate::public_identity::PublicIdentityConfig::postgres(
+    let non_empty_arg = |name: &str| -> Option<String> {
+        matches
+            .get_one::<String>(name)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    let endpoint = non_empty_arg("avatar-s3-endpoint");
+    let bucket = non_empty_arg("avatar-s3-bucket");
+    let access_key_id = non_empty_arg("avatar-s3-access-key-id");
+    let secret_access_key = non_empty_arg("avatar-s3-secret-access-key");
+
+    let any_s3_configured = endpoint.is_some()
+        || bucket.is_some()
+        || access_key_id.is_some()
+        || secret_access_key.is_some();
+
+    let config = if any_s3_configured {
+        let endpoint = endpoint
+            .context("--avatar-s3-endpoint is required when S3 avatar storage is configured")?;
+        let bucket = bucket
+            .context("--avatar-s3-bucket is required when S3 avatar storage is configured")?;
+        let access_key_id = access_key_id.context(
+            "--avatar-s3-access-key-id is required when S3 avatar storage is configured",
+        )?;
+        let secret_access_key = secret_access_key.context(
+            "--avatar-s3-secret-access-key is required when S3 avatar storage is configured",
+        )?;
+        let region = matches
+            .get_one::<String>("avatar-s3-region")
+            .cloned()
+            .context("missing --avatar-s3-region")?;
+        let force_path_style = *matches
+            .get_one::<bool>("avatar-s3-force-path-style")
+            .context("missing --avatar-s3-force-path-style")?;
+        let timeout_secs = *matches
+            .get_one::<u64>("avatar-s3-timeout-seconds")
+            .context("missing --avatar-s3-timeout-seconds")?;
+        let s3 = crate::public_identity::s3_config(
+            endpoint,
+            bucket,
+            region,
+            secrecy::SecretString::from(access_key_id),
+            secrecy::SecretString::from(secret_access_key),
+            force_path_style,
+            std::time::Duration::from_secs(timeout_secs),
+        );
+        crate::public_identity::PublicIdentityConfig::s3(
             base_url,
             max_upload,
             quarantine_days,
-        )?,
-        "s3" => {
-            let endpoint = matches
-                .get_one::<String>("avatar-s3-endpoint")
-                .cloned()
-                .context("--avatar-s3-endpoint is required when --avatar-storage=s3")?;
-            let bucket = matches
-                .get_one::<String>("avatar-s3-bucket")
-                .cloned()
-                .context("--avatar-s3-bucket is required when --avatar-storage=s3")?;
-            let region = matches
-                .get_one::<String>("avatar-s3-region")
-                .cloned()
-                .context("missing --avatar-s3-region")?;
-            let access_key_id = matches
-                .get_one::<String>("avatar-s3-access-key-id")
-                .cloned()
-                .context("--avatar-s3-access-key-id is required when --avatar-storage=s3")?;
-            let secret_access_key = matches
-                .get_one::<String>("avatar-s3-secret-access-key")
-                .cloned()
-                .context("--avatar-s3-secret-access-key is required when --avatar-storage=s3")?;
-            let force_path_style = *matches
-                .get_one::<bool>("avatar-s3-force-path-style")
-                .context("missing --avatar-s3-force-path-style")?;
-            let s3 = crate::public_identity::s3_config(
-                endpoint,
-                bucket,
-                region,
-                secrecy::SecretString::from(access_key_id),
-                secrecy::SecretString::from(secret_access_key),
-                force_path_style,
-            );
-            crate::public_identity::PublicIdentityConfig::s3(
-                base_url,
-                max_upload,
-                quarantine_days,
-                s3,
-            )?
-        }
-        _ => return Err(anyhow!("invalid --avatar-storage value")),
+            &s3,
+        )?
+    } else {
+        crate::public_identity::PublicIdentityConfig::disabled(
+            base_url,
+            max_upload,
+            quarantine_days,
+        )?
     };
     Ok(std::sync::Arc::new(config))
 }
@@ -1205,7 +1213,7 @@ mod tests {
     }
 
     #[test]
-    fn public_identity_dispatch_validates_base_url_and_avatar_storage() -> Result<()> {
+    fn public_identity_dispatch_validates_base_url_and_limits() -> Result<()> {
         let command = smtp_fixture_command().mut_args(|arg| arg.env(None::<&str>));
         let base = [
             "permesi",
@@ -1217,13 +1225,13 @@ mod tests {
             "/tmp/permesi-public-identity-agent.sock",
         ];
 
-        // Default postgres mode inherits frontend base URL and validates cleanly.
+        // Default (no S3 flags) disables avatar uploads while keeping public profiles active.
         let matches = command.clone().try_get_matches_from(base)?;
         let Action::Server(args) = handler(&matches)?;
         assert_eq!(args.public_identity.public_base_url, "https://permesi.dev");
         assert!(matches!(
             *args.public_identity.avatar_store,
-            crate::public_identity::AvatarStore::Postgres
+            crate::public_identity::AvatarStore::Disabled
         ));
 
         // Explicit --public-base-url normalizes trailing slashes and rejects paths/queries.
@@ -1239,52 +1247,6 @@ mod tests {
                 .chain(["--public-base-url", "https://permesi.com/subpath"]),
         )?;
         assert!(handler(&bad_base).is_err());
-
-        // S3 mode requires endpoint, bucket, and credentials, and refuses remote plain HTTP.
-        let missing_s3 = command
-            .clone()
-            .try_get_matches_from(base.into_iter().chain(["--avatar-storage", "s3"]))?;
-        assert!(handler(&missing_s3).is_err());
-
-        let insecure_s3 = command
-            .clone()
-            .try_get_matches_from(base.into_iter().chain([
-                "--avatar-storage",
-                "s3",
-                "--avatar-s3-endpoint",
-                "http://s3.example.com",
-                "--avatar-s3-bucket",
-                "avatars",
-                "--avatar-s3-access-key-id",
-                "ak",
-                "--avatar-s3-secret-access-key",
-                "sk",
-            ]))?;
-        assert!(handler(&insecure_s3).is_err());
-
-        let valid_s3 = command
-            .clone()
-            .try_get_matches_from(base.into_iter().chain([
-                "--avatar-storage",
-                "s3",
-                "--avatar-s3-endpoint",
-                "https://s3.example.com",
-                "--avatar-s3-bucket",
-                "avatars",
-                "--avatar-s3-region",
-                "auto",
-                "--avatar-s3-access-key-id",
-                "ak",
-                "--avatar-s3-secret-access-key",
-                "sk",
-                "--avatar-s3-force-path-style",
-                "true",
-            ]))?;
-        let Action::Server(args) = handler(&valid_s3)?;
-        assert!(matches!(
-            *args.public_identity.avatar_store,
-            crate::public_identity::AvatarStore::S3(_)
-        ));
 
         // Out-of-bounds upload limit and quarantine days are rejected by clap.
         assert!(
@@ -1305,5 +1267,90 @@ mod tests {
                 .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn public_identity_dispatch_validates_s3_avatar_storage() -> Result<()> {
+        temp_env::with_vars(
+            [
+                ("AWS_ACCESS_KEY_ID", None::<&str>),
+                ("AWS_SECRET_ACCESS_KEY", None::<&str>),
+            ],
+            || {
+                let command = smtp_fixture_command().mut_args(|arg| arg.env(None::<&str>));
+                let base = [
+                    "permesi",
+                    "--dsn",
+                    "postgres://localhost/app",
+                    "--socket-path",
+                    "/tmp/permesi-public-identity.sock",
+                    "--openbao-url",
+                    "/tmp/permesi-public-identity-agent.sock",
+                ];
+
+                // Blank S3 env/CLI values count as unset (disabled), not partial configuration.
+                let blank_s3 = command
+                    .clone()
+                    .try_get_matches_from(base.into_iter().chain([
+                        "--avatar-s3-endpoint",
+                        "   ",
+                        "--avatar-s3-bucket",
+                        "",
+                    ]))?;
+                let Action::Server(args) = handler(&blank_s3)?;
+                assert!(matches!(
+                    *args.public_identity.avatar_store,
+                    crate::public_identity::AvatarStore::Disabled
+                ));
+
+                // Partial S3 configuration fails fast.
+                let partial_s3 = command.clone().try_get_matches_from(
+                    base.into_iter().chain(["--avatar-s3-bucket", "avatars"]),
+                )?;
+                assert!(handler(&partial_s3).is_err());
+
+                // Remote plain HTTP is refused.
+                let insecure_s3 = command
+                    .clone()
+                    .try_get_matches_from(base.into_iter().chain([
+                        "--avatar-s3-endpoint",
+                        "http://s3.example.com",
+                        "--avatar-s3-bucket",
+                        "avatars",
+                        "--avatar-s3-access-key-id",
+                        "ak",
+                        "--avatar-s3-secret-access-key",
+                        "sk",
+                        "--avatar-s3-force-path-style",
+                        "true",
+                    ]))?;
+                assert!(handler(&insecure_s3).is_err());
+
+                let valid_s3 = command
+                    .clone()
+                    .try_get_matches_from(base.into_iter().chain([
+                        "--avatar-s3-endpoint",
+                        "https://s3.example.com",
+                        "--avatar-s3-bucket",
+                        "avatars",
+                        "--avatar-s3-region",
+                        "us-east-1",
+                        "--avatar-s3-access-key-id",
+                        "ak",
+                        "--avatar-s3-secret-access-key",
+                        "sk",
+                        "--avatar-s3-force-path-style",
+                        "true",
+                        "--avatar-s3-timeout-seconds",
+                        "12",
+                    ]))?;
+                let Action::Server(args) = handler(&valid_s3)?;
+                assert!(matches!(
+                    *args.public_identity.avatar_store,
+                    crate::public_identity::AvatarStore::S3(_)
+                ));
+                Ok(())
+            },
+        )
     }
 }

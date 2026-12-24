@@ -70,6 +70,11 @@ impl AppError {
             }),
             Self::Http {
                 code: Some(code), ..
+            } if code == "avatar_storage_unavailable" => {
+                "Avatar uploads are currently unavailable. You can still configure and publish your public profile.".to_owned()
+            }
+            Self::Http {
+                code: Some(code), ..
             } if code == "rate_limited" => {
                 "Too many attempts. Please wait a moment and try again.".to_owned()
             }
@@ -168,6 +173,18 @@ mod tests {
         assert_eq!(
             generic_rate_limit.friendly_message("Fallback"),
             "Too many attempts. Please wait a moment and try again."
+        );
+
+        let storage_disabled = AppError::Http {
+            status: 503,
+            code: Some("avatar_storage_unavailable".to_owned()),
+            message: "Avatar uploads are unavailable because object storage is not configured."
+                .to_owned(),
+        };
+        assert!(
+            storage_disabled
+                .friendly_message("Fallback")
+                .contains("still configure and publish your public profile")
         );
     }
 }

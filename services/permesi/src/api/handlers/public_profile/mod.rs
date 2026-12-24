@@ -12,14 +12,15 @@
 //!    endpoints without requiring OAuth registration or API keys.
 
 pub mod delivery;
+pub(crate) mod storage;
 #[cfg(test)]
 mod tests;
 
 use crate::{
     api::handlers::auth::principal::require_auth,
     public_identity::{
-        AvatarStore, PublicIdentityConfig,
-        avatar::{AVATAR_SIZES, DEFAULT_AVATAR_SIZE, process_uploaded_png},
+        PublicIdentityConfig,
+        avatar::{DEFAULT_AVATAR_SIZE, process_uploaded_png},
         username::{
             PublicProfileLink, normalize_username, validate_links, validate_public_url,
             validate_text_field,
@@ -37,10 +38,11 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use std::sync::{Arc, LazyLock};
 use tokio::sync::Semaphore;
-use tokio_util::sync::CancellationToken;
-use tracing::{error, warn};
+use tracing::error;
 use utoipa::ToSchema;
 use uuid::Uuid;
+
+pub(crate) use storage::spawn_avatar_cleanup_worker;
 
 /// Hard route-level body ceiling for `PUT /v1/me/avatar` (5 MiB, matching max CLI bound).
 pub(crate) const MAX_AVATAR_ROUTE_BYTES: usize = 5 * 1024 * 1024;
@@ -390,36 +392,30 @@ pub async fn upload_my_avatar(
         Err(status) => return status.into_response(),
     };
 
-    let max_bytes = config.avatar_max_upload_bytes;
-    if body.len() > max_bytes {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            format!("Avatar image exceeds maximum allowed size of {max_bytes} bytes."),
-        )
-            .into_response();
+    // Fail fast before image decode, profile creation, or DB writes when S3 is not configured
+    // or when startup probing confirmed the bucket has versioning enabled.
+    let Some(s3) = config.avatar_store.s3() else {
+        return avatar_storage_unavailable_response(
+            "Avatar uploads are unavailable because object storage is not configured.",
+        );
+    };
+    if config.is_bucket_versioning_blocked() {
+        return avatar_storage_unavailable_response(
+            "Avatar uploads are disabled because the configured object storage bucket has versioning enabled.",
+        );
     }
 
-    let Ok(decode_permit) = Arc::clone(&AVATAR_DECODE_SEMAPHORE).try_acquire_owned() else {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            "Avatar processing is busy. Try again in a moment.",
-        )
-            .into_response();
+    let processed = match decode_uploaded_avatar(body, config.avatar_max_upload_bytes).await {
+        Ok(avatar) => avatar,
+        Err(response) => return response,
     };
 
-    let raw = body.to_vec();
-    let processed = match tokio::task::spawn_blocking(move || {
-        let _permit = decode_permit;
-        process_uploaded_png(&raw, max_bytes)
-    })
-    .await
-    {
-        Ok(Ok(avatar)) => avatar,
-        Ok(Err(err)) => return (StatusCode::BAD_REQUEST, err.message()).into_response(),
-        Err(err) => {
-            error!("Avatar processing task failed: {err}");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
+    // Acquire the upload-only S3 permit after decode so CPU decoding never holds an
+    // S3 slot and anonymous avatar reads cannot block authenticated uploads.
+    let Some(_s3_upload_permit) = config.try_acquire_s3_upload_permit() else {
+        return avatar_storage_unavailable_response(
+            "Avatar storage is currently busy. Please try again in a moment.",
+        );
     };
 
     let Some((public_id, avatar_public)) =
@@ -434,35 +430,55 @@ pub async fn upload_my_avatar(
     };
 
     let avatar_version = Uuid::new_v4();
+    let upload_id = Uuid::new_v4();
     let key_prefix = format!("avatars/{public_id}/{avatar_version}");
 
-    if let AvatarStore::S3(s3) = config.avatar_store.as_ref()
-        && let Err(status) = upload_s3_variants(&pool, s3, &key_prefix, &processed).await
-    {
-        return status.into_response();
-    }
-
-    let (old_s3_prefix, profile_version) = match persist_avatar_metadata(
+    if let Err(err) = storage::stage_and_upload_variants(
         &pool,
-        principal.user_id,
-        avatar_version,
-        config.avatar_store.backend_name(),
+        s3,
+        upload_id,
         &key_prefix,
         &processed,
+        config.timing,
     )
     .await
     {
-        Ok(res) => res,
-        Err(err) => {
-            // Do not inline-delete staged S3 keys on an ambiguous DB error (e.g. connection
-            // drop after server commit); the 5-minute cleanup worker reclaims rolled-back keys.
-            return db_error_response(&err, "persist avatar metadata");
+        return match err {
+            storage::UploadVariantsError::Database(db_err) => {
+                db_error_response(&db_err, "stage S3 avatar keys for upload")
+            }
+            storage::UploadVariantsError::Storage => avatar_storage_unavailable_response(
+                "Avatar storage is temporarily unavailable. Please try again in a moment.",
+            ),
+        };
+    }
+
+    let profile_version = match storage::persist_avatar_metadata(
+        &pool,
+        principal.user_id,
+        avatar_version,
+        upload_id,
+        &key_prefix,
+        &processed,
+        config.timing,
+    )
+    .await
+    {
+        Ok(version) => version,
+        Err(storage::PersistAvatarError::Database(db_err)) => {
+            // Never inline-delete staged S3 keys on an ambiguous DB error (e.g. connection
+            // drop after server commit); the cleanup worker reclaims rolled-back keys after lease expiry.
+            return db_error_response(&db_err, "persist avatar metadata");
+        }
+        Err(storage::PersistAvatarError::LeaseLost) => {
+            return avatar_storage_unavailable_response(
+                "Avatar upload timed out before completing. Please try again.",
+            );
+        }
+        Err(storage::PersistAvatarError::UserInactive) => {
+            return StatusCode::UNAUTHORIZED.into_response();
         }
     };
-
-    if let (AvatarStore::S3(s3), Some(old_prefix)) = (config.avatar_store.as_ref(), old_s3_prefix) {
-        cleanup_s3_prefix(&pool, s3, &old_prefix).await;
-    }
 
     no_store_json(
         StatusCode::OK,
@@ -477,7 +493,47 @@ pub async fn upload_my_avatar(
     )
 }
 
-/// Deletes the authenticated user's uploaded avatar and disables public avatar delivery.
+async fn decode_uploaded_avatar(
+    body: Bytes,
+    max_bytes: usize,
+) -> Result<crate::public_identity::avatar::ProcessedAvatar, Response> {
+    if body.len() > max_bytes {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("Avatar image exceeds maximum allowed size of {max_bytes} bytes."),
+        )
+            .into_response());
+    }
+
+    let Ok(decode_permit) = Arc::clone(&AVATAR_DECODE_SEMAPHORE).try_acquire_owned() else {
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            "Avatar processing is busy. Try again in a moment.",
+        )
+            .into_response());
+    };
+
+    let raw = body.to_vec();
+    match tokio::task::spawn_blocking(move || {
+        let _permit = decode_permit;
+        process_uploaded_png(&raw, max_bytes)
+    })
+    .await
+    {
+        Ok(Ok(avatar)) => Ok(avatar),
+        Ok(Err(err)) => Err((StatusCode::BAD_REQUEST, err.message()).into_response()),
+        Err(err) => {
+            error!("Avatar processing task failed: {err}");
+            Err(StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        }
+    }
+}
+
+/// Deletes the authenticated user's uploaded avatar metadata and disables public avatar delivery.
+///
+/// The `BEFORE DELETE ON user_avatars` trigger durably enqueues all four S3 variant keys
+/// into `avatar_storage_deletions` for the background cleanup worker (even if S3 is temporarily
+/// unreachable or disabled).
 #[utoipa::path(
     delete,
     path = "/v1/me/avatar",
@@ -488,11 +544,7 @@ pub async fn upload_my_avatar(
     ),
     tag = "public-identity"
 )]
-pub async fn delete_my_avatar(
-    headers: HeaderMap,
-    pool: State<PgPool>,
-    config: State<Arc<PublicIdentityConfig>>,
-) -> impl IntoResponse {
+pub async fn delete_my_avatar(headers: HeaderMap, pool: State<PgPool>) -> impl IntoResponse {
     let principal = match require_auth(&headers, &pool).await {
         Ok(principal) => principal,
         Err(status) => return status.into_response(),
@@ -523,16 +575,13 @@ pub async fn delete_my_avatar(
         return db_error_response(&err, "lock public profile row for avatar delete");
     }
 
-    let deleted: Option<(String, String)> = match sqlx::query_as(
-        "DELETE FROM user_avatars WHERE user_id = $1 RETURNING storage_backend, storage_key_prefix",
-    )
-    .bind(principal.user_id)
-    .fetch_optional(&mut *tx)
-    .await
+    if let Err(err) = sqlx::query("DELETE FROM user_avatars WHERE user_id = $1")
+        .bind(principal.user_id)
+        .execute(&mut *tx)
+        .await
     {
-        Ok(row) => row,
-        Err(err) => return db_error_response(&err, "delete user avatar row"),
-    };
+        return db_error_response(&err, "delete user avatar row");
+    }
 
     if let Err(err) = sqlx::query(
         "UPDATE user_public_profiles SET avatar_public = FALSE, profile_version = profile_version + 1 WHERE user_id = $1",
@@ -546,12 +595,6 @@ pub async fn delete_my_avatar(
 
     if let Err(err) = tx.commit().await {
         return db_error_response(&err, "commit avatar delete");
-    }
-
-    if let (AvatarStore::S3(s3), Some((backend, prefix))) = (config.avatar_store.as_ref(), deleted)
-        && backend == "s3"
-    {
-        cleanup_s3_prefix(&pool, s3, &prefix).await;
     }
 
     StatusCode::NO_CONTENT.into_response()
@@ -886,71 +929,188 @@ async fn transition_username(
     Ok(UsernameTransition::Ok)
 }
 
-/// Verifies at startup that all public identity tables exist in `public` and that
-/// the connected runtime role holds the required privileges on them.
-///
-/// Prevents silent boot against an unmigrated database or missing runtime grants that
-/// would otherwise fail with SQLSTATE `42P01` or `42501` when users open `/account/public`.
+/// Verifies at startup that the clean-slate S3-only public identity schema is present,
+/// no legacy PostgreSQL blob tables/columns remain, and the connected runtime role holds
+/// the required privileges.
 pub(crate) async fn verify_schema(pool: &PgPool) -> anyhow::Result<()> {
-    let required: [(&str, &[&str]); 5] = [
-        ("user_public_profiles", &["SELECT", "INSERT", "UPDATE"]),
+    verify_no_legacy_avatar_schema(pool).await?;
+
+    let required: [(&str, &[&str], &[&str]); 4] = [
+        ("user_public_profiles", &["SELECT", "INSERT", "UPDATE"], &[]),
         (
             "username_reservations",
             &["SELECT", "INSERT", "UPDATE", "DELETE"],
+            &[],
         ),
-        ("user_avatars", &["SELECT", "INSERT", "UPDATE", "DELETE"]),
         (
-            "user_avatar_blobs",
+            "user_avatars",
             &["SELECT", "INSERT", "UPDATE", "DELETE"],
+            &["storage_key_prefix", "width", "height"],
         ),
         (
             "avatar_storage_deletions",
             &["SELECT", "INSERT", "UPDATE", "DELETE"],
+            &[
+                "storage_key_prefix",
+                "next_attempt_at",
+                "claim_id",
+                "claim_expires_at",
+                "attempts",
+            ],
         ),
     ];
     let mut missing_tables = Vec::new();
+    let mut missing_columns = Vec::new();
     let mut missing_grants = Vec::new();
-    for (table, privileges) in required {
-        let qualified = format!("public.{table}");
-        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
-            .bind(&qualified)
-            .fetch_one(pool)
-            .await
-            .map_err(|err| anyhow::anyhow!("Failed checking public identity schema: {err}"))?;
-        if !present {
-            missing_tables.push(table);
-            continue;
-        }
-        for priv_name in privileges {
-            let allowed: bool =
-                sqlx::query_scalar("SELECT has_table_privilege(current_user, $1, $2)")
-                    .bind(&qualified)
-                    .bind(priv_name)
-                    .fetch_one(pool)
-                    .await
-                    .map_err(|err| {
-                        anyhow::anyhow!(
-                            "Failed checking {priv_name} privilege on {qualified}: {err}"
-                        )
-                    })?;
-            if !allowed {
-                missing_grants.push(format!("{priv_name} ON {table}"));
-            }
-        }
+    for (table, privileges, columns) in required {
+        verify_table_schema(
+            pool,
+            table,
+            privileges,
+            columns,
+            &mut missing_tables,
+            &mut missing_columns,
+            &mut missing_grants,
+        )
+        .await?;
     }
     if !missing_tables.is_empty() {
         anyhow::bail!(
-            "Missing required public identity database table(s): {}. Reapply db/sql/02_permesi.sql as openbao_permesi (or run `just db-bootstrap` in local dev) before starting permesi.",
+            "Missing required public identity database table(s): {}. Initialize the database from db/sql/02_permesi.sql before starting permesi.",
             missing_tables.join(", ")
+        );
+    }
+    if !missing_columns.is_empty() {
+        anyhow::bail!(
+            "Outdated public identity schema; missing column(s): {}. Recreate the database from db/sql/02_permesi.sql before starting permesi.",
+            missing_columns.join(", ")
         );
     }
     if !missing_grants.is_empty() {
         anyhow::bail!(
-            "Missing required runtime privilege(s) on public identity tables: {}. Reapply db/sql/02_permesi.sql as openbao_permesi (or run `just db-bootstrap` in local dev) before starting permesi.",
+            "Missing required runtime privilege(s) on public identity tables: {}. Reapply db/sql/02_permesi.sql as openbao_permesi before starting permesi.",
             missing_grants.join(", ")
         );
     }
+    let trigger_enabled: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_trigger
+            WHERE tgrelid = to_regclass('public.user_avatars')
+              AND tgname = 'trg_enqueue_s3_avatar_deletions'
+              AND NOT tgisinternal
+              AND CASE current_setting('session_replication_role')
+                  WHEN 'replica' THEN tgenabled IN ('R', 'A')
+                  WHEN 'local' THEN FALSE
+                  ELSE tgenabled IN ('O', 'A')
+              END
+        )",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|err| anyhow::anyhow!("Failed checking avatar deletion trigger: {err}"))?;
+    if !trigger_enabled {
+        anyhow::bail!(
+            "Missing or inactive trigger trg_enqueue_s3_avatar_deletions on public.user_avatars for the current session replication role. Recreate the database from db/sql/02_permesi.sql before starting permesi."
+        );
+    }
     Ok(())
+}
+
+async fn verify_no_legacy_avatar_schema(pool: &PgPool) -> anyhow::Result<()> {
+    let legacy_blobs: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.user_avatar_blobs') IS NOT NULL")
+            .fetch_one(pool)
+            .await
+            .map_err(|err| anyhow::anyhow!("Failed checking legacy avatar schema: {err}"))?;
+    if legacy_blobs {
+        anyhow::bail!(
+            "Legacy table public.user_avatar_blobs still exists. Permesi now stores avatar binaries exclusively in S3 via s3m-core; reset and rebootstrap the database from db/sql/02_permesi.sql (in local dev run `just reset` or recreate PostgreSQL) before starting permesi."
+        );
+    }
+    let legacy_backend_col: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_attribute
+            WHERE attrelid = to_regclass('public.user_avatars')
+              AND attname = 'storage_backend'
+              AND attnum > 0
+              AND NOT attisdropped
+        )",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|err| anyhow::anyhow!("Failed checking user_avatars columns: {err}"))?;
+    if legacy_backend_col {
+        anyhow::bail!(
+            "Legacy column user_avatars.storage_backend still exists. Reset and rebootstrap the database from db/sql/02_permesi.sql before starting permesi."
+        );
+    }
+    Ok(())
+}
+
+async fn verify_table_schema(
+    pool: &PgPool,
+    table: &'static str,
+    privileges: &[&str],
+    columns: &[&str],
+    missing_tables: &mut Vec<&'static str>,
+    missing_columns: &mut Vec<String>,
+    missing_grants: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    let qualified = format!("public.{table}");
+    let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+        .bind(&qualified)
+        .fetch_one(pool)
+        .await
+        .map_err(|err| anyhow::anyhow!("Failed checking public identity schema: {err}"))?;
+    if !present {
+        missing_tables.push(table);
+        return Ok(());
+    }
+    for column in columns {
+        let has_col: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_attribute
+                WHERE attrelid = to_regclass($1)
+                  AND attname = $2
+                  AND attnum > 0
+                  AND NOT attisdropped
+            )",
+        )
+        .bind(&qualified)
+        .bind(column)
+        .fetch_one(pool)
+        .await
+        .map_err(|err| anyhow::anyhow!("Failed checking {table}.{column}: {err}"))?;
+        if !has_col {
+            missing_columns.push(format!("{table}.{column}"));
+        }
+    }
+    for priv_name in privileges {
+        let allowed: bool = sqlx::query_scalar("SELECT has_table_privilege(current_user, $1, $2)")
+            .bind(&qualified)
+            .bind(priv_name)
+            .fetch_one(pool)
+            .await
+            .map_err(|err| {
+                anyhow::anyhow!("Failed checking {priv_name} privilege on {qualified}: {err}")
+            })?;
+        if !allowed {
+            missing_grants.push(format!("{priv_name} ON {table}"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn avatar_storage_unavailable_response(message: &str) -> Response {
+    no_store_json(
+        StatusCode::SERVICE_UNAVAILABLE,
+        serde_json::json!({
+            "error": {
+                "code": "avatar_storage_unavailable",
+                "message": message
+            }
+        }),
+    )
 }
 
 /// Maps database errors into safe HTTP responses while logging actionable diagnostics.
@@ -1089,252 +1249,4 @@ async fn fetch_my_profile(
         updated_at: row.get("updated_at"),
         urls,
     }))
-}
-
-async fn upload_s3_variants(
-    pool: &PgPool,
-    s3: &crate::public_identity::s3::S3AvatarClient,
-    key_prefix: &str,
-    processed: &crate::public_identity::avatar::ProcessedAvatar,
-) -> Result<(), StatusCode> {
-    if let Err(err) = stage_s3_prefix_for_cleanup(pool, key_prefix).await {
-        error!("Failed to stage S3 avatar keys for cleanup: {err}");
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
-    }
-    for (size, data) in processed.variants() {
-        let key = format!("{key_prefix}/{size}.png");
-        if let Err(err) = s3.put_png(&key, data.to_vec()).await {
-            error!("Failed to upload avatar variant {size} to S3: {err}");
-            cleanup_s3_prefix(pool, s3, key_prefix).await;
-            return Err(StatusCode::SERVICE_UNAVAILABLE);
-        }
-    }
-    Ok(())
-}
-
-async fn stage_s3_prefix_for_cleanup(pool: &PgPool, prefix: &str) -> Result<(), sqlx::Error> {
-    for size in AVATAR_SIZES {
-        let key = format!("{prefix}/{size}.png");
-        sqlx::query(
-            "INSERT INTO avatar_storage_deletions (object_key) VALUES ($1) ON CONFLICT DO NOTHING",
-        )
-        .bind(key)
-        .execute(pool)
-        .await?;
-    }
-    Ok(())
-}
-
-async fn persist_avatar_metadata(
-    pool: &PgPool,
-    user_id: Uuid,
-    avatar_version: Uuid,
-    backend_name: &str,
-    key_prefix: &str,
-    processed: &crate::public_identity::avatar::ProcessedAvatar,
-) -> Result<(Option<String>, i64), sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    // Follow the global lock order (users -> user_public_profiles -> user_avatars) so
-    // concurrent profile saves and first-time avatar uploads never deadlock on FK locks.
-    let _: Uuid =
-        sqlx::query_scalar("SELECT id FROM users WHERE id = $1 AND status = 'active' FOR UPDATE")
-            .bind(user_id)
-            .fetch_one(&mut *tx)
-            .await?;
-    let _: Uuid = sqlx::query_scalar(
-        "SELECT user_id FROM user_public_profiles WHERE user_id = $1 FOR UPDATE",
-    )
-    .bind(user_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    let previous: Option<(String, String)> = sqlx::query_as(
-        "SELECT storage_backend, storage_key_prefix FROM user_avatars WHERE user_id = $1 FOR UPDATE",
-    )
-    .bind(user_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-
-    let b64 = i32::try_from(processed.png_64.len()).unwrap_or(i32::MAX);
-    let b128 = i32::try_from(processed.png_128.len()).unwrap_or(i32::MAX);
-    let b256 = i32::try_from(processed.png_256.len()).unwrap_or(i32::MAX);
-    let b512 = i32::try_from(processed.png_512.len()).unwrap_or(i32::MAX);
-
-    sqlx::query(
-        "INSERT INTO user_avatars (
-            user_id, avatar_version, storage_backend, storage_key_prefix, content_type,
-            byte_size_64, byte_size_128, byte_size_256, byte_size_512, sha256_etag
-        ) VALUES ($1, $2, $3, $4, 'image/png', $5, $6, $7, $8, $9)
-        ON CONFLICT (user_id) DO UPDATE SET
-            avatar_version = EXCLUDED.avatar_version,
-            storage_backend = EXCLUDED.storage_backend,
-            storage_key_prefix = EXCLUDED.storage_key_prefix,
-            content_type = EXCLUDED.content_type,
-            byte_size_64 = EXCLUDED.byte_size_64,
-            byte_size_128 = EXCLUDED.byte_size_128,
-            byte_size_256 = EXCLUDED.byte_size_256,
-            byte_size_512 = EXCLUDED.byte_size_512,
-            sha256_etag = EXCLUDED.sha256_etag",
-    )
-    .bind(user_id)
-    .bind(avatar_version)
-    .bind(backend_name)
-    .bind(key_prefix)
-    .bind(b64)
-    .bind(b128)
-    .bind(b256)
-    .bind(b512)
-    .bind(&processed.sha256_etag)
-    .execute(&mut *tx)
-    .await?;
-
-    sync_avatar_blobs(&mut tx, user_id, backend_name, processed).await?;
-
-    let profile_version: i64 = sqlx::query_scalar(
-        "UPDATE user_public_profiles SET profile_version = profile_version + 1 WHERE user_id = $1 RETURNING profile_version",
-    )
-    .bind(user_id)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    // Unmark the newly active S3 keys from the staging deletion queue atomically with commit.
-    if backend_name == "s3" {
-        for size in AVATAR_SIZES {
-            let key = format!("{key_prefix}/{size}.png");
-            sqlx::query("DELETE FROM avatar_storage_deletions WHERE object_key = $1")
-                .bind(key)
-                .execute(&mut *tx)
-                .await?;
-        }
-    }
-
-    let old_s3_prefix = previous.and_then(
-        |(backend, prefix)| {
-            if backend == "s3" { Some(prefix) } else { None }
-        },
-    );
-    if let Some(ref old_prefix) = old_s3_prefix {
-        for size in AVATAR_SIZES {
-            let key = format!("{old_prefix}/{size}.png");
-            sqlx::query(
-                "INSERT INTO avatar_storage_deletions (object_key) VALUES ($1) ON CONFLICT DO NOTHING",
-            )
-            .bind(key)
-            .execute(&mut *tx)
-            .await?;
-        }
-    }
-
-    tx.commit().await?;
-    Ok((old_s3_prefix, profile_version))
-}
-
-async fn sync_avatar_blobs(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    user_id: Uuid,
-    backend_name: &str,
-    processed: &crate::public_identity::avatar::ProcessedAvatar,
-) -> Result<(), sqlx::Error> {
-    if backend_name == "postgres" {
-        for (size, data) in processed.variants() {
-            let size_i16 = i16::try_from(size).unwrap_or(128);
-            sqlx::query(
-                "INSERT INTO user_avatar_blobs (user_id, size, data)
-                 VALUES ($1, $2, $3)
-                 ON CONFLICT (user_id, size) DO UPDATE SET data = EXCLUDED.data",
-            )
-            .bind(user_id)
-            .bind(size_i16)
-            .bind(data)
-            .execute(&mut **tx)
-            .await?;
-        }
-    } else {
-        sqlx::query("DELETE FROM user_avatar_blobs WHERE user_id = $1")
-            .bind(user_id)
-            .execute(&mut **tx)
-            .await?;
-    }
-    Ok(())
-}
-
-async fn cleanup_s3_prefix(
-    pool: &PgPool,
-    s3: &crate::public_identity::s3::S3AvatarClient,
-    prefix: &str,
-) {
-    for size in AVATAR_SIZES {
-        let key = format!("{prefix}/{size}.png");
-        match s3.delete_object(&key).await {
-            Ok(()) => {
-                let _ = sqlx::query("DELETE FROM avatar_storage_deletions WHERE object_key = $1")
-                    .bind(&key)
-                    .execute(pool)
-                    .await;
-            }
-            Err(err) => {
-                warn!("Deferred S3 avatar cleanup for {key}: {err}");
-            }
-        }
-    }
-}
-
-/// Spawns a bounded background drainer for `avatar_storage_deletions` when S3 storage is enabled.
-///
-/// Only keys older than 5 minutes are drained so in-flight staged uploads are never raced;
-/// account-deletion cascades and failed inline deletes are retried until S3 confirms removal.
-pub(crate) fn spawn_avatar_cleanup_worker(
-    pool: PgPool,
-    config: Arc<PublicIdentityConfig>,
-    cancel: CancellationToken,
-) {
-    if !matches!(config.avatar_store.as_ref(), AvatarStore::S3(_)) {
-        return;
-    }
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
-        loop {
-            tokio::select! {
-                () = cancel.cancelled() => break,
-                _ = interval.tick() => {
-                    if let AvatarStore::S3(s3) = config.avatar_store.as_ref() {
-                        drain_avatar_deletions_batch(&pool, s3).await;
-                    }
-                }
-            }
-        }
-    });
-}
-
-async fn drain_avatar_deletions_batch(
-    pool: &PgPool,
-    s3: &crate::public_identity::s3::S3AvatarClient,
-) {
-    let keys: Vec<String> = match sqlx::query_scalar(
-        "SELECT object_key FROM avatar_storage_deletions
-         WHERE created_at < NOW() - INTERVAL '5 minutes'
-         ORDER BY created_at ASC
-         LIMIT 32",
-    )
-    .fetch_all(pool)
-    .await
-    {
-        Ok(keys) => keys,
-        Err(err) => {
-            warn!("Failed to read avatar_storage_deletions batch: {err}");
-            return;
-        }
-    };
-    for key in keys {
-        match s3.delete_object(&key).await {
-            Ok(()) => {
-                let _ = sqlx::query("DELETE FROM avatar_storage_deletions WHERE object_key = $1")
-                    .bind(&key)
-                    .execute(pool)
-                    .await;
-            }
-            Err(err) => {
-                warn!("S3 avatar cleanup worker deferred {key}: {err}");
-            }
-        }
-    }
 }
