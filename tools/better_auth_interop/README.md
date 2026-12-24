@@ -1,7 +1,7 @@
 # Better Auth interoperability fixture
 
 This package proves that the real Better Auth TypeScript library (pinned to
-1.7.18) can authenticate an application through Permesi's OIDC provider. It is
+1.7.32) can authenticate an application through Permesi's OIDC provider. It is
 additional interoperability coverage alongside the `openidconnect-rs` standard
 client, driven entirely by `tools/oauth_scenario` on the same disposable
 PostgreSQL/OpenBao/Permesi/Genesis/Chromium stack. Everything here is test-only:

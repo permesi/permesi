@@ -113,9 +113,7 @@ where
             let request = build(&name);
             let attempt = capture
                 .as_ref()
-                .map(|capture| {
-                    capture.intent(&name, request.network().as_deref(), prefix == "postgres")
-                })
+                .map(|capture| capture.intent(&name, request.network(), prefix == "postgres"))
                 .transpose()?;
             Ok(async move { request.start().await.map(|container| (container, attempt)) })
         })

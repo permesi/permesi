@@ -48,7 +48,7 @@ use anyhow::Result;
 /// Pending original intents survive an outage, SQL reapplication and a restart of the same bytes.
 #[tokio::test]
 async fn fresh_deploy_restarts_and_delivers_original() -> Result<()> {
-    let evidence = restart::run().await?;
+    let evidence = Box::pin(restart::run()).await?;
     println!("fresh_deploy_restarts_and_delivers_original: selected=1 passed=1 {evidence}");
     Ok(())
 }

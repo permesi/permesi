@@ -2,7 +2,7 @@
 //! first datakey response makes the other replica complete bootstrap first.
 use super::DekManager;
 use crate::{cli::globals::GlobalArgs, totp::TotpService};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use axum::{Json, Router, routing::post};
 use base64ct::{Base64, Encoding};
 use openbao_client::{OpenBaoTarget, OpenBaoTransport};
@@ -82,8 +82,9 @@ async fn cross_replica_confirmation(
     let enroll = TotpService::new(first, pool.clone(), "Qualification".to_owned());
     let verify = TotpService::new(second, pool.clone(), "Qualification".to_owned());
     let (secret, _, credential) = enroll.enroll_begin(user, email, None).await?;
-    let key = base32::decode(base32::Alphabet::Rfc4648 { padding: false }, &secret)
-        .context("Invalid enrollment encoding")?;
+    let key = base32::RFC4648_NOPAD
+        .decode(&secret)
+        .map_err(|_| anyhow::anyhow!("Invalid enrollment encoding"))?;
     let code = totp_rs::Builder::new()
         .with_algorithm(totp_rs::Algorithm::SHA1)
         .with_digits(6)

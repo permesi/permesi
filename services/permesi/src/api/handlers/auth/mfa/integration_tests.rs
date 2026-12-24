@@ -362,11 +362,9 @@ async fn mfa_enrollment_flow() -> Result<()> {
 
     // The secret is unpadded RFC 4648 base32 (`TotpService::enroll_start`). Do not try
     // base64 first: base32 text is often valid base64 too and would decode to the wrong key.
-    let secret_bytes = base32::decode(
-        base32::Alphabet::Rfc4648 { padding: false },
-        &start_data.secret,
-    )
-    .ok_or_else(|| anyhow!("Invalid base32 secret"))?;
+    let secret_bytes = base32::RFC4648_NOPAD
+        .decode(&start_data.secret)
+        .map_err(|_| anyhow!("Invalid base32 secret"))?;
 
     // 2. Generate Code
     let totp = totp_rs::Builder::new()
@@ -1073,8 +1071,9 @@ async fn password_rotation_blocks_revoked_mfa_routes_and_removes_unconfirmed_tot
 
 /// Generates real proof from the server's returned enrollment secret, including confirmed-row probes.
 fn current_totp(secret: &str, email: &str) -> Result<String> {
-    let secret = base32::decode(base32::Alphabet::Rfc4648 { padding: false }, secret)
-        .ok_or_else(|| anyhow!("invalid TOTP secret"))?;
+    let secret = base32::RFC4648_NOPAD
+        .decode(secret)
+        .map_err(|_| anyhow!("invalid TOTP secret"))?;
     Ok(totp_rs::Builder::new()
         .with_algorithm(totp_rs::Algorithm::SHA1)
         .with_digits(6)
@@ -1091,8 +1090,9 @@ fn current_totp(secret: &str, email: &str) -> Result<String> {
 
 /// Real proof for an explicit Unix time, to reach a time step other than the current one.
 fn totp_at(secret: &str, email: &str, unix_time: u64) -> Result<String> {
-    let secret = base32::decode(base32::Alphabet::Rfc4648 { padding: false }, secret)
-        .ok_or_else(|| anyhow!("invalid TOTP secret"))?;
+    let secret = base32::RFC4648_NOPAD
+        .decode(secret)
+        .map_err(|_| anyhow!("invalid TOTP secret"))?;
     Ok(totp_rs::Builder::new()
         .with_algorithm(totp_rs::Algorithm::SHA1)
         .with_digits(6)

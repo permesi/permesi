@@ -11,6 +11,6 @@
     "check": "node --check server.mjs"
   },
   "devDependencies": {
-    "better-auth": "1.7.18"
+    "better-auth": "1.7.32"
   }
 }

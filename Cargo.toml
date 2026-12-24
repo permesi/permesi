@@ -31,7 +31,8 @@ base64ct = { version = "1.8.3", features = ["alloc"] }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["alloc"] }
 getrandom = "0.4"
 hmac = "0.13"
-pasetors = "0.8"
+# Admission tokens are v4.public; the crate defaults to v6 since 0.9, so name v4 explicitly.
+pasetors = { version = "0.9", default-features = false, features = ["std", "paserk", "v4"] }
 # Keep the backend, browser and scenario runner on the same published prerelease.
 opaque-ke = { version = "=5.0.0-pre.0", features = ["argon2", "std"] }
 clap = { version = "4", features = ["env"] }
@@ -88,7 +89,7 @@ ulid = "3.0"
 url = "2.5"
 utoipa = { version = "6", features = ["axum_extras"] }
 utoipa-axum = "0.3.0"
-uuid = { version = "1.29", features = ["v1", "v4", "v7", "serde"] }
+uuid = { version = "1.30", features = ["v1", "v4", "v7", "serde"] }
 built = "0.9"
 git2 = { version = "0.22", default-features = false }
 

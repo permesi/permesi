@@ -4,7 +4,7 @@
 use super::*;
 use anyhow::anyhow;
 use std::{collections::BTreeSet, process::Command, time::Instant as StdInstant};
-use testcontainers::{Image, bollard::models::HostConfig};
+use testcontainers::{Image, bollard::models::HostConfig, core::ImageSelection};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
@@ -115,7 +115,10 @@ fn mailpit_request_is_loopback_only_without_mounts_or_relay_options() -> Result<
             .collect()
     );
     assert_eq!(request.image().name(), IMAGE);
-    assert_eq!(request.image().tag(), TAG);
+    assert_eq!(
+        request.image().image_selection(),
+        ImageSelection::Tag(TAG.to_owned())
+    );
     Ok(())
 }
 

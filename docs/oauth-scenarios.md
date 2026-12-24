@@ -285,7 +285,7 @@ recorded as a non-secret resource origin and participates in bounded runtime cle
 
 ## Better Auth interoperability fixture
 
-`tools/better_auth_interop` pins the real Better Auth TypeScript library to 1.7.18
+`tools/better_auth_interop` pins the real Better Auth TypeScript library to 1.7.32
 in an isolated npm package with its own generated lockfile, and runs a minimal
 Node 24 HTTPS app whose genericOAuth plugin talks to the real per-run issuer. The
 plugin performs discovery, S256 PKCE, nonce/state validation and

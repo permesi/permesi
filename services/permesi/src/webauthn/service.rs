@@ -242,7 +242,7 @@ impl SecurityKeyService {
         for key in keys {
             if let Ok(parsed) = serde_json::from_slice::<SecurityKey>(&key.public_key) {
                 credentials.push(CredentialBinding {
-                    id: key.credential_id.as_slice().to_vec(),
+                    id: key.credential_id.clone(),
                     fingerprint: Sha256::digest(&key.public_key).into(),
                 });
                 passkeys.push(parsed);

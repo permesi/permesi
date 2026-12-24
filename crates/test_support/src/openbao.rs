@@ -52,44 +52,6 @@ impl OpenBaoConfig {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn openbao_config_defaults_are_expected() {
-        let config = OpenBaoConfig::new();
-        assert_eq!(config.image, "openbao/openbao");
-        assert_eq!(config.tag, "2.7.3");
-        assert_eq!(config.root_token, "root-token");
-    }
-
-    #[test]
-    fn openbao_config_overrides_root_token() {
-        let config = OpenBaoConfig::new().with_root_token("custom-token");
-        assert_eq!(config.root_token, "custom-token");
-    }
-
-    #[test]
-    fn database_config_as_value_includes_roles() {
-        let config = DatabaseConfig::new(
-            "postgresql://localhost/db",
-            "user",
-            uuid::Uuid::new_v4().to_string(),
-            vec!["role1".to_string(), "role2".to_string()],
-        );
-        let value = config.as_value();
-        assert_eq!(
-            value.get("allowed_roles").and_then(Value::as_str),
-            Some("role1,role2")
-        );
-        assert_eq!(
-            value.get("plugin_name").and_then(Value::as_str),
-            Some("postgresql-database-plugin")
-        );
-    }
-}
-
 impl Default for OpenBaoConfig {
     fn default() -> Self {
         Self::new()
@@ -808,5 +770,43 @@ pub(crate) fn fixture_request(
         image.with_network(network)
     } else {
         image
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openbao_config_defaults_are_expected() {
+        let config = OpenBaoConfig::new();
+        assert_eq!(config.image, "openbao/openbao");
+        assert_eq!(config.tag, "2.7.3");
+        assert_eq!(config.root_token, "root-token");
+    }
+
+    #[test]
+    fn openbao_config_overrides_root_token() {
+        let config = OpenBaoConfig::new().with_root_token("custom-token");
+        assert_eq!(config.root_token, "custom-token");
+    }
+
+    #[test]
+    fn database_config_as_value_includes_roles() {
+        let config = DatabaseConfig::new(
+            "postgresql://localhost/db",
+            "user",
+            uuid::Uuid::new_v4().to_string(),
+            vec!["role1".to_string(), "role2".to_string()],
+        );
+        let value = config.as_value();
+        assert_eq!(
+            value.get("allowed_roles").and_then(Value::as_str),
+            Some("role1,role2")
+        );
+        assert_eq!(
+            value.get("plugin_name").and_then(Value::as_str),
+            Some("postgresql-database-plugin")
+        );
     }
 }
