@@ -151,7 +151,7 @@ jobs:
       # The release's SHA256SUMS is verified by the action; the version matches mise.toml.
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
-          tofu_version: 1.13.11
+          tofu_version: 1.13.13
           tofu_wrapper: false
 
       # Same checks as `just openbao-tofu-test`, on a clean checkout: mocked
@@ -282,9 +282,9 @@ jobs:
         run: ./scripts/install-trunk
 
       - name: Install Just
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
-          tool: just@1.59.0
+          tool: just@1.60.0
           fallback: none
 
       - name: Install fixture tools
@@ -312,7 +312,7 @@ jobs:
       # OpenTofu job uses.
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
-          tofu_version: 1.13.11
+          tofu_version: 1.13.13
           tofu_wrapper: false
 
       - name: Stage offline OpenBao and OpenTofu inputs

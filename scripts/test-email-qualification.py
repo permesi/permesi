@@ -185,7 +185,7 @@ def workflow_errors(test, coverage, recipes, core, others=()):
         "./.github/actions/ensure-container-runtime",
         "node-version: 26",
         "wasm32-unknown-unknown",
-        "just@1.59.0",
+        "just@1.60.0",
         "scripts/install-trunk",
         "cargo install --locked --version 8.5.3 cargo-watch",
         "npm ci",
@@ -1883,7 +1883,7 @@ class Workflows(unittest.TestCase):
                         " opentofu/setup-opentofu@"
                         "a1320f892987e89d278cc92dc5adc984fb93aca4"
                         " # v2.0.2\n        with:\n          tofu_version:"
-                        " 1.13.11\n          tofu_wrapper: false\n\n      -"
+                        " 1.13.13\n          tofu_wrapper: false\n\n      -"
                         " name: Stage"
                     ),
                     "      - name: Stage",

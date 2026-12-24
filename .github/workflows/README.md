@@ -120,7 +120,7 @@ before interpreting queue or wall-time differences as a speedup.
   authorization consent/redirects, OPAQUE organization-deletion reauthentication and
   read-only platform tenant inspection. The inspection test follows the admin dashboard
   through foreign resources and checks that ordinary owner controls remain available.
-  The hosted job runs Node 26 LTS, pinned Just 1.59.0, and zsh. The container action requires a
+  The hosted job runs Node 26 LTS, pinned Just 1.60.0, and zsh. The container action requires a
   private Podman API and owns dependency cleanup. The thirty-minute job timeout bounds setup and execution. Backend
   test names are checked by exact discovery before execution, so a renamed or missing test fails the job.
   The browser action tests its selection policy, then requires an empty private profile with a
@@ -133,7 +133,7 @@ before interpreting queue or wall-time differences as a speedup.
   alongside tests, service/frontend builds and OAuth scenarios, so failure, cancellation or skipping
   the browser gate cannot produce a successful aggregate check.
   OAuth scenarios run as a required three/five-replica matrix with fail-fast disabled.
-  Each matrix member installs prebuilt Just 1.59.0 with the existing pinned installer
+  Each matrix member installs prebuilt Just 1.60.0 with the existing pinned installer
   and source-build fallback disabled, and installs zsh through apt with sudo only when
   missing. These tools run the documented Better Auth setup recipe in the recovery
   regressions. Runners need Debian/Ubuntu package access and noninteractive sudo when
