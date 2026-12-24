@@ -784,6 +784,8 @@ try {
  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
  await wait("!document.querySelector('#client-secret-issue').open && !document.querySelector('#one-time-client-secret')");
  assert.equal(secrets.length,2);assert(secrets[0].expires_at);
+ // The credential list reloads after the dialog closes, so the button can be briefly absent.
+ await wait("[...document.querySelectorAll('button')].some(e=>e.textContent==='Rotate Secret')");
  assert(await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent==='Rotate Secret').disabled"),'Overlap must disable another rotation');
  await click('Revoke Secret');await click('Confirm Revocation');await wait("!document.querySelector('#client-secret-revoke').open && !document.body.innerText.includes('Retiring')");
  assert.equal(secrets.length,1);
