@@ -32,7 +32,9 @@ use oauth::{ClientDetailPage, ClientsPage, OAuthOverviewPage, ScopesPage};
 use orgs::application::{ApplicationLayout, ApplicationOverviewPage, EnvironmentDetailPage};
 pub(crate) use orgs::{OrgDetailPage, OrgsListPage, ProjectDetailPage};
 pub(crate) use password_reset::{ForgotPasswordPage, ResetPasswordPage};
-pub(crate) use public_profile::{PublicProfileByIdPage, PublicProfileByUsernamePage};
+pub(crate) use public_profile::{
+    PublicProfileByIdPage, PublicProfileByUsernamePage, PublicProfileRedirect,
+};
 pub(crate) use signup::SignUpPage;
 pub(crate) use users::{UserDetailPage, UsersListPage};
 pub(crate) use verify_email::VerifyEmailPage;
@@ -79,6 +81,11 @@ pub mod paths {
     pub const ORGS: &str = "/console/orgs";
     pub const USERS: &str = "/console/users";
 
+    /// Shareable public profile page of a username.
+    pub fn public_profile(username: &str) -> String {
+        format!("/{username}")
+    }
+
     pub fn org_detail(slug: &str) -> String {
         format!("/console/orgs/{slug}")
     }
@@ -110,7 +117,7 @@ pub fn AppRoutes() -> impl IntoView {
                 <Route path=path!("verify-email") view=VerifyEmailPage />
                 <Route path=path!("forgot-password") view=ForgotPasswordPage />
                 <Route path=path!("reset-password") view=ResetPasswordPage />
-                <Route path=path!("u/:username") view=PublicProfileByUsernamePage />
+                <Route path=path!("u/:username") view=PublicProfileRedirect />
                 <Route path=path!("p/:public_id") view=PublicProfileByIdPage />
             </ParentRoute>
 
@@ -157,6 +164,12 @@ pub fn AppRoutes() -> impl IntoView {
                 </ParentRoute>
                 <Route path=path!("users") view=UsersListPage />
                 <Route path=path!("users/:id") view=UserDetailPage />
+            </ParentRoute>
+
+            // Shareable profiles share the root namespace, so they come after every page.
+            // New top-level pages must also be reserved in the backend's username rules.
+            <ParentRoute path=path!("") view=|| view! { <PublicLayout/> }>
+                <Route path=path!(":username") view=PublicProfileByUsernamePage />
             </ParentRoute>
 
             <Route path=path!("/*any") view=NotFoundPage />

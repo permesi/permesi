@@ -105,6 +105,16 @@ pub fn owner_avatar_preview_url(version: Option<&str>) -> String {
     format!("{base}/v1/me/avatar?v={ver}")
 }
 
+/// Builds the public machine-readable URL of a published profile (`profile.json`, `vcard`).
+/// These live on the API origin, unlike the profile page itself.
+#[must_use]
+pub fn public_profile_document_url(username: &str, document: &str) -> String {
+    let base = crate::app_lib::config::AppConfig::load().api_base_url;
+    let base = base.trim_end_matches('/');
+    let encoded = crate::features::oauth::paths::segment(username);
+    format!("{base}/u/{encoded}/{document}")
+}
+
 /// Fetches a published public profile JSON document by username (unauthenticated).
 pub async fn fetch_public_profile_by_username(
     username: &str,

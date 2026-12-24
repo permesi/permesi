@@ -134,7 +134,7 @@ fn PublicProfileEmptyState(on_start: Callback<()>) -> impl IntoView {
                         "Set up your optional public profile"
                     </h2>
                     <p class="text-sm text-gray-600 dark:text-gray-300">
-                        "Your Permesi account is completely private right now. Creating a public profile lets you claim a shareable handle (/u/your-name), choose which details appear publicly, and optionally publish a universal avatar."
+                        "Your Permesi account is completely private right now. Creating a public profile lets you claim a shareable handle (/your-name), choose which details appear publicly, and optionally publish a universal avatar."
                     </p>
                 </div>
             </div>
@@ -416,7 +416,7 @@ fn VisibilityControls(
                         "Enable public profile page"
                     </span>
                     <span class="block text-xs text-gray-500 dark:text-gray-400">
-                        "Makes your chosen profile fields reachable at /u/{username}, profile.json, and vCard. Requires a public username."
+                        "Makes your chosen profile fields reachable at /{username}, profile.json, and vCard. Requires a public username."
                     </span>
                 </span>
             </label>
@@ -457,10 +457,10 @@ fn UsernameField(
 ) -> impl IntoView {
     let quarantine_help = if quarantine_days > 0 {
         format!(
-            "3–32 lowercase ASCII letters, numbers, and hyphens. Changing your username reserves the previous handle for {quarantine_days} days to prevent impersonation."
+            "5–32 lowercase ASCII letters, numbers, and hyphens. Changing your username reserves the previous handle for {quarantine_days} days to prevent impersonation."
         )
     } else {
-        "3–32 lowercase ASCII letters, numbers, and hyphens. Username changes release the previous handle immediately on this deployment.".to_owned()
+        "5–32 lowercase ASCII letters, numbers, and hyphens. Username changes release the previous handle immediately on this deployment.".to_owned()
     };
     view! {
         <div class="space-y-2 border-b border-gray-100 pb-5 dark:border-gray-700">

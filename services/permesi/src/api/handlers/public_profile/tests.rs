@@ -52,6 +52,7 @@ fn build_s3_config(base_url: &str, s3_config: &S3Config) -> Result<PublicIdentit
         || {
             PublicIdentityConfig::s3(
                 base_url,
+                base_url,
                 crate::public_identity::DEFAULT_AVATAR_MAX_UPLOAD_BYTES,
                 crate::public_identity::DEFAULT_USERNAME_QUARANTINE_DAYS,
                 s3_config,

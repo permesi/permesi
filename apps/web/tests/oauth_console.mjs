@@ -48,7 +48,7 @@ let publicProfile={
  updated_at:time,
 };
 const buildPublicUrls=(originBase)=>publicProfile.state==='initialized'?({
- profile:publicProfile.username?`${originBase}/u/${publicProfile.username}`:null,
+ profile:publicProfile.username?`${originBase}/${publicProfile.username}`:null,
  profile_json:publicProfile.username?`${originBase}/u/${publicProfile.username}/profile.json`:null,
  vcard:publicProfile.username?`${originBase}/u/${publicProfile.username}/vcard`:null,
  username_avatar:publicProfile.username?`${originBase}/u/${publicProfile.username}/avatar?s=128`:null,
@@ -59,7 +59,7 @@ const buildPublicDto=(originBase)=>({
  version:'1',
  public_id:publicId,
  username:publicProfile.username,
- profile_url:`${originBase}/u/${publicProfile.username}`,
+ profile_url:`${originBase}/${publicProfile.username}`,
  display_name:publicProfile.visibility.display_name==='public'?(profileDisplayName??'Fixture User'):null,
  avatar_url:(publicProfile.avatar_public&&publicProfile.visibility.avatar==='public')?`${originBase}/a/${publicId}?s=256`:null,
  headline:publicProfile.visibility.headline==='public'?publicProfile.headline:null,
@@ -175,7 +175,7 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/v1/me/public-profile/username-available'&&req.method==='GET'){
    const raw=(url.searchParams.get('username')??'').trim().toLowerCase();
    if(raw==='admin')return send(200,{normalized:null,available:false,reason:'That username is reserved.'});
-   if(!/^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/.test(raw))return send(200,{normalized:null,available:false,reason:'Username must be 3 to 32 lowercase letters, digits, or hyphens.'});
+   if(!/^[a-z0-9][a-z0-9-]{3,30}[a-z0-9]$/.test(raw))return send(200,{normalized:null,available:false,reason:'Username must be 5 to 32 lowercase letters, digits, or hyphens.'});
    return send(200,{normalized:raw,available:true,reason:null});
   }
   if(p==='/v1/me/avatar'&&req.method==='GET'){
@@ -421,7 +421,7 @@ try {
  await click('+ Add');
  await evaluate("document.getElementById('vis-headline').click();document.getElementById('vis-website').click();document.getElementById('vis-links').click();");
  await wait("document.body.innerText.includes('Unsaved changes') && document.body.innerText.includes('Open-source identity engineer')");
- await click('Save public settings');await wait(`document.body.innerText.includes('Public profile settings saved.') && document.body.textContent.includes('/u/alice') && document.body.textContent.includes('/a/${publicId}')`);
+ await click('Save public settings');await wait(`document.body.innerText.includes('Public profile settings saved.') && document.body.textContent.includes(location.origin+'/alice') && document.body.textContent.includes('/a/${publicId}')`);
  {
   const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
   workspace.writeScreenshot('permesi-public-profile-settings-desktop.png',Buffer.from(shot.data,'base64'));
@@ -432,7 +432,7 @@ try {
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  }
  // Public identity card renders published fields without exposing private email or unpublished bio.
- await goto('/u/alice');await wait("document.body.innerText.includes('@alice') && document.body.innerText.includes('Open-source identity engineer') && document.body.innerText.includes('GitHub')");
+ await goto('/u/alice');await wait("location.pathname==='/alice' && document.body.innerText.includes('@alice') && document.body.innerText.includes('Open-source identity engineer') && document.body.innerText.includes('GitHub')");
  assert(!await evaluate("document.querySelector('main').innerText.includes('ui@example.test')"),'Public identity page must never expose private account email');
  assert(!await evaluate("document.querySelector('main').innerText.includes('Private bio that stays hidden')"),'Public identity page must omit attributes marked private');
  assert(await evaluate("Boolean(document.querySelector('main svg path[d*=\"M13 4.562v16.157\"]'))"),'Public identity page must display canonical open-door brand mark inside the card');
@@ -446,7 +446,8 @@ try {
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  }
  // Nonexistent/private handle renders clean empty state without repeating the brand mark inside the card.
- await goto('/u/nobody');await wait("document.body.innerText.includes('Public profile not found')");
+ await goto('/nobody');await wait("document.body.innerText.includes('Public profile not found')");
+ await goto('/not_a_page');await wait("document.body.innerText.includes('Page not found')");
  assert.equal(await evaluate("document.querySelectorAll('main svg path[d*=\"M13 4.562v16.157\"]').length"),0,'Public profile not-found card must use semantic Lucide icons instead of repeating the brand mark');
  assert(await evaluate("Boolean([...document.querySelectorAll('main a')].find(a=>a.textContent.trim()==='Create account')?.querySelector('svg.lucide'))"),'Public profile not-found Create account CTA must use a semantic Lucide icon');
  // Reset fixture public profile back to uninitialized private state before continuing remaining account tests.

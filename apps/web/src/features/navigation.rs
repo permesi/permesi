@@ -61,6 +61,21 @@ impl PersonalSection {
     }
 }
 
+/// Reports whether a root path segment is shaped like a username, ignoring case.
+///
+/// Mirrors the backend's lookup rules to tell a possible profile from an unknown page.
+/// The backend alone decides whether the profile exists.
+#[must_use]
+pub fn is_profile_handle(segment: &str) -> bool {
+    (3..=32).contains(&segment.len())
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !segment.starts_with('-')
+        && !segment.ends_with('-')
+        && !segment.contains("--")
+}
+
 /// Maps well-known OIDC protocol scopes to plain-English descriptions matching
 /// the claims Permesi actually releases from `/userinfo` and token issuance.
 /// Application-specific scopes return `None` so callers can display the exact token clearly.
@@ -134,8 +149,9 @@ pub fn header_breadcrumbs(path: &str) -> Vec<String> {
 
     let relative = trimmed.strip_prefix("/console").unwrap_or(trimmed);
 
-    if let Some(username) = trimmed.strip_prefix("/u/")
-        && !username.is_empty()
+    if !matches!(trimmed, "/console" | "/forgot-password" | "/reset-password")
+        && let Some(username) = trimmed.strip_prefix('/')
+        && is_profile_handle(username)
     {
         return vec!["Public profile".to_owned(), format!("@{username}")];
     }
@@ -226,6 +242,32 @@ fn title_case_segment(segment: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_handles_are_told_apart_from_other_paths() {
+        for handle in ["alice", "Alice", "bob", "ada-lovelace-42"] {
+            assert!(is_profile_handle(handle), "{handle}");
+        }
+        for other in [
+            "",
+            "ab",
+            "-alice",
+            "alice-",
+            "al--ice",
+            "favicon.ico",
+            "a/b",
+            "//evil.example",
+            "al\u{0456}ce",
+        ] {
+            assert!(!is_profile_handle(other), "{other}");
+        }
+        assert!(!is_profile_handle(&"a".repeat(33)));
+        assert_eq!(
+            header_breadcrumbs("/alice"),
+            ["Public profile".to_owned(), "@alice".to_owned()]
+        );
+        assert_eq!(header_breadcrumbs("/forgot-password"), ["Forgot Password"]);
+    }
 
     #[test]
     fn navigation_context_separates_personal_account_from_developer_console() {

@@ -1,4 +1,4 @@
-//! Public identity card view for `/u/:username` and `/p/:public_id`.
+//! Public identity card view for `/:username` and `/p/:public_id`.
 //!
 //! Fetches explicitly published public identity attributes from the unauthenticated
 //! `profile.json` endpoint and renders a clean, lightweight, shareable identity card.
@@ -7,19 +7,47 @@
 use crate::{
     app_lib::AppError,
     components::{BRAND_PAGE_TITLE, BRAND_TAGLINE, BrandMark, Icon, IconName, Spinner, icon_size},
-    features::me::{client, types::PublicProfileResponse},
-    routes::{oauth::common::LINK, paths},
+    features::{
+        me::{client, types::PublicProfileResponse},
+        navigation::is_profile_handle,
+    },
+    routes::{NotFoundContent, oauth::common::LINK, paths},
 };
 use leptos::prelude::*;
-use leptos_router::hooks::use_params_map;
+use leptos_router::{components::Redirect, hooks::use_params_map};
 
-/// Public identity page reached via `/u/:username`.
+/// Public identity page reached via `/:username`. A segment that cannot be a username is
+/// an unknown page, so it renders the ordinary 404 without asking the backend.
 #[component]
 pub fn PublicProfileByUsernamePage() -> impl IntoView {
     let params = use_params_map();
+    let handle = Memo::new(move |_| params.with(|p| p.get("username").unwrap_or_default()));
+    move || {
+        if is_profile_handle(&handle.get()) {
+            view! { <PublicProfileByUsername handle=handle /> }.into_any()
+        } else {
+            view! { <NotFoundContent /> }.into_any()
+        }
+    }
+}
+
+/// Sends `/u/:username`, the prefix of the machine-readable URLs, to the profile page.
+/// Only well-formed usernames redirect, so the target always stays on this origin.
+#[component]
+pub fn PublicProfileRedirect() -> impl IntoView {
+    let handle = use_params_map().with_untracked(|p| p.get("username").unwrap_or_default());
+    if is_profile_handle(&handle) {
+        view! { <Redirect path=paths::public_profile(&handle) /> }.into_any()
+    } else {
+        view! { <NotFoundContent /> }.into_any()
+    }
+}
+
+#[component]
+fn PublicProfileByUsername(handle: Memo<String>) -> impl IntoView {
     let profile: LocalResource<Result<PublicProfileResponse, AppError>> =
         LocalResource::new(move || {
-            let username = params.with(|p| p.get("username").unwrap_or_default());
+            let username = handle.get();
             async move { client::fetch_public_profile_by_username(&username).await }
         });
     view! { <PublicProfileView profile=profile /> }
@@ -71,8 +99,8 @@ fn PublicIdentityCard(data: PublicProfileResponse) -> impl IntoView {
         .display_name
         .clone()
         .unwrap_or_else(|| data.username.clone());
-    let json_href = format!("{}/profile.json", data.profile_url);
-    let vcard_href = format!("{}/vcard", data.profile_url);
+    let json_href = client::public_profile_document_url(&data.username, "profile.json");
+    let vcard_href = client::public_profile_document_url(&data.username, "vcard");
 
     // Keep browser tab title aligned with published public identity.
     if let Some(document) = web_sys::window().and_then(|w| w.document()) {

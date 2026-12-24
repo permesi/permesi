@@ -248,7 +248,7 @@ fn PublicProfileSummaryCard(
                     {move || match public_profile.get() {
                         Some(Ok(p)) if p.profile_public => {
                             let handle = p.username.unwrap_or_default();
-                            format!("Your public identity card is live at /u/{handle}.")
+                            format!("Your public identity card is live at /{handle}.")
                         }
                         Some(Ok(p)) if p.avatar_public => {
                             "Your universal avatar is published while your profile page stays private.".to_owned()

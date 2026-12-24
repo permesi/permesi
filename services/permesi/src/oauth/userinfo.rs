@@ -304,7 +304,12 @@ mod tests {
     #[test]
     fn public_userinfo_claims_require_both_profile_scope_and_explicit_publication()
     -> anyhow::Result<()> {
-        let cfg = PublicIdentityConfig::disabled("https://permesi.com", 2 * 1024 * 1024, 90)?;
+        let cfg = PublicIdentityConfig::disabled(
+            "https://auth.permesi.com",
+            "https://permesi.com",
+            2 * 1024 * 1024,
+            90,
+        )?;
         let public_id = Uuid::new_v4();
         let all_public = PublicClaimSource {
             public_id: Some(public_id),
@@ -327,8 +332,8 @@ mod tests {
             select_public_claims(true, &all_public, &cfg),
             SelectedPublicClaims {
                 preferred_username: Some("alice".to_owned()),
-                profile: Some("https://permesi.com/u/alice".to_owned()),
-                picture: Some(format!("https://permesi.com/a/{public_id}?s=256")),
+                profile: Some("https://permesi.com/alice".to_owned()),
+                picture: Some(format!("https://auth.permesi.com/a/{public_id}?s=256")),
                 website: Some("https://alice.example".to_owned()),
             }
         );
@@ -343,7 +348,7 @@ mod tests {
             SelectedPublicClaims {
                 preferred_username: None,
                 profile: None,
-                picture: Some(format!("https://permesi.com/a/{public_id}?s=256")),
+                picture: Some(format!("https://auth.permesi.com/a/{public_id}?s=256")),
                 website: None,
             }
         );
@@ -359,7 +364,7 @@ mod tests {
             select_public_claims(true, &profile_no_website_or_avatar, &cfg),
             SelectedPublicClaims {
                 preferred_username: Some("alice".to_owned()),
-                profile: Some("https://permesi.com/u/alice".to_owned()),
+                profile: Some("https://permesi.com/alice".to_owned()),
                 picture: None,
                 website: None,
             }

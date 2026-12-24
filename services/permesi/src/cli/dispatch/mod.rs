@@ -360,7 +360,8 @@ fn http_limits(
 ///
 /// Defaults `--public-base-url` to the configured OAuth issuer (which serves `/a/*`,
 /// `/u/*/avatar`, `profile.json`, and `vcard` on split static-frontend deployments),
-/// falling back to the frontend origin when no OAuth issuer is configured. Operators
+/// falling back to the frontend origin when no OAuth issuer is configured. Profile pages
+/// (`/{username}`) always use the frontend origin, the only one that serves them. Operators
 /// who proxy those paths on the root platform domain pass `--public-base-url` explicitly.
 fn public_identity_config(
     matches: &clap::ArgMatches,
@@ -430,6 +431,7 @@ fn public_identity_config(
         );
         crate::public_identity::PublicIdentityConfig::s3(
             base_url,
+            auth_opts.frontend_urls.origin(),
             max_upload,
             quarantine_days,
             &s3,
@@ -437,6 +439,7 @@ fn public_identity_config(
     } else {
         crate::public_identity::PublicIdentityConfig::disabled(
             base_url,
+            auth_opts.frontend_urls.origin(),
             max_upload,
             quarantine_days,
         )?
@@ -1241,6 +1244,27 @@ mod tests {
         )?;
         let Action::Server(args) = handler(&matches)?;
         assert_eq!(args.public_identity.public_base_url, "https://permesi.com");
+
+        // On split deployments machine URLs use the issuer and profile pages the frontend.
+        let matches = command
+            .clone()
+            .try_get_matches_from(base.into_iter().chain([
+                "--oidc-issuer",
+                "https://auth.example.com",
+                "--oauth-audience",
+                "https://api.example.com",
+                "--frontend-base-url",
+                "https://example.com",
+            ]))?;
+        let Action::Server(args) = handler(&matches)?;
+        assert_eq!(
+            args.public_identity.profile_json_url("alice"),
+            "https://auth.example.com/u/alice/profile.json"
+        );
+        assert_eq!(
+            args.public_identity.profile_url("alice"),
+            "https://example.com/alice"
+        );
 
         let bad_base = command.clone().try_get_matches_from(
             base.into_iter()

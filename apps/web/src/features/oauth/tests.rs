@@ -977,7 +977,7 @@ fn public_identity_uninitialized_and_legacy_dtos_match_openapi()
         "username_changed_at": null,
         "updated_at": "2026-10-05T07:04:00Z",
         "urls": {
-            "profile": "https://permesi.com/u/alice",
+            "profile": "https://permesi.com/alice",
             "profile_json": "https://permesi.com/u/alice/profile.json",
             "vcard": "https://permesi.com/u/alice/vcard",
             "username_avatar": "https://permesi.com/u/alice/avatar?s=128",
@@ -1039,7 +1039,7 @@ fn public_identity_response_dtos_match_openapi() -> Result<(), Box<dyn std::erro
         "username_changed_at": "2026-10-05T07:04:00Z",
         "updated_at": "2026-10-05T07:04:00Z",
         "urls": {
-            "profile": "https://permesi.com/u/alice",
+            "profile": "https://permesi.com/alice",
             "profile_json": "https://permesi.com/u/alice/profile.json",
             "vcard": "https://permesi.com/u/alice/vcard",
             "username_avatar": "https://permesi.com/u/alice/avatar?s=128",
@@ -1056,7 +1056,7 @@ fn public_identity_response_dtos_match_openapi() -> Result<(), Box<dyn std::erro
         "version": "1",
         "public_id": "11111111-2222-4333-8444-555555555555",
         "username": "alice",
-        "profile_url": "https://permesi.com/u/alice",
+        "profile_url": "https://permesi.com/alice",
         "display_name": "Alice Example",
         "avatar_url": "https://permesi.com/a/11111111-2222-4333-8444-555555555555?s=256",
         "headline": "Identity engineer",

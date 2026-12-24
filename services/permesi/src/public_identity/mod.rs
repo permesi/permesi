@@ -5,7 +5,8 @@
 //! 2. Delegated OAuth/OIDC claims released only to explicitly authorized clients.
 //! 3. Explicitly published public identity attributes and avatars served without auth.
 //!
-//! Public lookups use either a normalized lowercase ASCII username (`/u/{username}`)
+//! The profile page people share is `/{username}` on the web origin. Machine-readable
+//! lookups use either a normalized lowercase ASCII username (`/u/{username}/...`)
 //! or an immutable opaque `public_id` (`/p/{public_id}`, `/a/{public_id}`) that is
 //! strictly independent of `users.id` and OIDC `sub`.
 
@@ -71,8 +72,13 @@ pub const AVATAR_CLEANUP_BATCH_LIMIT: u32 = 8;
 /// Validated runtime configuration for public profiles and universal avatar delivery.
 #[derive(Clone)]
 pub struct PublicIdentityConfig {
-    /// Base origin used to build shareable public profile and avatar URLs (no trailing slash).
+    /// Base origin used to build avatar, `profile.json` and vCard URLs (no trailing slash).
     pub public_base_url: String,
+    /// Web origin that serves the shareable profile page at `/{username}` (no trailing slash).
+    ///
+    /// Kept apart from `public_base_url`, which defaults to the API host: root-level
+    /// usernames must never share a namespace with protocol endpoints.
+    pub profile_origin: String,
     /// Maximum accepted raw upload size in bytes for `PUT /v1/me/avatar`.
     pub avatar_max_upload_bytes: usize,
     /// Days a changed username stays quarantined from being claimed by another account.
@@ -94,6 +100,7 @@ impl std::fmt::Debug for PublicIdentityConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PublicIdentityConfig")
             .field("public_base_url", &self.public_base_url)
+            .field("profile_origin", &self.profile_origin)
             .field("avatar_max_upload_bytes", &self.avatar_max_upload_bytes)
             .field("username_quarantine_days", &self.username_quarantine_days)
             .field("storage_backend", &self.avatar_store.backend_name())
@@ -121,16 +128,19 @@ impl PublicIdentityConfig {
     /// fallback avatars remain fully operational without an S3 object store.
     ///
     /// # Errors
-    /// Returns an error if `public_base_url` is not a valid HTTP(S) origin or limits are out of range.
+    /// Returns an error if either URL is not a valid HTTP(S) origin or limits are out of range.
     pub fn disabled(
         public_base_url: &str,
+        profile_origin: &str,
         avatar_max_upload_bytes: usize,
         username_quarantine_days: i64,
     ) -> Result<Self> {
         let base = normalize_public_base_url(public_base_url)?;
+        let profile_origin = normalize_public_base_url(profile_origin)?;
         validate_limits(avatar_max_upload_bytes, username_quarantine_days)?;
         Ok(Self {
             public_base_url: base,
+            profile_origin,
             avatar_max_upload_bytes,
             username_quarantine_days,
             avatar_store: Arc::new(AvatarStore::Disabled),
@@ -151,11 +161,13 @@ impl PublicIdentityConfig {
     /// Returns an error if URLs, limits, or S3 settings are invalid.
     pub fn s3(
         public_base_url: &str,
+        profile_origin: &str,
         avatar_max_upload_bytes: usize,
         username_quarantine_days: i64,
         s3_config: &s3::S3Config,
     ) -> Result<Self> {
         let base = normalize_public_base_url(public_base_url)?;
+        let profile_origin = normalize_public_base_url(profile_origin)?;
         validate_limits(avatar_max_upload_bytes, username_quarantine_days)?;
         let client = s3::S3AvatarClient::new(s3_config)?;
         let req_timeout = client.request_timeout();
@@ -176,6 +188,7 @@ impl PublicIdentityConfig {
         };
         Ok(Self {
             public_base_url: base,
+            profile_origin,
             avatar_max_upload_bytes,
             username_quarantine_days,
             avatar_store: Arc::new(AvatarStore::S3(Box::new(client))),
@@ -229,6 +242,7 @@ impl PublicIdentityConfig {
     pub fn for_tests() -> Self {
         Self {
             public_base_url: "https://permesi.dev".to_owned(),
+            profile_origin: "https://permesi.dev".to_owned(),
             avatar_max_upload_bytes: DEFAULT_AVATAR_MAX_UPLOAD_BYTES,
             username_quarantine_days: DEFAULT_USERNAME_QUARANTINE_DAYS,
             avatar_store: Arc::new(AvatarStore::Disabled),
@@ -243,10 +257,10 @@ impl PublicIdentityConfig {
         }
     }
 
-    /// Canonical public profile URL for a username.
+    /// Canonical shareable profile page for a username (`/{username}` on the web origin).
     #[must_use]
     pub fn profile_url(&self, username: &str) -> String {
-        format!("{}/u/{username}", self.public_base_url)
+        format!("{}/{username}", self.profile_origin)
     }
 
     /// Canonical public avatar URL for a username at a given size.

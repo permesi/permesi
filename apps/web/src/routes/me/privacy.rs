@@ -177,7 +177,7 @@ fn VisibilityTiersSection(
                             {move || match public_profile.get() {
                                 Some(Ok(p)) if p.profile_public => {
                                     let handle = p.username.unwrap_or_default();
-                                    format!("Public profile is active at /u/{handle}.")
+                                    format!("Public profile is active at /{handle}.")
                                 }
                                 Some(Ok(p)) if p.avatar_public => {
                                     "Your public profile page is off, while your universal avatar is published.".to_owned()

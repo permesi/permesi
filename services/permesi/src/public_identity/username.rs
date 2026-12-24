@@ -3,13 +3,21 @@
 //!
 //! Strict lowercase ASCII (`[a-z0-9-]`, 3–32 chars, no consecutive hyphens) prevents
 //! Unicode homoglyph/confusable spoofing while preserving case-insensitive uniqueness.
+//!
+//! Profiles live at the root of the web origin (`/{username}`), so usernames share a
+//! namespace with application pages: every top-level page must be in the reserved list,
+//! which a test checks against the web router. Claims also need at least
+//! [`MIN_CLAIMABLE_USERNAME_LEN`] characters. Lookups and the database accept shorter
+//! names so the platform can assign them later without a schema change.
 
 use serde::{Deserialize, Serialize};
 use url::Url;
 use utoipa::ToSchema;
 
-/// Minimum length of a public username.
+/// Shortest well-formed username, as accepted by lookups and the database.
 pub const MIN_USERNAME_LEN: usize = 3;
+/// Shortest username an account may claim for itself; shorter names are held back.
+pub const MIN_CLAIMABLE_USERNAME_LEN: usize = 5;
 /// Maximum length of a public username.
 pub const MAX_USERNAME_LEN: usize = 32;
 /// Maximum number of external links stored on a public profile.
@@ -24,6 +32,7 @@ const RESERVED_USERNAMES: &[&str] = &[
     "accounts",
     "admin",
     "administrator",
+    "anonymous",
     "api",
     "app",
     "apps",
@@ -35,46 +44,88 @@ const RESERVED_USERNAMES: &[&str] = &[
     "billing",
     "blog",
     "brand",
+    "callback",
+    "careers",
     "cdn",
+    "certificate",
+    "certificates",
+    "changelog",
+    "checkout",
+    "community",
+    "config",
+    "connect",
+    "consent",
     "console",
     "contact",
+    "cookies",
+    "customers",
     "dashboard",
     "dev",
     "developer",
     "developers",
+    "discover",
     "dmca",
     "docs",
     "documentation",
+    "download",
+    "downloads",
     "email",
+    "enterprise",
+    "error",
+    "everyone",
+    "explore",
+    "export",
+    "faq",
+    "favicon",
+    "features",
+    "feedback",
+    "files",
     "forgot-password",
     "genesis",
     "gravatar",
+    "guest",
     "health",
     "healthz",
     "help",
     "home",
     "hostmaster",
     "iam",
+    "icons",
     "identity",
     "idp",
+    "images",
+    "import",
     "index",
     "info",
     "internal",
+    "invite",
+    "invoices",
+    "jobs",
     "jwks",
+    "language",
     "legal",
     "live",
     "login",
     "logout",
     "mail",
+    "manifest",
+    "marketplace",
     "me",
+    "media",
     "metrics",
     "mfa",
+    "moderator",
+    "new",
+    "news",
     "noreply",
+    "notifications",
     "null",
     "oauth",
     "oauth2",
     "official",
     "oidc",
+    "onboarding",
+    "openapi",
     "openid",
     "operator",
     "org",
@@ -82,9 +133,11 @@ const RESERVED_USERNAMES: &[&str] = &[
     "organizations",
     "orgs",
     "owner",
+    "partners",
     "passkey",
     "passkeys",
     "password",
+    "payments",
     "permesi",
     "permesi-admin",
     "permesi-dev",
@@ -94,36 +147,62 @@ const RESERVED_USERNAMES: &[&str] = &[
     "permesi-support",
     "permesi-team",
     "phishing",
+    "plans",
+    "policies",
+    "policy",
     "postmaster",
+    "premium",
+    "press",
+    "pricing",
     "privacy",
+    "pro",
+    "product",
+    "products",
     "profile",
     "profiles",
     "public",
     "ready",
     "register",
+    "report",
     "reset-password",
     "revoke",
     "robots",
     "root",
+    "sales",
+    "saml",
+    "scim",
+    "search",
     "security",
+    "service-worker",
     "session",
     "sessions",
     "settings",
+    "share",
+    "shop",
     "signin",
     "signout",
     "signup",
     "sitemap",
+    "solutions",
+    "sponsors",
+    "sso",
     "staff",
     "static",
     "status",
+    "store",
+    "subscribe",
     "support",
     "sysadmin",
     "system",
     "team",
+    "teams",
     "terms",
+    "test",
     "token",
+    "tos",
     "trust",
     "undefined",
+    "upgrade",
     "user",
     "userinfo",
     "username",
@@ -131,6 +210,9 @@ const RESERVED_USERNAMES: &[&str] = &[
     "vcard",
     "verify",
     "verify-email",
+    "wallet",
+    "web",
+    "webhooks",
     "webmaster",
     "well-known",
     "www",
@@ -159,7 +241,7 @@ impl UsernameError {
     #[must_use]
     pub const fn message(self) -> &'static str {
         match self {
-            Self::TooShort => "Username must be at least 3 characters.",
+            Self::TooShort => "Username must be at least 5 characters.",
             Self::TooLong => "Username must be 32 characters or fewer.",
             Self::InvalidCharacters => {
                 "Username may contain only ASCII letters, numbers, and hyphens."
@@ -172,7 +254,8 @@ impl UsernameError {
     }
 }
 
-/// Normalizes a candidate username to lowercase ASCII and enforces format and reserved-word rules.
+/// Normalizes a username an account wants to claim to lowercase ASCII and enforces format,
+/// reserved-word and minimum claim length rules.
 ///
 /// # Errors
 /// Returns [`UsernameError`] when length, character set, hyphen placement, or reserved rules fail.
@@ -195,6 +278,9 @@ pub fn normalize_username(raw: &str) -> Result<String, UsernameError> {
     }
     if is_reserved_username(&normalized) {
         return Err(UsernameError::Reserved);
+    }
+    if normalized.len() < MIN_CLAIMABLE_USERNAME_LEN {
+        return Err(UsernameError::TooShort);
     }
     Ok(normalized)
 }
@@ -402,6 +488,11 @@ mod tests {
         );
 
         assert_eq!(normalize_username("ab"), Err(UsernameError::TooShort));
+        // Short names are held back from claims but stay valid for lookups.
+        assert_eq!(normalize_username("bob"), Err(UsernameError::TooShort));
+        assert_eq!(normalize_username("alex"), Err(UsernameError::TooShort));
+        assert_eq!(normalize_lookup_username("Bob"), Some("bob".to_owned()));
+        assert_eq!(normalize_lookup_username("ab"), None);
         assert_eq!(
             normalize_username(&"a".repeat(33)),
             Err(UsernameError::TooLong)
@@ -436,6 +527,8 @@ mod tests {
             "well-known",
             "oauth",
             "account",
+            "icons",
+            "pricing",
         ] {
             assert_eq!(
                 normalize_username(reserved),
@@ -443,6 +536,54 @@ mod tests {
                 "{reserved}"
             );
         }
+    }
+
+    /// Collects the first path segment of every route in the web router source.
+    fn web_top_level_segments(source: &str) -> Vec<String> {
+        let mut parents: Vec<String> = Vec::new();
+        let mut segments = Vec::new();
+        for line in source.lines().map(str::trim) {
+            if line.starts_with("</ParentRoute>") {
+                parents.pop();
+                continue;
+            }
+            let Some(path) = line
+                .split_once("path=path!(\"")
+                .and_then(|(_, rest)| rest.split_once('"'))
+                .map(|(path, _)| path)
+            else {
+                continue;
+            };
+            let full = format!("{}/{path}", parents.join("/"));
+            if let Some(first) = full.split('/').find(|segment| !segment.is_empty()) {
+                segments.push(first.to_owned());
+            }
+            if line.starts_with("<ParentRoute") {
+                parents.push(path.to_owned());
+            }
+        }
+        segments
+    }
+
+    #[test]
+    fn web_top_level_pages_cannot_be_claimed_as_usernames() {
+        let segments =
+            web_top_level_segments(include_str!("../../../../apps/web/src/routes/mod.rs"));
+        for expected in ["login", "account", "console", ":username"] {
+            assert!(segments.iter().any(|s| s == expected), "{expected}");
+        }
+        for segment in segments {
+            // Route parameters and the catch-all are not literal pages.
+            if segment.starts_with([':', '*']) {
+                continue;
+            }
+            assert!(
+                segment.len() < MIN_USERNAME_LEN || is_reserved_username(&segment),
+                "reserve the top-level page {segment:?} in RESERVED_USERNAMES"
+            );
+        }
+        // Static directory served next to the pages.
+        assert!(is_reserved_username("icons"));
     }
 
     #[test]
@@ -462,7 +603,7 @@ mod tests {
     fn vcard_escapes_special_characters_and_strips_crlf_injection() {
         let card = render_vcard(&VCardInput {
             username: "alice",
-            profile_url: "https://permesi.com/u/alice",
+            profile_url: "https://permesi.com/alice",
             display_name: Some("Alice; Jr, \\ Test"),
             headline: Some("Founder\r\nEMAIL:injected@example.com"),
             bio: Some("Line 1\nLine 2"),

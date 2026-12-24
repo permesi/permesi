@@ -181,7 +181,7 @@ fn ShareableUrlsCard(saved: MePublicProfileResponse) -> impl IntoView {
     let profile_href = saved
         .username
         .as_deref()
-        .map_or_default(|handle| format!("/u/{handle}"));
+        .map_or_default(crate::routes::paths::public_profile);
     let profile_is_public = saved.profile_public;
     let embed_alt = escape_html_attr(
         saved

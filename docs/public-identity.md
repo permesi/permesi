@@ -8,7 +8,7 @@ Permesi keeps four capabilities strictly separated so publishing an avatar or pr
 
 | Layer | Authentication | Purpose | Data Exposed |
 | --- | --- | --- | --- |
-| **Public identity & avatars** | None (public HTTP GET) | Portable digital identity card (`/u/{username}`) and Gravatar-alternative avatar delivery (`/u/{username}/avatar`, `/a/{public_id}`). | Only attributes the user explicitly enabled for public visibility. Never email, internal user IDs, auth methods, or org memberships. |
+| **Public identity & avatars** | None (public HTTP GET) | Portable digital identity card (`/{username}`) and Gravatar-alternative avatar delivery (`/u/{username}/avatar`, `/a/{public_id}`). | Only attributes the user explicitly enabled for public visibility. Never email, internal user IDs, auth methods, or org memberships. |
 | **Sign in with Permesi (OIDC)** | OAuth 2.0 Authorization Code + PKCE (`GET /userinfo`, ID token) | Authenticated sign-in for third-party applications. | Only `sub` plus claims authorized by the user's granted scopes (`profile`, `email`). |
 | **Identity brokering** | External upstream provider linked to a Permesi account | Complementary sign-in convenience (e.g., Google, Apple, GitHub). | Managed under account security; never automatically published to the public profile. |
 | **Organizational IAM** | Authenticated org owner/admin in the Developer Console (`/console`) | Managing organizations, projects, environments, applications, OAuth clients, and API scopes. | Isolated by tenant role; invisible to ordinary personal account workflows. |
@@ -20,7 +20,7 @@ Privacy is always the default:
 1. **Private account information** (email address, sessions, MFA methods, linked identities, internal `users.id`) is never exposed on public endpoints.
 2. **Information shared with authorized applications** is controlled strictly by OAuth consent grants (`GET /userinfo`). Publishing an attribute publicly never grants an OAuth client additional scopes: `preferred_username`, `profile`, `picture`, and `website` appear in `/userinfo` only when **both** the issued access token carries the `profile` scope **and** the user explicitly published that attribute.
 3. **Explicitly published public information** is opt-in through two independent switches:
-   - `profile_public` (default `false`): publishes `/u/{username}`, `/p/{public_id}`, `profile.json`, and `vcard`. Once enabled, each attribute is governed by its own visibility toggle (in the editor, `display_name` and `avatar` start pre-checked for convenience and can be unchecked before publishing; `headline`, `bio`, `location`, `website`, and `links` default to private).
+   - `profile_public` (default `false`): publishes `/{username}`, `/p/{public_id}`, `profile.json`, and `vcard`. Once enabled, each attribute is governed by its own visibility toggle (in the editor, `display_name` and `avatar` start pre-checked for convenience and can be unchecked before publishing; `headline`, `bio`, `location`, `website`, and `links` default to private).
    - `avatar_public` (default `false`): publishes the user's uploaded PNG avatar at `/u/{username}/avatar` and `/a/{public_id}` independently of whether a public profile page is enabled.
 
 When `profile_public` is disabled or an account is suspended or absent, public profile endpoints return an identical `404 Not Found` so private accounts cannot be enumerated. When `avatar_public` is disabled or no avatar is uploaded, avatar endpoints never serve uploaded bytes: they return `404` for `?d=404` or a deterministic SVG generated solely from the requested path identifier.
@@ -84,7 +84,8 @@ When an avatar is private, deleted, or nonexistent, `?d=` controls the response 
 
 When a user enables `profile_public`, Permesi serves:
 
-- `GET /u/{username}` and `GET /p/{public_id}` — Clean, accessible HTML identity card with canonical `<link>`, Open Graph, and Twitter Card metadata populated exclusively from published fields, protected by a strict Content Security Policy.
+- `/{username}` — The page to share, on the web origin (`https://permesi.com/alice`). `/u/{username}` redirects to it there. Machine-readable URLs keep the `/u/` prefix because the API host serves them next to protocol endpoints such as `/authorize`.
+- `GET /u/{username}` and `GET /p/{public_id}` on the API host — Clean, accessible HTML identity card with canonical `<link>`, Open Graph, and Twitter Card metadata populated exclusively from published fields, protected by a strict Content Security Policy.
 - `GET /u/{username}/profile.json` and `GET /p/{public_id}/profile.json` — Versioned (`"version": "1"`) JSON document with CORS `*`, `Cache-Control: public, max-age=60, must-revalidate`, and weak `ETag` (`304 Not Modified` support).
 - `GET /u/{username}/vcard` and `GET /p/{public_id}/vcard` — RFC 6350 vCard (`text/vcard; charset=utf-8`) containing only published display name, headline, bio, website, and avatar URL (never private email or phone).
 
@@ -99,7 +100,7 @@ curl -sS -H "Accept: application/json" https://permesi.com/u/alice/profile.json
   "version": "1",
   "public_id": "11111111-2222-4333-8444-555555555555",
   "username": "alice",
-  "profile_url": "https://permesi.com/u/alice",
+  "profile_url": "https://permesi.com/alice",
   "display_name": "Alice Example",
   "avatar_url": "https://permesi.com/a/11111111-2222-4333-8444-555555555555?s=256",
   "headline": "Software engineer",
@@ -123,9 +124,9 @@ if (response.ok) {
 
 ## Username Safeguards & Changes
 
-- **Format:** Normalized lowercase ASCII `3–32` characters (`[a-z0-9-]`), starting and ending with an alphanumeric character, with no consecutive hyphens (`--`). Non-ASCII and confusable Unicode characters are rejected.
+- **Format:** Normalized lowercase ASCII `5–32` characters (`[a-z0-9-]`), starting and ending with an alphanumeric character, with no consecutive hyphens (`--`). Non-ASCII and confusable Unicode characters are rejected. Names of 3 or 4 characters are held back: accounts cannot claim them, but lookups and the database accept them so they can be assigned later.
 - **Uniqueness:** Case-insensitive unique across all active public profiles.
-- **Reserved handles:** Platform, protocol, security, and brand routes (`admin`, `api`, `auth`, `account`, `console`, `oauth`, `oidc`, `permesi`, `root`, `support`, `security`, `www`, `well-known`, etc.) are blocked.
+- **Reserved handles:** Platform, protocol, security, and brand routes (`admin`, `api`, `auth`, `account`, `console`, `oauth`, `oidc`, `permesi`, `root`, `support`, `security`, `www`, `well-known`, etc.) and likely future pages (`pricing`, `features`, `enterprise`, etc.) are blocked. Profiles share the root namespace with application pages, so add every new top-level page to `RESERVED_USERNAMES` in `services/permesi/src/public_identity/username.rs`; a test checks the list against the web router.
 - **Rename & deletion quarantine:** When a user changes their username, the old handle is recorded in `username_reservations` for `--username-quarantine-days` (default 90 days) so another account cannot immediately hijack links or impersonate the previous owner; database-level account deletion applies a 90-day quarantine trigger automatically. Renaming an existing handle also enforces a 24-hour cooldown and a cap of 5 active quarantined handles per account to prevent handle squatting.
 - **Optimistic concurrency:** Settings saves (`PUT /v1/me/public-profile`) carry `expected_version` so saving an older tab cannot silently overwrite an unpublish made in another tab or session.
 

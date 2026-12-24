@@ -419,7 +419,7 @@ fn public_identity_args(command: Command) -> Command {
             Arg::new("public-base-url")
                 .long("public-base-url")
                 .env("PERMESI_PUBLIC_BASE_URL")
-                .help("Public origin for shareable /u/{username} and /a/{public_id} URLs (defaults to --oidc-issuer, or primary frontend URL when unset)"),
+                .help("Public origin for avatar, profile.json and vCard URLs (defaults to --oidc-issuer, or the frontend origin when unset); profile pages always use the frontend origin"),
         )
         .arg(
             Arg::new("avatar-s3-endpoint")

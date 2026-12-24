@@ -1068,7 +1068,7 @@ mod tests {
             version: "1".to_owned(),
             public_id: "00000000-0000-0000-0000-000000000001".to_owned(),
             username: "alice".to_owned(),
-            profile_url: "https://permesi.com/u/alice".to_owned(),
+            profile_url: "https://permesi.com/alice".to_owned(),
             display_name: Some("<script>alert(1)</script>".to_owned()),
             avatar_url: Some(
                 "https://permesi.com/a/00000000-0000-0000-0000-000000000001?s=256".to_owned(),
@@ -1086,7 +1086,7 @@ mod tests {
         let html = render_public_profile_html(&profile);
         assert!(!html.contains("<script>"));
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
-        assert!(html.contains(r#"<link rel="canonical" href="https://permesi.com/u/alice">"#));
+        assert!(html.contains(r#"<link rel="canonical" href="https://permesi.com/alice">"#));
         assert!(html.contains(r#"<meta property="og:image" content="https://permesi.com/a/00000000-0000-0000-0000-000000000001?s=256">"#));
         assert!(html.contains("M13 4.562v16.157"));
     }
