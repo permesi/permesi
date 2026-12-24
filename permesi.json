@@ -11,7 +11,7 @@
       "name": "BSD-3-Clause",
       "identifier": "BSD-3-Clause"
     },
-    "version": "0.6.6"
+    "version": "0.6.7"
   },
   "paths": {
     "/.well-known/jwks.json": {
@@ -142,6 +142,122 @@
           },
           "503": {
             "description": "OAuth issuer is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/a/{public_id}": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Universal avatar lookup by immutable `public_id` (`GET /a/{public_id}`).",
+        "operationId": "get_avatar_by_public_id",
+        "parameters": [
+          {
+            "name": "public_id",
+            "in": "path",
+            "description": "Immutable opaque public ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "s",
+            "in": "query",
+            "description": "Requested size in pixels (64, 128, 256, 512)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "d",
+            "in": "query",
+            "description": "Fallback mode: initials, identicon, or 404",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published PNG avatar or deterministic SVG fallback."
+          },
+          "304": {
+            "description": "Not modified."
+          },
+          "404": {
+            "description": "No public avatar (only when d=404).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/a/{public_id}/avatar": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Alias for `/a/{public_id}/avatar`.",
+        "operationId": "get_avatar_by_public_id_alias",
+        "parameters": [
+          {
+            "name": "public_id",
+            "in": "path",
+            "description": "Immutable opaque public ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "s",
+            "in": "query",
+            "description": "Requested size in pixels (64, 128, 256, 512)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "d",
+            "in": "query",
+            "description": "Fallback mode: initials, identicon, or 404",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published PNG avatar or deterministic SVG fallback."
+          },
+          "304": {
+            "description": "Not modified."
+          },
+          "404": {
+            "description": "No public avatar (only when d=404).",
             "content": {
               "application/json": {
                 "schema": {
@@ -575,6 +691,89 @@
         }
       }
     },
+    "/p/{public_id}/profile.json": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Serves machine-readable public profile JSON via stable `public_id` (`GET /p/{public_id}/profile.json`).",
+        "operationId": "get_public_profile_json_by_id",
+        "parameters": [
+          {
+            "name": "public_id",
+            "in": "path",
+            "description": "Immutable opaque public profile ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published public profile JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicProfileResponse"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified."
+          },
+          "404": {
+            "description": "Profile not found or private.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/p/{public_id}/vcard": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Serves an RFC 6350 vCard 4.0 via stable `public_id` (`GET /p/{public_id}/vcard`).",
+        "operationId": "get_public_profile_vcard_by_id",
+        "parameters": [
+          {
+            "name": "public_id",
+            "in": "path",
+            "description": "Immutable opaque public profile ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published public profile vCard."
+          },
+          "304": {
+            "description": "Not modified."
+          },
+          "404": {
+            "description": "Profile not found or private.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ready": {
       "get": {
         "tags": [
@@ -729,6 +928,147 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TokenFailure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/u/{username}/avatar": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Universal avatar lookup by username (`GET /u/{username}/avatar`).",
+        "operationId": "get_avatar_by_username",
+        "parameters": [
+          {
+            "name": "username",
+            "in": "path",
+            "description": "Public username",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "s",
+            "in": "query",
+            "description": "Requested size in pixels (64, 128, 256, 512)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "d",
+            "in": "query",
+            "description": "Fallback mode: initials, identicon, or 404",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published PNG avatar or deterministic SVG fallback."
+          },
+          "304": {
+            "description": "Not modified."
+          },
+          "404": {
+            "description": "No public avatar (only when d=404).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/u/{username}/profile.json": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Serves machine-readable public profile JSON (`GET /u/{username}/profile.json`).",
+        "operationId": "get_public_profile_json",
+        "parameters": [
+          {
+            "name": "username",
+            "in": "path",
+            "description": "Public username",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published public profile JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicProfileResponse"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified."
+          },
+          "404": {
+            "description": "Profile not found or private.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/u/{username}/vcard": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Serves an RFC 6350 vCard 4.0 for a published public profile (`GET /u/{username}/vcard`).",
+        "operationId": "get_public_profile_vcard",
+        "parameters": [
+          {
+            "name": "username",
+            "in": "path",
+            "description": "Public username",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published public profile vCard."
+          },
+          "304": {
+            "description": "Not modified."
+          },
+          "404": {
+            "description": "Profile not found or private.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -3608,6 +3948,167 @@
         }
       }
     },
+    "/v1/me/avatar": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Authenticated owner preview (`GET /v1/me/avatar`) returning the owner's uploaded\navatar regardless of `avatar_public`, strictly marked `Cache-Control: no-store`.",
+        "operationId": "get_my_avatar",
+        "responses": {
+          "200": {
+            "description": "Owner's uploaded PNG avatar (256px)."
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No avatar uploaded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Public identity storage is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Uploads or replaces the authenticated user's avatar image (PNG, cropped and resized into 4 variants).",
+        "operationId": "upload_my_avatar",
+        "requestBody": {
+          "content": {
+            "image/png": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Avatar processed and stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AvatarUploadResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unsupported, malformed, or oversized image.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Avatar payload exceeds size limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Avatar processing concurrency limit reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Avatar storage backend unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Deletes the authenticated user's uploaded avatar metadata and disables public avatar delivery.",
+        "description": "The `BEFORE DELETE ON user_avatars` trigger durably enqueues all four S3 variant keys\ninto `avatar_storage_deletions` for the background cleanup worker (even if S3 is temporarily\nunreachable or disabled).",
+        "operationId": "delete_my_avatar",
+        "responses": {
+          "204": {
+            "description": "Avatar removed."
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Public identity storage is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/me/mfa/recovery-codes": {
       "post": {
         "tags": [
@@ -3908,6 +4409,179 @@
           },
           "503": {
             "description": "Grant storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me/public-profile": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Returns the authenticated user's public identity settings without mutating database state.",
+        "description": "Accounts created before public profiles existed (or users who never opted in) return\n`state: \"uninitialized\"` with `public_id: null` and `profile_version: 0`.",
+        "operationId": "get_my_public_profile",
+        "responses": {
+          "200": {
+            "description": "Authenticated user's public identity configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MePublicProfileResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Public profile schema or database dependency is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Updates the authenticated user's username, public attributes, and independent visibility controls.",
+        "operationId": "update_my_public_profile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MePublicProfileUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Public profile updated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MePublicProfileResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid username, field, or URL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Username is already claimed/reserved or profile version is stale.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Username rename cooldown or reservation cap reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Public profile schema or database dependency is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me/public-profile/username-available": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Checks whether a candidate username passes format, reserved, and availability checks.",
+        "operationId": "check_username_available",
+        "parameters": [
+          {
+            "name": "username",
+            "in": "query",
+            "description": "Candidate public username",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Username availability check result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsernameAvailabilityResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Public identity storage is unavailable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8820,6 +9494,40 @@
           }
         }
       },
+      "AvatarUploadResponse": {
+        "type": "object",
+        "description": "Response returned after uploading an avatar via `PUT /v1/me/avatar`.",
+        "required": [
+          "public_id",
+          "avatar_version",
+          "sha256_etag",
+          "stable_avatar_url",
+          "avatar_public",
+          "profile_version"
+        ],
+        "properties": {
+          "avatar_public": {
+            "type": "boolean"
+          },
+          "avatar_version": {
+            "type": "string"
+          },
+          "profile_version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Committed public profile revision after persisting the avatar, for optimistic concurrency."
+          },
+          "public_id": {
+            "type": "string"
+          },
+          "sha256_etag": {
+            "type": "string"
+          },
+          "stable_avatar_url": {
+            "type": "string"
+          }
+        }
+      },
       "ClientResponse": {
         "type": "object",
         "required": [
@@ -9234,6 +9942,14 @@
           }
         }
       },
+      "FieldVisibility": {
+        "type": "string",
+        "description": "Explicit visibility state for a single public profile attribute (privacy by default).",
+        "enum": [
+          "private",
+          "public"
+        ]
+      },
       "Health": {
         "type": "object",
         "required": [
@@ -9341,6 +10057,185 @@
         "properties": {
           "reason": {
             "$ref": "#/components/schemas/LifecycleReason"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MePublicProfileResponse": {
+        "type": "object",
+        "description": "Authenticated user's full editable public identity configuration (`GET`/`PUT /v1/me/public-profile`).",
+        "required": [
+          "state",
+          "profile_public",
+          "avatar_public",
+          "has_avatar",
+          "links",
+          "visibility",
+          "profile_version",
+          "username_quarantine_days",
+          "updated_at"
+        ],
+        "properties": {
+          "avatar_public": {
+            "type": "boolean"
+          },
+          "avatar_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bio": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_avatar": {
+            "type": "boolean"
+          },
+          "headline": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicProfileLink"
+            }
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile_public": {
+            "type": "boolean"
+          },
+          "profile_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/PublicProfileState"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "urls": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublicIdentityUrls"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "username_changed_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "username_quarantine_days": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/PublicProfileVisibility"
+          },
+          "website_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "MePublicProfileUpdateRequest": {
+        "type": "object",
+        "description": "Authenticated update request for `PUT /v1/me/public-profile`.",
+        "required": [
+          "profile_public",
+          "avatar_public",
+          "visibility"
+        ],
+        "properties": {
+          "avatar_public": {
+            "type": "boolean"
+          },
+          "bio": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expected_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional optimistic-concurrency precondition matching `MePublicProfileResponse.profile_version`."
+          },
+          "headline": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicProfileLink"
+            }
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile_public": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "New username: 5 to 32 lowercase letters, digits or single hyphens, and not reserved."
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/PublicProfileVisibility"
+          },
+          "website_url": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -10035,6 +10930,179 @@
           }
         }
       },
+      "PublicIdentityUrls": {
+        "type": "object",
+        "description": "Resolved public shareable URLs derived from validated server configuration.",
+        "required": [
+          "stable_avatar",
+          "stable_profile_json"
+        ],
+        "properties": {
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile_json": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stable_avatar": {
+            "type": "string"
+          },
+          "stable_profile_json": {
+            "type": "string"
+          },
+          "username_avatar": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vcard": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "PublicProfileLink": {
+        "type": "object",
+        "description": "Validated external profile link rendered on a public profile card.",
+        "required": [
+          "label",
+          "url"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PublicProfileResponse": {
+        "type": "object",
+        "description": "Dedicated public-only profile representation returned by `/u/{username}/profile.json`\nand `/p/{public_id}/profile.json`. Never embeds internal user records or private fields.",
+        "required": [
+          "version",
+          "public_id",
+          "username",
+          "profile_url",
+          "updated_at"
+        ],
+        "properties": {
+          "avatar_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bio": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headline": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicProfileLink"
+            }
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile_url": {
+            "type": "string",
+            "description": "Shareable profile page on the web origin (`/{username}`)."
+          },
+          "public_id": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "website": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "PublicProfileState": {
+        "type": "string",
+        "description": "Lifecycle state of an authenticated user's optional public identity record.",
+        "enum": [
+          "uninitialized",
+          "initialized"
+        ]
+      },
+      "PublicProfileVisibility": {
+        "type": "object",
+        "description": "Visibility settings for individual public profile attributes.",
+        "required": [
+          "display_name",
+          "avatar",
+          "headline",
+          "bio",
+          "location",
+          "website",
+          "links"
+        ],
+        "properties": {
+          "avatar": {
+            "$ref": "#/components/schemas/FieldVisibility"
+          },
+          "bio": {
+            "$ref": "#/components/schemas/FieldVisibility"
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/FieldVisibility"
+          },
+          "headline": {
+            "$ref": "#/components/schemas/FieldVisibility"
+          },
+          "links": {
+            "$ref": "#/components/schemas/FieldVisibility"
+          },
+          "location": {
+            "$ref": "#/components/schemas/FieldVisibility"
+          },
+          "website": {
+            "$ref": "#/components/schemas/FieldVisibility"
+          }
+        },
+        "additionalProperties": false
+      },
       "RecoveryCodesResponse": {
         "type": "object",
         "required": [
@@ -10088,6 +11156,34 @@
         },
         "additionalProperties": false
       },
+      "SavedGrantManagementResponse": {
+        "type": "object",
+        "description": "Optional tenant-management coordinates returned only when the current user\nholds an active owner/admin role in the grant's organization.\nPresentation hint only; management routes independently verify authorization.",
+        "required": [
+          "project_slug",
+          "project_name",
+          "environment_slug",
+          "environment_name",
+          "application_id"
+        ],
+        "properties": {
+          "application_id": {
+            "type": "string"
+          },
+          "environment_name": {
+            "type": "string"
+          },
+          "environment_slug": {
+            "type": "string"
+          },
+          "project_name": {
+            "type": "string"
+          },
+          "project_slug": {
+            "type": "string"
+          }
+        }
+      },
       "SavedGrantPage": {
         "type": "object",
         "required": [
@@ -10135,6 +11231,16 @@
           },
           "id": {
             "type": "string"
+          },
+          "management": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SavedGrantManagementResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "organization_name": {
             "type": "string"
@@ -10279,11 +11385,16 @@
         "required": [
           "id",
           "created_at",
-          "expires_at"
+          "expires_at",
+          "current"
         ],
         "properties": {
           "created_at": {
             "type": "string"
+          },
+          "current": {
+            "type": "boolean",
+            "description": "`true` when this row matches the session cookie authenticating the request."
           },
           "expires_at": {
             "type": "string"
@@ -10471,8 +11582,32 @@
               "null"
             ]
           },
+          "picture": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preferred_username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "sub": {
             "type": "string"
+          },
+          "website": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -10545,6 +11680,30 @@
           }
         },
         "additionalProperties": false
+      },
+      "UsernameAvailabilityResponse": {
+        "type": "object",
+        "description": "Response payload for `GET /v1/me/public-profile/username-available`.",
+        "required": [
+          "available"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "normalized": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "VerifyEmailRequest": {
         "type": "object",
@@ -10640,6 +11799,10 @@
     {
       "name": "me",
       "description": "Current user self-service endpoints"
+    },
+    {
+      "name": "public-identity",
+      "description": "Optional public profiles and universal avatar endpoints"
     },
     {
       "name": "users",
