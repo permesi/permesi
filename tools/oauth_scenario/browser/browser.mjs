@@ -124,7 +124,7 @@ async function login(page, input) {
   await wait(() => evaluate(page, `!!document.querySelector('#password')`), input.seconds);
   await fill('#password', input.password);
   await evaluate(page, `(() => { const button=[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Continue with password')); if (!button || button.disabled) throw new Error('login_button'); button.click(); })()`);
-  await wait(() => evaluate(page, `location.pathname.startsWith('/console') || !!document.querySelector('form[action="/authorize/consent"]')`), input.seconds);
+  await wait(() => evaluate(page, `location.pathname.startsWith('/account') || location.pathname.startsWith('/console') || !!document.querySelector('form[action="/authorize/consent"]')`), input.seconds);
   const {cookies} = await call('Network.getCookies', {urls:[page.origin]}, page.session);
   return {cookies: cookies.map(({name,value})=>({name,value}))};
 }
@@ -172,7 +172,7 @@ async function action(input) {
     return {status:page.status};
   }
   if (input.action === 'inspect') {
-    if (!input.path.startsWith('/console/') || input.path.includes('..')) throw new Error('console_path');
+    if ((!input.path.startsWith('/console/') && !input.path.startsWith('/account')) || input.path.includes('..')) throw new Error('console_path');
     await navigate(page, page.origin + input.path, input.seconds);
     await wait(() => evaluate(page, `${JSON.stringify(input.labels)}.every(label=>document.body.textContent.includes(label))`), input.seconds);
     return {stage:'console'};

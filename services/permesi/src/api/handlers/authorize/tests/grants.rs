@@ -268,6 +268,15 @@ async fn saved_grants_expose_management_target_only_for_org_managers() -> Result
     .execute(&fixture.pool)
     .await?;
 
+    // Seed org_roles required by org_member_roles foreign key.
+    sqlx::query(
+        "INSERT INTO org_roles(org_id,name) VALUES($1,'member'),($1,'admin')
+         ON CONFLICT (org_id,name) DO NOTHING",
+    )
+    .bind(fixture.organization)
+    .execute(&fixture.pool)
+    .await?;
+
     // Member role without management authority must not receive management coordinates.
     sqlx::query("INSERT INTO org_member_roles(org_id,user_id,role_name) VALUES($1,$2,'member')")
         .bind(fixture.organization)

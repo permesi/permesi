@@ -120,7 +120,7 @@ async fn create_active_user_with_session(
     let token = format!("session-token-{user_id}");
     let hash = Sha256::digest(token.as_bytes()).to_vec();
     sqlx::query(
-        "INSERT INTO user_sessions (user_id, token_hash, expires_at, auth_time)
+        "INSERT INTO user_sessions (user_id, session_hash, expires_at, auth_time)
          VALUES ($1, $2, NOW() + INTERVAL '1 hour', NOW())",
     )
     .bind(user_id)
@@ -225,12 +225,22 @@ async fn assert_avatar_etag_and_304(app: &Router, public_id: &str) -> Result<()>
     Ok(())
 }
 
-async fn assert_published_json_and_vcard(app: &Router, alice_id: Uuid) -> Result<()> {
+async fn assert_published_json_and_vcard(
+    app: &Router,
+    pool: &PgPool,
+    alice_id: Uuid,
+) -> Result<()> {
     let res = app
         .clone()
         .oneshot(Request::get("/u/alice-dev/profile.json").body(Body::empty())?)
         .await?;
     assert_eq!(res.status(), StatusCode::OK);
+    let etag_before = res
+        .headers()
+        .get(header::ETAG)
+        .context("missing profile ETag")?
+        .to_str()?
+        .to_owned();
     let raw_json = String::from_utf8(to_bytes(res.into_body(), 64 * 1024).await?.to_vec())?;
     assert!(!raw_json.contains("alice@example.test"));
     assert!(!raw_json.contains("Private bio"));
@@ -241,7 +251,25 @@ async fn assert_published_json_and_vcard(app: &Router, alice_id: Uuid) -> Result
     assert_eq!(dto.headline.as_deref(), Some("Identity Engineer"));
     assert!(dto.bio.is_none());
     assert!(dto.location.is_none());
-    assert_eq!(dto.website.as_deref(), Some("https://alice.example"));
+    assert_eq!(dto.website.as_deref(), Some("https://alice.example/"));
+
+    // Updating users.display_name must invalidate the public profile ETag.
+    sqlx::query("UPDATE users SET display_name = 'Alice Updated' WHERE id = $1")
+        .bind(alice_id)
+        .execute(pool)
+        .await?;
+    let after = app
+        .clone()
+        .oneshot(
+            Request::get("/u/alice-dev/profile.json")
+                .header(header::IF_NONE_MATCH, &etag_before)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(after.status(), StatusCode::OK);
+    let updated_dto: PublicProfileResponse =
+        serde_json::from_slice(&to_bytes(after.into_body(), 64 * 1024).await?)?;
+    assert_eq!(updated_dto.display_name.as_deref(), Some("Alice Updated"));
 
     let res = app
         .clone()
@@ -250,7 +278,7 @@ async fn assert_published_json_and_vcard(app: &Router, alice_id: Uuid) -> Result
     assert_eq!(res.status(), StatusCode::OK);
     let vcard = String::from_utf8(to_bytes(res.into_body(), 64 * 1024).await?.to_vec())?;
     assert!(vcard.contains("BEGIN:VCARD"));
-    assert!(vcard.contains("FN:Alice Example"));
+    assert!(vcard.contains("FN:Alice Updated"));
     assert!(!vcard.contains("alice@example.test"));
     Ok(())
 }
@@ -299,6 +327,16 @@ async fn assert_quarantine_and_avatar_deletion(
         put_profile(app, bob_cookie, &bob_claim).await?,
         StatusCode::CONFLICT
     );
+    // An immediate second rename within 24 hours is rejected with 429 Too Many Requests.
+    assert_eq!(
+        put_profile(
+            app,
+            alice_cookie,
+            &profile_payload("alice-three", true, true)
+        )
+        .await?,
+        StatusCode::TOO_MANY_REQUESTS
+    );
     let del = app
         .clone()
         .oneshot(
@@ -311,6 +349,31 @@ async fn assert_quarantine_and_avatar_deletion(
     assert_eq!(
         get_status(app, &format!("/a/{public_id}?d=404")).await?,
         StatusCode::NOT_FOUND
+    );
+    Ok(())
+}
+
+async fn assert_suspension_and_delete_quarantine(
+    app: &Router,
+    pool: &PgPool,
+    alice_id: Uuid,
+    bob_cookie: &str,
+) -> Result<()> {
+    sqlx::query("UPDATE users SET status = 'suspended' WHERE id = $1")
+        .bind(alice_id)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        get_status(app, "/u/alice-two/profile.json").await?,
+        StatusCode::NOT_FOUND
+    );
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(alice_id)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        put_profile(app, bob_cookie, &profile_payload("alice-two", true, false)).await?,
+        StatusCode::CONFLICT
     );
     Ok(())
 }
@@ -398,7 +461,8 @@ async fn public_profile_privacy_quarantine_and_avatar_lifecycle() -> Result<()> 
         .await?,
         StatusCode::OK
     );
-    assert_published_json_and_vcard(&app, alice_id).await?;
+    assert_published_json_and_vcard(&app, &pool, alice_id).await?;
     assert_quarantine_and_avatar_deletion(&app, &alice_cookie, &bob_cookie, &me.public_id).await?;
+    assert_suspension_and_delete_quarantine(&app, &pool, alice_id, &bob_cookie).await?;
     Ok(())
 }
