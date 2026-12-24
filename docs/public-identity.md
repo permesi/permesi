@@ -32,8 +32,8 @@ Any application can embed a public Permesi avatar with a standard `<img>` tag:
 ```html
 <!-- By human-readable username -->
 <img
-  src="https://permesi.com/u/nico/avatar?s=128"
-  alt="Nico"
+  src="https://permesi.com/u/alex/avatar?s=128"
+  alt="Alex Example"
   width="128"
   height="128"
 />
@@ -41,7 +41,7 @@ Any application can embed a public Permesi avatar with a standard `<img>` tag:
 <!-- By immutable opaque public ID (survives username changes) -->
 <img
   src="https://permesi.com/a/11111111-2222-4333-8444-555555555555?s=128&d=initials"
-  alt="Nico"
+  alt="Alex Example"
   width="128"
   height="128"
 />
@@ -91,30 +91,30 @@ When a user enables `profile_public`, Permesi serves:
 ### Example: Fetching `profile.json`
 
 ```bash
-curl -sS -H "Accept: application/json" https://permesi.com/u/nico/profile.json
+curl -sS -H "Accept: application/json" https://permesi.com/u/alex/profile.json
 ```
 
 ```json
 {
   "version": "1",
   "public_id": "11111111-2222-4333-8444-555555555555",
-  "username": "nico",
-  "profile_url": "https://permesi.com/u/nico",
-  "display_name": "Nico",
+  "username": "alex",
+  "profile_url": "https://permesi.com/u/alex",
+  "display_name": "Alex Example",
   "avatar_url": "https://permesi.com/a/11111111-2222-4333-8444-555555555555?s=256",
-  "headline": "Open-source identity architect",
+  "headline": "Software engineer",
   "bio": null,
   "location": null,
-  "website": "https://nico.example",
+  "website": "https://alex.example",
   "links": [
-    { "label": "GitHub", "url": "https://github.com/nico" }
+    { "label": "GitHub", "url": "https://github.com/alex" }
   ],
   "updated_at": "2026-10-05T07:04:00Z"
 }
 ```
 
 ```js
-const response = await fetch('https://permesi.com/u/nico/profile.json');
+const response = await fetch('https://permesi.com/u/alex/profile.json');
 if (response.ok) {
   const profile = await response.json();
   console.log(profile.display_name, profile.avatar_url);

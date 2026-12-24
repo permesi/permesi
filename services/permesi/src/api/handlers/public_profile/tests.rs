@@ -206,7 +206,7 @@ fn profile_payload(username: &str, profile_public: bool, avatar_public: bool) ->
         "avatar_public": avatar_public,
         "headline": "Identity Architect",
         "bio": "Private bio should stay hidden",
-        "location": "Zurich",
+        "location": "Remote",
         "website_url": "https://alice.example",
         "links": [{"label": "GitHub", "url": "https://github.com/alice"}],
         "visibility": {

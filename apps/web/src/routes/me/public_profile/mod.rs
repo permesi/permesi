@@ -470,7 +470,7 @@ fn UsernameField(
                     id="public-username"
                     type="text"
                     maxlength="32"
-                    placeholder="nico"
+                    placeholder="alex"
                     spellcheck="false"
                     class=format!("flex-1 min-w-[12rem] {INPUT}")
                     prop:value=move || username.get()
@@ -624,7 +624,7 @@ fn ProfileAttributesEditor(
                         id="public-location"
                         type="text"
                         maxlength="100"
-                        placeholder="Zurich, Switzerland"
+                        placeholder="Remote"
                         class=INPUT
                         prop:value=move || location.get()
                         on:input=move |ev| location.set(event_target_value(&ev))
@@ -754,7 +754,7 @@ fn ExternalLinksEditor(
                     id="new-link-url"
                     type="url"
                     maxlength="255"
-                    placeholder="https://github.com/nico"
+                    placeholder="https://github.com/alex"
                     aria-label="External link URL"
                     class=format!("sm:col-span-6 {INPUT}")
                     prop:value=move || new_url.get()
