@@ -707,6 +707,11 @@ mod tests {
         for expected in ["login", "account", "console", ":username"] {
             assert!(segments.iter().any(|s| s == expected), "{expected}");
         }
+        // Forms that would hide a page name from the checks below: optional segments can
+        // disappear, and renamed components or bare segment types are not counted.
+        for hidden in ["?\")", "?/", "StaticSegment", "Route as "] {
+            assert!(!source.contains(hidden), "routes must not use {hidden:?}");
+        }
         // Fail closed: a route the parser does not read must not be skipped. Every route tag,
         // however it is qualified, and every `path!` must account for one parsed segment.
         let tags = source
@@ -745,6 +750,18 @@ mod tests {
             names.push(name.strip_suffix(".html").unwrap_or(&name).to_owned());
         }
         assert!(names.iter().any(|name| name == "icons"), "{names:?}");
+        // Paths the hosts answer themselves: Pages redirect sources and nginx locations.
+        let redirects = include_str!("../../../../apps/web/public/_redirects")
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('/'));
+        let locations = include_str!("../../../../apps/web/nginx.conf")
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("location = /"));
+        for path in redirects.chain(locations) {
+            let name = path.split(['/', ' ']).next().unwrap_or_default();
+            names.push(name.to_ascii_lowercase());
+        }
+        assert!(names.iter().any(|name| name == "healthz"), "{names:?}");
         for name in names {
             assert!(
                 normalize_lookup_username(&name).is_none() || is_reserved_username(&name),
