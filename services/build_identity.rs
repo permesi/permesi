@@ -101,7 +101,12 @@ fn write_git_metadata(
     });
     let dirty = repository.and_then(|repo| {
         let mut options = git2::StatusOptions::new();
-        options.include_untracked(false).include_ignored(false);
+        // Never write the index: a refreshed index timestamp can make Git miss a same-size edit
+        // made in the second of the checkout, such as a version bump.
+        options
+            .include_untracked(false)
+            .include_ignored(false)
+            .update_index(false);
         let statuses = repo.statuses(Some(&mut options)).ok()?;
         Some(
             statuses

@@ -155,7 +155,7 @@ _bump-version kind:
         if [[ -d "$candidate_checkout" ]]; then
             git worktree remove --force "$candidate_checkout"
         fi
-        rmdir "$scratch"
+        if [[ -d "$scratch" ]]; then rmdir "$scratch"; fi
     }
     trap cleanup EXIT
     trap 'exit 130' INT
@@ -189,12 +189,24 @@ _bump-version kind:
     for file in "${version_files[@]}"; do
         exclusions+=(":(exclude,literal)$file")
     done
-    [[ -z "$(git status --porcelain -- . "${exclusions[@]}")" ]] ||
-        fail "The bump touched unexpected files. Inspect git status."
+    unexpected="$(git status --porcelain -- . "${exclusions[@]}")"
+    [[ -z "$unexpected" ]] || fail "The bump touched unexpected files. Inspect git status."
     git diff --check
-    git commit -S --only -m "Bump version to $version" -- "${version_files[@]}"
+    # Stage the content itself and keep the resulting tree: neither cached file timestamps nor
+    # a commit hook may then drop, add or change anything unnoticed.
+    for file in "${version_files[@]}"; do
+        blob="$(git hash-object -w -- "$file")"
+        git update-index --cacheinfo "100644,$blob,$file"
+    done
+    expected_tree="$(git write-tree)"
+    git commit -S -m "Bump version to $version"
     candidate="$(git rev-parse HEAD)"
-    cd "$checkout"
+    [[ "$(git rev-parse "$candidate^{tree}")" == "$expected_tree" ]] ||
+        fail "The bump commit does not contain exactly the new version files."
+    [[ "$(git rev-list --parents -n 1 "$candidate")" == "$candidate $start" ]] ||
+        fail "The bump commit does not directly follow $start."
+    # Clean up first, so that moving sandbox is the last step that can fail.
+    cleanup
     [[ "$(git symbolic-ref --quiet --short HEAD)" == sandbox && "$(git rev-parse HEAD)" == "$start" ]] ||
         fail "Checkout changed during the bump."
     just check-clean
