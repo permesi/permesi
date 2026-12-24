@@ -6,10 +6,7 @@
 
 use crate::{
     app_lib::AppError,
-    components::{
-        BRAND_TAGLINE, BrandMark, Icon, IconName, SignInButtonTone, SignInWithPermesiButton,
-        Spinner, icon_size,
-    },
+    components::{BRAND_PAGE_TITLE, BRAND_TAGLINE, BrandMark, Icon, IconName, Spinner, icon_size},
     features::me::{client, types::PublicProfileResponse},
     routes::{oauth::common::LINK, paths},
 };
@@ -46,7 +43,7 @@ fn PublicProfileView(
 ) -> impl IntoView {
     on_cleanup(|| {
         if let Some(document) = web_sys::window().and_then(|w| w.document()) {
-            document.set_title(BRAND_TAGLINE);
+            document.set_title(BRAND_PAGE_TITLE);
         }
     });
 
@@ -161,6 +158,8 @@ fn PublicIdentityCard(data: PublicProfileResponse) -> impl IntoView {
             <footer class="flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 pt-4 text-xs text-gray-500 dark:border-gray-700 dark:text-gray-400">
                 <a href=paths::LANDING class="inline-flex cursor-pointer items-center gap-1.5 font-medium hover:text-gray-900 dark:hover:text-white">
                     <BrandMark size=16 />
+                    <span>"Permesi"</span>
+                    <span aria-hidden="true">"·"</span>
                     <span>{BRAND_TAGLINE}</span>
                 </a>
                 <div class="flex items-center gap-3">
@@ -184,10 +183,15 @@ fn ProfileUnavailableCard(transient: bool) -> impl IntoView {
     } else {
         "This Permesi identity either does not exist or is kept private by its owner."
     };
+    let icon = if transient {
+        IconName::Error
+    } else {
+        IconName::Person
+    };
     view! {
         <div class="rounded-2xl border border-gray-200 bg-white p-8 text-center dark:border-gray-700 dark:bg-gray-800 space-y-4">
             <div class="mx-auto flex size-12 items-center justify-center rounded-full bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300">
-                <BrandMark size=24 />
+                <Icon name=icon size=icon_size::CARD />
             </div>
             <h1 class="text-xl font-semibold text-gray-900 dark:text-white">
                 {heading}
@@ -196,11 +200,13 @@ fn ProfileUnavailableCard(transient: bool) -> impl IntoView {
                 {description}
             </p>
             <div class="pt-2">
-                <SignInWithPermesiButton
-                    tone=SignInButtonTone::Light
-                    label="Create your Permesi identity"
-                    href=paths::SIGNUP.to_owned()
-                />
+                <a
+                    href=paths::SIGNUP
+                    class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-gray-100 px-4 py-2.5 text-sm font-semibold text-gray-900 shadow-sm transition-colors hover:bg-gray-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:bg-gray-700 dark:text-white dark:hover:bg-gray-600 dark:focus-visible:outline-blue-400"
+                >
+                    <Icon name=IconName::SignUp size=icon_size::CONTROL />
+                    <span>"Create account"</span>
+                </a>
             </div>
         </div>
     }

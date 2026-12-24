@@ -5,8 +5,11 @@
 
 use leptos::prelude::*;
 
-/// Canonical Permesi tagline used across landing, sharing, and public surfaces.
-pub(crate) const BRAND_TAGLINE: &str = "Permesi — Your identity, everywhere.";
+/// Concise Permesi tagline displayed beneath the wordmark and on public cards.
+pub(crate) const BRAND_TAGLINE: &str = "Your identity, everywhere.";
+
+/// Full document `<title>` combining brand name and tagline where no adjacent wordmark appears.
+pub(crate) const BRAND_PAGE_TITLE: &str = "Permesi — Your identity, everywhere.";
 
 /// Renders the canonical monochromatic Permesi open-door brand mark inline.
 ///
@@ -46,6 +49,7 @@ pub(crate) fn BrandMark(
 }
 
 /// Horizontal lockup pairing the canonical open-door mark with the Permesi wordmark.
+/// Use on standalone surfaces without `AppShell` so the brand mark is not repeated.
 #[component]
 pub(crate) fn BrandWordmark(
     #[prop(default = 28)] mark_size: u32,
@@ -58,39 +62,5 @@ pub(crate) fn BrandWordmark(
             <BrandMark size=mark_size />
             <span class=text_class>"Permesi"</span>
         </span>
-    }
-}
-
-/// Visual tone for the reusable "Sign in with Permesi" button component.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SignInButtonTone {
-    Light,
-    Dark,
-}
-
-/// Reusable monochromatic "Sign in with Permesi" button following Permesi brand guidelines.
-#[component]
-pub(crate) fn SignInWithPermesiButton(
-    #[prop(default = SignInButtonTone::Dark)] tone: SignInButtonTone,
-    #[prop(default = "Sign in with Permesi")] label: &'static str,
-    href: String,
-    #[prop(default = "")] class: &'static str,
-) -> impl IntoView {
-    let tone_classes = match tone {
-        SignInButtonTone::Dark => {
-            "bg-gray-900 text-white hover:bg-gray-800 dark:bg-white dark:text-gray-900 dark:hover:bg-gray-100"
-        }
-        SignInButtonTone::Light => {
-            "border border-gray-300 bg-white text-gray-900 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-900 dark:text-white dark:hover:bg-gray-800"
-        }
-    };
-    view! {
-        <a
-            href=href
-            class=format!("inline-flex cursor-pointer items-center justify-center gap-2.5 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 whitespace-nowrap {tone_classes} {class}")
-        >
-            <BrandMark size=18 />
-            <span>{label}</span>
-        </a>
     }
 }

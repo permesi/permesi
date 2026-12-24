@@ -17,9 +17,7 @@ mod status_badge;
 mod unsaved_changes;
 
 pub(crate) use alert::{Alert, AlertKind};
-pub(crate) use brand::{
-    BRAND_TAGLINE, BrandMark, BrandWordmark, SignInButtonTone, SignInWithPermesiButton,
-};
+pub(crate) use brand::{BRAND_PAGE_TITLE, BRAND_TAGLINE, BrandMark, BrandWordmark};
 pub(crate) use breadcrumb::{Breadcrumb, BreadcrumbItem};
 pub(crate) use button::Button;
 pub(crate) use copy_value::CopyValue;

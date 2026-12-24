@@ -17,7 +17,7 @@ pub fn NotFoundPage() -> impl IntoView {
             when=move || auth.is_authenticated.get()
             fallback=|| view! {
                 <main class="min-h-screen bg-white dark:bg-gray-900 flex items-center justify-center">
-                    <NotFoundContent />
+                    <NotFoundContent show_brand=true />
                 </main>
             }
         >
@@ -30,12 +30,14 @@ pub fn NotFoundPage() -> impl IntoView {
 
 /// Inner 404 content without layout wrappers.
 #[component]
-pub fn NotFoundContent() -> impl IntoView {
+pub fn NotFoundContent(#[prop(default = false)] show_brand: bool) -> impl IntoView {
     view! {
         <div class="flex flex-col items-center justify-center min-h-[50vh] text-center px-4">
-            <div class="mb-4">
-                <BrandWordmark mark_size=24 />
-            </div>
+            {show_brand.then(|| view! {
+                <div class="mb-4">
+                    <BrandWordmark mark_size=24 />
+                </div>
+            })}
             <div class="relative">
                 <h1 class="text-9xl font-black text-gray-100 dark:text-gray-800 select-none">
                     "404"

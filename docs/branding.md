@@ -1,6 +1,6 @@
 # Permesi Brand & Visual Identity
 
-**Tagline:** `Permesi — Your identity, everywhere.`
+**Tagline:** `Your identity, everywhere.` (Browser `<title>` / metadata: `Permesi — Your identity, everywhere.`)
 
 Permesi is consolidated under a single brand across personal identity, universal avatars, Sign in with Permesi, and the Developer Console:
 
@@ -40,10 +40,38 @@ The Permesi logo is a minimalist, monochromatic open-door outline derived from t
 
 ### Web Frontend (`apps/web/src/components/ui/brand.rs`)
 
-- `BRAND_TAGLINE` — Canonical tagline constant (`"Permesi — Your identity, everywhere."`).
+- `BRAND_TAGLINE` — Concise tagline constant (`"Your identity, everywhere."`) displayed under the wordmark and in public card footers without repeating the brand name.
+- `BRAND_PAGE_TITLE` — Full document `<title>` constant (`"Permesi — Your identity, everywhere."`) for standalone browser tabs and metadata.
 - `<BrandMark />` — Standalone open-door SVG mark with configurable pixel size and accessible label/decorative mode.
-- `<BrandWordmark />` — Horizontal lockup pairing `<BrandMark />` with the `Permesi` wordmark and optional tagline.
-- `<SignInWithPermesiButton />` — Standard "Sign in with Permesi" action button with light/dark surface tone (`SignInButtonTone::Dark`, `SignInButtonTone::Light`) for landing, auth, and integration previews.
+- `<BrandWordmark />` — Horizontal lockup pairing `<BrandMark />` with the `Permesi` wordmark for standalone surfaces without `AppShell`.
+
+#### Visual Hierarchy & Restraint
+
+- Use `<BrandMark />` for brand identity (navigation header, landing hero, standalone cards/consent pages) and semantic Lucide icons (`log-in`, `user-round-plus`, `globe`, etc.) for user actions and empty-state illustrations.
+- Do not repeat `<BrandWordmark />` inside cards already framed by `AppShell` (such as `/login`, `/signup`, or authenticated `/404`).
+- On Permesi's own landing page, use **Sign in** and **Create account** with semantic Lucide icons (`log-in`, `user-round-plus`). Reserve the branded **Sign in with Permesi** button for third-party application integrations and developer documentation.
+
+### Third-Party "Sign in with Permesi" Button
+
+Third-party applications integrating Permesi as an OIDC identity provider should render a monochromatic button combining the canonical open-door SVG mark with the label **Sign in with Permesi**:
+
+```html
+<a
+  href="/auth/permesi"
+  style="display:inline-flex;align-items:center;gap:10px;padding:10px 16px;border-radius:12px;background:#111827;color:#ffffff;font:600 14px/1 system-ui,sans-serif;text-decoration:none"
+>
+  <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"
+       fill="none" stroke="currentColor" stroke-width="2"
+       stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M13 4h3a2 2 0 0 1 2 2v14"/>
+    <path d="M2 20h3"/>
+    <path d="M13 20h9"/>
+    <path d="M10 12v.01"/>
+    <path d="M13 4.562v16.157a1 1 0 0 1-1.242.97L5 20V5.562a2 2 0 0 1 1.515-1.94l4-1A2 2 0 0 1 13 4.561Z"/>
+  </svg>
+  <span>Sign in with Permesi</span>
+</a>
+```
 
 ### Backend Server-Rendered Pages
 

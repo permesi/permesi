@@ -400,6 +400,7 @@ try {
  assert(!await evaluate("document.body.innerText.includes('Request failed (500)') || document.body.innerText.includes('Internal server error')"),'Personal account UI must not expose raw HTTP 500 error copy');
  // 2) Retrying loads the welcoming empty state for an existing account without an initialized public profile.
  await click('Try again');await wait("document.body.innerText.includes('Set up your optional public profile') && document.body.innerText.includes('Create public profile')");
+ assert.equal(await evaluate("document.querySelectorAll('main svg path[d*=\"M13 4.562v16.157\"]').length"),0,'Account empty state must use a semantic Lucide icon instead of repeating the brand mark');
  await click('Create public profile');await wait("document.body.innerText.includes('Publication controls') && document.getElementById('public-username')");
  assert(!await evaluate("document.getElementById('toggle-profile-public').checked"),'Public profile must be private by default');
  assert(!await evaluate("document.getElementById('toggle-avatar-public').checked"),'Universal avatar must be private by default');
@@ -434,7 +435,7 @@ try {
  await goto('/u/nico');await wait("document.body.innerText.includes('@nico') && document.body.innerText.includes('Open-source identity engineer') && document.body.innerText.includes('GitHub')");
  assert(!await evaluate("document.querySelector('main').innerText.includes('ui@example.test')"),'Public identity page must never expose private account email');
  assert(!await evaluate("document.querySelector('main').innerText.includes('Private bio that stays hidden')"),'Public identity page must omit attributes marked private');
- assert(await evaluate("Boolean(document.querySelector('svg path[d*=\"M13 4.562v16.157\"]'))"),'Public identity page must display canonical open-door brand mark');
+ assert(await evaluate("Boolean(document.querySelector('main svg path[d*=\"M13 4.562v16.157\"]'))"),'Public identity page must display canonical open-door brand mark inside the card');
  {
   const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
   workspace.writeScreenshot('permesi-public-profile-card-desktop.png',Buffer.from(shot.data,'base64'));
@@ -444,8 +445,10 @@ try {
   workspace.writeScreenshot('permesi-public-profile-card-mobile.png',Buffer.from(mshot.data,'base64'));
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  }
- // Nonexistent/private handle renders clean empty state.
+ // Nonexistent/private handle renders clean empty state without repeating the brand mark inside the card.
  await goto('/u/nobody');await wait("document.body.innerText.includes('Public profile not found')");
+ assert.equal(await evaluate("document.querySelectorAll('main svg path[d*=\"M13 4.562v16.157\"]').length"),0,'Public profile not-found card must use semantic Lucide icons instead of repeating the brand mark');
+ assert(await evaluate("Boolean([...document.querySelectorAll('main a')].find(a=>a.textContent.trim()==='Create account')?.querySelector('svg.lucide'))"),'Public profile not-found Create account CTA must use a semantic Lucide icon');
  // Reset fixture public profile back to uninitialized private state before continuing remaining account tests.
  publicProfile={...publicProfile,state:'uninitialized',public_id:null,username:null,profile_public:false,avatar_public:false,headline:null,bio:null,website_url:null,links:[],profile_version:0};
  // Direct load of /account/profile must mark exactly one current page in desktop sidebar and mobile menu.
@@ -937,6 +940,45 @@ try {
  assert(infraAuthorization.length>=5&&infraAuthorization.every(value=>value===null),'Infrastructure status is authorized by the session cookie, never a bearer credential');
  // A session the server no longer knows leaves the console for the entry point, as logout does, and comes back signed in.
  infraStatus=401;sessionKind='none';await click('Refresh system status');await wait("location.pathname==='/'");
+ // Verify landing page visual hierarchy and restrained brand mark usage across desktop, dark mode, and mobile.
+ await wait("document.body.innerText.includes('Your identity, everywhere.')");
+ assert(!await evaluate("document.querySelector('main').innerText.includes('Permesi —')"),'Landing tagline must omit the redundant Permesi prefix');
+ assert(await evaluate("Boolean(document.querySelector('header svg path[d*=\"M13 4.562v16.157\"]'))"),'Landing header must preserve canonical open-door brand mark');
+ assert.equal(await evaluate("document.querySelectorAll('main svg path[d*=\"M13 4.562v16.157\"]').length"),1,'Landing main content must render only the hero brand mark (not inside action buttons)');
+ {
+  const buttons=await evaluate("[...document.querySelectorAll('main a[href=\"/login\"], main a[href=\"/signup\"]')].map(a=>({href:a.getAttribute('href'),label:a.textContent.trim(),lucide:Boolean(a.querySelector('svg.lucide')),brand:Boolean(a.querySelector('svg path[d*=\"M13 4.562v16.157\"]'))}))");
+  assert.deepEqual(buttons,[
+   {href:'/login',label:'Sign in',lucide:true,brand:false},
+   {href:'/signup',label:'Create account',lucide:true,brand:false},
+  ],'Landing CTAs must use Sign in + Create account with semantic Lucide icons and no brand mark');
+ }
+ {
+  await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});await delay(100);
+  const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
+  workspace.writeScreenshot('permesi-landing-light-desktop.png',Buffer.from(shot.data,'base64'));
+  await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});await delay(100);
+  const darkShot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
+  workspace.writeScreenshot('permesi-landing-dark-desktop.png',Buffer.from(darkShot.data,'base64'));
+  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});await delay(100);
+  assert(await evaluate('document.documentElement.scrollWidth <= 390 && document.querySelector("main").scrollWidth <= document.querySelector("main").clientWidth'),'Landing page and its main container must fit 390px mobile viewport without horizontal overflow');
+  const mobileShot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
+  workspace.writeScreenshot('permesi-landing-dark-mobile.png',Buffer.from(mobileShot.data,'base64'));
+  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
+  await call('Emulation.setEmulatedMedia',{features:[]});
+ }
+ // Authentication pages keep a single brand mark in the navbar and do not duplicate it inside the form card.
+ await goto('/login');await wait("document.querySelector('h1')?.textContent.trim()==='Sign in'");
+ assert.equal(await evaluate("document.querySelectorAll('main svg path[d*=\"M13 4.562v16.157\"]').length"),0,'Login form card must not repeat the navbar brand mark');
+ {
+  const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
+  workspace.writeScreenshot('permesi-login-desktop.png',Buffer.from(shot.data,'base64'));
+ }
+ await goto('/signup');await wait("document.querySelector('h1')?.textContent.trim()==='Create account'");
+ assert.equal(await evaluate("document.querySelectorAll('main svg path[d*=\"M13 4.562v16.157\"]').length"),0,'Create account form card must not repeat the navbar brand mark');
+ {
+  const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
+  workspace.writeScreenshot('permesi-signup-desktop.png',Buffer.from(shot.data,'base64'));
+ }
  infraStatus=200;sessionKind='full';await goto('/console/admin/claim');await stepUp();
  await click('Global Users');await wait("document.body.innerText.includes('profile@example.test')");await click('profile@example.test');
  await wait("document.body.innerText.includes('Profile Information') && document.body.innerText.includes('Designation') && document.querySelector('button[aria-label=\"Copy user ID\"]')");

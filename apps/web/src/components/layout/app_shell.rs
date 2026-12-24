@@ -200,7 +200,7 @@ fn HeaderNavigation(
                                                             class="block py-2 text-sm font-medium text-gray-700 hover:text-black md:p-0 dark:text-gray-200 dark:hover:text-white cursor-pointer"
                                                             on:click=move |_| set_menu_open.set(false)
                                                         >
-                                                            "Sign In"
+                                                            "Sign in"
                                                         </A>
                                                     }
                                                 }
@@ -211,7 +211,7 @@ fn HeaderNavigation(
                                                     class="block py-2 text-sm font-medium text-gray-700 hover:text-black md:p-0 dark:text-gray-200 dark:hover:text-white cursor-pointer"
                                                     on:click=move |_| set_menu_open.set(false)
                                                 >
-                                                    "Sign Up"
+                                                    "Create account"
                                                 </A>
                                             </Show>
                                         }

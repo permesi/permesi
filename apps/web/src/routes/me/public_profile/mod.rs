@@ -14,7 +14,8 @@ use self::{
 use crate::{
     app_lib::AppError,
     components::{
-        Alert, AlertKind, BrandMark, Button, Spinner, UnsavedChangesBanner, use_beforeunload_guard,
+        Alert, AlertKind, Button, Icon, IconName, Spinner, UnsavedChangesBanner, icon_size,
+        use_beforeunload_guard,
     },
     features::{
         auth::state::use_auth,
@@ -126,7 +127,7 @@ fn PublicProfileEmptyState(on_start: Callback<()>) -> impl IntoView {
         <section class="max-w-2xl rounded-xl border border-gray-200 bg-white p-6 sm:p-8 dark:border-gray-700 dark:bg-gray-800 space-y-5">
             <div class="flex items-start gap-4">
                 <div class="flex size-12 shrink-0 items-center justify-center rounded-xl bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-100">
-                    <BrandMark size=24 />
+                    <Icon name=IconName::Globe size=icon_size::CARD />
                 </div>
                 <div class="min-w-0 space-y-1.5">
                     <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
