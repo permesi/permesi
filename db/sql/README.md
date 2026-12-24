@@ -111,6 +111,15 @@ single-attempt consumption match the shared exchange boundary described in
 [WebAuthn exchanges](../../docs/webauthn-exchanges.md). Transient encryption-format upgrades
 require outstanding ceremonies to restart; permanent credentials remain usable.
 
+Public identity and universal avatars add `user_public_profiles`, `username_reservations`,
+`user_avatars`, `user_avatar_blobs`, and `avatar_storage_deletions`, along with triggers for
+display-name revision bumps, deletion quarantine, and S3 object cleanup, plus narrow
+`permesi_runtime` grants (`DELETE` is withheld on `user_public_profiles`). Reapply
+`02_permesi.sql` as `openbao_permesi` (or run `just db-bootstrap && just db-verify` in local
+dev) before rolling out a binary with public identity enabled; `permesi` verifies these tables
+at startup and fails fast with an actionable message if the schema is missing. Existing user
+accounts require no backfill and stay private (`state: "uninitialized"`) until the user opts in.
+
 Use these psql commands to verify runtime roles and grants after bootstrap:
 
 ```sql

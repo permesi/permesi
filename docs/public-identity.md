@@ -160,6 +160,14 @@ Permesi never hardcodes production domains into application logic. All public UR
 
 Keep production and development databases, OpenBao keys, and avatar object storage completely isolated.
 
+### Database Migration & Upgrade Order
+
+Public identity and universal avatars are additive in `db/sql/02_permesi.sql` (`user_public_profiles`, `username_reservations`, `user_avatars`, `user_avatar_blobs`, `avatar_storage_deletions`, triggers, and least-privilege `permesi_runtime` grants). Permesi intentionally never executes DDL from runtime credentials:
+
+1. Before rolling out the new `permesi` binary (or after pulling changes onto a running local dev cluster), reapply `db/sql/02_permesi.sql` as `openbao_permesi` (locally: `just db-bootstrap && just db-verify`).
+2. `permesi` checks for the required public-identity tables at startup and fails fast with an actionable remediation message rather than booting into HTTP 500 errors.
+3. No backfill is required for existing accounts: `GET /v1/me/public-profile` is read-only and returns `state: "uninitialized"` until a user explicitly creates a public profile or uploads an avatar.
+
 ### Storage Backends (`--avatar-storage`)
 
 - **`postgres` (default, self-hosted friendly):** Stores the four pre-rendered PNG variants (`64`, `128`, `256`, `512`) in `user_avatar_blobs` with foreign-key `ON DELETE CASCADE` cleanup and single-query atomic visibility + blob reads. No external object store is required.

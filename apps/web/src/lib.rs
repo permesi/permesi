@@ -18,3 +18,6 @@ pub mod me_types;
 
 #[path = "features/auth/authorization.rs"]
 pub mod authorization;
+
+#[path = "lib/errors.rs"]
+pub mod errors;

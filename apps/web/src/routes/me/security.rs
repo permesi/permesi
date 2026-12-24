@@ -108,8 +108,21 @@ pub fn MeSecurityPage() -> impl IntoView {
                         }.into_any()
                     }
                     (Some(Err(err)), _) => {
-                        view! { <Alert kind=AlertKind::Error message=err.to_string() /> }
-                            .into_any()
+                        let msg = err.friendly_message(
+                            "We couldn't load your security settings right now. Please try again in a moment.",
+                        );
+                        view! {
+                            <div role="alert" class="rounded-lg border border-red-200 bg-white p-5 dark:border-red-900/50 dark:bg-gray-800 space-y-3">
+                                <Alert kind=AlertKind::Error message=msg />
+                                <button
+                                    type="button"
+                                    class="cursor-pointer rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-700"
+                                    on:click=move |_| profile.refetch()
+                                >
+                                    "Try again"
+                                </button>
+                            </div>
+                        }.into_any()
                     }
                     _ => view! { <Spinner /> }.into_any(),
                 }}

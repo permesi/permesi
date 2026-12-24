@@ -104,10 +104,21 @@ pub struct PublicIdentityUrls {
     pub stable_profile_json: String,
 }
 
+/// Lifecycle state of an authenticated user's optional public identity record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicProfileState {
+    /// User has never initialized a public profile or uploaded an avatar (privacy default).
+    Uninitialized,
+    /// User has a persisted public identity record (`public_id` assigned).
+    Initialized,
+}
+
 /// Authenticated user's full editable public identity configuration (`GET`/`PUT /v1/me/public-profile`).
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct MePublicProfileResponse {
-    pub public_id: String,
+    pub state: PublicProfileState,
+    pub public_id: Option<String>,
     pub username: Option<String>,
     pub profile_public: bool,
     pub avatar_public: bool,
@@ -124,7 +135,7 @@ pub struct MePublicProfileResponse {
     pub username_quarantine_days: i64,
     pub username_changed_at: Option<String>,
     pub updated_at: String,
-    pub urls: PublicIdentityUrls,
+    pub urls: Option<PublicIdentityUrls>,
 }
 
 /// Authenticated update request for `PUT /v1/me/public-profile`.
@@ -168,6 +179,8 @@ pub struct AvatarUploadResponse {
     pub sha256_etag: String,
     pub stable_avatar_url: String,
     pub avatar_public: bool,
+    /// Committed public profile revision after persisting the avatar, for optimistic concurrency.
+    pub profile_version: i64,
 }
 
 /// Dedicated public-only profile representation returned by `/u/{username}/profile.json`
@@ -195,13 +208,17 @@ pub struct PublicProfileResponse {
     pub updated_at: String,
 }
 
-/// Returns the authenticated user's public identity settings, creating a private default row if absent.
+/// Returns the authenticated user's public identity settings without mutating database state.
+///
+/// Accounts created before public profiles existed (or users who never opted in) return
+/// `state: "uninitialized"` with `public_id: null` and `profile_version: 0`.
 #[utoipa::path(
     get,
     path = "/v1/me/public-profile",
     responses(
         (status = 200, description = "Authenticated user's public identity configuration.", body = MePublicProfileResponse),
         (status = 401, description = "Missing or invalid session cookie."),
+        (status = 503, description = "Public profile schema or database dependency is unavailable."),
     ),
     tag = "public-identity"
 )]
@@ -215,18 +232,10 @@ pub async fn get_my_public_profile(
         Err(status) => return status.into_response(),
     };
 
-    if let Err(err) = ensure_profile_row(&pool, principal.user_id).await {
-        error!("Failed to initialize public profile row: {err}");
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    }
-
     match fetch_my_profile(&pool, principal.user_id, &config).await {
         Ok(Some(profile)) => no_store_json(StatusCode::OK, profile),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(err) => {
-            error!("Failed to fetch public profile: {err}");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
+        Err(err) => db_error_response(&err, "fetch public profile"),
     }
 }
 
@@ -241,6 +250,7 @@ pub async fn get_my_public_profile(
         (status = 401, description = "Missing or invalid session cookie."),
         (status = 409, description = "Username is already claimed/reserved or profile version is stale."),
         (status = 429, description = "Username rename cooldown or reservation cap reached."),
+        (status = 503, description = "Public profile schema or database dependency is unavailable."),
     ),
     tag = "public-identity"
 )]
@@ -265,10 +275,7 @@ pub async fn update_my_public_profile(
             match fetch_my_profile(&pool, principal.user_id, &config).await {
                 Ok(Some(profile)) => no_store_json(StatusCode::OK, profile),
                 Ok(None) => StatusCode::NOT_FOUND.into_response(),
-                Err(err) => {
-                    error!("Failed to reload public profile: {err}");
-                    StatusCode::INTERNAL_SERVER_ERROR.into_response()
-                }
+                Err(err) => db_error_response(&err, "reload public profile"),
             }
         }
         Ok(UpdateOutcome::UsernameRequired) => (
@@ -296,10 +303,7 @@ pub async fn update_my_public_profile(
             "You have reached the maximum number of recently changed handles reserved by one account. Wait for an earlier reservation to expire before renaming again.",
         )
             .into_response(),
-        Err(err) => {
-            error!("Failed to update public profile: {err}");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
+        Err(err) => db_error_response(&err, "update public profile"),
     }
 }
 
@@ -311,6 +315,7 @@ pub async fn update_my_public_profile(
     responses(
         (status = 200, description = "Username availability check result.", body = UsernameAvailabilityResponse),
         (status = 401, description = "Missing or invalid session cookie."),
+        (status = 503, description = "Public identity storage is unavailable."),
     ),
     tag = "public-identity"
 )]
@@ -355,10 +360,7 @@ pub async fn check_username_available(
                 reason: Some("That username is already taken or recently reserved.".to_owned()),
             },
         ),
-        Err(err) => {
-            error!("Failed to check username availability: {err}");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
+        Err(err) => db_error_response(&err, "check username availability"),
     }
 }
 
@@ -420,25 +422,14 @@ pub async fn upload_my_avatar(
         }
     };
 
-    if let Err(err) = ensure_profile_row(&pool, principal.user_id).await {
-        error!("Failed to ensure public profile row for avatar upload: {err}");
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    }
-
-    let public_id_row: Option<(Uuid, bool)> = match sqlx::query_as(
-        "SELECT public_id, avatar_public FROM user_public_profiles WHERE user_id = $1",
-    )
-    .bind(principal.user_id)
-    .fetch_optional(&*pool)
-    .await
-    {
-        Ok(row) => row,
-        Err(err) => {
-            error!("Failed to load public_id for avatar upload: {err}");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
-    let Some((public_id, avatar_public)) = public_id_row else {
+    let Some((public_id, avatar_public)) =
+        (match ensure_profile_row_locked(&pool, principal.user_id).await {
+            Ok(row) => row,
+            Err(err) => {
+                return db_error_response(&err, "ensure public profile row for avatar upload");
+            }
+        })
+    else {
         return StatusCode::NOT_FOUND.into_response();
     };
 
@@ -451,7 +442,7 @@ pub async fn upload_my_avatar(
         return status.into_response();
     }
 
-    let old_s3_prefix = match persist_avatar_metadata(
+    let (old_s3_prefix, profile_version) = match persist_avatar_metadata(
         &pool,
         principal.user_id,
         avatar_version,
@@ -461,12 +452,11 @@ pub async fn upload_my_avatar(
     )
     .await
     {
-        Ok(old_prefix) => old_prefix,
+        Ok(res) => res,
         Err(err) => {
             // Do not inline-delete staged S3 keys on an ambiguous DB error (e.g. connection
             // drop after server commit); the 5-minute cleanup worker reclaims rolled-back keys.
-            error!("Failed to persist avatar metadata: {err}");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            return db_error_response(&err, "persist avatar metadata");
         }
     };
 
@@ -482,6 +472,7 @@ pub async fn upload_my_avatar(
             sha256_etag: processed.sha256_etag,
             stable_avatar_url: config.stable_avatar_url(public_id, DEFAULT_AVATAR_SIZE),
             avatar_public,
+            profile_version,
         },
     )
 }
@@ -493,6 +484,7 @@ pub async fn upload_my_avatar(
     responses(
         (status = 204, description = "Avatar removed."),
         (status = 401, description = "Missing or invalid session cookie."),
+        (status = 503, description = "Public identity storage is unavailable."),
     ),
     tag = "public-identity"
 )]
@@ -508,22 +500,27 @@ pub async fn delete_my_avatar(
 
     let mut tx = match pool.begin().await {
         Ok(tx) => tx,
-        Err(err) => {
-            error!("Failed to begin avatar delete transaction: {err}");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
+        Err(err) => return db_error_response(&err, "begin avatar delete transaction"),
     };
 
-    // Match persist_avatar_metadata lock order (user_public_profiles -> user_avatars)
-    // so concurrent upload and delete requests serialize without deadlocking.
+    // Match the global lock order (users -> user_public_profiles -> user_avatars)
+    // so concurrent profile saves, avatar uploads, and avatar deletes never deadlock.
+    if let Err(err) =
+        sqlx::query("SELECT id FROM users WHERE id = $1 AND status = 'active' FOR UPDATE")
+            .bind(principal.user_id)
+            .fetch_optional(&mut *tx)
+            .await
+    {
+        return db_error_response(&err, "lock user row for avatar delete");
+    }
+
     if let Err(err) =
         sqlx::query("SELECT user_id FROM user_public_profiles WHERE user_id = $1 FOR UPDATE")
             .bind(principal.user_id)
             .fetch_optional(&mut *tx)
             .await
     {
-        error!("Failed to lock public profile row for avatar delete: {err}");
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return db_error_response(&err, "lock public profile row for avatar delete");
     }
 
     let deleted: Option<(String, String)> = match sqlx::query_as(
@@ -534,10 +531,7 @@ pub async fn delete_my_avatar(
     .await
     {
         Ok(row) => row,
-        Err(err) => {
-            error!("Failed to delete user avatar row: {err}");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
+        Err(err) => return db_error_response(&err, "delete user avatar row"),
     };
 
     if let Err(err) = sqlx::query(
@@ -547,13 +541,11 @@ pub async fn delete_my_avatar(
     .execute(&mut *tx)
     .await
     {
-        error!("Failed to disable avatar_public after delete: {err}");
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return db_error_response(&err, "disable avatar_public after delete");
     }
 
     if let Err(err) = tx.commit().await {
-        error!("Failed to commit avatar delete: {err}");
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return db_error_response(&err, "commit avatar delete");
     }
 
     if let (AvatarStore::S3(s3), Some((backend, prefix))) = (config.avatar_store.as_ref(), deleted)
@@ -619,14 +611,35 @@ enum UpdateOutcome {
     ReservationCapReached,
 }
 
-async fn ensure_profile_row(pool: &PgPool, user_id: Uuid) -> Result<(), sqlx::Error> {
+/// Ensures a `user_public_profiles` row exists using the global `users -> user_public_profiles`
+/// lock order so concurrent first-time avatar uploads and profile saves serialize without deadlocks.
+async fn ensure_profile_row_locked(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> Result<Option<(Uuid, bool)>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let active: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM users WHERE id = $1 AND status = 'active' FOR UPDATE")
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if active.is_none() {
+        return Ok(None);
+    }
     sqlx::query(
         "INSERT INTO user_public_profiles (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
     )
     .bind(user_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    let row: Option<(Uuid, bool)> = sqlx::query_as(
+        "SELECT public_id, avatar_public FROM user_public_profiles WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(row)
 }
 
 async fn is_username_available_for_user(
@@ -667,14 +680,14 @@ async fn apply_profile_update(
     config: &PublicIdentityConfig,
 ) -> Result<UpdateOutcome, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query(
-        "INSERT INTO user_public_profiles (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
-    )
-    .bind(user_id)
-    .execute(&mut *tx)
-    .await?;
+    // Serialize concurrent first-time initialization on the user row so expected_version=0
+    // cannot race with a parallel save from another tab.
+    sqlx::query("SELECT id FROM users WHERE id = $1 AND status = 'active' FOR UPDATE")
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await?;
 
-    let locked_row = sqlx::query(
+    let existing = sqlx::query(
         "SELECT username, profile_version,
                 (username_changed_at IS NOT NULL AND username_changed_at > NOW() - INTERVAL '24 hours') AS in_rename_cooldown
          FROM user_public_profiles
@@ -682,12 +695,18 @@ async fn apply_profile_update(
          FOR UPDATE",
     )
     .bind(user_id)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
 
-    let current_username: Option<String> = locked_row.get("username");
-    let current_version: i64 = locked_row.get("profile_version");
-    let in_rename_cooldown: bool = locked_row.get("in_rename_cooldown");
+    let (current_username, current_version, in_rename_cooldown, was_created) = match existing {
+        Some(row) => (
+            row.get::<Option<String>, _>("username"),
+            row.get::<i64, _>("profile_version"),
+            row.get::<bool, _>("in_rename_cooldown"),
+            false,
+        ),
+        None => (None, 0_i64, false, true),
+    };
 
     if let Some(expected) = update.expected_version
         && expected != current_version
@@ -720,7 +739,16 @@ async fn apply_profile_update(
         }
     }
 
-    let result = exec_profile_update_row(&mut tx, user_id, update, is_rename).await;
+    if was_created {
+        sqlx::query(
+            "INSERT INTO user_public_profiles (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
+        )
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let result = exec_profile_update_row(&mut tx, user_id, update, is_rename, was_created).await;
 
     match result {
         Ok(()) => {
@@ -739,6 +767,7 @@ async fn exec_profile_update_row(
     user_id: Uuid,
     update: ValidatedProfileUpdate,
     is_rename: bool,
+    was_created: bool,
 ) -> Result<(), sqlx::Error> {
     let links_json = serde_json::to_string(&update.links).unwrap_or_else(|_| "[]".to_owned());
     sqlx::query(
@@ -759,8 +788,8 @@ async fn exec_profile_update_row(
              show_website = $14,
              show_links = $15,
              username_changed_at = CASE WHEN $16 THEN NOW() ELSE username_changed_at END,
-             profile_version = profile_version + 1
-         WHERE user_id = $17",
+             profile_version = CASE WHEN $17 THEN 1 ELSE profile_version + 1 END
+         WHERE user_id = $18",
     )
     .bind(update.username)
     .bind(update.profile_public)
@@ -778,6 +807,7 @@ async fn exec_profile_update_row(
     .bind(update.visibility.website.is_public())
     .bind(update.visibility.links.is_public())
     .bind(is_rename)
+    .bind(was_created)
     .bind(user_id)
     .execute(&mut **tx)
     .await?;
@@ -856,6 +886,112 @@ async fn transition_username(
     Ok(UsernameTransition::Ok)
 }
 
+/// Verifies at startup that all public identity tables exist in `public` and that
+/// the connected runtime role holds the required privileges on them.
+///
+/// Prevents silent boot against an unmigrated database or missing runtime grants that
+/// would otherwise fail with SQLSTATE `42P01` or `42501` when users open `/account/public`.
+pub(crate) async fn verify_schema(pool: &PgPool) -> anyhow::Result<()> {
+    let required: [(&str, &[&str]); 5] = [
+        ("user_public_profiles", &["SELECT", "INSERT", "UPDATE"]),
+        (
+            "username_reservations",
+            &["SELECT", "INSERT", "UPDATE", "DELETE"],
+        ),
+        ("user_avatars", &["SELECT", "INSERT", "UPDATE", "DELETE"]),
+        (
+            "user_avatar_blobs",
+            &["SELECT", "INSERT", "UPDATE", "DELETE"],
+        ),
+        (
+            "avatar_storage_deletions",
+            &["SELECT", "INSERT", "UPDATE", "DELETE"],
+        ),
+    ];
+    let mut missing_tables = Vec::new();
+    let mut missing_grants = Vec::new();
+    for (table, privileges) in required {
+        let qualified = format!("public.{table}");
+        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(&qualified)
+            .fetch_one(pool)
+            .await
+            .map_err(|err| anyhow::anyhow!("Failed checking public identity schema: {err}"))?;
+        if !present {
+            missing_tables.push(table);
+            continue;
+        }
+        for priv_name in privileges {
+            let allowed: bool =
+                sqlx::query_scalar("SELECT has_table_privilege(current_user, $1, $2)")
+                    .bind(&qualified)
+                    .bind(priv_name)
+                    .fetch_one(pool)
+                    .await
+                    .map_err(|err| {
+                        anyhow::anyhow!(
+                            "Failed checking {priv_name} privilege on {qualified}: {err}"
+                        )
+                    })?;
+            if !allowed {
+                missing_grants.push(format!("{priv_name} ON {table}"));
+            }
+        }
+    }
+    if !missing_tables.is_empty() {
+        anyhow::bail!(
+            "Missing required public identity database table(s): {}. Reapply db/sql/02_permesi.sql as openbao_permesi (or run `just db-bootstrap` in local dev) before starting permesi.",
+            missing_tables.join(", ")
+        );
+    }
+    if !missing_grants.is_empty() {
+        anyhow::bail!(
+            "Missing required runtime privilege(s) on public identity tables: {}. Reapply db/sql/02_permesi.sql as openbao_permesi (or run `just db-bootstrap` in local dev) before starting permesi.",
+            missing_grants.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// Maps database errors into safe HTTP responses while logging actionable diagnostics.
+///
+/// Missing schema/grants (`42P01`, `42703`, `42501`) return `503 Service Unavailable` with
+/// a stable error code instead of an opaque `500`, and log exact migration guidance.
+pub(super) fn db_error_response(err: &sqlx::Error, operation: &str) -> Response {
+    let sqlstate = match err {
+        sqlx::Error::Database(db_err) => db_err.code(),
+        _ => None,
+    };
+    db_error_response_for_sqlstate(sqlstate.as_deref(), err, operation)
+}
+
+fn db_error_response_for_sqlstate(
+    sqlstate: Option<&str>,
+    err: &dyn std::fmt::Display,
+    operation: &str,
+) -> Response {
+    if let Some(code) = sqlstate
+        && matches!(code, "42P01" | "42703" | "42501")
+    {
+        error!(
+            sqlstate = %code,
+            operation,
+            "Public identity database schema or runtime privileges are incomplete ({err}). Reapply db/sql/02_permesi.sql as openbao_permesi (or run `just db-bootstrap`)."
+        );
+        return no_store_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::json!({
+                "error": {
+                    "code": "public_profile_unavailable",
+                    "message": "Public profile service is temporarily unavailable."
+                }
+            }),
+        );
+    }
+    error!(operation, "Public identity database error: {err}");
+    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+}
+
 async fn fetch_my_profile(
     pool: &PgPool,
     user_id: Uuid,
@@ -865,31 +1001,31 @@ async fn fetch_my_profile(
         SELECT
             p.public_id,
             p.username,
-            p.profile_public,
-            p.avatar_public,
+            COALESCE(p.profile_public, FALSE) AS profile_public,
+            COALESCE(p.avatar_public, FALSE) AS avatar_public,
             u.display_name,
             p.headline,
             p.bio,
             p.location,
             p.website_url,
-            p.links::text AS links,
-            p.show_display_name,
-            p.show_avatar,
-            p.show_headline,
-            p.show_bio,
-            p.show_location,
-            p.show_website,
-            p.show_links,
-            p.profile_version,
+            COALESCE(p.links::text, '[]') AS links,
+            COALESCE(p.show_display_name, TRUE) AS show_display_name,
+            COALESCE(p.show_avatar, TRUE) AS show_avatar,
+            COALESCE(p.show_headline, FALSE) AS show_headline,
+            COALESCE(p.show_bio, FALSE) AS show_bio,
+            COALESCE(p.show_location, FALSE) AS show_location,
+            COALESCE(p.show_website, FALSE) AS show_website,
+            COALESCE(p.show_links, FALSE) AS show_links,
+            COALESCE(p.profile_version, 0) AS profile_version,
             CASE WHEN p.username_changed_at IS NULL THEN NULL
                  ELSE to_char(p.username_changed_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
             END AS username_changed_at,
-            to_char(p.updated_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at,
+            to_char(COALESCE(p.updated_at, u.updated_at) AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at,
             a.avatar_version::text AS avatar_version
-        FROM user_public_profiles p
-        JOIN users u ON u.id = p.user_id
-        LEFT JOIN user_avatars a ON a.user_id = p.user_id
-        WHERE p.user_id = $1
+        FROM users u
+        LEFT JOIN user_public_profiles p ON p.user_id = u.id
+        LEFT JOIN user_avatars a ON a.user_id = u.id
+        WHERE u.id = $1 AND u.status = 'active'
         LIMIT 1
     "#;
     let Some(row) = sqlx::query(query)
@@ -900,25 +1036,33 @@ async fn fetch_my_profile(
         return Ok(None);
     };
 
-    let public_id: Uuid = row.get("public_id");
+    let public_id: Option<Uuid> = row.get("public_id");
     let username: Option<String> = row.get("username");
     let avatar_version: Option<String> = row.get("avatar_version");
     let links_text: String = row.get("links");
     let links: Vec<PublicProfileLink> = serde_json::from_str(&links_text).unwrap_or_default();
 
-    let urls = PublicIdentityUrls {
-        profile: username.as_deref().map(|u| config.profile_url(u)),
-        profile_json: username.as_deref().map(|u| config.profile_json_url(u)),
-        vcard: username.as_deref().map(|u| config.vcard_url(u)),
-        username_avatar: username
-            .as_deref()
-            .map(|u| config.username_avatar_url(u, DEFAULT_AVATAR_SIZE)),
-        stable_avatar: config.stable_avatar_url(public_id, DEFAULT_AVATAR_SIZE),
-        stable_profile_json: format!("{}/p/{public_id}/profile.json", config.public_base_url),
+    let (state, urls) = if let Some(pid) = public_id {
+        (
+            PublicProfileState::Initialized,
+            Some(PublicIdentityUrls {
+                profile: username.as_deref().map(|u| config.profile_url(u)),
+                profile_json: username.as_deref().map(|u| config.profile_json_url(u)),
+                vcard: username.as_deref().map(|u| config.vcard_url(u)),
+                username_avatar: username
+                    .as_deref()
+                    .map(|u| config.username_avatar_url(u, DEFAULT_AVATAR_SIZE)),
+                stable_avatar: config.stable_avatar_url(pid, DEFAULT_AVATAR_SIZE),
+                stable_profile_json: format!("{}/p/{pid}/profile.json", config.public_base_url),
+            }),
+        )
+    } else {
+        (PublicProfileState::Uninitialized, None)
     };
 
     Ok(Some(MePublicProfileResponse {
-        public_id: public_id.to_string(),
+        state,
+        public_id: public_id.map(|id| id.to_string()),
         username,
         profile_public: row.get("profile_public"),
         avatar_public: row.get("avatar_public"),
@@ -988,9 +1132,15 @@ async fn persist_avatar_metadata(
     backend_name: &str,
     key_prefix: &str,
     processed: &crate::public_identity::avatar::ProcessedAvatar,
-) -> Result<Option<String>, sqlx::Error> {
+) -> Result<(Option<String>, i64), sqlx::Error> {
     let mut tx = pool.begin().await?;
-    // Serialize concurrent uploads (including simultaneous first uploads) on the profile row.
+    // Follow the global lock order (users -> user_public_profiles -> user_avatars) so
+    // concurrent profile saves and first-time avatar uploads never deadlock on FK locks.
+    let _: Uuid =
+        sqlx::query_scalar("SELECT id FROM users WHERE id = $1 AND status = 'active' FOR UPDATE")
+            .bind(user_id)
+            .fetch_one(&mut *tx)
+            .await?;
     let _: Uuid = sqlx::query_scalar(
         "SELECT user_id FROM user_public_profiles WHERE user_id = $1 FOR UPDATE",
     )
@@ -1037,32 +1187,13 @@ async fn persist_avatar_metadata(
     .execute(&mut *tx)
     .await?;
 
-    if backend_name == "postgres" {
-        for (size, data) in processed.variants() {
-            let size_i16 = i16::try_from(size).unwrap_or(128);
-            sqlx::query(
-                "INSERT INTO user_avatar_blobs (user_id, size, data)
-                 VALUES ($1, $2, $3)
-                 ON CONFLICT (user_id, size) DO UPDATE SET data = EXCLUDED.data",
-            )
-            .bind(user_id)
-            .bind(size_i16)
-            .bind(data)
-            .execute(&mut *tx)
-            .await?;
-        }
-    } else {
-        sqlx::query("DELETE FROM user_avatar_blobs WHERE user_id = $1")
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await?;
-    }
+    sync_avatar_blobs(&mut tx, user_id, backend_name, processed).await?;
 
-    sqlx::query(
-        "UPDATE user_public_profiles SET profile_version = profile_version + 1 WHERE user_id = $1",
+    let profile_version: i64 = sqlx::query_scalar(
+        "UPDATE user_public_profiles SET profile_version = profile_version + 1 WHERE user_id = $1 RETURNING profile_version",
     )
     .bind(user_id)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
 
     // Unmark the newly active S3 keys from the staging deletion queue atomically with commit.
@@ -1094,7 +1225,36 @@ async fn persist_avatar_metadata(
     }
 
     tx.commit().await?;
-    Ok(old_s3_prefix)
+    Ok((old_s3_prefix, profile_version))
+}
+
+async fn sync_avatar_blobs(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: Uuid,
+    backend_name: &str,
+    processed: &crate::public_identity::avatar::ProcessedAvatar,
+) -> Result<(), sqlx::Error> {
+    if backend_name == "postgres" {
+        for (size, data) in processed.variants() {
+            let size_i16 = i16::try_from(size).unwrap_or(128);
+            sqlx::query(
+                "INSERT INTO user_avatar_blobs (user_id, size, data)
+                 VALUES ($1, $2, $3)
+                 ON CONFLICT (user_id, size) DO UPDATE SET data = EXCLUDED.data",
+            )
+            .bind(user_id)
+            .bind(size_i16)
+            .bind(data)
+            .execute(&mut **tx)
+            .await?;
+        }
+    } else {
+        sqlx::query("DELETE FROM user_avatar_blobs WHERE user_id = $1")
+            .bind(user_id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn cleanup_s3_prefix(

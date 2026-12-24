@@ -359,7 +359,7 @@ async fn assert_suspension_and_delete_quarantine(
     alice_id: Uuid,
     bob_cookie: &str,
 ) -> Result<()> {
-    sqlx::query("UPDATE users SET status = 'suspended' WHERE id = $1")
+    sqlx::query("UPDATE users SET status = 'disabled' WHERE id = $1")
         .bind(alice_id)
         .execute(pool)
         .await?;
@@ -374,6 +374,75 @@ async fn assert_suspension_and_delete_quarantine(
     assert_eq!(
         put_profile(app, bob_cookie, &profile_payload("alice-two", true, false)).await?,
         StatusCode::CONFLICT
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn existing_user_without_public_profile_row_gets_read_only_empty_state_and_creates_without_avatar_storage()
+-> Result<()> {
+    let (_postgres, pool) = database().await?;
+    // Point S3 at an unreachable local port so any accidental avatar storage dependency
+    // during public profile reads or creation fails immediately.
+    let s3 = crate::public_identity::s3_config(
+        "https://127.0.0.1:1".to_owned(),
+        "unused-avatars".to_owned(),
+        "us-east-1".to_owned(),
+        secrecy::SecretString::from("test-key".to_owned()),
+        secrecy::SecretString::from("test-secret".to_owned()),
+        true,
+    );
+    let config = Arc::new(PublicIdentityConfig::s3(
+        "https://permesi.com",
+        2 * 1024 * 1024,
+        90,
+        s3,
+    )?);
+    let app = router(pool.clone(), config);
+    let (legacy_id, legacy_cookie) =
+        create_active_user_with_session(&pool, "legacy@example.test", "Legacy User").await?;
+
+    // GET /v1/me/public-profile is read-only and returns uninitialized state without inserting a row.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/me/public-profile")
+                .header(header::COOKIE, &legacy_cookie)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(res.status(), StatusCode::OK);
+    let initial: MePublicProfileResponse =
+        serde_json::from_slice(&to_bytes(res.into_body(), 64 * 1024).await?)?;
+    assert_eq!(initial.state, PublicProfileState::Uninitialized);
+    assert!(initial.public_id.is_none());
+    assert!(initial.urls.is_none());
+    assert_eq!(initial.profile_version, 0);
+    assert_eq!(initial.display_name.as_deref(), Some("Legacy User"));
+    let row_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM user_public_profiles WHERE user_id = $1")
+            .bind(legacy_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(row_count, 0, "GET must not mutate user_public_profiles");
+
+    // First PUT with expected_version=0 initializes and publishes without touching avatar storage.
+    let mut create_body = profile_payload("legacy-handle", true, false);
+    if let Some(obj) = create_body.as_object_mut() {
+        obj.insert("expected_version".to_owned(), serde_json::json!(0));
+    }
+    assert_eq!(
+        put_profile(&app, &legacy_cookie, &create_body).await?,
+        StatusCode::OK
+    );
+    // Replaying expected_version=0 from another tab is rejected with 409 Conflict.
+    assert_eq!(
+        put_profile(&app, &legacy_cookie, &create_body).await?,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        get_status(&app, "/u/legacy-handle/profile.json").await?,
+        StatusCode::OK
     );
     Ok(())
 }
@@ -409,18 +478,12 @@ async fn public_profile_privacy_quarantine_and_avatar_lifecycle() -> Result<()> 
     );
     let me: MePublicProfileResponse =
         serde_json::from_slice(&to_bytes(res.into_body(), 64 * 1024).await?)?;
+    assert_eq!(me.state, PublicProfileState::Uninitialized);
     assert!(!me.profile_public);
     assert!(!me.avatar_public);
-    assert_ne!(me.public_id, alice_id.to_string());
+    assert!(me.public_id.is_none());
 
-    for path in [
-        format!("/p/{}/profile.json", me.public_id),
-        format!("/a/{}?d=404", me.public_id),
-    ] {
-        assert_eq!(get_status(&app, &path).await?, StatusCode::NOT_FOUND);
-    }
-
-    // Upload avatar and enable avatar_public independently of profile_public.
+    // Upload avatar (initializes public_id != user_id) and enable avatar_public independently.
     let res = app
         .clone()
         .oneshot(
@@ -431,6 +494,17 @@ async fn public_profile_privacy_quarantine_and_avatar_lifecycle() -> Result<()> 
         )
         .await?;
     assert_eq!(res.status(), StatusCode::OK);
+    let uploaded: AvatarUploadResponse =
+        serde_json::from_slice(&to_bytes(res.into_body(), 64 * 1024).await?)?;
+    assert_ne!(uploaded.public_id, alice_id.to_string());
+
+    for path in [
+        format!("/p/{}/profile.json", uploaded.public_id),
+        format!("/a/{}?d=404", uploaded.public_id),
+    ] {
+        assert_eq!(get_status(&app, &path).await?, StatusCode::NOT_FOUND);
+    }
+
     assert_owner_preview_and_stale_conflict(&app, &alice_cookie).await?;
     assert_eq!(
         put_profile(
@@ -442,14 +516,14 @@ async fn public_profile_privacy_quarantine_and_avatar_lifecycle() -> Result<()> 
         StatusCode::OK
     );
     assert_eq!(
-        get_status(&app, &format!("/a/{}?s=70000", me.public_id)).await?,
+        get_status(&app, &format!("/a/{}?s=70000", uploaded.public_id)).await?,
         StatusCode::OK
     );
     assert_eq!(
         get_status(&app, "/u/alice-dev/profile.json").await?,
         StatusCode::NOT_FOUND
     );
-    assert_avatar_etag_and_304(&app, &me.public_id).await?;
+    assert_avatar_etag_and_304(&app, &uploaded.public_id).await?;
 
     // Publish profile and verify selective field disclosure + rename quarantine.
     assert_eq!(
@@ -462,7 +536,119 @@ async fn public_profile_privacy_quarantine_and_avatar_lifecycle() -> Result<()> 
         StatusCode::OK
     );
     assert_published_json_and_vcard(&app, &pool, alice_id).await?;
-    assert_quarantine_and_avatar_deletion(&app, &alice_cookie, &bob_cookie, &me.public_id).await?;
+    assert_quarantine_and_avatar_deletion(&app, &alice_cookie, &bob_cookie, &uploaded.public_id)
+        .await?;
     assert_suspension_and_delete_quarantine(&app, &pool, alice_id, &bob_cookie).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn db_error_response_maps_schema_and_grant_sqlstates_to_503() -> Result<()> {
+    for code in ["42P01", "42703", "42501"] {
+        let res = db_error_response_for_sqlstate(
+            Some(code),
+            &"relation \"user_public_profiles\" does not exist",
+            "test_op",
+        );
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            res.headers().get(header::CACHE_CONTROL),
+            Some(&HeaderValue::from_static("no-store"))
+        );
+        let body = String::from_utf8(to_bytes(res.into_body(), 4096).await?.to_vec())?;
+        assert!(body.contains("public_profile_unavailable"));
+        assert!(!body.contains("user_public_profiles"));
+        assert!(!body.contains(code));
+    }
+
+    let other = db_error_response_for_sqlstate(Some("23505"), &"unique violation", "test_op");
+    assert_eq!(other.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let none = db_error_response_for_sqlstate(None, &"connection closed", "test_op");
+    assert_eq!(none.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    Ok(())
+}
+
+#[tokio::test]
+async fn verify_schema_rejects_missing_tables_and_grants_and_concurrent_writes_avoid_deadlock()
+-> Result<()> {
+    let (postgres, pool) = database().await?;
+    verify_schema(&pool).await?;
+
+    // Avatar-first setup returns the committed profile_version (2) so the first save succeeds.
+    let app = router(pool.clone(), Arc::new(PublicIdentityConfig::for_tests()));
+    let (_user_id, cookie) =
+        create_active_user_with_session(&pool, "avatar-first@example.test", "Avatar First").await?;
+    let upload_res = app
+        .clone()
+        .oneshot(
+            Request::put("/v1/me/avatar")
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "image/png")
+                .body(Body::from(sample_png_bytes(128, 128)?))?,
+        )
+        .await?;
+    assert_eq!(upload_res.status(), StatusCode::OK);
+    let uploaded: AvatarUploadResponse =
+        serde_json::from_slice(&to_bytes(upload_res.into_body(), 64 * 1024).await?)?;
+    assert_eq!(uploaded.profile_version, 2);
+
+    let mut payload = profile_payload("avatar-first-user", true, true);
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(
+            "expected_version".to_owned(),
+            serde_json::json!(uploaded.profile_version),
+        );
+    }
+    assert_eq!(put_profile(&app, &cookie, &payload).await?, StatusCode::OK);
+
+    // Concurrent first-time profile save and avatar upload must serialize without deadlocking (no 500).
+    let (_race_user_id, race_cookie) =
+        create_active_user_with_session(&pool, "race-user@example.test", "Race User").await?;
+    let race_png = sample_png_bytes(128, 128)?;
+    let race_payload = profile_payload("race-handle", true, false);
+    let save_fut = put_profile(&app, &race_cookie, &race_payload);
+    let upload_fut = async {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::put("/v1/me/avatar")
+                    .header(header::COOKIE, &race_cookie)
+                    .header(header::CONTENT_TYPE, "image/png")
+                    .body(Body::from(race_png))?,
+            )
+            .await?;
+        Ok::<StatusCode, anyhow::Error>(res.status())
+    };
+    let (save_status, upload_status) = tokio::join!(save_fut, upload_fut);
+    assert_ne!(save_status?, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_ne!(upload_status?, StatusCode::INTERNAL_SERVER_ERROR);
+
+    // Verify a least-privilege role missing grants fails verify_schema with actionable guidance.
+    sqlx::query("CREATE ROLE restricted_runtime LOGIN PASSWORD 'test_pass'")
+        .execute(&pool)
+        .await?;
+    let restricted_dsn = postgres
+        .admin_dsn()
+        .replace("postgres:postgres@", "restricted_runtime:test_pass@");
+    let restricted_pool = PgPool::connect(&restricted_dsn).await?;
+    let grant_err = verify_schema(&restricted_pool).await.err().ok_or_else(|| {
+        anyhow::anyhow!("verify_schema must fail when runtime grants are missing")
+    })?;
+    assert!(
+        grant_err
+            .to_string()
+            .contains("SELECT ON user_public_profiles")
+    );
+    restricted_pool.close().await;
+
+    // Verify missing table fails startup schema check with actionable guidance.
+    sqlx::query("DROP TABLE user_avatar_blobs")
+        .execute(&pool)
+        .await?;
+    let err = verify_schema(&pool)
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("verify_schema must fail when a table is missing"))?;
+    assert!(err.to_string().contains("user_avatar_blobs"));
     Ok(())
 }

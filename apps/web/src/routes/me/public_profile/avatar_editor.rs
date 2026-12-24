@@ -21,13 +21,22 @@ use web_sys::{
     CanvasRenderingContext2d, HtmlCanvasElement, HtmlImageElement, HtmlInputElement, Url,
 };
 
+/// State transition emitted by avatar upload or removal without remounting unsaved form drafts.
+#[derive(Clone, Debug)]
+pub(super) struct AvatarUpdate {
+    pub has_avatar: bool,
+    pub avatar_version: Option<String>,
+    pub profile_version: Option<i64>,
+    pub message: String,
+}
+
 /// Manages the user's universal avatar with square preview/cropper and confirmed deletion.
 #[component]
 pub(super) fn AvatarEditorSection(
     has_avatar: RwSignal<bool>,
     avatar_version: RwSignal<Option<String>>,
     saved_avatar_public: RwSignal<bool>,
-    on_avatar_updated: Callback<(bool, Option<String>, String)>,
+    on_avatar_updated: Callback<AvatarUpdate>,
 ) -> impl IntoView {
     let auth = use_auth();
     let current_preview_url = Signal::derive(move || {
@@ -58,14 +67,17 @@ pub(super) fn AvatarEditorSection(
                     error.set(String::new());
                     revoke_url(selected_object_url);
                     loaded_image.set(None);
-                    on_avatar_updated.run((
-                        true,
-                        Some(resp.avatar_version),
-                        "Avatar uploaded and resized.".to_owned(),
-                    ));
+                    on_avatar_updated.run(AvatarUpdate {
+                        has_avatar: true,
+                        avatar_version: Some(resp.avatar_version),
+                        profile_version: resp.profile_version,
+                        message: "Avatar uploaded and resized.".to_owned(),
+                    });
                 }
                 Err(AppError::Http { status: 401, .. }) => auth.reconcile_session_after_refusal(),
-                Err(err) => error.set(err.to_string()),
+                Err(err) => error.set(err.friendly_message(
+                    "We couldn't upload your avatar right now. Please try again in a moment.",
+                )),
             }
         }
     });
@@ -327,7 +339,7 @@ fn AvatarCropperPanel(
 #[component]
 fn RemoveAvatarDialog(
     open: RwSignal<bool>,
-    on_avatar_updated: Callback<(bool, Option<String>, String)>,
+    on_avatar_updated: Callback<AvatarUpdate>,
 ) -> impl IntoView {
     let auth = use_auth();
     let delete_error = RwSignal::new(String::new());
@@ -344,13 +356,20 @@ fn RemoveAvatarDialog(
                 Ok(()) => {
                     open.set(false);
                     delete_error.set(String::new());
-                    on_avatar_updated.run((false, None, "Avatar removed.".to_owned()));
+                    on_avatar_updated.run(AvatarUpdate {
+                        has_avatar: false,
+                        avatar_version: None,
+                        profile_version: None,
+                        message: "Avatar removed.".to_owned(),
+                    });
                 }
                 Err(AppError::Http { status: 401, .. }) => {
                     open.set(false);
                     auth.reconcile_session_after_refusal();
                 }
-                Err(err) => delete_error.set(err.to_string()),
+                Err(err) => delete_error.set(err.friendly_message(
+                    "We couldn't remove your avatar right now. Please try again in a moment.",
+                )),
             }
         }
     });

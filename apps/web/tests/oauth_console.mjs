@@ -27,8 +27,10 @@ const orgId='33333333-3333-4333-8333-333333333333';
 const grantId='44444444-4444-4444-8444-444444444444';
 const profileId='a4ce5e44-b738-48dd-8c2e-0eb930aa0c8b';
 const publicId='b5df6f55-c849-49ee-9d3f-1fc041bb1d9c';
+let failNextPublicProfileGet=false;
 let publicProfile={
- public_id:publicId,
+ state:'uninitialized',
+ public_id:null,
  username:null,
  profile_public:false,
  avatar_public:false,
@@ -40,19 +42,19 @@ let publicProfile={
  website_url:null,
  links:[],
  visibility:{display_name:'public',avatar:'public',headline:'private',bio:'private',location:'private',website:'private',links:'private'},
- profile_version:1,
+ profile_version:0,
  username_quarantine_days:90,
  username_changed_at:null,
  updated_at:time,
 };
-const buildPublicUrls=(originBase)=>({
+const buildPublicUrls=(originBase)=>publicProfile.state==='initialized'?({
  profile:publicProfile.username?`${originBase}/u/${publicProfile.username}`:null,
  profile_json:publicProfile.username?`${originBase}/u/${publicProfile.username}/profile.json`:null,
  vcard:publicProfile.username?`${originBase}/u/${publicProfile.username}/vcard`:null,
  username_avatar:publicProfile.username?`${originBase}/u/${publicProfile.username}/avatar?s=128`:null,
  stable_avatar:`${originBase}/a/${publicId}?s=128`,
  stable_profile_json:`${originBase}/p/${publicId}/profile.json`,
-});
+}):null;
 const buildPublicDto=(originBase)=>({
  version:'1',
  public_id:publicId,
@@ -142,6 +144,7 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/v1/me/oauth/grants'&&req.method==='GET')return send(200,{grants:savedGrants,next_cursor:null});
   if(p===`/v1/me/oauth/grants/${grantId}`&&req.method==='DELETE'){savedGrants=[];return send(204);}
   if(p==='/v1/me/public-profile'&&req.method==='GET'){
+   if(failNextPublicProfileGet){failNextPublicProfileGet=false;return send(500,{error:{code:'internal_error',message:'Internal server error.'}});}
    return send(200,{...publicProfile,display_name:profileDisplayName,urls:buildPublicUrls(reqOrigin)});
   }
   if(p==='/v1/me/public-profile'&&req.method==='PUT'){
@@ -153,6 +156,8 @@ const server=http.createServer(async(req,res)=>{
    if(input.profile_public&&!nextHandle)return send(400,'Claim a public username before enabling your public profile.');
    publicProfile={
     ...publicProfile,
+    state:'initialized',
+    public_id:publicId,
     username:nextHandle,
     profile_public:Boolean(input.profile_public),
     avatar_public:Boolean(input.avatar_public),
@@ -162,7 +167,7 @@ const server=http.createServer(async(req,res)=>{
     website_url:input.website_url??null,
     links:Array.isArray(input.links)?input.links:[],
     visibility:input.visibility??publicProfile.visibility,
-    profile_version:publicProfile.profile_version+1,
+    profile_version:publicProfile.profile_version===0?1:publicProfile.profile_version+1,
     updated_at:time,
    };
    return send(200,{...publicProfile,display_name:profileDisplayName,urls:buildPublicUrls(reqOrigin)});
@@ -179,10 +184,12 @@ const server=http.createServer(async(req,res)=>{
    return res.end(fallbackAvatarSvg);
   }
   if(p==='/v1/me/avatar'&&req.method==='PUT'){
+   publicProfile.state='initialized';
+   publicProfile.public_id=publicId;
    publicProfile.has_avatar=true;
    publicProfile.avatar_version='c6ef7f66-d950-40ff-ae40-2fd152cc2e0d';
-   publicProfile.profile_version+=1;
-   return send(200,{public_id:publicId,avatar_version:publicProfile.avatar_version,sha256_etag:'0'.repeat(64),stable_avatar_url:`${reqOrigin}/a/${publicId}?s=256`,avatar_public:publicProfile.avatar_public});
+   publicProfile.profile_version=publicProfile.profile_version===0?2:publicProfile.profile_version+1;
+   return send(200,{public_id:publicId,avatar_version:publicProfile.avatar_version,sha256_etag:'0'.repeat(64),stable_avatar_url:`${reqOrigin}/a/${publicId}?s=256`,avatar_public:publicProfile.avatar_public,profile_version:publicProfile.profile_version});
   }
   if(p==='/v1/me/avatar'&&req.method==='DELETE'){
    publicProfile.has_avatar=false;
@@ -381,21 +388,32 @@ try {
  await click('Close main menu');
  profileDisplayName=null;
  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
- await click('Data & privacy');await wait("document.body.innerText.includes('Private to you') && document.body.innerText.includes('Shared with apps') && document.body.innerText.includes('Public profile')");
+ await click('Data & privacy');await wait("document.body.innerText.includes('Private to you') && document.body.innerText.includes('Shared with apps') && document.body.innerText.includes('Public profile') && document.body.innerText.includes('Your public profile and universal avatar are currently off.')");
  assert.deepEqual(await evaluate("[...document.querySelectorAll('article h3')].map(e=>e.textContent.trim())"),['Private to you','Shared with apps','Public profile'],'Privacy tier cards must use semantic h3 headings');
  // Canonical open-door brand mark SVG must be present in the shared header and public logo asset.
  assert(await evaluate("Boolean(document.querySelector('header svg path[d*=\"M13 4.562v16.157\"]'))"),'Header must render the canonical open-door Permesi brand mark');
  assert(fs.readFileSync(path.join(root,'logo.svg'),'utf8').includes('M13 4.562v16.157'),'Static logo.svg must preserve the exact canonical open-door SVG geometry');
- // Public profile & universal avatar management experience.
- await click('Public profile');await wait("document.body.innerText.includes('Publication controls') && document.getElementById('public-username')");
+ // Public profile & universal avatar management experience:
+ // 1) Transient 500 surfaces a user-friendly error with Try again (never raw "Request failed (500)").
+ failNextPublicProfileGet=true;
+ await click('Public profile');await wait("document.body.innerText.includes(\"We couldn't load your public profile settings right now\")");
+ assert(!await evaluate("document.body.innerText.includes('Request failed (500)') || document.body.innerText.includes('Internal server error')"),'Personal account UI must not expose raw HTTP 500 error copy');
+ // 2) Retrying loads the welcoming empty state for an existing account without an initialized public profile.
+ await click('Try again');await wait("document.body.innerText.includes('Set up your optional public profile') && document.body.innerText.includes('Create public profile')");
+ await click('Create public profile');await wait("document.body.innerText.includes('Publication controls') && document.getElementById('public-username')");
  assert(!await evaluate("document.getElementById('toggle-profile-public').checked"),'Public profile must be private by default');
  assert(!await evaluate("document.getElementById('toggle-avatar-public').checked"),'Universal avatar must be private by default');
+ // 3) Uploading an avatar BEFORE the first profile save reconciles server profile_version without losing draft inputs or causing 409.
+ await fill('public-headline','Open-source identity engineer');
+ await evaluate(`(async()=>{const canvas=document.createElement('canvas');canvas.width=64;canvas.height=64;const ctx=canvas.getContext('2d');ctx.fillStyle='#0f172a';ctx.fillRect(0,0,64,64);const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));const file=new File([blob],'avatar.png',{type:'image/png'});const dt=new DataTransfer();dt.items.add(file);const input=document.querySelector('input[type=file]');input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ await wait("document.body.innerText.includes('Save cropped avatar')");
+ await click('Save cropped avatar');await wait("document.body.innerText.includes('Avatar uploaded and resized.')");
+ assert.equal(await evaluate("document.getElementById('public-headline').value"),'Open-source identity engineer','Uploading an avatar first must preserve unsaved profile form edits');
  await fill('public-username','admin');
  await click('Check availability');await wait("document.body.innerText.includes('That username is reserved.')");
  await fill('public-username','nico');
  await click('Check availability');await wait("document.body.innerText.includes('@nico is available.')");
  await evaluate("document.getElementById('toggle-profile-public').click();document.getElementById('toggle-avatar-public').click();");
- await fill('public-headline','Open-source identity engineer');
  await fill('public-bio','Private bio that stays hidden');
  await fill('public-website','https://nico.example');
  await fill('new-link-label','GitHub');await fill('new-link-url','https://github.com/nico');
@@ -428,8 +446,8 @@ try {
  }
  // Nonexistent/private handle renders clean empty state.
  await goto('/u/nobody');await wait("document.body.innerText.includes('Public profile not found')");
- // Reset fixture public profile back to private before continuing remaining account tests.
- publicProfile={...publicProfile,username:null,profile_public:false,avatar_public:false,headline:null,bio:null,website_url:null,links:[]};
+ // Reset fixture public profile back to uninitialized private state before continuing remaining account tests.
+ publicProfile={...publicProfile,state:'uninitialized',public_id:null,username:null,profile_public:false,avatar_public:false,headline:null,bio:null,website_url:null,links:[],profile_version:0};
  // Direct load of /account/profile must mark exactly one current page in desktop sidebar and mobile menu.
  await goto('/account/profile');await wait("document.body.innerText.includes('Basic info')");
  assert.equal(await evaluate("document.querySelectorAll('aside a[aria-current=\"page\"]').length"),1,'Direct load of /account/profile must mark only one desktop sidebar link current');

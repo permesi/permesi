@@ -7,10 +7,15 @@
 mod avatar_editor;
 mod preview;
 
-use self::{avatar_editor::AvatarEditorSection, preview::PublicProfilePreview};
+use self::{
+    avatar_editor::{AvatarEditorSection, AvatarUpdate},
+    preview::PublicProfilePreview,
+};
 use crate::{
     app_lib::AppError,
-    components::{Alert, AlertKind, Button, Spinner, UnsavedChangesBanner, use_beforeunload_guard},
+    components::{
+        Alert, AlertKind, BrandMark, Button, Spinner, UnsavedChangesBanner, use_beforeunload_guard,
+    },
     features::{
         auth::state::use_auth,
         me::{
@@ -34,6 +39,7 @@ use leptos_router::components::A;
 pub fn PublicProfileSettingsPage() -> impl IntoView {
     let auth = use_auth();
     let notice = RwSignal::new(String::new());
+    let setup_started = RwSignal::new(false);
     let profile: LocalResource<Result<MePublicProfileResponse, AppError>> =
         LocalResource::new(move || async move {
             let result = client::fetch_public_profile_settings().await;
@@ -61,23 +67,92 @@ pub fn PublicProfileSettingsPage() -> impl IntoView {
 
             <Suspense fallback=move || view! { <Spinner /> }>
                 {move || match profile.get() {
-                    Some(Ok(saved)) => view! {
-                        <PublicProfileWorkspace
-                            saved=saved
-                            on_notice=Callback::new(move |msg: String| notice.set(msg))
-                            on_saved=Callback::new(move |msg: String| {
-                                notice.set(msg);
-                                profile.refetch();
-                            })
-                        />
-                    }.into_any(),
-                    Some(Err(err)) => view! {
-                        <Alert kind=AlertKind::Error message=err.to_string() />
-                    }.into_any(),
+                    Some(Ok(saved)) => {
+                        if !saved.state.is_initialized() && !setup_started.get() {
+                            view! {
+                                <PublicProfileEmptyState
+                                    on_start=Callback::new(move |()| setup_started.set(true))
+                                />
+                            }.into_any()
+                        } else {
+                            view! {
+                                <PublicProfileWorkspace
+                                    saved=saved
+                                    on_notice=Callback::new(move |msg: String| notice.set(msg))
+                                    on_saved=Callback::new(move |msg: String| {
+                                        notice.set(msg);
+                                        profile.refetch();
+                                    })
+                                />
+                            }.into_any()
+                        }
+                    }
+                    Some(Err(err)) => {
+                        let message = err.friendly_message(
+                            "We couldn't load your public profile settings right now. Please try again in a moment.",
+                        );
+                        view! {
+                            <section
+                                role="alert"
+                                class="rounded-lg border border-red-200 bg-white p-6 dark:border-red-900/50 dark:bg-gray-800 space-y-4"
+                            >
+                                <Alert kind=AlertKind::Error message=message />
+                                <div class="flex flex-wrap items-center gap-3">
+                                    <button
+                                        type="button"
+                                        class=SECONDARY
+                                        on:click=move |_| profile.refetch()
+                                    >
+                                        "Try again"
+                                    </button>
+                                    <A href=paths::ACCOUNT attr:class="text-sm text-blue-600 hover:underline dark:text-blue-400">
+                                        "Back to account overview"
+                                    </A>
+                                </div>
+                            </section>
+                        }.into_any()
+                    }
                     None => view! { <Spinner /> }.into_any(),
                 }}
             </Suspense>
         </div>
+    }
+}
+
+/// Welcoming empty state shown for accounts that have never initialized a public profile.
+#[component]
+fn PublicProfileEmptyState(on_start: Callback<()>) -> impl IntoView {
+    view! {
+        <section class="max-w-2xl rounded-xl border border-gray-200 bg-white p-6 sm:p-8 dark:border-gray-700 dark:bg-gray-800 space-y-5">
+            <div class="flex items-start gap-4">
+                <div class="flex size-12 shrink-0 items-center justify-center rounded-xl bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-100">
+                    <BrandMark size=24 />
+                </div>
+                <div class="min-w-0 space-y-1.5">
+                    <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+                        "Set up your optional public profile"
+                    </h2>
+                    <p class="text-sm text-gray-600 dark:text-gray-300">
+                        "Your Permesi account is completely private right now. Creating a public profile lets you claim a shareable handle (/u/your-name), choose which details appear publicly, and optionally publish a universal avatar."
+                    </p>
+                </div>
+            </div>
+
+            <ul class="space-y-2 rounded-lg border border-gray-200 bg-gray-50 p-4 text-xs text-gray-600 dark:border-gray-700 dark:bg-gray-900/40 dark:text-gray-300">
+                <li>"• Privacy by default: nothing is visible on the internet until you turn it on."</li>
+                <li>"• No avatar required: you can create a public identity card with or without a photo."</li>
+                <li>"• Private details stay private: your email address, sign-in methods, and connected apps are never published."</li>
+            </ul>
+
+            <div class="flex flex-wrap items-center gap-4">
+                <Button on_click=Callback::new(move |_| on_start.run(()))>
+                    "Create public profile"
+                </Button>
+                <span class="text-xs text-gray-500 dark:text-gray-400">
+                    "Optional—you can keep using Permesi for sign-in without creating one."
+                </span>
+            </div>
+        </section>
     }
 }
 
@@ -89,6 +164,7 @@ fn PublicProfileWorkspace(
     on_saved: Callback<String>,
 ) -> impl IntoView {
     let auth = use_auth();
+    let is_initialized = saved.state.is_initialized();
     let initial_request = request_from_saved(&saved);
     let baseline = RwSignal::new(initial_request.clone());
     let profile_version = RwSignal::new(saved.profile_version);
@@ -147,7 +223,12 @@ fn PublicProfileWorkspace(
                     )));
                 }
                 Err(AppError::Http { status: 401, .. }) => auth.reconcile_session_after_refusal(),
-                Err(err) => availability_msg.set(Some((false, err.to_string()))),
+                Err(err) => availability_msg.set(Some((
+                    false,
+                    err.friendly_message(
+                        "Could not check username availability right now. Please try again.",
+                    ),
+                ))),
             }
         }
     });
@@ -164,7 +245,9 @@ fn PublicProfileWorkspace(
                     on_saved.run("Public profile settings saved.".to_owned());
                 }
                 Err(AppError::Http { status: 401, .. }) => auth.reconcile_session_after_refusal(),
-                Err(err) => error.set(err.to_string()),
+                Err(err) => error.set(err.friendly_message(
+                    "We couldn't save your public profile right now. Please try again in a moment.",
+                )),
             }
         }
     });
@@ -180,19 +263,25 @@ fn PublicProfileWorkspace(
         save.dispatch(req);
     };
 
-    let on_avatar_updated = Callback::new(
-        move |(next_has, next_ver, msg): (bool, Option<String>, String)| {
-            has_avatar.set(next_has);
-            avatar_version.set(next_ver);
-            if !next_has {
-                saved_avatar_public.set(false);
-                avatar_public.set(false);
-                baseline.update(|b| b.avatar_public = false);
-            }
-            profile_version.update(|v| *v += 1);
-            on_notice.run(msg);
-        },
-    );
+    let on_avatar_updated = Callback::new(move |update: AvatarUpdate| {
+        has_avatar.set(update.has_avatar);
+        avatar_version.set(update.avatar_version);
+        if !update.has_avatar {
+            saved_avatar_public.set(false);
+            avatar_public.set(false);
+            baseline.update(|b| b.avatar_public = false);
+        }
+        if let Some(committed_version) = update.profile_version {
+            profile_version.set(committed_version);
+        } else {
+            profile_version.update(|v| {
+                if *v > 0 {
+                    *v += 1;
+                }
+            });
+        }
+        on_notice.run(update.message);
+    });
 
     let saved_for_preview = saved.clone();
     let saved_display_name = saved.display_name.clone();
@@ -273,7 +362,7 @@ fn PublicProfileWorkspace(
                     <div class="flex flex-wrap items-center gap-3">
                         <Button
                             button_type="submit"
-                            disabled=Signal::derive(move || save.pending().get() || !dirty.get())
+                            disabled=Signal::derive(move || save.pending().get() || (is_initialized && !dirty.get()))
                         >
                             {move || if save.pending().get() { "Saving…" } else { "Save public settings" }}
                         </Button>

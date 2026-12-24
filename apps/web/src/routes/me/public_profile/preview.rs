@@ -178,11 +178,11 @@ fn LiveCardPreview(
 
 #[component]
 fn ShareableUrlsCard(saved: MePublicProfileResponse) -> impl IntoView {
-    let embed_src = saved
-        .urls
-        .username_avatar
+    let profile_href = saved
+        .username
         .as_deref()
-        .unwrap_or(&saved.urls.stable_avatar);
+        .map_or_default(|handle| format!("/u/{handle}"));
+    let profile_is_public = saved.profile_public;
     let embed_alt = escape_html_attr(
         saved
             .display_name
@@ -190,13 +190,6 @@ fn ShareableUrlsCard(saved: MePublicProfileResponse) -> impl IntoView {
             .or(saved.username.as_deref())
             .unwrap_or("Permesi avatar"),
     );
-    let html_embed =
-        format!(r#"<img src="{embed_src}" alt="{embed_alt}" width="128" height="128" />"#);
-    let profile_href = saved
-        .username
-        .as_deref()
-        .map_or_default(|handle| format!("/u/{handle}"));
-    let profile_is_public = saved.profile_public;
 
     view! {
         <section
@@ -212,56 +205,74 @@ fn ShareableUrlsCard(saved: MePublicProfileResponse) -> impl IntoView {
                 </p>
             </div>
 
-            <dl class="min-w-0">
-                <MetaItem icon=IconName::Identifier label="Public ID">
-                    <CopyValue value=saved.public_id label="public ID" compact=true />
-                </MetaItem>
-                {saved.urls.profile.map(|url| view! {
-                    <MetaItem icon=IconName::Globe label="Public profile">
-                        <div class="space-y-1">
-                            <CopyValue value=url label="public profile URL" compact=true />
-                            {profile_is_public.then(|| view! {
-                                <a href=profile_href.clone() class=format!("block text-xs {LINK}")>
-                                    "Open public profile →"
-                                </a>
+            {match (saved.public_id, saved.urls) {
+                (Some(public_id), Some(urls)) => {
+                    let embed_src = urls
+                        .username_avatar
+                        .as_deref()
+                        .unwrap_or(&urls.stable_avatar);
+                    let html_embed = format!(
+                        r#"<img src="{embed_src}" alt="{embed_alt}" width="128" height="128" />"#
+                    );
+                    view! {
+                        <dl class="min-w-0">
+                            <MetaItem icon=IconName::Identifier label="Public ID">
+                                <CopyValue value=public_id label="public ID" compact=true />
+                            </MetaItem>
+                            {urls.profile.map(|url| view! {
+                                <MetaItem icon=IconName::Globe label="Public profile">
+                                    <div class="space-y-1">
+                                        <CopyValue value=url label="public profile URL" compact=true />
+                                        {profile_is_public.then(|| view! {
+                                            <a href=profile_href.clone() class=format!("block text-xs {LINK}")>
+                                                "Open public profile →"
+                                            </a>
+                                        })}
+                                    </div>
+                                </MetaItem>
                             })}
-                        </div>
-                    </MetaItem>
-                })}
-                {saved.urls.username_avatar.map(|url| view! {
-                    <MetaItem icon=IconName::Account label="Avatar URL">
-                        <CopyValue value=url label="username avatar URL" compact=true />
-                    </MetaItem>
-                })}
-                <MetaItem icon=IconName::Account label="Stable avatar URL">
-                    <CopyValue value=saved.urls.stable_avatar label="stable avatar URL" compact=true />
-                </MetaItem>
-                {saved.urls.profile_json.map(|url| view! {
-                    <MetaItem icon=IconName::Overview label="Profile JSON">
-                        <CopyValue value=url label="profile JSON URL" compact=true />
-                    </MetaItem>
-                })}
-                {saved.urls.vcard.map(|url| view! {
-                    <MetaItem icon=IconName::Identity label="vCard">
-                        <CopyValue value=url label="vCard URL" compact=true />
-                    </MetaItem>
-                })}
-                {saved.username_changed_at.map(|changed| view! {
-                    <MetaItem icon=IconName::Calendar label="Handle changed">
-                        <DateTime value=changed with_time=true />
-                    </MetaItem>
-                })}
-                <MetaItem icon=IconName::Clock label="Last Updated">
-                    <DateTime value=saved.updated_at with_time=true />
-                </MetaItem>
-            </dl>
+                            {urls.username_avatar.map(|url| view! {
+                                <MetaItem icon=IconName::Account label="Avatar URL">
+                                    <CopyValue value=url label="username avatar URL" compact=true />
+                                </MetaItem>
+                            })}
+                            <MetaItem icon=IconName::Account label="Stable avatar URL">
+                                <CopyValue value=urls.stable_avatar label="stable avatar URL" compact=true />
+                            </MetaItem>
+                            {urls.profile_json.map(|url| view! {
+                                <MetaItem icon=IconName::Overview label="Profile JSON">
+                                    <CopyValue value=url label="profile JSON URL" compact=true />
+                                </MetaItem>
+                            })}
+                            {urls.vcard.map(|url| view! {
+                                <MetaItem icon=IconName::Identity label="vCard">
+                                    <CopyValue value=url label="vCard URL" compact=true />
+                                </MetaItem>
+                            })}
+                            {saved.username_changed_at.map(|changed| view! {
+                                <MetaItem icon=IconName::Calendar label="Handle changed">
+                                    <DateTime value=changed with_time=true />
+                                </MetaItem>
+                            })}
+                            <MetaItem icon=IconName::Clock label="Last Updated">
+                                <DateTime value=saved.updated_at with_time=true />
+                            </MetaItem>
+                        </dl>
 
-            <div class="space-y-1.5 border-t border-gray-100 pt-3 dark:border-gray-700">
-                <p class="text-xs font-medium text-gray-700 dark:text-gray-300">
-                    "HTML avatar snippet"
-                </p>
-                <CopyValue value=html_embed label="HTML avatar snippet" compact=true />
-            </div>
+                        <div class="space-y-1.5 border-t border-gray-100 pt-3 dark:border-gray-700">
+                            <p class="text-xs font-medium text-gray-700 dark:text-gray-300">
+                                "HTML avatar snippet"
+                            </p>
+                            <CopyValue value=html_embed label="HTML avatar snippet" compact=true />
+                        </div>
+                    }.into_any()
+                }
+                _ => view! {
+                    <p class="rounded-lg border border-dashed border-gray-300 bg-gray-50 p-4 text-xs text-gray-600 dark:border-gray-600 dark:bg-gray-900/40 dark:text-gray-300">
+                        "Save your public settings to assign your opaque Public ID and generate shareable profile, JSON, vCard, and universal avatar URLs."
+                    </p>
+                }.into_any(),
+            }}
 
             <div class="flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs text-gray-600 dark:border-gray-700 dark:bg-gray-900/50 dark:text-gray-300">
                 <Icon name=IconName::Shield size=icon_size::INLINE class="mt-0.5 shrink-0 text-gray-500 dark:text-gray-400" />

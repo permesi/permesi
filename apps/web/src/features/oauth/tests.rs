@@ -899,6 +899,109 @@ fn public_identity_update_request_matches_openapi() -> Result<(), Box<dyn std::e
 }
 
 #[test]
+fn public_identity_uninitialized_and_legacy_dtos_match_openapi()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::me_types::{AvatarUploadResponse, MePublicProfileResponse, PublicProfileState};
+
+    let openapi: Value =
+        serde_json::from_str(include_str!("../../../../../docs/openapi/permesi.json"))?;
+    let schemas = openapi
+        .pointer("/components/schemas")
+        .ok_or("Missing OpenAPI schemas")?;
+    assert!(schemas.get("PublicProfileState").is_some());
+    let avatar_props = schemas
+        .pointer("/AvatarUploadResponse/properties")
+        .ok_or("Missing AvatarUploadResponse schema")?;
+    assert!(avatar_props.get("profile_version").is_some());
+
+    let uninitialized_json = json!({
+        "state": "uninitialized",
+        "public_id": null,
+        "username": null,
+        "profile_public": false,
+        "avatar_public": false,
+        "has_avatar": false,
+        "avatar_version": null,
+        "display_name": "Legacy User",
+        "headline": null,
+        "bio": null,
+        "location": null,
+        "website_url": null,
+        "links": [],
+        "visibility": {
+            "display_name": "public",
+            "avatar": "public",
+            "headline": "private",
+            "bio": "private",
+            "location": "private",
+            "website": "private",
+            "links": "private"
+        },
+        "profile_version": 0,
+        "username_quarantine_days": 90,
+        "username_changed_at": null,
+        "updated_at": "2026-10-05T07:04:00Z",
+        "urls": null
+    });
+    let uninit: MePublicProfileResponse = serde_json::from_value(uninitialized_json)?;
+    assert_eq!(uninit.state, PublicProfileState::Uninitialized);
+    assert!(uninit.public_id.is_none());
+    assert!(uninit.urls.is_none());
+    assert_eq!(uninit.profile_version, 0);
+
+    // Mixed-version compatibility: older API responses omit `state` and always have a persisted row.
+    let legacy_json = json!({
+        "public_id": "11111111-1111-4111-8111-111111111111",
+        "username": "nico",
+        "profile_public": true,
+        "avatar_public": false,
+        "has_avatar": false,
+        "avatar_version": null,
+        "display_name": "Nico",
+        "headline": null,
+        "bio": null,
+        "location": null,
+        "website_url": null,
+        "links": [],
+        "visibility": {
+            "display_name": "public",
+            "avatar": "public",
+            "headline": "private",
+            "bio": "private",
+            "location": "private",
+            "website": "private",
+            "links": "private"
+        },
+        "profile_version": 3,
+        "username_quarantine_days": 90,
+        "username_changed_at": null,
+        "updated_at": "2026-10-05T07:04:00Z",
+        "urls": {
+            "profile": "https://permesi.com/u/nico",
+            "profile_json": "https://permesi.com/u/nico/profile.json",
+            "vcard": "https://permesi.com/u/nico/vcard",
+            "username_avatar": "https://permesi.com/u/nico/avatar?s=128",
+            "stable_avatar": "https://permesi.com/a/11111111-1111-4111-8111-111111111111?s=128",
+            "stable_profile_json": "https://permesi.com/p/11111111-1111-4111-8111-111111111111/profile.json"
+        }
+    });
+    let legacy: MePublicProfileResponse = serde_json::from_value(legacy_json)?;
+    assert_eq!(legacy.state, PublicProfileState::Initialized);
+    assert_eq!(legacy.profile_version, 3);
+
+    let uploaded: AvatarUploadResponse = serde_json::from_value(json!({
+        "public_id": "11111111-1111-4111-8111-111111111111",
+        "avatar_version": "22222222-2222-4222-8222-222222222222",
+        "sha256_etag": "abc",
+        "stable_avatar_url": "https://permesi.com/a/11111111-1111-4111-8111-111111111111?s=128",
+        "avatar_public": false,
+        "profile_version": 2
+    }))?;
+    assert_eq!(uploaded.profile_version, Some(2));
+    Ok(())
+}
+
+#[test]
 fn public_identity_response_dtos_match_openapi() -> Result<(), Box<dyn std::error::Error>> {
     use crate::me_types::{
         AvatarUploadResponse, MePublicProfileResponse, PublicProfileResponse,
@@ -909,6 +1012,7 @@ fn public_identity_response_dtos_match_openapi() -> Result<(), Box<dyn std::erro
         serde_json::from_str(include_str!("../../../../../docs/openapi/permesi.json"))?;
 
     let me_public_json = json!({
+        "state": "initialized",
         "public_id": "11111111-2222-4333-8444-555555555555",
         "username": "nico",
         "profile_public": true,
@@ -975,10 +1079,12 @@ fn public_identity_response_dtos_match_openapi() -> Result<(), Box<dyn std::erro
         "avatar_version": "66666666-7777-4888-8999-aaaaaaaaaaaa",
         "sha256_etag": "0000000000000000000000000000000000000000000000000000000000000000",
         "stable_avatar_url": "https://permesi.com/a/11111111-2222-4333-8444-555555555555?s=256",
-        "avatar_public": true
+        "avatar_public": true,
+        "profile_version": 2
     });
     let upload: AvatarUploadResponse = serde_json::from_value(upload_json.clone())?;
     assert!(upload.avatar_public);
+    assert_eq!(upload.profile_version, Some(2));
 
     for (schema_name, sample) in [
         ("MePublicProfileResponse", &me_public_json),

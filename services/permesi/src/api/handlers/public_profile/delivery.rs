@@ -450,6 +450,7 @@ async fn resolve_avatar_bytes(
         (status = 200, description = "Owner's uploaded PNG avatar (256px)."),
         (status = 401, description = "Missing or invalid session cookie."),
         (status = 404, description = "No avatar uploaded."),
+        (status = 503, description = "Public identity storage is unavailable."),
     ),
     tag = "public-identity"
 )]
@@ -478,10 +479,7 @@ pub async fn get_my_avatar(
     {
         Ok(Some(row)) => row,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(err) => {
-            error!("Failed to load owner avatar preview: {err}");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
+        Err(err) => return super::db_error_response(&err, "load owner avatar preview"),
     };
     let record = AvatarRecord {
         storage_backend: row.get("storage_backend"),

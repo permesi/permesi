@@ -84,9 +84,23 @@ pub(super) fn SessionsSection() -> impl IntoView {
                                     .collect_view()}
                             </ul>
                         }.into_any(),
-                        Some(Err(err)) => view! {
-                            <Alert kind=AlertKind::Error message=err.to_string() />
-                        }.into_any(),
+                        Some(Err(err)) => {
+                            let msg = err.friendly_message(
+                                "We couldn't load your active sessions right now. Please try again in a moment.",
+                            );
+                            view! {
+                                <div role="alert" class="space-y-3">
+                                    <Alert kind=AlertKind::Error message=msg />
+                                    <button
+                                        type="button"
+                                        class="cursor-pointer rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-700"
+                                        on:click=move |_| sessions.refetch()
+                                    >
+                                        "Try again"
+                                    </button>
+                                </div>
+                            }.into_any()
+                        }
                         None => view! { <Spinner /> }.into_any(),
                     }}
                 </Suspense>
@@ -134,7 +148,9 @@ fn SessionRow(
                     open.set(false);
                     auth.reconcile_session_after_refusal();
                 }
-                Err(err) => error.set(err.to_string()),
+                Err(err) => error.set(err.friendly_message(
+                    "We couldn't end that session right now. Please try again in a moment.",
+                )),
             }
         }
     });

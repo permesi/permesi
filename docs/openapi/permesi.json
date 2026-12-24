@@ -4054,6 +4054,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Public identity storage is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         }
       },
@@ -4153,6 +4163,16 @@
           },
           "401": {
             "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Public identity storage is unavailable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4480,7 +4500,8 @@
         "tags": [
           "public-identity"
         ],
-        "summary": "Returns the authenticated user's public identity settings, creating a private default row if absent.",
+        "summary": "Returns the authenticated user's public identity settings without mutating database state.",
+        "description": "Accounts created before public profiles existed (or users who never opted in) return\n`state: \"uninitialized\"` with `public_id: null` and `profile_version: 0`.",
         "operationId": "get_my_public_profile",
         "responses": {
           "200": {
@@ -4495,6 +4516,16 @@
           },
           "401": {
             "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Public profile schema or database dependency is unavailable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4571,6 +4602,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Public profile schema or database dependency is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         }
       }
@@ -4606,6 +4647,16 @@
           },
           "401": {
             "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Public identity storage is unavailable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9526,7 +9577,8 @@
           "avatar_version",
           "sha256_etag",
           "stable_avatar_url",
-          "avatar_public"
+          "avatar_public",
+          "profile_version"
         ],
         "properties": {
           "avatar_public": {
@@ -9534,6 +9586,11 @@
           },
           "avatar_version": {
             "type": "string"
+          },
+          "profile_version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Committed public profile revision after persisting the avatar, for optimistic concurrency."
           },
           "public_id": {
             "type": "string"
@@ -10083,7 +10140,7 @@
         "type": "object",
         "description": "Authenticated user's full editable public identity configuration (`GET`/`PUT /v1/me/public-profile`).",
         "required": [
-          "public_id",
+          "state",
           "profile_public",
           "avatar_public",
           "has_avatar",
@@ -10091,8 +10148,7 @@
           "visibility",
           "profile_version",
           "username_quarantine_days",
-          "updated_at",
-          "urls"
+          "updated_at"
         ],
         "properties": {
           "avatar_public": {
@@ -10145,13 +10201,26 @@
             "format": "int64"
           },
           "public_id": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/PublicProfileState"
           },
           "updated_at": {
             "type": "string"
           },
           "urls": {
-            "$ref": "#/components/schemas/PublicIdentityUrls"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublicIdentityUrls"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "username": {
             "type": [
@@ -11061,6 +11130,14 @@
             ]
           }
         }
+      },
+      "PublicProfileState": {
+        "type": "string",
+        "description": "Lifecycle state of an authenticated user's optional public identity record.",
+        "enum": [
+          "uninitialized",
+          "initialized"
+        ]
       },
       "PublicProfileVisibility": {
         "type": "object",

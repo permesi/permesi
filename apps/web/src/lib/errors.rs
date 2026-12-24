@@ -48,4 +48,126 @@ impl fmt::Display for AppError {
     }
 }
 
+impl AppError {
+    /// Returns a human-friendly message for personal account surfaces, hiding raw HTTP
+    /// status codes, proxy HTML, and internal server failure details while preserving
+    /// actionable validation feedback from 4xx responses.
+    #[must_use]
+    pub fn friendly_message(&self, fallback: &str) -> String {
+        match self {
+            Self::Http { status: 401, .. } => {
+                "Your session expired. Please sign in again.".to_owned()
+            }
+            Self::Http { status: 403, .. } => {
+                "You do not have permission to perform this action.".to_owned()
+            }
+            Self::Http {
+                status: 429,
+                message,
+                ..
+            } => clean_client_message(message).unwrap_or_else(|| {
+                "Too many attempts. Please wait a moment and try again.".to_owned()
+            }),
+            Self::Http {
+                code: Some(code), ..
+            } if code == "rate_limited" => {
+                "Too many attempts. Please wait a moment and try again.".to_owned()
+            }
+            Self::Http {
+                status: 400..=499,
+                message,
+                ..
+            } => clean_client_message(message).unwrap_or_else(|| fallback.to_owned()),
+            Self::Timeout(_) => {
+                "The request took too long. Check your connection and try again.".to_owned()
+            }
+            Self::Network(_) => {
+                "Unable to reach Permesi right now. Check your connection and try again.".to_owned()
+            }
+            Self::Http { .. } | Self::Config(_) | Self::Parse(_) | Self::Serialization(_) => {
+                fallback.to_owned()
+            }
+        }
+    }
+}
+
+fn clean_client_message(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('<')
+        || trimmed.starts_with('{')
+        || trimmed.eq_ignore_ascii_case("Request failed.")
+        || trimmed.eq_ignore_ascii_case("Internal server error.")
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
 impl std::error::Error for AppError {}
+
+#[cfg(test)]
+mod tests {
+    use super::AppError;
+
+    #[test]
+    fn friendly_message_hides_raw_5xx_and_network_errors_while_keeping_4xx_validation() {
+        let server_err = AppError::Http {
+            status: 500,
+            code: Some("internal_error".to_owned()),
+            message: "Internal server error.".to_owned(),
+        };
+        assert_eq!(
+            server_err.friendly_message("Could not load settings."),
+            "Could not load settings."
+        );
+        assert!(
+            !server_err
+                .friendly_message("Could not load settings.")
+                .contains("500")
+        );
+
+        let validation_err = AppError::Http {
+            status: 409,
+            code: None,
+            message: "That username is unavailable. Choose another handle.".to_owned(),
+        };
+        assert_eq!(
+            validation_err.friendly_message("Could not save."),
+            "That username is unavailable. Choose another handle."
+        );
+
+        let html_err = AppError::Http {
+            status: 400,
+            code: None,
+            message: "<html><body>Bad Request</body></html>".to_owned(),
+        };
+        assert_eq!(
+            html_err.friendly_message("Could not save."),
+            "Could not save."
+        );
+
+        let timeout = AppError::Timeout("aborted".to_owned());
+        assert!(timeout.friendly_message("Fallback").contains("try again"));
+
+        let rename_cooldown = AppError::Http {
+            status: 429,
+            code: Some("rate_limited".to_owned()),
+            message: "You can change your username once every 24 hours.".to_owned(),
+        };
+        assert_eq!(
+            rename_cooldown.friendly_message("Fallback"),
+            "You can change your username once every 24 hours."
+        );
+
+        let generic_rate_limit = AppError::Http {
+            status: 429,
+            code: Some("rate_limited".to_owned()),
+            message: "Request failed.".to_owned(),
+        };
+        assert_eq!(
+            generic_rate_limit.friendly_message("Fallback"),
+            "Too many attempts. Please wait a moment and try again."
+        );
+    }
+}

@@ -82,8 +82,15 @@ pub fn MePage() -> impl IntoView {
                         />
                     }.into_any(),
                     Some(Err(err)) => {
-                        view! { <Alert kind=AlertKind::Error message=err.to_string() /> }
-                            .into_any()
+                        let msg = err.friendly_message(
+                            "We couldn't load your personal information right now. Please try again in a moment.",
+                        );
+                        view! {
+                            <ProfileLoadError
+                                message=msg
+                                on_retry=Callback::new(move |()| profile.refetch())
+                            />
+                        }.into_any()
                     }
                     None => view! { <Spinner /> }.into_any(),
                 }}
@@ -121,6 +128,22 @@ pub fn MePage() -> impl IntoView {
                     <Icon name=IconName::ChevronRight size=icon_size::CONTROL class="text-gray-400 dark:text-gray-500" />
                 </A>
             </nav>
+        </div>
+    }
+}
+
+#[component]
+fn ProfileLoadError(message: String, on_retry: Callback<()>) -> impl IntoView {
+    view! {
+        <div role="alert" class="rounded-lg border border-red-200 bg-white p-5 dark:border-red-900/50 dark:bg-gray-800 space-y-3">
+            <Alert kind=AlertKind::Error message=message />
+            <button
+                type="button"
+                class="cursor-pointer rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-700"
+                on:click=move |_| on_retry.run(())
+            >
+                "Try again"
+            </button>
         </div>
     }
 }
@@ -294,7 +317,9 @@ fn ProfileEditForm(
                 Err(AppError::Http { status: 401, .. }) => {
                     auth.reconcile_session_after_refusal();
                 }
-                Err(err) => error.set(err.to_string()),
+                Err(err) => error.set(err.friendly_message(
+                    "We couldn't save your personal information right now. Please try again in a moment.",
+                )),
             }
         }
     });

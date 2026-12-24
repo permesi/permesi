@@ -132,10 +132,31 @@ pub struct PublicIdentityUrls {
     pub stable_profile_json: String,
 }
 
+/// Lifecycle state of an authenticated user's optional public identity record.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicProfileState {
+    Uninitialized,
+    #[default]
+    Initialized,
+}
+
+impl PublicProfileState {
+    /// Returns `true` when the user already has a persisted public profile row.
+    #[must_use]
+    pub const fn is_initialized(self) -> bool {
+        matches!(self, Self::Initialized)
+    }
+}
+
 /// Authenticated user's editable public identity configuration (`GET`/`PUT /v1/me/public-profile`).
 #[derive(Clone, Debug, Deserialize)]
 pub struct MePublicProfileResponse {
-    pub public_id: String,
+    /// Defaults to `Initialized` so mixed-version deployments reading a legacy API response
+    /// (which always returned a persisted row without `state`) deserialize cleanly.
+    #[serde(default)]
+    pub state: PublicProfileState,
+    pub public_id: Option<String>,
     pub username: Option<String>,
     pub profile_public: bool,
     pub avatar_public: bool,
@@ -152,7 +173,7 @@ pub struct MePublicProfileResponse {
     pub username_quarantine_days: i64,
     pub username_changed_at: Option<String>,
     pub updated_at: String,
-    pub urls: PublicIdentityUrls,
+    pub urls: Option<PublicIdentityUrls>,
 }
 
 /// Request body for `PUT /v1/me/public-profile`.
@@ -187,6 +208,8 @@ pub struct AvatarUploadResponse {
     pub sha256_etag: String,
     pub stable_avatar_url: String,
     pub avatar_public: bool,
+    #[serde(default)]
+    pub profile_version: Option<i64>,
 }
 
 /// Machine-readable public profile returned by `/u/{username}/profile.json` and `/p/{public_id}/profile.json`.
