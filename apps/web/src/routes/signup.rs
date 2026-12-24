@@ -8,7 +8,7 @@
 
 use crate::{
     app_lib::{AppError, config::AppConfig},
-    components::{Alert, AlertKind, AlreadySignedInPanel, Button, Spinner},
+    components::{Alert, AlertKind, AlreadySignedInPanel, BrandWordmark, Button, Spinner},
     features::auth::{
         client,
         opaque::{OpaqueSuite, crypto_rng, identifiers, ksf, normalize_email},
@@ -102,6 +102,9 @@ fn SignupForm() -> impl IntoView {
                                 on:submit=on_submit
                             >
                                 <div class="space-y-2">
+                                    <div class="pb-1">
+                                        <BrandWordmark mark_size=22 color_class="text-slate-900" />
+                                    </div>
                                     <p class="text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-400">
                                         "Create account"
                                     </p>

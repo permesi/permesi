@@ -26,6 +26,48 @@ let memberRole='owner', delayCapabilities=false, failCapabilities=false;
 const orgId='33333333-3333-4333-8333-333333333333';
 const grantId='44444444-4444-4444-8444-444444444444';
 const profileId='a4ce5e44-b738-48dd-8c2e-0eb930aa0c8b';
+const publicId='b5df6f55-c849-49ee-9d3f-1fc041bb1d9c';
+let publicProfile={
+ public_id:publicId,
+ username:null,
+ profile_public:false,
+ avatar_public:false,
+ has_avatar:false,
+ avatar_version:null,
+ headline:null,
+ bio:null,
+ location:null,
+ website_url:null,
+ links:[],
+ visibility:{display_name:'public',avatar:'public',headline:'private',bio:'private',location:'private',website:'private',links:'private'},
+ profile_version:1,
+ username_quarantine_days:90,
+ username_changed_at:null,
+ updated_at:time,
+};
+const buildPublicUrls=(originBase)=>({
+ profile:publicProfile.username?`${originBase}/u/${publicProfile.username}`:null,
+ profile_json:publicProfile.username?`${originBase}/u/${publicProfile.username}/profile.json`:null,
+ vcard:publicProfile.username?`${originBase}/u/${publicProfile.username}/vcard`:null,
+ username_avatar:publicProfile.username?`${originBase}/u/${publicProfile.username}/avatar?s=128`:null,
+ stable_avatar:`${originBase}/a/${publicId}?s=128`,
+ stable_profile_json:`${originBase}/p/${publicId}/profile.json`,
+});
+const buildPublicDto=(originBase)=>({
+ version:'1',
+ public_id:publicId,
+ username:publicProfile.username,
+ profile_url:`${originBase}/u/${publicProfile.username}`,
+ display_name:publicProfile.visibility.display_name==='public'?(profileDisplayName??'Fixture User'):null,
+ avatar_url:(publicProfile.avatar_public&&publicProfile.visibility.avatar==='public')?`${originBase}/a/${publicId}?s=256`:null,
+ headline:publicProfile.visibility.headline==='public'?publicProfile.headline:null,
+ bio:publicProfile.visibility.bio==='public'?publicProfile.bio:null,
+ location:publicProfile.visibility.location==='public'?publicProfile.location:null,
+ website:publicProfile.visibility.website==='public'?publicProfile.website_url:null,
+ links:publicProfile.visibility.links==='public'?publicProfile.links:[],
+ updated_at:publicProfile.updated_at,
+});
+const fallbackAvatarSvg='<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="64" fill="#0f172a"/><text x="64" y="76" text-anchor="middle" fill="#ffffff" font-size="48" font-family="sans-serif">N</text></svg>';
 let sessionIsOperator=false;let infraStatus=200;const infraAuthorization=[];
 let unavailableMetadataPath=null, unavailableMetadataStatus=503;
 let lastLogin=time, loginTrackingComplete=true;
@@ -53,9 +95,12 @@ const server=http.createServer(async(req,res)=>{
  try {
  const url=new URL(req.url,'http://localhost');
  const p=url.pathname;
- let body=''; for await(const chunk of req)body+=chunk;
- let input=body?JSON.parse(body):null;
+ const chunks=[]; for await(const chunk of req)chunks.push(chunk);
+ const rawBody=Buffer.concat(chunks);
+ const contentType=String(req.headers['content-type']??'');
+ let input=(rawBody.length && !contentType.startsWith('image/'))?JSON.parse(rawBody.toString('utf8')):null;
  const send=(status,value)=>{res.writeHead(status,{'Content-Type':typeof value==='string'?'text/plain':'application/json'});res.end(value===undefined?'':typeof value==='string'?value:JSON.stringify(value));};
+ const reqOrigin=`http://${req.headers.host??'127.0.0.1'}`;
  if(p.startsWith('/v1/')) {
   requests.push({method:req.method,path:p,input});
   if(mutationForbidden && req.method!=='GET')return send(404,'');
@@ -96,6 +141,56 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/v1/me/webauthn/register/options'||p==='/v1/auth/opaque/reauth/start')return send(401,'Fixture password proof rejected.');
   if(p==='/v1/me/oauth/grants'&&req.method==='GET')return send(200,{grants:savedGrants,next_cursor:null});
   if(p===`/v1/me/oauth/grants/${grantId}`&&req.method==='DELETE'){savedGrants=[];return send(204);}
+  if(p==='/v1/me/public-profile'&&req.method==='GET'){
+   return send(200,{...publicProfile,display_name:profileDisplayName,urls:buildPublicUrls(reqOrigin)});
+  }
+  if(p==='/v1/me/public-profile'&&req.method==='PUT'){
+   if(input.expected_version!==undefined&&input.expected_version!==publicProfile.profile_version){
+    return send(409,'Your public profile changed in another tab or session. Reload before saving.');
+   }
+   const nextHandle=input.username?input.username.trim().toLowerCase():null;
+   if(nextHandle==='admin')return send(400,'That username is reserved.');
+   if(input.profile_public&&!nextHandle)return send(400,'Claim a public username before enabling your public profile.');
+   publicProfile={
+    ...publicProfile,
+    username:nextHandle,
+    profile_public:Boolean(input.profile_public),
+    avatar_public:Boolean(input.avatar_public),
+    headline:input.headline??null,
+    bio:input.bio??null,
+    location:input.location??null,
+    website_url:input.website_url??null,
+    links:Array.isArray(input.links)?input.links:[],
+    visibility:input.visibility??publicProfile.visibility,
+    profile_version:publicProfile.profile_version+1,
+    updated_at:time,
+   };
+   return send(200,{...publicProfile,display_name:profileDisplayName,urls:buildPublicUrls(reqOrigin)});
+  }
+  if(p==='/v1/me/public-profile/username-available'&&req.method==='GET'){
+   const raw=(url.searchParams.get('username')??'').trim().toLowerCase();
+   if(raw==='admin')return send(200,{normalized:null,available:false,reason:'That username is reserved.'});
+   if(!/^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/.test(raw))return send(200,{normalized:null,available:false,reason:'Username must be 3 to 32 lowercase letters, digits, or hyphens.'});
+   return send(200,{normalized:raw,available:true,reason:null});
+  }
+  if(p==='/v1/me/avatar'&&req.method==='GET'){
+   if(!publicProfile.has_avatar)return send(404,'');
+   res.writeHead(200,{'Content-Type':'image/svg+xml; charset=utf-8','Cache-Control':'no-store'});
+   return res.end(fallbackAvatarSvg);
+  }
+  if(p==='/v1/me/avatar'&&req.method==='PUT'){
+   publicProfile.has_avatar=true;
+   publicProfile.avatar_version='c6ef7f66-d950-40ff-ae40-2fd152cc2e0d';
+   publicProfile.profile_version+=1;
+   return send(200,{public_id:publicId,avatar_version:publicProfile.avatar_version,sha256_etag:'0'.repeat(64),stable_avatar_url:`${reqOrigin}/a/${publicId}?s=256`,avatar_public:publicProfile.avatar_public});
+  }
+  if(p==='/v1/me/avatar'&&req.method==='DELETE'){
+   publicProfile.has_avatar=false;
+   publicProfile.avatar_version=null;
+   publicProfile.avatar_public=false;
+   publicProfile.profile_version+=1;
+   return send(204);
+  }
   if(p==='/v1/orgs/crono/capabilities'){if(delayCapabilities)await new Promise(resolve=>setTimeout(resolve,650));if(failCapabilities)return send(503,{error:{code:'unavailable',message:'Capability lookup unavailable.'}});return send(organizationActive?200:404,organizationActive?{organization_id:orgId,can_manage_resources:['owner','admin'].includes(memberRole),can_delete_organization:memberRole==='owner'}:undefined);}
   if(p==='/v1/orgs')return send(200,organizationActive?[{id:orgId,slug:'crono',name:'Crono',created_at:time}]:[]);
   if(p==='/v1/orgs/crono/projects')return send(200,projectActive?[{id:'project',slug:'jobs',name:'Jobs',created_at:time}]:[]);
@@ -174,6 +269,18 @@ const server=http.createServer(async(req,res)=>{
  }
  if(p==='/config.js'){res.writeHead(200,{'Content-Type':'application/javascript'});return res.end(`window.PERMESI_CONFIG={api_base_url:location.origin,token_base_url:location.origin,client_id:'00000000-0000-0000-0000-000000000000',opaque_server_id:'auth.permesi.dev'};`);}
  if(p==='/token')return send(200,{token:'fixture-admission'});
+ if(/^\/u\/[^/]+\/profile\.json$/.test(p)){
+  const handle=decodeURIComponent(p.slice(3,p.length-'/profile.json'.length)).toLowerCase();
+  return (publicProfile.profile_public&&publicProfile.username===handle)?send(200,buildPublicDto(reqOrigin)):send(404,'');
+ }
+ if(/^\/p\/[^/]+\/profile\.json$/.test(p)){
+  const pid=decodeURIComponent(p.slice(3,p.length-'/profile.json'.length));
+  return (publicProfile.profile_public&&publicProfile.username&&pid===publicId)?send(200,buildPublicDto(reqOrigin)):send(404,'');
+ }
+ if(/^\/u\/[^/]+\/avatar$/.test(p)||/^\/a\/[^/]+(\/avatar)?$/.test(p)){
+  res.writeHead(200,{'Content-Type':'image/svg+xml; charset=utf-8','Cache-Control':'public, max-age=300, stale-while-revalidate=60'});
+  return res.end(fallbackAvatarSvg);
+ }
  const target=path.join(root,p==='/'?'index.html':p);
  const file=fs.existsSync(target)&&fs.statSync(target).isFile()?target:path.join(root,'index.html');
  res.writeHead(200,{'Content-Type':file.endsWith('.wasm')?'application/wasm':file.endsWith('.js')?'application/javascript':file.endsWith('.css')?'text/css':file.endsWith('.svg')?'image/svg+xml':'text/html'});
@@ -276,6 +383,53 @@ try {
  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  await click('Data & privacy');await wait("document.body.innerText.includes('Private to you') && document.body.innerText.includes('Shared with apps') && document.body.innerText.includes('Public profile')");
  assert.deepEqual(await evaluate("[...document.querySelectorAll('article h3')].map(e=>e.textContent.trim())"),['Private to you','Shared with apps','Public profile'],'Privacy tier cards must use semantic h3 headings');
+ // Canonical open-door brand mark SVG must be present in the shared header and public logo asset.
+ assert(await evaluate("Boolean(document.querySelector('header svg path[d*=\"M13 4.562v16.157\"]'))"),'Header must render the canonical open-door Permesi brand mark');
+ assert(fs.readFileSync(path.join(root,'logo.svg'),'utf8').includes('M13 4.562v16.157'),'Static logo.svg must preserve the exact canonical open-door SVG geometry');
+ // Public profile & universal avatar management experience.
+ await click('Public profile');await wait("document.body.innerText.includes('Publication controls') && document.getElementById('public-username')");
+ assert(!await evaluate("document.getElementById('toggle-profile-public').checked"),'Public profile must be private by default');
+ assert(!await evaluate("document.getElementById('toggle-avatar-public').checked"),'Universal avatar must be private by default');
+ await fill('public-username','admin');
+ await click('Check availability');await wait("document.body.innerText.includes('That username is reserved.')");
+ await fill('public-username','nico');
+ await click('Check availability');await wait("document.body.innerText.includes('@nico is available.')");
+ await evaluate("document.getElementById('toggle-profile-public').click();document.getElementById('toggle-avatar-public').click();");
+ await fill('public-headline','Open-source identity engineer');
+ await fill('public-bio','Private bio that stays hidden');
+ await fill('public-website','https://nico.example');
+ await fill('new-link-label','GitHub');await fill('new-link-url','https://github.com/nico');
+ await click('+ Add');
+ await evaluate("document.getElementById('vis-headline').click();document.getElementById('vis-website').click();document.getElementById('vis-links').click();");
+ await wait("document.body.innerText.includes('Unsaved changes') && document.body.innerText.includes('Open-source identity engineer')");
+ await click('Save public settings');await wait(`document.body.innerText.includes('Public profile settings saved.') && document.body.textContent.includes('/u/nico') && document.body.textContent.includes('/a/${publicId}')`);
+ {
+  const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
+  workspace.writeScreenshot('permesi-public-profile-settings-desktop.png',Buffer.from(shot.data,'base64'));
+  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});await delay(150);
+  assert(await evaluate('document.documentElement.scrollWidth <= 390'),'Public profile settings must fit 390px mobile viewport');
+  const mshot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
+  workspace.writeScreenshot('permesi-public-profile-settings-mobile.png',Buffer.from(mshot.data,'base64'));
+  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
+ }
+ // Public identity card renders published fields without exposing private email or unpublished bio.
+ await goto('/u/nico');await wait("document.body.innerText.includes('@nico') && document.body.innerText.includes('Open-source identity engineer') && document.body.innerText.includes('GitHub')");
+ assert(!await evaluate("document.querySelector('main').innerText.includes('ui@example.test')"),'Public identity page must never expose private account email');
+ assert(!await evaluate("document.querySelector('main').innerText.includes('Private bio that stays hidden')"),'Public identity page must omit attributes marked private');
+ assert(await evaluate("Boolean(document.querySelector('svg path[d*=\"M13 4.562v16.157\"]'))"),'Public identity page must display canonical open-door brand mark');
+ {
+  const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
+  workspace.writeScreenshot('permesi-public-profile-card-desktop.png',Buffer.from(shot.data,'base64'));
+  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});await delay(150);
+  assert(await evaluate('document.documentElement.scrollWidth <= 390'),'Public identity card must fit 390px mobile viewport');
+  const mshot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
+  workspace.writeScreenshot('permesi-public-profile-card-mobile.png',Buffer.from(mshot.data,'base64'));
+  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
+ }
+ // Nonexistent/private handle renders clean empty state.
+ await goto('/u/nobody');await wait("document.body.innerText.includes('Public profile not found')");
+ // Reset fixture public profile back to private before continuing remaining account tests.
+ publicProfile={...publicProfile,username:null,profile_public:false,avatar_public:false,headline:null,bio:null,website_url:null,links:[]};
  // Direct load of /account/profile must mark exactly one current page in desktop sidebar and mobile menu.
  await goto('/account/profile');await wait("document.body.innerText.includes('Basic info')");
  assert.equal(await evaluate("document.querySelectorAll('aside a[aria-current=\"page\"]').length"),1,'Direct load of /account/profile must mark only one desktop sidebar link current');

@@ -13,6 +13,7 @@ mod not_found;
 mod oauth;
 mod orgs;
 mod password_reset;
+mod public_profile;
 mod signup;
 mod users;
 mod verify_email;
@@ -22,19 +23,22 @@ pub(crate) use admin_claim::AdminClaimPage;
 pub(crate) use dashboard::DashboardPage;
 pub(crate) use health::HealthPage;
 pub(crate) use login::LoginPage;
-pub(crate) use me::{ConnectedAppsPage, DataPrivacyPage, MePage, MeSecurityPage};
+pub(crate) use me::{
+    ConnectedAppsPage, DataPrivacyPage, MePage, MeSecurityPage, PublicProfileSettingsPage,
+};
 pub(crate) use mfa::{MfaChallengePage, MfaSetupPage};
 pub(crate) use not_found::{NotFoundContent, NotFoundPage};
 use oauth::{ClientDetailPage, ClientsPage, OAuthOverviewPage, ScopesPage};
 use orgs::application::{ApplicationLayout, ApplicationOverviewPage, EnvironmentDetailPage};
 pub(crate) use orgs::{OrgDetailPage, OrgsListPage, ProjectDetailPage};
 pub(crate) use password_reset::{ForgotPasswordPage, ResetPasswordPage};
+pub(crate) use public_profile::{PublicProfileByIdPage, PublicProfileByUsernamePage};
 pub(crate) use signup::SignUpPage;
 pub(crate) use users::{UserDetailPage, UsersListPage};
 pub(crate) use verify_email::VerifyEmailPage;
 
 use crate::components::{
-    Icon, IconName, icon_size,
+    BRAND_TAGLINE, BrandMark, SignInButtonTone, SignInWithPermesiButton,
     layout::{AdminLayout, AuthLayout, PublicLayout},
 };
 use leptos::prelude::*;
@@ -57,6 +61,7 @@ pub mod paths {
     // Personal account routes (primary user-facing experience)
     pub const ACCOUNT: &str = "/account";
     pub const ACCOUNT_PROFILE: &str = "/account/profile";
+    pub const ACCOUNT_PUBLIC: &str = "/account/public";
     pub const ACCOUNT_SECURITY: &str = "/account/security";
     pub const ACCOUNT_APPS: &str = "/account/apps";
     pub const ACCOUNT_PRIVACY: &str = "/account/privacy";
@@ -105,12 +110,15 @@ pub fn AppRoutes() -> impl IntoView {
                 <Route path=path!("verify-email") view=VerifyEmailPage />
                 <Route path=path!("forgot-password") view=ForgotPasswordPage />
                 <Route path=path!("reset-password") view=ResetPasswordPage />
+                <Route path=path!("u/:username") view=PublicProfileByUsernamePage />
+                <Route path=path!("p/:public_id") view=PublicProfileByIdPage />
             </ParentRoute>
 
             // Personal account routes (default authenticated experience)
             <ParentRoute path=path!("account") view=|| view! { <AuthLayout/> }>
                 <Route path=path!("") view=DashboardPage />
                 <Route path=path!("profile") view=MePage />
+                <Route path=path!("public") view=PublicProfileSettingsPage />
                 <Route path=path!("security") view=MeSecurityPage />
                 <Route path=path!("apps") view=ConnectedAppsPage />
                 <Route path=path!("privacy") view=DataPrivacyPage />
@@ -206,34 +214,33 @@ fn WelcomePage() -> impl IntoView {
 
     view! {
         <div class="flex flex-col items-center justify-center py-20 text-center px-6">
-            <div class="mx-auto flex w-full max-w-[28rem] items-center justify-center mb-6">
-                <div class="flex items-center">
-                    <img src="/logo.svg" alt="Permesi logo" class="h-20 w-20 -ml-6 mr-2 dark:invert" />
-                    <h1 class="text-5xl font-space-mono font-normal text-gray-900 dark:text-white tracking-[0.25em]">
+            <div class="mx-auto flex w-full max-w-[28rem] items-center justify-center mb-4">
+                <div class="flex items-center gap-4 text-gray-900 dark:text-white">
+                    <BrandMark size=64 />
+                    <h1 class="text-5xl font-space-mono font-normal tracking-[0.22em]">
                         "Permesi"
                     </h1>
                 </div>
             </div>
-            <p class="text-base text-gray-600 dark:text-gray-400 mb-8 max-w-md">
-                "Your digital identity, under your control. Sign in safely across apps and manage what you share."
+            <p class="text-lg font-medium text-gray-900 dark:text-white mb-2">
+                {BRAND_TAGLINE}
             </p>
-            <div class="mx-auto flex w-full max-w-sm flex-row gap-3 justify-center">
-                <A
-                    href={paths::LOGIN}
-                    {..}
-                    class="w-full px-4 py-2.5 bg-blue-600 text-white text-sm font-semibold rounded-xl hover:bg-blue-700 transition-all flex items-center justify-center gap-2 shadow-sm active:scale-95 whitespace-nowrap"
-                >
-                    <Icon name=IconName::SignIn size=icon_size::CONTROL />
-                    "Sign In"
-                </A>
-                <A
-                    href={paths::SIGNUP}
-                    {..}
-                    class="w-full px-4 py-2.5 bg-gray-100 text-gray-900 text-sm font-semibold rounded-xl hover:bg-gray-200 dark:bg-gray-800 dark:text-white dark:hover:bg-gray-700 transition-all flex items-center justify-center gap-2 shadow-sm active:scale-95 whitespace-nowrap"
-                >
-                    <Icon name=IconName::SignUp size=icon_size::CONTROL />
-                    "Create account"
-                </A>
+            <p class="text-sm text-gray-600 dark:text-gray-400 mb-8 max-w-md">
+                "Own your digital identity with optional public profiles, universal avatars, and privacy-first Sign in with Permesi."
+            </p>
+            <div class="mx-auto flex w-full max-w-sm flex-col gap-3 sm:flex-row justify-center">
+                <SignInWithPermesiButton
+                    tone=SignInButtonTone::Dark
+                    label="Sign in with Permesi"
+                    href=paths::LOGIN.to_owned()
+                    class="w-full"
+                />
+                <SignInWithPermesiButton
+                    tone=SignInButtonTone::Light
+                    label="Create account"
+                    href=paths::SIGNUP.to_owned()
+                    class="w-full"
+                />
             </div>
 
         </div>

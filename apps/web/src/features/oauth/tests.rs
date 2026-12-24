@@ -834,3 +834,168 @@ fn me_update_and_session_summary_dtos_match_openapi_contracts()
     }
     Ok(())
 }
+
+#[test]
+fn public_identity_update_request_matches_openapi() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::me_types::{
+        FieldVisibility, MePublicProfileUpdateRequest, PublicProfileLink, PublicProfileVisibility,
+    };
+
+    let openapi: Value =
+        serde_json::from_str(include_str!("../../../../../docs/openapi/permesi.json"))?;
+    let update_req = MePublicProfileUpdateRequest {
+        username: Some("nico".to_owned()),
+        profile_public: true,
+        avatar_public: true,
+        headline: Some("Identity engineer".to_owned()),
+        bio: Some("Building open-source identity.".to_owned()),
+        location: Some("Madrid".to_owned()),
+        website_url: Some("https://example.com".to_owned()),
+        links: vec![PublicProfileLink {
+            label: "GitHub".to_owned(),
+            url: "https://github.com/nico".to_owned(),
+        }],
+        visibility: PublicProfileVisibility {
+            display_name: FieldVisibility::Public,
+            avatar: FieldVisibility::Public,
+            headline: FieldVisibility::Public,
+            bio: FieldVisibility::Private,
+            location: FieldVisibility::Private,
+            website: FieldVisibility::Public,
+            links: FieldVisibility::Public,
+        },
+        expected_version: Some(1),
+    };
+    let update_json = serde_json::to_value(&update_req)?;
+    let update_schema = openapi
+        .pointer("/components/schemas/MePublicProfileUpdateRequest")
+        .ok_or("Missing MePublicProfileUpdateRequest schema")?;
+    for key in update_schema
+        .get("required")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        assert!(
+            update_json.get(key).is_some(),
+            "Missing required MePublicProfileUpdateRequest field: {key}"
+        );
+    }
+    let update_props = update_schema
+        .get("properties")
+        .ok_or("Missing MePublicProfileUpdateRequest properties")?;
+    for key in update_json
+        .as_object()
+        .ok_or("Invalid MePublicProfileUpdateRequest JSON")?
+        .keys()
+    {
+        assert!(
+            update_props.get(key).is_some(),
+            "Unknown MePublicProfileUpdateRequest field: {key}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn public_identity_response_dtos_match_openapi() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::me_types::{
+        AvatarUploadResponse, MePublicProfileResponse, PublicProfileResponse,
+        UsernameAvailabilityResponse,
+    };
+
+    let openapi: Value =
+        serde_json::from_str(include_str!("../../../../../docs/openapi/permesi.json"))?;
+
+    let me_public_json = json!({
+        "public_id": "11111111-2222-4333-8444-555555555555",
+        "username": "nico",
+        "profile_public": true,
+        "avatar_public": true,
+        "has_avatar": true,
+        "avatar_version": "66666666-7777-4888-8999-aaaaaaaaaaaa",
+        "display_name": "Nico",
+        "headline": "Identity engineer",
+        "bio": null,
+        "location": null,
+        "website_url": "https://example.com",
+        "links": [{"label": "GitHub", "url": "https://github.com/nico"}],
+        "visibility": {
+            "display_name": "public",
+            "avatar": "public",
+            "headline": "public",
+            "bio": "private",
+            "location": "private",
+            "website": "public",
+            "links": "public"
+        },
+        "profile_version": 2,
+        "username_quarantine_days": 90,
+        "username_changed_at": "2026-10-05T07:04:00Z",
+        "updated_at": "2026-10-05T07:04:00Z",
+        "urls": {
+            "profile": "https://permesi.com/u/nico",
+            "profile_json": "https://permesi.com/u/nico/profile.json",
+            "vcard": "https://permesi.com/u/nico/vcard",
+            "username_avatar": "https://permesi.com/u/nico/avatar?s=128",
+            "stable_avatar": "https://permesi.com/a/11111111-2222-4333-8444-555555555555?s=128",
+            "stable_profile_json": "https://permesi.com/p/11111111-2222-4333-8444-555555555555/profile.json"
+        }
+    });
+    let me_public: MePublicProfileResponse = serde_json::from_value(me_public_json.clone())?;
+    assert_eq!(me_public.username.as_deref(), Some("nico"));
+    assert!(me_public.visibility.display_name.is_public());
+    assert!(!me_public.visibility.bio.is_public());
+
+    let public_json = json!({
+        "version": "1",
+        "public_id": "11111111-2222-4333-8444-555555555555",
+        "username": "nico",
+        "profile_url": "https://permesi.com/u/nico",
+        "display_name": "Nico",
+        "avatar_url": "https://permesi.com/a/11111111-2222-4333-8444-555555555555?s=256",
+        "headline": "Identity engineer",
+        "bio": null,
+        "location": null,
+        "website": "https://example.com",
+        "links": [{"label": "GitHub", "url": "https://github.com/nico"}],
+        "updated_at": "2026-10-05T07:04:00Z"
+    });
+    let public: PublicProfileResponse = serde_json::from_value(public_json.clone())?;
+    assert_eq!(public.version, "1");
+    assert_eq!(public.username, "nico");
+
+    let avail_json = json!({"normalized": "nico", "available": true, "reason": null});
+    let avail: UsernameAvailabilityResponse = serde_json::from_value(avail_json.clone())?;
+    assert!(avail.available);
+
+    let upload_json = json!({
+        "public_id": "11111111-2222-4333-8444-555555555555",
+        "avatar_version": "66666666-7777-4888-8999-aaaaaaaaaaaa",
+        "sha256_etag": "0000000000000000000000000000000000000000000000000000000000000000",
+        "stable_avatar_url": "https://permesi.com/a/11111111-2222-4333-8444-555555555555?s=256",
+        "avatar_public": true
+    });
+    let upload: AvatarUploadResponse = serde_json::from_value(upload_json.clone())?;
+    assert!(upload.avatar_public);
+
+    for (schema_name, sample) in [
+        ("MePublicProfileResponse", &me_public_json),
+        ("PublicProfileResponse", &public_json),
+        ("UsernameAvailabilityResponse", &avail_json),
+        ("AvatarUploadResponse", &upload_json),
+    ] {
+        let required = openapi
+            .pointer(&format!("/components/schemas/{schema_name}/required"))
+            .and_then(Value::as_array)
+            .ok_or("Missing required list on schema")?;
+        for key in required.iter().filter_map(Value::as_str) {
+            assert!(
+                sample.get(key).is_some(),
+                "Missing required {schema_name} field: {key}"
+            );
+        }
+    }
+    Ok(())
+}

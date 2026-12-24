@@ -3,7 +3,7 @@
 //! Navigation remains client-side; backend routes must enforce access control.
 
 use crate::app_lib::theme;
-use crate::components::{Icon, IconName, icon_size, layout::Sidebar};
+use crate::components::{BrandMark, Icon, IconName, icon_size, layout::Sidebar};
 use crate::features::{
     auth::{client, state::use_auth},
     navigation::{PersonalSection, header_breadcrumbs},
@@ -132,7 +132,7 @@ fn HeaderBrand(set_menu_open: WriteSignal<bool>) -> impl IntoView {
                                 on:click=move |_| set_menu_open.set(false)
                             >
                                 <span class="inline-flex shrink-0 items-center gap-1.5 font-semibold whitespace-nowrap text-gray-900 group-hover:text-blue-700 dark:text-white dark:group-hover:text-blue-300">
-                                    <img src="/logo.svg" class="size-7 dark:invert" alt="" />
+                                    <BrandMark size=24 />
                                     "Permesi"
                                 </span>
                                 <Show when=move || is_full_session.get()>
@@ -271,6 +271,7 @@ fn MobileMenuLinks(set_menu_open: WriteSignal<bool>) -> impl IntoView {
             <p class="px-2 pt-1 text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">"Personal Account"</p>
             <MobilePersonalLink section=PersonalSection::Overview href=paths::ACCOUNT icon=IconName::Home label="Overview" set_menu_open=set_menu_open />
             <MobilePersonalLink section=PersonalSection::PersonalInfo href=paths::ACCOUNT_PROFILE icon=IconName::Identity label="Personal info" set_menu_open=set_menu_open />
+            <MobilePersonalLink section=PersonalSection::PublicProfile href=paths::ACCOUNT_PUBLIC icon=IconName::Globe label="Public profile" set_menu_open=set_menu_open />
             <MobilePersonalLink section=PersonalSection::Security href=paths::ACCOUNT_SECURITY icon=IconName::Security label="Security" set_menu_open=set_menu_open />
             <MobilePersonalLink section=PersonalSection::ConnectedApps href=paths::ACCOUNT_APPS icon=IconName::ConnectedApps label="Connected apps" set_menu_open=set_menu_open />
             <MobilePersonalLink section=PersonalSection::DataPrivacy href=paths::ACCOUNT_PRIVACY icon=IconName::Shield label="Data & privacy" set_menu_open=set_menu_open />

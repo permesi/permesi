@@ -11,7 +11,7 @@ use crate::{
         auth::state::use_auth,
         me::{
             client,
-            types::{SavedGrantPage, SessionSummary},
+            types::{MePublicProfileResponse, SavedGrantPage, SessionSummary},
         },
     },
     routes::{oauth::common::LINK, paths},
@@ -35,6 +35,12 @@ pub fn DataPrivacyPage() -> impl IntoView {
             auth.reconcile_if_unauthorized(&result);
             result
         });
+    let public_profile: LocalResource<Result<MePublicProfileResponse, AppError>> =
+        LocalResource::new(move || async move {
+            let result = client::fetch_public_profile_settings().await;
+            auth.reconcile_if_unauthorized(&result);
+            result
+        });
 
     view! {
         <div class="space-y-6">
@@ -47,7 +53,7 @@ pub fn DataPrivacyPage() -> impl IntoView {
                 </p>
             </header>
 
-            <VisibilityTiersSection grants=grants sessions=sessions />
+            <VisibilityTiersSection grants=grants sessions=sessions public_profile=public_profile />
 
             <section
                 aria-labelledby="identity-ownership-heading"
@@ -74,6 +80,7 @@ pub fn DataPrivacyPage() -> impl IntoView {
 fn VisibilityTiersSection(
     grants: LocalResource<Result<SavedGrantPage, AppError>>,
     sessions: LocalResource<Result<Vec<SessionSummary>, AppError>>,
+    public_profile: LocalResource<Result<MePublicProfileResponse, AppError>>,
 ) -> impl IntoView {
     let sessions_note = Signal::derive(move || match sessions.get() {
         Some(Ok(list)) if list.len() == 1 => "1 active sign-in session.".to_owned(),
@@ -145,14 +152,44 @@ fn VisibilityTiersSection(
                                 <Icon name=IconName::Globe size=icon_size::CARD class="text-gray-500 dark:text-gray-400" />
                                 "Public profile"
                             </h3>
-                            <StatusBadge tone=StatusTone::Neutral label="Off" />
+                            {move || match public_profile.get() {
+                                Some(Ok(p)) if p.profile_public => view! {
+                                    <StatusBadge tone=StatusTone::Positive label="Published" />
+                                }.into_any(),
+                                Some(Ok(p)) if p.avatar_public => view! {
+                                    <StatusBadge tone=StatusTone::Neutral label="Avatar only" />
+                                }.into_any(),
+                                Some(Ok(_)) => view! {
+                                    <StatusBadge tone=StatusTone::Neutral label="Off" />
+                                }.into_any(),
+                                Some(Err(_)) => view! {
+                                    <StatusBadge tone=StatusTone::Warning label="Status unavailable" />
+                                }.into_any(),
+                                None => view! {
+                                    <StatusBadge tone=StatusTone::Neutral label="Checking…" />
+                                }.into_any(),
+                            }}
                         </div>
                         <p class="text-sm text-gray-600 dark:text-gray-300">
-                            "No public profile page exists and none of your personal information is published publicly."
+                            "Nothing is published unless you explicitly turn on your public profile or universal avatar. You choose each attribute individually and can disable publication at any time."
                         </p>
                         <p class="text-xs text-gray-500 dark:text-gray-400">
-                            "Opt-in public profiles with per-attribute controls are not yet available."
+                            {move || match public_profile.get() {
+                                Some(Ok(p)) if p.profile_public => {
+                                    let handle = p.username.unwrap_or_default();
+                                    format!("Public profile is active at /u/{handle}.")
+                                }
+                                Some(Ok(p)) if p.avatar_public => {
+                                    "Your public profile page is off, while your universal avatar is published.".to_owned()
+                                }
+                                Some(Ok(_)) => "Your public profile and universal avatar are currently off.".to_owned(),
+                                Some(Err(_)) => "Could not confirm your public profile status right now. Open Public profile to check.".to_owned(),
+                                None => "Checking your current public profile status…".to_owned(),
+                            }}
                         </p>
+                    </div>
+                    <div class="mt-4 text-sm">
+                        <A href=paths::ACCOUNT_PUBLIC attr:class=LINK>"Manage public profile →"</A>
                     </div>
                 </article>
             </div>

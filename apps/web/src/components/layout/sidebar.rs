@@ -85,6 +85,7 @@ fn PersonalAccountNav(is_operator: Signal<bool>) -> impl IntoView {
                 <div class="mt-2 space-y-1">
                     <PersonalLink section=PersonalSection::Overview href=paths::ACCOUNT icon=IconName::Home label="Overview" />
                     <PersonalLink section=PersonalSection::PersonalInfo href=paths::ACCOUNT_PROFILE icon=IconName::Identity label="Personal info" />
+                    <PersonalLink section=PersonalSection::PublicProfile href=paths::ACCOUNT_PUBLIC icon=IconName::Globe label="Public profile" />
                     <PersonalLink section=PersonalSection::Security href=paths::ACCOUNT_SECURITY icon=IconName::Security label="Security" />
                     <PersonalLink section=PersonalSection::ConnectedApps href=paths::ACCOUNT_APPS icon=IconName::ConnectedApps label="Connected apps" />
                     <PersonalLink section=PersonalSection::DataPrivacy href=paths::ACCOUNT_PRIVACY icon=IconName::Shield label="Data & privacy" />

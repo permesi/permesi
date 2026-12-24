@@ -12,7 +12,7 @@ use crate::{
         auth::state::use_auth,
         me::{
             client,
-            types::{MeProfile, SavedGrantPage, SessionSummary},
+            types::{MeProfile, MePublicProfileResponse, SavedGrantPage, SessionSummary},
         },
     },
     routes::paths,
@@ -41,6 +41,12 @@ pub fn DashboardPage() -> impl IntoView {
     let sessions: LocalResource<Result<Vec<SessionSummary>, AppError>> =
         LocalResource::new(move || async move {
             let result = client::list_sessions().await;
+            auth.reconcile_if_unauthorized(&result);
+            result
+        });
+    let public_profile: LocalResource<Result<MePublicProfileResponse, AppError>> =
+        LocalResource::new(move || async move {
+            let result = client::fetch_public_profile_settings().await;
             auth.reconcile_if_unauthorized(&result);
             result
         });
@@ -91,9 +97,10 @@ pub fn DashboardPage() -> impl IntoView {
 
             <section aria-label="Account sections" class="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <PersonalInfoCard profile=profile />
+                <PublicProfileSummaryCard public_profile=public_profile />
                 <SecuritySummaryCard profile=profile sessions=sessions />
                 <ConnectedAppsCard grants=grants />
-                <PrivacySummaryCard grants=grants />
+                <PrivacySummaryCard grants=grants public_profile=public_profile />
             </section>
 
             <DeveloperEntryCard is_operator=auth.is_operator />
@@ -214,22 +221,81 @@ fn ConnectedAppsCard(grants: LocalResource<Result<SavedGrantPage, AppError>>) ->
     }
 }
 
+/// Summarizes optional public profile and universal avatar status.
+#[component]
+fn PublicProfileSummaryCard(
+    public_profile: LocalResource<Result<MePublicProfileResponse, AppError>>,
+) -> impl IntoView {
+    view! {
+        <A href=paths::ACCOUNT_PUBLIC attr:class=CARD_LINK>
+            <div class="min-w-0">
+                <EntityHeader icon=IconName::Globe navigable=true>"Public profile"</EntityHeader>
+                <div class="mt-3 flex flex-wrap items-center gap-2">
+                    {move || match public_profile.get() {
+                        Some(Ok(p)) if p.profile_public => view! {
+                            <StatusBadge tone=StatusTone::Positive label="Published" />
+                        }.into_any(),
+                        Some(Ok(p)) if p.avatar_public => view! {
+                            <StatusBadge tone=StatusTone::Neutral label="Avatar published" />
+                        }.into_any(),
+                        Some(Ok(_)) => view! {
+                            <StatusBadge tone=StatusTone::Neutral label="Private" />
+                        }.into_any(),
+                        _ => ().into_any(),
+                    }}
+                </div>
+                <p class="mt-2 break-words text-sm text-gray-600 dark:text-gray-300">
+                    {move || match public_profile.get() {
+                        Some(Ok(p)) if p.profile_public => {
+                            let handle = p.username.unwrap_or_default();
+                            format!("Your public identity card is live at /u/{handle}.")
+                        }
+                        Some(Ok(p)) if p.avatar_public => {
+                            "Your universal avatar is published while your profile page stays private.".to_owned()
+                        }
+                        Some(Ok(_)) => {
+                            "Optional public profile card and universal avatar for the web. Off by default.".to_owned()
+                        }
+                        Some(Err(_)) => "Claim a public username, upload a universal avatar, and choose what you publish.".to_owned(),
+                        None => "Checking public profile settings…".to_owned(),
+                    }}
+                </p>
+            </div>
+            <p class="mt-4 text-xs font-medium text-blue-600 dark:text-blue-400">
+                "Manage public profile & avatar →"
+            </p>
+        </A>
+    }
+}
+
 /// Summarizes default privacy posture and links to Data & privacy.
 #[component]
-fn PrivacySummaryCard(grants: LocalResource<Result<SavedGrantPage, AppError>>) -> impl IntoView {
+fn PrivacySummaryCard(
+    grants: LocalResource<Result<SavedGrantPage, AppError>>,
+    public_profile: LocalResource<Result<MePublicProfileResponse, AppError>>,
+) -> impl IntoView {
     view! {
         <A href=paths::ACCOUNT_PRIVACY attr:class=CARD_LINK>
             <div>
                 <EntityHeader icon=IconName::Shield navigable=true>"Data & privacy"</EntityHeader>
                 <p class="mt-3 text-sm text-gray-600 dark:text-gray-300">
-                    {move || match grants.get() {
-                        Some(Ok(page)) if page.grants.is_empty() => {
-                            "No saved app connections right now. Public profile is off.".to_owned()
+                    {move || {
+                        let public_note = match public_profile.get() {
+                            Some(Ok(p)) if p.profile_public => "Public profile is on.",
+                            Some(Ok(p)) if p.avatar_public => "Public profile is off (avatar published).",
+                            Some(Ok(_)) => "Public profile is off.",
+                            Some(Err(_)) => "Public profile status could not be loaded.",
+                            None => "Checking public profile status…",
+                        };
+                        match grants.get() {
+                            Some(Ok(page)) if page.grants.is_empty() => {
+                                format!("No saved app connections right now. {public_note}")
+                            }
+                            Some(Ok(_)) => {
+                                format!("Only information you approved is shared with connected apps. {public_note}")
+                            }
+                            _ => "See what stays private, what you share with apps, and how Permesi protects your identity.".to_owned(),
                         }
-                        Some(Ok(_)) => {
-                            "Only information you approved is shared with connected apps. Public profile is off.".to_owned()
-                        }
-                        _ => "See what stays private, what you share with apps, and how Permesi protects your identity.".to_owned(),
                     }}
                 </p>
             </div>

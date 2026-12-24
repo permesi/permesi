@@ -15,6 +15,43 @@ const DEFAULT_TIMEOUT_MS: u32 = 10_000;
 /// Maximum number of error body characters surfaced to the UI.
 const MAX_ERROR_CHARS: usize = 200;
 
+/// Fetches public unauthenticated JSON from the configured API origin.
+pub async fn get_public_json<T: DeserializeOwned>(path: &str) -> Result<T, AppError> {
+    let url = build_url(path);
+    let response = send_with_timeout(|signal| {
+        Request::get(&url)
+            .credentials(RequestCredentials::Omit)
+            .abort_signal(Some(signal))
+            .build()
+            .map_err(|err| AppError::Serialization(format!("Failed to build request: {err}")))
+    })
+    .await?;
+
+    handle_json_response(response).await
+}
+
+/// Uploads raw binary bytes with session cookies and parses a JSON response.
+pub async fn put_bytes_with_credentials<T: DeserializeOwned>(
+    path: &str,
+    content_type: &str,
+    bytes: &[u8],
+) -> Result<T, AppError> {
+    let url = build_url(path);
+    let payload = js_sys::Uint8Array::from(bytes);
+    let ct = content_type.to_owned();
+    let response = send_with_timeout(move |signal| {
+        Request::put(&url)
+            .header("Content-Type", &ct)
+            .credentials(RequestCredentials::Include)
+            .abort_signal(Some(signal))
+            .body(payload)
+            .map_err(|err| AppError::Serialization(format!("Failed to build request: {err}")))
+    })
+    .await?;
+
+    handle_json_response(response).await
+}
+
 /// Fetches JSON with cookies for session-authenticated APIs.
 pub async fn get_json_with_credentials<T: DeserializeOwned>(path: &str) -> Result<T, AppError> {
     let url = build_url(path);

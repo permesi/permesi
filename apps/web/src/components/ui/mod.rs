@@ -1,6 +1,7 @@
 //! Shared UI atoms such as buttons, alerts, and spinners.
 
 mod alert;
+mod brand;
 mod breadcrumb;
 mod button;
 mod copy_value;
@@ -16,6 +17,9 @@ mod status_badge;
 mod unsaved_changes;
 
 pub(crate) use alert::{Alert, AlertKind};
+pub(crate) use brand::{
+    BRAND_TAGLINE, BrandMark, BrandWordmark, SignInButtonTone, SignInWithPermesiButton,
+};
 pub(crate) use breadcrumb::{Breadcrumb, BreadcrumbItem};
 pub(crate) use button::Button;
 pub(crate) use copy_value::CopyValue;

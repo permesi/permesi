@@ -39,6 +39,7 @@ impl NavigationContext {
 pub enum PersonalSection {
     Overview,
     PersonalInfo,
+    PublicProfile,
     Security,
     ConnectedApps,
     DataPrivacy,
@@ -51,6 +52,7 @@ impl PersonalSection {
         match path.trim_end_matches('/') {
             "/account" | "/console/dashboard" => Some(Self::Overview),
             "/account/profile" | "/console/me" => Some(Self::PersonalInfo),
+            "/account/public" => Some(Self::PublicProfile),
             "/account/security" | "/console/me/security" => Some(Self::Security),
             "/account/apps" | "/console/me/connected-apps" => Some(Self::ConnectedApps),
             "/account/privacy" => Some(Self::DataPrivacy),
@@ -103,6 +105,9 @@ pub fn header_breadcrumbs(path: &str) -> Vec<String> {
         "/account/profile" | "/console/me" => {
             return vec!["Account".to_owned(), "Personal info".to_owned()];
         }
+        "/account/public" => {
+            return vec!["Account".to_owned(), "Public profile".to_owned()];
+        }
         "/account/security" | "/console/me/security" => {
             return vec!["Account".to_owned(), "Security".to_owned()];
         }
@@ -128,6 +133,12 @@ pub fn header_breadcrumbs(path: &str) -> Vec<String> {
     }
 
     let relative = trimmed.strip_prefix("/console").unwrap_or(trimmed);
+
+    if let Some(username) = trimmed.strip_prefix("/u/")
+        && !username.is_empty()
+    {
+        return vec!["Public profile".to_owned(), format!("@{username}")];
+    }
 
     if let Some(rest) = relative.strip_prefix("/orgs/")
         && !rest.is_empty()
@@ -286,6 +297,10 @@ mod tests {
         assert_eq!(
             PersonalSection::from_path("/console/me/connected-apps"),
             Some(PersonalSection::ConnectedApps)
+        );
+        assert_eq!(
+            PersonalSection::from_path("/account/public"),
+            Some(PersonalSection::PublicProfile)
         );
         assert_eq!(
             PersonalSection::from_path("/account/privacy"),

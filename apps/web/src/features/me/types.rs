@@ -78,3 +78,131 @@ pub struct SavedGrantPage {
     pub grants: Vec<SavedGrant>,
     pub next_cursor: Option<String>,
 }
+
+/// Explicit per-field visibility state for public identity attributes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldVisibility {
+    #[default]
+    Private,
+    Public,
+}
+
+impl FieldVisibility {
+    /// Returns `true` when this field is explicitly published.
+    #[must_use]
+    pub const fn is_public(self) -> bool {
+        matches!(self, Self::Public)
+    }
+
+    /// Converts a UI checkbox boolean into an explicit visibility state.
+    #[must_use]
+    pub const fn from_bool(visible: bool) -> Self {
+        if visible { Self::Public } else { Self::Private }
+    }
+}
+
+/// Validated external profile link rendered on a public identity card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicProfileLink {
+    pub label: String,
+    pub url: String,
+}
+
+/// Visibility settings for individual public profile attributes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicProfileVisibility {
+    pub display_name: FieldVisibility,
+    pub avatar: FieldVisibility,
+    pub headline: FieldVisibility,
+    pub bio: FieldVisibility,
+    pub location: FieldVisibility,
+    pub website: FieldVisibility,
+    pub links: FieldVisibility,
+}
+
+/// Shareable URLs derived from server configuration for the user's public identity.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct PublicIdentityUrls {
+    pub profile: Option<String>,
+    pub profile_json: Option<String>,
+    pub vcard: Option<String>,
+    pub username_avatar: Option<String>,
+    pub stable_avatar: String,
+    pub stable_profile_json: String,
+}
+
+/// Authenticated user's editable public identity configuration (`GET`/`PUT /v1/me/public-profile`).
+#[derive(Clone, Debug, Deserialize)]
+pub struct MePublicProfileResponse {
+    pub public_id: String,
+    pub username: Option<String>,
+    pub profile_public: bool,
+    pub avatar_public: bool,
+    pub has_avatar: bool,
+    pub avatar_version: Option<String>,
+    pub display_name: Option<String>,
+    pub headline: Option<String>,
+    pub bio: Option<String>,
+    pub location: Option<String>,
+    pub website_url: Option<String>,
+    pub links: Vec<PublicProfileLink>,
+    pub visibility: PublicProfileVisibility,
+    pub profile_version: i64,
+    pub username_quarantine_days: i64,
+    pub username_changed_at: Option<String>,
+    pub updated_at: String,
+    pub urls: PublicIdentityUrls,
+}
+
+/// Request body for `PUT /v1/me/public-profile`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MePublicProfileUpdateRequest {
+    pub username: Option<String>,
+    pub profile_public: bool,
+    pub avatar_public: bool,
+    pub headline: Option<String>,
+    pub bio: Option<String>,
+    pub location: Option<String>,
+    pub website_url: Option<String>,
+    pub links: Vec<PublicProfileLink>,
+    pub visibility: PublicProfileVisibility,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_version: Option<i64>,
+}
+
+/// Response payload for `GET /v1/me/public-profile/username-available`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct UsernameAvailabilityResponse {
+    pub normalized: Option<String>,
+    pub available: bool,
+    pub reason: Option<String>,
+}
+
+/// Response returned after uploading an avatar via `PUT /v1/me/avatar`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct AvatarUploadResponse {
+    pub public_id: String,
+    pub avatar_version: String,
+    pub sha256_etag: String,
+    pub stable_avatar_url: String,
+    pub avatar_public: bool,
+}
+
+/// Machine-readable public profile returned by `/u/{username}/profile.json` and `/p/{public_id}/profile.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct PublicProfileResponse {
+    pub version: String,
+    pub public_id: String,
+    pub username: String,
+    pub profile_url: String,
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
+    pub headline: Option<String>,
+    pub bio: Option<String>,
+    pub location: Option<String>,
+    pub website: Option<String>,
+    #[serde(default)]
+    pub links: Vec<PublicProfileLink>,
+    pub updated_at: String,
+}

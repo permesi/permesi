@@ -25,7 +25,7 @@ use lucide_leptos::{
     Info, KeyRound, Layers, LayoutDashboard, LayoutPanelLeft, ListChecks, Lock, LogIn, LogOut,
     Mail, Moon, Pencil, RectangleEllipsis, RefreshCw, RotateCcw, Settings2, Shield, ShieldCheck,
     ShieldKeyhole, ShieldUser, Smartphone, Sun, Tag, Trash, TriangleAlert, Unlink, UserKey,
-    UserPlus, UserRound, UserX, Users, Workflow, X,
+    UserRound, UserX, Users, Workflow, X,
 };
 
 /// Icon pixel sizes for the contexts used across the console.
@@ -73,7 +73,6 @@ pub enum IconName {
     Settings,
     SignIn,
     SignOut,
-    SignUp,
     Success,
     ConnectedApps,
     Unlink,
@@ -136,7 +135,6 @@ pub fn Icon(
         IconName::Settings => view! { <Settings2 size=size /> }.into_any(),
         IconName::SignIn => view! { <LogIn size=size /> }.into_any(),
         IconName::SignOut => view! { <LogOut size=size /> }.into_any(),
-        IconName::SignUp => view! { <UserPlus size=size /> }.into_any(),
         IconName::Success => view! { <CircleCheck size=size /> }.into_any(),
         IconName::ConnectedApps => view! { <GraphStar size=size /> }.into_any(),
         IconName::Unlink => view! { <Unlink size=size /> }.into_any(),

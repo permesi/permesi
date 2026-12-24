@@ -7,7 +7,7 @@
 use super::{LoginResult, passkey::PasskeySignIn};
 use crate::{
     app_lib::{AppError, config::AppConfig},
-    components::{Alert, AlertKind, Button, Spinner},
+    components::{Alert, AlertKind, BrandWordmark, Button, Spinner},
     features::auth::{
         client,
         opaque::{OpaqueSuite, crypto_rng, identifiers, ksf, normalize_email},
@@ -245,6 +245,9 @@ fn PasswordFields(
 /// Presents the shared sign-in heading without owning authentication state.
 fn sign_in_heading() -> impl IntoView {
     view! { <div class="space-y-2">
+        <div class="pb-1">
+            <BrandWordmark mark_size=22 color_class="text-slate-900" />
+        </div>
         <p class="text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-400">
             "Sign in"
         </p>

@@ -1,6 +1,6 @@
 //! Minimalistic and clean 404 page for unknown or unauthorized routes.
 
-use crate::components::{Icon, IconName, icon_size, layout::AppShell};
+use crate::components::{BrandWordmark, Icon, IconName, icon_size, layout::AppShell};
 use crate::features::auth::state::use_auth;
 use crate::routes::paths;
 use leptos::prelude::*;
@@ -33,6 +33,9 @@ pub fn NotFoundPage() -> impl IntoView {
 pub fn NotFoundContent() -> impl IntoView {
     view! {
         <div class="flex flex-col items-center justify-center min-h-[50vh] text-center px-4">
+            <div class="mb-4">
+                <BrandWordmark mark_size=24 />
+            </div>
             <div class="relative">
                 <h1 class="text-9xl font-black text-gray-100 dark:text-gray-800 select-none">
                     "404"
