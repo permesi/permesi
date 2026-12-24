@@ -412,16 +412,16 @@ try {
  assert.equal(await evaluate("document.getElementById('public-headline').value"),'Open-source identity engineer','Uploading an avatar first must preserve unsaved profile form edits');
  await fill('public-username','admin');
  await click('Check availability');await wait("document.body.innerText.includes('That username is reserved.')");
- await fill('public-username','nico');
- await click('Check availability');await wait("document.body.innerText.includes('@nico is available.')");
+ await fill('public-username','alice');
+ await click('Check availability');await wait("document.body.innerText.includes('@alice is available.')");
  await evaluate("document.getElementById('toggle-profile-public').click();document.getElementById('toggle-avatar-public').click();");
  await fill('public-bio','Private bio that stays hidden');
- await fill('public-website','https://nico.example');
- await fill('new-link-label','GitHub');await fill('new-link-url','https://github.com/nico');
+ await fill('public-website','https://alice.example');
+ await fill('new-link-label','GitHub');await fill('new-link-url','https://github.com/alice');
  await click('+ Add');
  await evaluate("document.getElementById('vis-headline').click();document.getElementById('vis-website').click();document.getElementById('vis-links').click();");
  await wait("document.body.innerText.includes('Unsaved changes') && document.body.innerText.includes('Open-source identity engineer')");
- await click('Save public settings');await wait(`document.body.innerText.includes('Public profile settings saved.') && document.body.textContent.includes('/u/nico') && document.body.textContent.includes('/a/${publicId}')`);
+ await click('Save public settings');await wait(`document.body.innerText.includes('Public profile settings saved.') && document.body.textContent.includes('/u/alice') && document.body.textContent.includes('/a/${publicId}')`);
  {
   const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
   workspace.writeScreenshot('permesi-public-profile-settings-desktop.png',Buffer.from(shot.data,'base64'));
@@ -432,7 +432,7 @@ try {
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  }
  // Public identity card renders published fields without exposing private email or unpublished bio.
- await goto('/u/nico');await wait("document.body.innerText.includes('@nico') && document.body.innerText.includes('Open-source identity engineer') && document.body.innerText.includes('GitHub')");
+ await goto('/u/alice');await wait("document.body.innerText.includes('@alice') && document.body.innerText.includes('Open-source identity engineer') && document.body.innerText.includes('GitHub')");
  assert(!await evaluate("document.querySelector('main').innerText.includes('ui@example.test')"),'Public identity page must never expose private account email');
  assert(!await evaluate("document.querySelector('main').innerText.includes('Private bio that stays hidden')"),'Public identity page must omit attributes marked private');
  assert(await evaluate("Boolean(document.querySelector('main svg path[d*=\"M13 4.562v16.157\"]'))"),'Public identity page must display canonical open-door brand mark inside the card');

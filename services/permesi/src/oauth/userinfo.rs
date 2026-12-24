@@ -308,12 +308,12 @@ mod tests {
         let public_id = Uuid::new_v4();
         let all_public = PublicClaimSource {
             public_id: Some(public_id),
-            username: Some("nico".to_owned()),
+            username: Some("alice".to_owned()),
             profile_public: true,
             avatar_public: true,
             has_avatar: true,
             website_visibility: crate::api::handlers::public_profile::FieldVisibility::Public,
-            website_url: Some("https://nico.example".to_owned()),
+            website_url: Some("https://alice.example".to_owned()),
         };
 
         // Without `profile` scope, public attributes are never added to OIDC UserInfo.
@@ -326,10 +326,10 @@ mod tests {
         assert_eq!(
             select_public_claims(true, &all_public, &cfg),
             SelectedPublicClaims {
-                preferred_username: Some("nico".to_owned()),
-                profile: Some("https://permesi.com/u/nico".to_owned()),
+                preferred_username: Some("alice".to_owned()),
+                profile: Some("https://permesi.com/u/alice".to_owned()),
                 picture: Some(format!("https://permesi.com/a/{public_id}?s=256")),
-                website: Some("https://nico.example".to_owned()),
+                website: Some("https://alice.example".to_owned()),
             }
         );
 
@@ -358,8 +358,8 @@ mod tests {
         assert_eq!(
             select_public_claims(true, &profile_no_website_or_avatar, &cfg),
             SelectedPublicClaims {
-                preferred_username: Some("nico".to_owned()),
-                profile: Some("https://permesi.com/u/nico".to_owned()),
+                preferred_username: Some("alice".to_owned()),
+                profile: Some("https://permesi.com/u/alice".to_owned()),
                 picture: None,
                 website: None,
             }

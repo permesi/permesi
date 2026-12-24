@@ -844,16 +844,16 @@ fn public_identity_update_request_matches_openapi() -> Result<(), Box<dyn std::e
     let openapi: Value =
         serde_json::from_str(include_str!("../../../../../docs/openapi/permesi.json"))?;
     let update_req = MePublicProfileUpdateRequest {
-        username: Some("nico".to_owned()),
+        username: Some("alice".to_owned()),
         profile_public: true,
         avatar_public: true,
         headline: Some("Identity engineer".to_owned()),
         bio: Some("Building open-source identity.".to_owned()),
-        location: Some("Madrid".to_owned()),
+        location: Some("Remote".to_owned()),
         website_url: Some("https://example.com".to_owned()),
         links: vec![PublicProfileLink {
             label: "GitHub".to_owned(),
-            url: "https://github.com/nico".to_owned(),
+            url: "https://github.com/alice".to_owned(),
         }],
         visibility: PublicProfileVisibility {
             display_name: FieldVisibility::Public,
@@ -952,12 +952,12 @@ fn public_identity_uninitialized_and_legacy_dtos_match_openapi()
     // Mixed-version compatibility: older API responses omit `state` and always have a persisted row.
     let legacy_json = json!({
         "public_id": "11111111-1111-4111-8111-111111111111",
-        "username": "nico",
+        "username": "alice",
         "profile_public": true,
         "avatar_public": false,
         "has_avatar": false,
         "avatar_version": null,
-        "display_name": "Nico",
+        "display_name": "Alice Example",
         "headline": null,
         "bio": null,
         "location": null,
@@ -977,10 +977,10 @@ fn public_identity_uninitialized_and_legacy_dtos_match_openapi()
         "username_changed_at": null,
         "updated_at": "2026-10-05T07:04:00Z",
         "urls": {
-            "profile": "https://permesi.com/u/nico",
-            "profile_json": "https://permesi.com/u/nico/profile.json",
-            "vcard": "https://permesi.com/u/nico/vcard",
-            "username_avatar": "https://permesi.com/u/nico/avatar?s=128",
+            "profile": "https://permesi.com/u/alice",
+            "profile_json": "https://permesi.com/u/alice/profile.json",
+            "vcard": "https://permesi.com/u/alice/vcard",
+            "username_avatar": "https://permesi.com/u/alice/avatar?s=128",
             "stable_avatar": "https://permesi.com/a/11111111-1111-4111-8111-111111111111?s=128",
             "stable_profile_json": "https://permesi.com/p/11111111-1111-4111-8111-111111111111/profile.json"
         }
@@ -1014,17 +1014,17 @@ fn public_identity_response_dtos_match_openapi() -> Result<(), Box<dyn std::erro
     let me_public_json = json!({
         "state": "initialized",
         "public_id": "11111111-2222-4333-8444-555555555555",
-        "username": "nico",
+        "username": "alice",
         "profile_public": true,
         "avatar_public": true,
         "has_avatar": true,
         "avatar_version": "66666666-7777-4888-8999-aaaaaaaaaaaa",
-        "display_name": "Nico",
+        "display_name": "Alice Example",
         "headline": "Identity engineer",
         "bio": null,
         "location": null,
         "website_url": "https://example.com",
-        "links": [{"label": "GitHub", "url": "https://github.com/nico"}],
+        "links": [{"label": "GitHub", "url": "https://github.com/alice"}],
         "visibility": {
             "display_name": "public",
             "avatar": "public",
@@ -1039,38 +1039,38 @@ fn public_identity_response_dtos_match_openapi() -> Result<(), Box<dyn std::erro
         "username_changed_at": "2026-10-05T07:04:00Z",
         "updated_at": "2026-10-05T07:04:00Z",
         "urls": {
-            "profile": "https://permesi.com/u/nico",
-            "profile_json": "https://permesi.com/u/nico/profile.json",
-            "vcard": "https://permesi.com/u/nico/vcard",
-            "username_avatar": "https://permesi.com/u/nico/avatar?s=128",
+            "profile": "https://permesi.com/u/alice",
+            "profile_json": "https://permesi.com/u/alice/profile.json",
+            "vcard": "https://permesi.com/u/alice/vcard",
+            "username_avatar": "https://permesi.com/u/alice/avatar?s=128",
             "stable_avatar": "https://permesi.com/a/11111111-2222-4333-8444-555555555555?s=128",
             "stable_profile_json": "https://permesi.com/p/11111111-2222-4333-8444-555555555555/profile.json"
         }
     });
     let me_public: MePublicProfileResponse = serde_json::from_value(me_public_json.clone())?;
-    assert_eq!(me_public.username.as_deref(), Some("nico"));
+    assert_eq!(me_public.username.as_deref(), Some("alice"));
     assert!(me_public.visibility.display_name.is_public());
     assert!(!me_public.visibility.bio.is_public());
 
     let public_json = json!({
         "version": "1",
         "public_id": "11111111-2222-4333-8444-555555555555",
-        "username": "nico",
-        "profile_url": "https://permesi.com/u/nico",
-        "display_name": "Nico",
+        "username": "alice",
+        "profile_url": "https://permesi.com/u/alice",
+        "display_name": "Alice Example",
         "avatar_url": "https://permesi.com/a/11111111-2222-4333-8444-555555555555?s=256",
         "headline": "Identity engineer",
         "bio": null,
         "location": null,
         "website": "https://example.com",
-        "links": [{"label": "GitHub", "url": "https://github.com/nico"}],
+        "links": [{"label": "GitHub", "url": "https://github.com/alice"}],
         "updated_at": "2026-10-05T07:04:00Z"
     });
     let public: PublicProfileResponse = serde_json::from_value(public_json.clone())?;
     assert_eq!(public.version, "1");
-    assert_eq!(public.username, "nico");
+    assert_eq!(public.username, "alice");
 
-    let avail_json = json!({"normalized": "nico", "available": true, "reason": null});
+    let avail_json = json!({"normalized": "alice", "available": true, "reason": null});
     let avail: UsernameAvailabilityResponse = serde_json::from_value(avail_json.clone())?;
     assert!(avail.available);
 

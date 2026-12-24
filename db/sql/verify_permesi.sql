@@ -896,7 +896,7 @@ BEGIN
         VALUES ('public-id-schema-'||uuidv4()::text||'@test.invalid',decode('01','hex'),'active')
         RETURNING id INTO v_user;
     INSERT INTO user_public_profiles(user_id,username)
-        VALUES (v_user,'nico-test')
+        VALUES (v_user,'alice-test')
         RETURNING public_id INTO v_pub;
     IF v_pub = v_user THEN
         RAISE EXCEPTION 'public_id must remain distinct from internal user_id';

@@ -359,7 +359,7 @@ fn ProfileEditForm(
                         id="profile-display-name"
                         type="text"
                         maxlength="120"
-                        placeholder="Ada Lovelace"
+                        placeholder="Alice Example"
                         class=INPUT
                         prop:value=move || name.get()
                         on:input=move |ev| {

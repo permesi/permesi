@@ -421,13 +421,13 @@ mod tests {
 
     #[test]
     fn fallback_svg_is_deterministic_and_script_free() {
-        let a = render_fallback_svg("nico", AvatarFallbackMode::Initials, 128);
-        let b = render_fallback_svg("nico", AvatarFallbackMode::Initials, 128);
+        let a = render_fallback_svg("alice", AvatarFallbackMode::Initials, 128);
+        let b = render_fallback_svg("alice", AvatarFallbackMode::Initials, 128);
         assert_eq!(a, b);
-        assert!(a.contains(">N</text>"));
+        assert!(a.contains(">A</text>"));
         assert!(!a.contains("<script"));
 
-        let ident = render_fallback_svg("nico", AvatarFallbackMode::Identicon, 256);
+        let ident = render_fallback_svg("alice", AvatarFallbackMode::Identicon, 256);
         assert!(ident.contains(r#"width="256""#));
         assert!(ident.contains("<rect"));
         assert!(!ident.contains("<script"));

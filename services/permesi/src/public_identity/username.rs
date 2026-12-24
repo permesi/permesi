@@ -395,7 +395,7 @@ mod tests {
 
     #[test]
     fn username_normalization_enforces_ascii_uniqueness_and_reserved_names() {
-        assert_eq!(normalize_username("  Nico "), Ok("nico".to_owned()));
+        assert_eq!(normalize_username("  Alice "), Ok("alice".to_owned()));
         assert_eq!(
             normalize_username("Ada-Lovelace-42"),
             Ok("ada-lovelace-42".to_owned())
@@ -408,7 +408,7 @@ mod tests {
         );
         // Confusable Unicode characters and underscores are rejected.
         assert_eq!(
-            normalize_username("n\u{0456}co"),
+            normalize_username("al\u{0456}ce"),
             Err(UsernameError::InvalidCharacters)
         );
         assert_eq!(
@@ -416,15 +416,15 @@ mod tests {
             Err(UsernameError::InvalidCharacters)
         );
         assert_eq!(
-            normalize_username("-nico"),
+            normalize_username("-alice"),
             Err(UsernameError::InvalidHyphenPlacement)
         );
         assert_eq!(
-            normalize_username("nico-"),
+            normalize_username("alice-"),
             Err(UsernameError::InvalidHyphenPlacement)
         );
         assert_eq!(
-            normalize_username("ni--co"),
+            normalize_username("al--ice"),
             Err(UsernameError::InvalidHyphenPlacement)
         );
 
@@ -447,7 +447,7 @@ mod tests {
 
     #[test]
     fn public_url_validation_rejects_xss_and_credentials() {
-        assert!(validate_public_url("https://example.com/nico", "Website").is_ok());
+        assert!(validate_public_url("https://example.com/alice", "Website").is_ok());
         assert!(validate_public_url("javascript:alert(1)", "Website").is_err());
         assert!(validate_public_url("data:text/html,<script>", "Website").is_err());
         assert!(validate_public_url("https://user:pass@example.com/", "Website").is_err());
@@ -461,16 +461,16 @@ mod tests {
     #[test]
     fn vcard_escapes_special_characters_and_strips_crlf_injection() {
         let card = render_vcard(&VCardInput {
-            username: "nico",
-            profile_url: "https://permesi.com/u/nico",
-            display_name: Some("Nico; Jr, \\ Test"),
+            username: "alice",
+            profile_url: "https://permesi.com/u/alice",
+            display_name: Some("Alice; Jr, \\ Test"),
             headline: Some("Founder\r\nEMAIL:injected@example.com"),
             bio: Some("Line 1\nLine 2"),
             location: None,
-            website: Some("https://nico.example"),
+            website: Some("https://alice.example"),
             avatar_url: Some("https://permesi.com/a/00000000-0000-0000-0000-000000000001?s=256"),
         });
-        assert!(card.contains("FN:Nico\\; Jr\\, \\\\ Test\r\n"));
+        assert!(card.contains("FN:Alice\\; Jr\\, \\\\ Test\r\n"));
         assert!(card.contains("TITLE:Founder\\nEMAIL:injected@example.com\r\n"));
         assert!(!card.contains("\r\nEMAIL:injected@example.com\r\n"));
         assert!(card.contains("NOTE:Line 1\\nLine 2\r\n"));
