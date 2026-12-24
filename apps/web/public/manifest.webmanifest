@@ -1,10 +1,11 @@
 {
   "name": "Permesi",
   "short_name": "Permesi",
+  "description": "Permesi — Your identity, everywhere.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f6f7f8",
-  "theme_color": "#2563eb",
+  "background_color": "#ffffff",
+  "theme_color": "#0f172a",
   "icons": [
     {
       "src": "/icons/icon-192.png",
