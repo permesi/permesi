@@ -20,7 +20,7 @@ Privacy is always the default:
 1. **Private account information** (email address, sessions, MFA methods, linked identities, internal `users.id`) is never exposed on public endpoints.
 2. **Information shared with authorized applications** is controlled strictly by OAuth consent grants (`GET /userinfo`). Publishing an attribute publicly never grants an OAuth client additional scopes: `preferred_username`, `profile`, `picture`, and `website` appear in `/userinfo` only when **both** the issued access token carries the `profile` scope **and** the user explicitly published that attribute.
 3. **Explicitly published public information** is opt-in through two independent switches:
-   - `profile_public` (default `false`): publishes `/u/{username}`, `/p/{public_id}`, `profile.json`, and `vcard`.
+   - `profile_public` (default `false`): publishes `/u/{username}`, `/p/{public_id}`, `profile.json`, and `vcard`. Once enabled, each attribute is governed by its own visibility toggle (in the editor, `display_name` and `avatar` start pre-checked for convenience and can be unchecked before publishing; `headline`, `bio`, `location`, `website`, and `links` default to private).
    - `avatar_public` (default `false`): publishes the user's uploaded PNG avatar at `/u/{username}/avatar` and `/a/{public_id}` independently of whether a public profile page is enabled.
 
 When `profile_public` is disabled or an account is suspended or absent, public profile endpoints return an identical `404 Not Found` so private accounts cannot be enumerated. When `avatar_public` is disabled or no avatar is uploaded, avatar endpoints never serve uploaded bytes: they return `404` for `?d=404` or a deterministic SVG generated solely from the requested path identifier.
@@ -126,7 +126,7 @@ if (response.ok) {
 - **Format:** Normalized lowercase ASCII `3–32` characters (`[a-z0-9-]`), starting and ending with an alphanumeric character, with no consecutive hyphens (`--`). Non-ASCII and confusable Unicode characters are rejected.
 - **Uniqueness:** Case-insensitive unique across all active public profiles.
 - **Reserved handles:** Platform, protocol, security, and brand routes (`admin`, `api`, `auth`, `account`, `console`, `oauth`, `oidc`, `permesi`, `root`, `support`, `security`, `www`, `well-known`, etc.) are blocked.
-- **Rename & deletion quarantine:** When a user changes their username or deletes their account, the old handle is recorded in `username_reservations` for `--username-quarantine-days` (default 90 days) so another account cannot immediately hijack links or impersonate the previous owner. Renaming an existing handle also enforces a 24-hour cooldown and a cap of 5 active quarantined handles per account to prevent handle squatting.
+- **Rename & deletion quarantine:** When a user changes their username, the old handle is recorded in `username_reservations` for `--username-quarantine-days` (default 90 days) so another account cannot immediately hijack links or impersonate the previous owner; database-level account deletion applies a 90-day quarantine trigger automatically. Renaming an existing handle also enforces a 24-hour cooldown and a cap of 5 active quarantined handles per account to prevent handle squatting.
 - **Optimistic concurrency:** Settings saves (`PUT /v1/me/public-profile`) carry `expected_version` so saving an older tab cannot silently overwrite an unpublish made in another tab or session.
 
 ## Integrating "Sign in with Permesi" (Upstream OIDC)
@@ -151,7 +151,7 @@ If optional Gravatar-compatible lookup is evaluated in a future release, it must
 
 ## Operations, Domains & Storage Configuration
 
-Permesi never hardcodes production domains into application logic. All public URLs derive from validated CLI/environment configuration (`services/permesi/src/cli/commands/mod.rs` and `dispatch/mod.rs`). When `--public-base-url` is omitted, Permesi defaults to the configured OIDC issuer origin (`--oauth-issuer`, which serves `/a/*`, `/u/*/avatar`, `profile.json`, and `vcard` directly on split static-frontend deployments), falling back to the frontend origin only when no OIDC issuer is set. When an edge router or reverse proxy (such as the local dev HAProxy in `config/haproxy/haproxy.cfg`) forwards `/a/*` and `/(u|p)/[^/]+/(avatar|profile.json|vcard)` from the root platform domain to `permesi`, set `--public-base-url` to that root origin:
+Permesi never hardcodes production domains into application logic. All public URLs derive from validated CLI/environment configuration (`services/permesi/src/cli/commands/mod.rs` and `dispatch/mod.rs`). When `--public-base-url` is omitted, Permesi defaults to the configured OIDC issuer origin (`--oidc-issuer`, which serves `/a/*`, `/u/*/avatar`, `profile.json`, and `vcard` directly on split static-frontend deployments), falling back to the frontend origin only when no OIDC issuer is set. When an edge router or reverse proxy (such as the local dev HAProxy in `config/haproxy/haproxy.cfg`) forwards `/a/*` and `/(u|p)/[^/]+/(avatar|profile.json|vcard)` from the root platform domain to `permesi`, set `--public-base-url` to that root origin:
 
 | Environment | Platform / Edge-Proxied Base (`--public-base-url`) | OIDC Issuer / API | Genesis |
 | --- | --- | --- | --- |

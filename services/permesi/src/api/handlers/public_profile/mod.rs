@@ -286,9 +286,14 @@ pub async fn update_my_public_profile(
             "Your public profile changed in another tab or session. Reload before saving.",
         )
             .into_response(),
-        Ok(UpdateOutcome::RenameRateLimited) => (
+        Ok(UpdateOutcome::RenameCooldown) => (
             StatusCode::TOO_MANY_REQUESTS,
             "You recently changed your public username. Wait 24 hours before renaming again.",
+        )
+            .into_response(),
+        Ok(UpdateOutcome::ReservationCapReached) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "You have reached the maximum number of recently changed handles reserved by one account. Wait for an earlier reservation to expire before renaming again.",
         )
             .into_response(),
         Err(err) => {
@@ -367,6 +372,8 @@ pub async fn check_username_available(
         (status = 400, description = "Unsupported, malformed, or oversized image."),
         (status = 401, description = "Missing or invalid session cookie."),
         (status = 413, description = "Avatar payload exceeds size limit."),
+        (status = 429, description = "Avatar processing concurrency limit reached."),
+        (status = 503, description = "Avatar storage backend unavailable."),
     ),
     tag = "public-identity"
 )]
@@ -456,10 +463,9 @@ pub async fn upload_my_avatar(
     {
         Ok(old_prefix) => old_prefix,
         Err(err) => {
+            // Do not inline-delete staged S3 keys on an ambiguous DB error (e.g. connection
+            // drop after server commit); the 5-minute cleanup worker reclaims rolled-back keys.
             error!("Failed to persist avatar metadata: {err}");
-            if let AvatarStore::S3(s3) = config.avatar_store.as_ref() {
-                cleanup_s3_prefix(&pool, s3, &key_prefix).await;
-            }
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
@@ -507,6 +513,18 @@ pub async fn delete_my_avatar(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
+
+    // Match persist_avatar_metadata lock order (user_public_profiles -> user_avatars)
+    // so concurrent upload and delete requests serialize without deadlocking.
+    if let Err(err) =
+        sqlx::query("SELECT user_id FROM user_public_profiles WHERE user_id = $1 FOR UPDATE")
+            .bind(principal.user_id)
+            .fetch_optional(&mut *tx)
+            .await
+    {
+        error!("Failed to lock public profile row for avatar delete: {err}");
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
 
     let deleted: Option<(String, String)> = match sqlx::query_as(
         "DELETE FROM user_avatars WHERE user_id = $1 RETURNING storage_backend, storage_key_prefix",
@@ -597,7 +615,8 @@ enum UpdateOutcome {
     UsernameRequired,
     UsernameTaken,
     VersionConflict,
-    RenameRateLimited,
+    RenameCooldown,
+    ReservationCapReached,
 }
 
 async fn ensure_profile_row(pool: &PgPool, user_id: Uuid) -> Result<(), sqlx::Error> {
@@ -683,7 +702,7 @@ async fn apply_profile_update(
     let username_changed = current_username != update.username;
     let is_rename = username_changed && current_username.is_some();
     if is_rename && in_rename_cooldown {
-        return Ok(UpdateOutcome::RenameRateLimited);
+        return Ok(UpdateOutcome::RenameCooldown);
     }
     if username_changed {
         match transition_username(
@@ -697,7 +716,7 @@ async fn apply_profile_update(
         {
             UsernameTransition::Ok => {}
             UsernameTransition::Taken => return Ok(UpdateOutcome::UsernameTaken),
-            UsernameTransition::ReservationCap => return Ok(UpdateOutcome::RenameRateLimited),
+            UsernameTransition::ReservationCap => return Ok(UpdateOutcome::ReservationCapReached),
         }
     }
 

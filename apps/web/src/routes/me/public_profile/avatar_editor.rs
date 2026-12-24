@@ -26,7 +26,7 @@ use web_sys::{
 pub(super) fn AvatarEditorSection(
     has_avatar: RwSignal<bool>,
     avatar_version: RwSignal<Option<String>>,
-    avatar_public: RwSignal<bool>,
+    saved_avatar_public: RwSignal<bool>,
     on_avatar_updated: Callback<(bool, Option<String>, String)>,
 ) -> impl IntoView {
     let auth = use_auth();
@@ -87,7 +87,7 @@ pub(super) fn AvatarEditorSection(
             aria-labelledby="avatar-heading"
             class="min-w-0 rounded-lg border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800 space-y-5"
         >
-            <AvatarSectionHeader has_avatar avatar_public />
+            <AvatarSectionHeader has_avatar saved_avatar_public />
             <AvatarCurrentRow
                 current_preview_url
                 has_avatar
@@ -130,20 +130,23 @@ pub(super) fn AvatarEditorSection(
                 }}
             </div>
 
-            <RemoveAvatarDialog open=remove_open error=error on_avatar_updated=on_avatar_updated />
+            <RemoveAvatarDialog open=remove_open on_avatar_updated=on_avatar_updated />
         </section>
     }
 }
 
 #[component]
-fn AvatarSectionHeader(has_avatar: RwSignal<bool>, avatar_public: RwSignal<bool>) -> impl IntoView {
+fn AvatarSectionHeader(
+    has_avatar: RwSignal<bool>,
+    saved_avatar_public: RwSignal<bool>,
+) -> impl IntoView {
     view! {
         <div class="space-y-1">
             <div class="flex flex-wrap items-center gap-2">
                 <h2 id="avatar-heading" class="text-lg font-semibold text-gray-900 dark:text-white">
                     "Universal avatar"
                 </h2>
-                {move || if has_avatar.get() && avatar_public.get() {
+                {move || if has_avatar.get() && saved_avatar_public.get() {
                     view! { <StatusBadge tone=StatusTone::Positive label="Published" /> }.into_any()
                 } else if has_avatar.get() {
                     view! { <StatusBadge tone=StatusTone::Neutral label="Uploaded · Private" /> }.into_any()
@@ -240,6 +243,7 @@ fn AvatarCropperPanel(
                     node_ref=canvas_ref
                     width="160"
                     height="160"
+                    role="img"
                     aria-label="Cropped avatar preview"
                     class="size-40 rounded-full border border-gray-300 bg-white shadow-sm dark:border-gray-600"
                 />
@@ -323,10 +327,15 @@ fn AvatarCropperPanel(
 #[component]
 fn RemoveAvatarDialog(
     open: RwSignal<bool>,
-    error: RwSignal<String>,
     on_avatar_updated: Callback<(bool, Option<String>, String)>,
 ) -> impl IntoView {
     let auth = use_auth();
+    let delete_error = RwSignal::new(String::new());
+    Effect::new(move |_| {
+        if open.get() {
+            delete_error.set(String::new());
+        }
+    });
     let delete_action =
         Action::new_local(move |(): &()| async move { client::delete_avatar().await });
     Effect::new(move |_| {
@@ -334,14 +343,14 @@ fn RemoveAvatarDialog(
             match result {
                 Ok(()) => {
                     open.set(false);
-                    error.set(String::new());
+                    delete_error.set(String::new());
                     on_avatar_updated.run((false, None, "Avatar removed.".to_owned()));
                 }
                 Err(AppError::Http { status: 401, .. }) => {
                     open.set(false);
                     auth.reconcile_session_after_refusal();
                 }
-                Err(err) => error.set(err.to_string()),
+                Err(err) => delete_error.set(err.to_string()),
             }
         }
     });
@@ -359,6 +368,7 @@ fn RemoveAvatarDialog(
                 on:submit=move |ev| {
                     ev.prevent_default();
                     if !delete_action.pending().get_untracked() {
+                        delete_error.set(String::new());
                         delete_action.dispatch(());
                     }
                 }
@@ -366,6 +376,12 @@ fn RemoveAvatarDialog(
                 <p class="text-sm text-gray-700 dark:text-gray-200">
                     "Permanently delete your uploaded avatar and disable public avatar delivery? Apps embedding your avatar URL will receive a fallback avatar or 404 once caches expire."
                 </p>
+                <div aria-live="polite">
+                    {move || {
+                        let msg = delete_error.get();
+                        (!msg.is_empty()).then(|| view! { <Alert kind=AlertKind::Error message=msg /> })
+                    }}
+                </div>
                 <div class="flex flex-wrap justify-end gap-3">
                     <button
                         type="button"
@@ -414,6 +430,8 @@ fn load_selected_image(
     let Some(file) = input.files().and_then(|files| files.get(0)) else {
         return;
     };
+    // Clear value so picking the same file again still triggers on:change.
+    input.set_value("");
     if file.size() > 10.0 * 1024.0 * 1024.0 {
         error.set("Choose an image smaller than 10 MB.".to_owned());
         return;

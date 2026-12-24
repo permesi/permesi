@@ -90,10 +90,11 @@ fn PublicProfileWorkspace(
 ) -> impl IntoView {
     let auth = use_auth();
     let initial_request = request_from_saved(&saved);
-    let baseline = StoredValue::new(initial_request.clone());
+    let baseline = RwSignal::new(initial_request.clone());
     let profile_version = RwSignal::new(saved.profile_version);
     let has_avatar = RwSignal::new(saved.has_avatar);
     let avatar_version = RwSignal::new(saved.avatar_version.clone());
+    let saved_avatar_public = RwSignal::new(saved.avatar_public);
     let quarantine_days = saved.username_quarantine_days;
 
     let username = RwSignal::new(initial_request.username.unwrap_or_default());
@@ -124,7 +125,7 @@ fn PublicProfileWorkspace(
         expected_version: None,
     });
 
-    let dirty = Signal::derive(move || current_request.get() != baseline.get_value());
+    let dirty = Signal::derive(move || current_request.get() != baseline.get());
     use_beforeunload_guard(dirty);
 
     let check_handle = Action::new_local(move |candidate: &String| {
@@ -184,7 +185,9 @@ fn PublicProfileWorkspace(
             has_avatar.set(next_has);
             avatar_version.set(next_ver);
             if !next_has {
+                saved_avatar_public.set(false);
                 avatar_public.set(false);
+                baseline.update(|b| b.avatar_public = false);
             }
             profile_version.update(|v| *v += 1);
             on_notice.run(msg);
@@ -200,7 +203,7 @@ fn PublicProfileWorkspace(
                 <AvatarEditorSection
                     has_avatar=has_avatar
                     avatar_version=avatar_version
-                    avatar_public=avatar_public
+                    saved_avatar_public=saved_avatar_public
                     on_avatar_updated=on_avatar_updated
                 />
 
@@ -245,7 +248,7 @@ fn PublicProfileWorkspace(
                         summary=Signal::derive(|| "public profile settings modified".to_owned())
                         busy=save.pending()
                         on_discard=Callback::new(move |()| {
-                            let initial = baseline.get_value();
+                            let initial = baseline.get_untracked();
                             username.set(initial.username.unwrap_or_default());
                             profile_public.set(initial.profile_public);
                             avatar_public.set(initial.avatar_public);

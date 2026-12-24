@@ -419,7 +419,7 @@ fn public_identity_args(command: Command) -> Command {
             Arg::new("public-base-url")
                 .long("public-base-url")
                 .env("PERMESI_PUBLIC_BASE_URL")
-                .help("Public origin for shareable /u/{username} and /a/{public_id} URLs (defaults to primary frontend URL)"),
+                .help("Public origin for shareable /u/{username} and /a/{public_id} URLs (defaults to --oidc-issuer, or primary frontend URL when unset)"),
         )
         .arg(
             Arg::new("avatar-storage")

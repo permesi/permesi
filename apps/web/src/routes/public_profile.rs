@@ -44,12 +44,23 @@ pub fn PublicProfileByIdPage() -> impl IntoView {
 fn PublicProfileView(
     profile: LocalResource<Result<PublicProfileResponse, AppError>>,
 ) -> impl IntoView {
+    on_cleanup(|| {
+        if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+            document.set_title(BRAND_TAGLINE);
+        }
+    });
+
     view! {
         <div class="mx-auto max-w-xl py-10 px-4">
             <Suspense fallback=move || view! { <div class="flex justify-center py-12"><Spinner /></div> }>
                 {move || match profile.get() {
                     Some(Ok(data)) => view! { <PublicIdentityCard data=data /> }.into_any(),
-                    Some(Err(_)) => view! { <ProfileUnavailableCard /> }.into_any(),
+                    Some(Err(AppError::Http { status: 404, .. })) => {
+                        view! { <ProfileUnavailableCard transient=false /> }.into_any()
+                    }
+                    Some(Err(_)) => {
+                        view! { <ProfileUnavailableCard transient=true /> }.into_any()
+                    }
                     None => view! { <div class="flex justify-center py-12"><Spinner /></div> }.into_any(),
                 }}
             </Suspense>
@@ -162,17 +173,27 @@ fn PublicIdentityCard(data: PublicProfileResponse) -> impl IntoView {
 }
 
 #[component]
-fn ProfileUnavailableCard() -> impl IntoView {
+fn ProfileUnavailableCard(transient: bool) -> impl IntoView {
+    let heading = if transient {
+        "Public profile temporarily unavailable"
+    } else {
+        "Public profile not found"
+    };
+    let description = if transient {
+        "Permesi could not load this profile right now. Try refreshing in a moment."
+    } else {
+        "This Permesi identity either does not exist or is kept private by its owner."
+    };
     view! {
         <div class="rounded-2xl border border-gray-200 bg-white p-8 text-center dark:border-gray-700 dark:bg-gray-800 space-y-4">
             <div class="mx-auto flex size-12 items-center justify-center rounded-full bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300">
                 <BrandMark size=24 />
             </div>
             <h1 class="text-xl font-semibold text-gray-900 dark:text-white">
-                "Public profile not found"
+                {heading}
             </h1>
             <p class="mx-auto max-w-sm text-sm text-gray-600 dark:text-gray-300">
-                "This Permesi identity either does not exist or is kept private by its owner."
+                {description}
             </p>
             <div class="pt-2">
                 <SignInWithPermesiButton
