@@ -153,14 +153,12 @@ pub async fn patch_user(
         return StatusCode::BAD_REQUEST.into_response();
     };
 
-    let display_name = normalize_optional(payload.display_name);
-    let locale = normalize_optional(payload.locale);
+    let update = match super::me::parse_profile_fields(payload.display_name, payload.locale) {
+        Ok(update) => update,
+        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+    };
 
-    if display_name.is_none() && locale.is_none() {
-        return (StatusCode::BAD_REQUEST, "No updates provided.").into_response();
-    }
-
-    match update_user_profile(&pool, &principal, user_id, display_name, locale).await {
+    match update_user_profile(&pool, &principal, user_id, update).await {
         Ok(Some(detail)) => (StatusCode::OK, Json(detail)).into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(err) => err.into_response(),
@@ -358,16 +356,17 @@ async fn update_user_profile(
     pool: &PgPool,
     principal: &Principal,
     user_id: Uuid,
-    display_name: Option<String>,
-    locale: Option<String>,
+    update: super::me::ProfileUpdate,
 ) -> Result<Option<UserDetail>, ServiceError> {
     ensure_permission(principal, Permission::Write)?;
+    let (update_display_name, display_name) = update.display_name.into_sql();
+    let (update_locale, locale) = update.locale.into_sql();
     let query = r#"
         UPDATE users
         SET
-            display_name = COALESCE($1, display_name),
-            locale = COALESCE($2, locale)
-        WHERE id = $3
+            display_name = CASE WHEN $1 THEN $2 ELSE display_name END,
+            locale = CASE WHEN $3 THEN $4 ELSE locale END
+        WHERE id = $5
         RETURNING
             id::text AS id,
             email,
@@ -377,7 +376,9 @@ async fn update_user_profile(
             to_char(updated_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
     "#;
     let row = sqlx::query(query)
+        .bind(update_display_name)
         .bind(display_name)
+        .bind(update_locale)
         .bind(locale)
         .bind(user_id)
         .fetch_optional(pool)
@@ -500,12 +501,6 @@ async fn assign_user_role(
     })
 }
 
-fn normalize_optional(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
 fn normalize_role(value: &str) -> String {
     value.trim().to_lowercase()
 }
@@ -531,6 +526,7 @@ mod tests {
 
     fn non_admin_principal() -> Principal {
         Principal {
+            session_id: Uuid::new_v4(),
             user_id: Uuid::new_v4(),
             email: "member@example.com".to_string(),
             scopes: Vec::new(),
@@ -541,6 +537,7 @@ mod tests {
 
     fn writer_principal() -> Principal {
         Principal {
+            session_id: Uuid::new_v4(),
             user_id: Uuid::new_v4(),
             email: "writer@example.com".to_string(),
             scopes: vec!["users:write".to_string()],
@@ -703,12 +700,14 @@ mod tests {
 
     #[tokio::test]
     async fn update_user_profile_forbids_non_admin() -> Result<()> {
+        let update =
+            crate::api::handlers::me::parse_profile_fields(Some("Example".to_string()), None)
+                .map_err(anyhow::Error::msg)?;
         let result = update_user_profile(
             &lazy_pool()?,
             &non_admin_principal(),
             Uuid::new_v4(),
-            Some("Example".to_string()),
-            None,
+            update,
         )
         .await;
 

@@ -27,6 +27,8 @@ use super::auth::{
 };
 
 const RECOVERY_RECENT_AUTH_SECONDS: i64 = super::auth::authority_guard::FACTOR_RECENT_AUTH_SECONDS;
+const MAX_DISPLAY_NAME_CHARS: usize = 120;
+const MAX_LOCALE_LEN: usize = 32;
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct MeResponse {
@@ -55,6 +57,8 @@ pub struct SessionSummary {
     pub created_at: String,
     pub last_seen_at: Option<String>,
     pub expires_at: String,
+    /// `true` when this row matches the session cookie authenticating the request.
+    pub current: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -130,14 +134,12 @@ pub async fn patch_me(
         Err(status) => return status.into_response(),
     };
 
-    let display_name = normalize_optional(payload.display_name);
-    let locale = normalize_optional(payload.locale);
+    let update = match parse_profile_update(payload) {
+        Ok(update) => update,
+        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+    };
 
-    if display_name.is_none() && locale.is_none() {
-        return (StatusCode::BAD_REQUEST, "No updates provided.").into_response();
-    }
-
-    match update_profile(&pool, principal.user_id, display_name, locale).await {
+    match update_profile(&pool, principal.user_id, update).await {
         Ok(Some(profile)) => {
             let response = MeResponse {
                 id: profile.id,
@@ -176,7 +178,7 @@ pub async fn list_sessions(headers: HeaderMap, pool: State<PgPool>) -> impl Into
         Err(status) => return status.into_response(),
     };
 
-    match fetch_sessions(&pool, principal.user_id).await {
+    match fetch_sessions(&pool, principal.user_id, principal.session_id).await {
         Ok(rows) => (StatusCode::OK, Json(rows)).into_response(),
         Err(err) => {
             error!("Failed to list sessions: {err}");
@@ -491,16 +493,17 @@ async fn fetch_profile(pool: &PgPool, user_id: Uuid) -> Result<Option<MeProfileR
 async fn update_profile(
     pool: &PgPool,
     user_id: Uuid,
-    display_name: Option<String>,
-    locale: Option<String>,
+    update: ProfileUpdate,
 ) -> Result<Option<MeProfileRow>, sqlx::Error> {
+    let (update_display_name, display_name) = update.display_name.into_sql();
+    let (update_locale, locale) = update.locale.into_sql();
     let query = r#"
         WITH updated AS (
             UPDATE users
             SET
-                display_name = COALESCE($1, display_name),
-                locale = COALESCE($2, locale)
-            WHERE id = $3
+                display_name = CASE WHEN $1 THEN $2 ELSE display_name END,
+                locale = CASE WHEN $3 THEN $4 ELSE locale END
+            WHERE id = $5
             RETURNING
                 id::text AS id,
                 display_name,
@@ -516,7 +519,9 @@ async fn update_profile(
         LEFT JOIN user_mfa_state ON user_mfa_state.user_id = (updated.id)::uuid
     "#;
     let row = sqlx::query(query)
+        .bind(update_display_name)
         .bind(display_name)
+        .bind(update_locale)
         .bind(locale)
         .bind(user_id)
         .fetch_optional(pool)
@@ -532,7 +537,11 @@ async fn update_profile(
     }))
 }
 
-async fn fetch_sessions(pool: &PgPool, user_id: Uuid) -> Result<Vec<SessionSummary>, sqlx::Error> {
+async fn fetch_sessions(
+    pool: &PgPool,
+    user_id: Uuid,
+    current_session_id: Uuid,
+) -> Result<Vec<SessionSummary>, sqlx::Error> {
     let query = r#"
         SELECT
             id::text AS id,
@@ -541,12 +550,17 @@ async fn fetch_sessions(pool: &PgPool, user_id: Uuid) -> Result<Vec<SessionSumma
                 WHEN last_seen_at IS NULL THEN NULL
                 ELSE to_char(last_seen_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
             END AS last_seen_at,
-            to_char(expires_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS expires_at
+            to_char(expires_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS expires_at,
+            (id = $2) AS current
         FROM user_sessions
         WHERE user_id = $1 AND expires_at > NOW()
-        ORDER BY created_at DESC
+        ORDER BY (id = $2) DESC, created_at DESC
     "#;
-    let rows = sqlx::query(query).bind(user_id).fetch_all(pool).await?;
+    let rows = sqlx::query(query)
+        .bind(user_id)
+        .bind(current_session_id)
+        .fetch_all(pool)
+        .await?;
     Ok(rows
         .into_iter()
         .map(|row| SessionSummary {
@@ -554,6 +568,7 @@ async fn fetch_sessions(pool: &PgPool, user_id: Uuid) -> Result<Vec<SessionSumma
             created_at: row.get("created_at"),
             last_seen_at: row.get("last_seen_at"),
             expires_at: row.get("expires_at"),
+            current: row.get("current"),
         })
         .collect())
 }
@@ -572,10 +587,185 @@ async fn delete_session(
     Ok(result.rows_affected() > 0)
 }
 
-fn normalize_optional(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum FieldUpdate {
+    Unchanged,
+    Clear,
+    Set(String),
+}
+
+impl FieldUpdate {
+    pub(super) fn into_sql(self) -> (bool, Option<String>) {
+        match self {
+            Self::Unchanged => (false, None),
+            Self::Clear => (true, None),
+            Self::Set(value) => (true, Some(value)),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ProfileUpdate {
+    pub(super) display_name: FieldUpdate,
+    pub(super) locale: FieldUpdate,
+}
+
+/// Validates and normalizes `PATCH /v1/me` fields.
+///
+/// Omitted fields remain unchanged; explicit empty/whitespace strings clear the stored value.
+fn parse_profile_update(payload: MeUpdateRequest) -> Result<ProfileUpdate, &'static str> {
+    parse_profile_fields(payload.display_name, payload.locale)
+}
+
+/// Validates and normalizes editable user profile fields shared by `/v1/me` and `/v1/users/{id}`.
+pub(super) fn parse_profile_fields(
+    display_name: Option<String>,
+    locale: Option<String>,
+) -> Result<ProfileUpdate, &'static str> {
+    let display_name = match display_name {
+        None => FieldUpdate::Unchanged,
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                FieldUpdate::Clear
+            } else if trimmed.chars().count() > MAX_DISPLAY_NAME_CHARS {
+                return Err("Display name must be 120 characters or fewer.");
+            } else if trimmed.chars().any(char::is_control) {
+                return Err("Display name cannot contain control characters.");
+            } else {
+                FieldUpdate::Set(trimmed.to_owned())
+            }
+        }
+    };
+
+    let locale = match locale {
+        None => FieldUpdate::Unchanged,
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                FieldUpdate::Clear
+            } else if !is_valid_locale_tag(trimmed) {
+                return Err(
+                    "Locale must be a valid BCP 47 language tag (letters, digits, and hyphens, up to 32 characters).",
+                );
+            } else {
+                FieldUpdate::Set(trimmed.to_owned())
+            }
+        }
+    };
+
+    if display_name == FieldUpdate::Unchanged && locale == FieldUpdate::Unchanged {
+        return Err("No updates provided.");
+    }
+
+    Ok(ProfileUpdate {
+        display_name,
+        locale,
+    })
+}
+
+/// Validates a bounded ASCII BCP 47 language tag (RFC 5646 `langtag`) such as
+/// `en`, `en-US`, `es-419`, `zh-Hant-TW`, or `en-US-x-custom`.
+fn is_valid_locale_tag(tag: &str) -> bool {
+    if tag.len() < 2 || tag.len() > MAX_LOCALE_LEN {
+        return false;
+    }
+    let mut parts = tag.split('-').peekable();
+    // Primary language subtag: 2-3 ASCII letters (ISO 639) or 5-8 ASCII letters.
+    let Some(primary) = parts.next() else {
+        return false;
+    };
+    if !matches!(primary.len(), 2..=3 | 5..=8)
+        || !primary.bytes().all(|byte| byte.is_ascii_alphabetic())
+    {
+        return false;
+    }
+
+    // Optional extended language subtags (up to 3, each 3 ASCII letters, only after 2-3 char primary).
+    if primary.len() <= 3 {
+        let mut extlang_count = 0;
+        while extlang_count < 3
+            && parts
+                .next_if(|part| {
+                    part.len() == 3 && part.bytes().all(|byte| byte.is_ascii_alphabetic())
+                })
+                .is_some()
+        {
+            extlang_count += 1;
+        }
+    }
+    // Optional script subtag: 4 ASCII letters.
+    let _ = parts
+        .next_if(|part| part.len() == 4 && part.bytes().all(|byte| byte.is_ascii_alphabetic()));
+    // Optional region subtag: 2 ASCII letters or 3 ASCII digits.
+    let _ = parts.next_if(|part| {
+        (part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_alphabetic()))
+            || (part.len() == 3 && part.bytes().all(|byte| byte.is_ascii_digit()))
+    });
+    // Optional variant subtags: 5-8 alphanum, or 4 alphanum starting with a digit.
+    while parts.next_if(|part| is_bcp47_variant(part)).is_some() {}
+    // Optional extension subtags: singleton ([0-9A-Za-z] except 'x'/'X') followed by 1+ subtags of 2-8 alphanum.
+    let mut seen_singletons: Vec<u8> = Vec::new();
+    while let Some(singleton_str) = parts.next_if(|part| {
+        part.len() == 1
+            && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            && !part.eq_ignore_ascii_case("x")
+    }) {
+        let Some(singleton) = singleton_str
+            .bytes()
+            .next()
+            .map(|byte| byte.to_ascii_lowercase())
+        else {
+            return false;
+        };
+        if seen_singletons.contains(&singleton) {
+            return false;
+        }
+        seen_singletons.push(singleton);
+        let mut count = 0;
+        while parts
+            .next_if(|part| {
+                matches!(part.len(), 2..=8) && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
+            .is_some()
+        {
+            count += 1;
+        }
+        if count == 0 {
+            return false;
+        }
+    }
+    // Optional private-use subtag: 'x'/'X' followed by 1+ subtags of 1-8 alphanum.
+    if parts
+        .next_if(|part| part.eq_ignore_ascii_case("x"))
+        .is_some()
+    {
+        let mut count = 0;
+        while parts
+            .next_if(|part| {
+                matches!(part.len(), 1..=8) && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
+            .is_some()
+        {
+            count += 1;
+        }
+        if count == 0 {
+            return false;
+        }
+    }
+    parts.peek().is_none()
+}
+
+fn is_bcp47_variant(subtag: &str) -> bool {
+    let bytes = subtag.as_bytes();
+    if !bytes.iter().all(u8::is_ascii_alphanumeric) {
+        return false;
+    }
+    match bytes.len() {
+        5..=8 => true,
+        4 => bytes.first().is_some_and(u8::is_ascii_digit),
+        _ => false,
+    }
 }
 
 /// Requires the existing recent-authentication window for high-risk session operations.
@@ -595,4 +785,116 @@ fn unix_now() -> i64 {
             |_| 0,
             |duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FieldUpdate, MeUpdateRequest, ProfileUpdate, parse_profile_update};
+
+    #[test]
+    fn parse_profile_update_rejects_empty_payload() {
+        let result = parse_profile_update(MeUpdateRequest {
+            display_name: None,
+            locale: None,
+        });
+        assert_eq!(result, Err("No updates provided."));
+    }
+
+    #[test]
+    fn parse_profile_update_trims_valid_values_and_preserves_omitted_fields()
+    -> Result<(), &'static str> {
+        let update = parse_profile_update(MeUpdateRequest {
+            display_name: Some("  Ada Lovelace  ".to_owned()),
+            locale: None,
+        })?;
+        assert_eq!(
+            update,
+            ProfileUpdate {
+                display_name: FieldUpdate::Set("Ada Lovelace".to_owned()),
+                locale: FieldUpdate::Unchanged,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parse_profile_update_allows_clearing_existing_values() -> Result<(), &'static str> {
+        let update = parse_profile_update(MeUpdateRequest {
+            display_name: Some("   ".to_owned()),
+            locale: Some(String::new()),
+        })?;
+        assert_eq!(
+            update,
+            ProfileUpdate {
+                display_name: FieldUpdate::Clear,
+                locale: FieldUpdate::Clear,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parse_profile_update_rejects_oversized_or_control_display_name() {
+        assert!(
+            parse_profile_update(MeUpdateRequest {
+                display_name: Some("a".repeat(121)),
+                locale: None,
+            })
+            .is_err()
+        );
+        assert!(
+            parse_profile_update(MeUpdateRequest {
+                display_name: Some("Ada\nLovelace".to_owned()),
+                locale: None,
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn parse_profile_update_validates_locale_tag() -> Result<(), &'static str> {
+        for valid in [
+            "en",
+            "en-US",
+            "zh-Hant-TW",
+            "es-419",
+            "sr-Cyrl-RS",
+            "de-1996",
+            "sl-rozaj",
+            "en-US-x-twain",
+        ] {
+            let parsed = parse_profile_update(MeUpdateRequest {
+                display_name: None,
+                locale: Some(valid.to_owned()),
+            })?;
+            assert_eq!(parsed.locale, FieldUpdate::Set(valid.to_owned()));
+        }
+        for invalid in [
+            "e",
+            "-en",
+            "en-",
+            "en--US",
+            "en_US",
+            "en US",
+            "123",
+            "123-en",
+            "en-abcdefghi",
+            "en-a123",
+            "en-12",
+            "en-US-GB",
+            "en-x",
+            "en-u-ca-u-tz",
+            "a".repeat(33).as_str(),
+        ] {
+            assert!(
+                parse_profile_update(MeUpdateRequest {
+                    display_name: None,
+                    locale: Some(invalid.to_owned()),
+                })
+                .is_err(),
+                "expected invalid locale {invalid}"
+            );
+        }
+        Ok(())
+    }
 }

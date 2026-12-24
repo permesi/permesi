@@ -10317,11 +10317,16 @@
         "required": [
           "id",
           "created_at",
-          "expires_at"
+          "expires_at",
+          "current"
         ],
         "properties": {
           "created_at": {
             "type": "string"
+          },
+          "current": {
+            "type": "boolean",
+            "description": "`true` when this row matches the session cookie authenticating the request."
           },
           "expires_at": {
             "type": "string"

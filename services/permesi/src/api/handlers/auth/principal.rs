@@ -28,6 +28,9 @@ const SCOPE_USERS_ASSIGN_ROLE: &str = "users:assign-role";
 /// Authenticated user context derived from the session cookie.
 #[derive(Clone, Debug)]
 pub struct Principal {
+    /// Row ID of the authenticating session (`user_sessions.id` for `require_auth`,
+    /// or the corresponding MFA session table for limited bootstrap/challenge guards).
+    pub session_id: uuid::Uuid,
     pub user_id: uuid::Uuid,
     pub email: String,
     /// Permesi-internal capabilities from trusted server roles; never OAuth delegated scopes.
@@ -140,6 +143,7 @@ pub async fn require_auth(headers: &HeaderMap, pool: &PgPool) -> Result<Principa
                 StatusCode::SERVICE_UNAVAILABLE
             })?;
             Ok(Principal {
+                session_id: record.session_id,
                 scopes,
                 user_id: record.user_id,
                 email: record.email,
@@ -164,6 +168,7 @@ pub async fn require_any_auth(headers: &HeaderMap, pool: &PgPool) -> Result<Prin
                 StatusCode::SERVICE_UNAVAILABLE
             })?;
             Ok(Principal {
+                session_id: record.session_id,
                 scopes,
                 user_id: record.user_id,
                 email: record.email,
@@ -193,6 +198,7 @@ pub async fn require_mfa_challenge(
                 StatusCode::SERVICE_UNAVAILABLE
             })?;
             Ok(Principal {
+                session_id: record.session_id,
                 scopes,
                 user_id: record.user_id,
                 email: record.email,
@@ -215,6 +221,7 @@ mod tests {
 
     fn principal_with_scopes(scopes: &[&str]) -> Principal {
         Principal {
+            session_id: Uuid::new_v4(),
             user_id: Uuid::new_v4(),
             email: "member@example.com".to_string(),
             scopes: scopes.iter().map(|scope| (*scope).to_string()).collect(),

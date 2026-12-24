@@ -1025,6 +1025,142 @@ async fn me_revoke_session_rejects_invalid_session_id() -> Result<()> {
 }
 
 #[tokio::test]
+async fn me_patch_clears_profile_fields() -> Result<()> {
+    let Some(db) = TestDb::new().await? else {
+        return Ok(());
+    };
+
+    let user_id = insert_active_user(&db.pool, "clear-me@example.com").await?;
+    let token = insert_session(&db.pool, user_id).await?;
+    let app = app_router(auth_state(), db.pool.clone());
+
+    let set_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/v1/me")
+                .header(COOKIE, format!("permesi_session={token}"))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "display_name": "Ada Lovelace", "locale": "en-US" }).to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(set_response.status(), StatusCode::OK);
+
+    let clear_response = app
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/v1/me")
+                .header(COOKIE, format!("permesi_session={token}"))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "display_name": "", "locale": "   " }).to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(clear_response.status(), StatusCode::OK);
+
+    let row = sqlx::query("SELECT display_name, locale FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(&db.pool)
+        .await?;
+    let display_name: Option<String> = row.get("display_name");
+    let locale: Option<String> = row.get("locale");
+    assert_eq!(display_name, None);
+    assert_eq!(locale, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn me_sessions_marks_current_and_isolates_revocation() -> Result<()> {
+    let Some(db) = TestDb::new().await? else {
+        return Ok(());
+    };
+
+    let user_a = insert_active_user(&db.pool, "sessions-a@example.com").await?;
+    let user_b = insert_active_user(&db.pool, "sessions-b@example.com").await?;
+    let token_a1 = insert_session(&db.pool, user_a).await?;
+    let _token_a2 = insert_session(&db.pool, user_a).await?;
+    let _token_b = insert_session(&db.pool, user_b).await?;
+
+    let foreign_session_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM user_sessions WHERE user_id = $1 LIMIT 1")
+            .bind(user_b)
+            .fetch_one(&db.pool)
+            .await?;
+
+    let app = app_router(auth_state(), db.pool.clone());
+    let list_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/me/sessions")
+                .header(COOKIE, format!("permesi_session={token_a1}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(list_response.status(), StatusCode::OK);
+    let body = to_bytes(list_response.into_body(), usize::MAX).await?;
+    let sessions: Vec<serde_json::Value> = serde_json::from_slice(&body)?;
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(
+        sessions.first().and_then(|value| value.get("current")),
+        Some(&json!(true))
+    );
+    assert_eq!(
+        sessions.get(1).and_then(|value| value.get("current")),
+        Some(&json!(false))
+    );
+    let other_session_id = sessions
+        .get(1)
+        .and_then(|value| value.get("id"))
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| anyhow!("missing other session id"))?
+        .to_owned();
+
+    // Cross-user revocation must return 404 and leave the foreign session intact.
+    let foreign_revoke = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/v1/me/sessions/{foreign_session_id}"))
+                .header(COOKIE, format!("permesi_session={token_a1}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(foreign_revoke.status(), StatusCode::NOT_FOUND);
+    let foreign_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_sessions WHERE id = $1)")
+            .bind(foreign_session_id)
+            .fetch_one(&db.pool)
+            .await?;
+    assert!(foreign_exists);
+
+    // Revoking own secondary session succeeds and leaves the current session active.
+    let own_revoke = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/v1/me/sessions/{other_session_id}"))
+                .header(COOKIE, format!("permesi_session={token_a1}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(own_revoke.status(), StatusCode::NO_CONTENT);
+    let remaining_a: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM user_sessions WHERE user_id = $1")
+            .bind(user_a)
+            .fetch_one(&db.pool)
+            .await?;
+    assert_eq!(remaining_a, 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn opaque_login_start_rejects_when_pending_state_capacity_is_full() -> Result<()> {
     let Some(db) = TestDb::new().await? else {
         return Ok(());

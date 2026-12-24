@@ -66,6 +66,7 @@ pub(super) struct LoginRecord {
 
 /// Minimal data returned for a valid session cookie.
 pub(crate) struct SessionRecord {
+    pub(crate) session_id: Uuid,
     pub(crate) user_id: Uuid,
     pub(crate) email: String,
     pub(crate) created_at_unix: i64,
@@ -324,7 +325,8 @@ pub(super) async fn lookup_full_session(
 ) -> Result<Option<SessionRecord>> {
     // Only accept active users and unexpired sessions.
     let query = r"
-        SELECT users.id,
+        SELECT user_sessions.id AS session_id,
+               users.id,
                users.email,
                EXTRACT(EPOCH FROM user_sessions.created_at)::bigint AS created_at_unix,
                EXTRACT(EPOCH FROM user_sessions.auth_time)::bigint AS auth_time_unix
@@ -372,6 +374,7 @@ pub(super) async fn lookup_full_session(
         .context("failed to update session last_seen_at")?;
 
     Ok(row.map(|row| SessionRecord {
+        session_id: row.get("session_id"),
         user_id: row.get("id"),
         email: row.get("email"),
         created_at_unix: row.get("created_at_unix"),
@@ -501,7 +504,8 @@ pub(super) async fn lookup_mfa_bootstrap_session(
     token_hash: &[u8],
 ) -> Result<Option<SessionRecord>> {
     let query = r"
-        SELECT users.id,
+        SELECT user_mfa_bootstrap_sessions.id AS session_id,
+               users.id,
                users.email,
                EXTRACT(EPOCH FROM user_mfa_bootstrap_sessions.created_at)::bigint AS created_at_unix
         FROM user_mfa_bootstrap_sessions
@@ -525,6 +529,7 @@ pub(super) async fn lookup_mfa_bootstrap_session(
         .context("failed to lookup MFA bootstrap session")?;
 
     Ok(row.map(|row| SessionRecord {
+        session_id: row.get("session_id"),
         user_id: row.get("id"),
         email: row.get("email"),
         created_at_unix: row.get("created_at_unix"),
@@ -538,7 +543,8 @@ pub(super) async fn lookup_mfa_challenge_session(
     token_hash: &[u8],
 ) -> Result<Option<SessionRecord>> {
     let query = r"
-        SELECT users.id,
+        SELECT user_mfa_challenge_sessions.id AS session_id,
+               users.id,
                users.email,
                EXTRACT(EPOCH FROM user_mfa_challenge_sessions.created_at)::bigint AS created_at_unix
         FROM user_mfa_challenge_sessions
@@ -563,6 +569,7 @@ pub(super) async fn lookup_mfa_challenge_session(
         .context("failed to lookup MFA challenge session")?;
 
     Ok(row.map(|row| SessionRecord {
+        session_id: row.get("session_id"),
         user_id: row.get("id"),
         email: row.get("email"),
         created_at_unix: row.get("created_at_unix"),
