@@ -8,6 +8,7 @@ pub mod ownership;
 pub mod postgres;
 pub mod relay;
 pub mod runtime;
+pub mod rustfs;
 pub mod sql;
 
 use std::ffi::OsString;

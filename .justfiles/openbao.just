@@ -536,7 +536,13 @@ dev-env:
     'export PERMESI_SMTP_FROM=permesi@permesi.test' \
     'export PERMESI_SMTP_TLS=none' \
     'export PERMESI_SMTP_ALLOW_LOCAL_PLAINTEXT=true' \
-    'export PERMESI_SIGNUP_DEVELOPMENT_DOMAINS=permesi.test,example.test'
+    'export PERMESI_SIGNUP_DEVELOPMENT_DOMAINS=permesi.test,example.test' \
+    'export PERMESI_AVATAR_S3_ENDPOINT=http://127.0.0.1:9000' \
+    "export PERMESI_AVATAR_S3_BUCKET={{rustfs_bucket}}" \
+    'export PERMESI_AVATAR_S3_REGION=us-east-1' \
+    "export PERMESI_AVATAR_S3_ACCESS_KEY_ID={{rustfs_access_key}}" \
+    "export PERMESI_AVATAR_S3_SECRET_ACCESS_KEY={{rustfs_secret_key}}" \
+    'export PERMESI_AVATAR_S3_FORCE_PATH_STYLE=true'
 
 openbao-envrc:
   #!/usr/bin/env zsh

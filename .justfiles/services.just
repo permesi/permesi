@@ -22,7 +22,7 @@ permesi:
     echo "bao CLI not found; install it or set PERMESI_OPENBAO_SECRET_ID manually before running." >&2
     exit 1
   fi
-  cargo watch -w {{root}}/services/permesi -w {{root}}/crates/admission_token --use-shell=zsh -- zsh -c 'set -euo pipefail; export PERMESI_OPENBAO_SECRET_ID="$(bao write -force -field=secret_id auth/approle/role/permesi/secret-id)"; exec cargo run -p permesi --bin permesi --features telemetry -- --port 8001 -vvv'
+  cargo watch -w {{root}}/services/permesi -w {{root}}/crates/admission_token --use-shell=zsh -- zsh -c 'set -euo pipefail; unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; export PERMESI_OPENBAO_SECRET_ID="$(bao write -force -field=secret_id auth/approle/role/permesi/secret-id)"; exec cargo run -p permesi --bin permesi --features telemetry -- --port 8001 -vvv'
 
 genesis-socket:
   #!/usr/bin/env zsh
@@ -59,4 +59,4 @@ permesi-socket:
     exit 1
   fi
   echo "Starting permesi on socket: {{root}}/.tmp/permesi.sock"
-  cargo watch -w {{root}}/services/permesi -w {{root}}/crates/admission_token --use-shell=zsh -- zsh -c 'set -euo pipefail; export PERMESI_OPENBAO_SECRET_ID="$(bao write -force -field=secret_id auth/approle/role/permesi/secret-id)"; exec cargo run -p permesi --bin permesi --features telemetry -- --socket-path {{root}}/.tmp/permesi.sock -vvv'
+  cargo watch -w {{root}}/services/permesi -w {{root}}/crates/admission_token --use-shell=zsh -- zsh -c 'set -euo pipefail; unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; export PERMESI_OPENBAO_SECRET_ID="$(bao write -force -field=secret_id auth/approle/role/permesi/secret-id)"; exec cargo run -p permesi --bin permesi --features telemetry -- --socket-path {{root}}/.tmp/permesi.sock -vvv'

@@ -249,6 +249,7 @@ def failed_start_recipe(lines):
         "_mailpit-guard",
         "setup-network",
         "mailpit",
+        "rustfs",
         "postgres",
         "postgres-wait",
         "openbao-persist",

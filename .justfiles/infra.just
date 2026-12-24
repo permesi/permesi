@@ -244,6 +244,108 @@ mailpit-stop:
   podman rm --force --ignore "$state" >/dev/null
   echo "Stopped {{mailpit_ctr}}"
 
+# Start local RustFS S3-compatible object storage (127.0.0.1:9000) and provision the avatar bucket.
+[doc("Start RustFS S3 object storage (127.0.0.1:9000) and ensure the avatar bucket exists")]
+rustfs: setup-network
+  #!/usr/bin/env zsh
+  set -euo pipefail
+  owner="io.permesi.dev-root={{root}}"
+  wait_ready() {
+    local _
+    for _ in {1..60}; do
+      if curl -fsS --noproxy '*' --max-time 2 -o /dev/null http://127.0.0.1:9000/health/ready 2>/dev/null; then
+        return 0
+      fi
+      sleep 0.5
+    done
+    return 1
+  }
+  port_busy() {
+    if command -v ss >/dev/null 2>&1; then
+      [[ -n "$(ss -Hltn "sport = :$1" 2>/dev/null)" ]]
+    else
+      lsof -t -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
+    fi
+  }
+  existing="$(podman ps -aq --filter "name=^{{rustfs_ctr}}$")"
+  if [[ -n "$existing" ]]; then
+    if [[ -z "$(podman ps -aq --filter "name=^{{rustfs_ctr}}$" --filter "label=${owner}")" ]]; then
+      echo "{{rustfs_ctr}} exists but is not owned by this checkout; left untouched." >&2
+      exit 1
+    fi
+    if [[ -n "$(podman ps -q --filter "id=$existing")" ]] && wait_ready; then
+      python3 "{{root}}/scripts/rustfs-init-bucket.py" "http://127.0.0.1:9000" "{{rustfs_bucket}}" "{{rustfs_access_key}}" "{{rustfs_secret_key}}"
+      echo "{{rustfs_ctr}} already running and healthy (bucket: {{rustfs_bucket}})"
+      exit 0
+    fi
+    echo "{{rustfs_ctr}} is not healthy; recreating it."
+    podman rm --force "$existing" >/dev/null
+  fi
+  if port_busy 9000; then
+    echo "Port 9000 is already in use by another listener, so {{rustfs_ctr}} was not started." >&2
+    exit 1
+  fi
+  if podman volume inspect {{rustfs_volume}} >/dev/null 2>&1; then
+    vol_owner="$(podman volume inspect {{rustfs_volume}} --format '{{{{index .Labels "io.permesi.dev-root"}}' 2>/dev/null || true)"
+    if [[ "$vol_owner" != "{{root}}" ]]; then
+      echo "Volume {{rustfs_volume}} exists but is not owned by this checkout; refusing to reuse." >&2
+      exit 1
+    fi
+  else
+    podman volume create --label {{stack_label}} --label "$owner" {{rustfs_volume}} >/dev/null
+  fi
+  if ! state="$(podman run --rm -d --name {{rustfs_ctr}} \
+      --network {{net}} \
+      --label {{stack_label}} --label "$owner" \
+      -p 127.0.0.1:9000:9000 \
+      -v {{rustfs_volume}}:/data \
+      -e RUSTFS_ACCESS_KEY="{{rustfs_access_key}}" \
+      -e RUSTFS_SECRET_KEY="{{rustfs_secret_key}}" \
+      {{rustfs_image}})"; then
+    echo "Could not start {{rustfs_ctr}}." >&2
+    exit 1
+  fi
+  if ! wait_ready; then
+    echo "{{rustfs_ctr}} did not become ready within 30s:" >&2
+    podman logs --tail 20 "$state" >&2 || true
+    podman rm --force "$state" >/dev/null 2>&1 || true
+    exit 1
+  fi
+  python3 "{{root}}/scripts/rustfs-init-bucket.py" "http://127.0.0.1:9000" "{{rustfs_bucket}}" "{{rustfs_access_key}}" "{{rustfs_secret_key}}"
+  echo "{{rustfs_ctr}} ready: S3 API http://127.0.0.1:9000, bucket {{rustfs_bucket}}"
+
+[doc("Stop the local RustFS container (preserves volume data); refuses a foreign container")]
+rustfs-stop:
+  #!/usr/bin/env zsh
+  set -euo pipefail
+  owner="io.permesi.dev-root={{root}}"
+  existing="$(podman ps -aq --filter "name=^{{rustfs_ctr}}$")"
+  if [[ -z "$existing" ]]; then
+    echo "{{rustfs_ctr}} is not running"
+    exit 0
+  fi
+  if [[ -z "$(podman ps -aq --filter "name=^{{rustfs_ctr}}$" --filter "label=${owner}")" ]]; then
+    echo "{{rustfs_ctr}} exists but is not owned by this checkout; refusing to stop." >&2
+    exit 1
+  fi
+  podman stop --time 5 "$existing" >/dev/null
+  podman rm --force --ignore "$existing" >/dev/null
+  echo "Stopped {{rustfs_ctr}}"
+
+[doc("Stop RustFS and delete its persistent dev avatar volume")]
+rustfs-reset: rustfs-stop
+  #!/usr/bin/env zsh
+  set -euo pipefail
+  if podman volume inspect {{rustfs_volume}} >/dev/null 2>&1; then
+    vol_owner="$(podman volume inspect {{rustfs_volume}} --format '{{{{index .Labels "io.permesi.dev-root"}}' 2>/dev/null || true)"
+    if [[ "$vol_owner" != "{{root}}" ]]; then
+      echo "Volume {{rustfs_volume}} exists but is not owned by this checkout; refusing to remove." >&2
+      exit 1
+    fi
+    podman volume rm {{rustfs_volume}} >/dev/null
+    echo "Removed RustFS data volume {{rustfs_volume}}."
+  fi
+
 [doc("Restart Mailpit and empty its inbox, without touching PostgreSQL or OpenBao")]
 mailpit-restart: mailpit-stop mailpit
 
@@ -918,7 +1020,7 @@ _warn-exposed:
     echo "   (root token in openbao/keys.json) are reachable from the network." >&2
   fi
 
-dev-start-infra: _warn-exposed setup-network mailpit postgres openbao-persist-ready dev-tls-certs jaeger haproxy-start
+dev-start-infra: _warn-exposed setup-network mailpit rustfs postgres openbao-persist-ready dev-tls-certs jaeger haproxy-start
 
 # Stop the containers and service processes, then close the dev session. The session
 # closes last so `just stop` typed in its spare shell still finishes the cleanup.
@@ -930,7 +1032,7 @@ stop: dev-stop mux-stop
 # working directory is inside this repository; matching by name or port alone would
 # kill another project's cargo-watch or port-8000 server.
 [doc("Stop the dev containers and this checkout's leftover dev processes")]
-dev-stop: openbao-stop postgres-stop jaeger-stop haproxy-stop mailpit-stop test-clean
+dev-stop: openbao-stop postgres-stop rustfs-stop jaeger-stop haproxy-stop mailpit-stop test-clean
   #!/usr/bin/env zsh
   set -uo pipefail
   root="{{root}}"
@@ -1022,6 +1124,7 @@ reset: stop
   #!/usr/bin/env zsh
   set -euo pipefail
   just openbao-reset
+  just rustfs-reset
   rm -rf "{{root}}/db/data/{{postgres_major}}" "{{root}}/db/data/{{postgres_major}}.pgpass" "{{root}}/db/log"
   rm -rf "{{root}}/config/haproxy/certs"
 
@@ -1047,7 +1150,7 @@ status:
   running() { [[ -n "$(podman ps -q --filter "name=^$1$" 2>/dev/null)" ]]; }
 
   print "Containers"
-  for ctr in postgres-permesi {{openbao_ctr}} {{jaeger_ctr}} {{mailpit_ctr}} permesi-haproxy; do
+  for ctr in postgres-permesi {{openbao_ctr}} {{jaeger_ctr}} {{mailpit_ctr}} {{rustfs_ctr}} permesi-haproxy; do
     if running "$ctr"; then ok "$ctr"; else fail "$ctr is not running (just infra)"; fi
   done
 
@@ -1084,6 +1187,17 @@ status:
     fi
   else
     fail "Mailpit is not running (just mailpit)"
+  fi
+
+  print "Object storage"
+  if running {{rustfs_ctr}}; then
+    if curl -fsS --noproxy '*' --max-time 3 -o /dev/null http://127.0.0.1:9000/health/ready 2>/dev/null; then
+      ok "RustFS healthy (S3 API http://127.0.0.1:9000, bucket {{rustfs_bucket}})"
+    else
+      fail "RustFS is running but not ready (just rustfs)"
+    fi
+  else
+    fail "RustFS is not running (just rustfs)"
   fi
 
   print "Services"
@@ -1182,6 +1296,11 @@ doctor:
   else
     fail "cargo-watch missing: without it the service panes exit at once; ${hint_install}"
   fi
+  if have python3; then
+    ok "python3"
+  else
+    fail "python3 missing: required by \`just rustfs\` bucket initialization and \`just genesis-token\`"
+  fi
   if have rustup; then
     if rustup target list --installed 2>/dev/null | grep -qx 'wasm32-unknown-unknown'; then
       ok "rust target wasm32-unknown-unknown"
@@ -1224,7 +1343,7 @@ doctor:
   section "Optional tools"
   for pair in "trunk:just web installs a pinned release" "direnv:loads .envrc automatically" \
       "mkcert:laptop-local TLS (a remote VM gets its cert from scripts/dev-remote)" \
-      "xh:just genesis-token" "python3:just genesis-token" "uv:schemathesis recipes" \
+      "xh:just genesis-token" "uv:schemathesis recipes" \
       "openssl:schemathesis auth recipes" "lsof:just stop process cleanup"; do
     tool="${pair%%:*}"
     if have "$tool"; then ok "$tool"; else warn "$tool missing (${pair#*:})"; fi
@@ -1296,7 +1415,7 @@ doctor:
     fi
   }
   running() { [[ -n "$(podman ps -q --filter "name=^$1\$" 2>/dev/null)" ]]; }
-  for spec in "5432:postgres-permesi" "8200:{{openbao_ctr}}" "16686:{{jaeger_ctr}}" "4317:{{jaeger_ctr}}" "1025:{{mailpit_ctr}}" "8025:{{mailpit_ctr}}" "${port}:permesi-haproxy"; do
+  for spec in "5432:postgres-permesi" "8200:{{openbao_ctr}}" "16686:{{jaeger_ctr}}" "4317:{{jaeger_ctr}}" "1025:{{mailpit_ctr}}" "8025:{{mailpit_ctr}}" "9000:{{rustfs_ctr}}" "${port}:permesi-haproxy"; do
     p="${spec%%:*}"
     ctr="${spec#*:}"
     if listening "$p" && ! running "$ctr"; then
