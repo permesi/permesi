@@ -834,6 +834,7 @@ _dev-session mode:
   if [[ "$mux" == "herdr" ]] && ws="$(just --quiet _herdr-ws 2>/dev/null)"; then
     echo "herdr workspace '${ws_label}' is already running."
     just mailpit
+    just rustfs
     attach_herdr "$ws"
     exit 0
   fi
@@ -845,6 +846,7 @@ _dev-session mode:
     fi
     echo "tmux session '${session}' is already running."
     just mailpit
+    just rustfs
     attach_tmux
     exit 0
   fi

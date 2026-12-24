@@ -84,7 +84,7 @@ just doctor
 #    or skip this step by setting: export PERMESI_HTTPS_PORT=8443
 just haproxy-sysctl
 
-# 5. Start the local stack, including Mailpit, and generate .envrc
+# 5. Start the local stack (Postgres, OpenBao, Mailpit, RustFS, Jaeger, HAProxy) and generate .envrc
 just start
 
 # 6. (Optional) Launch Firefox Developer Edition with an isolated profile trusting local mkcert
@@ -99,6 +99,7 @@ On a fresh start, `just start` creates or replaces `.envrc` in the checkout with
 - **Permesi API:** `https://auth.permesi.localhost/health`
 - **Genesis API:** `https://genesis.permesi.localhost/health`
 - **Mailpit UI:** `http://127.0.0.1:8025`
+- **RustFS S3 API (avatars):** `http://127.0.0.1:9000` (bucket `permesi-avatars`, loopback-only)
 - **Jaeger Tracing UI:** `http://localhost:16686`
 - **OpenBao UI:** `http://localhost:8200`
 
@@ -131,13 +132,14 @@ Bootstrap is available until the first platform operator is assigned. On later v
 
 | Recipe | Purpose |
 | --- | --- |
-| `just status` | Read-only health check across containers, PostgreSQL 19, OpenBao, and both services |
+| `just status` | Read-only health check across containers, PostgreSQL 19, OpenBao, Mailpit, RustFS, and both services |
+| `just rustfs` / `just rustfs-reset` | Start local RustFS avatar object storage or wipe its `permesi-rustfs-data` volume |
 | `just signup-verify-url recipient` | Open the newest verification email for a synthetic development address (for example `person@example.test`) in the local, private Mailpit UI. It reads no outbox database and prints no verification link |
 | `just operator-token` | Mint a fresh OpenBao token with the `permesi-operators` policy |
 | `just db-bootstrap` / `just db-verify` | Reapply canonical SQL bootstrap and verify constraints |
 | `just dev-tls-certs` | Refresh 24-hour local OpenBao backend TLS certificates without restarting services |
 | `just openapi` / `just openapi-check` | Regenerate `docs/openapi/*.json` or verify byte-for-byte parity |
-| `just stop` / `just reset` | Stop the dev stack or wipe local OpenBao data and `db/data/19` |
+| `just stop` / `just reset` | Stop the dev stack or wipe local OpenBao data, `db/data/19`, and the RustFS avatar volume |
 
 ### Remote VM Development
 

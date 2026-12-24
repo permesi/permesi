@@ -124,7 +124,7 @@ if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
     die "PERMESI_HTTPS_PORT must be an integer from 1 to 65535."
 fi
 case "$port" in
-1025 | 4317 | 4318 | 5432 | 8000 | 8001 | 8025 | 8081 | 8200 | 16686)
+1025 | 4317 | 4318 | 5432 | 8000 | 8001 | 8025 | 8081 | 8200 | 9000 | 16686)
     die "PERMESI_HTTPS_PORT=${port} collides with a dev service port."
     ;;
 esac
