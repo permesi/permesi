@@ -691,44 +691,6 @@
         }
       }
     },
-    "/p/{public_id}": {
-      "get": {
-        "tags": [
-          "public-identity"
-        ],
-        "summary": "Serves the HTML public identity card via stable `public_id` (`GET /p/{public_id}`).",
-        "operationId": "get_public_profile_html_by_id",
-        "parameters": [
-          {
-            "name": "public_id",
-            "in": "path",
-            "description": "Immutable opaque public profile ID",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Public identity HTML page."
-          },
-          "304": {
-            "description": "Not modified."
-          },
-          "404": {
-            "description": "Profile not found or private.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/p/{public_id}/profile.json": {
       "get": {
         "tags": [
@@ -966,44 +928,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TokenFailure"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/u/{username}": {
-      "get": {
-        "tags": [
-          "public-identity"
-        ],
-        "summary": "Serves a clean, shareable HTML public identity card with Open Graph and Twitter metadata\npopulated exclusively from explicitly published attributes (`GET /u/{username}`).",
-        "operationId": "get_public_profile_html",
-        "parameters": [
-          {
-            "name": "username",
-            "in": "path",
-            "description": "Public username",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Public identity HTML page."
-          },
-          "304": {
-            "description": "Not modified."
-          },
-          "404": {
-            "description": "Profile not found or private.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -10301,7 +10225,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "New username: 5 to 32 lowercase letters, digits or single hyphens, and not reserved."
           },
           "visibility": {
             "$ref": "#/components/schemas/PublicProfileVisibility"
@@ -11110,7 +11035,8 @@
             ]
           },
           "profile_url": {
-            "type": "string"
+            "type": "string",
+            "description": "Shareable profile page on the web origin (`/{username}`)."
           },
           "public_id": {
             "type": "string"

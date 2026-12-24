@@ -1,4 +1,6 @@
-//! Public unauthenticated delivery of profiles (HTML, JSON, vCard) and universal avatars.
+//! Public unauthenticated delivery of profiles (JSON, vCard) and universal avatars.
+//!
+//! The profile page itself is `/{username}` in the web application, which reads the JSON.
 //!
 //! Security & privacy invariants:
 //! - Nonexistent, suspended, and private profiles all return identical `404 Not Found`
@@ -11,14 +13,11 @@
 //!   effect promptly.
 
 use super::PublicProfileResponse;
-use crate::{
-    api::handlers::authorize::BRAND_MARK_SVG,
-    public_identity::{
-        PublicIdentityConfig,
-        avatar::{AvatarFallbackMode, quantize_size, render_fallback_svg},
-        s3::S3AvatarError,
-        username::{PublicProfileLink, VCardInput, normalize_lookup_username, render_vcard},
-    },
+use crate::public_identity::{
+    PublicIdentityConfig,
+    avatar::{AvatarFallbackMode, quantize_size, render_fallback_svg},
+    s3::S3AvatarError,
+    username::{PublicProfileLink, VCardInput, normalize_lookup_username, render_vcard},
 };
 use axum::{
     Json,
@@ -27,15 +26,14 @@ use axum::{
         HeaderMap, HeaderValue, StatusCode,
         header::{
             ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_DISPOSITION,
-            CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, IF_NONE_MATCH, REFERRER_POLICY,
-            X_CONTENT_TYPE_OPTIONS,
+            CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, IF_NONE_MATCH, X_CONTENT_TYPE_OPTIONS,
         },
     },
-    response::{Html, IntoResponse, Response},
+    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 use sqlx::{PgPool, Row};
-use std::{fmt::Write as _, sync::Arc};
+use std::sync::Arc;
 use tracing::error;
 use uuid::Uuid;
 
@@ -70,58 +68,6 @@ impl AvatarQuery {
 struct PublishedProfile {
     dto: PublicProfileResponse,
     profile_version: i64,
-}
-
-/// Serves a clean, shareable HTML public identity card with Open Graph and Twitter metadata
-/// populated exclusively from explicitly published attributes (`GET /u/{username}`).
-#[utoipa::path(
-    get,
-    path = "/u/{username}",
-    params(("username" = String, Path, description = "Public username")),
-    responses(
-        (status = 200, description = "Public identity HTML page."),
-        (status = 304, description = "Not modified."),
-        (status = 404, description = "Profile not found or private."),
-    ),
-    tag = "public-identity"
-)]
-pub async fn get_public_profile_html(
-    Path(username): Path<String>,
-    headers: HeaderMap,
-    pool: State<PgPool>,
-    config: State<Arc<PublicIdentityConfig>>,
-) -> Response {
-    let Some(normalized) = normalize_lookup_username(&username) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    serve_profile_html(
-        load_published_by_username(&pool, &normalized, &config).await,
-        &headers,
-    )
-}
-
-/// Serves the HTML public identity card via stable `public_id` (`GET /p/{public_id}`).
-#[utoipa::path(
-    get,
-    path = "/p/{public_id}",
-    params(("public_id" = String, Path, description = "Immutable opaque public profile ID")),
-    responses(
-        (status = 200, description = "Public identity HTML page."),
-        (status = 304, description = "Not modified."),
-        (status = 404, description = "Profile not found or private."),
-    ),
-    tag = "public-identity"
-)]
-pub async fn get_public_profile_html_by_id(
-    Path(public_id): Path<String>,
-    headers: HeaderMap,
-    pool: State<PgPool>,
-    config: State<Arc<PublicIdentityConfig>>,
-) -> Response {
-    let Ok(id) = Uuid::parse_str(public_id.trim()) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    serve_profile_html(load_published_by_id(&pool, id, &config).await, &headers)
 }
 
 /// Serves machine-readable public profile JSON (`GET /u/{username}/profile.json`).
@@ -896,118 +842,6 @@ fn serve_profile_vcard(
     response
 }
 
-fn serve_profile_html(
-    result: Result<Option<PublishedProfile>, sqlx::Error>,
-    headers: &HeaderMap,
-) -> Response {
-    let profile = match result {
-        Ok(Some(profile)) => profile,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(err) => {
-            error!("Failed to load public profile HTML: {err}");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-    };
-    let etag = profile_etag('h', &profile);
-    if if_none_match_hit(headers, &etag) {
-        return not_modified_profile(&etag);
-    }
-    let html = render_public_profile_html(&profile.dto);
-    let mut response = (StatusCode::OK, Html(html)).into_response();
-    let h = response.headers_mut();
-    h.insert(
-        CACHE_CONTROL,
-        HeaderValue::from_static(PROFILE_CACHE_CONTROL),
-    );
-    h.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    h.insert(
-        REFERRER_POLICY,
-        HeaderValue::from_static("strict-origin-when-cross-origin"),
-    );
-    h.insert(
-        CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'none'; img-src 'self' https:; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
-        ),
-    );
-    if let Ok(value) = HeaderValue::from_str(&etag) {
-        h.insert(ETAG, value);
-    }
-    response
-}
-
-fn render_public_profile_html(profile: &PublicProfileResponse) -> String {
-    let title_name = profile
-        .display_name
-        .as_deref()
-        .unwrap_or(profile.username.as_str());
-    let description = profile
-        .headline
-        .as_deref()
-        .or(profile.bio.as_deref())
-        .unwrap_or("Public identity on Permesi.");
-    let esc_title = escape_html(title_name);
-    let esc_user = escape_html(&profile.username);
-    let esc_desc = escape_html(description);
-    let esc_url = escape_html(&profile.profile_url);
-
-    let mut og_image = String::new();
-    let mut avatar_block = String::new();
-    if let Some(ref avatar) = profile.avatar_url {
-        let esc_avatar = escape_html(avatar);
-        let _ = write!(
-            og_image,
-            r#"<meta property="og:image" content="{esc_avatar}"><meta name="twitter:image" content="{esc_avatar}">"#
-        );
-        let _ = write!(
-            avatar_block,
-            r#"<img class="avatar" src="{esc_avatar}" alt="{esc_title}" width="96" height="96">"#
-        );
-    }
-
-    let mut meta_blocks = String::new();
-    if let Some(ref headline) = profile.headline {
-        let _ = write!(
-            meta_blocks,
-            "<p class=\"headline\">{}</p>",
-            escape_html(headline)
-        );
-    }
-    if let Some(ref bio) = profile.bio {
-        let _ = write!(meta_blocks, "<p class=\"bio\">{}</p>", escape_html(bio));
-    }
-    if let Some(ref location) = profile.location {
-        let _ = write!(
-            meta_blocks,
-            "<p class=\"meta\">{}</p>",
-            escape_html(location)
-        );
-    }
-    if let Some(ref website) = profile.website {
-        let esc_site = escape_html(website);
-        let _ = write!(
-            meta_blocks,
-            r#"<p class="meta"><a href="{esc_site}" rel="noopener noreferrer">{esc_site}</a></p>"#
-        );
-    }
-    if !profile.links.is_empty() {
-        meta_blocks.push_str("<ul class=\"links\">");
-        for link in &profile.links {
-            let _ = write!(
-                meta_blocks,
-                r#"<li><a href="{}" rel="noopener noreferrer">{}</a></li>"#,
-                escape_html(&link.url),
-                escape_html(&link.label)
-            );
-        }
-        meta_blocks.push_str("</ul>");
-    }
-
-    format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc_title} (@{esc_user}) · Permesi</title><meta name="description" content="{esc_desc}"><link rel="canonical" href="{esc_url}"><meta property="og:type" content="profile"><meta property="og:site_name" content="Permesi"><meta property="og:title" content="{esc_title} (@{esc_user})"><meta property="og:description" content="{esc_desc}"><meta property="og:url" content="{esc_url}">{og_image}<meta name="twitter:card" content="summary"><meta name="twitter:title" content="{esc_title} (@{esc_user})"><meta name="twitter:description" content="{esc_desc}"><style>body{{margin:0;font:16px/1.6 system-ui,-apple-system,sans-serif;color:#0f172a;background:#f8fafc;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:1.5rem}}main{{width:100%;max-width:34rem;background:#fff;border:1px solid #e2e8f0;border-radius:1rem;padding:2rem;box-sizing:border-box}}.avatar{{width:96px;height:96px;border-radius:9999px;object-fit:cover;border:1px solid #e2e8f0;margin-bottom:1rem}}h1{{margin:0;font-size:1.5rem}}.handle{{margin:.15rem 0 0;color:#64748b;font-size:.95rem}}.headline{{margin:1rem 0 .5rem;font-weight:500}}.bio{{margin:.5rem 0 1rem;white-space:pre-line;color:#334155}}.meta{{margin:.35rem 0;color:#475569;font-size:.9rem}}.links{{list-style:none;padding:0;margin:1.25rem 0 0;display:flex;flex-wrap:wrap;gap:.5rem}}.links a{{display:inline-block;padding:.4rem .85rem;border:1px solid #cbd5e1;border-radius:.5rem;text-decoration:none;color:inherit;font-size:.9rem}}.links a:hover{{background:#f1f5f9}}footer{{margin-top:1.75rem;padding-top:1rem;border-top:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem;font-size:.82rem;color:#64748b}}.brand{{display:inline-flex;align-items:center;gap:.4rem;color:inherit;text-decoration:none;font-weight:500}}.formats a{{color:inherit;margin-left:.75rem}}@media(prefers-color-scheme:dark){{body{{color:#f8fafc;background:#0f172a}}main{{background:#1e293b;border-color:#334155}}.bio{{color:#cbd5e1}}.meta,.handle,footer{{color:#94a3b8}}.links a{{border-color:#475569}}.links a:hover{{background:#334155}}footer{{border-color:#334155}}}}</style></head><body><main>{avatar_block}<h1>{esc_title}</h1><p class="handle">@{esc_user}</p>{meta_blocks}<footer><span class="brand">{BRAND_MARK_SVG}<span>Permesi — Your identity, everywhere.</span></span><span class="formats"><a href="{esc_url}/profile.json">JSON</a><a href="{esc_url}/vcard">vCard</a></span></footer></main></body></html>"#
-    )
-}
-
 fn public_not_found() -> Response {
     let mut response = StatusCode::NOT_FOUND.into_response();
     response.headers_mut().insert(
@@ -1049,47 +883,9 @@ fn if_none_match_hit(headers: &HeaderMap, etag: &str) -> bool {
         })
 }
 
-fn escape_html(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn public_profile_html_escapes_script_injection_and_emits_canonical_meta() {
-        let profile = PublicProfileResponse {
-            version: "1".to_owned(),
-            public_id: "00000000-0000-0000-0000-000000000001".to_owned(),
-            username: "alice".to_owned(),
-            profile_url: "https://permesi.com/alice".to_owned(),
-            display_name: Some("<script>alert(1)</script>".to_owned()),
-            avatar_url: Some(
-                "https://permesi.com/a/00000000-0000-0000-0000-000000000001?s=256".to_owned(),
-            ),
-            headline: Some("Builder & \"Architect\"".to_owned()),
-            bio: Some("Hello <world>".to_owned()),
-            location: None,
-            website: Some("https://alice.example".to_owned()),
-            links: vec![PublicProfileLink {
-                label: "GitHub <3".to_owned(),
-                url: "https://github.com/alice".to_owned(),
-            }],
-            updated_at: "2026-12-24T10:00:00Z".to_owned(),
-        };
-        let html = render_public_profile_html(&profile);
-        assert!(!html.contains("<script>"));
-        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
-        assert!(html.contains(r#"<link rel="canonical" href="https://permesi.com/alice">"#));
-        assert!(html.contains(r#"<meta property="og:image" content="https://permesi.com/a/00000000-0000-0000-0000-000000000001?s=256">"#));
-        assert!(html.contains("M13 4.562v16.157"));
-    }
 
     #[test]
     fn if_none_match_matches_exact_etag_and_comma_lists() {

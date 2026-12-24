@@ -32,9 +32,7 @@ use oauth::{ClientDetailPage, ClientsPage, OAuthOverviewPage, ScopesPage};
 use orgs::application::{ApplicationLayout, ApplicationOverviewPage, EnvironmentDetailPage};
 pub(crate) use orgs::{OrgDetailPage, OrgsListPage, ProjectDetailPage};
 pub(crate) use password_reset::{ForgotPasswordPage, ResetPasswordPage};
-pub(crate) use public_profile::{
-    PublicProfileByIdPage, PublicProfileByUsernamePage, PublicProfileRedirect,
-};
+pub(crate) use public_profile::{PublicProfileByIdPage, PublicProfileByUsernamePage};
 pub(crate) use signup::SignUpPage;
 pub(crate) use users::{UserDetailPage, UsersListPage};
 pub(crate) use verify_email::VerifyEmailPage;
@@ -45,7 +43,8 @@ use crate::components::{
 };
 use leptos::prelude::*;
 use leptos_router::{
-    components::{ParentRoute, Route, Routes},
+    NavigateOptions,
+    components::{ParentRoute, Redirect, Route, Routes},
     path,
 };
 
@@ -117,7 +116,6 @@ pub fn AppRoutes() -> impl IntoView {
                 <Route path=path!("verify-email") view=VerifyEmailPage />
                 <Route path=path!("forgot-password") view=ForgotPasswordPage />
                 <Route path=path!("reset-password") view=ResetPasswordPage />
-                <Route path=path!("u/:username") view=PublicProfileRedirect />
                 <Route path=path!("p/:public_id") view=PublicProfileByIdPage />
             </ParentRoute>
 
@@ -133,6 +131,7 @@ pub fn AppRoutes() -> impl IntoView {
 
             // Protected console routes (developer console, admin, MFA, and legacy personal aliases)
             <ParentRoute path=path!("console") view=|| view! { <AuthLayout/> }>
+                <Route path=path!("") view=ConsoleIndex />
                 <Route path=path!("dashboard") view=DashboardPage />
                 <Route path=path!("me") view=MePage />
                 <Route path=path!("me/security") view=MeSecurityPage />
@@ -175,6 +174,16 @@ pub fn AppRoutes() -> impl IntoView {
             <Route path=path!("/*any") view=NotFoundPage />
         </Routes>
     }
+}
+
+/// Sends the bare `/console` entry point to the console's home without leaving it in history.
+#[component]
+fn ConsoleIndex() -> impl IntoView {
+    let options = NavigateOptions {
+        replace: true,
+        ..Default::default()
+    };
+    view! { <Redirect path=paths::ORGS options=options /> }
 }
 
 /// Landing page - shows dashboard for authenticated users, welcome for guests.

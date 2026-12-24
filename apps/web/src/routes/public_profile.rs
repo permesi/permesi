@@ -14,7 +14,7 @@ use crate::{
     routes::{NotFoundContent, oauth::common::LINK, paths},
 };
 use leptos::prelude::*;
-use leptos_router::{components::Redirect, hooks::use_params_map};
+use leptos_router::hooks::use_params_map;
 
 /// Public identity page reached via `/:username`. A segment that cannot be a username is
 /// an unknown page, so it renders the ordinary 404 without asking the backend.
@@ -28,18 +28,6 @@ pub fn PublicProfileByUsernamePage() -> impl IntoView {
         } else {
             view! { <NotFoundContent /> }.into_any()
         }
-    }
-}
-
-/// Sends `/u/:username`, the prefix of the machine-readable URLs, to the profile page.
-/// Only well-formed usernames redirect, so the target always stays on this origin.
-#[component]
-pub fn PublicProfileRedirect() -> impl IntoView {
-    let handle = use_params_map().with_untracked(|p| p.get("username").unwrap_or_default());
-    if is_profile_handle(&handle) {
-        view! { <Redirect path=paths::public_profile(&handle) /> }.into_any()
-    } else {
-        view! { <NotFoundContent /> }.into_any()
     }
 }
 

@@ -432,7 +432,7 @@ try {
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  }
  // Public identity card renders published fields without exposing private email or unpublished bio.
- await goto('/u/alice');await wait("location.pathname==='/alice' && document.body.innerText.includes('@alice') && document.body.innerText.includes('Open-source identity engineer') && document.body.innerText.includes('GitHub')");
+ await goto('/alice');await wait("document.body.innerText.includes('@alice') && document.body.innerText.includes('Open-source identity engineer') && document.body.innerText.includes('GitHub')");
  assert(!await evaluate("document.querySelector('main').innerText.includes('ui@example.test')"),'Public identity page must never expose private account email');
  assert(!await evaluate("document.querySelector('main').innerText.includes('Private bio that stays hidden')"),'Public identity page must omit attributes marked private');
  assert(await evaluate("Boolean(document.querySelector('main svg path[d*=\"M13 4.562v16.157\"]'))"),'Public identity page must display canonical open-door brand mark inside the card');
@@ -447,9 +447,10 @@ try {
  }
  // Nonexistent/private handle renders clean empty state without repeating the brand mark inside the card.
  await goto('/nobody');await wait("document.body.innerText.includes('Public profile not found')");
- await goto('/not_a_page');await wait("document.body.innerText.includes('Page not found')");
  assert.equal(await evaluate("document.querySelectorAll('main svg path[d*=\"M13 4.562v16.157\"]').length"),0,'Public profile not-found card must use semantic Lucide icons instead of repeating the brand mark');
  assert(await evaluate("Boolean([...document.querySelectorAll('main a')].find(a=>a.textContent.trim()==='Create account')?.querySelector('svg.lucide'))"),'Public profile not-found Create account CTA must use a semantic Lucide icon');
+ for(const unknown of ['/not_a_page','/u/alice']){await goto(unknown);await wait("document.body.innerText.includes('Page not found')");}
+ await goto('/console');await wait("location.pathname==='/console/orgs'");
  // Reset fixture public profile back to uninitialized private state before continuing remaining account tests.
  publicProfile={...publicProfile,state:'uninitialized',public_id:null,username:null,profile_public:false,avatar_public:false,headline:null,bio:null,website_url:null,links:[],profile_version:0};
  // Direct load of /account/profile must mark exactly one current page in desktop sidebar and mobile menu.

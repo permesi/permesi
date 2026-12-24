@@ -127,11 +127,6 @@ fn router(pool: PgPool, public_identity: Arc<PublicIdentityConfig>) -> Router {
                 .put(upload_my_avatar)
                 .delete(delete_my_avatar),
         )
-        .route("/u/{username}", get(delivery::get_public_profile_html))
-        .route(
-            "/p/{public_id}",
-            get(delivery::get_public_profile_html_by_id),
-        )
         .route(
             "/u/{username}/profile.json",
             get(delivery::get_public_profile_json),

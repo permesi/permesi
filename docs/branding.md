@@ -75,7 +75,7 @@ Third-party applications integrating Permesi as an OIDC identity provider should
 
 ### Backend Server-Rendered Pages
 
-- `services/permesi/src/api/handlers/authorize.rs` defines `BRAND_MARK_SVG` with the exact canonical SVG paths and shares it across OAuth consent pages, unavailable notices, and server-rendered public profile cards (`/u/{username}`).
+- `services/permesi/src/api/handlers/authorize.rs` defines `BRAND_MARK_SVG` with the exact canonical SVG paths and shares it across OAuth consent pages and unavailable notices.
 
 ### Static & Documentation Assets
 

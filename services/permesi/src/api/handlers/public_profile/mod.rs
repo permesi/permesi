@@ -7,7 +7,7 @@
 //!    `/v1/me/avatar`. Privacy is always the default (`profile_public = false`,
 //!    `avatar_public = false`).
 //! 2. Unauthenticated public consumers read explicitly published data via
-//!    `/u/{username}`, `/u/{username}/profile.json`, `/u/{username}/vcard`,
+//!    `/u/{username}/profile.json`, `/u/{username}/vcard`,
 //!    `/u/{username}/avatar`, and stable immutable `/p/{public_id}` / `/a/{public_id}`
 //!    endpoints without requiring OAuth registration or API keys.
 
@@ -144,6 +144,7 @@ pub struct MePublicProfileResponse {
 #[derive(Clone, Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MePublicProfileUpdateRequest {
+    /// New username: 5 to 32 lowercase letters, digits or single hyphens, and not reserved.
     pub username: Option<String>,
     pub profile_public: bool,
     pub avatar_public: bool,
@@ -192,6 +193,7 @@ pub struct PublicProfileResponse {
     pub version: String,
     pub public_id: String,
     pub username: String,
+    /// Shareable profile page on the web origin (`/{username}`).
     pub profile_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,

@@ -138,10 +138,6 @@ fn public_identity_routes() -> OpenApiRouter<AppState> {
                     public_profile::MAX_AVATAR_ROUTE_BYTES,
                 )),
         )
-        .routes(routes!(public_profile::delivery::get_public_profile_html))
-        .routes(routes!(
-            public_profile::delivery::get_public_profile_html_by_id
-        ))
         .routes(routes!(public_profile::delivery::get_public_profile_json))
         .routes(routes!(
             public_profile::delivery::get_public_profile_json_by_id

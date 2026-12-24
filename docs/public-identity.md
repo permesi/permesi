@@ -23,9 +23,11 @@ Privacy is always the default:
    - `profile_public` (default `false`): publishes `/{username}`, `/p/{public_id}`, `profile.json`, and `vcard`. Once enabled, each attribute is governed by its own visibility toggle (in the editor, `display_name` and `avatar` start pre-checked for convenience and can be unchecked before publishing; `headline`, `bio`, `location`, `website`, and `links` default to private).
    - `avatar_public` (default `false`): publishes the user's uploaded PNG avatar at `/u/{username}/avatar` and `/a/{public_id}` independently of whether a public profile page is enabled.
 
-When `profile_public` is disabled or an account is suspended or absent, public profile endpoints return an identical `404 Not Found` so private accounts cannot be enumerated. When `avatar_public` is disabled or no avatar is uploaded, avatar endpoints never serve uploaded bytes: they return `404` for `?d=404` or a deterministic SVG generated solely from the requested path identifier.
+When `profile_public` is disabled or an account is suspended or absent, public profile API endpoints return an identical `404 Not Found` so private accounts cannot be enumerated. When `avatar_public` is disabled or no avatar is uploaded, avatar endpoints never serve uploaded bytes: they return `404` for `?d=404` or a deterministic SVG generated solely from the requested path identifier.
 
 ## Universal Avatar Service
+
+The examples on this page use `https://permesi.com` for avatar, `profile.json` and vCard URLs. That needs an edge proxy that forwards those paths to the API (see [domains](#operations-domains--storage-configuration)). Without one, a static web host answers them with the application shell, so use the API host (`https://auth.permesi.com`) instead.
 
 Any application can embed a public Permesi avatar with a standard `<img>` tag:
 
@@ -84,8 +86,8 @@ When an avatar is private, deleted, or nonexistent, `?d=` controls the response 
 
 When a user enables `profile_public`, Permesi serves:
 
-- `/{username}` — The page to share, on the web origin (`https://permesi.com/alice`). `/u/{username}` redirects to it there. Machine-readable URLs keep the `/u/` prefix because the API host serves them next to protocol endpoints such as `/authorize`.
-- `GET /u/{username}` and `GET /p/{public_id}` on the API host — Clean, accessible HTML identity card with canonical `<link>`, Open Graph, and Twitter Card metadata populated exclusively from published fields, protected by a strict Content Security Policy.
+- `/{username}` — The page to share, on the web origin (`https://permesi.com/alice`). The web application renders it, so the web host answers every path with the application shell and the page itself reports a missing or private profile. Machine-readable URLs use a `/u/` prefix because the API host serves them next to protocol endpoints such as `/authorize`; there is no page at `/u/{username}`.
+- `/p/{public_id}` — The same page by immutable ID; it survives username changes.
 - `GET /u/{username}/profile.json` and `GET /p/{public_id}/profile.json` — Versioned (`"version": "1"`) JSON document with CORS `*`, `Cache-Control: public, max-age=60, must-revalidate`, and weak `ETag` (`304 Not Modified` support).
 - `GET /u/{username}/vcard` and `GET /p/{public_id}/vcard` — RFC 6350 vCard (`text/vcard; charset=utf-8`) containing only published display name, headline, bio, website, and avatar URL (never private email or phone).
 
