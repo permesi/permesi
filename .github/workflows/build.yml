@@ -123,9 +123,9 @@ jobs:
           PERMESI_OPAQUE_SERVER_ID: ${{ vars.PERMESI_OPAQUE_SERVER_ID }}
         run: |
           if [[ "${GITHUB_REF}" == "refs/heads/main" ]]; then
-            domain="permesi.dev"
+            domain="permesi.com"
           else
-            domain="permesi.org"
+            domain="permesi.dev"
           fi
           # The Permesi host is also the OIDC issuer and the OPAQUE server identity.
           api_base="${PERMESI_API_BASE_URL:-https://auth.${domain}}"

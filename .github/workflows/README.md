@@ -166,7 +166,7 @@ before interpreting queue or wall-time differences as a speedup.
   It waits for each service `/health` endpoint (up to 10 minutes for genesis), verifies the deployed
   commit hash matches the selected workflow ref SHA (`github.sha`), and then runs GET-only checks.
   Base URLs are resolved from the selected run branch
-  (`main` -> `*.permesi.dev`, `develop` -> `*.permesi.org`). Other refs are rejected.
+  (`main` -> `*.permesi.com`, `develop` -> `*.permesi.dev`). Other refs are rejected.
   Commit metadata parsing in the `/health` verification step requires `python3` on the runner.
 - **`coverage.yml`**: Generates and uploads code coverage reports.
 - **`frontend.yml`**: Handles integrity checks (signing) and deployment of the web frontend to Cloudflare Pages.
@@ -178,16 +178,17 @@ before interpreting queue or wall-time differences as a speedup.
 
 | Environment | Frontend | Cloudflare Pages target | Permesi API | Genesis |
 | --- | --- | --- | --- | --- |
-| Production | `permesi.dev` | `permesi.pages.dev` (`main`) | `auth.permesi.dev` | `genesis.permesi.dev` |
-| Development | `permesi.org` | `develop.permesi.pages.dev` | `auth.permesi.org` | `genesis.permesi.org` |
+| Production | `permesi.com` | `permesi.pages.dev` (`main`) | `auth.permesi.com` | `genesis.permesi.com` |
+| Development | `permesi.dev` | `develop.permesi.pages.dev` | `auth.permesi.dev` | `genesis.permesi.dev` |
 
-`permesi.com` is the landing page and is not deployed by these workflows.
+`www.permesi.com` is the marketing site. It is built from the separate
+`permesi/permesi.com` repository and is not deployed by these workflows.
 The Permesi host is also the OIDC issuer: set `PERMESI_OIDC_ISSUER` to
-`https://auth.permesi.dev` (or `https://auth.permesi.org`) so discovery, `/authorize`
+`https://auth.permesi.com` (or `https://auth.permesi.dev`) so discovery, `/authorize`
 and the console share one host-only session cookie. The frontend build's OPAQUE
-server ID follows the same host name (`auth.permesi.dev` / `auth.permesi.org`). The
+server ID follows the same host name (`auth.permesi.com` / `auth.permesi.dev`). The
 backend's `PERMESI_OPAQUE_SERVER_ID` defaults to `auth.permesi.dev` whatever its
-issuer, so the development backend must set `PERMESI_OPAQUE_SERVER_ID=auth.permesi.org`
+issuer, so the production backend must set `PERMESI_OPAQUE_SERVER_ID=auth.permesi.com`
 explicitly; a mismatch rejects every password login.
 `release.yml` uses production build settings even though it runs on `develop`.
 Ordinary `main` CI uses production settings but does not publish to Pages.
@@ -208,7 +209,7 @@ Other CI refs use development settings. The `sandbox` preview is published at
    match the backend's configured identity; don't change a live backend's
    OPAQUE identity solely because its DNS name is changing.
 3. In the `permesi` Pages project, attach both apex domains as custom domains.
-   Point the `permesi.dev` apex at `permesi.pages.dev` and the `permesi.org` apex
+   Point the `permesi.com` apex at `permesi.pages.dev` and the `permesi.dev` apex
    at the `develop.permesi.pages.dev` branch alias using a proxied Cloudflare DNS
    record. Confirm `main` is the Pages production branch.
 4. Verify login and session persistence from each custom domain, then run

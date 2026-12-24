@@ -462,9 +462,9 @@ exposes `/.well-known/openid-configuration`, `/.well-known/oauth-authorization-s
 `/.well-known/jwks.json` (alias `/jwks.json`), `/authorize`
 (Authorization Code + mandatory S256 PKCE), `/token` (OpenBao-signed RS256 access
 and ID tokens, plus rotating refresh-token families after explicit offline consent),
-`/revoke`, and `/userinfo`. Production uses `https://auth.permesi.dev` as both the
+`/revoke`, and `/userinfo`. Production uses `https://auth.permesi.com` as both the
 issuer and the Permesi host that serves the console API, so discovery lives at
-`https://auth.permesi.dev/.well-known/openid-configuration`. See:
+`https://auth.permesi.com/.well-known/openid-configuration`. See:
 
 - [OAuth/OIDC foundation](../../docs/oauth-foundation.md)
 - [Authorization-code token exchange](../../docs/oauth-token-exchange.md)

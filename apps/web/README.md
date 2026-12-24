@@ -366,11 +366,11 @@ Session hydration happens once on app mount by calling `/v1/auth/session`. Navig
 
 ## API base URL configuration
 
-- Build-time: `PERMESI_API_BASE_URL=https://auth.permesi.dev trunk build --release`
+- Build-time: `PERMESI_API_BASE_URL=https://auth.permesi.com trunk build --release`
 - Fallback: `PERMESI_API_HOST` is also supported.
 - Default: empty base URL (uses relative `/api/...`).
-- CI defaults: production releases and ordinary `main` builds use `https://auth.permesi.dev`; other CI refs use `https://auth.permesi.org`. This host is also the backend's OIDC issuer (`PERMESI_OIDC_ISSUER`), so the console session and `/authorize` share one host-only session cookie. The GitHub Actions variable `PERMESI_API_BASE_URL`, if set, overrides both defaults.
-- The OPAQUE server identifier defaults to `auth.permesi.dev` for production CI builds and `auth.permesi.org` for development CI builds. If set, the shared `PERMESI_OPAQUE_SERVER_ID` override must match the backend's configured identity in both environments.
+- CI defaults: production releases and ordinary `main` builds use `https://auth.permesi.com`; other CI refs use `https://auth.permesi.dev`. This host is also the backend's OIDC issuer (`PERMESI_OIDC_ISSUER`), so the console session and `/authorize` share one host-only session cookie. The GitHub Actions variable `PERMESI_API_BASE_URL`, if set, overrides both defaults.
+- The OPAQUE server identifier defaults to `auth.permesi.com` for production CI builds and `auth.permesi.dev` for development CI builds. If set, the shared `PERMESI_OPAQUE_SERVER_ID` override must match the backend's configured identity in both environments.
 
 ## Runtime config (optional)
 
@@ -387,11 +387,11 @@ inherited `add_header` directives from a location that declares any of its own.
 
 ## Admission token configuration
 
-- Token host: `PERMESI_TOKEN_BASE_URL=https://genesis.permesi.dev`.
+- Token host: `PERMESI_TOKEN_BASE_URL=https://genesis.permesi.com`.
 - Client ID: `PERMESI_CLIENT_ID=<uuid>` (required to mint `/token`).
 - These values are compile-time (`option_env!`). Set them before `trunk build`.
 - `PERMESI_CLIENT_ID` is public (embedded in the WASM). Store it as a GitHub Actions **Variable**, not a Secret. Both builds use the same variable, so configure that ID in both Genesis deployments.
-- CI defaults: production releases and ordinary `main` builds use `https://genesis.permesi.dev`; other CI refs use `https://genesis.permesi.org`. The GitHub Actions variable `PERMESI_TOKEN_BASE_URL`, if set, overrides both defaults.
+- CI defaults: production releases and ordinary `main` builds use `https://genesis.permesi.com`; other CI refs use `https://genesis.permesi.dev`. The GitHub Actions variable `PERMESI_TOKEN_BASE_URL`, if set, overrides both defaults.
 
 ## Styling
 

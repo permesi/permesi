@@ -279,7 +279,7 @@ jobs:
           PERMESI_TOKEN_BASE_URL: ${{ vars.PERMESI_TOKEN_BASE_URL }}
           PERMESI_OPAQUE_SERVER_ID: ${{ vars.PERMESI_OPAQUE_SERVER_ID }}
         run: |
-          domain="permesi.dev"
+          domain="permesi.com"
           # The Permesi host is also the OIDC issuer and the OPAQUE server identity.
           api_base="${PERMESI_API_BASE_URL:-https://auth.${domain}}"
           token_base="${PERMESI_TOKEN_BASE_URL:-https://genesis.${domain}}"

@@ -376,7 +376,7 @@ tokens use the requesting public client ID as `aud`, not this resource audience.
 must be configured together; without them protocol routes return 503 while management
 remains available. Clap validates values and dispatch validates them again.
 The issuer must be the public origin that serves Permesi itself (production:
-`https://auth.permesi.dev`), not the frontend: every advertised endpoint is derived
+`https://auth.permesi.com`), not the frontend: every advertised endpoint is derived
 from it, and `/authorize` reads the host-only `permesi_session` cookie set by that
 same host. Discovery is therefore at `<issuer>/.well-known/openid-configuration`. TTL settings
 are `PERMESI_OAUTH_CODE_TTL_SECONDS` / `--oauth-code-ttl-seconds` and
@@ -453,9 +453,9 @@ metadata does not claim certification.
 Verify a deployment with:
 
 ```sh
-curl -fsS https://auth.permesi.dev/.well-known/openid-configuration | jq
-curl -fsS https://auth.permesi.dev/.well-known/oauth-authorization-server | jq
-curl -fsS https://auth.permesi.dev/.well-known/jwks.json | jq
+curl -fsS https://auth.permesi.com/.well-known/openid-configuration | jq
+curl -fsS https://auth.permesi.com/.well-known/oauth-authorization-server | jq
+curl -fsS https://auth.permesi.com/.well-known/jwks.json | jq
 ```
 
 The first two must be identical and `issuer` must equal `PERMESI_OIDC_ISSUER` exactly.
@@ -466,19 +466,20 @@ RSA members (`kty`, `use`, `alg`, `kid`, `n`, `e`).
 
 Permesi serves the OAuth protocol, console login and management API from one backend
 on one host, and that host's origin is the issuer. The hosted deployments use
-`https://auth.permesi.dev` (production) and `https://auth.permesi.org` (development),
-with the console at `permesi.dev` / `permesi.org`. A self-hosted deployment sets
+`https://auth.permesi.com` (production) and `https://auth.permesi.dev` (development),
+with the console at `permesi.com` / `permesi.dev`. A self-hosted deployment sets
 `PERMESI_OIDC_ISSUER` to its own HTTPS origin; the issuer and every discovery URL derive
 from it. The OPAQUE server ID is configured separately: set the backend's
 `PERMESI_OPAQUE_SERVER_ID` and the frontend's build value to the same string (by
-convention the issuer host), because the backend default is `auth.permesi.dev`.
+convention the issuer host), because the backend default is `auth.permesi.dev`. The
+hosted production backend must therefore set `PERMESI_OPAQUE_SERVER_ID=auth.permesi.com`.
 
 One host is required because `permesi_session` and the OAuth browser-binding cookie
 are host-only. `/authorize` must see the session created by console login, and the
 console resumes authorization at `<API base URL>/authorize/resume`. The frontend's
 `PERMESI_API_BASE_URL` must therefore equal the issuer. The session cookie is also
 `SameSite=Lax`, so the console's credentialed API calls work only when the console and
-the issuer are on the same site (for example `permesi.dev` and `auth.permesi.dev`).
+the issuer are on the same site (for example `permesi.com` and `auth.permesi.com`).
 Self-hosted deployments must keep both under one registrable domain. Splitting management and
 protocol across hosts would require widening the session cookie's scope, a separate
 trust-boundary decision.
