@@ -10,12 +10,24 @@
 //! lifecycle, consent, and protocol-specific conditions; future refresh must do the same.
 //! Membership existence or a saved grant alone never authorizes a resource.
 
+use crate::api::tenant::{ORG_ROLE_ADMIN, ORG_ROLE_OWNER};
 use jiff_sqlx::Timestamp;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 /// Maximum saved-consent records returned on one self-service page.
 pub(crate) const GRANT_PAGE_SIZE: usize = 50;
+
+/// Tenant-management route coordinates exposed only when the current user
+/// holds an active owner/admin role in the grant's organization.
+#[derive(Debug)]
+pub(crate) struct SavedGrantManagement {
+    pub project_slug: String,
+    pub project_name: String,
+    pub environment_slug: String,
+    pub environment_name: String,
+    pub application_id: Uuid,
+}
 
 /// User-visible consent metadata; internal tenant and principal permissions stay private.
 #[derive(Debug)]
@@ -28,10 +40,12 @@ pub(crate) struct SavedGrant {
     pub organization_name: String,
     pub scopes: Vec<String>,
     pub created_at: Timestamp,
+    pub management: Option<SavedGrantManagement>,
 }
 
 /// Lists only the authenticated user's active grants under current tenant ancestry.
 /// A cursor is resolved within the same user, and an extra row signals another page.
+/// Management coordinates are populated only for active organization owners/admins.
 pub(crate) async fn list_user_grants(
     pool: &PgPool,
     user_id: Uuid,
@@ -39,24 +53,18 @@ pub(crate) async fn list_user_grants(
 ) -> Result<Vec<SavedGrant>, sqlx::Error> {
     let query_limit = i64::try_from(GRANT_PAGE_SIZE + 1)
         .map_err(|_| sqlx::Error::Protocol("Invalid saved-grant page size.".to_string()))?;
-    let rows = sqlx::query_as::<
-        _,
-        (
-            Uuid,
-            Uuid,
-            String,
-            String,
-            String,
-            String,
-            Timestamp,
-            Vec<String>,
-        ),
-    >(
+    let rows = sqlx::query(
         "SELECT g.id,c.client_id,c.name AS client_name,a.name AS application_name,
                 o.slug AS organization_slug,o.name AS organization_name,g.created_at,
                 ARRAY(SELECT s.name FROM oauth_grant_scopes gs
                       JOIN oauth_scopes s ON s.id=gs.scope_id AND s.application_id=g.application_id
-                      WHERE gs.grant_id=g.id ORDER BY s.name) AS scopes
+                      WHERE gs.grant_id=g.id ORDER BY s.name) AS scopes,
+                EXISTS(SELECT 1 FROM org_member_roles r
+                       WHERE r.org_id=g.organization_id AND r.user_id=g.user_id
+                         AND r.role_name IN ($4,$5)) AS can_manage,
+                p.slug AS project_slug,p.name AS project_name,
+                e.slug AS environment_slug,e.name AS environment_name,
+                a.id AS application_id
          FROM oauth_grants g
          JOIN oauth_clients c ON c.id=g.client_id AND c.application_id=g.application_id
          JOIN applications a ON a.id=g.application_id
@@ -75,32 +83,37 @@ pub(crate) async fn list_user_grants(
     .bind(user_id)
     .bind(after)
     .bind(query_limit)
+    .bind(ORG_ROLE_OWNER)
+    .bind(ORG_ROLE_ADMIN)
     .fetch_all(pool)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(
-                id,
-                client_id,
-                client_name,
-                application_name,
-                organization_slug,
-                organization_name,
-                created_at,
-                scopes,
-            )| SavedGrant {
-                id,
-                client_id,
-                client_name,
-                application_name,
-                organization_slug,
-                organization_name,
-                scopes,
-                created_at,
-            },
-        )
-        .collect())
+    rows.into_iter()
+        .map(|row| {
+            let can_manage: bool = row.try_get("can_manage")?;
+            let management = if can_manage {
+                Some(SavedGrantManagement {
+                    project_slug: row.try_get("project_slug")?,
+                    project_name: row.try_get("project_name")?,
+                    environment_slug: row.try_get("environment_slug")?,
+                    environment_name: row.try_get("environment_name")?,
+                    application_id: row.try_get("application_id")?,
+                })
+            } else {
+                None
+            };
+            Ok(SavedGrant {
+                id: row.try_get("id")?,
+                client_id: row.try_get("client_id")?,
+                client_name: row.try_get("client_name")?,
+                application_name: row.try_get("application_name")?,
+                organization_slug: row.try_get("organization_slug")?,
+                organization_name: row.try_get("organization_name")?,
+                scopes: row.try_get("scopes")?,
+                created_at: row.try_get("created_at")?,
+                management,
+            })
+        })
+        .collect()
 }
 
 /// Permanently revokes only the current user's grant. Redemption and refresh

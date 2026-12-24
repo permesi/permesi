@@ -10088,6 +10088,34 @@
         },
         "additionalProperties": false
       },
+      "SavedGrantManagementResponse": {
+        "type": "object",
+        "description": "Optional tenant-management coordinates returned only when the current user\nholds an active owner/admin role in the grant's organization.\nPresentation hint only; management routes independently verify authorization.",
+        "required": [
+          "project_slug",
+          "project_name",
+          "environment_slug",
+          "environment_name",
+          "application_id"
+        ],
+        "properties": {
+          "application_id": {
+            "type": "string"
+          },
+          "environment_name": {
+            "type": "string"
+          },
+          "environment_slug": {
+            "type": "string"
+          },
+          "project_name": {
+            "type": "string"
+          },
+          "project_slug": {
+            "type": "string"
+          }
+        }
+      },
       "SavedGrantPage": {
         "type": "object",
         "required": [
@@ -10135,6 +10163,16 @@
           },
           "id": {
             "type": "string"
+          },
+          "management": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SavedGrantManagementResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "organization_name": {
             "type": "string"

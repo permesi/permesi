@@ -1,6 +1,7 @@
 //! Shared UI atoms such as buttons, alerts, and spinners.
 
 mod alert;
+mod breadcrumb;
 mod button;
 mod copy_value;
 mod datetime;
@@ -11,8 +12,11 @@ mod entity_header;
 mod icon;
 mod meta;
 mod spinner;
+mod status_badge;
+mod unsaved_changes;
 
 pub(crate) use alert::{Alert, AlertKind};
+pub(crate) use breadcrumb::{Breadcrumb, BreadcrumbItem};
 pub(crate) use button::Button;
 pub(crate) use copy_value::CopyValue;
 pub(crate) use datetime::DateTime;
@@ -23,3 +27,5 @@ pub(crate) use entity_header::EntityHeader;
 pub(crate) use icon::{Icon, IconName, size as icon_size};
 pub(crate) use meta::MetaItem;
 pub(crate) use spinner::Spinner;
+pub(crate) use status_badge::{StatusBadge, StatusTone};
+pub(crate) use unsaved_changes::{DraftBadge, UnsavedChangesBanner, use_beforeunload_guard};

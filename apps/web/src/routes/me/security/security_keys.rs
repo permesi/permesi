@@ -325,10 +325,9 @@ fn key_list(state: KeyRows) -> impl IntoView {
                                             </dl>
                                         </div>
                                     </div>
-                                    <span
+                                    <button
+                                        type="button"
                                         class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-gray-400 hover:bg-red-50 hover:text-red-700 focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none cursor-pointer dark:hover:bg-red-950 dark:hover:text-red-300"
-                                        role="button"
-                                        tabindex="0"
                                         aria-label="Remove security key"
                                         title="Remove security key"
                                         on:click={
@@ -337,18 +336,9 @@ fn key_list(state: KeyRows) -> impl IntoView {
                                                 set_show_delete_key_form.set(Some(credential_id.clone()));
                                             }
                                         }
-                                        on:keydown={
-                                            let credential_id = credential_id.clone();
-                                            move |event| {
-                                                if event.key() == "Enter" || event.key() == " " {
-                                                    set_show_delete_key_form
-                                                        .set(Some(credential_id.clone()));
-                                                }
-                                            }
-                                        }
                                     >
                                         <Icon name=IconName::Delete size=icon_size::INLINE />
-                                    </span>
+                                    </button>
                                 </div>
 
                                 <Show when=move || show_delete_key_form.get() == Some(credential_id_for_show.clone())>

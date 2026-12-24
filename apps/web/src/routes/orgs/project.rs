@@ -11,8 +11,8 @@ use crate::features::oauth::paths::EnvironmentPaths;
 use crate::{
     app_lib::AppError,
     components::{
-        Alert, AlertKind, Button, CopyValue, DateTime, EmptyValue, EntityHeader, Icon, IconName,
-        MetaItem, Spinner, icon_size, ui::Dialog,
+        Alert, AlertKind, Breadcrumb, BreadcrumbItem, Button, CopyValue, DateTime, EmptyValue,
+        EntityHeader, Icon, IconName, MetaItem, Spinner, icon_size, ui::Dialog,
     },
     features::orgs::{
         client,
@@ -20,6 +20,7 @@ use crate::{
             CreateEnvironmentRequest, EnvironmentResponse, ProjectResponse, production_tier_present,
         },
     },
+    routes::paths,
 };
 use leptos::prelude::*;
 use leptos_router::{components::A, hooks::use_params, params::Params};
@@ -68,6 +69,13 @@ pub fn ProjectDetailPage() -> impl IntoView {
 
     view! {
         <div class="space-y-6">
+            {move || params.get().ok().and_then(|p| p.slug.zip(p.project_slug)).map(|(org, project)| view! {
+                <Breadcrumb items=vec![
+                    BreadcrumbItem::link("Organizations", paths::ORGS),
+                    BreadcrumbItem::link(org.clone(), paths::org_detail(&org)),
+                    BreadcrumbItem::current(project),
+                ] />
+            })}
             <ProjectHeader project=project envs=envs />
 
             <Suspense fallback=move || view! { <Spinner /> }>

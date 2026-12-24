@@ -99,8 +99,12 @@ pub fn Sidebar() -> impl IntoView {
                             class="text-[10px]"
                             class:text-green-500=move || is_healthy.get()
                             class:text-red-500=move || !is_healthy.get()
+                            aria-hidden="true"
                         >
                             "●"
+                        </span>
+                        <span class="sr-only">
+                            {move || if is_healthy.get() { "System status: operational" } else { "System status: offline" }}
                         </span>
                     </A>
                 </div>

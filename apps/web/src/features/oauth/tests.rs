@@ -573,3 +573,203 @@ fn confidential_credential_paths_encode_ids_and_rotation_binds_expected_current(
     assert_eq!(metadata.len(), 1);
     Ok(())
 }
+
+#[test]
+fn grant_management_links_build_exact_encoded_console_paths_and_reject_empty_ancestry()
+-> Result<(), &'static str> {
+    use super::paths::GrantManagementLinks;
+    let links = GrantManagementLinks::from_ancestry(
+        "oauth-how",
+        "oauth-how",
+        "prod",
+        "de7aef9e-75fb-44ad-b0ed-9b6a8f58e71b",
+        "18dff740-05ba-4617-ad1f-a686795aab83",
+    )
+    .ok_or("Expected complete grant ancestry links")?;
+    assert_eq!(links.organization, "/console/orgs/oauth-how");
+    assert_eq!(links.project, "/console/orgs/oauth-how/projects/oauth-how");
+    assert_eq!(
+        links.environment,
+        "/console/orgs/oauth-how/projects/oauth-how/envs/prod"
+    );
+    assert_eq!(
+        links.application,
+        "/console/orgs/oauth-how/projects/oauth-how/envs/prod/apps/de7aef9e-75fb-44ad-b0ed-9b6a8f58e71b"
+    );
+    assert_eq!(
+        links.client,
+        "/console/orgs/oauth-how/projects/oauth-how/envs/prod/apps/de7aef9e-75fb-44ad-b0ed-9b6a8f58e71b/oauth/clients/18dff740-05ba-4617-ad1f-a686795aab83"
+    );
+
+    let encoded = GrantManagementLinks::from_ancestry(
+        "org/other",
+        "proj?a=1",
+        "prod#1",
+        "app/../id",
+        "client/id",
+    )
+    .ok_or("Expected encoded grant links")?;
+    assert_eq!(
+        encoded.client,
+        "/console/orgs/org%2Fother/projects/proj%3Fa%3D1/envs/prod%231/apps/app%2F..%2Fid/oauth/clients/client%2Fid"
+    );
+
+    for (org, proj, env, app, client) in [
+        ("", "p", "e", "a", "c"),
+        ("o", "", "e", "a", "c"),
+        ("o", "p", "", "a", "c"),
+        ("o", "p", "e", "", "c"),
+        ("o", "p", "e", "a", ""),
+    ] {
+        assert!(GrantManagementLinks::from_ancestry(org, proj, env, app, client).is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn redirect_draft_diff_distinguishes_saved_pending_add_and_pending_remove_without_normalization() {
+    use super::model::{
+        DraftChangeSummary, DraftItemState, DraftListEntry, diff_draft_list, restore_draft_item,
+    };
+    let saved = vec![
+        "https://EXAMPLE:443/cb?x=%2f".to_owned(),
+        "https://app.example/callback".to_owned(),
+    ];
+    let draft = vec![
+        "https://app.example/callback".to_owned(),
+        "https://app.example/new-cb".to_owned(),
+    ];
+    let (entries, summary) = diff_draft_list(&saved, &draft);
+    assert_eq!(
+        summary,
+        DraftChangeSummary {
+            added: 1,
+            removed: 1
+        }
+    );
+    assert!(summary.has_changes());
+    assert_eq!(summary.describe(), "1 to add, 1 to remove");
+    assert_eq!(
+        entries,
+        vec![
+            DraftListEntry {
+                value: "https://EXAMPLE:443/cb?x=%2f".to_owned(),
+                state: DraftItemState::PendingRemove,
+            },
+            DraftListEntry {
+                value: "https://app.example/callback".to_owned(),
+                state: DraftItemState::Saved,
+            },
+            DraftListEntry {
+                value: "https://app.example/new-cb".to_owned(),
+                state: DraftItemState::PendingAdd,
+            },
+        ]
+    );
+
+    // Restoring a pending-removal URI returns it to Saved without duplicating.
+    let restored = restore_draft_item(&draft, "https://EXAMPLE:443/cb?x=%2f");
+    let (_, after_restore) = diff_draft_list(&saved, &restored);
+    assert_eq!(
+        after_restore,
+        DraftChangeSummary {
+            added: 1,
+            removed: 0
+        }
+    );
+    assert_eq!(after_restore.describe(), "1 to add");
+    assert_eq!(
+        restore_draft_item(&restored, "https://EXAMPLE:443/cb?x=%2f"),
+        restored
+    );
+}
+
+#[test]
+fn scope_draft_diff_tracks_saved_pending_add_pending_remove_and_case_sensitivity() {
+    use super::model::{DraftChangeSummary, ScopeDraftState, diff_scopes, scope_draft_state};
+    let saved = vec!["openid".to_owned(), "jobs:read".to_owned()];
+    let draft = vec!["openid".to_owned(), "jobs:write".to_owned()];
+    assert_eq!(
+        scope_draft_state("openid", &saved, &draft),
+        ScopeDraftState::Saved
+    );
+    assert_eq!(
+        scope_draft_state("jobs:read", &saved, &draft),
+        ScopeDraftState::PendingRemove
+    );
+    assert_eq!(
+        scope_draft_state("jobs:write", &saved, &draft),
+        ScopeDraftState::PendingAdd
+    );
+    assert_eq!(
+        scope_draft_state("Jobs:Read", &saved, &draft),
+        ScopeDraftState::Unselected
+    );
+    assert_eq!(
+        diff_scopes(&saved, &draft),
+        DraftChangeSummary {
+            added: 1,
+            removed: 1
+        }
+    );
+    assert_eq!(
+        diff_scopes(&saved, &saved),
+        DraftChangeSummary {
+            added: 0,
+            removed: 0
+        }
+    );
+    assert!(!diff_scopes(&saved, &saved).has_changes());
+}
+
+#[test]
+fn saved_grant_response_matches_openapi_with_and_without_management_coordinates()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::me_types::SavedGrant;
+    let openapi: Value =
+        serde_json::from_str(include_str!("../../../../../docs/openapi/permesi.json"))?;
+    let schema = openapi
+        .pointer("/components/schemas/SavedGrantResponse")
+        .ok_or("Missing SavedGrantResponse schema")?;
+    assert!(
+        schema.pointer("/properties/management").is_some(),
+        "OpenAPI SavedGrantResponse must document optional management target"
+    );
+
+    let member_grant: SavedGrant = serde_json::from_value(json!({
+        "id": "44444444-4444-4444-8444-444444444444",
+        "client_id": "18dff740-05ba-4617-ad1f-a686795aab83",
+        "client_name": "Permesi Lab",
+        "application_name": "Permesi Lab",
+        "organization_slug": "oauth-how",
+        "organization_name": "oauth-how",
+        "scopes": ["openid"],
+        "created_at": "2026-10-05T07:04:00Z"
+    }))?;
+    assert!(member_grant.management.is_none());
+
+    let manager_grant: SavedGrant = serde_json::from_value(json!({
+        "id": "44444444-4444-4444-8444-444444444444",
+        "client_id": "18dff740-05ba-4617-ad1f-a686795aab83",
+        "client_name": "Permesi Lab",
+        "application_name": "Permesi Lab",
+        "organization_slug": "oauth-how",
+        "organization_name": "oauth-how",
+        "scopes": ["openid"],
+        "created_at": "2026-10-05T07:04:00Z",
+        "management": {
+            "project_slug": "oauth-how",
+            "project_name": "oauth-how",
+            "environment_slug": "prod",
+            "environment_name": "Production",
+            "application_id": "de7aef9e-75fb-44ad-b0ed-9b6a8f58e71b"
+        }
+    }))?;
+    let mgmt = manager_grant
+        .management
+        .ok_or("Expected management target for manager grant")?;
+    assert_eq!(mgmt.project_slug, "oauth-how");
+    assert_eq!(mgmt.environment_slug, "prod");
+    assert_eq!(mgmt.application_id, "de7aef9e-75fb-44ad-b0ed-9b6a8f58e71b");
+    Ok(())
+}

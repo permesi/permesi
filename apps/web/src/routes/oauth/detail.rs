@@ -11,12 +11,17 @@ use super::common::{
 use crate::{
     app_lib::AppError,
     components::{
-        Alert, AlertKind, Button, CopyValue, DateTime, EntityHeader, Icon, IconName, MetaItem,
-        icon_size, ui::Dialog,
+        Alert, AlertKind, Button, CopyValue, DateTime, DraftBadge, EntityHeader, Icon, IconName,
+        MetaItem, StatusBadge, StatusTone, UnsavedChangesBanner, icon_size, ui::Dialog,
+        use_beforeunload_guard,
     },
     features::oauth::{
         client,
-        model::{add_redirect, redirect_selection_matches, scope_selection_matches, toggle_scope},
+        model::{
+            DraftItemState, ScopeDraftState, add_redirect, diff_draft_list, diff_scopes,
+            redirect_selection_matches, restore_draft_item, scope_draft_state,
+            scope_selection_matches, toggle_scope,
+        },
         paths::ApplicationPaths,
         scope::{ApplicationScopeParts, scope_assignment_groups, unavailable_scopes},
         types::{ClientResponse, PatchClientRequest, ScopeResponse},
@@ -67,6 +72,7 @@ pub fn ClientDetailPage() -> impl IntoView {
 }
 
 /// Mounts independent configuration drafts; lifecycle/name saves preserve sibling drafts.
+/// Registers a browser unload guard whenever any configuration section holds unsaved edits.
 #[component]
 fn ClientConfiguration(
     paths: ApplicationPaths,
@@ -79,33 +85,59 @@ fn ClientConfiguration(
     let client = RwSignal::new(registration);
     let credential_paths = paths.clone();
     let copy_id = id.clone();
+    let name_dirty = RwSignal::new(false);
+    let redirects_dirty = RwSignal::new(false);
+    let scopes_dirty = RwSignal::new(false);
+    let any_dirty =
+        Signal::derive(move || name_dirty.get() || redirects_dirty.get() || scopes_dirty.get());
+    use_beforeunload_guard(any_dirty);
     view! { <div class="space-y-6">
         <div class=CARD><EntityHeader icon=IconName::Clients>{move || client.get().name}</EntityHeader>
             <dl class="mt-3">
                 <MetaItem icon=IconName::Identifier label="Client ID"><CopyValue value=copy_id label="client ID" /></MetaItem>
                 <MetaItem icon=IconName::Clients label="Type">{move || client.get().client_type.label()}</MetaItem>
-                <MetaItem icon=IconName::Info label="Status">{move || client.get().status()}</MetaItem>
+                <MetaItem icon=IconName::Info label="Status">{move || {
+                    let current = client.get();
+                    let tone = if current.disabled_at.is_some() {
+                        StatusTone::Danger
+                    } else {
+                        StatusTone::Positive
+                    };
+                    view! { <StatusBadge tone=tone label=current.status() /> }
+                }}</MetaItem>
                 <MetaItem icon=IconName::Calendar label="Created">{move || view! { <DateTime value=client.get().created_at /> }}</MetaItem>
             </dl>
+            <Show when=move || any_dirty.get()>
+                <p role="status" class="mt-4 inline-flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-950 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-100">
+                    <Icon name=IconName::Warning size=icon_size::INLINE class="text-amber-700 dark:text-amber-300" />
+                    "You have unsaved configuration changes below. Leaving this page will discard them."
+                </p>
+            </Show>
         </div>
-        <ClientSettings paths=paths.clone() client=client />
+        <ClientSettings paths=paths.clone() client=client dirty_out=name_dirty />
         <Show when=move || client.get().client_type == crate::features::oauth::types::ClientType::Confidential>
             <super::credentials::CredentialSection paths=credential_paths.clone() registration=client />
         </Show>
-        <RedirectEditor paths=paths.clone() id=id.clone() initial=redirects />
-        <ScopeAssignment paths=paths.clone() id=id initial=allowed registry=registry />
+        <RedirectEditor paths=paths.clone() id=id.clone() initial=redirects dirty_out=redirects_dirty />
+        <ScopeAssignment paths=paths.clone() id=id initial=allowed registry=registry dirty_out=scopes_dirty />
         <ClientLifecycle paths=paths client=client />
     </div> }
 }
 
 /// Updates the display name without changing immutable identifiers or client type.
 #[component]
-fn ClientSettings(paths: ApplicationPaths, client: RwSignal<ClientResponse>) -> impl IntoView {
+fn ClientSettings(
+    paths: ApplicationPaths,
+    client: RwSignal<ClientResponse>,
+    dirty_out: RwSignal<bool>,
+) -> impl IntoView {
     let paths = StoredValue::new(paths);
     let id = StoredValue::new(client.get_untracked().client_id);
     let name = RwSignal::new(client.get_untracked().name);
     let error = RwSignal::new(String::new());
     let message = RwSignal::new(String::new());
+    let dirty = Signal::derive(move || name.get().trim() != client.get().name);
+    Effect::new(move |_| dirty_out.set(dirty.get()));
     let save = Action::new_local(move |name: &String| {
         let path = paths.get_value();
         let id = id.get_value();
@@ -126,6 +158,7 @@ fn ClientSettings(paths: ApplicationPaths, client: RwSignal<ClientResponse>) -> 
         if let Some(result) = save.value().get() {
             match result {
                 Ok(value) => {
+                    name.set(value.name.clone());
                     client.set(value);
                     message.set("Client name saved.".to_owned());
                     error.set(String::new());
@@ -135,17 +168,40 @@ fn ClientSettings(paths: ApplicationPaths, client: RwSignal<ClientResponse>) -> 
         }
     });
     view! { <section class=CARD aria-labelledby="client-settings-heading"><h3 id="client-settings-heading" class="mb-4 text-lg font-medium">"Client name"</h3>
-        <form class="space-y-4" on:submit=move |ev| { ev.prevent_default(); if save.pending().get_untracked() { return; } error.set(String::new()); message.set(String::new()); save.dispatch(name.get_untracked().trim().to_owned()); }>
-            <label for="client-edit-name" class=LABEL>"Name"</label><input id="client-edit-name" required maxlength="255" class=INPUT prop:value=move || name.get() disabled=move || save.pending().get() aria-describedby="client-settings-error" on:input=move |ev| { name.set(event_target_value(&ev)); message.set(String::new()); } />
-            <FormError id="client-settings-error" error=error /><p aria-live="polite" class="text-sm text-green-700 dark:text-green-400">{move || message.get()}</p>
-            <Button button_type="submit" disabled=save.pending()>{move || if save.pending().get() { "Saving…" } else { "Save Name" }}</Button>
+        <form class="space-y-4" on:submit=move |ev| { ev.prevent_default(); if save.pending().get_untracked() || !dirty.get_untracked() { return; } error.set(String::new()); message.set(String::new()); save.dispatch(name.get_untracked().trim().to_owned()); }>
+            <div>
+                <label for="client-edit-name" class=LABEL>"Name"</label>
+                <input id="client-edit-name" required maxlength="255" class=INPUT prop:value=move || name.get() disabled=move || save.pending().get() aria-describedby="client-settings-error" on:input=move |ev| { name.set(event_target_value(&ev)); message.set(String::new()); } />
+            </div>
+            <UnsavedChangesBanner
+                visible=dirty
+                summary=Signal::derive(|| "name modified".to_owned())
+                busy=save.pending()
+                on_discard=Callback::new(move |()| {
+                    name.set(client.get_untracked().name);
+                    error.set(String::new());
+                    message.set(String::new());
+                })
+            />
+            <FormError id="client-settings-error" error=error />
+            <div aria-live="polite">{move || {
+                let value = message.get();
+                (!value.is_empty()).then(|| view! { <Alert kind=AlertKind::Success message=value /> })
+            }}</div>
+            <Button button_type="submit" disabled=Signal::derive(move || save.pending().get() || !dirty.get() || name.get().trim().is_empty())>{move || if save.pending().get() { "Saving…" } else { "Save Name" }}</Button>
         </form>
     </section> }
 }
 
-/// Stages additions/removals and saves a whole URI list; failures preserve every draft byte.
+/// Stages additions/removals with explicit persisted vs. pending status and saves the
+/// full URI list atomically; failures preserve every draft byte.
 #[component]
-fn RedirectEditor(paths: ApplicationPaths, id: String, initial: Vec<String>) -> impl IntoView {
+fn RedirectEditor(
+    paths: ApplicationPaths,
+    id: String,
+    initial: Vec<String>,
+    dirty_out: RwSignal<bool>,
+) -> impl IntoView {
     let path = StoredValue::new(paths);
     let id = StoredValue::new(id);
     let saved = RwSignal::new(initial.clone());
@@ -153,6 +209,9 @@ fn RedirectEditor(paths: ApplicationPaths, id: String, initial: Vec<String>) -> 
     let candidate = RwSignal::new(String::new());
     let error = RwSignal::new(String::new());
     let message = RwSignal::new(String::new());
+    let diff = Memo::new(move |_| diff_draft_list(&saved.get(), &values.get()));
+    let dirty = Signal::derive(move || diff.get().1.has_changes());
+    Effect::new(move |_| dirty_out.set(dirty.get()));
     let save = Action::new_local(move |values: &Vec<String>| {
         let path = path.get_value();
         let id = id.get_value();
@@ -173,19 +232,78 @@ fn RedirectEditor(paths: ApplicationPaths, id: String, initial: Vec<String>) -> 
         }
     });
     view! { <section class=CARD aria-labelledby="redirect-heading"><h3 id="redirect-heading" class="text-lg font-medium">"Redirect URIs"</h3>
-        <p class="my-3 text-sm text-gray-500 dark:text-gray-400">"Exact matching applies. Use HTTPS; public clients may use HTTP with 127.0.0.1 or [::1]. Wildcards and fragments are rejected. Save to apply additions or removals."</p>
+        <p class="my-3 text-sm text-gray-500 dark:text-gray-400">"Exact matching applies. Use HTTPS; public clients may use HTTP with 127.0.0.1 or [::1]. Wildcards and fragments are rejected. Adding or removing URIs updates a local draft until you click Save Redirect URIs."</p>
         <fieldset disabled=move || save.pending().get() class="space-y-4"><legend class="sr-only">"Registered redirect URIs"</legend>
-            <Show when=move || values.get().is_empty()><p class="text-sm text-gray-500">"No redirect URIs configured."</p></Show>
-            <ul class="space-y-2"><For each=move || values.get() key=|value| value.clone() children=move |value| {
-                let remove = StoredValue::new(value.clone());
-                view! { <li class="flex min-w-0 flex-wrap items-start justify-between gap-2 rounded border border-gray-200 p-3 dark:border-gray-700"><code class="min-w-0 break-all text-sm">{value.clone()}</code><button type="button" class=SECONDARY aria-label=format!("Remove redirect URI {value}") on:click=move |_| { values.update(|items| items.retain(|item| item != &remove.get_value())); message.set(String::new()); }>"Remove"</button></li> }
+            <Show when=move || diff.get().0.is_empty()><p class="text-sm text-gray-500 dark:text-gray-400">"No redirect URIs configured."</p></Show>
+            <Show when=move || !saved.get().is_empty() && values.get().is_empty()>
+                <p class="text-sm text-amber-800 dark:text-amber-200">"All redirect URIs are staged for removal. Saving will leave this client with no registered redirect URIs."</p>
+            </Show>
+            <ul class="space-y-2"><For each=move || diff.get().0 key=|entry| (entry.value.clone(), entry.state as u8) children=move |entry| {
+                let uri = entry.value.clone();
+                let state = entry.state;
+                let target = StoredValue::new(uri.clone());
+                let row_class = match state {
+                    DraftItemState::Saved => "flex min-w-0 flex-wrap items-center justify-between gap-2 rounded border border-gray-200 p-3 dark:border-gray-700",
+                    DraftItemState::PendingAdd => "flex min-w-0 flex-wrap items-center justify-between gap-2 rounded border border-blue-300 bg-blue-50/50 p-3 dark:border-blue-700 dark:bg-blue-950/25",
+                    DraftItemState::PendingRemove => "flex min-w-0 flex-wrap items-center justify-between gap-2 rounded border border-dashed border-amber-300 bg-amber-50/50 p-3 dark:border-amber-700 dark:bg-amber-950/25",
+                };
+                let code_class = if state == DraftItemState::PendingRemove {
+                    "min-w-0 break-all text-sm line-through opacity-75"
+                } else {
+                    "min-w-0 break-all text-sm"
+                };
+                view! { <li class=row_class>
+                    <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                        <code class=code_class>{uri.clone()}</code>
+                        <DraftBadge state=state />
+                    </div>
+                    {if state == DraftItemState::PendingRemove {
+                        view! {
+                            <button type="button" class=SECONDARY aria-label=format!("Restore redirect URI {uri}") on:click=move |_| {
+                                values.set(restore_draft_item(&values.get_untracked(), &target.get_value()));
+                                error.set(String::new());
+                                message.set(String::new());
+                            }>"Undo removal"</button>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <button type="button" class=SECONDARY aria-label=format!("Remove redirect URI {uri}") on:click=move |_| {
+                                values.update(|items| items.retain(|item| item != &target.get_value()));
+                                error.set(String::new());
+                                message.set(String::new());
+                            }>"Remove"</button>
+                        }.into_any()
+                    }}
+                </li> }
             } /></ul>
             <form class="space-y-3" on:submit=move |ev| { ev.prevent_default(); match add_redirect(&values.get_untracked(), &candidate.get_untracked()) { Ok(result) => { values.set(result); candidate.set(String::new()); error.set(String::new()); message.set(String::new()); }, Err(err) => error.set(err.to_owned()) } }>
-                <label for="redirect-uri-input" class=LABEL>"Add redirect URI"</label><input id="redirect-uri-input" class=INPUT type="text" required maxlength="2048" autocomplete="off" spellcheck="false" aria-describedby="redirect-error" prop:value=move || candidate.get() on:input=move |ev| candidate.set(event_target_value(&ev)) placeholder="https://example.com/oauth/callback" />
-                <button type="submit" class=SECONDARY>"Add URI"</button>
+                <label for="redirect-uri-input" class=LABEL>"Add redirect URI"</label>
+                <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <input id="redirect-uri-input" class=INPUT type="text" required maxlength="2048" autocomplete="off" spellcheck="false" aria-describedby="redirect-error" prop:value=move || candidate.get() on:input=move |ev| candidate.set(event_target_value(&ev)) placeholder="https://example.com/oauth/callback" />
+                    <button type="submit" class=format!("shrink-0 {SECONDARY}")>"Add URI"</button>
+                </div>
             </form>
         </fieldset>
-        <div class="mt-4 space-y-3"><FormError id="redirect-error" error=error /><p aria-live="polite" class="text-sm text-green-700 dark:text-green-400">{move || message.get()}</p><Button disabled=Signal::derive(move || save.pending().get() || redirect_selection_matches(&values.get(), &saved.get())) on_click=move |_| { error.set(String::new()); message.set(String::new()); save.dispatch(values.get_untracked()); }>{move || if save.pending().get() { "Saving…" } else { "Save Redirect URIs" }}</Button></div>
+        <div class="mt-4 space-y-3">
+            <UnsavedChangesBanner
+                visible=dirty
+                summary=Signal::derive(move || diff.get().1.describe())
+                consequence="Saving replaces the full redirect URI list and revokes existing saved user grants for this client. Navigating away discards unsaved changes."
+                busy=save.pending()
+                on_discard=Callback::new(move |()| {
+                    values.set(saved.get_untracked());
+                    candidate.set(String::new());
+                    error.set(String::new());
+                    message.set(String::new());
+                })
+            />
+            <FormError id="redirect-error" error=error />
+            <div aria-live="polite">{move || {
+                let value = message.get();
+                (!value.is_empty()).then(|| view! { <Alert kind=AlertKind::Success message=value /> })
+            }}</div>
+            <Button disabled=Signal::derive(move || save.pending().get() || redirect_selection_matches(&values.get(), &saved.get())) on_click=move |_| { error.set(String::new()); message.set(String::new()); save.dispatch(values.get_untracked()); }>{move || if save.pending().get() { "Saving…" } else { "Save Redirect URIs" }}</Button>
+        </div>
     </section> }
 }
 
@@ -196,6 +314,7 @@ fn ScopeAssignment(
     id: String,
     initial: Vec<String>,
     registry: Vec<ScopeResponse>,
+    dirty_out: RwSignal<bool>,
 ) -> impl IntoView {
     let paths = StoredValue::new(paths);
     let id = StoredValue::new(id);
@@ -204,6 +323,9 @@ fn ScopeAssignment(
     let selected = RwSignal::new(initial);
     let error = RwSignal::new(String::new());
     let message = RwSignal::new(String::new());
+    let summary = Memo::new(move |_| diff_scopes(&saved.get(), &selected.get()));
+    let dirty = Signal::derive(move || summary.get().has_changes());
+    Effect::new(move |_| dirty_out.set(dirty.get()));
     let save = Action::new_local(move |values: &Vec<String>| {
         let path = paths.get_value();
         let id = id.get_value();
@@ -242,12 +364,27 @@ fn ScopeAssignment(
                 {scope_assignment_groups(registry.get_value()).into_iter().map(|group| {
                     let label = group.label().to_owned();
                     view! { <fieldset class="space-y-2"><legend class="mb-2 text-sm font-semibold">{label}</legend>
-                        {group.scopes.into_iter().map(|scope| view! { <ScopeChoice scope=scope registry=registry selected=selected message=message /> }).collect_view()}
+                        {group.scopes.into_iter().map(|scope| view! { <ScopeChoice scope=scope registry=registry saved=saved selected=selected message=message /> }).collect_view()}
                     </fieldset> }
                 }).collect_view()}
             </fieldset>
             <UnavailableScopes selected=selected registry=registry busy=save.pending() />
-            <FormError id="allowed-scopes-error" error=error /><p aria-live="polite" class="text-sm text-green-700 dark:text-green-400">{move || message.get()}</p>
+            <UnsavedChangesBanner
+                visible=dirty
+                summary=Signal::derive(move || summary.get().describe())
+                consequence="Saving replaces the allowed scope list and revokes existing saved user grants for this client. Navigating away discards unsaved changes."
+                busy=save.pending()
+                on_discard=Callback::new(move |()| {
+                    selected.set(saved.get_untracked());
+                    error.set(String::new());
+                    message.set(String::new());
+                })
+            />
+            <FormError id="allowed-scopes-error" error=error />
+            <div aria-live="polite">{move || {
+                let value = message.get();
+                (!value.is_empty()).then(|| view! { <Alert kind=AlertKind::Success message=value /> })
+            }}</div>
             <Button button_type="submit" disabled=Signal::derive(move || save.pending().get() || !unavailable_scopes(&selected.get(), &registry.get_value()).is_empty() || scope_selection_matches(&selected.get(), &saved.get()))>{move || if save.pending().get() { "Saving…" } else { "Save Allowed Scopes" }}</Button>
         </form>
     </section> }
@@ -281,6 +418,7 @@ fn UnavailableScopes(
 fn ScopeChoice(
     scope: ScopeResponse,
     registry: StoredValue<Vec<ScopeResponse>>,
+    saved: RwSignal<Vec<String>>,
     selected: RwSignal<Vec<String>>,
     message: RwSignal<String>,
 ) -> impl IntoView {
@@ -288,9 +426,35 @@ fn ScopeChoice(
         .map_or_else(|| scope.name.clone(), |parts| parts.action.to_owned());
     let kind = scope.kind_label();
     let name = StoredValue::new(scope.name);
-    view! { <label class="flex cursor-pointer items-start gap-3 rounded border border-gray-200 p-3 hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-700">
-        <input type="checkbox" name="allowed-oauth-scope" value=name.get_value() prop:checked=move || selected.get().contains(&name.get_value()) on:change=move |ev| { selected.update(|values| toggle_scope(values, &registry.get_value(), &name.get_value(), event_target_checked(&ev))); message.set(String::new()); } />
-        <span class="min-w-0"><span class="break-all text-sm font-medium">{label}</span><span class="ml-2 text-xs text-gray-500 dark:text-gray-400">{kind}</span><code class="block break-all text-xs">{name.get_value()}</code><span class="block break-words text-xs text-gray-500 dark:text-gray-400">{scope.description}</span></span>
+    let draft_state =
+        Signal::derive(move || scope_draft_state(&name.get_value(), &saved.get(), &selected.get()));
+    let row_class = move || match draft_state.get() {
+        ScopeDraftState::PendingAdd => {
+            "flex cursor-pointer items-start gap-3 rounded border border-blue-300 bg-blue-50/50 p-3 hover:bg-blue-50 dark:border-blue-700 dark:bg-blue-950/25 dark:hover:bg-blue-950/40"
+        }
+        ScopeDraftState::PendingRemove => {
+            "flex cursor-pointer items-start gap-3 rounded border border-dashed border-amber-300 bg-amber-50/50 p-3 hover:bg-amber-50 dark:border-amber-700 dark:bg-amber-950/25 dark:hover:bg-amber-950/40"
+        }
+        ScopeDraftState::Saved | ScopeDraftState::Unselected => {
+            "flex cursor-pointer items-start gap-3 rounded border border-gray-200 p-3 hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-700"
+        }
+    };
+    view! { <label class=row_class>
+        <input type="checkbox" class="mt-1" name="allowed-oauth-scope" value=name.get_value() prop:checked=move || selected.get().contains(&name.get_value()) on:change=move |ev| { selected.update(|values| toggle_scope(values, &registry.get_value(), &name.get_value(), event_target_checked(&ev))); message.set(String::new()); } />
+        <span class="min-w-0 flex-1">
+            <span class="flex flex-wrap items-center gap-2">
+                <span class="break-all text-sm font-medium">{label}</span>
+                <span class="text-xs text-gray-500 dark:text-gray-400">{kind}</span>
+                {move || match draft_state.get() {
+                    ScopeDraftState::Saved => view! { <DraftBadge state=DraftItemState::Saved /> }.into_any(),
+                    ScopeDraftState::PendingAdd => view! { <DraftBadge state=DraftItemState::PendingAdd /> }.into_any(),
+                    ScopeDraftState::PendingRemove => view! { <DraftBadge state=DraftItemState::PendingRemove /> }.into_any(),
+                    ScopeDraftState::Unselected => ().into_any(),
+                }}
+            </span>
+            <code class="block break-all text-xs">{name.get_value()}</code>
+            <span class="block break-words text-xs text-gray-500 dark:text-gray-400">{scope.description}</span>
+        </span>
     </label> }
 }
 
@@ -362,7 +526,7 @@ fn ClientLifecycle(paths: ApplicationPaths, client: RwSignal<ClientResponse>) ->
                 <label for="delete-client-confirmation" class=LABEL>"Type the full client ID to confirm"</label><CopyValue value=id.get_value() label="client ID" compact=true />
                 <input id="delete-client-confirmation" class=INPUT autocomplete="off" spellcheck="false" aria-describedby="delete-client-error" prop:value=move || confirmation.get() disabled=move || delete.pending().get() on:input=move |ev| confirmation.set(event_target_value(&ev)) />
                 <FormError id="delete-client-error" error=delete_error />
-                <div class="flex justify-end gap-3"><button type="button" class=SECONDARY disabled=move || delete.pending().get() on:click=move |_| delete_open.set(false)>"Cancel"</button><Button button_type="submit" disabled=Signal::derive(move || delete.pending().get() || confirmation.get() != id.get_value())>{move || if delete.pending().get() { "Deleting…" } else { "Delete Client" }}</Button></div>
+                <div class="flex justify-end gap-3"><button type="button" class=SECONDARY disabled=move || delete.pending().get() on:click=move |_| delete_open.set(false)>"Cancel"</button><button type="submit" class=DESTRUCTIVE disabled=move || delete.pending().get() || confirmation.get() != id.get_value()>{move || if delete.pending().get() { "Deleting…" } else { "Delete Client" }}</button></div>
             </form>
         </Dialog>
     </section> }

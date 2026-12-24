@@ -92,3 +92,125 @@ pub fn application_scopes_empty(registry: &[ScopeResponse]) -> bool {
 pub fn redirect_selection_matches(left: &[String], right: &[String]) -> bool {
     left.len() == right.len() && left.iter().all(|uri| right.contains(uri))
 }
+
+/// Visual and persistence state of one item inside an explicit-save list editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DraftItemState {
+    /// Persisted on the server and retained in the current draft.
+    Saved,
+    /// Staged in the local draft only; not persisted until the user saves.
+    PendingAdd,
+    /// Currently persisted on the server and staged for removal when saved.
+    PendingRemove,
+}
+
+/// One displayed row in a list editor, preserving exact byte values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraftListEntry {
+    pub value: String,
+    pub state: DraftItemState,
+}
+
+/// Pending addition/removal counts between saved server values and a local draft.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DraftChangeSummary {
+    pub added: usize,
+    pub removed: usize,
+}
+
+impl DraftChangeSummary {
+    /// Returns `true` when the local draft diverges from persisted server state.
+    #[must_use]
+    pub const fn has_changes(self) -> bool {
+        self.added > 0 || self.removed > 0
+    }
+
+    /// Formats a concise human-readable summary of pending additions and removals.
+    #[must_use]
+    pub fn describe(self) -> String {
+        match (self.added, self.removed) {
+            (0, 0) => String::new(),
+            (added, 0) => format!("{added} to add"),
+            (0, removed) => format!("{removed} to remove"),
+            (added, removed) => format!("{added} to add, {removed} to remove"),
+        }
+    }
+}
+
+/// Computes exact persisted, pending-add, and pending-remove rows for a string list.
+/// Order keeps persisted items first (so pending removals stay in place and undoable),
+/// followed by newly staged additions. No URI normalization or folding occurs.
+#[must_use]
+pub fn diff_draft_list(
+    saved: &[String],
+    draft: &[String],
+) -> (Vec<DraftListEntry>, DraftChangeSummary) {
+    let mut entries = Vec::with_capacity(saved.len() + draft.len());
+    let mut removed = 0usize;
+    for item in saved {
+        let state = if draft.contains(item) {
+            DraftItemState::Saved
+        } else {
+            removed += 1;
+            DraftItemState::PendingRemove
+        };
+        entries.push(DraftListEntry {
+            value: item.clone(),
+            state,
+        });
+    }
+    let mut added = 0usize;
+    for item in draft {
+        if !saved.contains(item) {
+            added += 1;
+            entries.push(DraftListEntry {
+                value: item.clone(),
+                state: DraftItemState::PendingAdd,
+            });
+        }
+    }
+    (entries, DraftChangeSummary { added, removed })
+}
+
+/// Restores a persisted item that was staged for removal back into the local draft
+/// without duplicating existing entries or normalizing bytes.
+#[must_use]
+pub fn restore_draft_item(draft: &[String], value: &str) -> Vec<String> {
+    if draft.iter().any(|item| item == value) {
+        return draft.to_vec();
+    }
+    let mut result = draft.to_vec();
+    result.push(value.to_owned());
+    result
+}
+
+/// Per-scope diff state for checkbox-based allow-list editors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopeDraftState {
+    Unselected,
+    Saved,
+    PendingAdd,
+    PendingRemove,
+}
+
+/// Returns whether a scope is saved, staged for addition, staged for removal, or unselected.
+#[must_use]
+pub fn scope_draft_state(name: &str, saved: &[String], draft: &[String]) -> ScopeDraftState {
+    match (
+        saved.iter().any(|item| item == name),
+        draft.iter().any(|item| item == name),
+    ) {
+        (true, true) => ScopeDraftState::Saved,
+        (false, true) => ScopeDraftState::PendingAdd,
+        (true, false) => ScopeDraftState::PendingRemove,
+        (false, false) => ScopeDraftState::Unselected,
+    }
+}
+
+/// Summarizes pending scope additions and removals using exact case-sensitive matching.
+#[must_use]
+pub fn diff_scopes(saved: &[String], draft: &[String]) -> DraftChangeSummary {
+    let added = draft.iter().filter(|item| !saved.contains(item)).count();
+    let removed = saved.iter().filter(|item| !draft.contains(item)).count();
+    DraftChangeSummary { added, removed }
+}

@@ -13,8 +13,8 @@ use super::deletion::{DeleteResource, DeleteTarget};
 use crate::{
     app_lib::AppError,
     components::{
-        Alert, AlertKind, Button, CopyValue, DateTime, EmptyValue, EntityHeader, Icon, IconName,
-        MetaItem, icon_size,
+        Alert, AlertKind, Breadcrumb, BreadcrumbItem, Button, CopyValue, DateTime, EmptyValue,
+        EntityHeader, Icon, IconName, MetaItem, icon_size,
     },
     features::{
         oauth::paths::EnvironmentPaths,
@@ -82,7 +82,14 @@ pub fn EnvironmentDetailPage() -> impl IntoView {
         }
     });
     view! { <div class="min-w-0 space-y-6 text-gray-900 dark:text-white">
-        {move || context.get().ok().map(|path| view! { <nav aria-label="Breadcrumb"><A href=path.project_console() attr:class=LINK>{path.project}</A></nav> })}
+        {move || context.get().ok().map(|path| view! {
+            <Breadcrumb items=vec![
+                BreadcrumbItem::link("Organizations", crate::routes::paths::ORGS),
+                BreadcrumbItem::link(path.org.clone(), path.org_console()),
+                BreadcrumbItem::link(path.project.clone(), path.project_console()),
+                BreadcrumbItem::current(path.environment),
+            ] />
+        })}
         <EnvironmentHeader context=context environment=environment applications=applications />
         <Suspense fallback=|| view! { <Loading message="Loading applications…" /> }>
             {move || match applications.get() {
@@ -227,15 +234,17 @@ fn ApplicationFrame(context: ApplicationContext) -> impl IntoView {
     let project_name = path.environment.project.clone();
     let environment_name = path.environment.environment.clone();
     let environment_subtitle = path.environment.environment;
+    let application_name = context.application.name;
     view! { <div class="min-w-0 space-y-6 text-gray-900 dark:text-white">
-        <nav aria-label="Breadcrumb" class="flex flex-wrap gap-2 text-sm">
-            <A href=crate::routes::paths::ORGS attr:class=LINK>"Organizations"</A><span>"/"</span>
-            <A href=org_href attr:class=LINK>{org_name}</A><span>"/"</span>
-            <A href=project_href attr:class=LINK>{project_name}</A><span>"/"</span>
-            <A href=environment_href attr:class=LINK>{environment_name}</A>
-        </nav>
+        <Breadcrumb items=vec![
+            BreadcrumbItem::link("Organizations", crate::routes::paths::ORGS),
+            BreadcrumbItem::link(org_name, org_href),
+            BreadcrumbItem::link(project_name, project_href),
+            BreadcrumbItem::link(environment_name, environment_href),
+            BreadcrumbItem::current(application_name.clone()),
+        ] />
         <header class="min-w-0">
-            <h1 class="break-words text-2xl font-semibold">{context.application.name}</h1>
+            <h1 class="break-words text-2xl font-semibold">{application_name}</h1>
             <dl class="mt-3">
                 <MetaItem icon=IconName::Environments label="Environment" mono=true>{environment_subtitle}</MetaItem>
                 <MetaItem icon=IconName::Identifier label="Organization ID">

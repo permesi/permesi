@@ -175,6 +175,7 @@ fn render_user_detail(detail: UserDetail, on_success: Callback<()>) -> impl Into
 fn RoleManager(user_id: String, current_role: String, on_success: Callback<()>) -> impl IntoView {
     let (selected_role, set_selected_role) = signal(current_role.clone());
     let (error, set_error) = signal::<Option<AppError>>(None);
+    let (success, set_success) = signal(String::new());
 
     let update_action = Action::new_local(move |(id, role): &(String, String)| {
         let id = id.clone();
@@ -187,9 +188,13 @@ fn RoleManager(user_id: String, current_role: String, on_success: Callback<()>) 
             match result {
                 Ok(()) => {
                     set_error.set(None);
+                    set_success.set("Platform role updated.".to_owned());
                     on_success.run(());
                 }
-                Err(err) => set_error.set(Some(err)),
+                Err(err) => {
+                    set_success.set(String::new());
+                    set_error.set(Some(err));
+                }
             }
         }
     });
@@ -200,33 +205,51 @@ fn RoleManager(user_id: String, current_role: String, on_success: Callback<()>) 
     view! {
         <div class="space-y-4">
             <dl><MetaItem icon=IconName::Shield label="Current role">{role_label}</MetaItem></dl>
-            <div class="flex flex-col sm:flex-row sm:items-center gap-4">
-                <select
-                    class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full sm:w-64 p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
-                    on:change=move |ev| set_selected_role.set(event_target_value(&ev))
-                >
-                    <option value="none" selected=move || selected_role.get() == "none" disabled=true>
-                        "Select a role..."
-                    </option>
-                    <option value="user" selected=move || selected_role.get() == "user" disabled=true>"USER (default)"</option>
-                    {roles.into_iter().map(|r| {
-                        let r_val = r.to_string();
-                        view! {
-                            <option value=r_val.clone() selected=move || selected_role.get() == r_val>
-                                {r.to_uppercase()}
-                            </option>
+            <div class="space-y-2">
+                <label for="user-platform-role" class="block text-sm font-medium text-gray-900 dark:text-white">
+                    "Assign platform role"
+                </label>
+                <div class="flex flex-col sm:flex-row sm:items-center gap-4">
+                    <select
+                        id="user-platform-role"
+                        class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full sm:w-64 p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
+                        on:change=move |ev| {
+                            set_selected_role.set(event_target_value(&ev));
+                            set_success.set(String::new());
                         }
-                    }).collect_view()}
-                </select>
+                    >
+                        <option value="none" selected=move || selected_role.get() == "none" disabled=true>
+                            "Select a role..."
+                        </option>
+                        <option value="user" selected=move || selected_role.get() == "user" disabled=true>"USER (default)"</option>
+                        {roles.into_iter().map(|r| {
+                            let r_val = r.to_string();
+                            view! {
+                                <option value=r_val.clone() selected=move || selected_role.get() == r_val>
+                                    {r.to_uppercase()}
+                                </option>
+                            }
+                        }).collect_view()}
+                    </select>
 
-                <Button
-                    disabled=move || update_action.pending().get() || selected_role.get() == current_role || selected_role.get() == "none"
-                    on_click=move |_| {
-                        update_action.dispatch((user_id.clone(), selected_role.get_untracked()));
-                    }
-                >
-                    {move || if update_action.pending().get() { "Updating..." } else { "Update Role" }}
-                </Button>
+                    <Button
+                        disabled=move || update_action.pending().get() || selected_role.get() == current_role || selected_role.get() == "none"
+                        on_click=move |_| {
+                            set_error.set(None);
+                            set_success.set(String::new());
+                            update_action.dispatch((user_id.clone(), selected_role.get_untracked()));
+                        }
+                    >
+                        {move || if update_action.pending().get() { "Updating…" } else { "Update Role" }}
+                    </Button>
+                </div>
+            </div>
+
+            <div aria-live="polite">
+                {move || {
+                    let msg = success.get();
+                    (!msg.is_empty()).then(|| view! { <Alert kind=AlertKind::Success message=msg /> })
+                }}
             </div>
 
             <Show when=move || error.get().is_some()>

@@ -7,8 +7,8 @@ use super::deletion::{DeleteResource, DeleteTarget};
 use crate::{
     app_lib::AppError,
     components::{
-        Alert, AlertKind, Button, CopyValue, DateTime, EmptyValue, EntityHeader, Icon, IconName,
-        MetaItem, Spinner, icon_size,
+        Alert, AlertKind, Breadcrumb, BreadcrumbItem, Button, CopyValue, DateTime, EmptyValue,
+        EntityHeader, Icon, IconName, MetaItem, Spinner, icon_size, ui::Dialog,
     },
     features::orgs::{
         client,
@@ -52,6 +52,12 @@ pub fn OrgDetailPage() -> impl IntoView {
 
     view! {
         <div class="space-y-6">
+            {move || params.get().ok().and_then(|p| p.slug).map(|slug| view! {
+                <Breadcrumb items=vec![
+                    BreadcrumbItem::link("Organizations", paths::ORGS),
+                    BreadcrumbItem::current(slug),
+                ] />
+            })}
             <OrganizationHeader organization=organization projects=projects />
 
             <Suspense fallback=move || view! { <Spinner /> }>
@@ -161,13 +167,13 @@ fn OrganizationHeader(
     }
 }
 
-/// Creates a project with the existing organization-scoped request and validation.
+/// Creates a project with the shared native dialog and server validation.
 #[component]
 fn CreateProjectModal<F>(org_slug: F, on_success: Callback<ProjectResponse>) -> impl IntoView
 where
     F: Fn() -> String + Send + Sync + 'static,
 {
-    let (is_open, set_is_open) = signal(false);
+    let is_open = RwSignal::new(false);
     let (name, set_name) = signal(String::new());
     let (slug, set_slug) = signal(String::new());
     let (error, set_error) = signal::<Option<AppError>>(None);
@@ -183,7 +189,7 @@ where
         if let Some(result) = create_action.value().get() {
             match result {
                 Ok(proj) => {
-                    set_is_open.set(false);
+                    is_open.set(false);
                     set_name.set(String::new());
                     set_slug.set(String::new());
                     set_error.set(None);
@@ -196,6 +202,9 @@ where
 
     let on_submit = StoredValue::new(move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
+        if create_action.pending().get_untracked() {
+            return;
+        }
         let name_val = name.get_untracked().trim().to_string();
         let slug_val = slug.get_untracked().trim().to_string();
 
@@ -204,6 +213,7 @@ where
             return;
         }
 
+        set_error.set(None);
         create_action.dispatch((
             org_slug(),
             CreateProjectRequest {
@@ -219,71 +229,62 @@ where
 
     view! {
         <div>
-            <Button on_click=move |_| set_is_open.set(true)>
+            <Button on_click=move |_| { set_error.set(None); is_open.set(true); }>
                 "New Project"
             </Button>
 
-            <Show when=move || is_open.get()>
-                <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-                    <div class="bg-white dark:bg-gray-800 rounded-xl shadow-xl border border-gray-200 dark:border-gray-700 w-full max-w-md overflow-hidden animate-in fade-in zoom-in duration-200">
-                        <div class="px-6 py-4 border-b border-gray-100 dark:border-gray-700 flex items-start justify-between gap-3">
-                            <h2 class="min-w-0 break-words text-lg font-medium text-gray-900 dark:text-white">"Create Project"</h2>
-                            <button
-                                on:click=move |_| set_is_open.set(false)
-                                type="button"
-                                class="shrink-0 cursor-pointer p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600 focus-visible:ring-2 focus-visible:ring-blue-500 rounded dark:hover:bg-gray-700 dark:hover:text-gray-200"
-                                aria-label="Close dialog"
-                                title="Close dialog"
-                            >
-                                <Icon name=IconName::Cancel size=icon_size::CONTROL />
-                            </button>
+            <Dialog id="create-project" title="Create Project" open=is_open busy=create_action.pending()>
+                <form on:submit=move |ev| on_submit.with_value(|f| f(ev)) class="space-y-4" aria-describedby="project-create-error">
+                    <fieldset disabled=move || create_action.pending().get() class="space-y-4">
+                        <legend class="sr-only">"Project details"</legend>
+                        <div>
+                            <label for="project-name" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">"Project Name"</label>
+                            <input
+                                id="project-name"
+                                type="text"
+                                required
+                                autofocus
+                                class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 disabled:opacity-60 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
+                                placeholder="Payments Service"
+                                on:input=move |ev| set_name.set(event_target_value(&ev))
+                                prop:value=move || name.get()
+                            />
                         </div>
 
-                        <form on:submit=move |ev| on_submit.with_value(|f| f(ev)) class="p-6 space-y-4">
-                            <div>
-                                <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">"Project Name"</label>
-                                <input
-                                    type="text"
-                                    required
-                                    class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
-                                    placeholder="Payments Service"
-                                    on:input=move |ev| set_name.set(event_target_value(&ev))
-                                    value=move || name.get()
-                                />
-                            </div>
+                        <div>
+                            <label for="project-slug" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">"Slug (optional)"</label>
+                            <input
+                                id="project-slug"
+                                type="text"
+                                class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 disabled:opacity-60 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500 font-mono"
+                                placeholder="payments-api"
+                                aria-describedby="project-slug-help"
+                                on:input=move |ev| set_slug.set(event_target_value(&ev))
+                                prop:value=move || slug.get()
+                            />
+                            <p id="project-slug-help" class="mt-1 text-xs text-gray-500 dark:text-gray-400">"Leave blank to auto-generate from name."</p>
+                        </div>
+                    </fieldset>
 
-                            <div>
-                                <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">"Slug (optional)"</label>
-                                <input
-                                    type="text"
-                                    class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500 font-mono"
-                                    placeholder="payments-api"
-                                    on:input=move |ev| set_slug.set(event_target_value(&ev))
-                                    value=move || slug.get()
-                                />
-                                <p class="mt-1 text-xs text-gray-500">"Leave blank to auto-generate from name."</p>
-                            </div>
-
-                            <Show when=move || error.get().is_some()>
-                                <Alert kind=AlertKind::Error message=error.get().map_or_else(String::new, |err| err.to_string()) />
-                            </Show>
-
-                            <div class="pt-4 flex flex-col-reverse sm:flex-row gap-3 sm:justify-end">
-                                <button
-                                    type="button"
-                                    on:click=move |_| set_is_open.set(false)
-                                    class="cursor-pointer px-5 py-2.5 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 focus:ring-4 focus:ring-gray-100 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700 dark:focus:ring-gray-700"
-                                >
-                                    "Cancel"
-                                </button>
-                                <Button button_type="submit" disabled=create_action.pending()>
-                                    {move || if create_action.pending().get() { "Creating..." } else { "Create Project" }}
-                                </Button>
-                            </div>
-                        </form>
+                    <div id="project-create-error" aria-live="polite">
+                        {move || error.get().map(|err| view! { <Alert kind=AlertKind::Error message=err.to_string() /> })}
                     </div>
-                </div>
-            </Show>
+
+                    <div class="pt-4 flex flex-col-reverse sm:flex-row gap-3 sm:justify-end">
+                        <button
+                            type="button"
+                            disabled=move || create_action.pending().get()
+                            on:click=move |_| is_open.set(false)
+                            class="cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 px-5 py-2.5 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 focus:ring-4 focus:ring-gray-100 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700 dark:focus:ring-gray-700"
+                        >
+                            "Cancel"
+                        </button>
+                        <Button button_type="submit" disabled=create_action.pending()>
+                            {move || if create_action.pending().get() { "Creating…" } else { "Create Project" }}
+                        </Button>
+                    </div>
+                </form>
+            </Dialog>
         </div>
     }
 }

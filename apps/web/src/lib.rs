@@ -10,5 +10,8 @@ pub mod oauth;
 #[path = "features/orgs/types.rs"]
 pub mod orgs_types;
 
+#[path = "features/me/types.rs"]
+pub mod me_types;
+
 #[path = "features/auth/authorization.rs"]
 pub mod authorization;

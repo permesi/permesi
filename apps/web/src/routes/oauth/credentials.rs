@@ -5,7 +5,7 @@
 //! results contain no secret. Dismissal/navigation clears disclosure. Failed issuance
 //! refreshes metadata and offers recovery without an automatic mutation retry.
 
-use super::common::{CARD, FormError, SECONDARY, error_message};
+use super::common::{CARD, DESTRUCTIVE, FormError, SECONDARY, error_message};
 use crate::{
     app_lib::AppError,
     components::{Button, CopyValue, DateTime, Icon, IconName, MetaItem, icon_size, ui::Dialog},
@@ -79,14 +79,20 @@ pub(super) fn CredentialSection(
                     <Show when=move || empty><p>"No usable client secrets."</p></Show>
                     <ul class="space-y-3">{rows.into_iter().map(|value| {
                         let id = StoredValue::new(value.id.clone());
+                        let is_retiring = value.expires_at.is_some();
+                        let status_class = if is_retiring {
+                            "inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-900 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-200"
+                        } else {
+                            "inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200"
+                        };
                         view! { <li class="min-w-0 space-y-2 border-b border-gray-200 py-3 last:border-0 dark:border-gray-700">
-                            <p class="text-sm font-medium">{if value.expires_at.is_some() { "Retiring" } else { "Current" }}</p>
+                            <p class=status_class>{if is_retiring { "Retiring" } else { "Current" }}</p>
                             <dl>
                                 <MetaItem icon=IconName::Identifier label="Credential ID"><CopyValue value=value.id.clone() label="credential ID" compact=true /></MetaItem>
                                 <MetaItem icon=IconName::Calendar label="Created"><DateTime value=value.created_at.clone() /></MetaItem>
                                 {value.expires_at.clone().map(|deadline| view! { <MetaItem icon=IconName::Clock label="Valid until"><DateTime value=deadline /></MetaItem> })}
                             </dl>
-                            <button class=SECONDARY type="button" disabled=busy on:click=move |_| { revoke_id.set(id.get_value()); revoke_error.set(String::new()); revoke_open.set(true); }>"Revoke Secret"</button>
+                            <button class=DESTRUCTIVE type="button" disabled=busy on:click=move |_| { revoke_id.set(id.get_value()); revoke_error.set(String::new()); revoke_open.set(true); }>"Revoke Secret"</button>
                         </li> }
                     }).collect_view()}</ul>
                     <Button disabled=Signal::derive(move || busy.get() || registration.get().disabled_at.is_some() || (current.get_value().is_some() && rotating)) on_click=move |_| {
@@ -101,24 +107,57 @@ pub(super) fn CredentialSection(
         <div class="mt-4">
             <button type="button" class=SECONDARY disabled=busy on:click=move |_| refresh.update(|version| *version += 1)><Icon name=IconName::Refresh size=icon_size::INLINE class="text-gray-400 dark:text-gray-500" />"Refresh Secret Metadata"</button>
         </div>
+        <IssueSecretDialog open=open secret=secret error=error expected=expected issue=issue />
+        <RevokeSecretDialog open=revoke_open revoke_id=revoke_id error=revoke_error revoke=revoke />
+    </section> }
+}
+
+/// Confirms secret creation/rotation and owns the ephemeral one-time plaintext reveal.
+#[component]
+fn IssueSecretDialog(
+    open: RwSignal<bool>,
+    secret: RwSignal<Option<IssuedSecret>>,
+    error: RwSignal<String>,
+    expected: RwSignal<Option<String>>,
+    issue: Action<Option<String>, ()>,
+) -> impl IntoView {
+    view! {
         <Dialog id="client-secret-issue" title="Issue client secret" open=open busy=issue.pending()>
             <Show when=move || secret.get().is_some() fallback=move || view! {
                 <p class="mb-4 text-sm">"Create a new secret? Save it securely when shown. A replacement retires the current secret using the configured overlap."</p>
                 <FormError id="credential-error" error=error />
-                <Button disabled=Signal::derive(move || issue.pending().get() || !error.get().is_empty()) on_click=move |_| { if !issue.pending().get_untracked() { issue.dispatch(expected.get_untracked()); } }>{move || if issue.pending().get() { "Issuing…" } else { "Confirm Issuance" }}</Button>
+                <div class="mt-4 flex flex-wrap justify-end gap-3">
+                    <button type="button" class=SECONDARY disabled=move || issue.pending().get() on:click=move |_| open.set(false)>"Cancel"</button>
+                    <Button disabled=Signal::derive(move || issue.pending().get() || !error.get().is_empty()) on_click=move |_| { if !issue.pending().get_untracked() { issue.dispatch(expected.get_untracked()); } }>{move || if issue.pending().get() { "Issuing…" } else { "Confirm Issuance" }}</Button>
+                </div>
             }>
                 {move || secret.get().map(|value| view! { <SecretReveal value=value.client_secret /> })}
                 <p class="my-4 text-sm">"This secret cannot be retrieved again. Store it securely before closing."</p>
                 <Button on_click=move |_| open.set(false)>"I saved the secret"</Button>
             </Show>
         </Dialog>
-        <Dialog id="client-secret-revoke" title="Revoke client secret" open=revoke_open busy=revoke.pending()>
+    }
+}
+
+/// Confirms permanent revocation of one specific credential identifier.
+#[component]
+fn RevokeSecretDialog(
+    open: RwSignal<bool>,
+    revoke_id: RwSignal<String>,
+    error: RwSignal<String>,
+    revoke: Action<String, Result<(), AppError>>,
+) -> impl IntoView {
+    view! {
+        <Dialog id="client-secret-revoke" title="Revoke client secret" open=open busy=revoke.pending()>
             <p class="mb-4 text-sm">"Revoke this secret? Applications using it will need another valid secret."</p>
             {move || view! { <CopyValue value=revoke_id.get() label="credential ID" compact=true /> }}
-            <FormError id="credential-revoke-error" error=revoke_error />
-            <Button disabled=revoke.pending() on_click=move |_| { if !revoke.pending().get_untracked() { revoke.dispatch(revoke_id.get_untracked()); } }>"Confirm Revocation"</Button>
+            <FormError id="credential-revoke-error" error=error />
+            <div class="mt-4 flex flex-wrap justify-end gap-3">
+                <button type="button" class=SECONDARY disabled=move || revoke.pending().get() on:click=move |_| open.set(false)>"Cancel"</button>
+                <button type="button" class=DESTRUCTIVE disabled=move || revoke.pending().get() on:click=move |_| { if !revoke.pending().get_untracked() { revoke.dispatch(revoke_id.get_untracked()); } }>{move || if revoke.pending().get() { "Revoking…" } else { "Confirm Revocation" }}</button>
+            </div>
         </Dialog>
-    </section> }
+    }
 }
 
 /// Refreshes secret metadata after a revoke attempt and reports failures in the dialog.

@@ -14,6 +14,12 @@ pub struct EnvironmentPaths {
 }
 
 impl EnvironmentPaths {
+    /// Returns the organization detail console route for breadcrumbs and contextual links.
+    #[must_use]
+    pub fn org_console(&self) -> String {
+        format!("/console/orgs/{}", segment(&self.org))
+    }
+
     /// Returns the environment console page within its full tenant ancestry.
     #[must_use]
     pub fn console(&self) -> String {
@@ -27,11 +33,7 @@ impl EnvironmentPaths {
     /// Returns the existing parent project route for breadcrumbs.
     #[must_use]
     pub fn project_console(&self) -> String {
-        format!(
-            "/console/orgs/{}/projects/{}",
-            segment(&self.org),
-            segment(&self.project)
-        )
+        format!("{}/projects/{}", self.org_console(), segment(&self.project))
     }
 
     /// Returns the application's collection API; detail GET does not exist.
@@ -159,6 +161,53 @@ impl ApplicationPaths {
             self.environment.applications_api(),
             segment(&self.application)
         )
+    }
+}
+
+/// Internal console navigation routes for a manageable OAuth grant.
+/// Produced only from server-supplied management coordinates; target routes
+/// independently enforce session and organization authority on the backend.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantManagementLinks {
+    pub organization: String,
+    pub project: String,
+    pub environment: String,
+    pub application: String,
+    pub client: String,
+}
+
+impl GrantManagementLinks {
+    /// Builds encoded internal console routes from complete grant ancestry.
+    /// Returns `None` if any required identifier or slug is empty.
+    #[must_use]
+    pub fn from_ancestry(
+        org_slug: &str,
+        project_slug: &str,
+        environment_slug: &str,
+        application_id: &str,
+        client_id: &str,
+    ) -> Option<Self> {
+        if org_slug.is_empty()
+            || project_slug.is_empty()
+            || environment_slug.is_empty()
+            || application_id.is_empty()
+            || client_id.is_empty()
+        {
+            return None;
+        }
+        let env = EnvironmentPaths {
+            org: org_slug.to_owned(),
+            project: project_slug.to_owned(),
+            environment: environment_slug.to_owned(),
+        };
+        let app = env.application(application_id);
+        Some(Self {
+            organization: env.org_console(),
+            project: env.project_console(),
+            environment: env.console(),
+            application: app.console(),
+            client: app.client(client_id),
+        })
     }
 }
 

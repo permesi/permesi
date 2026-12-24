@@ -20,11 +20,16 @@ fn breadcrumbs(path: &str) -> Vec<String> {
     }
 
     match path {
-        "/me" => return vec!["Me".to_string()],
+        "/me" => return vec!["My Profile".to_string()],
+        "/me/security" => return vec!["My Profile".to_string(), "Security".to_string()],
+        "/me/connected-apps" => {
+            return vec!["My Profile".to_string(), "Connected apps".to_string()];
+        }
         "/orgs" => return vec!["Organizations".to_string()],
         "/users" => return vec!["Users".to_string()],
         "/admin" => return vec!["Admin".to_string()],
         "/admin/claim" => return vec!["Admin".to_string(), "Claim".to_string()],
+        "/admin/orgs" => return vec!["Admin".to_string(), "Global Organizations".to_string()],
         // Public routes usually don't have AppShell, but for completeness:
         "/login" => return vec!["Sign In".to_string()],
         "/signup" => return vec!["Sign Up".to_string()],
@@ -36,17 +41,14 @@ fn breadcrumbs(path: &str) -> Vec<String> {
     if let Some(rest) = path.strip_prefix("/orgs/")
         && !rest.is_empty()
     {
-        let mut segments = vec!["Organizations".to_string()];
-        let parts: Vec<&str> = rest.split('/').collect();
-        if let Some(org_slug) = parts.first() {
-            segments.push(org_slug.to_string());
-        }
-        if parts.get(1) == Some(&"projects") {
-            segments.push("Projects".to_string());
-            if let Some(project_slug) = parts.get(2) {
-                segments.push(project_slug.to_string());
-            }
-        }
+        return tenant_breadcrumbs("Organizations", rest);
+    }
+
+    if let Some(rest) = path.strip_prefix("/admin/orgs/")
+        && !rest.is_empty()
+    {
+        let mut segments = vec!["Admin".to_string()];
+        segments.extend(tenant_breadcrumbs("Global Organizations", rest));
         return segments;
     }
 
@@ -59,21 +61,61 @@ fn breadcrumbs(path: &str) -> Vec<String> {
     path.trim_matches('/')
         .split('/')
         .filter(|s| !s.is_empty())
-        .map(|segment| {
-            segment
-                .split('-')
-                .filter(|s| !s.is_empty())
-                .map(|s| {
-                    let mut chars = s.chars();
-                    match chars.next() {
-                        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                        None => String::new(),
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
+        .map(title_case_segment)
         .collect()
+}
+
+/// Parses organization/project/environment/application/OAuth path segments into readable labels.
+fn tenant_breadcrumbs(root: &str, rest: &str) -> Vec<String> {
+    let mut segments = vec![root.to_string()];
+    let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    if let Some(org_slug) = parts.first() {
+        segments.push((*org_slug).to_string());
+    }
+    if parts.get(1) == Some(&"projects")
+        && let Some(project_slug) = parts.get(2)
+    {
+        segments.push((*project_slug).to_string());
+    }
+    if parts.get(3) == Some(&"envs")
+        && let Some(env_slug) = parts.get(4)
+    {
+        segments.push((*env_slug).to_string());
+    }
+    if parts.get(5) == Some(&"apps") && parts.get(6).is_some() {
+        segments.push("Application".to_string());
+        if parts.get(7) == Some(&"oauth") {
+            segments.push("OAuth".to_string());
+            match parts.get(8).copied() {
+                Some("clients") => {
+                    segments.push("Clients".to_string());
+                    if parts.get(9).is_some() {
+                        segments.push("Client".to_string());
+                    }
+                }
+                Some("scopes") => segments.push("Scopes".to_string()),
+                Some(other) => segments.push(title_case_segment(other)),
+                None => {}
+            }
+        }
+    }
+    segments
+}
+
+/// Converts a hyphenated URL segment into space-separated title case.
+fn title_case_segment(segment: &str) -> String {
+    segment
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let mut chars = s.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Wraps routes with a header and main content container.
@@ -199,7 +241,7 @@ fn HeaderBrand(set_menu_open: WriteSignal<bool>) -> impl IntoView {
                                 <Show when=move || is_full_session.get()>
                                     <For
                                         each=move || breadcrumb_segments.get().into_iter().enumerate()
-                                        key=|(_, segment)| segment.clone()
+                                        key=|(index, segment)| (*index, segment.clone())
                                         children=move |(_, segment)| {
                                             view! {
                                                 <span class="text-sm text-gray-500 dark:text-gray-400" aria-hidden="true">"/"</span>
@@ -241,6 +283,11 @@ fn HeaderNavigation(
                         class:hidden=move || !menu_open.get()
                     >
                         <ul class="flex flex-col gap-2 md:flex-row md:items-center">
+                            <Show when=move || is_full_session.get()>
+                                <li class="border-b border-gray-200 pb-2 md:hidden dark:border-gray-700">
+                                    <MobileMenuLinks set_menu_open=set_menu_open />
+                                </li>
+                            </Show>
                             <li>
                                 <Show
                                     when=move || is_authenticated.get()
@@ -315,5 +362,44 @@ fn HeaderNavigation(
                             </li>
                         </ul>
                     </nav>
+    }
+}
+
+/// Mobile-only primary navigation mirroring the desktop sidebar when the sidebar is hidden.
+#[component]
+fn MobileMenuLinks(set_menu_open: WriteSignal<bool>) -> impl IntoView {
+    let auth = use_auth();
+    let link_class = "flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-gray-200 dark:hover:bg-gray-700 dark:hover:text-white";
+    view! {
+        <div class="space-y-1">
+            <A href=paths::DASHBOARD attr:class=link_class on:click=move |_| set_menu_open.set(false)>
+                <Icon name=IconName::Dashboard size=icon_size::INLINE />"Dashboard"
+            </A>
+            <A href=paths::ORGS attr:class=link_class on:click=move |_| set_menu_open.set(false)>
+                <Icon name=IconName::Organizations size=icon_size::INLINE />"Organizations"
+            </A>
+            <A href=paths::ME attr:class=link_class on:click=move |_| set_menu_open.set(false)>
+                <Icon name=IconName::Identity size=icon_size::INLINE />"My Profile"
+            </A>
+            <A href=paths::ME_SECURITY attr:class=link_class on:click=move |_| set_menu_open.set(false)>
+                <Icon name=IconName::Security size=icon_size::INLINE />"Security"
+            </A>
+            <A href=paths::ME_CONNECTED_APPS attr:class=link_class on:click=move |_| set_menu_open.set(false)>
+                <Icon name=IconName::ConnectedApps size=icon_size::INLINE />"Connected apps"
+            </A>
+            <Show when=move || auth.is_operator.get()>
+                <div class="mt-2 border-t border-gray-200 pt-2 dark:border-gray-700">
+                    <A href=paths::ADMIN attr:class=link_class on:click=move |_| set_menu_open.set(false)>
+                        <Icon name=IconName::AdminPanel size=icon_size::INLINE />"Admin Overview"
+                    </A>
+                    <A href=paths::ADMIN_ORGS attr:class=link_class on:click=move |_| set_menu_open.set(false)>
+                        <Icon name=IconName::Organizations size=icon_size::INLINE />"Global Organizations"
+                    </A>
+                    <A href=paths::USERS attr:class=link_class on:click=move |_| set_menu_open.set(false)>
+                        <Icon name=IconName::Users size=icon_size::INLINE />"Global Users"
+                    </A>
+                </div>
+            </Show>
+        </div>
     }
 }

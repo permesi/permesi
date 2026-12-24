@@ -185,24 +185,19 @@ fn authenticator_menu(set_show_delete_totp_form: WriteSignal<bool>) -> impl Into
         {
             let (show_menu, set_show_menu) = signal(false);
             view! {
-                    <span
+                    <button
+                        type="button"
                         class="inline-flex h-6 w-6 items-center justify-center rounded text-gray-400 hover:bg-gray-100 hover:text-gray-700 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none cursor-pointer dark:hover:bg-gray-700 dark:hover:text-gray-200"
-                        role="button"
-                        tabindex="0"
                         aria-label="Authenticator settings"
                         title="Authenticator settings"
+                        aria-expanded=move || if show_menu.get() { "true" } else { "false" }
                         on:click=move |ev| {
                             ev.stop_propagation();
                             set_show_menu.update(|v| *v = !*v);
                         }
-                        on:keydown=move |event| {
-                            if event.key() == "Enter" || event.key() == " " {
-                                set_show_menu.update(|v| *v = !*v);
-                            }
-                        }
                     >
                         <Icon name=IconName::Settings size=icon_size::INLINE />
-                    </span>
+                    </button>
 
                 <Show when=move || show_menu.get()>
                     <div

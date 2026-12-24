@@ -311,7 +311,13 @@ the request and returns `access_denied`. Client allow-lists are always maximum a
 never consent. Configuration changes revoke saved grants under existing client locks.
 Client/ancestry/membership and scope checks run independently of the saved grant.
 The Connected apps console lists the signed-in user's current grants in pages of 50,
-showing the exact client, application, organization and delegated scopes. The
+showing the exact client, application, organization and delegated scopes. When the
+authenticated user currently holds an active organization `owner` or `admin` role in
+that grant's organization, the response also includes an optional `management` target
+(`project_slug`, `project_name`, `environment_slug`, `environment_name`, `application_id`)
+so the console can offer contextual navigation to the application and OAuth client pages;
+ordinary members receive no management coordinates, and every management route rechecks
+session and tenant authority independently. The
 session-authenticated `/v1/me/oauth/grants` API never accepts a user or tenant selector;
 the delete route revokes only a grant owned by that user, returning the same 404 for
 foreign, unknown and already-revoked IDs. Both responses prohibit caching. Revocation

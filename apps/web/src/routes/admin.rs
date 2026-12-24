@@ -2,7 +2,7 @@
 
 use crate::{
     app_lib::AppError,
-    components::{Icon, IconName, icon_size},
+    components::{Icon, IconName, StatusBadge, StatusTone, icon_size},
     features::auth::{client, state::use_auth, types::AdminInfraResponse},
     routes::paths,
 };
@@ -95,15 +95,15 @@ pub fn AdminPage() -> impl IntoView {
 
 /// Displays infrastructure metrics without changing the server-reported health state.
 fn render_infra_grid(data: AdminInfraResponse) -> impl IntoView {
-    let db_color = if data.database.status == "ok" {
-        "text-green-500"
+    let db_tone = if data.database.status == "ok" {
+        StatusTone::Positive
     } else {
-        "text-red-500"
+        StatusTone::Danger
     };
-    let openbao_color = if data.openbao.status == "ok" && !data.openbao.sealed {
-        "text-green-500"
+    let openbao_tone = if data.openbao.status == "ok" && !data.openbao.sealed {
+        StatusTone::Positive
     } else {
-        "text-red-500"
+        StatusTone::Danger
     };
 
     view! {
@@ -115,9 +115,9 @@ fn render_infra_grid(data: AdminInfraResponse) -> impl IntoView {
                     <Icon name=IconName::Database size=icon_size::CONTROL class="text-gray-400 dark:text-gray-500" />
                 </div>
                 <div class="space-y-2">
-                    <div class="flex flex-wrap justify-between gap-x-3 gap-y-1 text-sm">
+                    <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm">
                         <span class="text-gray-500 dark:text-gray-400">"Status"</span>
-                        <span class=db_color>{data.database.status}</span>
+                        <StatusBadge tone=db_tone label=data.database.status />
                     </div>
                     <div class="flex justify-between text-sm">
                         <span class="text-gray-500 dark:text-gray-400">"Pool Size"</span>
@@ -149,9 +149,9 @@ fn render_infra_grid(data: AdminInfraResponse) -> impl IntoView {
                         <span class="text-gray-500 dark:text-gray-400">"Sealed"</span>
                         <span class="font-medium dark:text-white">{data.openbao.sealed.to_string()}</span>
                     </div>
-                    <div class="flex flex-wrap justify-between gap-x-3 gap-y-1 text-sm">
+                    <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm">
                         <span class="text-gray-500 dark:text-gray-400">"Status"</span>
-                        <span class=openbao_color>{data.openbao.status}</span>
+                        <StatusBadge tone=openbao_tone label=data.openbao.status />
                     </div>
                 </div>
             </div>

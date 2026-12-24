@@ -256,9 +256,16 @@ try {
  await goto('/console/orgs');await wait("document.body.innerText.includes('Crono')");
  await goto('/console/me/connected-apps');await wait("document.body.innerText.includes('Jobs reader') && document.body.innerText.includes('runs:read')");
  assert(await evaluate("[...document.querySelectorAll('dt')].some(e=>e.textContent==='Organization' && !e.classList.contains('sr-only')) && document.body.innerText.includes('Crono (crono)')"));
+ assert(!await evaluate("document.body.innerText.includes('Manage OAuth client')"),'Non-manager grants must hide privileged management links');
  assert(!await evaluate("document.body.innerText.includes('platform:admin')"));
+ // When the server includes management coordinates, Connected apps links to the exact client and application routes.
+ savedGrants=[{...savedGrants[0],management:{project_slug:'jobs',project_name:'Jobs',environment_slug:'production',environment_name:'Production',application_id:app}}];
+ await click('Refresh');await wait("document.body.innerText.includes('Manage OAuth client')");
+ assert(await evaluate(`document.querySelector('a[href="${route}/oauth/clients/${clientId}"]')!==null`),'Manage OAuth client must link to the exact client management route');
+ assert(await evaluate(`document.querySelector('a[href="${route}"]')!==null`),'Application metadata must link to the exact parent application route');
+ assert(await evaluate(`document.querySelector('a[href="/console/orgs/crono"]')!==null`),'Organization metadata must link to the organization page');
  await click('Revoke access');await wait("document.querySelector('dialog[open]') && document.body.innerText.includes('Already-issued access tokens remain valid until they expire.')");
- await click('Revoke access');await wait("document.body.innerText.includes('No saved application access on this page.')");
+ await click('Revoke access');await wait("document.body.innerText.includes('No saved application access on this page.') && document.body.innerText.includes('Revoked saved access for Jobs reader.')");
  assert.equal(savedGrants.length,0);
  await checkSecuritySettings({goto,wait,click,fill,evaluate,call,requests});
  await goto('/console/orgs');await wait("document.body.innerText.includes('Crono')");
@@ -352,10 +359,21 @@ try {
  await wait("document.body.innerText.includes('Redirect URIs saved.')");assert.equal(redirects[0],'https://EXAMPLE:443/a/../callback?x=%2f');
  await evaluate("[...document.querySelectorAll('input[type=checkbox]')].find(e=>e.closest('label').textContent.startsWith('openid')).click()");await click('Save Allowed Scopes');await wait("document.body.innerText.includes('Allowed scopes saved.')");assert.deepEqual(allowed,['openid']);
  assert.equal(await evaluate("getComputedStyle([...document.querySelectorAll('button')].find(e=>e.textContent==='Save Redirect URIs')).cursor"),'not-allowed');
- await fill('redirect-uri-input','https://example/second');await click('Add URI');await click('Save Redirect URIs');await wait("document.body.innerText.includes('Redirect URIs saved.')");
+ await fill('redirect-uri-input','https://example/second');await click('Add URI');
+ await wait("document.body.innerText.includes('Pending add') && document.body.innerText.includes('Unsaved changes (1 to add)') && document.body.innerText.includes('revokes existing saved user grants')");
+ await click('Save Redirect URIs');await wait("document.body.innerText.includes('Redirect URIs saved.')");
+ await evaluate("[...document.querySelectorAll('button')].find(e=>e.getAttribute('aria-label')==='Remove redirect URI https://EXAMPLE:443/a/../callback?x=%2f').click()");
+ await wait("document.body.innerText.includes('Pending removal') && document.body.innerText.includes('Unsaved changes (1 to remove)')");
+ await click('Undo removal');
+ assert(await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent==='Save Redirect URIs').disabled"),'Undoing a staged removal must restore clean state');
  await evaluate("[...document.querySelectorAll('button')].find(e=>e.getAttribute('aria-label')==='Remove redirect URI https://EXAMPLE:443/a/../callback?x=%2f').click()");
  await fill('redirect-uri-input','https://EXAMPLE:443/a/../callback?x=%2f');await click('Add URI');
  assert(await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent==='Save Redirect URIs').disabled"),'Unchanged URI set must not be saved');
+ // Scope editor exposes pending state and supports Discard changes without mutating server state.
+ await evaluate("[...document.querySelectorAll('input[type=checkbox]')].find(e=>e.closest('label').textContent.startsWith('openid')).click()");
+ await wait("document.body.innerText.includes('Pending removal') && document.body.innerText.includes('Unsaved changes (1 to remove)')");
+ await click('Discard changes');
+ assert(await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent==='Save Allowed Scopes').disabled"),'Discarding scope edits must return to saved state');
  await fill('client-edit-name','renamed-web');await click('Save Name');await wait("document.body.innerText.includes('Client name saved.')");
  await evaluate('window.scrollTo(0, 0)');
  const themeEdge = await evaluateWith(() => {

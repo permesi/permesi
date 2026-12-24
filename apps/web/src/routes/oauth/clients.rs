@@ -9,8 +9,8 @@ use super::common::{
 };
 use crate::{
     components::{
-        Alert, AlertKind, Button, DateTime, EntityHeader, Icon, IconName, MetaItem, icon_size,
-        ui::Dialog,
+        Alert, AlertKind, Button, DateTime, EntityHeader, Icon, IconName, MetaItem, StatusBadge,
+        StatusTone, icon_size, ui::Dialog,
     },
     features::oauth::{
         client,
@@ -43,13 +43,18 @@ pub fn ClientsPage() -> impl IntoView {
                 Some(Ok(items)) if items.is_empty() => view! { <EmptyState title=NO_CLIENTS message="Create a client to configure an integration for this application." /> }.into_any(),
                 Some(Ok(items)) => view! { <div class="space-y-3">{items.into_iter().map(|item| {
                     let status = item.status();
+                    let status_tone = if item.disabled_at.is_some() {
+                        StatusTone::Danger
+                    } else {
+                        StatusTone::Positive
+                    };
                     let client_type = item.client_type.label();
                     view! {
                     <A href=paths.client(&item.client_id) attr:class="block min-w-0 cursor-pointer rounded-lg border border-gray-200 bg-white p-5 hover:border-gray-400 hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-700 dark:bg-gray-800 dark:hover:border-gray-500 dark:hover:bg-gray-700/50">
                         <EntityHeader icon=IconName::Clients navigable=true>{item.name.clone()}</EntityHeader>
                         <dl class="mt-3">
                             <MetaItem icon=IconName::Clients label="Type">{client_type}</MetaItem>
-                            <MetaItem icon=IconName::Info label="Status">{status}</MetaItem>
+                            <MetaItem icon=IconName::Info label="Status"><StatusBadge tone=status_tone label=status /></MetaItem>
                             <MetaItem icon=IconName::Calendar label="Created"><DateTime value=item.created_at /></MetaItem>
                         </dl>
                     </A>

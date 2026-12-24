@@ -8,8 +8,8 @@
 use crate::{
     app_lib::AppError,
     components::{
-        Alert, AlertKind, CopyValue, DateTime, EmptyValue, EntityHeader, Icon, IconName, MetaItem,
-        Spinner, icon_size,
+        Alert, AlertKind, Breadcrumb, BreadcrumbItem, CopyValue, DateTime, EmptyValue,
+        EntityHeader, Icon, IconName, MetaItem, Spinner, icon_size,
     },
     features::{
         admin_tenants::{self, Inspection, InspectionPath, Metadata},
@@ -85,15 +85,16 @@ fn InspectionPage(path: InspectionPath) -> impl IntoView {
     });
     let mut breadcrumbs = Vec::new();
     let mut parent = path.parent();
-    while let Some(path) = parent {
-        breadcrumbs.push((path.console(), path.label()));
-        parent = path.parent();
+    while let Some(ancestor) = parent {
+        breadcrumbs.push(BreadcrumbItem::link(ancestor.label(), ancestor.console()));
+        parent = ancestor.parent();
     }
     breadcrumbs.reverse();
+    if !breadcrumbs.is_empty() {
+        breadcrumbs.push(BreadcrumbItem::current(path.label()));
+    }
     view! { <section class="space-y-6 text-gray-900 dark:text-white" aria-label="Read-only platform inspection">
-        <nav aria-label="Breadcrumb" class="flex flex-wrap gap-3 text-sm">
-            {breadcrumbs.into_iter().map(|(href, label)| view! { <A href attr:class=LINK>{label}</A> }).collect_view()}
-        </nav>
+        {(!breadcrumbs.is_empty()).then(|| view! { <Breadcrumb items=breadcrumbs /> })}
         <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="min-w-0"><h1 class="break-words text-2xl font-semibold">{move || data.get().and_then(Result::ok).and_then(|value| value.metadata.map(|row| row.name)).unwrap_or_else(|| "Global Organizations".to_owned())}</h1>
                 <p class="text-sm text-gray-500 dark:text-gray-400">"Read-only platform inspection"</p></div>

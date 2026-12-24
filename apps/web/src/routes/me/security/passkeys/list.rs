@@ -49,27 +49,19 @@ pub(super) fn PasskeyList(
                                             None
                                         } else {
                                             let id_for_click = id.clone();
-                                            let id_for_keydown = id.clone();
                                             Some(view! {
-                                                <span
+                                                <button
+                                                    type="button"
                                                     class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-gray-400 hover:bg-red-50 hover:text-red-700 focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none cursor-pointer dark:hover:bg-red-950 dark:hover:text-red-300"
-                                                    role="button"
-                                                    tabindex="0"
                                                     aria-label="Remove passkey"
                                                     title="Remove passkey"
                                                     on:click=move |_| {
                                                         set_show_delete_passkey_form
                                                             .set(Some(id_for_click.clone()));
                                                     }
-                                                    on:keydown=move |event| {
-                                                        if event.key() == "Enter" || event.key() == " " {
-                                                            set_show_delete_passkey_form
-                                                                .set(Some(id_for_keydown.clone()));
-                                                        }
-                                                    }
                                                 >
                                                     <Icon name=IconName::Delete size=icon_size::INLINE />
-                                                </span>
+                                                </button>
                                             })
                                         };
                                         view! {
