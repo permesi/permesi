@@ -29,7 +29,14 @@ const profileId='a4ce5e44-b738-48dd-8c2e-0eb930aa0c8b';
 let sessionIsOperator=false;let infraStatus=200;const infraAuthorization=[];
 let unavailableMetadataPath=null, unavailableMetadataStatus=503;
 let lastLogin=time, loginTrackingComplete=true;
-let savedGrants=[{id:grantId,client_id:clientId,client_name:'Jobs reader',application_name:'Jobs application',organization_slug:'crono',organization_name:'Crono',scopes:['jobs:read','runs:read'],created_at:time}];
+let savedGrants=[{id:grantId,client_id:clientId,client_name:'Jobs reader',application_name:'Jobs application',organization_slug:'crono',organization_name:'Crono',scopes:['openid','profile','jobs:read','runs:read'],created_at:time}];
+let profileDisplayName=null, profileLocale=null;
+let activeSessions=[
+ {id:'66666666-6666-4666-8666-666666666666',created_at:time,last_seen_at:time,expires_at:'2026-10-12T07:04:00Z',current:true},
+ {id:'77777777-7777-4777-8777-777777777777',created_at:time,last_seen_at:null,expires_at:'2026-10-12T07:04:00Z',current:false},
+ {id:'88888888-8888-4888-8888-888888888888',created_at:time,last_seen_at:null,expires_at:'2026-10-12T07:04:00Z',current:false}
+];
+let return404NextSessionRevoke=false;
 let denyNextResourceDelete=false;
 let requireRecentOrgAuthentication=false;
 let environments=[];
@@ -58,7 +65,20 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/v1/auth/mfa/totp/enroll/finish'){assert.equal(input.code,'123456');sessionKind='full';return send(200,{codes:['TEST-RECOVERY-CODE']});}
   if(p==='/v1/auth/logout'&&req.method==='POST'){sessionKind='none';return send(204);}
   if(p==='/v1/auth/session')return sessionKind==='none'||(sessionKind==='mfa_challenge'&&exhaustMfaChallenge)?send(401,''):send(200,{user_id:profileId,email:'ui@example.test',is_operator:sessionIsOperator,session_kind:sessionKind,totp_enabled:true,webauthn_enabled:false});
-  if(p==='/v1/me')return send(200,{id:profileId,email:'ui@example.test',display_name:null,locale:null,created_at:time,updated_at:time,roles:[],scopes:[],mfa_enabled:true,totp_enabled:true});
+  if(p==='/v1/me'&&req.method==='GET')return send(200,{id:profileId,email:'ui@example.test',display_name:profileDisplayName,locale:profileLocale,created_at:time,updated_at:time,roles:[],scopes:[],mfa_enabled:true,totp_enabled:true});
+  if(p==='/v1/me'&&req.method==='PATCH'){
+   if(input.locale!==undefined&&input.locale.trim()!==''&&!/^[A-Za-z0-9-]+$/.test(input.locale.trim()))return send(400,'Locale must be a valid BCP 47 language tag (letters, digits, and hyphens, up to 32 characters).');
+   if(input.display_name!==undefined)profileDisplayName=input.display_name.trim()===''?null:input.display_name.trim();
+   if(input.locale!==undefined)profileLocale=input.locale.trim()===''?null:input.locale.trim();
+   return send(200,{id:profileId,email:'ui@example.test',display_name:profileDisplayName,locale:profileLocale,created_at:time,updated_at:time,roles:[],scopes:[],mfa_enabled:true,totp_enabled:true});
+  }
+  if(p==='/v1/me/sessions'&&req.method==='GET')return send(200,activeSessions);
+  if(p.startsWith('/v1/me/sessions/')&&req.method==='DELETE'){
+   const sid=p.slice('/v1/me/sessions/'.length);
+   if(return404NextSessionRevoke){return404NextSessionRevoke=false;activeSessions=activeSessions.filter(s=>s.id!==sid);return send(404,'');}
+   const before=activeSessions.length;activeSessions=activeSessions.filter(s=>s.id!==sid);
+   return activeSessions.length<before?send(204):send(404,'');
+  }
   if(p==='/v1/auth/admin/status')return send(200,{bootstrap_open:false,operator:sessionIsOperator,cooldown_seconds:0});
   if(p==='/v1/auth/admin/infra'&&req.method==='GET'){infraAuthorization.push(req.headers.authorization??null);return infraStatus===200?send(200,{database:{status:'ok',pool_size:5,active_connections:1,idle_connections:4,permesi_size_bytes:1024},openbao:{status:'ok',version:'fixture',sealed:false},platform:{operator_count:1,recent_attempts_count:null}}):send(infraStatus,'');}
   if(p==='/v1/auth/admin/elevate'&&req.method==='POST'){assert(sessionIsOperator);return send(200,{expires_at:new Date(Date.now()+600000).toISOString()});}
@@ -240,6 +260,63 @@ try {
  assert.equal(await evaluate("document.querySelector('.copy-value').getBoundingClientRect().height"),profileCopyHeight,'Successful compact copy must not move metadata');
  await evaluate("delete navigator.clipboard");
  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
+ // Personal Account experience: overview, editable personal info (including clearing & validation), privacy boundaries, mobile nav, and active session sign-out.
+ await goto('/account');await wait("document.body.innerText.includes('Welcome to your Permesi Account') && document.body.innerText.includes('Building applications with Permesi?')");
+ assert(await evaluate("document.querySelector('aside a[href=\"/account\"][aria-current=\"page\"]')!==null"),'Account overview must be active in Personal Account sidebar');
+ // Long unbroken display names must wrap cleanly on 390px mobile viewports and mobile menu must mark exactly one current page.
+ profileDisplayName='VeryLongUnbrokenPersonalAccountDisplayNameForMobileWrapCheck'.repeat(2);
+ await goto('/account');await wait("document.body.innerText.includes('VeryLongUnbrokenPersonalAccountDisplayNameForMobileWrapCheck')");
+ await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});await delay(100);
+ assert(await evaluate('document.documentElement.scrollWidth <= 390'),'Account overview with long display name must fit 390px mobile viewport');
+ await click('Open main menu');
+ await wait("document.querySelectorAll('#navbar-default a[aria-current=\"page\"]').length === 1");
+ assert.equal(await evaluate("document.querySelector('#navbar-default a[aria-current=\"page\"]').getAttribute('href')"),'/account','Mobile menu must mark only the active Personal Account page');
+ await click('Close main menu');
+ profileDisplayName=null;
+ await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
+ await click('Data & privacy');await wait("document.body.innerText.includes('Private to you') && document.body.innerText.includes('Shared with apps') && document.body.innerText.includes('Public profile')");
+ assert.deepEqual(await evaluate("[...document.querySelectorAll('article h3')].map(e=>e.textContent.trim())"),['Private to you','Shared with apps','Public profile'],'Privacy tier cards must use semantic h3 headings');
+ // Direct load of /account/profile must mark exactly one current page in desktop sidebar and mobile menu.
+ await goto('/account/profile');await wait("document.body.innerText.includes('Basic info')");
+ assert.equal(await evaluate("document.querySelectorAll('aside a[aria-current=\"page\"]').length"),1,'Direct load of /account/profile must mark only one desktop sidebar link current');
+ assert.equal(await evaluate("document.querySelector('aside a[aria-current=\"page\"]').getAttribute('href')"),'/account/profile');
+ await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});await delay(100);
+ await click('Open main menu');
+ await wait("document.querySelectorAll('#navbar-default a[aria-current=\"page\"]').length === 1");
+ assert.equal(await evaluate("document.querySelector('#navbar-default a[aria-current=\"page\"]').getAttribute('href')"),'/account/profile','Direct load of /account/profile must mark only one mobile menu link current');
+ await click('Close main menu');
+ await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
+ await click('Edit');
+ await wait("document.activeElement?.id === 'profile-display-name'");
+ assert(await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='Refresh').disabled"),'Refresh must be disabled while editing personal info');
+ await click('Cancel');
+ await wait("document.activeElement?.textContent.trim() === 'Edit'");
+ await click('Edit');
+ await fill('profile-display-name','Ada Lovelace');await fill('profile-locale','en_US');
+ await wait("document.body.innerText.includes('Unsaved changes')");
+ await click('Save changes');
+ await wait("document.querySelector('[role=alert]')?.innerText.includes('BCP 47 language tag')");
+ assert.equal(profileDisplayName,null,'Rejected profile PATCH must leave saved display name unchanged');
+ assert.equal(profileLocale,null,'Rejected profile PATCH must leave saved locale unchanged');
+ await fill('profile-locale','en-US');
+ await click('Save changes');await wait("document.body.innerText.includes('Personal information saved.') && document.body.innerText.includes('Ada Lovelace')");
+ // Clearing an existing value via PATCH /v1/me restores Not set cleanly.
+ await click('Edit');await fill('profile-display-name','');await fill('profile-locale','');
+ await click('Save changes');await wait("document.body.innerText.includes('Personal information saved.') && [...document.querySelectorAll('dd span.rounded')].filter(e=>e.textContent==='Not set').length===2");
+ await click('Security');await wait("document.body.innerText.includes('Active sessions') && document.body.innerText.includes('Current session') && document.body.innerText.includes('Session 3')");
+ assert(await evaluate("document.querySelector('button[aria-label=\"Sign out session (current)\"]')!==null"),'Current session button must satisfy WCAG Label-in-Name with distinct accessible name');
+ await click('Sign out session (current)');
+ await wait("document.querySelector('dialog[open]') && document.body.innerText.includes('This is your current browser session.')");
+ await click('Cancel');
+ await click(`Sign out session 2 started at ${time}`);await wait("document.querySelector('dialog[open]') && document.body.innerText.includes('That browser or device will be signed out')");
+ await click('End session');await wait("document.body.innerText.includes('Session signed out.')");
+ assert.equal(activeSessions.length,2);
+ return404NextSessionRevoke=true;
+ await click(`Sign out session 2 started at ${time}`);await wait("document.querySelector('dialog[open]')");
+ await click('End session');await wait("document.body.innerText.includes('That session has already ended.')");
+ assert.equal(activeSessions.length,1);
+ await click('Developer console');await wait("location.pathname==='/console/orgs' && document.body.innerText.includes('Personal account')");
+ assert(await evaluate("document.querySelector('aside a[href=\"/account\"]')!==null"),'Developer Console sidebar must offer a one-click return to Personal account');
  for(const [pathname,endpoint,label] of [
   ['/console/orgs/crono','/v1/orgs','Organization metadata'],
   ['/console/orgs/crono/projects/jobs','/v1/orgs/crono/projects','Project metadata'],
@@ -255,6 +332,7 @@ try {
  unavailableMetadataPath=null;
  await goto('/console/orgs');await wait("document.body.innerText.includes('Crono')");
  await goto('/console/me/connected-apps');await wait("document.body.innerText.includes('Jobs reader') && document.body.innerText.includes('runs:read')");
+ assert(await evaluate("document.body.innerText.includes('Every approved connection receives your account ID (sub) in issued tokens.') && document.body.innerText.includes('Your display name, if set (locale is not shared)')"),'Connected apps must display baseline sub disclosure and accurate visible scope descriptions');
  assert(await evaluate("[...document.querySelectorAll('dt')].some(e=>e.textContent==='Organization' && !e.classList.contains('sr-only')) && document.body.innerText.includes('Crono (crono)')"));
  assert(!await evaluate("document.body.innerText.includes('Manage OAuth client')"),'Non-manager grants must hide privileged management links');
  assert(!await evaluate("document.body.innerText.includes('platform:admin')"));
@@ -264,7 +342,7 @@ try {
  assert(await evaluate(`document.querySelector('a[href="${route}/oauth/clients/${clientId}"]')!==null`),'Manage OAuth client must link to the exact client management route');
  assert(await evaluate(`document.querySelector('a[href="${route}"]')!==null`),'Application metadata must link to the exact parent application route');
  assert(await evaluate(`document.querySelector('a[href="/console/orgs/crono"]')!==null`),'Organization metadata must link to the organization page');
- await click('Revoke access');await wait("document.querySelector('dialog[open]') && document.body.innerText.includes('Already-issued access tokens remain valid until they expire.')");
+ await click('Revoke access');await wait("document.querySelector('dialog[open]') && document.body.innerText.includes('Permesi stops sharing profile data immediately')");
  await click('Revoke access');await wait("document.body.innerText.includes('No saved application access on this page.') && document.body.innerText.includes('Revoked saved access for Jobs reader.')");
  assert.equal(savedGrants.length,0);
  await checkSecuritySettings({goto,wait,click,fill,evaluate,call,requests});

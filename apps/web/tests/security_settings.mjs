@@ -24,7 +24,7 @@ export async function checkSecuritySettings({goto,wait,click,fill,evaluate,call,
 
  // Keyboard activation must still reach the extracted authenticator menu/form.
  await evaluate("document.querySelector('[aria-label=\"Authenticator settings\"]').focus()");
- await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+ await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',unmodifiedText:'\r',windowsVirtualKeyCode:13});
  await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
  await click('Delete');await fill('delete_password','fixture-current-password');
  await click('Remove method');await wait("document.querySelector('#delete_password').closest('form').innerText.includes('Fixture password proof rejected.')");

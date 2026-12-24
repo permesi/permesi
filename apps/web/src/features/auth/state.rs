@@ -18,6 +18,9 @@ pub struct AuthContext {
     pub is_full_session: Signal<bool>,
     pub is_operator: Signal<bool>,
     pub is_loading: RwSignal<bool>,
+    /// True once browser navigation to `/authorize/resume` has been initiated so
+    /// reactive layout guards do not hijack the transition back to `/account`.
+    pub oauth_resuming: RwSignal<bool>,
 }
 
 impl AuthContext {
@@ -35,6 +38,7 @@ impl AuthContext {
         });
         let is_operator =
             Signal::derive(move || session.get().is_some_and(|session| session.is_operator));
+        let oauth_resuming = RwSignal::new(false);
         Self {
             session,
             admin_elevation,
@@ -42,27 +46,31 @@ impl AuthContext {
             is_full_session,
             is_operator,
             is_loading,
+            oauth_resuming,
         }
     }
 
     /// Updates the session and resumes a pending OAuth login before route navigation.
     /// Only full sessions on login/challenge resume; MFA setup waits for recovery-code acknowledgement.
-    /// The backend validates every stored binding.
-    pub fn set_session(&self, session: UserSession) {
+    /// Returns `true` when browser navigation to `/authorize/resume` was started so callers and
+    /// reactive layout guards do not redirect the user to the account home during a third-party
+    /// authentication flow. The backend validates every stored binding.
+    pub fn set_session(&self, session: UserSession) -> bool {
         let full = session.session_kind == crate::features::auth::types::SessionKind::Full;
-        self.set_session_preserving_mfa(session);
-        if full
-            && web_sys::window().is_some_and(|window| {
+        let resuming =
+            full && web_sys::window().is_some_and(|window| {
                 window
                     .location()
                     .pathname()
                     .is_ok_and(|path| super::authorization::automatic_resume_path(&path))
-            })
-        {
-            let _ = super::authorization::resume_after_authentication(
+            }) && super::authorization::resume_after_authentication(
                 &crate::app_lib::config::AppConfig::load().api_base_url,
             );
+        if resuming {
+            self.oauth_resuming.set(true);
         }
+        self.set_session_preserving_mfa(session);
+        resuming
     }
 
     /// Updates a verified server session without leaving an MFA recovery/enrollment flow.
@@ -80,6 +88,7 @@ impl AuthContext {
     pub fn clear_session(&self) {
         self.session.set(None);
         self.admin_elevation.set(None);
+        self.oauth_resuming.set(false);
     }
 
     /// Forgets the elevation; the server-side grant ends with the session or its expiry.
@@ -132,6 +141,16 @@ impl AuthContext {
         });
     }
 
+    /// Reconciles local auth state when an API call returns HTTP 401.
+    pub fn reconcile_if_unauthorized<T>(&self, result: &Result<T, crate::app_lib::AppError>) {
+        if matches!(
+            result,
+            Err(crate::app_lib::AppError::Http { status: 401, .. })
+        ) {
+            self.reconcile_session_after_refusal();
+        }
+    }
+
     /// Refetches the session from the server to update roles/flags.
     pub fn refresh_session(&self) {
         let auth = *self;
@@ -152,6 +171,14 @@ pub fn AuthProvider(children: Children) -> impl IntoView {
     let is_loading = RwSignal::new(true);
     let auth = AuthContext::new(session, admin_elevation, is_loading);
     provide_context(auth);
+
+    // Clear oauth_resuming if the browser restores a cached login/MFA page via Back navigation.
+    let pageshow_handle = window_event_listener(leptos::ev::pageshow, move |event| {
+        if event.persisted() {
+            auth.oauth_resuming.set(false);
+        }
+    });
+    on_cleanup(move || pageshow_handle.remove());
 
     // Automatically forget the elevation when it expires.
     Effect::new(move |_| {

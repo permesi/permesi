@@ -46,6 +46,7 @@ pub fn LoginPage() -> impl IntoView {
 }
 
 /// Applies only a server-issued session and follows its full or limited session kind.
+/// Skips local account navigation when resuming a third-party OAuth authorization flow.
 fn accept_login<N>(
     auth: crate::features::auth::state::AuthContext,
     navigate: N,
@@ -53,7 +54,7 @@ fn accept_login<N>(
 ) where
     N: Fn(&str, leptos_router::NavigateOptions),
 {
-    auth.set_session(session.clone());
+    let resumed_oauth = auth.set_session(session.clone());
     match session.session_kind {
         SessionKind::Full => {
             if let Some(storage) = web_sys::window()
@@ -62,7 +63,9 @@ fn accept_login<N>(
             {
                 let _ = storage.set_item("permesi_logged_in", "true");
             }
-            navigate(paths::DASHBOARD, leptos_router::NavigateOptions::default());
+            if !resumed_oauth {
+                navigate(paths::ACCOUNT, leptos_router::NavigateOptions::default());
+            }
         }
         SessionKind::MfaBootstrap => {
             navigate(paths::MFA_SETUP, leptos_router::NavigateOptions::default());

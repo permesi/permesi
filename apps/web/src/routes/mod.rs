@@ -22,7 +22,7 @@ pub(crate) use admin_claim::AdminClaimPage;
 pub(crate) use dashboard::DashboardPage;
 pub(crate) use health::HealthPage;
 pub(crate) use login::LoginPage;
-pub(crate) use me::{ConnectedAppsPage, MePage, MeSecurityPage};
+pub(crate) use me::{ConnectedAppsPage, DataPrivacyPage, MePage, MeSecurityPage};
 pub(crate) use mfa::{MfaChallengePage, MfaSetupPage};
 pub(crate) use not_found::{NotFoundContent, NotFoundPage};
 use oauth::{ClientDetailPage, ClientsPage, OAuthOverviewPage, ScopesPage};
@@ -54,7 +54,14 @@ pub mod paths {
     pub const RESET_PASSWORD: &str = "/reset-password";
     pub const HEALTH: &str = "/health";
 
-    // Protected routes under /console prefix
+    // Personal account routes (primary user-facing experience)
+    pub const ACCOUNT: &str = "/account";
+    pub const ACCOUNT_PROFILE: &str = "/account/profile";
+    pub const ACCOUNT_SECURITY: &str = "/account/security";
+    pub const ACCOUNT_APPS: &str = "/account/apps";
+    pub const ACCOUNT_PRIVACY: &str = "/account/privacy";
+
+    // Legacy & developer console routes under /console prefix
     pub const DASHBOARD: &str = "/console/dashboard";
     pub const ME: &str = "/console/me";
     pub const ME_SECURITY: &str = "/console/me/security";
@@ -100,8 +107,16 @@ pub fn AppRoutes() -> impl IntoView {
                 <Route path=path!("reset-password") view=ResetPasswordPage />
             </ParentRoute>
 
-            // Protected routes (gated by AuthLayout)
-            // All protected routes live under /console to avoid ambiguous matching
+            // Personal account routes (default authenticated experience)
+            <ParentRoute path=path!("account") view=|| view! { <AuthLayout/> }>
+                <Route path=path!("") view=DashboardPage />
+                <Route path=path!("profile") view=MePage />
+                <Route path=path!("security") view=MeSecurityPage />
+                <Route path=path!("apps") view=ConnectedAppsPage />
+                <Route path=path!("privacy") view=DataPrivacyPage />
+            </ParentRoute>
+
+            // Protected console routes (developer console, admin, MFA, and legacy personal aliases)
             <ParentRoute path=path!("console") view=|| view! { <AuthLayout/> }>
                 <Route path=path!("dashboard") view=DashboardPage />
                 <Route path=path!("me") view=MePage />
@@ -160,8 +175,8 @@ fn LandingPage() -> impl IntoView {
                     </div>
                 }.into_any()
             } else if auth.is_authenticated.get() {
-                // Redirect to dashboard if authenticated
-                navigate(paths::DASHBOARD, leptos_router::NavigateOptions::default());
+                // Redirect to personal account overview if authenticated
+                navigate(paths::ACCOUNT, leptos_router::NavigateOptions::default());
                 ().into_any()
             } else {
                 view! { <WelcomePage /> }.into_any()
@@ -199,8 +214,8 @@ fn WelcomePage() -> impl IntoView {
                     </h1>
                 </div>
             </div>
-            <p class="text-base text-gray-600 dark:text-gray-400 mb-8 max-w-sm">
-                "Identity and Access Management"
+            <p class="text-base text-gray-600 dark:text-gray-400 mb-8 max-w-md">
+                "Your digital identity, under your control. Sign in safely across apps and manage what you share."
             </p>
             <div class="mx-auto flex w-full max-w-sm flex-row gap-3 justify-center">
                 <A

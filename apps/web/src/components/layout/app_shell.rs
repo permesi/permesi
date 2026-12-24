@@ -4,119 +4,15 @@
 
 use crate::app_lib::theme;
 use crate::components::{Icon, IconName, icon_size, layout::Sidebar};
-use crate::features::auth::{client, state::use_auth};
+use crate::features::{
+    auth::{client, state::use_auth},
+    navigation::{PersonalSection, header_breadcrumbs},
+};
 use crate::routes::paths;
 use leptos::{prelude::*, task::spawn_local};
 use leptos_router::{components::A, hooks::use_location};
 
 const HEADER_DIVIDER: &str = "hidden h-3.5 w-px shrink-0 bg-gray-300 md:block dark:bg-gray-600";
-
-fn breadcrumbs(path: &str) -> Vec<String> {
-    // Strip the /console prefix for breadcrumb matching
-    let path = path.strip_prefix("/console").unwrap_or(path);
-
-    if path == "/" || path.is_empty() || path == "/dashboard" {
-        return vec!["Dashboard".to_string()];
-    }
-
-    match path {
-        "/me" => return vec!["My Profile".to_string()],
-        "/me/security" => return vec!["My Profile".to_string(), "Security".to_string()],
-        "/me/connected-apps" => {
-            return vec!["My Profile".to_string(), "Connected apps".to_string()];
-        }
-        "/orgs" => return vec!["Organizations".to_string()],
-        "/users" => return vec!["Users".to_string()],
-        "/admin" => return vec!["Admin".to_string()],
-        "/admin/claim" => return vec!["Admin".to_string(), "Claim".to_string()],
-        "/admin/orgs" => return vec!["Admin".to_string(), "Global Organizations".to_string()],
-        // Public routes usually don't have AppShell, but for completeness:
-        "/login" => return vec!["Sign In".to_string()],
-        "/signup" => return vec!["Sign Up".to_string()],
-        "/verify-email" => return vec!["Verify Email".to_string()],
-        "/health" => return vec!["Health".to_string()],
-        _ => {}
-    }
-
-    if let Some(rest) = path.strip_prefix("/orgs/")
-        && !rest.is_empty()
-    {
-        return tenant_breadcrumbs("Organizations", rest);
-    }
-
-    if let Some(rest) = path.strip_prefix("/admin/orgs/")
-        && !rest.is_empty()
-    {
-        let mut segments = vec!["Admin".to_string()];
-        segments.extend(tenant_breadcrumbs("Global Organizations", rest));
-        return segments;
-    }
-
-    if let Some(rest) = path.strip_prefix("/users/")
-        && !rest.is_empty()
-    {
-        return vec!["Users".to_string(), "User".to_string()];
-    }
-
-    path.trim_matches('/')
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .map(title_case_segment)
-        .collect()
-}
-
-/// Parses organization/project/environment/application/OAuth path segments into readable labels.
-fn tenant_breadcrumbs(root: &str, rest: &str) -> Vec<String> {
-    let mut segments = vec![root.to_string()];
-    let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
-    if let Some(org_slug) = parts.first() {
-        segments.push((*org_slug).to_string());
-    }
-    if parts.get(1) == Some(&"projects")
-        && let Some(project_slug) = parts.get(2)
-    {
-        segments.push((*project_slug).to_string());
-    }
-    if parts.get(3) == Some(&"envs")
-        && let Some(env_slug) = parts.get(4)
-    {
-        segments.push((*env_slug).to_string());
-    }
-    if parts.get(5) == Some(&"apps") && parts.get(6).is_some() {
-        segments.push("Application".to_string());
-        if parts.get(7) == Some(&"oauth") {
-            segments.push("OAuth".to_string());
-            match parts.get(8).copied() {
-                Some("clients") => {
-                    segments.push("Clients".to_string());
-                    if parts.get(9).is_some() {
-                        segments.push("Client".to_string());
-                    }
-                }
-                Some("scopes") => segments.push("Scopes".to_string()),
-                Some(other) => segments.push(title_case_segment(other)),
-                None => {}
-            }
-        }
-    }
-    segments
-}
-
-/// Converts a hyphenated URL segment into space-separated title case.
-fn title_case_segment(segment: &str) -> String {
-    segment
-        .split('-')
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            let mut chars = s.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
 
 /// Wraps routes with a header and main content container.
 #[component]
@@ -224,13 +120,14 @@ fn HeaderBrand(set_menu_open: WriteSignal<bool>) -> impl IntoView {
     let is_authenticated = auth.is_authenticated;
     let is_full_session = auth.is_full_session;
     let location = use_location();
-    let breadcrumb_segments = Memo::new(move |_| breadcrumbs(&location.pathname.get()));
+    let breadcrumb_segments = Memo::new(move |_| header_breadcrumbs(&location.pathname.get()));
     view! {
                     {move || {
-                        let target = if is_authenticated.get() { paths::DASHBOARD } else { paths::LANDING };
+                        let target = if is_authenticated.get() { paths::ACCOUNT } else { paths::LANDING };
                         view! {
                             <A
                                 href=target.to_string()
+                                exact=true
                                 attr:class="group flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:focus-visible:outline-blue-400"
                                 on:click=move |_| set_menu_open.set(false)
                             >
@@ -365,41 +262,104 @@ fn HeaderNavigation(
     }
 }
 
-/// Mobile-only primary navigation mirroring the desktop sidebar when the sidebar is hidden.
+/// Mobile-only primary navigation mirroring the Personal Account and Developer Console sidebar.
 #[component]
 fn MobileMenuLinks(set_menu_open: WriteSignal<bool>) -> impl IntoView {
     let auth = use_auth();
-    let link_class = "flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-gray-200 dark:hover:bg-gray-700 dark:hover:text-white";
     view! {
         <div class="space-y-1">
-            <A href=paths::DASHBOARD attr:class=link_class on:click=move |_| set_menu_open.set(false)>
-                <Icon name=IconName::Dashboard size=icon_size::INLINE />"Dashboard"
-            </A>
-            <A href=paths::ORGS attr:class=link_class on:click=move |_| set_menu_open.set(false)>
-                <Icon name=IconName::Organizations size=icon_size::INLINE />"Organizations"
-            </A>
-            <A href=paths::ME attr:class=link_class on:click=move |_| set_menu_open.set(false)>
-                <Icon name=IconName::Identity size=icon_size::INLINE />"My Profile"
-            </A>
-            <A href=paths::ME_SECURITY attr:class=link_class on:click=move |_| set_menu_open.set(false)>
-                <Icon name=IconName::Security size=icon_size::INLINE />"Security"
-            </A>
-            <A href=paths::ME_CONNECTED_APPS attr:class=link_class on:click=move |_| set_menu_open.set(false)>
-                <Icon name=IconName::ConnectedApps size=icon_size::INLINE />"Connected apps"
-            </A>
+            <p class="px-2 pt-1 text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">"Personal Account"</p>
+            <MobilePersonalLink section=PersonalSection::Overview href=paths::ACCOUNT icon=IconName::Home label="Overview" set_menu_open=set_menu_open />
+            <MobilePersonalLink section=PersonalSection::PersonalInfo href=paths::ACCOUNT_PROFILE icon=IconName::Identity label="Personal info" set_menu_open=set_menu_open />
+            <MobilePersonalLink section=PersonalSection::Security href=paths::ACCOUNT_SECURITY icon=IconName::Security label="Security" set_menu_open=set_menu_open />
+            <MobilePersonalLink section=PersonalSection::ConnectedApps href=paths::ACCOUNT_APPS icon=IconName::ConnectedApps label="Connected apps" set_menu_open=set_menu_open />
+            <MobilePersonalLink section=PersonalSection::DataPrivacy href=paths::ACCOUNT_PRIVACY icon=IconName::Shield label="Data & privacy" set_menu_open=set_menu_open />
+            <div class="mt-2 border-t border-gray-200 pt-2 dark:border-gray-700">
+                <p class="px-2 pt-1 text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">"Developer"</p>
+                <MobileSectionLink href=paths::ORGS icon=IconName::Organizations label="Developer console" set_menu_open=set_menu_open />
+            </div>
             <Show when=move || auth.is_operator.get()>
                 <div class="mt-2 border-t border-gray-200 pt-2 dark:border-gray-700">
-                    <A href=paths::ADMIN attr:class=link_class on:click=move |_| set_menu_open.set(false)>
-                        <Icon name=IconName::AdminPanel size=icon_size::INLINE />"Admin Overview"
-                    </A>
-                    <A href=paths::ADMIN_ORGS attr:class=link_class on:click=move |_| set_menu_open.set(false)>
-                        <Icon name=IconName::Organizations size=icon_size::INLINE />"Global Organizations"
-                    </A>
-                    <A href=paths::USERS attr:class=link_class on:click=move |_| set_menu_open.set(false)>
-                        <Icon name=IconName::Users size=icon_size::INLINE />"Global Users"
-                    </A>
+                    <p class="px-2 pt-1 text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">"Platform Admin"</p>
+                    <MobileSectionLink href=paths::ADMIN icon=IconName::AdminPanel label="Admin Overview" set_menu_open=set_menu_open />
+                    <MobileSectionLink href=paths::ADMIN_ORGS icon=IconName::Organizations label="Global Organizations" set_menu_open=set_menu_open />
+                    <MobileSectionLink href=paths::USERS icon=IconName::Users label="Global Users" set_menu_open=set_menu_open />
                 </div>
             </Show>
         </div>
+    }
+}
+
+/// Mobile Personal Account link with alias-aware single `aria-current="page"`.
+#[component]
+fn MobilePersonalLink(
+    section: PersonalSection,
+    href: &'static str,
+    icon: IconName,
+    label: &'static str,
+    set_menu_open: WriteSignal<bool>,
+) -> impl IntoView {
+    let location = use_location();
+    let active = move || PersonalSection::from_path(&location.pathname.get()) == Some(section);
+    view! {
+        <a
+            href=href
+            class="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:ring-blue-500"
+            class:bg-slate-200=active
+            class:text-slate-900=active
+            class:text-gray-700=move || !active()
+            class:hover:bg-gray-100=move || !active()
+            class:hover:text-gray-900=move || !active()
+            class:dark:bg-gray-700=active
+            class:dark:text-white=active
+            class:dark:text-gray-200=move || !active()
+            class:dark:hover:bg-gray-700=move || !active()
+            class:dark:hover:text-white=move || !active()
+            aria-current=move || active().then_some("page")
+            on:click=move |_| set_menu_open.set(false)
+        >
+            <Icon name=icon size=icon_size::INLINE />
+            {label}
+        </a>
+    }
+}
+
+/// Mobile Developer Console or Platform Admin link with exact-section `aria-current="page"`.
+#[component]
+fn MobileSectionLink(
+    href: &'static str,
+    icon: IconName,
+    label: &'static str,
+    set_menu_open: WriteSignal<bool>,
+) -> impl IntoView {
+    let location = use_location();
+    let active = move || {
+        let pathname = location.pathname.get();
+        if href == paths::ADMIN {
+            pathname == paths::ADMIN || pathname == paths::ADMIN_CLAIM
+        } else {
+            pathname == href || pathname.starts_with(&format!("{href}/"))
+        }
+    };
+    view! {
+        <a
+            href=href
+            class="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:ring-blue-500"
+            class:bg-slate-200=active
+            class:text-slate-900=active
+            class:text-gray-700=move || !active()
+            class:hover:bg-gray-100=move || !active()
+            class:hover:text-gray-900=move || !active()
+            class:dark:bg-gray-700=active
+            class:dark:text-white=active
+            class:dark:text-gray-200=move || !active()
+            class:dark:hover:bg-gray-700=move || !active()
+            class:dark:hover:text-white=move || !active()
+            aria-current=move || active().then_some("page")
+            on:click=move |_| set_menu_open.set(false)
+        >
+            <Icon name=icon size=icon_size::INLINE />
+            {label}
+        </a>
     }
 }

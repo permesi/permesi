@@ -3,7 +3,7 @@
 //! Handles TOTP and recovery code verification during login:
 //! 1. Ask for TOTP code.
 //! 2. Option to use recovery code.
-//! 3. Verify and resume pending OAuth authorization or navigate to the dashboard.
+//! 3. Verify and resume pending OAuth authorization or navigate to the personal account overview.
 //!
 //! Recovery requires re-enrollment; its session update preserves the setup screen and
 //! one-time recovery-code acknowledgement before the pending OAuth flow can resume.
@@ -238,14 +238,19 @@ fn watch_challenge_results(
         if let Some(result) = authenticate_key_action.value().get() {
             match result {
                 Ok(session) => {
-                    auth.set_session(session);
+                    let resumed_oauth = auth.set_session(session);
                     if let Some(storage) = web_sys::window()
                         .and_then(|w| w.local_storage().ok())
                         .flatten()
                     {
                         let _ = storage.set_item("permesi_logged_in", "true");
                     }
-                    navigate_for_auth(paths::DASHBOARD, leptos_router::NavigateOptions::default());
+                    if !resumed_oauth {
+                        navigate_for_auth(
+                            paths::ACCOUNT,
+                            leptos_router::NavigateOptions::default(),
+                        );
+                    }
                 }
                 Err(err) if is_challenge_exhausted(&err) => {
                     set_challenge_exhausted.set(true);
@@ -269,7 +274,7 @@ fn watch_challenge_results(
                             leptos_router::NavigateOptions::default(),
                         );
                     } else {
-                        auth.set_session(session);
+                        let resumed_oauth = auth.set_session(session);
                         // Success: The server issued a full session cookie.
                         if let Some(storage) = web_sys::window()
                             .and_then(|w| w.local_storage().ok())
@@ -277,10 +282,12 @@ fn watch_challenge_results(
                         {
                             let _ = storage.set_item("permesi_logged_in", "true");
                         }
-                        navigate_for_verify(
-                            paths::DASHBOARD,
-                            leptos_router::NavigateOptions::default(),
-                        );
+                        if !resumed_oauth {
+                            navigate_for_verify(
+                                paths::ACCOUNT,
+                                leptos_router::NavigateOptions::default(),
+                            );
+                        }
                     }
                 }
                 Err(err) if is_challenge_exhausted(&err) => {

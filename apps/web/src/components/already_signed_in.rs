@@ -32,11 +32,11 @@ pub fn AlreadySignedInPanel() -> impl IntoView {
             </div>
             <div class="flex flex-col gap-3">
                 <A
-                    href={paths::DASHBOARD}
+                    href={paths::ACCOUNT}
                     {..}
-                    class="w-full inline-flex justify-center items-center px-5 py-2.5 text-sm font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-all shadow-sm"
+                    class="w-full inline-flex cursor-pointer justify-center items-center px-5 py-2.5 text-sm font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-all shadow-sm"
                 >
-                    "Go to Dashboard"
+                    "Go to My Account"
                 </A>
                 <button
                     on:click=move |_| {
@@ -55,7 +55,7 @@ pub fn AlreadySignedInPanel() -> impl IntoView {
                             }
                         });
                     }
-                    class="w-full inline-flex justify-center items-center px-5 py-2.5 text-sm font-medium text-gray-900 bg-white border border-gray-200 rounded-lg hover:bg-gray-100 hover:text-blue-700 dark:bg-gray-800 dark:text-gray-400 dark:border-gray-600 dark:hover:text-white dark:hover:bg-gray-700 transition-all"
+                    class="w-full inline-flex cursor-pointer justify-center items-center px-5 py-2.5 text-sm font-medium text-gray-900 bg-white border border-gray-200 rounded-lg hover:bg-gray-100 hover:text-blue-700 dark:bg-gray-800 dark:text-gray-400 dark:border-gray-600 dark:hover:text-white dark:hover:bg-gray-700 transition-all"
                 >
                     "Sign Out"
                 </button>

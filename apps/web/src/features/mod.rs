@@ -5,6 +5,7 @@
 pub(crate) mod admin_tenants;
 pub(crate) mod auth;
 pub(crate) mod me;
+pub(crate) mod navigation;
 pub(crate) mod oauth;
 pub(crate) mod orgs;
 pub(crate) mod passkeys;

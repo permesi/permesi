@@ -26,11 +26,14 @@ pub fn OrgsListPage() -> impl IntoView {
         <div class="space-y-6">
             <div class="flex flex-wrap items-start justify-between gap-4">
                 <div class="min-w-0 space-y-1">
+                    <p class="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                        "Developer Console"
+                    </p>
                     <h1 class="text-2xl font-semibold text-gray-900 dark:text-white">
                         "Organizations"
                     </h1>
                     <p class="text-sm text-gray-500 dark:text-gray-400">
-                        "Manage your tenants, projects, and environments."
+                        "Manage organizations, projects, environments, applications, and Sign in with Permesi integrations."
                     </p>
                 </div>
                 <div class="flex flex-wrap items-center gap-3">

@@ -172,7 +172,7 @@ fn RecoveryCodesPanel(codes: RecoveryCodesResponse) -> impl IntoView {
                 if !auth.is_full_session.get_untracked() || !crate::features::auth::authorization::resume_after_authentication(
                     &crate::app_lib::config::AppConfig::load().api_base_url,
                 ) {
-                    navigate(paths::DASHBOARD, leptos_router::NavigateOptions::default());
+                    navigate(paths::ACCOUNT, leptos_router::NavigateOptions::default());
                 }
             }>
                 "I've saved my codes - Continue"

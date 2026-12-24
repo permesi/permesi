@@ -7,6 +7,9 @@
 #[path = "features/oauth/domain.rs"]
 pub mod oauth;
 
+#[path = "features/navigation.rs"]
+pub mod navigation;
+
 #[path = "features/orgs/types.rs"]
 pub mod orgs_types;
 

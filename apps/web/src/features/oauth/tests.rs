@@ -773,3 +773,64 @@ fn saved_grant_response_matches_openapi_with_and_without_management_coordinates(
     assert_eq!(mgmt.application_id, "de7aef9e-75fb-44ad-b0ed-9b6a8f58e71b");
     Ok(())
 }
+
+#[test]
+fn me_update_and_session_summary_dtos_match_openapi_contracts()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::me_types::{MeUpdateRequest, SessionSummary};
+    let openapi: Value =
+        serde_json::from_str(include_str!("../../../../../docs/openapi/permesi.json"))?;
+
+    let update_payload = serde_json::to_value(MeUpdateRequest {
+        display_name: Some("Ada Lovelace".to_owned()),
+        locale: None,
+    })?;
+    assert_eq!(update_payload, json!({"display_name": "Ada Lovelace"}));
+
+    let update_schema = openapi
+        .pointer("/components/schemas/MeUpdateRequest/properties")
+        .ok_or("Missing MeUpdateRequest schema")?;
+    for key in update_payload
+        .as_object()
+        .ok_or("Invalid MeUpdateRequest object")?
+        .keys()
+    {
+        assert!(
+            update_schema.get(key).is_some(),
+            "Unknown MeUpdateRequest field: {key}"
+        );
+    }
+
+    let session_json = json!({
+        "id": "55555555-5555-4555-8555-555555555555",
+        "created_at": "2026-10-05T07:04:00Z",
+        "last_seen_at": null,
+        "expires_at": "2026-10-12T07:04:00Z",
+        "current": true
+    });
+    let session: SessionSummary = serde_json::from_value(session_json.clone())?;
+    assert_eq!(session.id, "55555555-5555-4555-8555-555555555555");
+    assert!(session.last_seen_at.is_none());
+    assert_eq!(session.current, Some(true));
+
+    // Mixed-version API responses omitting `current` must deserialize as unknown (`None`).
+    let legacy_session: SessionSummary = serde_json::from_value(json!({
+        "id": "55555555-5555-4555-8555-555555555555",
+        "created_at": "2026-10-05T07:04:00Z",
+        "last_seen_at": null,
+        "expires_at": "2026-10-12T07:04:00Z"
+    }))?;
+    assert_eq!(legacy_session.current, None);
+
+    let required = openapi
+        .pointer("/components/schemas/SessionSummary/required")
+        .and_then(Value::as_array)
+        .ok_or("Missing SessionSummary required fields")?;
+    for key in required.iter().filter_map(Value::as_str) {
+        assert!(
+            session_json.get(key).is_some(),
+            "Missing SessionSummary required field: {key}"
+        );
+    }
+    Ok(())
+}

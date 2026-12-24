@@ -20,12 +20,12 @@
 
 use leptos::prelude::*;
 use lucide_leptos::{
-    Activity, ArrowLeft, Building, CalendarDays, Check, ChevronDown, ChevronRight, CircleAlert,
-    CircleCheck, CircleUser, Clock3, Copy, Database, FingerprintPattern, Globe, GraphStar, House,
-    IdCardLanyard, Info, KeyRound, Layers, LayoutDashboard, LayoutPanelLeft, ListChecks, Lock,
-    LogIn, LogOut, Mail, Moon, Pencil, RectangleEllipsis, RefreshCw, RotateCcw, Settings2, Shield,
-    ShieldCheck, ShieldKeyhole, ShieldUser, Smartphone, Sun, Tag, Trash, TriangleAlert, Unlink,
-    User, UserKey, UserPlus, UserRound, UserX, Users, Workflow, X,
+    Activity, ArrowLeft, Building, CalendarDays, Check, ChevronRight, CircleAlert, CircleCheck,
+    CircleUser, Clock3, Copy, Database, FingerprintPattern, Globe, GraphStar, House, IdCardLanyard,
+    Info, KeyRound, Layers, LayoutDashboard, LayoutPanelLeft, ListChecks, Lock, LogIn, LogOut,
+    Mail, Moon, Pencil, RectangleEllipsis, RefreshCw, RotateCcw, Settings2, Shield, ShieldCheck,
+    ShieldKeyhole, ShieldUser, Smartphone, Sun, Tag, Trash, TriangleAlert, Unlink, UserKey,
+    UserPlus, UserRound, UserX, Users, Workflow, X,
 };
 
 /// Icon pixel sizes for the contexts used across the console.
@@ -56,7 +56,6 @@ pub enum IconName {
     Edit,
     Environments,
     Error,
-    Expand,
     Health,
     Home,
     Identity,
@@ -65,7 +64,6 @@ pub enum IconName {
     Operator,
     Organizations,
     Overview,
-    Profile,
     Projects,
     Recovery,
     Refresh,
@@ -121,7 +119,6 @@ pub fn Icon(
         IconName::Edit => view! { <Pencil size=size /> }.into_any(),
         IconName::Environments => view! { <Layers size=size /> }.into_any(),
         IconName::Error => view! { <CircleAlert size=size /> }.into_any(),
-        IconName::Expand => view! { <ChevronDown size=size /> }.into_any(),
         IconName::Health => view! { <Activity size=size /> }.into_any(),
         IconName::Home => view! { <House size=size /> }.into_any(),
         IconName::Identity => view! { <IdCardLanyard size=size /> }.into_any(),
@@ -130,7 +127,6 @@ pub fn Icon(
         IconName::Operator => view! { <ShieldCheck size=size /> }.into_any(),
         IconName::Organizations => view! { <Building size=size /> }.into_any(),
         IconName::Overview => view! { <LayoutPanelLeft size=size /> }.into_any(),
-        IconName::Profile => view! { <User size=size /> }.into_any(),
         IconName::Projects => view! { <Workflow size=size /> }.into_any(),
         IconName::Recovery => view! { <RotateCcw size=size /> }.into_any(),
         IconName::Refresh => view! { <RefreshCw size=size /> }.into_any(),

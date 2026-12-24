@@ -16,6 +16,28 @@ pub struct MeProfile {
     pub totp_enabled: bool,
 }
 
+/// Request body for `PATCH /v1/me`. Omitted fields keep their current server value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MeUpdateRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
+}
+
+/// Summary of an active server session owned by the authenticated user.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SessionSummary {
+    pub id: String,
+    pub created_at: String,
+    pub last_seen_at: Option<String>,
+    pub expires_at: String,
+    /// `Some(true)` for the caller's current session, `Some(false)` for another session,
+    /// or `None` when an older API version omits the field during rollout.
+    #[serde(default)]
+    pub current: Option<bool>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SecurityKeySummary {
     pub credential_id: String,

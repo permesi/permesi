@@ -12,15 +12,16 @@ mod passkeys;
 mod password;
 mod recovery;
 mod security_keys;
+mod sessions;
 
 use self::{
     authenticator::AuthenticatorSection, passkeys::PasskeysSection, password::PasswordSection,
-    recovery::RecoveryCodesSection, security_keys::SecurityKeysSection,
+    recovery::RecoveryCodesSection, security_keys::SecurityKeysSection, sessions::SessionsSection,
 };
 use crate::{
     app_lib::{AppError, theme::Theme},
     components::{Alert, AlertKind, Icon, IconName, Spinner, icon_size},
-    features::me::client,
+    features::{auth::state::use_auth, me::client},
     routes::paths,
 };
 use leptos::prelude::*;
@@ -51,7 +52,12 @@ struct MfaAuthInput {
 
 #[component]
 pub fn MeSecurityPage() -> impl IntoView {
-    let profile = LocalResource::new(move || async move { client::fetch_me().await });
+    let auth = use_auth();
+    let profile = LocalResource::new(move || async move {
+        let result = client::fetch_me().await;
+        auth.reconcile_if_unauthorized(&result);
+        result
+    });
     let security_status = Memo::new(move |_| {
         profile
             .get()
@@ -95,57 +101,9 @@ pub fn MeSecurityPage() -> impl IntoView {
                                 </section>
 
                                 // Two-factor authentication section
-                                <section class="border border-gray-200 dark:border-gray-700 rounded-lg overflow-visible bg-white dark:bg-gray-800">
-                                    <div class="px-6 py-3 bg-gray-50 dark:bg-gray-900/50 border-b border-gray-200 dark:border-gray-700">
-                                        <h2 class="text-lg font-medium text-gray-900 dark:text-white">
-                                            "Two-factor authentication"
-                                        </h2>
-                                    </div>
+                                <TwoFactorSection email status profile />
 
-                                    <div class="divide-y divide-gray-200 dark:divide-gray-700">
-                                        // Status Row
-                                        <div class=Theme::ROW>
-                                            <div class="flex items-center justify-between">
-                                                <div class="flex items-center space-x-3">
-                                                    <Icon name=IconName::PhoneLock size=icon_size::CARD class=Theme::ICON />
-                                                    <div>
-                                                        <p class="text-sm font-medium text-gray-900 dark:text-white">
-                                                            "Two-factor methods"
-                                                        </p>
-                                                        <p class="text-xs text-gray-500 dark:text-gray-400">
-                                                            {if status.two_factor_enabled {
-                                                                "Two-factor authentication is enabled."
-                                                            } else {
-                                                                "Two-factor authentication is not enabled."
-                                                            }}
-                                                        </p>
-                                                    </div>
-                                                </div>
-                                                <Show when=move || !status.two_factor_enabled>
-                                                    {
-                                                        let navigate = use_navigate();
-                                                        view! {
-                                                            <button
-                                                                on:click=move |_| {
-                                                                    navigate(paths::MFA_SETUP, leptos_router::NavigateOptions::default());
-                                                                }
-                                                                class="text-sm font-medium text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-md px-3 py-1.5 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors cursor-pointer"
-                                                            >
-                                                                "Add"
-                                                            </button>
-                                                        }
-                                                    }
-                                                </Show>
-                                            </div>
-                                        </div>
-
-                                        <AuthenticatorSection email enabled=status.two_factor_enabled totp_enabled=status.totp_enabled profile />
-
-                                        <SecurityKeysSection />
-
-                                        <RecoveryCodesSection email enabled=status.two_factor_enabled && status.totp_enabled />
-                                    </div>
-                                </section>
+                                <SessionsSection />
                             </div>
                         }.into_any()
                     }
@@ -157,5 +115,67 @@ pub fn MeSecurityPage() -> impl IntoView {
                 }}
             </Suspense>
         </div>
+    }
+}
+
+/// Groups two-factor status, authenticator app, security keys, and recovery codes.
+#[component]
+fn TwoFactorSection(
+    email: StoredValue<String>,
+    status: SecurityStatus,
+    profile: LocalResource<Result<crate::features::me::types::MeProfile, AppError>>,
+) -> impl IntoView {
+    view! {
+        <section class="border border-gray-200 dark:border-gray-700 rounded-lg overflow-visible bg-white dark:bg-gray-800">
+            <div class="px-6 py-3 bg-gray-50 dark:bg-gray-900/50 border-b border-gray-200 dark:border-gray-700">
+                <h2 class="text-lg font-medium text-gray-900 dark:text-white">
+                    "Two-factor authentication"
+                </h2>
+            </div>
+
+            <div class="divide-y divide-gray-200 dark:divide-gray-700">
+                // Status Row
+                <div class=Theme::ROW>
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center space-x-3">
+                            <Icon name=IconName::PhoneLock size=icon_size::CARD class=Theme::ICON />
+                            <div>
+                                <p class="text-sm font-medium text-gray-900 dark:text-white">
+                                    "Two-factor methods"
+                                </p>
+                                <p class="text-xs text-gray-500 dark:text-gray-400">
+                                    {if status.two_factor_enabled {
+                                        "Two-factor authentication is enabled."
+                                    } else {
+                                        "Two-factor authentication is not enabled."
+                                    }}
+                                </p>
+                            </div>
+                        </div>
+                        <Show when=move || !status.two_factor_enabled>
+                            {
+                                let navigate = use_navigate();
+                                view! {
+                                    <button
+                                        on:click=move |_| {
+                                            navigate(paths::MFA_SETUP, leptos_router::NavigateOptions::default());
+                                        }
+                                        class="text-sm font-medium text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-md px-3 py-1.5 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                                    >
+                                        "Add"
+                                    </button>
+                                }
+                            }
+                        </Show>
+                    </div>
+                </div>
+
+                <AuthenticatorSection email enabled=status.two_factor_enabled totp_enabled=status.totp_enabled profile />
+
+                <SecurityKeysSection />
+
+                <RecoveryCodesSection email enabled=status.two_factor_enabled && status.totp_enabled />
+            </div>
+        </section>
     }
 }

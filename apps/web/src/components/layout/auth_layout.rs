@@ -17,6 +17,9 @@ pub fn AuthLayout() -> impl IntoView {
     Effect::new(move |_| {
         let session = auth.session.get();
         let path = location.pathname.get();
+        if path != paths::MFA_CHALLENGE && path != paths::LOGIN {
+            auth.oauth_resuming.set(false);
+        }
         if let Some(session) = session {
             match session.session_kind {
                 crate::features::auth::types::SessionKind::MfaChallenge => {
@@ -33,10 +36,11 @@ pub fn AuthLayout() -> impl IntoView {
                     }
                 }
                 crate::features::auth::types::SessionKind::Full => {
-                    // Only redirect away from challenge if we are fully authenticated.
+                    // Only redirect away from challenge if we are fully authenticated and not
+                    // already resuming a pending third-party OAuth authorization flow.
                     // Allow setup page for re-enrollment.
-                    if path == paths::MFA_CHALLENGE {
-                        navigate(paths::DASHBOARD, leptos_router::NavigateOptions::default());
+                    if path == paths::MFA_CHALLENGE && !auth.oauth_resuming.get_untracked() {
+                        navigate(paths::ACCOUNT, leptos_router::NavigateOptions::default());
                     }
                 }
             }

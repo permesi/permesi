@@ -33,14 +33,33 @@ Note: running `trunk serve` directly will skip CSS generation unless you also ru
 
 ## Routes
 
-- `/`: Dashboard
-- `/health`: Build version (git commit)
-- `/login`: Sign in
-- `/signup`: Sign up
-- `/verify-email`: Verify email token + resend link
-- `/users`: Users list
-- `/users/:id`: User detail
-- any other path: Not Found
+Permesi separates two navigation contexts for the same authenticated person without
+separate account types or mandatory organization creation:
+
+- **Personal Account** (default post-login experience):
+  - `/account` (and legacy `/console/dashboard`): Account overview summarizing identity,
+    security & sessions, connected apps, data & privacy, and a quiet Developer console entry.
+  - `/account/profile` (and legacy `/console/me`): Personal info with inline editing of
+    display name and language/locale via `PATCH /v1/me` (including clearing values and
+    dirty-state/unload protection), plus read-only account metadata.
+  - `/account/security` (and legacy `/console/me/security`): Password, passkeys,
+    two-factor authentication, recovery codes, and active sessions (`GET /v1/me/sessions`,
+    marking the current browser session and allowing individual session sign-out).
+  - `/account/apps` (and legacy `/console/me/connected-apps`): Connected apps authorized
+    via Sign in with Permesi, showing visible plain-English scope descriptions matching
+    `/userinfo` claims, collapsible technical identifiers, revocation confirmation, and
+    server-gated Developer console links for organization owners/admins.
+  - `/account/privacy`: Data & privacy overview separating private account data, data
+    shared with approved apps, and public profile status (off by default).
+- **Developer Console** (progressive disclosure):
+  - `/console/orgs*`: Organizations, projects, environments, applications, and OAuth clients/scopes,
+    with a one-click return path to the Personal Account.
+  - `/console/admin*`, `/console/users*`: Operator-only platform administration.
+- **Public & Auth**:
+  - `/`: Landing page (routes authenticated sessions to `/account`)
+  - `/health`: Build version (git commit)
+  - `/login`, `/signup`, `/verify-email`
+  - any other path: Not Found
 
 Read-only metadata uses aligned icon/label columns and complete wrapping values.
 Copy controls follow the final identifier token, including on narrow screens.
@@ -381,9 +400,10 @@ The existing login/MFA flow accepts an opaque `oauth_request` UUID and nonauthor
 `oauth_expires` cleanup hint on `/login`. Expiry or navigation outside that flow clears
 both; a later console login cannot silently resume an abandoned request. The auth provider
 retains no authority in tab-local session storage and returns
-to the configured API's `/authorize/resume` after a full session exists. Enrollment and
+to the configured API's `/authorize/resume` after a full session exists (without letting
+layout guards hijack the transition to `/account`). Enrollment and
 recovery-driven re-enrollment wait for “I've saved my codes - Continue” before navigation;
-without a valid pending request, completion goes to the dashboard. Scopes, tenant,
+without a valid pending request, completion goes to the Personal Account overview (`/account`). Scopes, tenant,
 redirect, nonce and PKCE state remain in PostgreSQL and are protected by the API's
 host-only HttpOnly binding cookie; browser state confers no authority. Deploy the Web
 API base URL against the same HTTPS issuer origin. Minimal consent is rendered by

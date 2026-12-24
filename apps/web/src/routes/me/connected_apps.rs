@@ -1,11 +1,11 @@
-//! Self-service view of OAuth consent granted by the current user.
+//! Self-service view of third-party applications connected to the user's Permesi Account.
 //!
 //! Flow Overview: Fetch server-filtered, tenant-bound grants in bounded pages.
-//! Revocation uses a dedicated confirmation dialog and the server rechecks
-//! session identity before permanently changing the grant. Contextual management
-//! links appear only when the server includes owner/admin coordinates for the
-//! grant's organization; browser state never selects a user, organization, role,
-//! or extra scope.
+//! Primary copy uses plain language for individuals ("What this app can access",
+//! "Connected on"), while technical identifiers remain tucked behind a disclosure
+//! and developer management links appear only when the server includes owner/admin
+//! coordinates for that organization. Revocation uses a confirmation dialog and the
+//! server rechecks session identity before permanently revoking the grant.
 
 use crate::{
     app_lib::AppError,
@@ -14,10 +14,12 @@ use crate::{
         Spinner, icon_size, ui::Dialog,
     },
     features::{
+        auth::state::use_auth,
         me::{
             client,
             types::{SavedGrant, SavedGrantPage},
         },
+        navigation::human_scope_label,
         oauth::paths::GrantManagementLinks,
     },
     routes::oauth::common::LINK,
@@ -25,15 +27,20 @@ use crate::{
 use leptos::prelude::*;
 use leptos_router::components::A;
 
-/// Shows active saved grants and lets the current user revoke one at a time.
+/// Shows connected applications and lets the signed-in user revoke access one at a time.
 #[component]
 pub fn ConnectedAppsPage() -> impl IntoView {
+    let auth = use_auth();
     let cursor = RwSignal::new(None::<String>);
     let history = RwSignal::new(Vec::<Option<String>>::new());
     let revoked_notice = RwSignal::new(String::new());
     let grants: LocalResource<Result<SavedGrantPage, AppError>> = LocalResource::new(move || {
         let after = cursor.get();
-        async move { client::list_oauth_grants(after.as_deref()).await }
+        async move {
+            let result = client::list_oauth_grants(after.as_deref()).await;
+            auth.reconcile_if_unauthorized(&result);
+            result
+        }
     });
 
     view! {
@@ -42,7 +49,7 @@ pub fn ConnectedAppsPage() -> impl IntoView {
                 <div class="min-w-0">
                     <h1 class="text-2xl font-semibold text-gray-900 dark:text-white">"Connected apps"</h1>
                     <p class="mt-2 text-sm text-gray-600 dark:text-gray-300">
-                        "Review the OAuth access you granted to applications in each organization. Revoking a grant stops future token refreshes and code redemptions for that client."
+                        "Applications you signed in to with your Permesi Account. Review what each app can access or remove its access at any time."
                     </p>
                 </div>
                 <button type="button" on:click=move |_| { revoked_notice.set(String::new()); grants.refetch(); }
@@ -71,7 +78,7 @@ pub fn ConnectedAppsPage() -> impl IntoView {
                                             "No saved application access on this page."
                                         </p>
                                         <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">
-                                            "Applications you authorize via OAuth will appear here so you can review granted scopes or revoke access."
+                                            "When you use Sign in with Permesi on a third-party app, it will appear here so you can inspect or revoke its access."
                                         </p>
                                     </div>
                                 })}
@@ -112,14 +119,15 @@ pub fn ConnectedAppsPage() -> impl IntoView {
     }
 }
 
-/// Displays one exact client/organization grant, contextual management links when
-/// server-authorized, and its revoke confirmation dialog.
+/// Displays one connected app with plain-language permissions, a collapsible technical
+/// identifier section, optional developer links when authorized, and revoke confirmation.
 #[component]
 fn GrantCard(
     grant: SavedGrant,
     refresh: LocalResource<Result<SavedGrantPage, AppError>>,
     revoked_notice: RwSignal<String>,
 ) -> impl IntoView {
+    let auth = use_auth();
     let open = RwSignal::new(false);
     let error = RwSignal::new(String::new());
     let id = StoredValue::new(grant.id.clone());
@@ -149,6 +157,10 @@ fn GrantCard(
                     ));
                     refresh.refetch();
                 }
+                Err(AppError::Http { status: 401, .. }) => {
+                    open.set(false);
+                    auth.reconcile_session_after_refusal();
+                }
                 Err(err) => error.set(err.to_string()),
             }
         }
@@ -172,13 +184,14 @@ fn GrantCard(
         )
     });
     let scopes_empty = grant.scopes.is_empty();
+    let client_id_for_details = grant.client_id;
     view! {
         <article class="min-w-0 rounded-lg border border-gray-200 bg-white p-5 dark:border-gray-700 dark:bg-gray-800">
             <div class="flex flex-wrap items-start justify-between gap-4">
                 <div class="min-w-0 flex-1 space-y-1">
-                    <EntityHeader icon=IconName::Clients>{grant.client_name}</EntityHeader>
+                    <EntityHeader icon=IconName::ConnectedApps>{grant.client_name}</EntityHeader>
                     <p class="pt-1 text-xs text-gray-500 dark:text-gray-400">
-                        "Active OAuth consent grant for this client"
+                        "Connected via Sign in with Permesi"
                     </p>
                     <dl class="mt-3 min-w-0">
                         <MetaItem icon=IconName::Overview label="Application">
@@ -207,10 +220,7 @@ fn GrantCard(
                                 <A href=href attr:class=LINK>{label}</A>
                             </MetaItem>
                         })}
-                        <MetaItem icon=IconName::Identifier label="Client ID">
-                            <CopyValue value=grant.client_id label="client ID" compact=true />
-                        </MetaItem>
-                        <MetaItem icon=IconName::Calendar label="Granted">
+                        <MetaItem icon=IconName::Calendar label="Connected">
                             <DateTime value=grant.created_at with_time=true />
                         </MetaItem>
                     </dl>
@@ -231,28 +241,65 @@ fn GrantCard(
                     </button>
                 </div>
             </div>
+
             <div class="mt-4">
-                <p class="text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">"Granted OAuth scopes"</p>
-                <div class="mt-2 flex flex-wrap gap-2">
-                    {if scopes_empty {
-                        view! { <EmptyValue text="No scopes" /> }.into_any()
-                    } else {
-                        grant.scopes.into_iter().map(|scope| view! {
-                            <span class="min-w-0 break-words rounded border border-gray-200 px-2 py-1 font-mono text-xs text-gray-600 dark:border-gray-700 dark:text-gray-300">{scope}</span>
-                        }).collect_view().into_any()
-                    }}
-                </div>
+                <p class="text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                    "What this app can access"
+                </p>
+                <p class="mt-1.5 text-xs text-gray-600 dark:text-gray-300">
+                    "Every approved connection receives your account ID (sub) in issued tokens."
+                </p>
+                {if scopes_empty {
+                    view! { <div class="mt-2"><EmptyValue text="None" /></div> }.into_any()
+                } else {
+                    view! {
+                        <ul class="mt-2 space-y-2">
+                            {grant.scopes.into_iter().map(|scope| {
+                                if let Some((title, description)) = human_scope_label(&scope) {
+                                    view! {
+                                        <li class="min-w-0 rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-800 dark:border-gray-700 dark:bg-gray-900/50 dark:text-gray-200">
+                                            <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                                                <span class="font-medium text-gray-900 dark:text-white">{title}</span>
+                                                <code class="text-[11px] text-gray-500 dark:text-gray-400">{scope}</code>
+                                            </div>
+                                            <p class="mt-0.5 text-gray-600 dark:text-gray-300">{description}</p>
+                                        </li>
+                                    }.into_any()
+                                } else {
+                                    view! {
+                                        <li class="min-w-0 rounded-md border border-gray-200 px-3 py-2 text-xs text-gray-700 dark:border-gray-700 dark:text-gray-300">
+                                            <code class="break-words font-mono text-gray-900 dark:text-white">{scope}</code>
+                                            <span class="ml-2 text-gray-500 dark:text-gray-400">"(application-specific permission)"</span>
+                                        </li>
+                                    }.into_any()
+                                }
+                            }).collect_view()}
+                        </ul>
+                    }.into_any()
+                }}
             </div>
+
+            <details class="mt-4 border-t border-gray-100 pt-3 dark:border-gray-700">
+                <summary class="cursor-pointer rounded text-xs font-medium text-gray-500 hover:text-gray-800 focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-gray-400 dark:hover:text-gray-200">
+                    "Technical details"
+                </summary>
+                <dl class="mt-3 min-w-0">
+                    <MetaItem icon=IconName::Identifier label="Client ID">
+                        <CopyValue value=client_id_for_details label="client ID" compact=true />
+                    </MetaItem>
+                </dl>
+            </details>
+
             <Dialog id=format!("revoke-oauth-grant-{}", grant.id) title="Revoke application access" icon=IconName::Unlink open=open busy=revoke.pending()>
                 <form class="space-y-4" on:submit=move |event| {
                     event.prevent_default();
                     if !revoke.pending().get_untracked() { revoke.dispatch(()); }
                 }>
                     <p class="text-sm text-gray-700 dark:text-gray-200">
-                        {format!("Revoke saved access for {client_name}?")}
+                        {format!("Remove access for {client_name}?")}
                     </p>
                     <p class="text-sm text-gray-600 dark:text-gray-300">
-                        "This stops new code redemptions and refreshes under this consent. Already-issued access tokens remain valid until they expire."
+                        "This removes saved approval and stops future refreshes for this connection. Permesi stops sharing profile data immediately, though apps that verify tokens offline may keep accepting already-issued tokens until they expire. The app will ask for your approval again if you sign in later."
                     </p>
                     {move || (!error.get().is_empty()).then(|| view! {
                         <Alert kind=AlertKind::Error message=error.get() />
