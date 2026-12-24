@@ -29,7 +29,7 @@ case "${1:-bootstrap}" in
         passfile="$cluster.pgpass"
         if [ ! -e "$passfile" ] && [ ! -L "$passfile" ]; then
             [ ! -e "$cluster/PG_VERSION" ] ||
-                die "Existing dev cluster has no owner file; it was left unchanged."
+                die "Existing dev cluster has no owner file; it was left unchanged. Run 'just reset' to start a fresh dev stack."
             umask 077
             mkdir -p "${cluster%/*}"
             tmp=$(mktemp "$passfile.XXXXXX")

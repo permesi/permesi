@@ -1022,7 +1022,7 @@ reset: stop
   #!/usr/bin/env zsh
   set -euo pipefail
   just openbao-reset
-  rm -rf "{{root}}/db/data/{{postgres_major}}" "{{root}}/db/log"
+  rm -rf "{{root}}/db/data/{{postgres_major}}" "{{root}}/db/data/{{postgres_major}}.pgpass" "{{root}}/db/log"
   rm -rf "{{root}}/config/haproxy/certs"
 
 # Initialize markers in each recipe so the terminal check uses its stdout.
@@ -1362,6 +1362,17 @@ doctor:
         warn "${ctr} runs outside {{net}}: restart it with \`just stop && just start\`"
       fi
     done
+  fi
+
+  section "PostgreSQL state"
+  pg_cluster="${root}/db/data/{{postgres_major}}"
+  pg_pass="${pg_cluster}.pgpass"
+  if [[ -e "${pg_cluster}/PG_VERSION" && ! -e "$pg_pass" && ! -L "$pg_pass" ]]; then
+    fail "db/data/{{postgres_major}} exists without its owner file (db/data/{{postgres_major}}.pgpass): run \`just reset\`"
+  elif [[ -e "$pg_pass" ]]; then
+    ok "db/data/{{postgres_major}} has its owner file"
+  else
+    ok "no PostgreSQL {{postgres_major}} cluster yet; just start initializes it"
   fi
 
   section "OpenBao state"
