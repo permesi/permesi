@@ -50,13 +50,20 @@ separate account types or mandatory organization creation:
     `/userinfo` claims, collapsible technical identifiers, revocation confirmation, and
     server-gated Developer console links for organization owners/admins.
   - `/account/privacy`: Data & privacy overview separating private account data, data
-    shared with approved apps, and public profile status (off by default).
+    shared with approved apps, and live public profile & avatar status (off by default).
+  - `/account/public`: Optional **Public profile** editor with live username availability
+    checks, client-side square `<canvas>` avatar cropper & upload/delete, per-attribute
+    visibility controls (`FieldVisibility`), independent public profile vs. universal
+    avatar publication switches, live identity card preview, and copyable share/embed URLs.
 - **Developer Console** (progressive disclosure):
   - `/console/orgs*`: Organizations, projects, environments, applications, and OAuth clients/scopes,
     with a one-click return path to the Personal Account.
   - `/console/admin*`, `/console/users*`: Operator-only platform administration.
 - **Public & Auth**:
-  - `/`: Landing page (routes authenticated sessions to `/account`)
+  - `/`: Landing page featuring the canonical open-door `BrandWordmark` and `SignInWithPermesiButton`
+    (routes authenticated sessions to `/account`)
+  - `/u/:username` and `/p/:public_id`: Public identity cards rendering explicitly published attributes
+    from `/profile.json` with shareable URLs and a private/missing empty state.
   - `/health`: Build version (git commit)
   - `/login`, `/signup`, `/verify-email`
   - any other path: Not Found
@@ -195,7 +202,7 @@ fixture API/callback URLs are explicitly loopback and these tests claim that nar
 
 Application sections use primary tabs with Lucide icons and an underline for the current section. Inside OAuth Configuration, Summary, Clients and Scopes use a smaller segmented navigation; client details keep Clients selected. Both levels retain text labels, keyboard focus styles and independent active states in light and dark themes.
 
-Shared presentation atoms are imported from `crate::components`. `Icon`, `IconName` and `icon_size` wrap local decorative Lucide SVGs with a 1.5 stroke and inherited colour. Sizes are 16px metadata, 18px controls, 20px headings/navigation and 36px empty states. `EntityHeader` gives resource cards a quiet icon, title and divider; only navigable cards show a chevron. `MetaItem` uses aligned grid columns for icon, visible muted label and wrapping primary value inside a `dl`. Missing values use “Not set” or “None”; identifiers are never truncated. `DateTime` defaults to `Oct 5, 2026 · 07:04 UTC`, retaining exact ISO in `datetime` and `title`; invalid input remains visible unchanged. `CopyValue` copies the complete original value, provides named keyboard-operable controls, reserves feedback space and reports clipboard failures visibly. Repeated attempts cannot retain stale success feedback. OAuth client details retain “Copy”/“Copied.” and one-time secrets retain “Copy Secret”; the secret component is destroyed on dismissal. Whole-card links never contain copy controls. Clickable text and icon controls retain pointer, hover and visible keyboard focus affordances in both themes.
+Shared presentation atoms are imported from `crate::components`. `BrandMark`, `BrandWordmark`, `SignInWithPermesiButton`, and `BRAND_TAGLINE` in `src/components/ui/brand.rs` centralize the canonical open-door brand mark independently of Lucide updates (see [Brand & Visual Identity](../../docs/branding.md)). `Icon`, `IconName` and `icon_size` wrap local decorative Lucide SVGs with a 1.5 stroke and inherited colour. Sizes are 16px metadata, 18px controls, 20px headings/navigation and 36px empty states. `EntityHeader` gives resource cards a quiet icon, title and divider; only navigable cards show a chevron. `MetaItem` uses aligned grid columns for icon, visible muted label and wrapping primary value inside a `dl`. Missing values use “Not set” or “None”; identifiers are never truncated. `DateTime` defaults to `Oct 5, 2026 · 07:04 UTC`, retaining exact ISO in `datetime` and `title`; invalid input remains visible unchanged. `CopyValue` copies the complete original value, provides named keyboard-operable controls, reserves feedback space and reports clipboard failures visibly. Repeated attempts cannot retain stale success feedback. OAuth client details retain “Copy”/“Copied.” and one-time secrets retain “Copy Secret”; the secret component is destroyed on dismissal. Whole-card links never contain copy controls. Clickable text and icon controls retain pointer, hover and visible keyboard focus affordances in both themes.
 
 Metadata sections share three CSS subgrid tracks: `1rem max-content minmax(0, 1fr)`, with an explicit 0.5rem row gap. The value starts one small gap after the longest content-sized label, not after a fixed-width spacer. Copy buttons stay inline after the value inside its `dd`, keeping the final identifier chunk and action together when text wraps. There is no independent action column. Page-level grids group sections rather than stretching individual field rows. Profile timestamps consistently use Joined and Last Updated.
 
