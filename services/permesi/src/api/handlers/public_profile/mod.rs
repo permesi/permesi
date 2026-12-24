@@ -8,7 +8,7 @@
 //!    `avatar_public = false`).
 //! 2. Unauthenticated public consumers read explicitly published data via
 //!    `/u/{username}/profile.json`, `/u/{username}/vcard`,
-//!    `/u/{username}/avatar`, and stable immutable `/p/{public_id}` / `/a/{public_id}`
+//!    `/u/{username}/avatar`, and stable immutable `/p/{public_id}/...` / `/a/{public_id}`
 //!    endpoints without requiring OAuth registration or API keys.
 
 pub mod delivery;

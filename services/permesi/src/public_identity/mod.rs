@@ -7,7 +7,7 @@
 //!
 //! The profile page people share is `/{username}` on the web origin. Machine-readable
 //! lookups use either a normalized lowercase ASCII username (`/u/{username}/...`)
-//! or an immutable opaque `public_id` (`/p/{public_id}`, `/a/{public_id}`) that is
+//! or an immutable opaque `public_id` (`/p/{public_id}/...`, `/a/{public_id}`) that is
 //! strictly independent of `users.id` and OIDC `sub`.
 
 pub mod avatar;

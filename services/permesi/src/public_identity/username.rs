@@ -707,14 +707,21 @@ mod tests {
         for expected in ["login", "account", "console", ":username"] {
             assert!(segments.iter().any(|s| s == expected), "{expected}");
         }
-        // Fail closed: a route written in a form the parser does not read must not be skipped.
-        let routes = source.matches("<Route").count() - source.matches("<Routes").count()
-            + source.matches("<ParentRoute").count();
-        assert_eq!(
-            segments.len(),
-            routes,
-            "write every route as `path=path!(\"...\")` on one line so its name can be checked"
-        );
+        // Fail closed: a route the parser does not read must not be skipped. Every route tag,
+        // however it is qualified, and every `path!` must account for one parsed segment.
+        let tags = source
+            .split('<')
+            .skip(1)
+            .filter_map(|tag| tag.split([' ', '\n', '>', '/']).next())
+            .filter(|name| name.ends_with("Route"))
+            .count();
+        for found in [tags, source.matches("path!(").count()] {
+            assert_eq!(
+                segments.len(),
+                found,
+                "write every route as `path=path!(\"...\")` on one line so its name can be checked"
+            );
+        }
         for segment in segments {
             // Route parameters and the catch-all are not literal pages.
             if segment.starts_with([':', '*']) {
@@ -728,21 +735,22 @@ mod tests {
     }
 
     #[test]
-    fn web_static_directories_cannot_be_claimed_as_usernames() -> std::io::Result<()> {
+    fn web_static_paths_cannot_be_claimed_as_usernames() -> std::io::Result<()> {
         let public = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/web/public");
-        let mut directories = 0;
+        let mut names = Vec::new();
         for entry in std::fs::read_dir(public)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                directories += 1;
-                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                assert!(
-                    normalize_lookup_username(&name).is_none() || is_reserved_username(&name),
-                    "reserve the static directory {name:?} in RESERVED_USERNAMES"
-                );
-            }
+            let name = entry?.file_name().to_string_lossy().to_ascii_lowercase();
+            // Static hosts also serve `page.html` as `/page`; other dotted names never
+            // match a username.
+            names.push(name.strip_suffix(".html").unwrap_or(&name).to_owned());
         }
-        assert!(directories > 0, "expected static directories in {public}");
+        assert!(names.iter().any(|name| name == "icons"), "{names:?}");
+        for name in names {
+            assert!(
+                normalize_lookup_username(&name).is_none() || is_reserved_username(&name),
+                "reserve the static path {name:?} in RESERVED_USERNAMES"
+            );
+        }
         Ok(())
     }
 

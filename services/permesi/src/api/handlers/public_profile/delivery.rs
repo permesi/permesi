@@ -770,7 +770,7 @@ fn map_published_profile_row(
 }
 
 /// Computes a representation-bound `ETag` from version and rendered public data so
-/// edits to `users.display_name` always invalidate HTML, JSON, and vCard caches.
+/// edits to `users.display_name` always invalidate JSON and vCard caches.
 fn profile_etag(kind: char, profile: &PublishedProfile) -> String {
     use sha2::{Digest as _, Sha256};
     let payload = serde_json::to_vec(&profile.dto).unwrap_or_default();
