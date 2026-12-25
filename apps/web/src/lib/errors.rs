@@ -75,6 +75,11 @@ impl AppError {
             }
             Self::Http {
                 code: Some(code), ..
+            } if code == "user_images_disabled" => {
+                "Photos are turned off on this server right now. Please try again later.".to_owned()
+            }
+            Self::Http {
+                code: Some(code), ..
             } if code == "rate_limited" => {
                 "Too many attempts. Please wait a moment and try again.".to_owned()
             }

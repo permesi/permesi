@@ -82,6 +82,20 @@ When an avatar is private, deleted, or nonexistent, `?d=` controls the response 
 - Permesi deliberately **never** sends `Cache-Control: immutable` on public avatars or profiles so disabling `avatar_public` or deleting an avatar takes effect promptly after revalidation (at most 6 minutes at compliant shared caches).
 - **Third-party copy caveat:** Once an avatar or profile field is published to the public internet, external CDNs, proxies, search engines, or third-party applications may retain previously downloaded copies outside Permesi's control.
 
+### Turning All User Images Off
+
+An elevated platform operator can stop every user image at once with the **User images** card on the admin overview, or with `PUT /v1/auth/admin/user-images` and `{"enabled": false}`. `GET` on the same path reads the state. Use it when abusive images appear and the accounts behind them are not yet known.
+
+While the switch is off, on every replica and from the next request:
+
+- The public avatar routes answer as if no image existed: the default picture, or `404` with `d=404`. A conditional request for a cached PNG is not answered with `304`.
+- The owner preview and uploads answer `503` with the code `user_images_disabled`. An upload already in progress cannot commit once the change has succeeded.
+- `GET /v1/me/public-profile` reports `user_images: "off"`, and the settings page hides the upload control. Removing an avatar still works.
+
+Nothing is deleted, so the same images return when the switch is turned on. The cache limits above still apply: purge a shared cache if copies must disappear within its 6 minutes. If Permesi cannot read the switch, it refuses the request instead of serving the image.
+
+Every change is one row in the append-only table `user_image_switch_events` with the operator and the time, and the newest row is the current state. No row means on. The table is part of `db/sql/02_permesi.sql`; reapply that file before upgrading an existing database, because Permesi checks for the table at startup.
+
 ## Public Profile Page & Machine-Readable API
 
 When a user enables `profile_public`, Permesi serves:
@@ -197,7 +211,7 @@ In local development the generated `.envrc` sets `https://avatars.permesi.localh
 
 ### Clean-Slate Database Schema
 
-Public identity and universal avatar metadata live in `db/sql/02_permesi.sql` (`user_public_profiles`, `username_reservations`, `user_avatars`, `avatar_storage_deletions`, triggers, and least-privilege `permesi_runtime` grants). PostgreSQL stores **only metadata and versioned S3 object key prefixes** (`avatars/{public_id}/{avatar_version}`)—never image binaries:
+Public identity and universal avatar metadata live in `db/sql/02_permesi.sql` (`user_public_profiles`, `username_reservations`, `user_avatars`, `avatar_storage_deletions`, `user_image_switch_events`, triggers, and least-privilege `permesi_runtime` grants). PostgreSQL stores **only metadata and versioned S3 object key prefixes** (`avatars/{public_id}/{avatar_version}`)—never image binaries:
 
 1. Initialize the database from `db/sql/02_permesi.sql` as `openbao_permesi` (in local dev, `just reset` then `just start` or `just infra && just db-verify`).
 2. `permesi` verifies the required S3-only tables, columns, enabled `trg_enqueue_s3_avatar_deletions` trigger, absence of legacy binary tables/columns, and runtime privileges at startup and fails fast if the database does not match.

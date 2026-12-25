@@ -229,6 +229,12 @@ pub struct AdminElevateResponse {
     pub expires_at: String,
 }
 
+/// Platform-wide switch for user-uploaded images (`/v1/auth/admin/user-images`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UserImagesSwitch {
+    pub enabled: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AdminInfraResponse {
     pub database: DatabaseStats,

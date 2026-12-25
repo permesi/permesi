@@ -1,0 +1,136 @@
+//! Operator control of the platform-wide switch for user-uploaded images.
+//!
+//! Flow Overview: an elevated operator reads the switch or sets it. The change rechecks
+//! the exact session, the account, the designation and the elevation under the identity
+//! and session locks, and commits with its audit event in that transaction. The switch
+//! itself, and what it stops, is described in `public_profile::switch`.
+//!
+//! Security boundary: both routes need the same live elevation as the infrastructure
+//! status. The request carries only the wanted state, never an identity or authority.
+
+use super::{
+    AuthState,
+    admin::require_elevation,
+    admin_elevation::{self, Access},
+    authority_guard::{AuthorityGuard, Policy},
+    principal::require_auth,
+    session::extract_session_token,
+    utils::hash_session_token,
+};
+use crate::api::handlers::public_profile::switch;
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+use std::sync::Arc;
+use tracing::error;
+use utoipa::ToSchema;
+
+/// State of the switch: `false` stops serving and accepting user images.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UserImagesSwitch {
+    pub enabled: bool,
+}
+
+/// Reads whether user images are on. Requires a live operator elevation.
+#[utoipa::path(
+    get,
+    path = "/v1/auth/admin/user-images",
+    responses(
+        (status = 200, description = "Current state of the switch.", body = UserImagesSwitch),
+        (status = 401, description = "Missing or invalid session cookie."),
+        (status = 403, description = "The session holds no current elevation."),
+        (status = 503, description = "Database unavailable."),
+    ),
+    tag = "auth"
+)]
+pub async fn get_user_images(headers: HeaderMap, State(pool): State<PgPool>) -> Response {
+    if let Err(status) = require_elevation(&headers, &pool).await {
+        return status.into_response();
+    }
+    match switch::user_images_enabled(&pool).await {
+        Ok(enabled) => Json(UserImagesSwitch { enabled }).into_response(),
+        Err(err) => {
+            error!("Failed to read the user image switch: {err}");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+/// Turns user images on or off for the whole platform. Requires a live operator elevation.
+///
+/// Off stops serving stored images and refuses uploads on every replica from the next
+/// request; stored images are kept and return when it is turned on again.
+#[utoipa::path(
+    put,
+    path = "/v1/auth/admin/user-images",
+    request_body = UserImagesSwitch,
+    responses(
+        (status = 200, description = "The switch is in the requested state.", body = UserImagesSwitch),
+        (status = 400, description = "Malformed JSON."),
+        (status = 401, description = "Missing or invalid session cookie."),
+        (status = 403, description = "The session holds no current elevation."),
+        (status = 422, description = "Invalid request."),
+        (status = 503, description = "Database unavailable. The change was not made unless only the commit's acknowledgement was lost."),
+    ),
+    tag = "auth"
+)]
+pub async fn set_user_images(
+    headers: HeaderMap,
+    State(pool): State<PgPool>,
+    State(auth): State<Arc<AuthState>>,
+    Json(request): Json<UserImagesSwitch>,
+) -> Response {
+    match change(&headers, &pool, &auth, request.enabled).await {
+        Ok(()) => Json(request).into_response(),
+        Err(status) => status.into_response(),
+    }
+}
+
+/// Commits the change on the transaction that authorizes it, so a logout, suspension or
+/// lost designation that commits first refuses it.
+async fn change(
+    headers: &HeaderMap,
+    pool: &PgPool,
+    auth: &AuthState,
+    enabled: bool,
+) -> Result<(), StatusCode> {
+    let unavailable = |step: &'static str| {
+        move |err: &dyn std::fmt::Display| {
+            error!("Failed to {step}: {err}");
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+    };
+    let principal = require_auth(headers, pool).await?;
+    let session_hash = extract_session_token(headers)
+        .map(|token| hash_session_token(&token))
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let mut guard = AuthorityGuard::acquire(
+        pool,
+        headers,
+        principal.user_id,
+        Policy::Full,
+        auth.config().opaque_exchange_timeout_ms(),
+    )
+    .await?;
+    match admin_elevation::authorize(guard.connection(), &session_hash)
+        .await
+        .map_err(|err| unavailable("look up operator elevation")(&err))?
+    {
+        Access::Elevated => {}
+        Access::NotElevated => return Err(StatusCode::FORBIDDEN),
+        Access::NoSession => return Err(StatusCode::UNAUTHORIZED),
+    }
+    switch::set_user_images(guard.connection(), principal.user_id, enabled)
+        .await
+        .map_err(|err| unavailable("change the user image switch")(&err))?;
+    guard
+        .commit()
+        .await
+        .map_err(|err| unavailable("commit the user image switch")(&err))
+}

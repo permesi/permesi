@@ -1577,6 +1577,24 @@ CREATE TRIGGER trg_enqueue_s3_avatar_deletions
     BEFORE DELETE ON user_avatars
     FOR EACH ROW EXECUTE FUNCTION enqueue_s3_avatar_deletions();
 
+-- Append-only history of the platform-wide switch for user-uploaded images. The newest
+-- event is the current state, so state and audit are one write; no event means on.
+CREATE TABLE IF NOT EXISTS user_image_switch_events (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    actor_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    enabled BOOLEAN NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE OR REPLACE FUNCTION user_images_enabled()
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT COALESCE((SELECT enabled FROM user_image_switch_events ORDER BY id DESC LIMIT 1), TRUE);
+$$;
+
 -- Runtime privilege policy. Reapplication removes legacy broad table and column grants.
 -- Only actual service operations are granted; new tables/sequences require an explicit migration.
 -- Users retain their existing administrative DELETE API, but retained-history RESTRICT
@@ -1617,7 +1635,7 @@ BEGIN
             platform_operator_audit_log,role_audit_log,user_lifecycle_audit_log,oauth_grant_scopes,
             oauth_client_secrets,oauth_token_issuances,oauth_refresh_families,oauth_refresh_tokens,
             opaque_exchanges,webauthn_exchanges,admin_attempts,totp_audit_log,
-            security_key_audit_log,passkey_audit_log TO permesi_runtime;
+            security_key_audit_log,passkey_audit_log,user_image_switch_events TO permesi_runtime;
         GRANT DELETE ON TABLE users,user_sessions,platform_operator_enable_requests,
             oauth_client_redirect_uris,oauth_client_scopes,
             oauth_scopes,auth_rate_limits,opaque_exchanges,webauthn_exchanges,
@@ -1636,6 +1654,8 @@ BEGIN
         GRANT UPDATE (scope_id) ON TABLE oauth_grant_scopes TO permesi_runtime;
         GRANT UPDATE (revoked_at,revocation_reason) ON TABLE oauth_refresh_families TO permesi_runtime;
         GRANT UPDATE (consumed_at) ON TABLE oauth_refresh_tokens TO permesi_runtime;
+        REVOKE ALL ON FUNCTION user_images_enabled() FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION user_images_enabled() TO permesi_runtime;
         REVOKE ALL ON FUNCTION cleanup_expired_tokens() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION cleanup_expired_tokens() TO permesi_runtime;
         GRANT EXECUTE ON FUNCTION oauth_scope_ids_valid(UUID[]),oauth_scope_names_valid(TEXT[]) TO permesi_runtime;

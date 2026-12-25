@@ -16,6 +16,7 @@
 //!    operator designation and writes the session's one row, replacing an earlier grant.
 //! 3. `GET /v1/auth/admin/infra` calls [`authorize`] with the session cookie's hash.
 //!    One statement decides from the session, the account, the designation and the grant.
+//!    The user image switch uses the same check, on its own transaction when it changes.
 //!
 //! ## Security boundaries
 //! The grant is keyed by the session, so it cannot name another account and no browser
@@ -36,11 +37,11 @@
 use anyhow::{Context, Result};
 use jiff::SignedDuration;
 use jiff_sqlx::{Timestamp, ToSqlx};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use tracing::Instrument;
 use uuid::Uuid;
 
-/// What the session cookie may do on the infrastructure status route.
+/// What the session cookie may do on the routes that need an elevation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Access {
     /// A live full session of an active account holds a current, unexpired grant.
@@ -151,7 +152,7 @@ pub(super) async fn grant(
         .context("failed to record operator elevation")
 }
 
-/// Decides whether the session behind `session_hash` may read infrastructure status.
+/// Decides whether the session behind `session_hash` may use the elevated operator routes.
 ///
 /// Authorizes only a live full session of an active account whose user is an enabled
 /// platform operator and which holds an unexpired grant issued under the operator's
@@ -161,7 +162,7 @@ pub(super) async fn grant(
 ///
 /// # Errors
 /// Returns an error if the lookup fails; callers must treat that as a refusal.
-pub(super) async fn authorize(pool: &PgPool, session_hash: &[u8]) -> Result<Access> {
+pub(super) async fn authorize<'e>(db: impl PgExecutor<'e>, session_hash: &[u8]) -> Result<Access> {
     let query = r"
         SELECT (po.enabled
                 AND e.operator_revision = po.token_revision
@@ -181,7 +182,7 @@ pub(super) async fn authorize(pool: &PgPool, session_hash: &[u8]) -> Result<Acce
     );
     let elevated: Option<bool> = sqlx::query_scalar(query)
         .bind(session_hash)
-        .fetch_optional(pool)
+        .fetch_optional(db)
         .instrument(span)
         .await
         .context("failed to look up operator elevation")?;

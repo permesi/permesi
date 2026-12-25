@@ -51,6 +51,8 @@ pub(super) enum PersistAvatarError {
     Database(sqlx::Error),
     /// The upload staging lease expired or was claimed by a cleanup worker before commit.
     LeaseLost,
+    /// An operator turned user images off while the upload was in flight.
+    ImagesDisabled,
     /// The user was deactivated or deleted while the upload was in flight.
     UserInactive,
 }
@@ -182,6 +184,12 @@ pub(super) async fn persist_avatar_metadata(
             .map_err(PersistAvatarError::Database)?;
     if active_user.is_none() {
         return Err(PersistAvatarError::UserInactive);
+    }
+    if !super::switch::enabled_until_commit(&mut tx)
+        .await
+        .map_err(PersistAvatarError::Database)?
+    {
+        return Err(PersistAvatarError::ImagesDisabled);
     }
 
     let _: Uuid = sqlx::query_scalar(

@@ -734,6 +734,109 @@ async fn assert_initial_upload_and_publish(
     Ok((first, first_prefix))
 }
 
+async fn switch_images(pool: &PgPool, actor: Uuid, enabled: bool) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    switch::set_user_images(&mut tx, actor, enabled).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// While the switch is off, no stored image is served by any route or validator and no
+/// upload is accepted; turning it on restores the same image, because nothing was deleted.
+async fn assert_switch_stops_and_restores_images(
+    pool: &PgPool,
+    app: &Router,
+    rustfs: &test_support::rustfs::RustfsContainer,
+    bucket: &str,
+    (user_id, cookie): (Uuid, &str),
+    stored: &AvatarUploadResponse,
+) -> Result<()> {
+    let (operator, _) =
+        create_active_user_with_session(pool, "operator@example.test", "Operator").await?;
+    let by_id = format!("/a/{}", stored.public_id);
+    let png_etag = format!("\"a-{}-128\"", stored.sha256_etag);
+    let fetch = |uri: String| {
+        let (app, etag) = (app.clone(), png_etag.clone());
+        async move {
+            let request = Request::get(uri)
+                .header(header::IF_NONE_MATCH, etag)
+                .header(header::COOKIE, cookie)
+                .body(Body::empty())?;
+            anyhow::Ok(app.oneshot(request).await?)
+        }
+    };
+    let public = [
+        "/alice-dev/avatar".to_owned(),
+        by_id.clone(),
+        format!("{by_id}/avatar"),
+    ];
+    for uri in &public {
+        let status = fetch(format!("{uri}?s=128")).await?.status();
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+    }
+
+    switch_images(pool, operator, false).await?;
+    for uri in &public {
+        // A cached PNG must not be confirmed as current: its validator gets a new body.
+        let response = fetch(format!("{uri}?s=128")).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CONTENT_TYPE),
+            Some(&HeaderValue::from_static("image/svg+xml; charset=utf-8"))
+        );
+        let missing = fetch(format!("{uri}?s=128&d=404")).await?.status();
+        assert_eq!(missing, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(
+        fetch("/v1/me/avatar".to_owned()).await?.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let (status, body) = upload_avatar(app, cookie, sample_png_bytes(80, 80, 90)?).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(String::from_utf8_lossy(&body).contains("user_images_disabled"));
+
+    // An upload that passed the first check before the switch still cannot commit.
+    let processed = crate::public_identity::avatar::process_uploaded_png(
+        &sample_png_bytes(64, 64, 10)?,
+        2 * 1024 * 1024,
+    )
+    .map_err(|err| anyhow::anyhow!(err.message()))?;
+    let version = Uuid::new_v4();
+    let late = storage::persist_avatar_metadata(
+        pool,
+        user_id,
+        version,
+        Uuid::new_v4(),
+        &format!("avatars/{}/{version}", stored.public_id),
+        &processed,
+        AvatarLifecycleTiming::default(),
+    )
+    .await;
+    assert!(matches!(
+        late,
+        Err(storage::PersistAvatarError::ImagesDisabled)
+    ));
+
+    let profile = fetch("/v1/me/public-profile".to_owned()).await?;
+    let profile: MePublicProfileResponse =
+        serde_json::from_slice(&to_bytes(profile.into_body(), 64 * 1024).await?)?;
+    assert_eq!(profile.user_images, UserImagesState::Off);
+    assert_eq!(
+        profile.avatar_version.as_deref(),
+        Some(&*stored.avatar_version)
+    );
+    let prefix = format!("avatars/{}/{}", stored.public_id, stored.avatar_version);
+    assert_all_variants_exist(rustfs, bucket, &prefix, true).await?;
+
+    switch_images(pool, operator, true).await?;
+    assert_all_variants_served_with_etag(app, &stored.public_id).await?;
+    assert_eq!(
+        fetch("/v1/me/avatar".to_owned()).await?.status(),
+        StatusCode::OK
+    );
+    Ok(())
+}
+
 /// Real PostgreSQL + `RustFS` end-to-end lifecycle:
 /// upload, fetch all 4 resized PNG variants, ETag/304, invalid-credential isolation,
 /// replacement + worker S3 cleanup, active protection, explicit deletion,
@@ -764,6 +867,16 @@ async fn rustfs_full_avatar_lifecycle_privacy_replacement_and_cascade_cleanup() 
         get_status(&app, &format!("/a/{}/avatar?s=128", first.public_id)).await?,
         StatusCode::OK
     );
+
+    assert_switch_stops_and_restores_images(
+        &pool,
+        &app,
+        &rustfs,
+        &bucket,
+        (alice_id, &alice_cookie),
+        &first,
+    )
+    .await?;
 
     assert_stored_avatar_stays_on_its_dedicated_host(
         &pool,

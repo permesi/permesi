@@ -4,8 +4,9 @@
 
 use crate::{
     app_lib::{
-        AppError, get_json_with_credentials, get_optional_json_with_credentials, get_public_json,
-        post_empty_with_credentials, post_json_with_headers, post_json_with_headers_response,
+        AppError, api::put_json_with_credentials, get_json_with_credentials,
+        get_optional_json_with_credentials, get_public_json, post_empty_with_credentials,
+        post_json_with_headers, post_json_with_headers_response,
         post_json_with_headers_with_credentials, post_json_with_headers_with_credentials_response,
     },
     features::auth::types::{
@@ -18,8 +19,8 @@ use crate::{
         OpaqueSignupStartRequest, OpaqueSignupStartResponse, PasskeyLoginFinishRequest,
         PasskeyLoginStartRequest, PasskeyLoginStartResponse, PasswordResetFinishRequest,
         PasswordResetRequest, PasswordResetStartRequest, PasswordResetStartResponse,
-        RecoveryCodesResponse, ResendVerificationRequest, UserSession, VerifyEmailRequest,
-        WebauthnAuthenticateFinishRequest, WebauthnAuthenticateStartResponse,
+        RecoveryCodesResponse, ResendVerificationRequest, UserImagesSwitch, UserSession,
+        VerifyEmailRequest, WebauthnAuthenticateFinishRequest, WebauthnAuthenticateStartResponse,
         WebauthnRegisterFinishRequest, WebauthnRegisterStartResponse,
     },
 };
@@ -299,6 +300,18 @@ pub async fn admin_status() -> Result<AdminStatusResponse, AppError> {
 /// credential; the server authorizes it from the elevation recorded for that session.
 pub async fn admin_infra() -> Result<AdminInfraResponse, AppError> {
     get_json_with_credentials("/v1/auth/admin/infra").await
+}
+
+/// Reads the platform-wide user image switch; the server requires an elevated operator.
+pub async fn admin_user_images() -> Result<UserImagesSwitch, AppError> {
+    get_json_with_credentials("/v1/auth/admin/user-images").await
+}
+
+/// Turns user images on or off for everyone; the server requires an elevated operator.
+pub async fn admin_set_user_images(
+    request: &UserImagesSwitch,
+) -> Result<UserImagesSwitch, AppError> {
+    put_json_with_credentials("/v1/auth/admin/user-images", request).await
 }
 
 /// Attempts to bootstrap the first platform operator.

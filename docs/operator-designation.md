@@ -10,9 +10,9 @@ Permesi replicas; an admin elevation is not required and adds nothing to them.
 The console shows the requester, reason and request time for pending approvals,
 and lets the actor choose a fixed audit reason; it does not accept free-form
 incident text.
-Admin elevation, the OpenBao step-up that opens the infrastructure status route, is
-recorded in PostgreSQL against the exact session. Every replica reads the same record,
-and it is deleted with the session.
+Admin elevation, the OpenBao step-up that opens the infrastructure status and the
+user image switch, is recorded in PostgreSQL against the exact session. Every replica
+reads the same record, and it is deleted with the session.
 
 `POST /v1/users/{id}/operator/request-enable` records a pending request with a
 fixed audit reason; it grants no authority. A different enabled operator approves
@@ -47,6 +47,8 @@ call and never stored. On success Permesi writes one row for that session in
 `platform_operator_elevations` and returns only its expiry. `GET /v1/auth/admin/infra`
 is then authorized by the session cookie and that row: `401` without a live full
 session of an active account, `403` while the session holds no current elevation.
+The [user image switch](public-identity.md#turning-all-user-images-off) needs the same
+elevation, rechecked under the identity and session locks when it changes.
 
 The elevation lasts no longer than `--platform-admin-ttl-seconds` (1 to 46800, default
 43200), the remaining life of the OpenBao token, or the session. The OpenBao bound is

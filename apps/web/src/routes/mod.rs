@@ -4,6 +4,7 @@
 mod admin;
 mod admin_claim;
 mod admin_tenants;
+mod admin_user_images;
 mod dashboard;
 mod health;
 mod login;

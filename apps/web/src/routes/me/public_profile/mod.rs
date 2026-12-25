@@ -23,7 +23,7 @@ use crate::{
             client,
             types::{
                 FieldVisibility, MePublicProfileResponse, MePublicProfileUpdateRequest,
-                PublicProfileLink, PublicProfileVisibility,
+                PublicProfileLink, PublicProfileVisibility, UserImagesState,
             },
         },
     },
@@ -294,6 +294,7 @@ fn PublicProfileWorkspace(
                     has_avatar=has_avatar
                     avatar_version=avatar_version
                     saved_avatar_public=saved_avatar_public
+                    images_on=saved.user_images == UserImagesState::On
                     on_avatar_updated=on_avatar_updated
                 />
 

@@ -36,11 +36,12 @@ pub(super) fn AvatarEditorSection(
     has_avatar: RwSignal<bool>,
     avatar_version: RwSignal<Option<String>>,
     saved_avatar_public: RwSignal<bool>,
+    images_on: bool,
     on_avatar_updated: Callback<AvatarUpdate>,
 ) -> impl IntoView {
     let auth = use_auth();
     let current_preview_url = Signal::derive(move || {
-        has_avatar.get().then(|| {
+        (images_on && has_avatar.get()).then(|| {
             let ver = avatar_version.get();
             client::owner_avatar_preview_url(ver.as_deref())
         })
@@ -99,8 +100,9 @@ pub(super) fn AvatarEditorSection(
             aria-labelledby="avatar-heading"
             class="min-w-0 rounded-lg border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800 space-y-5"
         >
-            <AvatarSectionHeader has_avatar saved_avatar_public />
+            <AvatarSectionHeader has_avatar saved_avatar_public images_on />
             <AvatarCurrentRow
+                images_on
                 current_preview_url
                 has_avatar
                 on_file_change=Callback::new(on_file_change)
@@ -151,6 +153,7 @@ pub(super) fn AvatarEditorSection(
 fn AvatarSectionHeader(
     has_avatar: RwSignal<bool>,
     saved_avatar_public: RwSignal<bool>,
+    images_on: bool,
 ) -> impl IntoView {
     view! {
         <div class="space-y-1">
@@ -169,12 +172,16 @@ fn AvatarSectionHeader(
             <p class="text-xs text-gray-500 dark:text-gray-400">
                 "Upload a square photo to use across Permesi and any app that embeds your Permesi avatar URL. EXIF metadata is removed automatically."
             </p>
+            {(!images_on).then(|| view! {
+                <Alert kind=AlertKind::Info message="Photos are turned off on this server right now. A photo you uploaded earlier is kept and returns when they are turned on again.".to_owned() />
+            })}
         </div>
     }
 }
 
 #[component]
 fn AvatarCurrentRow(
+    images_on: bool,
     current_preview_url: Signal<Option<String>>,
     has_avatar: RwSignal<bool>,
     on_file_change: Callback<leptos::ev::Event>,
@@ -199,7 +206,7 @@ fn AvatarCurrentRow(
                 }.into_any(),
             }}
             <div class="flex flex-wrap items-center gap-3">
-                <label
+                {images_on.then(|| view! { <label
                     for="avatar-file-input"
                     class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 focus-within:ring-2 focus-within:ring-blue-500 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-700"
                 >
@@ -212,7 +219,7 @@ fn AvatarCurrentRow(
                         class="sr-only"
                         on:change=move |ev| on_file_change.run(ev)
                     />
-                </label>
+                </label> })}
                 {move || has_avatar.get().then(|| view! {
                     <button
                         type="button"

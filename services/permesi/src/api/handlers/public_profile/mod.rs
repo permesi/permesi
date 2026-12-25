@@ -13,6 +13,7 @@
 
 pub mod delivery;
 pub(crate) mod storage;
+pub(crate) mod switch;
 #[cfg(test)]
 mod tests;
 
@@ -116,6 +117,16 @@ pub enum PublicProfileState {
     Initialized,
 }
 
+/// Whether an operator currently allows user-uploaded images on this platform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UserImagesState {
+    /// Images are served and can be uploaded.
+    On,
+    /// Stored images are kept, but none is served and none can be uploaded.
+    Off,
+}
+
 /// Authenticated user's full editable public identity configuration (`GET`/`PUT /v1/me/public-profile`).
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct MePublicProfileResponse {
@@ -125,6 +136,7 @@ pub struct MePublicProfileResponse {
     pub profile_public: bool,
     pub avatar_public: bool,
     pub has_avatar: bool,
+    pub user_images: UserImagesState,
     pub avatar_version: Option<String>,
     pub display_name: Option<String>,
     pub headline: Option<String>,
@@ -379,7 +391,7 @@ pub async fn check_username_available(
         (status = 401, description = "Missing or invalid session cookie."),
         (status = 413, description = "Avatar payload exceeds size limit."),
         (status = 429, description = "Avatar processing concurrency limit reached."),
-        (status = 503, description = "Avatar storage backend unavailable."),
+        (status = 503, description = "Avatar storage backend unavailable, or user images are turned off (`user_images_disabled`)."),
     ),
     tag = "public-identity"
 )]
@@ -405,6 +417,12 @@ pub async fn upload_my_avatar(
         return avatar_storage_unavailable_response(
             "Avatar uploads are disabled because the configured object storage bucket has versioning enabled.",
         );
+    }
+
+    match switch::user_images_enabled(&*pool).await {
+        Ok(true) => {}
+        Ok(false) => return user_images_disabled_response(),
+        Err(err) => return db_error_response(&err, "read the user image switch"),
     }
 
     let processed = match decode_uploaded_avatar(body, config.avatar_max_upload_bytes).await {
@@ -476,6 +494,9 @@ pub async fn upload_my_avatar(
             return avatar_storage_unavailable_response(
                 "Avatar upload timed out before completing. Please try again.",
             );
+        }
+        Err(storage::PersistAvatarError::ImagesDisabled) => {
+            return user_images_disabled_response();
         }
         Err(storage::PersistAvatarError::UserInactive) => {
             return StatusCode::UNAUTHORIZED.into_response();
@@ -937,7 +958,7 @@ async fn transition_username(
 pub(crate) async fn verify_schema(pool: &PgPool) -> anyhow::Result<()> {
     verify_no_legacy_avatar_schema(pool).await?;
 
-    let required: [(&str, &[&str], &[&str]); 4] = [
+    let required: [(&str, &[&str], &[&str]); 5] = [
         ("user_public_profiles", &["SELECT", "INSERT", "UPDATE"], &[]),
         (
             "username_reservations",
@@ -959,6 +980,11 @@ pub(crate) async fn verify_schema(pool: &PgPool) -> anyhow::Result<()> {
                 "claim_expires_at",
                 "attempts",
             ],
+        ),
+        (
+            "user_image_switch_events",
+            &["SELECT", "INSERT"],
+            &["actor_id", "enabled"],
         ),
     ];
     let mut missing_tables = Vec::new();
@@ -1104,11 +1130,23 @@ async fn verify_table_schema(
 }
 
 pub(super) fn avatar_storage_unavailable_response(message: &str) -> Response {
+    avatar_refusal("avatar_storage_unavailable", message)
+}
+
+/// Answers an upload or owner preview while an operator has user images turned off.
+pub(super) fn user_images_disabled_response() -> Response {
+    avatar_refusal(
+        "user_images_disabled",
+        "User images are temporarily turned off.",
+    )
+}
+
+fn avatar_refusal(code: &str, message: &str) -> Response {
     no_store_json(
         StatusCode::SERVICE_UNAVAILABLE,
         serde_json::json!({
             "error": {
-                "code": "avatar_storage_unavailable",
+                "code": code,
                 "message": message
             }
         }),
@@ -1183,7 +1221,8 @@ async fn fetch_my_profile(
                  ELSE to_char(p.username_changed_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
             END AS username_changed_at,
             to_char(COALESCE(p.updated_at, u.updated_at) AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at,
-            a.avatar_version::text AS avatar_version
+            a.avatar_version::text AS avatar_version,
+            user_images_enabled() AS user_images_enabled
         FROM users u
         LEFT JOIN user_public_profiles p ON p.user_id = u.id
         LEFT JOIN user_avatars a ON a.user_id = u.id
@@ -1229,6 +1268,11 @@ async fn fetch_my_profile(
         profile_public: row.get("profile_public"),
         avatar_public: row.get("avatar_public"),
         has_avatar: avatar_version.is_some(),
+        user_images: if row.get("user_images_enabled") {
+            UserImagesState::On
+        } else {
+            UserImagesState::Off
+        },
         avatar_version,
         display_name: row.get("display_name"),
         headline: row.get("headline"),

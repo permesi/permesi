@@ -28,6 +28,7 @@ const grantId='44444444-4444-4444-8444-444444444444';
 const profileId='a4ce5e44-b738-48dd-8c2e-0eb930aa0c8b';
 const publicId='b5df6f55-c849-49ee-9d3f-1fc041bb1d9c';
 let failNextPublicProfileGet=false;
+let userImagesOn=true,userImagesStatus=200;const userImageChanges=[];
 let publicProfile={
  state:'uninitialized',
  public_id:null,
@@ -132,6 +133,11 @@ const server=http.createServer(async(req,res)=>{
   }
   if(p==='/v1/auth/admin/status')return send(200,{bootstrap_open:false,operator:sessionIsOperator,cooldown_seconds:0});
   if(p==='/v1/auth/admin/infra'&&req.method==='GET'){infraAuthorization.push(req.headers.authorization??null);return infraStatus===200?send(200,{database:{status:'ok',pool_size:5,active_connections:1,idle_connections:4,permesi_size_bytes:1024},openbao:{status:'ok',version:'fixture',sealed:false},platform:{operator_count:1,recent_attempts_count:null}}):send(infraStatus,'');}
+  if(p==='/v1/auth/admin/user-images'){
+   if(userImagesStatus!==200)return send(userImagesStatus);
+   if(req.method==='PUT'){userImageChanges.push(input);userImagesOn=input.enabled;}
+   return send(200,{enabled:userImagesOn});
+  }
   if(p==='/v1/auth/admin/elevate'&&req.method==='POST'){assert(sessionIsOperator);return send(200,{expires_at:new Date(Date.now()+600000).toISOString()});}
   if(p==='/v1/users')return send(200,[{id:profileId,email:'profile@example.test',display_name:'Fixture profile'}]);
   if(p===`/v1/users/${profileId}`)return send(200,{id:profileId,email:'profile@example.test',display_name:null,locale:'en-US',role:null,created_at:time,updated_at:time,last_login_at:lastLogin,login_tracking_complete:loginTrackingComplete});
@@ -149,7 +155,7 @@ const server=http.createServer(async(req,res)=>{
   if(p===`/v1/me/oauth/grants/${grantId}`&&req.method==='DELETE'){savedGrants=[];return send(204);}
   if(p==='/v1/me/public-profile'&&req.method==='GET'){
    if(failNextPublicProfileGet){failNextPublicProfileGet=false;return send(500,{error:{code:'internal_error',message:'Internal server error.'}});}
-   return send(200,{...publicProfile,display_name:profileDisplayName,urls:buildPublicUrls(reqOrigin)});
+   return send(200,{...publicProfile,user_images:userImagesOn?'on':'off',display_name:profileDisplayName,urls:buildPublicUrls(reqOrigin)});
   }
   if(p==='/v1/me/public-profile'&&req.method==='PUT'){
    if(input.expected_version!==undefined&&input.expected_version!==publicProfile.profile_version){
@@ -1056,6 +1062,28 @@ try {
  assert(await evaluate(`document.querySelector('a[href="/console/users/${profileId}"]')!==null`),'Owners link to user inspection');
  assert.equal(await evaluate("document.querySelectorAll('article a button').length"),0);
  await captureMetadata('admin-orgs-metadata');
+ {
+  // The platform-wide image switch: off asks first, on does not, and an unread state is never shown as on.
+  const card="document.querySelector('#user-images')";const cardText=text=>`${card}?.innerText.includes(${JSON.stringify(text)})`;
+  await click('Admin Overview');await wait(cardText('Turn off user images'));
+  await click('Turn off user images');await wait("document.querySelector('#user-images-off-dialog').open");
+  assert.deepEqual(userImageChanges,[],'Opening the question changes nothing');
+  await click('Turn off for everyone');await wait(cardText('Turn on user images'));
+  assert.deepEqual(userImageChanges,[{enabled:false}]);
+  assert(!await evaluate("document.querySelector('#user-images-off-dialog').open"));
+  const before=publicProfile;publicProfile={...before,state:'initialized',public_id:publicId,has_avatar:true};
+  await goto('/account/public');await wait("document.body.innerText.includes('Photos are turned off on this server right now')");
+  assert(await evaluate("document.querySelector('#avatar-file-input')===null&&document.querySelector('img[src*=\"/v1/me/avatar\"]')===null"),'No upload and no owner image while off');
+  assert(await evaluate("[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Remove avatar')"),'Removing a kept photo still works');
+  await goto('/console/admin/claim');await stepUp();await click('Admin Overview');
+  await wait(cardText('Turn on user images'));await click('Turn on user images');await wait(cardText('Turn off user images'));
+  assert.deepEqual(userImageChanges,[{enabled:false},{enabled:true}]);
+  await goto('/account/public');await wait("document.querySelector('#avatar-file-input')!==null&&document.querySelector('img[src*=\"/v1/me/avatar\"]')!==null");
+  publicProfile=before;
+  await goto('/console/admin/claim');await stepUp();userImagesStatus=503;await click('Admin Overview');await wait(cardText('Unavailable'));
+  assert.equal(await evaluate(`${card}.querySelectorAll('button[class*="border-gray-300"]').length&&[...${card}.querySelectorAll('button')].some(e=>e.textContent.includes('user images')&&e.getClientRects().length)`),false,'No control without a known state');
+  userImagesStatus=200;
+ }
  // Chromium asks on unload only after real input, so these edits use the keyboard.
  const typeEdit=async()=>{await evaluate("document.querySelector('#profile-display-name').focus()");for(const type of ['keyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key:'x',code:'KeyX',text:type==='keyDown'?'x':undefined,windowsVirtualKeyCode:88});};
  const openProfile=async path=>{await goto(path);await wait(`location.pathname+location.search===${JSON.stringify(path)} && document.body.innerText.includes('Basic info')`);await click('Edit');await wait("document.querySelector('#profile-display-name')");await evaluate('window.leaveQuestions=0;window.confirm=()=>{window.leaveQuestions+=1;return true;}');};

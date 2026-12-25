@@ -7,7 +7,9 @@ use crate::{
     },
     features::me::{
         client,
-        types::{MePublicProfileResponse, PublicProfileLink, PublicProfileVisibility},
+        types::{
+            MePublicProfileResponse, PublicProfileLink, PublicProfileVisibility, UserImagesState,
+        },
     },
     routes::oauth::common::LINK,
 };
@@ -30,8 +32,9 @@ pub(super) fn PublicProfilePreview(
     visibility: RwSignal<PublicProfileVisibility>,
 ) -> impl IntoView {
     let display_name = StoredValue::new(saved.display_name.clone());
+    let images_on = saved.user_images == UserImagesState::On;
     let avatar_src = Signal::derive(move || {
-        has_avatar.get().then(|| {
+        (images_on && has_avatar.get()).then(|| {
             let ver = avatar_version.get();
             client::owner_avatar_preview_url(ver.as_deref())
         })
@@ -101,7 +104,7 @@ fn LiveCardPreview(
                 } else {
                     shown_handle.clone()
                 };
-                let show_img = vis.avatar.is_public() && avatar_public.get() && has_avatar.get();
+                let show_img = vis.avatar.is_public() && avatar_public.get() && has_avatar.get() && avatar_src.get().is_some();
                 let h = headline.get().trim().to_owned();
                 let b = bio.get().trim().to_owned();
                 let loc = location.get().trim().to_owned();

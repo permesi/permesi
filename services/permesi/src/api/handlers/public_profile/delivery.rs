@@ -311,6 +311,7 @@ fn expected_size_column(row: &sqlx::postgres::PgRow, size: u16) -> Option<usize>
     usize::try_from(raw).ok()
 }
 
+/// Finds a published image, or nothing while user images are turned off platform-wide.
 async fn load_public_avatar_record(
     pool: &PgPool,
     lookup: &AvatarLookup,
@@ -324,7 +325,7 @@ async fn load_public_avatar_record(
                  FROM user_public_profiles p
                  JOIN users u ON u.id = p.user_id AND u.status = 'active'
                  JOIN user_avatars a ON a.user_id = p.user_id
-                 WHERE p.username = $1 AND p.avatar_public = TRUE
+                 WHERE p.username = $1 AND p.avatar_public = TRUE AND user_images_enabled()
                  LIMIT 1",
             )
             .bind(username)
@@ -338,7 +339,7 @@ async fn load_public_avatar_record(
                  FROM user_public_profiles p
                  JOIN users u ON u.id = p.user_id AND u.status = 'active'
                  JOIN user_avatars a ON a.user_id = p.user_id
-                 WHERE p.public_id = $1 AND p.avatar_public = TRUE
+                 WHERE p.public_id = $1 AND p.avatar_public = TRUE AND user_images_enabled()
                  LIMIT 1",
             )
             .bind(public_id)
@@ -451,7 +452,7 @@ fn transient_avatar_unavailable() -> Response {
         (status = 200, description = "Owner's uploaded PNG avatar (256px)."),
         (status = 401, description = "Missing or invalid session cookie."),
         (status = 404, description = "No avatar uploaded."),
-        (status = 503, description = "Public identity storage is unavailable."),
+        (status = 503, description = "Public identity storage is unavailable, or user images are turned off (`user_images_disabled`)."),
     ),
     tag = "public-identity"
 )]
@@ -468,6 +469,11 @@ pub async fn get_my_avatar(
     let Some(s3) = config.avatar_store.s3() else {
         return super::avatar_storage_unavailable_response("Avatar storage is not configured.");
     };
+    match super::switch::user_images_enabled(&*pool).await {
+        Ok(true) => {}
+        Ok(false) => return super::user_images_disabled_response(),
+        Err(err) => return super::db_error_response(&err, "read the user image switch"),
+    }
     let size: u16 = 256;
     let load_owner = || async {
         sqlx::query(

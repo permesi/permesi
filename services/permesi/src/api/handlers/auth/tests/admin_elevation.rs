@@ -24,14 +24,14 @@ const ELEVATE: &str = "/v1/auth/admin/elevate";
 const INFRA: &str = "/v1/auth/admin/infra";
 const DEFAULT_TTL: i64 = 43_200;
 
-struct Fixture {
-    db: TestDb,
+pub(super) struct Fixture {
+    pub(super) db: TestDb,
     openbao: MockServer,
 }
 
 impl Fixture {
     /// A skipped database would leave every security assertion below unexercised.
-    async fn new() -> Result<Self> {
+    pub(super) async fn new() -> Result<Self> {
         let db = TestDb::new()
             .await?
             .context("Elevation regressions require PostgreSQL; a skip is not coverage")?;
@@ -42,11 +42,11 @@ impl Fixture {
     }
 
     /// Makes OpenBao report an operator token with `ttl` seconds left, after `delay`.
-    async fn openbao_token(&self, ttl: i64, delay: Duration) {
+    pub(super) async fn openbao_token(&self, ttl: i64, delay: Duration) {
         stub_openbao(&self.openbao, ttl, delay).await;
     }
 
-    fn replica(&self, ttl: i64) -> Result<Router> {
+    pub(super) fn replica(&self, ttl: i64) -> Result<Router> {
         replica(&self.db.pool, &self.openbao, ttl)
     }
 }
@@ -109,7 +109,7 @@ fn replica_with_deadline(
     ))
 }
 
-async fn user(pool: &PgPool) -> Result<Uuid> {
+pub(super) async fn user(pool: &PgPool) -> Result<Uuid> {
     Ok(sqlx::query_scalar(
         "INSERT INTO users(email,opaque_registration_record,status) VALUES($1,$2,'active') RETURNING id",
     )
@@ -120,7 +120,7 @@ async fn user(pool: &PgPool) -> Result<Uuid> {
 }
 
 /// An enabled operator and the cookie of one full session.
-async fn operator(pool: &PgPool) -> Result<(Uuid, String)> {
+pub(super) async fn operator(pool: &PgPool) -> Result<(Uuid, String)> {
     let user = user(pool).await?;
     sqlx::query("INSERT INTO platform_operators(user_id) VALUES($1)")
         .bind(user)
@@ -129,7 +129,7 @@ async fn operator(pool: &PgPool) -> Result<(Uuid, String)> {
     Ok((user, storage::insert_session(pool, user, 3600).await?))
 }
 
-async fn send(router: &Router, request: Request<Body>) -> Result<(StatusCode, Value)> {
+pub(super) async fn send(router: &Router, request: Request<Body>) -> Result<(StatusCode, Value)> {
     let response = router.clone().oneshot(request).await?;
     let status = response.status();
     assert_eq!(
@@ -144,7 +144,7 @@ async fn send(router: &Router, request: Request<Body>) -> Result<(StatusCode, Va
     Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
 }
 
-async fn elevate(router: &Router, cookie: &str) -> Result<(StatusCode, Value)> {
+pub(super) async fn elevate(router: &Router, cookie: &str) -> Result<(StatusCode, Value)> {
     send(
         router,
         Request::builder()
@@ -167,7 +167,7 @@ async fn infra(router: &Router, cookie: Option<&str>) -> Result<StatusCode> {
     Ok(send(router, request.body(Body::empty())?).await?.0)
 }
 
-async fn logout(router: &Router, cookie: &str) -> Result<StatusCode> {
+pub(super) async fn logout(router: &Router, cookie: &str) -> Result<StatusCode> {
     Ok(router
         .clone()
         .oneshot(
@@ -931,8 +931,21 @@ async fn runtime_role_can_record_and_replace_a_grant_but_not_move_or_delete_one(
     assert_eq!(elevate(&router, &kept).await?.0, StatusCode::OK);
     assert_eq!(infra(&router, Some(&cookie)).await?, StatusCode::OK);
     assert_eq!(grants(&owner).await?, 2);
+    // The user image switch: the runtime role appends and reads events, nothing more.
+    let switch = |enabled: bool| {
+        Request::builder()
+            .method("PUT")
+            .uri("/v1/auth/admin/user-images")
+            .header(COOKIE, format!("permesi_session={cookie}"))
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"enabled": enabled}).to_string()))
+    };
+    assert_eq!(send(&router, switch(false)?).await?.0, StatusCode::OK);
+    assert_eq!(send(&router, switch(true)?).await?.0, StatusCode::OK);
 
     for forbidden in [
+        "DELETE FROM user_image_switch_events",
+        "UPDATE user_image_switch_events SET enabled=TRUE",
         "DELETE FROM platform_operator_elevations",
         "UPDATE platform_operator_elevations SET session_id=session_id",
     ] {

@@ -295,12 +295,15 @@ async fn database_size_bytes(pool: &PgPool, name: &str) -> Option<i64> {
     .ok()?
 }
 
-/// Authorizes an infrastructure read from the session cookie alone: a full session of an
+/// Authorizes an elevated operator read from the session cookie alone: a full session of an
 /// active account that holds a current elevation. A missing, limited or dead session is
 /// `401`; a live session without a usable elevation is `403`. The decision is made by
 /// `admin_elevation::authorize` from server data, and a failed lookup refuses the read
 /// with `503`.
-async fn require_elevation(headers: &HeaderMap, pool: &PgPool) -> Result<(), StatusCode> {
+pub(super) async fn require_elevation(
+    headers: &HeaderMap,
+    pool: &PgPool,
+) -> Result<(), StatusCode> {
     let token = extract_session_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
     if SessionKind::from_token(&token) != SessionKind::Full {
         return Err(StatusCode::UNAUTHORIZED);

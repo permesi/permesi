@@ -69,6 +69,10 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
         .routes(routes!(auth::admin::admin_infra))
         .routes(routes!(auth::admin::admin_bootstrap))
         .routes(routes!(auth::admin::admin_elevate))
+        .routes(routes!(
+            auth::admin_user_images::get_user_images,
+            auth::admin_user_images::set_user_images
+        ))
         .routes(routes!(me::get_me))
         .routes(routes!(me::patch_me))
         .routes(routes!(me::list_sessions))

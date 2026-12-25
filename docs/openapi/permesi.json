@@ -2132,6 +2132,147 @@
         ]
       }
     },
+    "/v1/auth/admin/user-images": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Reads whether user images are on. Requires a live operator elevation.",
+        "operationId": "get_user_images",
+        "responses": {
+          "200": {
+            "description": "Current state of the switch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserImagesSwitch"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Turns user images on or off for the whole platform. Requires a live operator elevation.",
+        "description": "Off stops serving stored images and refuses uploads on every replica from the next\nrequest; stored images are kept and return when it is turned on again.",
+        "operationId": "set_user_images",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserImagesSwitch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The switch is in the requested state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserImagesSwitch"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable. The change was not made unless only the commit's acknowledgement was lost.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/auth/logout": {
       "post": {
         "tags": [
@@ -4001,7 +4142,7 @@
             }
           },
           "503": {
-            "description": "Public identity storage is unavailable.",
+            "description": "Public identity storage is unavailable, or user images are turned off (`user_images_disabled`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4090,7 +4231,7 @@
             }
           },
           "503": {
-            "description": "Avatar storage backend unavailable.",
+            "description": "Avatar storage backend unavailable, or user images are turned off (`user_images_disabled`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -10548,6 +10689,7 @@
           "profile_public",
           "avatar_public",
           "has_avatar",
+          "user_images",
           "links",
           "visibility",
           "profile_version",
@@ -10625,6 +10767,9 @@
                 "type": "null"
               }
             ]
+          },
+          "user_images": {
+            "$ref": "#/components/schemas/UserImagesState"
           },
           "username": {
             "type": [
@@ -12035,6 +12180,27 @@
             "type": "string"
           }
         }
+      },
+      "UserImagesState": {
+        "type": "string",
+        "description": "Whether an operator currently allows user-uploaded images on this platform.",
+        "enum": [
+          "on",
+          "off"
+        ]
+      },
+      "UserImagesSwitch": {
+        "type": "object",
+        "description": "State of the switch: `false` stops serving and accepting user images.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "UserInfo": {
         "type": "object",

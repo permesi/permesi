@@ -34,7 +34,12 @@ BEGIN
         OR NOT has_table_privilege('permesi_runtime','platform_operator_audit_log','INSERT')
         OR has_table_privilege('permesi_runtime','platform_operator_audit_log','UPDATE')
         OR has_table_privilege('permesi_runtime','platform_operator_audit_log','DELETE')
-        OR has_column_privilege('permesi_runtime','platform_operators','user_id','UPDATE')) THEN
+        OR has_column_privilege('permesi_runtime','platform_operators','user_id','UPDATE')
+        OR NOT has_table_privilege('permesi_runtime','user_image_switch_events','SELECT')
+        OR NOT has_table_privilege('permesi_runtime','user_image_switch_events','INSERT')
+        OR has_table_privilege('permesi_runtime','user_image_switch_events','UPDATE')
+        OR has_table_privilege('permesi_runtime','user_image_switch_events','DELETE')
+        OR NOT has_function_privilege('permesi_runtime','user_images_enabled()','EXECUTE')) THEN
         RAISE EXCEPTION 'invalid runtime containment audit/operator lock privileges';
     END IF;
 END $$;

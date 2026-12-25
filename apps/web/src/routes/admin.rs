@@ -69,6 +69,8 @@ pub fn AdminPage() -> impl IntoView {
                 }}
             </Suspense>
 
+            <super::admin_user_images::UserImagesCard />
+
             <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mt-8">
                 <A href={paths::USERS} {..} class="cursor-pointer min-w-0 p-6 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 hover:border-gray-400 dark:hover:border-gray-500 focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors">
                     <div class="flex items-start gap-3">
