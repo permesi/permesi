@@ -317,7 +317,10 @@ pub(crate) fn spawn_avatar_cleanup_worker(
         if let AvatarStore::S3(s3) = config.avatar_store.as_ref() {
             tokio::select! {
                 () = cancel.cancelled() => return,
-                () = probe_bucket_versioning(&config, s3) => {}
+                () = async {
+                    probe_bucket_access(s3).await;
+                    probe_bucket_versioning(&config, s3).await;
+                } => {}
             }
         }
         let mut interval = tokio::time::interval(CLEANUP_INTERVAL);
@@ -333,6 +336,19 @@ pub(crate) fn spawn_avatar_cleanup_worker(
             }
         }
     }))
+}
+
+/// Reports credentials the bucket refuses, which would otherwise surface only as failed
+/// uploads. It never stops the service: login must not depend on image storage.
+async fn probe_bucket_access(s3: &S3AvatarClient) {
+    match s3.check_access().await {
+        Ok(()) => debug!("Avatar S3 bucket accepted the configured credentials"),
+        Err(err @ S3AvatarError::Operational { .. }) => error!(
+            error = %err,
+            "Avatar S3 bucket refused a signed request; avatar uploads and stored images will fail until the bucket settings or credentials are corrected"
+        ),
+        Err(err) => warn!(error = %err, "Could not verify access to the avatar S3 bucket"),
+    }
 }
 
 async fn probe_bucket_versioning(config: &PublicIdentityConfig, s3: &S3AvatarClient) {

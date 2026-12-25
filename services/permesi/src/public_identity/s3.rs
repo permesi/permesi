@@ -207,6 +207,19 @@ impl S3AvatarClient {
         Ok(config.status)
     }
 
+    /// Signs one read of an object that cannot exist, to learn whether the bucket accepts the
+    /// configured credentials. Every upload and image read needs the same permission.
+    ///
+    /// # Errors
+    /// Returns a sanitized [`S3AvatarError`] when the bucket refuses the request or is unreachable.
+    pub async fn check_access(&self) -> std::result::Result<(), S3AvatarError> {
+        let key = format!("avatars/{}/{}/64.png", uuid::Uuid::nil(), uuid::Uuid::nil());
+        match self.get_png(&key, None).await {
+            Ok(_) | Err(S3AvatarError::MissingObject) => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Configured per-request timeout.
     #[must_use]
     pub const fn request_timeout(&self) -> Duration {
@@ -468,6 +481,32 @@ fn classify_get_error(err: &S3mError) -> S3AvatarError {
     classify_operational_error(err)
 }
 
+/// Maps the upstream error code to a fixed label: the raw value is text the endpoint chose.
+fn known_error_code(code: Option<&str>) -> &'static str {
+    const KNOWN: [&str; 14] = [
+        "AccessDenied",
+        "ExpiredToken",
+        "InternalError",
+        "InvalidAccessKeyId",
+        "InvalidArgument",
+        "InvalidRequest",
+        "NoSuchBucket",
+        "NoSuchKey",
+        "NotImplemented",
+        "RequestTimeTooSkewed",
+        "ServiceUnavailable",
+        "SignatureDoesNotMatch",
+        "SlowDown",
+        "Unauthorized",
+    ];
+    code.map_or("http_error", |code| {
+        KNOWN
+            .into_iter()
+            .find(|known| *known == code)
+            .unwrap_or("unrecognized")
+    })
+}
+
 fn classify_operational_error(err: &S3mError) -> S3AvatarError {
     match err {
         S3mError::ResponseTimeout { .. } => S3AvatarError::Timeout,
@@ -480,7 +519,7 @@ fn classify_operational_error(err: &S3mError) -> S3AvatarError {
             }
         }
         S3mError::Api(api) => {
-            let code = api.code.as_deref().unwrap_or("http_error");
+            let code = known_error_code(api.code.as_deref());
             let status_or_kind = format!("status={}, code={code}", api.status);
             // Only explicit 4xx rejections (excluding 408 timeout, 412 precondition, and 429
             // throttling) prove an upload was not applied; 5xx, 3xx, and unexpected statuses
@@ -789,6 +828,36 @@ mod tests {
             client.bucket_versioning_status().await?,
             Some(VersioningStatus::Enabled)
         );
+        Ok(())
+    }
+
+    /// A refused key pair is told apart from an outage, without repeating upstream text.
+    #[tokio::test]
+    async fn check_access_reports_refused_credentials_with_fixed_labels() -> Result<()> {
+        let server = MockServer::start().await;
+        let client = S3AvatarClient::new(&test_config(&server.uri(), "permesi-avatars", true))?;
+        for (status, code, expected) in [
+            (404, "NoSuchKey", None),
+            (403, "InvalidAccessKeyId", Some("code=InvalidAccessKeyId")),
+            (403, "echoed-access-key", Some("code=unrecognized")),
+        ] {
+            let _mock = Mock::given(method("GET"))
+                .and(header_exists("authorization"))
+                .respond_with(ResponseTemplate::new(status).set_body_string(format!(
+                    "<Error><Code>{code}</Code><Message>echoed-access-key</Message></Error>"
+                )))
+                .mount_as_scoped(&server)
+                .await;
+            match (client.check_access().await, expected) {
+                (Ok(()), None) => {}
+                (Err(err @ S3AvatarError::Operational { .. }), Some(label)) => {
+                    let printed = format!("{err} {err:?}");
+                    assert!(printed.contains(label), "{printed}");
+                    assert!(!printed.contains("echoed"), "{printed}");
+                }
+                (result, _) => return Err(anyhow!("{status} {code}: {result:?}")),
+            }
+        }
         Ok(())
     }
 }

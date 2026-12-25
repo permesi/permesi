@@ -112,6 +112,20 @@ impl Refusals<'_> {
         self.check(self.valid(), "invalid email key ring size")
             .await?;
         fixture.restore_secrets().await?;
+        // Asking for bucket keys from OpenBao without a readable record must not start.
+        let bucket = self
+            .valid()
+            .tweak(Tweak::Set(
+                "--avatar-s3-endpoint",
+                "https://s3.permesi.test".into(),
+            ))
+            .tweak(Tweak::Set("--avatar-s3-bucket", "avatars".into()))
+            .tweak(Tweak::Set(
+                "--avatar-s3-credential-source",
+                "openbao".into(),
+            ));
+        self.check(bucket, "OpenBao avatar S3 credential read failed")
+            .await?;
         fixture.remove_secret("config").await?;
         self.check(self.valid(), "bao kv read failed").await?;
         fixture.restore_secrets().await?;

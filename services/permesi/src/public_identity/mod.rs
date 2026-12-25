@@ -207,6 +207,8 @@ impl PublicIdentityConfig {
             ..AvatarLifecycleTiming::default()
         };
         self.avatar_store = Arc::new(AvatarStore::S3(Box::new(client)));
+        // The flag describes one bucket, so a new client starts with its own.
+        self.bucket_versioning_blocked = Arc::new(AtomicBool::new(false));
         self.pending_s3 = None;
         Ok(self)
     }
@@ -219,6 +221,7 @@ impl PublicIdentityConfig {
     /// Returns an error if any other bucket setting is invalid.
     pub fn with_pending_s3(mut self, s3_config: s3::S3Config) -> Result<Self> {
         s3_config.validate_settings()?;
+        self.avatar_store = Arc::new(AvatarStore::Disabled);
         self.pending_s3 = Some(s3_config);
         Ok(self)
     }

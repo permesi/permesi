@@ -362,6 +362,12 @@ mod tests {
                 false,
             ),
             (ResponseTemplate::new(404), false),
+            (
+                ResponseTemplate::new(403).set_body_json(json!({
+                    "data": {"data": {"access_key_id": "fixture-id", "secret_access_key": "fixture-key"}}
+                })),
+                false,
+            ),
             (record(json!("fixture-id"), json!(null)), false),
             (record(json!(" "), json!("fixture-key")), false),
             (record(json!("fixture-id"), json!("fixture-key\n")), false),
@@ -401,7 +407,11 @@ mod tests {
         let server = MockServer::start().await;
         let mut globals = create_global_args(&server.uri());
         globals.set_token(SecretString::from("fixture-workload-token".to_owned()));
-        let pending = PublicIdentityConfig::for_tests().with_pending_s3(S3Config {
+        let origin = crate::public_identity::avatar_origin::AvatarOrigin::parse(
+            "https://avatars.example.com",
+        )?;
+        let identity = PublicIdentityConfig::for_tests().with_avatar_origin(origin.clone())?;
+        let pending = identity.with_pending_s3(S3Config {
             endpoint: "https://s3.example.com".to_owned(),
             bucket: "avatars".to_owned(),
             region: "auto".to_owned(),
@@ -430,6 +440,7 @@ mod tests {
             .load_avatar_credentials(&globals, "secret/permesi")
             .await?;
         assert!(matches!(*ready.avatar_store, AvatarStore::S3(_)));
+        assert_eq!(ready.avatar_origin(), Some(&origin));
         let printed = format!("{ready:?}");
         assert!(printed.contains("credentials_pending: false") && !printed.contains("fixture-"));
 
