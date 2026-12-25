@@ -103,7 +103,13 @@ passwords and WebAuthn credentials remain usable.
 
 ## Database work per authenticated request
 
-Measured on 25 December 2026 at commit `709067d`, by calling the real router with a
+A full session is read from the database on every request, so a logout, suspension or
+removed role takes effect on the next one. Its activity time, `last_seen_at`, is written
+at most once a minute per session, so the session list can be up to a minute behind. No
+access decision reads it; an idle timeout built on it would have to allow for that minute.
+
+The numbers below led to that limit. They were measured on 25 December 2026 at commit
+`709067d`, when every request still wrote `last_seen_at`, by calling the real router with a
 full operator session on a warm pool of 10 connections. Checkouts were counted by the
 pool, statements by the `sqlx` query log. One lookup of column types per connection and
 type is left out, because it happens once per connection and not per request.
@@ -118,9 +124,10 @@ type is left out, because it happens once per connection and not per request.
 | `PATCH /v1/me` | 4 | 4 | 3 checkouts, 3 statements |
 | `POST /v1/orgs` | 4 | 11 and a commit | 3 checkouts, 3 statements |
 
-Every one of them writes: the session lookup is followed by an `UPDATE` of
-`user_sessions.last_seen_at`, which commits on its own. For every read above it is the
-only write. The third statement loads the operator flag and the role. The pool also checks
+Every one of them wrote: the session lookup was followed by an `UPDATE` of
+`user_sessions.last_seen_at`, which committed on its own. For every read above it was the
+only write. Now a request within the same minute skips it, which is one checkout and one
+statement less than shown. The third statement loads the operator flag and the role. The pool also checks
 each connection with a ping when it is checked out (`test_before_acquire`), so every
 checkout costs one more round trip than the statements shown.
 
@@ -131,17 +138,17 @@ and do not read them as capacity.
 
 | `last_seen_at` | Clients sharing one session | Each client its own session |
 | --- | --- | --- |
-| Written on every request (current) | 2,930 and 2,930 requests/s | 3,910 and 3,750 requests/s |
+| Written on every request (before) | 2,930 and 2,930 requests/s | 3,910 and 3,750 requests/s |
 | Written at most once a minute | 4,970 and 4,020 requests/s | 4,930 and 4,570 requests/s |
 | Never written | 4,900 and 4,420 requests/s | 4,970 and 4,230 requests/s |
 
-Sharing one session is slower because the updates of its row wait for each other, which
-is what the console does when a page loads several things at once.
+Sharing one session was slower because the updates of its row waited for each other, which
+is what the console did when a page loads several things at once.
 
-**What this justifies:** write `last_seen_at` at most once a minute. That was 22 to 26%
-more requests per second with separate sessions and 37 to 70% more with a shared one,
-about the same as not writing it at all. The session list would then show the last
-activity up to a minute late. No access decision reads the column.
+**What this justified:** writing `last_seen_at` at most once a minute gave 22 to 26% more
+requests per second with separate sessions and 37 to 70% more with a shared one, about
+the same as not writing it at all. The measured version still ran the `UPDATE` and let it
+match nothing; the current code does not run it.
 
 **What it does not justify yet:** loading the session, the activity write and the
 permissions in one statement would remove two of the four checkouts, but its effect was not measured. Do

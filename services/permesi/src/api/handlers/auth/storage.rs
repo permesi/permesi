@@ -319,6 +319,9 @@ pub(super) async fn insert_session_on(
     Err(anyhow!("failed to generate unique session token"))
 }
 
+/// Finds the unexpired full session of an active account. This decision reads the database
+/// every time, so a logout or suspension applies to the next request. Only the activity
+/// time, which no decision uses, is written at most once a minute per session.
 pub(super) async fn lookup_full_session(
     pool: &PgPool,
     token_hash: &[u8],
@@ -329,7 +332,9 @@ pub(super) async fn lookup_full_session(
                users.id,
                users.email,
                EXTRACT(EPOCH FROM user_sessions.created_at)::bigint AS created_at_unix,
-               EXTRACT(EPOCH FROM user_sessions.auth_time)::bigint AS auth_time_unix
+               EXTRACT(EPOCH FROM user_sessions.auth_time)::bigint AS auth_time_unix,
+               (user_sessions.last_seen_at IS NULL
+                OR user_sessions.last_seen_at < NOW() - INTERVAL '1 minute') AS activity_due
         FROM user_sessions
         JOIN users ON users.id = user_sessions.user_id
         WHERE user_sessions.session_hash = $1
@@ -350,15 +355,28 @@ pub(super) async fn lookup_full_session(
         .await
         .context("failed to lookup session")?;
 
-    if row.is_none() {
+    let Some(row) = row else {
         return Ok(None);
+    };
+    let record = SessionRecord {
+        session_id: row.get("session_id"),
+        user_id: row.get("id"),
+        email: row.get("email"),
+        created_at_unix: row.get("created_at_unix"),
+        auth_time_unix: Some(row.get("auth_time_unix")),
+        kind: SessionKind::Full,
+    };
+    if !row.get::<bool, _>("activity_due") {
+        return Ok(Some(record));
     }
 
-    // Record activity for audit/visibility without extending the session TTL.
+    // Record activity for visibility without extending the session TTL. The condition is
+    // repeated so that of several requests arriving together only the first one writes.
     let query = r"
         UPDATE user_sessions
         SET last_seen_at = NOW()
         WHERE session_hash = $1
+          AND (last_seen_at IS NULL OR last_seen_at < NOW() - INTERVAL '1 minute')
     ";
     let span = tracing::info_span!(
         "db.query",
@@ -373,14 +391,7 @@ pub(super) async fn lookup_full_session(
         .await
         .context("failed to update session last_seen_at")?;
 
-    Ok(row.map(|row| SessionRecord {
-        session_id: row.get("session_id"),
-        user_id: row.get("id"),
-        email: row.get("email"),
-        created_at_unix: row.get("created_at_unix"),
-        auth_time_unix: Some(row.get("auth_time_unix")),
-        kind: SessionKind::Full,
-    }))
+    Ok(Some(record))
 }
 
 /// Create a random hash-only session using a pool connection.

@@ -286,6 +286,62 @@ async fn elevation_recorded_by_one_replica_authorizes_the_status_route_on_anothe
 
 /// The elevation used to be a bearer token that kept working after logout. It now
 /// belongs to the session that stepped up and to no other, and ends with it.
+/// The activity time is written at most once a minute, while the session itself is still
+/// checked on every request.
+#[tokio::test]
+async fn session_activity_is_recorded_once_a_minute_and_logout_stays_immediate() -> Result<()> {
+    let f = Fixture::new().await?;
+    let pool = &f.db.pool;
+    let router = f.replica(3600)?;
+    let (_, cookie) = operator(pool).await?;
+    let get = async || {
+        let request = Request::builder()
+            .uri("/v1/me")
+            .header(COOKIE, format!("permesi_session={cookie}"))
+            .body(Body::empty())?;
+        anyhow::Ok(router.clone().oneshot(request).await?.status())
+    };
+    // Seconds since the recorded activity, and the row version, which any write changes.
+    let activity = async || {
+        sqlx::query_as::<_, (Option<f64>, String)>(
+            "SELECT EXTRACT(EPOCH FROM clock_timestamp()-last_seen_at)::float8, xmin::text
+             FROM user_sessions",
+        )
+        .fetch_one(pool)
+        .await
+    };
+    let age = async |seconds: f64| {
+        sqlx::query(
+            "UPDATE user_sessions SET created_at=NOW()-INTERVAL '1 hour',
+                 last_seen_at=NOW()-$1*INTERVAL '1 second'",
+        )
+        .bind(seconds)
+        .execute(pool)
+        .await
+    };
+
+    assert_eq!(activity().await?.0, None);
+    assert_eq!(get().await?, StatusCode::OK);
+    assert!(activity().await?.0.is_some(), "the first request counts");
+
+    age(30.0).await?;
+    let before = activity().await?.1;
+    assert_eq!(get().await?, StatusCode::OK);
+    assert_eq!(
+        activity().await?.1,
+        before,
+        "a recent activity is not rewritten"
+    );
+
+    age(61.0).await?;
+    assert_eq!(get().await?, StatusCode::OK);
+    assert!(activity().await?.0.is_some_and(|seconds| seconds < 30.0));
+
+    assert_eq!(logout(&router, &cookie).await?, StatusCode::NO_CONTENT);
+    assert_eq!(get().await?, StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
 #[tokio::test]
 async fn elevation_belongs_to_one_session_and_ends_at_logout() -> Result<()> {
     let f = Fixture::new().await?;
