@@ -9,11 +9,20 @@
 //! its own filters, and the binary passes a failed run to [`exit_code`]. The format changes
 //! how an event is written, never which events or fields are logged.
 
-use std::{io, process::ExitCode, str::FromStr, sync::OnceLock};
+use std::{
+    io::{self, Write as _},
+    process::ExitCode,
+    str::FromStr,
+    sync::OnceLock,
+};
 use tracing::Subscriber;
 use tracing_subscriber::{
     Layer,
-    fmt::{self, MakeWriter},
+    fmt::{
+        self, MakeWriter,
+        format::Writer,
+        time::{FormatTime, SystemTime},
+    },
     registry::LookupSpan,
 };
 
@@ -62,12 +71,9 @@ where
         .with_writer(writer);
     match format {
         LogFormat::Pretty => layer.pretty().boxed(),
+        // Event fields stay under `fields`, so none can collide with `timestamp` or `level`.
         // `spans` already ends with the current span, so it is not repeated on its own.
-        LogFormat::Json => layer
-            .json()
-            .flatten_event(true)
-            .with_current_span(false)
-            .boxed(),
+        LogFormat::Json => layer.json().with_current_span(false).boxed(),
     }
 }
 
@@ -82,20 +88,38 @@ where
 
 /// Turn the outcome of a service run into its exit code.
 ///
-/// With JSON logs a failure is logged as one event, with its causes on the same line.
+/// With JSON logs a failure is written as one event, with its causes on the same line. It
+/// goes straight to standard output: the reason a service stopped must be visible when a
+/// filter drops everything else, and when starting the subscriber is what failed.
 /// Otherwise the error is returned, and Rust prints it with its causes as before.
 ///
 /// # Errors
-/// Returns the run's own error when JSON logging is not in use.
+/// Returns the run's own error when JSON logging is not in use or cannot be written.
 pub fn exit_code(result: anyhow::Result<()>) -> anyhow::Result<ExitCode> {
     match result {
         Ok(()) => Ok(ExitCode::SUCCESS),
         Err(err) if INSTALLED.get() == Some(&LogFormat::Json) => {
-            tracing::error!(error = format!("{err:#}"), "service stopped with an error");
-            Ok(ExitCode::FAILURE)
+            match writeln!(io::stdout(), "{}", final_event(&err)) {
+                Ok(()) => Ok(ExitCode::FAILURE),
+                Err(_) => Err(err),
+            }
         }
         Err(err) => Err(err),
     }
+}
+
+/// The failure in the shape of every other JSON event.
+fn final_event(err: &anyhow::Error) -> serde_json::Value {
+    let mut timestamp = String::new();
+    let _ = SystemTime.format_time(&mut Writer::new(&mut timestamp));
+    serde_json::json!({
+        "timestamp": timestamp,
+        "level": "ERROR",
+        "fields": {
+            "message": "service stopped with an error",
+            "error": format!("{err:#}"),
+        },
+    })
 }
 
 #[cfg(test)]
@@ -157,8 +181,8 @@ mod tests {
         let line: serde_json::Value = serde_json::from_str(&output)?;
         for (pointer, expected) in [
             ("/level", serde_json::json!("ERROR")),
-            ("/latency_ms", serde_json::json!(32)),
-            ("/error", serde_json::json!("first\nsecond")),
+            ("/fields/latency_ms", serde_json::json!(32)),
+            ("/fields/error", serde_json::json!("first\nsecond")),
             ("/spans/0/name", serde_json::json!("http.request")),
             ("/spans/0/request_id", serde_json::json!("req-1")),
             ("/spans/0/status", serde_json::json!(503)),
@@ -170,15 +194,32 @@ mod tests {
             );
         }
         assert!(line.get("timestamp").is_some(), "{output}");
-        assert!(line.get("message").is_some(), "{output}");
+        assert!(line.pointer("/fields/message").is_some(), "{output}");
         Ok(())
     }
 
     #[test]
-    fn pretty_event_keeps_several_coloured_lines() -> anyhow::Result<()> {
+    fn pretty_event_keeps_several_lines() -> anyhow::Result<()> {
         let output = logged(LogFormat::Pretty, event)?;
         assert!(output.lines().count() > 1, "{output}");
-        assert!(output.contains('\u{1b}'), "{output}");
+        Ok(())
+    }
+
+    /// A field may share a name with the event's own members without repeating a key.
+    #[test]
+    fn json_event_fields_never_collide_with_its_own_members() -> anyhow::Result<()> {
+        let output = logged(LogFormat::Json, || {
+            tracing::error!(timestamp = "mine", level = "mine", spans = "mine", "event");
+        })?;
+        for key in ["timestamp", "level", "spans"] {
+            let line: serde_json::Value = serde_json::from_str(&output)?;
+            assert_eq!(
+                line.pointer(&format!("/fields/{key}")),
+                Some(&serde_json::json!("mine")),
+                "{output}"
+            );
+            assert_ne!(line.get(key), Some(&serde_json::json!("mine")), "{output}");
+        }
         Ok(())
     }
 

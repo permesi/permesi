@@ -67,7 +67,7 @@ fn opt_out_variables_are_read_by_value_not_by_presence() {
 
 /// Runs the real binary with a configuration it refuses after logging has started. The
 /// two opt-outs log their notices first, so a run has both ordinary events and a failure.
-fn refused_run(log_format: Option<&str>) -> std::io::Result<Output> {
+fn refused_run(log_format: Option<&str>, environment: &[(&str, &str)]) -> std::io::Result<Output> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permesi"));
     command.env_clear().args([
         "--tls-pem-bundle",
@@ -91,6 +91,7 @@ fn refused_run(log_format: Option<&str>) -> std::io::Result<Output> {
         "--smtp-tls",
         "implicit",
     ]);
+    command.envs(environment.iter().copied());
     if let Some(format) = log_format {
         command.env("PERMESI_LOG_FORMAT", format);
     }
@@ -101,7 +102,7 @@ fn refused_run(log_format: Option<&str>) -> std::io::Result<Output> {
 /// that stops the service. Neither format may repeat a credential.
 #[test]
 fn json_log_format_covers_startup_and_the_final_error() -> anyhow::Result<()> {
-    let json = refused_run(Some("json"))?;
+    let json = refused_run(Some("json"), &[])?;
     let lines = String::from_utf8(json.stdout)?;
     let events = lines
         .lines()
@@ -110,13 +111,15 @@ fn json_log_format_covers_startup_and_the_final_error() -> anyhow::Result<()> {
     assert_eq!(json.status.code(), Some(1), "{lines}");
     assert!(json.stderr.is_empty(), "{lines}");
     assert!(events.len() > 1, "{lines}");
-    let last = events.last().and_then(|event| event.get("message"));
+    let last = events
+        .last()
+        .and_then(|event| event.pointer("/fields/message"));
     assert_eq!(
         last,
         Some(&serde_json::json!("service stopped with an error"))
     );
 
-    let pretty = refused_run(None)?;
+    let pretty = refused_run(None, &[])?;
     assert_eq!(pretty.status.code(), Some(1));
     let printed = String::from_utf8(pretty.stderr)?;
     assert!(printed.starts_with("Error: "), "{printed}");
@@ -126,9 +129,36 @@ fn json_log_format_covers_startup_and_the_final_error() -> anyhow::Result<()> {
         assert!(!output.contains("role-secret"), "{output}");
     }
 
-    let unknown = refused_run(Some("text"))?;
+    let unknown = refused_run(Some("text"), &[])?;
     assert_eq!(unknown.status.code(), Some(2));
     let printed = String::from_utf8(unknown.stderr)?;
     assert!(printed.contains("pretty, json"), "{printed}");
+    Ok(())
+}
+
+/// The reason a service stopped is written even when the filter drops every event, and
+/// when setting up trace export fails before anything can be logged.
+#[test]
+fn json_log_format_always_reports_the_final_error() -> anyhow::Result<()> {
+    let mut environments = vec![vec![("RUST_LOG", "off")]];
+    if cfg!(feature = "telemetry") {
+        environments.push(vec![
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1"),
+            ("OTEL_EXPORTER_OTLP_HEADERS", "sample-bin=not-base64!"),
+        ]);
+    }
+    for environment in environments {
+        let output = refused_run(Some("json"), &environment)?;
+        assert_eq!(output.status.code(), Some(1), "{environment:?}");
+        let printed = String::from_utf8(output.stdout)?;
+        assert_eq!(printed.lines().count(), 1, "{environment:?}: {printed}");
+        let event: serde_json::Value = serde_json::from_str(&printed)?;
+        assert_eq!(event.get("level"), Some(&serde_json::json!("ERROR")));
+        assert!(
+            event.get("timestamp").is_some_and(|value| value != ""),
+            "{printed}"
+        );
+        assert!(event.pointer("/fields/error").is_some(), "{printed}");
+    }
     Ok(())
 }

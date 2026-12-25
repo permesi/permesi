@@ -1,6 +1,7 @@
 //! TLS delivery through the real PostgreSQL outbox worker.
 use super::*;
 use tracing::instrument::WithSubscriber as _;
+use tracing_subscriber::layer::SubscriberExt as _;
 
 /// Pauses real SMTP after DATA so the test probes database locks during active network work.
 async fn smtp_peer_with_gate(
@@ -70,12 +71,17 @@ async fn smtp_tls_delivery_sends_verification_without_database_lock() -> Result<
     // Keep two dispatchers alive so tracing computes global callsite interest from
     // every registered dispatcher, even on a different test thread.
     let _other_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let json_sink = sink.clone();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
         .with_ansi(false)
         .with_max_level(tracing::Level::TRACE)
         .with_writer(move || sink.clone())
-        .finish();
+        .finish()
+        .with(service_utils::logging::fmt_layer(
+            service_utils::logging::LogFormat::Json,
+            move || json_sink.clone(),
+        ));
     let batch = Batch {
         pool: &pool,
         delivery: &delivery,
@@ -107,11 +113,15 @@ async fn smtp_tls_delivery_sends_verification_without_database_lock() -> Result<
             .clone(),
     )?;
     assert!(logs.contains("email delivery attempt"));
+    assert!(
+        logs.contains(r#""fields":{"#),
+        "JSON output is captured too"
+    );
     for secret in [
         "recipient@example.test",
         "private-test-capability",
         "verify_url",
-        "payload_json=",
+        "payload_json",
     ] {
         assert!(!logs.contains(secret));
     }

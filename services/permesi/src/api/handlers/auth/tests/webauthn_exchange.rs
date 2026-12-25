@@ -31,6 +31,7 @@ impl std::io::Write for TraceSink {
 #[tokio::test]
 async fn webauthn_outcome_tracing_excludes_protocol_state_and_subjects() -> Result<()> {
     use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt as _;
     let Some(db) = TestDb::new().await? else {
         return Ok(());
     };
@@ -44,12 +45,17 @@ async fn webauthn_outcome_tracing_excludes_protocol_state_and_subjects() -> Resu
     )?;
     let output = Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = TraceSink(output.clone());
+    let json_sink = sink.clone();
     let subscriber = Arc::new(
         tracing_subscriber::fmt()
             .without_time()
             .with_ansi(false)
             .with_writer(move || sink.clone())
-            .finish(),
+            .finish()
+            .with(service_utils::logging::fmt_layer(
+                service_utils::logging::LogFormat::Json,
+                move || json_sink.clone(),
+            )),
     );
     let binding = || Binding {
         purpose: Purpose::PasskeyLogin,
@@ -98,6 +104,7 @@ async fn webauthn_outcome_tracing_excludes_protocol_state_and_subjects() -> Resu
     let logs = std::str::from_utf8(&bytes)?;
     for value in [
         "authentication exchange outcome",
+        r#""fields":{"#,
         "elapsed_ms",
         "success",
         "invalid",
