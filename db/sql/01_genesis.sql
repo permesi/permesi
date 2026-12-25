@@ -25,8 +25,9 @@ CREATE TABLE IF NOT EXISTS tokens (
 -- retention to whatever remains here.
 CREATE TABLE IF NOT EXISTS tokens_default PARTITION OF tokens DEFAULT;
 
-CREATE INDEX IF NOT EXISTS idx_tokens_country ON tokens(country);
-CREATE INDEX IF NOT EXISTS idx_tokens_ip ON tokens(ip_address);
+-- No query filters receipts by country or address: inserts only append, and retention
+-- goes by created_at. Earlier versions indexed both; dropping them frees that space.
+DROP INDEX IF EXISTS idx_tokens_country, idx_tokens_ip;
 
 -- Optional: schedule partition maintenance if pg_cron is available.
 \ir partitioning.sql
