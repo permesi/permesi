@@ -16,8 +16,9 @@ use axum::{
     extract::{Request, State},
     http::{
         HeaderMap, StatusCode,
-        header::{CACHE_CONTROL, PRAGMA, WWW_AUTHENTICATE},
+        header::{CACHE_CONTROL, CONTENT_TYPE, PRAGMA, WWW_AUTHENTICATE},
     },
+    middleware::Next,
     response::{IntoResponse as _, Response},
 };
 use serde::Serialize;
@@ -213,6 +214,22 @@ fn failure(error: TokenError, supplied_auth: bool) -> Response {
         );
     }
     no_cache(response)
+}
+
+/// Answers `/token` and `/revoke` in the OAuth error format when the server-wide request
+/// deadline cut the handler off. That deadline's bare `503` would otherwise become the API
+/// envelope, whose `error` member is an object and not the string RFC 6749 requires.
+pub(crate) async fn deadline_response(request: Request, next: Next) -> Response {
+    let oauth = matches!(request.uri().path(), "/token" | "/revoke");
+    let response = next.run(request).await;
+    // The handlers' own errors already have a body type.
+    if oauth
+        && response.status() == StatusCode::SERVICE_UNAVAILABLE
+        && !response.headers().contains_key(CONTENT_TYPE)
+    {
+        return failure(TokenError::Unavailable, false);
+    }
+    response
 }
 
 /// Applies to the complete token router, including method and extractor failures.

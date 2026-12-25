@@ -450,9 +450,15 @@ fn serve_routes(
     cors: Option<CorsLayer>,
 ) -> Router {
     // The request deadline sits inside the envelope, so its `503` is a JSON error too.
-    let mut routes = with_response_policy(http.bound_requests(routes.route_layer(
-        axum::middleware::from_fn_with_state(state.clone(), limit_public_work),
-    )));
+    let bounded = http
+        .bound_requests(routes.route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            limit_public_work,
+        )))
+        .layer(axum::middleware::from_fn(
+            handlers::token::deadline_response,
+        ));
+    let mut routes = with_response_policy(bounded);
     // Error responses get the JSON envelope inside CORS, so browsers can read them.
     if let Some(cors) = cors {
         routes = routes.layer(cors);
@@ -1332,5 +1338,74 @@ mod tests {
     fn frontend_origins_rejects_invalid_url() {
         let urls = vec!["not-a-url".to_string()];
         assert!(super::frontend_origins(&urls).is_err());
+    }
+
+    /// Request body of a client that never finishes sending it.
+    struct Stalled;
+
+    impl axum::body::HttpBody for Stalled {
+        type Data = axum::body::Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<std::result::Result<hyper::body::Frame<Self::Data>, Self::Error>>>
+        {
+            std::task::Poll::Pending
+        }
+    }
+
+    /// When the outer request deadline wins, OAuth clients still get the RFC 6749 error
+    /// string, not the API envelope, whose `error` member is an object.
+    #[tokio::test]
+    async fn oauth_endpoints_keep_their_error_format_when_the_request_deadline_expires()
+    -> anyhow::Result<()> {
+        let pool =
+            sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://127.0.0.1:1/permesi")?;
+        let second = std::time::Duration::from_secs(1);
+        let limits = service_utils::http_limits::HttpLimits::new(second, second, second)?;
+        let mut state = super::AppState::for_tests(pool)?;
+        std::sync::Arc::get_mut(&mut state.oauth)
+            .ok_or_else(|| anyhow::anyhow!("OAuth state is shared"))?
+            .config
+            .issuer = Some("https://auth.example.com".to_owned());
+        let app = super::build_router(&state, limits)?;
+        for path in ["/token", "/revoke"] {
+            let request = axum::http::Request::post(path)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::new(Stalled))?;
+            let started = std::time::Instant::now();
+            let response = tower::ServiceExt::oneshot(app.clone(), request).await?;
+            assert!(
+                started.elapsed() >= second,
+                "{path} must reach the deadline"
+            );
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::SERVICE_UNAVAILABLE
+            );
+            for (name, value) in [
+                ("cache-control", "no-store"),
+                ("pragma", "no-cache"),
+                ("content-type", "application/json"),
+            ] {
+                assert_eq!(
+                    response
+                        .headers()
+                        .get(name)
+                        .map(axum::http::HeaderValue::as_bytes),
+                    Some(value.as_bytes()),
+                    "{path} {name}"
+                );
+            }
+            let body = axum::body::to_bytes(response.into_body(), 4096).await?;
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body)?,
+                serde_json::json!({"error": "temporarily_unavailable"}),
+                "{path}"
+            );
+        }
+        Ok(())
     }
 }
