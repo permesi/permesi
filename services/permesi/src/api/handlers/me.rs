@@ -20,8 +20,9 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::auth::{
-    AuthState,
+    AuthState, activity,
     authority_guard::{AuthorityGuard, Policy},
+    extract_client_ip,
     mfa::{self, MfaState},
     principal::require_auth,
 };
@@ -248,7 +249,14 @@ pub async fn revoke_session(
         return StatusCode::BAD_REQUEST.into_response();
     };
 
-    match delete_session(&pool, principal.user_id, session_id).await {
+    match delete_session(
+        &pool,
+        principal.user_id,
+        session_id,
+        extract_client_ip(&headers).as_deref(),
+    )
+    .await
+    {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
         Err(err) => {
@@ -577,14 +585,19 @@ async fn delete_session(
     pool: &PgPool,
     user_id: Uuid,
     session_id: Uuid,
+    client_ip: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
     let query = "DELETE FROM user_sessions WHERE id = $1 AND user_id = $2";
     let result = sqlx::query(query)
         .bind(session_id)
         .bind(user_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
-    Ok(result.rows_affected() > 0)
+    let ended = result.rows_affected();
+    activity::sessions_ended(&mut tx, user_id, activity::Cause::User, ended, client_ip).await;
+    tx.commit().await?;
+    Ok(ended > 0)
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -23,7 +23,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::api::handlers::auth::{
-    AuthState,
+    AuthState, activity,
     authority_guard::{AuthorityGuard, FACTOR_RECENT_AUTH_SECONDS},
     principal::{Permission, require_auth},
 };
@@ -439,10 +439,15 @@ async fn retire_sessions(connection: &mut PgConnection, user: Uuid) -> Result<()
         "DELETE FROM opaque_exchanges WHERE user_id=$1",
         "DELETE FROM webauthn_exchanges WHERE user_id=$1",
     ] {
-        sqlx::query(query)
+        let ended = sqlx::query(query)
             .bind(user)
             .execute(&mut *connection)
-            .await?;
+            .await?
+            .rows_affected();
+        if query.starts_with("DELETE FROM user_sessions ") {
+            activity::sessions_ended(connection, user, activity::Cause::Operator, ended, None)
+                .await;
+        }
     }
     Ok(())
 }

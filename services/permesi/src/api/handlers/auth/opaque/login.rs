@@ -363,16 +363,20 @@ pub async fn opaque_login_finish(
 
             let (token, ttl_seconds) = match mfa_state {
                 MfaState::RequiredUnenrolled => {
-                    if sqlx::query("DELETE FROM user_sessions WHERE user_id=$1")
-                        .bind(user_id)
-                        .execute(&mut *tx)
-                        .await
-                        .is_err()
-                    {
+                    let Ok(ended) = mfa::storage::delete_full_sessions(&mut *tx, user_id).await
+                    else {
                         error!("OPAQUE login full-session revocation failed");
                         return (StatusCode::SERVICE_UNAVAILABLE, "Login failed".to_string())
                             .into_response();
-                    }
+                    };
+                    activity::sessions_ended(
+                        &mut tx,
+                        user_id,
+                        activity::Cause::System,
+                        ended,
+                        client_ip.as_deref(),
+                    )
+                    .await;
                     match insert_mfa_bootstrap_session_on(
                         &mut tx,
                         user_id,

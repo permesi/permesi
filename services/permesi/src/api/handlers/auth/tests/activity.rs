@@ -1,12 +1,15 @@
 //! Sign-in activity: completeness, bounds, retention and account deletion.
 
-use super::{TestDb, insert_active_user};
+use super::{TestDb, insert_active_user, insert_session};
 use crate::api::handlers::auth::{
     activity::{
         Attempt, Method, Retention, Unsuccessful, count_unsuccessful, password_proven,
         purge_expired, verify_schema,
     },
-    storage::insert_login_session_on,
+    hash_session_token,
+    storage::{
+        delete_full_session, insert_login_session_on, rotate_password_and_clear_sessions_on,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use sqlx::PgPool;
@@ -172,4 +175,63 @@ async fn retention_removes_only_expired_records_and_accounts_stay_deletable() ->
         .execute(&db.pool)
         .await?;
     assert_rows(&db.pool, &[]).await
+}
+
+async fn kinds(pool: &PgPool) -> Result<Vec<(String, String, Option<String>)>> {
+    Ok(sqlx::query_as(
+        "SELECT kind,method,host(ip_address) FROM sign_in_activity ORDER BY created_at",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
+#[tokio::test]
+async fn ending_a_session_is_recorded_once_and_never_blocked_by_its_record() -> Result<()> {
+    let db = TestDb::new().await?.context("requires PostgreSQL")?;
+    let user = insert_active_user(&db.pool, "ended@example.test").await?;
+    let first = hash_session_token(&insert_session(&db.pool, user).await?);
+    let second = hash_session_token(&insert_session(&db.pool, user).await?);
+    for _ in 0..2 {
+        // A repeated logout finds nothing to end.
+        delete_full_session(&db.pool, &first, Some("203.0.113.9")).await?;
+    }
+    let ended = |cause: &str, ip: Option<&str>| {
+        (
+            "session_ended".to_owned(),
+            cause.to_owned(),
+            ip.map(str::to_owned),
+        )
+    };
+    assert_eq!(
+        kinds(&db.pool).await?,
+        vec![ended("user", Some("203.0.113.9"))]
+    );
+    sqlx::query("ALTER TABLE sign_in_activity RENAME TO unavailable")
+        .execute(&db.pool)
+        .await?;
+    delete_full_session(&db.pool, &second, None).await?;
+    let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_sessions")
+        .fetch_one(&db.pool)
+        .await?;
+    assert_eq!(sessions, 0, "a missing record kept a session open");
+    Ok(())
+}
+
+#[tokio::test]
+async fn password_change_records_one_event_for_all_ended_sessions() -> Result<()> {
+    let db = TestDb::new().await?.context("requires PostgreSQL")?;
+    let user = insert_active_user(&db.pool, "changed@example.test").await?;
+    for _ in 0..3 {
+        insert_session(&db.pool, user).await?;
+    }
+    let mut tx = db.pool.begin().await?;
+    rotate_password_and_clear_sessions_on(&mut tx, user, b"record").await?;
+    tx.commit().await?;
+    let expected = (
+        "session_ended".to_owned(),
+        "password_change".to_owned(),
+        None,
+    );
+    assert_eq!(kinds(&db.pool).await?, vec![expected]);
+    Ok(())
 }

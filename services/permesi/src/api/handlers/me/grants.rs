@@ -18,7 +18,7 @@ use sqlx::PgPool;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::super::auth::principal::require_auth;
+use super::super::auth::{extract_client_ip, principal::require_auth};
 use crate::oauth::grant::{self, GRANT_PAGE_SIZE};
 
 #[derive(Debug, Default, Deserialize)]
@@ -182,7 +182,14 @@ pub async fn revoke_grant(
     let Ok(grant_id) = Uuid::parse_str(&grant_id) else {
         return no_store(StatusCode::BAD_REQUEST.into_response());
     };
-    let response = match grant::revoke_user_grant(&pool, principal.user_id, grant_id).await {
+    let response = match grant::revoke_user_grant(
+        &pool,
+        principal.user_id,
+        grant_id,
+        extract_client_ip(&headers).as_deref(),
+    )
+    .await
+    {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => {

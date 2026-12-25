@@ -1350,6 +1350,7 @@ mod tests {
         for flag in [
             "--username-quarantine-days",
             "--removed-avatar-retention-days",
+            "--activity-retention-days",
         ] {
             assert!(
                 command

@@ -21,6 +21,7 @@ use super::{
     claims::TokenResponse,
     request::{CodeRequest, RefreshRequest, RevocationRequest},
 };
+use crate::api::handlers::auth::activity;
 use crate::oauth::{
     authorization::{
         crypto::SecretValue,
@@ -242,8 +243,18 @@ async fn revoke(
     family: Uuid,
     reason: &str,
 ) -> Result<(), TokenError> {
-    sqlx::query("UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE id=$1 AND revoked_at IS NULL")
-        .bind(family).bind(reason).execute(&mut **tx).await?;
+    let revoked: Option<(Uuid, Uuid, Uuid)> = sqlx::query_as("UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE id=$1 AND revoked_at IS NULL RETURNING user_id,application_id,organization_id")
+        .bind(family).bind(reason).fetch_optional(&mut **tx).await?;
+    if let Some((user, id, organization)) = revoked {
+        let cause = if reason == "client" {
+            activity::Cause::Application
+        } else {
+            activity::Cause::System
+        };
+        // The caller is the application's server, so its address says nothing about the user.
+        let application = activity::Application { id, organization };
+        activity::app_access_revoked(tx, user, cause, Some(application), None).await;
+    }
     Ok(())
 }
 

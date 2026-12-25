@@ -6,7 +6,7 @@ use crate::api::{
         producer::{Capability, EnqueueReceipt, Slots, record_committed, retire_reset},
     },
     handlers::auth::{
-        AuthConfig, ResetWindow, operations,
+        AuthConfig, ResetWindow, activity, operations,
         registration::bounded,
         storage::rotate_password_and_clear_sessions_on,
         utils::{generate_verification_token, hash_verification_token},
@@ -78,6 +78,7 @@ pub(super) async fn finish(
     hash: &[u8],
     record: &[u8],
     config: &AuthConfig,
+    client_ip: Option<&str>,
 ) -> Result<bool> {
     let timeout = config.registration().timeout_ms;
     bounded(timeout, async {
@@ -118,6 +119,7 @@ pub(super) async fn finish(
         let cancelled = rotate_password_and_clear_sessions_on(&mut tx, user, record)
             .await?
             .context("reset identity unavailable")?;
+        activity::password_reset(&mut tx, user, client_ip).await;
         tx.commit().await?;
         config.record_cancelled(Purpose::PasswordReset, cancelled);
         Ok(true)

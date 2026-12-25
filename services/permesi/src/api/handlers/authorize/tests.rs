@@ -1969,3 +1969,42 @@ async fn oidc_metadata_does_not_charge_or_query_authentication_budgets() -> Resu
     );
     Ok(())
 }
+
+/// Every issued code has a sign-in record naming the application, and none without one.
+#[tokio::test]
+async fn authorize_records_each_app_sign_in_and_refuses_one_it_cannot_record() -> Result<()> {
+    let f = Fixture::new().await?;
+    let code = f.issue().await?;
+    // A session older than the request was reused; saved consent skips the page.
+    let reply = f.start(&[]).await?;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT s.method,s.user_id=c.user_id AND s.application_id=c.application_id
+                AND s.organization_id=c.organization_id
+         FROM sign_in_activity s, (SELECT DISTINCT user_id,application_id,organization_id
+            FROM oauth_authorization_codes) c
+         WHERE s.kind='app_sign_in' AND s.outcome='success'",
+    )
+    .fetch_all(&f.pool)
+    .await?;
+    assert_eq!(rows, vec![("existing_session".to_owned(), true); 2]);
+    let leaked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sign_in_activity s WHERE strpos(to_jsonb(s)::text,$1)>0)",
+    )
+    .bind(&code)
+    .fetch_one(&f.pool)
+    .await?;
+    ensure!(!leaked, "activity stored an authorization code");
+
+    let codes = "SELECT COUNT(*) FROM oauth_authorization_codes";
+    let before: i64 = sqlx::query_scalar(codes).fetch_one(&f.pool).await?;
+    sqlx::query("ALTER TABLE sign_in_activity RENAME TO unavailable")
+        .execute(&f.pool)
+        .await?;
+    let refused = f.start(&[]).await?;
+    let location = refused.location.unwrap_or_default();
+    ensure!(!location.contains("code="), "issued an unrecorded code");
+    let after: i64 = sqlx::query_scalar(codes).fetch_one(&f.pool).await?;
+    assert_eq!(after, before);
+    Ok(())
+}

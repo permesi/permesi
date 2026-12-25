@@ -804,10 +804,21 @@ pub async fn mfa_recovery(
     else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    if let Err(err) = storage::delete_full_sessions(guard.connection(), principal.user_id).await {
-        error!("Failed to revoke full sessions after recovery: {err}");
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
+    let ended = match storage::delete_full_sessions(guard.connection(), principal.user_id).await {
+        Ok(ended) => ended,
+        Err(err) => {
+            error!("Failed to revoke full sessions after recovery: {err}");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+    activity::sessions_ended(
+        guard.connection(),
+        principal.user_id,
+        activity::Cause::RecoveryCode,
+        ended,
+        client_ip.as_deref(),
+    )
+    .await;
     if let Err(err) =
         storage::delete_mfa_challenge_sessions(guard.connection(), principal.user_id).await
     {

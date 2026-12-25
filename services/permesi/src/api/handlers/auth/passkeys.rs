@@ -502,11 +502,20 @@ async fn create_session_token(
     }
     let (token, ttl) = match mfa_state {
         MfaState::RequiredUnenrolled => {
-            sqlx::query("DELETE FROM user_sessions WHERE user_id=$1")
+            let ended = sqlx::query("DELETE FROM user_sessions WHERE user_id=$1")
                 .bind(user_id)
                 .execute(&mut *connection)
                 .await
-                .map_err(|_| Box::new(login_storage_error()))?;
+                .map_err(|_| Box::new(login_storage_error()))?
+                .rows_affected();
+            activity::sessions_ended(
+                connection,
+                user_id,
+                activity::Cause::System,
+                ended,
+                client_ip,
+            )
+            .await;
             let ttl = auth_state.mfa().bootstrap_session_ttl_seconds();
             (
                 insert_mfa_bootstrap_session_on(connection, user_id, ttl).await,

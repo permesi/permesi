@@ -164,6 +164,13 @@ async fn refresh_public_rotation_preserves_family_scope_and_revokes_on_reuse() -
         .await?,
         login_before
     );
+    let recorded: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT method,application_id IS NOT NULL FROM sign_in_activity
+         WHERE kind='app_access_revoked'",
+    )
+    .fetch_all(&t.f.pool)
+    .await?;
+    assert_eq!(recorded, vec![("system".to_owned(), true)]);
     Ok(())
 }
 
@@ -195,6 +202,12 @@ async fn refresh_rejects_user_revoked_grant_across_replicas() -> Result<()> {
     let (status, body) = refresh(&b, t.f.client, token, None).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body, json!({"error":"invalid_grant"}));
+    let recorded: Vec<String> = sqlx::query_scalar(
+        "SELECT method FROM sign_in_activity WHERE kind='app_access_revoked' ORDER BY created_at",
+    )
+    .fetch_all(&t.f.pool)
+    .await?;
+    assert_eq!(recorded.first().map(String::as_str), Some("user"));
     Ok(())
 }
 

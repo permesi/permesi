@@ -682,12 +682,21 @@ pub(super) async fn rotate_password_and_clear_sessions_on(
         db.operation = "DELETE",
         db.statement = query
     );
-    sqlx::query(query)
+    let ended = sqlx::query(query)
         .bind(user_id)
         .execute(&mut *connection)
         .instrument(span)
         .await
-        .context("failed to delete user sessions")?;
+        .context("failed to delete user sessions")?
+        .rows_affected();
+    super::activity::sessions_ended(
+        &mut *connection,
+        user_id,
+        super::activity::Cause::PasswordChange,
+        ended,
+        None,
+    )
+    .await;
 
     for query in [
         "DELETE FROM user_mfa_bootstrap_sessions WHERE user_id=$1",
@@ -706,22 +715,32 @@ pub(super) async fn rotate_password_and_clear_sessions_on(
     Ok(Some(cancelled))
 }
 
-pub(super) async fn delete_full_session(pool: &PgPool, token_hash: &[u8]) -> Result<()> {
+/// Ends the presented session and records it when possible.
+pub(super) async fn delete_full_session(
+    pool: &PgPool,
+    token_hash: &[u8],
+    client_ip: Option<&str>,
+) -> Result<()> {
     // Logout is idempotent; it's fine if no rows are deleted.
-    let query = "DELETE FROM user_sessions WHERE session_hash = $1";
+    let query = "DELETE FROM user_sessions WHERE session_hash = $1 RETURNING user_id";
     let span = tracing::info_span!(
         "db.query",
         db.system = "postgresql",
         db.operation = "DELETE",
         db.statement = query
     );
-    sqlx::query(query)
+    let mut tx = pool.begin().await.context("failed to delete session")?;
+    let user: Option<Uuid> = sqlx::query_scalar(query)
         .bind(token_hash)
-        .execute(pool)
+        .fetch_optional(&mut *tx)
         .instrument(span)
         .await
         .context("failed to delete session")?;
-    Ok(())
+    if let Some(user) = user {
+        super::activity::sessions_ended(&mut tx, user, super::activity::Cause::User, 1, client_ip)
+            .await;
+    }
+    tx.commit().await.context("failed to delete session")
 }
 
 pub(super) async fn delete_mfa_bootstrap_session(pool: &PgPool, token_hash: &[u8]) -> Result<()> {

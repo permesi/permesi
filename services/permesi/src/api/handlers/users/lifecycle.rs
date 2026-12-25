@@ -21,7 +21,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::api::handlers::auth::{
-    AuthState,
+    AuthState, activity,
     authority_guard::AuthorityGuard,
     principal::{Permission, require_auth},
 };
@@ -265,10 +265,15 @@ async fn retire_authority(
         "DELETE FROM webauthn_exchanges WHERE user_id=$1",
         "DELETE FROM totp_credentials WHERE user_id=$1 AND confirmed_at IS NULL",
     ] {
-        sqlx::query(query)
+        let ended = sqlx::query(query)
             .bind(user)
             .execute(&mut *connection)
-            .await?;
+            .await?
+            .rows_affected();
+        if query.starts_with("DELETE FROM user_sessions ") {
+            activity::sessions_ended(connection, user, activity::Cause::Operator, ended, None)
+                .await;
+        }
     }
     let verification = crate::api::email::producer::retire_verification(connection, user).await?;
     Ok((verification, reset))

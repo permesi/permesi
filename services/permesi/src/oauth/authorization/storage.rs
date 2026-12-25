@@ -17,6 +17,7 @@ use super::{
     crypto::SecretValue,
     request::{AuthorizationInput, RequestedScope, ValidatedRequest},
 };
+use crate::api::handlers::auth::activity;
 use crate::oauth::{client::ClientType, config::OAuthConfig, redirect_uri::RedirectUri};
 
 /// Exact active ancestry resolved from PostgreSQL, never a browser-selected resource.
@@ -34,6 +35,8 @@ pub(crate) struct ClientContext {
 pub(crate) struct SessionBinding {
     pub user_id: Uuid,
     pub hash: Vec<u8>,
+    /// Trusted client address, only for the activity record.
+    pub client_ip: Option<String>,
 }
 
 /// Explicit user action; only Allow adds the exact request to saved consent.
@@ -302,24 +305,38 @@ impl AuthorizationService<'_> {
         } else {
             grant.ok_or_else(|| Error::protocol(ProtocolError::ConsentRequired))?
         };
-        self.issue_code(tx, request, session.user_id, grant_id, auth_time, redirect)
+        self.issue_code(tx, request, session, grant_id, auth_time, redirect)
             .await
     }
 
-    /// Completes the one-use request and inserts only a code hash in the same transaction.
+    /// Completes the one-use request and inserts only a code hash and the sign-in record in the
+    /// same transaction.
     async fn issue_code(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         request: &RequestRecord,
-        user_id: Uuid,
+        session: &SessionBinding,
         grant_id: Uuid,
         auth_time: Timestamp,
         redirect: &RedirectUri,
     ) -> Result<Outcome, Error> {
+        let user_id = session.user_id;
         let code = SecretValue::generate()?;
         sqlx::query("INSERT INTO oauth_authorization_codes (code_hash,request_id,grant_id,client_id,application_id,organization_id,user_id,redirect_uri,scope_ids,scope_names,code_challenge,nonce,issuer,audience,auth_time,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,statement_timestamp()+($16::bigint * INTERVAL '1 second'))")
             .bind(code.hash()).bind(request.id).bind(grant_id).bind(request.client_id).bind(request.application_id).bind(request.organization_id).bind(user_id).bind(&request.redirect).bind(&request.scope_ids).bind(&request.scope_names).bind(&request.challenge).bind(&request.nonce).bind(&self.config.issuer).bind(&self.config.audience).bind(auth_time).bind(self.config.code_ttl)
             .execute(&mut **tx).await?;
+        activity::app_signed_in(
+            tx,
+            user_id,
+            activity::Application {
+                id: request.application_id,
+                organization: request.organization_id,
+            },
+            request.id,
+            auth_time,
+            session.client_ip.as_deref(),
+        )
+        .await?;
         complete_request(tx, request.id).await?;
         Ok(Outcome::Redirect {
             redirect: redirect.clone(),

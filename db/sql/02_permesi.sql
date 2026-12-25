@@ -1672,8 +1672,11 @@ CREATE TABLE IF NOT EXISTS sign_in_activity (
     outcome TEXT NOT NULL CHECK (outcome IN
         ('success','failed','incomplete','second_factor_required')),
     method TEXT NOT NULL CHECK (method IN
-        ('password','passkey','totp','security_key','recovery_code','existing_session',
-         'email_link','user','operator','system')),
+        ('password','passkey','totp','security_key','recovery_code',
+         -- An app sign-in either reused an earlier session or followed a login made for it.
+         'existing_session','new_session','email_link',
+         -- Who or what ended a session or an application's access.
+         'user','operator','application','password_change','system')),
     user_id UUID REFERENCES users(id) ON DELETE CASCADE,
     organization_id UUID REFERENCES organizations(id) ON DELETE CASCADE,
     application_id UUID REFERENCES applications(id) ON DELETE CASCADE,

@@ -201,6 +201,13 @@ async fn captured_reset_rotates_password_without_granting_a_session_or_removing_
             .status(),
         StatusCode::UNAUTHORIZED
     );
+    let resets: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT method,user_id=$1 FROM sign_in_activity WHERE kind='password_reset'",
+    )
+    .bind(f.user)
+    .fetch_all(&f.db.pool)
+    .await?;
+    assert_eq!(resets, vec![("email_link".to_owned(), true)]);
     let old = proof(&f.router, EMAIL, &f.old, &f.zero, None)
         .await
         .err()

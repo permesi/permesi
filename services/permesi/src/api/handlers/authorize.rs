@@ -330,6 +330,7 @@ async fn session_binding(
             extract_session_token(headers).map(|token| SessionBinding {
                 user_id: s.user_id,
                 hash: hash_session_token(&token),
+                client_ip: extract_client_ip(headers),
             })
         }))
 }

@@ -15,6 +15,7 @@ mod refresh;
 pub(crate) mod request;
 mod storage;
 
+use crate::api::handlers::auth::activity;
 use anyhow::{Context, Result, ensure};
 use clap::ArgMatches;
 use secrecy::ExposeSecret as _;
@@ -317,13 +318,16 @@ pub(crate) async fn revoke_user_authority(
     user: Uuid,
     cause: UserRevocation,
 ) -> Result<u64, sqlx::Error> {
-    let reason = match cause {
-        UserRevocation::Password => "password",
-        UserRevocation::Recovery => "recovery",
-        UserRevocation::Suspension => "suspension",
+    let (reason, recorded) = match cause {
+        UserRevocation::Password => ("password", activity::Cause::PasswordChange),
+        UserRevocation::Recovery => ("recovery", activity::Cause::RecoveryCode),
+        UserRevocation::Suspension => ("suspension", activity::Cause::Operator),
     };
     let cancelled = crate::api::email::producer::retire_reset(connection, user).await?;
-    sqlx::query("UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE user_id=$1 AND revoked_at IS NULL")
-        .bind(user).bind(reason).execute(connection).await?;
+    let revoked = sqlx::query("UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE user_id=$1 AND revoked_at IS NULL")
+        .bind(user).bind(reason).execute(&mut *connection).await?.rows_affected();
+    if revoked > 0 {
+        activity::app_access_revoked(connection, user, recorded, None, None).await;
+    }
     Ok(cancelled)
 }

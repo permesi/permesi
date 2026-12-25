@@ -146,18 +146,18 @@ pub async fn consume_recovery_code_hash<'a>(
     Ok(row.is_some())
 }
 
-/// Delete all full sessions for a user.
+/// Delete all full sessions for a user and return how many there were.
 pub async fn delete_full_sessions<'a>(
     executor: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
     user_id: Uuid,
-) -> Result<()> {
+) -> Result<u64> {
     let query = "DELETE FROM user_sessions WHERE user_id = $1";
-    sqlx::query(query)
+    let result = sqlx::query(query)
         .bind(user_id)
         .execute(executor)
         .await
         .context("failed to delete full sessions")?;
-    Ok(())
+    Ok(result.rows_affected())
 }
 
 /// Delete all MFA challenge sessions for a user.

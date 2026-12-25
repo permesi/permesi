@@ -10,6 +10,7 @@
 //! lifecycle, consent, and protocol-specific conditions; future refresh must do the same.
 //! Membership existence or a saved grant alone never authorizes a resource.
 
+use crate::api::handlers::auth::activity;
 use crate::api::tenant::{ORG_ROLE_ADMIN, ORG_ROLE_OWNER};
 use jiff_sqlx::Timestamp;
 use sqlx::{PgPool, Row};
@@ -123,16 +124,31 @@ pub(crate) async fn revoke_user_grant(
     pool: &PgPool,
     user_id: Uuid,
     grant_id: Uuid,
+    client_ip: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
-    let result = sqlx::query(
+    let mut tx = pool.begin().await?;
+    let revoked: Option<(Uuid, Uuid)> = sqlx::query_as(
         "UPDATE oauth_grants SET revoked_at=clock_timestamp()
-         WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL",
+         WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL
+         RETURNING application_id,organization_id",
     )
     .bind(grant_id)
     .bind(user_id)
-    .execute(pool)
+    .fetch_optional(&mut *tx)
     .await?;
-    Ok(result.rows_affected() == 1)
+    if let Some((id, organization)) = revoked {
+        let application = Some(activity::Application { id, organization });
+        activity::app_access_revoked(
+            &mut tx,
+            user_id,
+            activity::Cause::User,
+            application,
+            client_ip,
+        )
+        .await;
+    }
+    tx.commit().await?;
+    Ok(revoked.is_some())
 }
 
 /// Explicit tenant/resource binding for consent services; not a token claim set.

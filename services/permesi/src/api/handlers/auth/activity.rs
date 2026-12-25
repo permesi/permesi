@@ -8,6 +8,7 @@
 //!   then never sends the final message, so waiting for a refusal would miss most of them.
 //! - Refused attempts are counted per hour. Attempts on unknown accounts share a fixed number
 //!   of hourly slots, which bounds the table however many addresses take part.
+//! - Ending a session or revoking access is recorded when possible and never blocked by it.
 //! - Expired records are deleted by an always-running worker through a database function that
 //!   refuses to touch recent ones.
 //!
@@ -15,7 +16,7 @@
 //! account exists. Records hold no email address, password, token, code or link.
 
 use anyhow::{Context, Result};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Connection as _, PgConnection, PgPool};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
@@ -176,6 +177,155 @@ pub(crate) async fn password_proven(
     .execute(connection)
     .await?;
     Ok(())
+}
+
+/// Who or what ended a session or an application's access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cause {
+    User,
+    Operator,
+    Application,
+    PasswordChange,
+    RecoveryCode,
+    /// A security rule, such as a refresh token used twice.
+    System,
+}
+
+impl Cause {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Operator => "operator",
+            Self::Application => "application",
+            Self::PasswordChange => "password_change",
+            Self::RecoveryCode => "recovery_code",
+            Self::System => "system",
+        }
+    }
+}
+
+/// An application and the organization that owns it, from locked server records.
+#[derive(Clone, Copy)]
+pub(crate) struct Application {
+    pub(crate) id: Uuid,
+    pub(crate) organization: Uuid,
+}
+
+/// Records a sign-in to an application on the transaction that issues its authorization code.
+/// Like a login, it is refused when the record cannot be stored. `request` tells a session
+/// that already existed from one created for this sign-in.
+pub(crate) async fn app_signed_in(
+    connection: &mut PgConnection,
+    user: Uuid,
+    application: Application,
+    request: Uuid,
+    auth_time: jiff_sqlx::Timestamp,
+    client_ip: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO sign_in_activity
+            (kind,outcome,method,user_id,organization_id,application_id,ip_address)
+         SELECT 'app_sign_in','success',
+            CASE WHEN $5<created_at THEN 'existing_session' ELSE 'new_session' END,
+            $1,$2,$3,$6::inet
+         FROM oauth_authorization_requests WHERE id=$4",
+    )
+    .bind(user)
+    .bind(application.organization)
+    .bind(application.id)
+    .bind(request)
+    .bind(auth_time)
+    .bind(client_ip)
+    .execute(connection)
+    .await
+    .and_then(|result| match result.rows_affected() {
+        1 => Ok(()),
+        _ => Err(sqlx::Error::RowNotFound),
+    })
+}
+
+/// Records a completed password reset.
+pub(crate) async fn password_reset(
+    connection: &mut PgConnection,
+    user: Uuid,
+    client_ip: Option<&str>,
+) {
+    best_effort(
+        connection,
+        "password_reset",
+        "email_link",
+        user,
+        None,
+        client_ip,
+    )
+    .await;
+}
+
+/// Records that sessions were ended: one record for each action, however many it ended.
+pub(crate) async fn sessions_ended(
+    connection: &mut PgConnection,
+    user: Uuid,
+    cause: Cause,
+    ended: u64,
+    client_ip: Option<&str>,
+) {
+    if ended > 0 {
+        best_effort(
+            connection,
+            "session_ended",
+            cause.name(),
+            user,
+            None,
+            client_ip,
+        )
+        .await;
+    }
+}
+
+/// Records that application access was revoked. `application` is `None` when one action
+/// revoked everything the account had granted.
+pub(crate) async fn app_access_revoked(
+    connection: &mut PgConnection,
+    user: Uuid,
+    cause: Cause,
+    application: Option<Application>,
+    client_ip: Option<&str>,
+) {
+    let kind = "app_access_revoked";
+    best_effort(connection, kind, cause.name(), user, application, client_ip).await;
+}
+
+/// Writes a record that must never stop the action it describes: refusing to end a session
+/// because its history is unavailable would leave access open. The savepoint keeps a failed
+/// insert from aborting the caller's transaction.
+async fn best_effort(
+    connection: &mut PgConnection,
+    kind: &str,
+    method: &str,
+    user: Uuid,
+    application: Option<Application>,
+    client_ip: Option<&str>,
+) {
+    let recorded = async {
+        let mut savepoint = connection.begin().await?;
+        sqlx::query(
+            "INSERT INTO sign_in_activity
+                (kind,outcome,method,user_id,organization_id,application_id,ip_address)
+             VALUES ($1,'success',$2,$3,$4,$5,$6::inet)",
+        )
+        .bind(kind)
+        .bind(method)
+        .bind(user)
+        .bind(application.map(|value| value.organization))
+        .bind(application.map(|value| value.id))
+        .bind(client_ip)
+        .execute(&mut *savepoint)
+        .await?;
+        savepoint.commit().await
+    };
+    if recorded.await.is_err() {
+        error!(kind, "Could not record sign-in activity");
+    }
 }
 
 /// Refuses to start on a schema that could not record logins.
