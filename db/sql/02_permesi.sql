@@ -1655,6 +1655,80 @@ AS $$
     ), FALSE);
 $$;
 
+-- -----------------------------------------------------------------------------
+-- Sign-in activity
+-- -----------------------------------------------------------------------------
+
+-- One row per completed event. Attempts that did not succeed are counted per hour instead,
+-- so guessing cannot grow the table without limit. An unknown account has no user_id and
+-- shares one of 256 hourly slots; the submitted email address is never stored.
+-- Records disappear with their account and never prevent its deletion.
+CREATE TABLE IF NOT EXISTS sign_in_activity (
+    id UUID PRIMARY KEY DEFAULT uuidv4(),
+    kind TEXT NOT NULL CHECK (kind IN
+        ('login','app_sign_in','password_reset','session_ended','app_access_revoked')),
+    -- incomplete: a password attempt that was started and never proven. A browser learns by
+    -- itself that a password is wrong, so the server usually sees nothing more than this.
+    outcome TEXT NOT NULL CHECK (outcome IN
+        ('success','failed','incomplete','second_factor_required')),
+    method TEXT NOT NULL CHECK (method IN
+        ('password','passkey','totp','security_key','recovery_code','existing_session',
+         'email_link','user','operator','system')),
+    user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+    organization_id UUID REFERENCES organizations(id) ON DELETE CASCADE,
+    application_id UUID REFERENCES applications(id) ON DELETE CASCADE,
+    -- NULL when unknown, or when one unknown-account slot counted several addresses.
+    ip_address INET,
+    attempts INTEGER NOT NULL DEFAULT 1 CHECK (attempts >= 0),
+    bucket_start TIMESTAMPTZ,
+    bucket_key TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    last_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    CHECK ((organization_id IS NULL) = (application_id IS NULL)),
+    CHECK (kind <> 'app_sign_in' OR application_id IS NOT NULL),
+    CHECK ((bucket_start IS NULL) = (bucket_key IS NULL)),
+    CHECK ((bucket_start IS NOT NULL) = (outcome IN ('failed','incomplete'))),
+    CHECK (user_id IS NOT NULL OR outcome IN ('failed','incomplete'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS sign_in_activity_bucket_idx
+    ON sign_in_activity (bucket_start,kind,outcome,method,user_id,bucket_key)
+    NULLS NOT DISTINCT WHERE bucket_start IS NOT NULL;
+CREATE INDEX IF NOT EXISTS sign_in_activity_user_idx
+    ON sign_in_activity (user_id,last_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS sign_in_activity_organization_idx
+    ON sign_in_activity (organization_id,last_at DESC,id DESC) WHERE organization_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS sign_in_activity_application_idx
+    ON sign_in_activity (application_id,last_at DESC,id DESC) WHERE application_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS sign_in_activity_last_idx ON sign_in_activity (last_at DESC,id DESC);
+
+-- A pending password login names the attempt it must clear once the password is proven.
+ALTER TABLE opaque_exchanges ADD COLUMN IF NOT EXISTS activity_id UUID;
+
+-- The only way the runtime role can delete activity: expired rows, in bounded batches, and
+-- never anything younger than 30 days.
+CREATE OR REPLACE FUNCTION purge_sign_in_activity(retention_days INTEGER, batch INTEGER)
+RETURNS BIGINT
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    removed BIGINT;
+BEGIN
+    IF retention_days IS NULL OR retention_days NOT BETWEEN 30 AND 365
+        OR batch IS NULL OR batch NOT BETWEEN 1 AND 10000 THEN
+        RAISE EXCEPTION 'invalid sign-in activity retention';
+    END IF;
+    DELETE FROM sign_in_activity WHERE id IN (
+        SELECT id FROM sign_in_activity
+        WHERE last_at < clock_timestamp() - make_interval(days => retention_days)
+        ORDER BY last_at LIMIT batch FOR UPDATE SKIP LOCKED
+    );
+    GET DIAGNOSTICS removed = ROW_COUNT;
+    RETURN removed;
+END;
+$$;
+
 -- Runtime privilege policy. Reapplication removes legacy broad table and column grants.
 -- Only actual service operations are granted; new tables/sequences require an explicit migration.
 -- Users retain their existing administrative DELETE API, but retained-history RESTRICT
@@ -1696,7 +1770,7 @@ BEGIN
             oauth_client_secrets,oauth_token_issuances,oauth_refresh_families,oauth_refresh_tokens,
             opaque_exchanges,webauthn_exchanges,admin_attempts,totp_audit_log,
             security_key_audit_log,passkey_audit_log,user_image_switch_events,
-            avatar_moderation_events TO permesi_runtime;
+            avatar_moderation_events,sign_in_activity TO permesi_runtime;
         GRANT DELETE ON TABLE users,user_sessions,platform_operator_enable_requests,
             oauth_client_redirect_uris,oauth_client_scopes,
             oauth_scopes,auth_rate_limits,opaque_exchanges,webauthn_exchanges,
@@ -1719,6 +1793,10 @@ BEGIN
             avatar_image_blocked(TEXT) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION user_images_enabled(),avatar_uploads_allowed(UUID),
             avatar_image_blocked(TEXT) TO permesi_runtime;
+        -- Counting an attempt changes only the counter, never what or whom a record is about.
+        GRANT UPDATE (attempts,last_at,ip_address) ON TABLE sign_in_activity TO permesi_runtime;
+        REVOKE ALL ON FUNCTION purge_sign_in_activity(INTEGER,INTEGER) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION purge_sign_in_activity(INTEGER,INTEGER) TO permesi_runtime;
         REVOKE ALL ON FUNCTION cleanup_expired_tokens() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION cleanup_expired_tokens() TO permesi_runtime;
         GRANT EXECUTE ON FUNCTION oauth_scope_ids_valid(UUID[]),oauth_scope_names_valid(TEXT[]) TO permesi_runtime;

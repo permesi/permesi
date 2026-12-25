@@ -1,5 +1,6 @@
 //! Unit and integration tests for the auth module.
 
+mod activity;
 mod admin_avatar_moderation;
 mod admin_elevation;
 mod admin_user_images;
@@ -1310,6 +1311,8 @@ async fn opaque_signup_login_flow_success() -> Result<()> {
     .await?;
     assert!(session_exists);
 
+    let user = lookup_user_id(&db.pool, email).await?;
+    activity::assert_password_login(&db.pool, user).await?;
     Ok(())
 }
 
@@ -1414,6 +1417,9 @@ async fn opaque_login_finish_rejects_wrong_password() -> Result<()> {
             .fetch_one(&db.pool)
             .await?
     );
+    let user = lookup_user_id(&db.pool, email).await?;
+    activity::assert_rows(&db.pool, &[("incomplete", "password", Some(user), 1)]).await?;
+    activity::assert_never_stored(&db.pool, email).await?;
     Ok(())
 }
 
@@ -1501,6 +1507,9 @@ async fn opaque_login_finish_rejects_unknown_user_after_dummy_flow() -> Result<(
 
     assert_eq!(finish_response.status(), StatusCode::UNAUTHORIZED);
     assert!(finish_response.headers().get(SET_COOKIE).is_none());
+    // The same outcome and count as a wrong password; only the operator's record says unknown.
+    activity::assert_rows(&db.pool, &[("incomplete", "password", None, 1)]).await?;
+    activity::assert_never_stored(&db.pool, email).await?;
     Ok(())
 }
 
@@ -1910,7 +1919,13 @@ async fn login_tracking_preserves_newer_timestamp_and_rolls_back_failed_issuance
         .fetch_one(&mut *older)
         .await?;
     let mut newer = db.pool.begin().await?;
-    super::storage::insert_login_session_on(&mut newer, user, 300).await?;
+    super::storage::insert_login_session_on(
+        &mut newer,
+        user,
+        300,
+        super::activity::Attempt::new(super::activity::Method::Password, None),
+    )
+    .await?;
     newer.commit().await?;
     let recorded: jiff_sqlx::Timestamp =
         sqlx::query_scalar("SELECT last_login_at FROM users WHERE id=$1")
@@ -1918,7 +1933,13 @@ async fn login_tracking_preserves_newer_timestamp_and_rolls_back_failed_issuance
             .fetch_one(&db.pool)
             .await?;
     assert!(recorded > old_time);
-    super::storage::insert_login_session_on(&mut older, user, 300).await?;
+    super::storage::insert_login_session_on(
+        &mut older,
+        user,
+        300,
+        super::activity::Attempt::new(super::activity::Method::Password, None),
+    )
+    .await?;
     older.commit().await?;
     assert_eq!(
         sqlx::query_scalar::<_, jiff_sqlx::Timestamp>(
@@ -1931,7 +1952,13 @@ async fn login_tracking_preserves_newer_timestamp_and_rolls_back_failed_issuance
     );
     let other = insert_active_user(&db.pool, "aborted-login@example.test").await?;
     let mut aborted = db.pool.begin().await?;
-    super::storage::insert_login_session_on(&mut aborted, other, 300).await?;
+    super::storage::insert_login_session_on(
+        &mut aborted,
+        other,
+        300,
+        super::activity::Attempt::new(super::activity::Method::Password, None),
+    )
+    .await?;
     aborted.rollback().await?;
     let state: (bool, i64) = sqlx::query_as("SELECT last_login_at IS NULL,(SELECT COUNT(*) FROM user_sessions WHERE user_id=$1) FROM users WHERE id=$1")
         .bind(other).fetch_one(&db.pool).await?;

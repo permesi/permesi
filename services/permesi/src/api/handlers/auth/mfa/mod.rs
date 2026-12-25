@@ -36,6 +36,7 @@ use uuid::Uuid;
 use crate::{
     api::handlers::auth::{
         AuthState,
+        activity::{self, Attempt, Method},
         authority_guard::{AuthorityGuard, Policy},
         principal::{require_any_auth, require_mfa_challenge},
         rate_limit::RateLimitAction,
@@ -337,6 +338,7 @@ pub async fn totp_enroll_finish(
         Err(status) => return status.into_response(),
     };
     let client_ip = extract_client_ip(&headers);
+    let attempt = Attempt::new(Method::Totp, client_ip.as_deref());
 
     // Verify code via TotpService
     match totp_service
@@ -401,7 +403,7 @@ pub async fn totp_enroll_finish(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
 
-    match guard.issue_full(&auth_state).await {
+    match guard.issue_full(&auth_state, attempt).await {
         Ok(cookie) => (
             StatusCode::OK,
             [(axum::http::header::SET_COOKIE, cookie)],
@@ -455,6 +457,7 @@ pub async fn totp_verify(
             &headers,
             principal.user_id,
             &auth_state,
+            Method::Totp,
             StatusCode::BAD_REQUEST,
         )
         .await;
@@ -501,14 +504,27 @@ pub async fn totp_verify(
         .await
     {
         Ok(true) => {} // Success
-        Ok(false) => return commit_challenge_rejection(guard, StatusCode::BAD_REQUEST).await,
+        Ok(false) => {
+            return commit_challenge_rejection(
+                guard,
+                Attempt::new(Method::Totp, client_ip.as_deref()),
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
+        }
         Err(e) => {
             error!("Error verifying TOTP: {e}");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     }
 
-    match guard.issue_full(&auth_state).await {
+    match guard
+        .issue_full(
+            &auth_state,
+            Attempt::new(Method::Totp, client_ip.as_deref()),
+        )
+        .await
+    {
         Ok(cookie) => (
             StatusCode::NO_CONTENT,
             [(axum::http::header::SET_COOKIE, cookie)],
@@ -530,9 +546,10 @@ async fn commit_factor_rejection(guard: AuthorityGuard) -> axum::response::Respo
 /// Commits an invalid factor proof and atomically exhausts the exact challenge at its limit.
 async fn commit_challenge_rejection(
     mut guard: AuthorityGuard,
+    attempt: Attempt<'_>,
     invalid_status: StatusCode,
 ) -> axum::response::Response {
-    let terminal = match guard.record_failed_challenge().await {
+    let terminal = match guard.record_failed_challenge(attempt).await {
         Ok(terminal) => terminal,
         Err(status) => return status.into_response(),
     };
@@ -557,6 +574,7 @@ async fn reject_challenge(
     headers: &HeaderMap,
     user: Uuid,
     auth_state: &AuthState,
+    method: Method,
     invalid_status: StatusCode,
 ) -> axum::response::Response {
     let guard = match AuthorityGuard::acquire(
@@ -571,7 +589,9 @@ async fn reject_challenge(
         Ok(guard) => guard,
         Err(status) => return status.into_response(),
     };
-    commit_challenge_rejection(guard, invalid_status).await
+    let client_ip = extract_client_ip(headers);
+    let attempt = Attempt::new(method, client_ip.as_deref());
+    commit_challenge_rejection(guard, attempt, invalid_status).await
 }
 
 /// Verify a recovery code during MFA challenge and issue a bootstrap session.
@@ -624,6 +644,7 @@ pub async fn mfa_recovery(
             &headers,
             principal.user_id,
             &auth_state,
+            Method::RecoveryCode,
             StatusCode::BAD_REQUEST,
         )
         .await;
@@ -634,6 +655,7 @@ pub async fn mfa_recovery(
             &headers,
             principal.user_id,
             &auth_state,
+            Method::RecoveryCode,
             StatusCode::UNAUTHORIZED,
         )
         .await;
@@ -696,6 +718,7 @@ pub async fn mfa_recovery(
             &headers,
             principal.user_id,
             &auth_state,
+            Method::RecoveryCode,
             StatusCode::UNAUTHORIZED,
         )
         .await;
@@ -740,7 +763,12 @@ pub async fn mfa_recovery(
     };
     if !consumed {
         warn!(user_id = %principal.user_id, "MFA recovery code already used");
-        return commit_challenge_rejection(guard, StatusCode::UNAUTHORIZED).await;
+        return commit_challenge_rejection(
+            guard,
+            Attempt::new(Method::RecoveryCode, client_ip.as_deref()),
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
     }
 
     if let Err(err) = storage::upsert_mfa_state(
@@ -790,6 +818,13 @@ pub async fn mfa_recovery(
     if sqlx::query("DELETE FROM user_mfa_bootstrap_sessions WHERE user_id=$1")
         .bind(principal.user_id)
         .execute(guard.connection())
+        .await
+        .is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let recovered = Attempt::new(Method::RecoveryCode, client_ip.as_deref());
+    if activity::second_factor_required(guard.connection(), principal.user_id, recovered)
         .await
         .is_err()
     {

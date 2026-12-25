@@ -27,6 +27,7 @@
 //!
 //! > **Warning:** Rotating this seed invalidates all existing user registrations.
 
+pub(crate) mod activity;
 pub(crate) mod admin;
 pub(crate) mod admin_avatar_moderation;
 mod admin_elevation;

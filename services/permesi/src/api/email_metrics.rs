@@ -63,6 +63,7 @@ impl<'a> Listener<'a> {
         stop: CancellationToken,
         email_worker: JoinHandle<()>,
         avatar_worker: Option<JoinHandle<()>>,
+        activity_worker: JoinHandle<()>,
     ) -> anyhow::Result<()> {
         let (served, ()) = tokio::join!(
             biased;
@@ -71,6 +72,7 @@ impl<'a> Listener<'a> {
                 stop.cancel();
                 tokio::join!(
                     super::stop_worker("email outbox", email_worker),
+                    super::stop_worker("sign-in activity cleanup", activity_worker),
                     async {
                         if let Some(worker) = avatar_worker {
                             super::stop_worker("avatar cleanup", worker).await;

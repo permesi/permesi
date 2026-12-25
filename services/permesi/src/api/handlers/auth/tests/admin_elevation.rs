@@ -771,7 +771,13 @@ async fn replaced_session_does_not_inherit_the_elevation() -> Result<()> {
     let issued = AuthorityGuard::acquire(pool, &headers, operator_id, Policy::Full, 1000)
         .await
         .map_err(|status| anyhow!("acquire: {status}"))?
-        .issue_full(&auth)
+        .issue_full(
+            &auth,
+            crate::api::handlers::auth::activity::Attempt::new(
+                crate::api::handlers::auth::activity::Method::Totp,
+                None,
+            ),
+        )
         .await
         .map_err(|status| anyhow!("issue: {status}"))?;
     let replacement = issued

@@ -204,7 +204,11 @@ impl AuthorityGuard {
 
     /// Counts a failed proof against this database-backed challenge; the limit is fixed at issuance.
     /// A terminal failure commits without granting a full session, including across replicas.
-    pub(crate) async fn record_failed_challenge(&mut self) -> Result<bool, StatusCode> {
+    /// The refused proof is counted in the account's sign-in activity by the same transaction.
+    pub(crate) async fn record_failed_challenge(
+        &mut self,
+        attempt: super::activity::Attempt<'_>,
+    ) -> Result<bool, StatusCode> {
         if self.kind != SessionKind::MfaChallenge {
             return Err(StatusCode::UNAUTHORIZED);
         }
@@ -219,7 +223,16 @@ impl AuthorityGuard {
         .fetch_optional(&mut *self.transaction)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        terminal.ok_or(StatusCode::UNAUTHORIZED)
+        let terminal = terminal.ok_or(StatusCode::UNAUTHORIZED)?;
+        super::activity::count_unsuccessful(
+            &mut self.transaction,
+            Some(self.user),
+            attempt,
+            super::activity::Unsuccessful::Failed,
+        )
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        Ok(terminal)
     }
 
     /// Consumes the exact verified original session; failure rolls back replacement authority.
@@ -249,16 +262,19 @@ impl AuthorityGuard {
 
 impl AuthorityGuard {
     /// Issues full authority only after the caller verified the factor; consumes the original session.
+    /// Completing a login records `attempt` in the same transaction; renewing a full session is
+    /// not a login and records nothing.
     pub(crate) async fn issue_full(
         mut self,
         auth: &super::AuthState,
+        attempt: super::activity::Attempt<'_>,
     ) -> Result<axum::http::HeaderValue, StatusCode> {
         let ttl = auth.config().session_ttl_seconds();
         let user = self.user;
         let token = if matches!(self.kind, SessionKind::Full) {
             super::storage::insert_session_on(self.connection(), user, ttl).await
         } else {
-            super::storage::insert_login_session_on(self.connection(), user, ttl).await
+            super::storage::insert_login_session_on(self.connection(), user, ttl, attempt).await
         }
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         self.consume_original()

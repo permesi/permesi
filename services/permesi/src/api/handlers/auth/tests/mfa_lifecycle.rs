@@ -314,7 +314,10 @@ async fn mfa_challenge_failure_limit_is_terminal_across_connections() -> Result<
     let mut first = first;
     assert!(
         !first
-            .record_failed_challenge()
+            .record_failed_challenge(crate::api::handlers::auth::activity::Attempt::new(
+                crate::api::handlers::auth::activity::Method::Totp,
+                None
+            ))
             .await
             .map_err(|_| anyhow!("first failure"))?
     );
@@ -328,7 +331,12 @@ async fn mfa_challenge_failure_limit_is_terminal_across_connections() -> Result<
         async move {
             let mut guard =
                 AuthorityGuard::acquire(&pool_a, &header_a, user, Policy::Challenge, 5000).await?;
-            let terminal = guard.record_failed_challenge().await?;
+            let terminal = guard
+                .record_failed_challenge(crate::api::handlers::auth::activity::Attempt::new(
+                    crate::api::handlers::auth::activity::Method::Totp,
+                    None,
+                ))
+                .await?;
             guard
                 .commit()
                 .await
@@ -338,7 +346,12 @@ async fn mfa_challenge_failure_limit_is_terminal_across_connections() -> Result<
         async move {
             let mut guard =
                 AuthorityGuard::acquire(&pool_b, &header_b, user, Policy::Challenge, 5000).await?;
-            let terminal = guard.record_failed_challenge().await?;
+            let terminal = guard
+                .record_failed_challenge(crate::api::handlers::auth::activity::Attempt::new(
+                    crate::api::handlers::auth::activity::Method::Totp,
+                    None,
+                ))
+                .await?;
             guard
                 .commit()
                 .await
@@ -418,7 +431,13 @@ async fn mfa_completion_records_login_only_when_promoting_limited_authority() ->
             .await
             .map_err(|_| anyhow!("limited authority"))?;
         guard
-            .issue_full(&auth)
+            .issue_full(
+                &auth,
+                crate::api::handlers::auth::activity::Attempt::new(
+                    crate::api::handlers::auth::activity::Method::Totp,
+                    None,
+                ),
+            )
             .await
             .map_err(|_| anyhow!("factor completion"))?;
         let recorded: jiff_sqlx::Timestamp =
@@ -431,7 +450,13 @@ async fn mfa_completion_records_login_only_when_promoting_limited_authority() ->
             .await
             .map_err(|_| anyhow!("full authority"))?;
         guard
-            .issue_full(&auth)
+            .issue_full(
+                &auth,
+                crate::api::handlers::auth::activity::Attempt::new(
+                    crate::api::handlers::auth::activity::Method::Totp,
+                    None,
+                ),
+            )
             .await
             .map_err(|_| anyhow!("full renewal"))?;
         assert_eq!(

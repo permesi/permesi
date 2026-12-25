@@ -16,6 +16,7 @@ use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
         AuthState, RateLimitAction,
+        activity::{self, Attempt, Method, Unsuccessful},
         mfa::{self, MfaState},
         session::session_cookie_with_ttl,
         storage::{
@@ -221,19 +222,28 @@ pub async fn passkey_login_finish(
             .into_response();
     };
 
+    let mut attributed = None;
     let (user_id, auth_result, mut guard) = match verify_passkey_assertion(
         &pool,
         &passkey_service,
-        auth_id,
-        &origin,
+        &Ceremony {
+            auth_id,
+            origin: &origin,
+            request_id: &request_id,
+            timeout_ms: auth_state.config().opaque_exchange_timeout_ms(),
+        },
         request.response,
-        &request_id,
-        auth_state.config().opaque_exchange_timeout_ms(),
+        &mut attributed,
     )
     .await
     {
         Ok(verified) => verified,
-        Err(response) => return *response,
+        Err(response) => {
+            if response.status() == StatusCode::UNAUTHORIZED {
+                record_refusal(&pool, &auth_state, attributed, client_ip.as_deref()).await;
+            }
+            return *response;
+        }
     };
 
     if let Err(response) = update_passkey_after_auth(
@@ -248,7 +258,22 @@ pub async fn passkey_login_finish(
         return *response;
     }
 
-    issue_session_for_user(&auth_state, user_id, &request_id, guard).await
+    issue_session_for_user(
+        &auth_state,
+        user_id,
+        &request_id,
+        guard,
+        client_ip.as_deref(),
+    )
+    .await
+}
+
+/// One pending login ceremony and the limits it is verified under.
+struct Ceremony<'a> {
+    auth_id: Uuid,
+    origin: &'a str,
+    request_id: &'a str,
+    timeout_ms: i64,
 }
 
 /// Resolve a discoverable credential and verify its proof before trusting its user handle.
@@ -256,15 +281,20 @@ pub async fn passkey_login_finish(
 /// Every pre-verification failure consumes the pending challenge. Account status is checked
 /// only after `webauthn-rs` has authenticated the stored credential, so untrusted assertion
 /// fields cannot select a session identity or disclose whether an account is active.
+/// `attributed` names the account of a stored credential, for the record of a refused attempt.
 async fn verify_passkey_assertion<'a>(
     pool: &'a PgPool,
     passkey_service: &PasskeyService,
-    auth_id: Uuid,
-    origin: &str,
+    ceremony: &Ceremony<'_>,
     auth_response: PublicKeyCredential,
-    request_id: &str,
-    timeout_ms: i64,
+    attributed: &mut Option<Uuid>,
 ) -> Result<(Uuid, AuthenticationResult, Transaction<'a, Postgres>), HandlerError> {
+    let Ceremony {
+        auth_id,
+        origin,
+        request_id,
+        timeout_ms,
+    } = *ceremony;
     let (authentication, created_at) = passkey_service
         .consume_authentication(auth_id, origin)
         .await
@@ -313,6 +343,7 @@ async fn verify_passkey_assertion<'a>(
     let Some(passkey_row) = row else {
         return Err(Box::new(StatusCode::UNAUTHORIZED.into_response()));
     };
+    *attributed = Some(user_id);
     let passkey = match decode_stored_passkey(user_id, request_id, &passkey_row.passkey_data) {
         Ok(passkey) => passkey,
         Err(response) => {
@@ -330,6 +361,27 @@ async fn verify_passkey_assertion<'a>(
         return Err(Box::new(StatusCode::UNAUTHORIZED.into_response()));
     }
     Ok((user_id, auth_result, guard))
+}
+
+/// Counts a refused assertion after its transaction has ended. The login is refused whether or
+/// not this succeeds, so a storage failure is only reported.
+async fn record_refusal(
+    pool: &PgPool,
+    auth_state: &AuthState,
+    user: Option<Uuid>,
+    client_ip: Option<&str>,
+) {
+    let attempt = Attempt::new(Method::Passkey, client_ip);
+    let recorded = async {
+        let timeout = auth_state.config().opaque_exchange_timeout_ms();
+        let mut tx = super::operations::begin(pool, timeout).await?;
+        activity::count_unsuccessful(&mut tx, user, attempt, Unsuccessful::Failed).await?;
+        tx.commit().await?;
+        anyhow::Ok(())
+    };
+    if recorded.await.is_err() {
+        error!("failed to record a refused passkey login");
+    }
 }
 
 /// Emits a value-free dependency error without retaining SQL or credential diagnostics.
@@ -440,7 +492,14 @@ async fn create_session_token(
     auth_state: &AuthState,
     user_id: Uuid,
     mfa_state: MfaState,
+    client_ip: Option<&str>,
 ) -> Result<(String, i64), HandlerError> {
+    let attempt = Attempt::new(Method::Passkey, client_ip);
+    if !matches!(mfa_state, MfaState::Disabled) {
+        activity::second_factor_required(connection, user_id, attempt)
+            .await
+            .map_err(|_| Box::new(login_storage_error()))?;
+    }
     let (token, ttl) = match mfa_state {
         MfaState::RequiredUnenrolled => {
             sqlx::query("DELETE FROM user_sessions WHERE user_id=$1")
@@ -469,7 +528,10 @@ async fn create_session_token(
         }
         MfaState::Disabled => {
             let ttl = auth_state.config().session_ttl_seconds();
-            (insert_login_session_on(connection, user_id, ttl).await, ttl)
+            (
+                insert_login_session_on(connection, user_id, ttl, attempt).await,
+                ttl,
+            )
         }
     };
     Ok((token.map_err(|_| Box::new(login_storage_error()))?, ttl))
@@ -481,6 +543,7 @@ async fn issue_session_for_user(
     user_id: Uuid,
     request_id: &str,
     mut guard: Transaction<'_, Postgres>,
+    client_ip: Option<&str>,
 ) -> axum::response::Response {
     let mfa_state =
         match mfa::resolve_login_mfa_state_on(&mut guard, user_id, auth_state.mfa()).await {
@@ -496,7 +559,7 @@ async fn issue_session_for_user(
         };
 
     let (token, ttl_seconds) =
-        match create_session_token(&mut guard, auth_state, user_id, mfa_state).await {
+        match create_session_token(&mut guard, auth_state, user_id, mfa_state, client_ip).await {
             Ok(result) => result,
             Err(response) => return *response,
         };

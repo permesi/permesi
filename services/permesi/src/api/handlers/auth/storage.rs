@@ -260,14 +260,19 @@ pub(super) async fn insert_session(
     insert_session_on(&mut connection, user_id, ttl_seconds).await
 }
 
-/// Issues a completed interactive login and records its database-clock time atomically.
+/// Issues a completed interactive login and records it, with its database-clock time, atomically.
+/// A login whose activity record cannot be written is not issued.
 /// Call only after all required factors succeed, within the issuance transaction.
 pub(super) async fn insert_login_session_on(
     connection: &mut PgConnection,
     user_id: Uuid,
     ttl_seconds: i64,
+    attempt: super::activity::Attempt<'_>,
 ) -> Result<String> {
     let token = insert_session_on(connection, user_id, ttl_seconds).await?;
+    super::activity::login_succeeded(connection, user_id, attempt)
+        .await
+        .context("failed to record sign-in activity")?;
     sqlx::query(
         "UPDATE users SET last_login_at=GREATEST(COALESCE(last_login_at, '-infinity'::timestamptz), NOW()) WHERE id=$1",
     )

@@ -223,6 +223,7 @@ async fn build_reauth_start_response(
                 subject: &principal.email,
                 policy: auth_state.config().operations(),
                 timeout_ms: auth_state.config().opaque_exchange_timeout_ms(),
+                client_ip: None,
             },
         )
         .await

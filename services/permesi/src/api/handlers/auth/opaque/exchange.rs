@@ -29,7 +29,7 @@ use std::time::Duration;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-use super::super::state::OpaqueSuite;
+use super::super::{activity, state::OpaqueSuite};
 
 const KEY_LABEL: &[u8] = b"permesi/opaque-exchange/encryption-key/v2";
 const SIGNUP_BINDING_LABEL: &[u8] = b"permesi/signup-binding/mac-key/v1";
@@ -39,6 +39,8 @@ pub(in crate::api::handlers::auth) struct Admission<'a> {
     pub subject: &'a str,
     pub policy: &'a super::super::operations::OperationsConfig,
     pub timeout_ms: i64,
+    /// Trusted client address, recorded only for logins.
+    pub client_ip: Option<&'a str>,
 }
 
 /// Server-derived identity and the exact registered credential used at start.
@@ -81,6 +83,9 @@ pub(in crate::api::handlers::auth) struct OpaqueLoginState {
     /// AEAD-authenticated database creation time, checked against the account containment cutoff.
     pub(in crate::api::handlers::auth) created_at: Timestamp,
     pub(in crate::api::handlers::auth) identity: Option<ExchangeIdentity>,
+    /// Attempt to clear once the password is proven. Outside the AEAD: it selects a counter,
+    /// never an identity or authority.
+    pub(in crate::api::handlers::auth) activity: Option<Uuid>,
 }
 
 /// Shared cryptographic setup and limits; pending exchanges live exclusively in PostgreSQL.
@@ -103,6 +108,7 @@ struct ExchangeRow {
     created_at: Timestamp,
     expires_at: Timestamp,
     valid: bool,
+    activity_id: Option<Uuid>,
 }
 
 impl ExchangeRow {
@@ -119,6 +125,7 @@ impl ExchangeRow {
             created_at: row.try_get("created_at")?,
             expires_at: row.try_get("expires_at")?,
             valid: row.try_get("valid")?,
+            activity_id: row.try_get("activity_id")?,
         })
     }
 }
@@ -212,6 +219,8 @@ impl OpaqueState {
     }
 
     /// Prune expired rows and serialize the global capacity check with insertion.
+    /// A login start is counted in sign-in activity by the same transaction, with one statement
+    /// for known and unknown accounts.
     /// Returns `None` only for capacity exhaustion; storage/crypto failures are errors.
     pub(in crate::api::handlers::auth) async fn store_login_state(
         &self,
@@ -255,6 +264,18 @@ impl OpaqueState {
             observation.outcome = "capacity";
             return Ok(None);
         }
+        let activity_id = match purpose {
+            ExchangePurpose::Login => Some(
+                activity::count_unsuccessful(
+                    &mut tx,
+                    identity.as_ref().map(|value| value.user_id),
+                    activity::Attempt::new(activity::Method::Password, admission.client_ip),
+                    activity::Unsuccessful::Incomplete,
+                )
+                .await?,
+            ),
+            ExchangePurpose::Reauthenticate { .. } => None,
+        };
         let id = Uuid::new_v4();
         let created_at: Timestamp = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *tx)
@@ -273,6 +294,7 @@ impl OpaqueState {
                 .checked_add(SignedDuration::from_secs(ttl))?
                 .into(),
             valid: true,
+            activity_id,
         };
         let plaintext = Zeroizing::new(state.serialize());
         let mut nonce_bytes = [0u8; 24];
@@ -289,8 +311,8 @@ impl OpaqueState {
             .map_err(|_| anyhow!("OPAQUE state encryption failed"))?;
         row.sealed_state.extend_from_slice(&nonce_bytes);
         row.sealed_state.extend_from_slice(&ciphertext);
-        sqlx::query("INSERT INTO opaque_exchanges (id_hash,purpose,user_id,credential_hash,session_hash,sealed_state,created_at,expires_at,subject_tag) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)")
-            .bind(row.id_hash).bind(row.purpose).bind(row.user_id).bind(row.credential_hash).bind(row.session_hash).bind(row.sealed_state).bind(row.created_at).bind(row.expires_at).bind(row.subject_tag).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO opaque_exchanges (id_hash,purpose,user_id,credential_hash,session_hash,sealed_state,created_at,expires_at,subject_tag,activity_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+            .bind(row.id_hash).bind(row.purpose).bind(row.user_id).bind(row.credential_hash).bind(row.session_hash).bind(row.sealed_state).bind(row.created_at).bind(row.expires_at).bind(row.subject_tag).bind(row.activity_id).execute(&mut *tx).await?;
         tx.commit().await?;
         observation.outcome = "success";
         Ok(Some(id))
@@ -366,6 +388,7 @@ impl OpaqueState {
             state,
             identity,
             created_at: row.created_at,
+            activity: row.activity_id,
         }))
     }
 }

@@ -1444,6 +1444,7 @@ async fn opaque_exchange_persists_no_plaintext_reference_or_transcript() -> Resu
                 subject: "test",
                 policy: &super::super::operations::OperationsConfig::defaults(),
                 timeout_ms: 1000,
+                client_ip: None,
             },
         )
         .await?

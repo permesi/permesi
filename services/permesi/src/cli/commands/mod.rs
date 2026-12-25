@@ -197,6 +197,14 @@ pub(crate) fn with_operations_args(mut command: clap::Command) -> clap::Command 
     }
     command
         .arg(
+            clap::Arg::new("activity-retention-days")
+                .long("activity-retention-days")
+                .env("PERMESI_ACTIVITY_RETENTION_DAYS")
+                .default_value("90")
+                .value_parser(clap::value_parser!(i32).range(30..=365))
+                .help("Days sign-in activity and its IP addresses are kept before deletion (30..=365)"),
+        )
+        .arg(
             clap::Arg::new("mfa-challenge-max-attempts")
                 .long("mfa-challenge-max-attempts")
                 .env("PERMESI_MFA_CHALLENGE_MAX_ATTEMPTS")

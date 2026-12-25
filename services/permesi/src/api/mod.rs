@@ -104,6 +104,8 @@ pub struct AppConfig {
     pub email: email::EmailWorkerConfig,
     /// Explicit outbox/SMTP transport with bounded durable claims.
     pub(crate) email_delivery: email::DeliveryConfig,
+    /// How long sign-in activity and its IP addresses are kept.
+    pub activity_retention: auth::activity::Retention,
     /// Optional dedicated loopback scrape endpoint; never part of the public router.
     pub(crate) email_metrics_addr: Option<email_metrics::EmailMetricsAddr>,
     /// OpenBao KV module configuration.
@@ -180,6 +182,7 @@ pub async fn new(
 
     let totp_service = initialize_totp(globals, &pool).await?;
     handlers::public_profile::verify_schema(&pool).await?;
+    auth::activity::verify_schema(&pool).await?;
 
     // Initialize Security Keys (WebAuthn)
     let security_key_service =
@@ -227,6 +230,11 @@ pub async fn new(
         public_identity,
         workers.child_token(),
     );
+    let activity_worker = auth::activity::spawn_purge_worker(
+        pool.clone(),
+        config.activity_retention,
+        workers.child_token(),
+    );
     let email_worker = email::spawn_outbox_worker(
         pool.clone(),
         config.email_delivery,
@@ -238,13 +246,12 @@ pub async fn new(
 
     let iam = serve_iam(app, socket_path, port, rx, config.http);
     serve_with_workers(
-        config.email_metrics_addr,
-        &pool,
-        &email_metrics,
+        email_metrics::Listener::new(config.email_metrics_addr, &pool, &email_metrics),
         iam,
         workers,
         email_worker,
         avatar_worker,
+        activity_worker,
     )
     .await
 }
@@ -281,17 +288,16 @@ fn build_auth_state(
 }
 
 async fn serve_with_workers(
-    email_metrics_addr: Option<email_metrics::EmailMetricsAddr>,
-    pool: &sqlx::PgPool,
-    email_metrics: &Arc<email::metrics::EmailMetrics>,
+    metrics: email_metrics::Listener<'_>,
     iam: impl std::future::Future<Output = Result<()>>,
     workers: CancellationToken,
     email_worker: JoinHandle<()>,
     avatar_worker: Option<JoinHandle<()>>,
+    activity_worker: JoinHandle<()>,
 ) -> Result<()> {
-    let metrics = email_metrics::Listener::new(email_metrics_addr, pool, email_metrics)
-        .serve_alongside(iam, workers, email_worker, avatar_worker);
-    Box::pin(metrics).await
+    let served =
+        metrics.serve_alongside(iam, workers, email_worker, avatar_worker, activity_worker);
+    Box::pin(served).await
 }
 
 async fn serve_iam(

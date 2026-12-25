@@ -139,6 +139,17 @@ fn mfa_challenge_limit(matches: &clap::ArgMatches) -> Result<i32> {
     Ok(limit)
 }
 
+/// Revalidates how long sign-in activity is kept; the database enforces the same limits.
+fn activity_retention(
+    matches: &clap::ArgMatches,
+) -> Result<crate::api::handlers::auth::activity::Retention> {
+    crate::api::handlers::auth::activity::Retention::from_days(
+        *matches
+            .get_one::<i32>("activity-retention-days")
+            .context("missing activity-retention-days")?,
+    )
+}
+
 /// Revalidates pending-state capacity against both process and PostgreSQL integer bounds.
 fn pending_state_limit(value: u64) -> Result<usize> {
     let auth_max_pending_states = usize::try_from(value)
@@ -605,6 +616,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         email_outbox_backoff_base_seconds: auth_opts.email_outbox.backoff_base_seconds,
         email_outbox_backoff_max_seconds: auth_opts.email_outbox.backoff_max_seconds,
         passkeys,
+        activity_retention: activity_retention(matches)?,
         mfa_challenge_max_attempts,
         mfa_required: mfa_required(matches)?,
         opaque_server_id: auth_opts.opaque.server_id,

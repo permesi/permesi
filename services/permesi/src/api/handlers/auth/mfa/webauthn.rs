@@ -6,6 +6,7 @@
 use crate::{
     api::handlers::auth::{
         AuthState,
+        activity::{Attempt, Method},
         authority_guard::{AuthorityGuard, Policy},
         mfa::{MfaState, storage as mfa_storage},
         principal::{require_any_auth, require_mfa_challenge},
@@ -206,7 +207,13 @@ pub async fn register_finish(
             {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
-            match guard.issue_full(&auth_state).await {
+            match guard
+                .issue_full(
+                    &auth_state,
+                    Attempt::new(Method::SecurityKey, client_ip.as_deref()),
+                )
+                .await
+            {
                 Ok(cookie) => (
                     StatusCode::NO_CONTENT,
                     [(axum::http::header::SET_COOKIE, cookie)],
@@ -343,6 +350,7 @@ pub async fn authenticate_finish(
                 &headers,
                 principal.user_id,
                 &auth_state,
+                Method::SecurityKey,
                 webauthn_payload_status(&rejection),
             )
             .await;
@@ -355,6 +363,7 @@ pub async fn authenticate_finish(
             &headers,
             principal.user_id,
             &auth_state,
+            Method::SecurityKey,
             StatusCode::BAD_REQUEST,
         )
         .await;
@@ -370,6 +379,7 @@ pub async fn authenticate_finish(
             &headers,
             principal.user_id,
             &auth_state,
+            Method::SecurityKey,
             StatusCode::BAD_REQUEST,
         )
         .await;
@@ -409,6 +419,7 @@ pub async fn authenticate_finish(
                     &headers,
                     principal.user_id,
                     &auth_state,
+                    Method::SecurityKey,
                     StatusCode::BAD_REQUEST,
                 )
                 .await
@@ -439,6 +450,8 @@ async fn issue_verified_security_key(
         Ok(guard) => guard,
         Err(status) => return status.into_response(),
     };
+    let client_ip = extract_client_ip(headers);
+    let attempt = Attempt::new(Method::SecurityKey, client_ip.as_deref());
 
     let current = sqlx::query_as::<_, (Uuid, Vec<u8>)>(
         "SELECT user_id,public_key FROM security_keys WHERE credential_id=$1 FOR SHARE",
@@ -451,10 +464,13 @@ async fn issue_verified_security_key(
             if owner == user_id
                 && owner == proof.user
                 && <[u8; 32]>::from(sha2::Sha256::digest(&key)) == proof.fingerprint => {}
-        Ok(_) => return super::commit_challenge_rejection(guard, StatusCode::UNAUTHORIZED).await,
+        Ok(_) => {
+            return super::commit_challenge_rejection(guard, attempt, StatusCode::UNAUTHORIZED)
+                .await;
+        }
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
-    match guard.issue_full(auth_state).await {
+    match guard.issue_full(auth_state, attempt).await {
         Ok(cookie) => (
             StatusCode::NO_CONTENT,
             [(axum::http::header::SET_COOKIE, cookie)],

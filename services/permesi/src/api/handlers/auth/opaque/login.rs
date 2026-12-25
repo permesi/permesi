@@ -10,6 +10,7 @@
 use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
+        activity,
         mfa::{self, MfaState},
         rate_limit::RateLimitAction,
         session::session_cookie_with_ttl,
@@ -121,11 +122,18 @@ pub async fn opaque_login_start(
     };
 
     // Build a response even for unknown users to keep the flow indistinguishable.
-    let response =
-        match build_login_start_response(&pool, &auth_state, &email, credential_request).await {
-            Ok(response) => response,
-            Err((status, message)) => return super::super::operations::failure(status, message),
-        };
+    let response = match build_login_start_response(
+        &pool,
+        &auth_state,
+        &email,
+        credential_request,
+        client_ip.as_deref(),
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err((status, message)) => return super::super::operations::failure(status, message),
+    };
 
     (StatusCode::OK, Json(response)).into_response()
 }
@@ -137,6 +145,7 @@ async fn build_login_start_response(
     auth_state: &AuthState,
     email: &str,
     credential_request: CredentialRequest<OpaqueSuite>,
+    client_ip: Option<&str>,
 ) -> Result<OpaqueLoginStartResponse, (StatusCode, String)> {
     let login_record = match lookup_login_record(pool, email).await {
         Ok(record) => record,
@@ -204,6 +213,7 @@ async fn build_login_start_response(
                 subject: email,
                 policy: auth_state.config().operations(),
                 timeout_ms: auth_state.config().opaque_exchange_timeout_ms(),
+                client_ip,
             },
         )
         .await
@@ -313,6 +323,8 @@ pub async fn opaque_login_finish(
     match (finish_result, login_state.identity) {
         (Ok(_), Some(identity)) => {
             let user_id = identity.user_id;
+            let client_ip = extract_client_ip(&headers);
+            let attempt = activity::Attempt::new(activity::Method::Password, client_ip.as_deref());
             let mut tx = match lock_identity(
                 &pool,
                 &identity,
@@ -331,6 +343,14 @@ pub async fn opaque_login_finish(
                         .into_response();
                 }
             };
+            if activity::password_proven(&mut tx, login_state.activity)
+                .await
+                .is_err()
+            {
+                error!("OPAQUE login activity update failed");
+                return (StatusCode::SERVICE_UNAVAILABLE, "Login failed".to_string())
+                    .into_response();
+            }
             let mfa_state =
                 match mfa::resolve_login_mfa_state_on(&mut tx, user_id, auth_state.mfa()).await {
                     Ok(state) => state,
@@ -390,6 +410,7 @@ pub async fn opaque_login_finish(
                         &mut tx,
                         user_id,
                         auth_state.config().session_ttl_seconds(),
+                        attempt,
                     )
                     .await
                     {
@@ -403,6 +424,15 @@ pub async fn opaque_login_finish(
                 }
             };
 
+            if !matches!(mfa_state, MfaState::Disabled)
+                && activity::second_factor_required(&mut tx, user_id, attempt)
+                    .await
+                    .is_err()
+            {
+                error!("OPAQUE login activity record failed");
+                return (StatusCode::SERVICE_UNAVAILABLE, "Login failed".to_string())
+                    .into_response();
+            }
             if tx.commit().await.is_err() {
                 error!("OPAQUE login session transaction commit failed");
                 return (StatusCode::SERVICE_UNAVAILABLE, "Login failed".to_string())
