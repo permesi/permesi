@@ -178,7 +178,12 @@ async fn smtp_worker_stops_during_active_and_idle_sessions() -> Result<()> {
                     )
                     .fetch_one(&pool)
                     .await?;
-                    if committed {
+                    // The worker counts the acceptance after its commit becomes visible here.
+                    let counted = metric_sample(
+                        &metric_samples(&metrics).await?,
+                        r#"permesi_email_events_total{purpose="verify_email",event="durable_accepted"}"#,
+                    )? == "1";
+                    if committed && counted {
                         break anyhow::Ok(());
                     }
                 }
