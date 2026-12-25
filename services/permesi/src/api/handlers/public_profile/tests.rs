@@ -294,6 +294,53 @@ async fn assert_all_variants_exist(
     Ok(())
 }
 
+/// With an avatar origin, a stored image is public only there; the owner preview stays on the
+/// main host and still needs a session.
+async fn assert_stored_avatar_stays_on_its_dedicated_host(
+    pool: &PgPool,
+    rustfs: &test_support::rustfs::RustfsContainer,
+    bucket: &str,
+    avatar: &AvatarUploadResponse,
+    cookie: &str,
+) -> Result<()> {
+    let origin =
+        crate::public_identity::avatar_origin::AvatarOrigin::parse("https://avatars.example.com")?;
+    let mut state = crate::api::AppState::for_tests(pool.clone())?;
+    state.public_identity =
+        Arc::new(rustfs_public_config(rustfs, bucket)?.with_avatar_origin(origin)?);
+    let app = crate::api::build_router(&state, crate::api::test_http_limits()?)?;
+    let image = format!("/a/{}?s=128", avatar.public_id);
+    let (avatars, main) = ("avatars.example.com", "auth.example.com");
+    for (host, uri, cookie, expected) in [
+        (avatars, image.as_str(), None, StatusCode::OK),
+        (avatars, "/alice-dev/avatar?s=128", None, StatusCode::OK),
+        (main, image.as_str(), None, StatusCode::NOT_FOUND),
+        (main, "/alice-dev/avatar?s=128", None, StatusCode::NOT_FOUND),
+        (main, "/v1/me/avatar", Some(cookie), StatusCode::OK),
+        (main, "/v1/me/avatar", None, StatusCode::UNAUTHORIZED),
+        (
+            avatars,
+            "/v1/me/avatar",
+            Some(cookie),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let mut request = Request::get(uri).header(header::HOST, host);
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        let response = app.clone().oneshot(request.body(Body::empty())?).await?;
+        assert_eq!(response.status(), expected, "{host} {uri}");
+        if expected == StatusCode::OK {
+            assert_eq!(
+                response.headers().get(header::CONTENT_TYPE),
+                Some(&HeaderValue::from_static("image/png"))
+            );
+        }
+    }
+    Ok(())
+}
+
 async fn assert_all_variants_served_with_etag(app: &Router, public_id: &str) -> Result<()> {
     for size in [64_u16, 128, 256, 512] {
         let resp = app
@@ -670,6 +717,15 @@ async fn rustfs_full_avatar_lifecycle_privacy_replacement_and_cascade_cleanup() 
         get_status(&app, &format!("/a/{}/avatar?s=128", first.public_id)).await?,
         StatusCode::OK
     );
+
+    assert_stored_avatar_stays_on_its_dedicated_host(
+        &pool,
+        &rustfs,
+        &bucket,
+        &first,
+        &alice_cookie,
+    )
+    .await?;
 
     assert_published_privacy_etag_quarantine_and_cooldown(
         &pool,

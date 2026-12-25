@@ -57,6 +57,10 @@ fn select(origin: &AvatarOrigin, request: &Request) -> Result<Surface, StatusCod
     if !origin.matches_host(&authority) {
         return Ok(Surface::Main);
     }
+    // One spelling per image URL, and never the main surface under an alias of this host.
+    if authority.has_root_dot() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     if !origin.matches_port(&authority) {
         return Err(StatusCode::MISDIRECTED_REQUEST);
     }
@@ -70,7 +74,10 @@ fn select(origin: &AvatarOrigin, request: &Request) -> Result<Surface, StatusCod
 ///
 /// HTTP/1 absolute-form targets take precedence over `Host` (RFC 9112 section 3.2.2). HTTP/2
 /// requires `:authority`, and a `Host` field that disagrees with it is malformed (RFC 9113
-/// section 8.3.1).
+/// section 8.3.1). HTTP/1.0 requires no `Host` when the target names the authority.
+///
+/// The target's scheme is ignored: behind a proxy it describes the hop to this process, not
+/// the public connection, and it cannot widen what either surface serves.
 fn requested_authority(request: &Request) -> Option<RequestAuthority> {
     let mut fields = request.headers().get_all(header::HOST).iter();
     let host = match fields.next() {
@@ -87,8 +94,10 @@ fn requested_authority(request: &Request) -> Option<RequestAuthority> {
     if request.version() >= Version::HTTP_2 {
         return target.filter(|target| host.as_ref().is_none_or(|host| host == target));
     }
-    let host = host?;
-    Some(target.unwrap_or(host))
+    if request.version() == Version::HTTP_11 && host.is_none() {
+        return None;
+    }
+    target.or(host)
 }
 
 async fn reject(Extension(status): Extension<StatusCode>) -> Response {

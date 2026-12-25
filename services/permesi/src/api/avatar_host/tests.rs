@@ -175,6 +175,17 @@ fn avatar_host_selection_uses_the_authority_the_protocol_defines() -> Result<()>
     // The absolute-form target wins, but HTTP/1.1 still requires a valid Host.
     assert_eq!(choose(h1, absolute, &[MAIN])?, Ok(Surface::Avatars));
     assert_eq!(choose(h1, absolute, &[])?, bad);
+    // HTTP/1.0 has no such requirement, but split mode still needs one authority.
+    let h10 = Version::HTTP_10;
+    assert_eq!(choose(h10, absolute, &[])?, Ok(Surface::Avatars));
+    assert_eq!(choose(h10, "/a/x", &[AVATARS])?, Ok(Surface::Avatars));
+    assert_eq!(choose(h10, "/a/x", &[])?, bad);
+    // A root dot stays valid for the main hosts and is refused for the avatar host.
+    assert_eq!(
+        choose(h1, "/live", &["auth.example.com."])?,
+        Ok(Surface::Main)
+    );
+    assert_eq!(choose(h1, "/a/x", &["avatars.example.com."])?, bad);
 
     assert_eq!(choose(h2, absolute, &[])?, Ok(Surface::Avatars));
     assert_eq!(
@@ -183,6 +194,82 @@ fn avatar_host_selection_uses_the_authority_the_protocol_defines() -> Result<()>
     );
     assert_eq!(choose(h2, absolute, &[MAIN])?, bad);
     assert_eq!(choose(h2, "/a/x", &[AVATARS])?, bad);
+    Ok(())
+}
+
+/// Images keep their public headers and never inherit the credentialed CORS policy.
+#[tokio::test]
+async fn avatar_host_images_use_public_cors_and_revalidate() -> Result<()> {
+    let app = served(Some("https://avatars.example.com"))?;
+    let send = |method: Method, etag: Option<header::HeaderValue>| {
+        let app = app.clone();
+        async move {
+            let mut request = HttpRequest::builder()
+                .method(method)
+                .uri("/a/x")
+                .header(header::HOST, AVATARS)
+                .header(header::ORIGIN, "https://permesi.dev")
+                .header("sec-fetch-site", "cross-site");
+            if let Some(etag) = etag {
+                request = request.header(header::IF_NONE_MATCH, etag);
+            }
+            anyhow::Ok(app.oneshot(request.body(Body::empty())?).await?)
+        }
+    };
+    let image = send(Method::GET, None).await?;
+    assert_eq!(image.status(), StatusCode::OK);
+    let headers = image.headers();
+    assert_eq!(
+        headers
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .context("CORS")?,
+        "*"
+    );
+    assert!(!headers.contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS));
+    let etag = headers.get(header::ETAG).context("ETag")?.clone();
+    assert_eq!(
+        send(Method::GET, Some(etag)).await?.status(),
+        StatusCode::NOT_MODIFIED
+    );
+    let head = send(Method::HEAD, None).await?;
+    assert_eq!(head.status(), StatusCode::OK);
+    assert!(
+        axum::body::to_bytes(head.into_body(), 1024)
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+/// Both surfaces share one HTTP/2 connection, selected by each request's `:authority`.
+#[tokio::test]
+async fn avatar_host_split_holds_on_one_http2_connection() -> Result<()> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let address = listener.local_addr()?;
+    let port = address.port();
+    let app = served(Some(&format!("https://{AVATARS}:{port}")))?;
+    let server = tokio::spawn(axum_server::from_tcp(listener)?.serve(app.into_make_service()));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .http2_prior_knowledge()
+        .resolve(AVATARS, address)
+        .resolve(MAIN, address)
+        .build()?;
+    for (host, path, expected) in [
+        (AVATARS, "/a/x", StatusCode::OK),
+        (MAIN, "/a/x", StatusCode::NOT_FOUND),
+        (AVATARS, "/live", StatusCode::NOT_FOUND),
+        (MAIN, "/live", StatusCode::OK),
+    ] {
+        let response = client
+            .get(format!("http://{host}:{port}{path}"))
+            .send()
+            .await?;
+        assert_eq!(response.version(), Version::HTTP_2);
+        assert_eq!(response.status(), expected, "{host} {path}");
+    }
+    server.abort();
     Ok(())
 }
 

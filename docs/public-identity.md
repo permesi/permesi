@@ -27,14 +27,14 @@ When `profile_public` is disabled or an account is suspended or absent, public p
 
 ## Universal Avatar Service
 
-The examples on this page use `https://permesi.com` for avatar, `profile.json` and vCard URLs. That needs an edge proxy that forwards those paths to the API (see [domains](#operations-domains--storage-configuration)). Without one, a static web host answers them with the application shell, so use the API host (`https://auth.permesi.com`) instead. On a deployment with a [dedicated avatar origin](#dedicated-avatar-origin), avatar URLs use that origin and no other host serves them.
+The examples on this page use `https://avatars.permesicontent.com` for avatars, the [dedicated avatar origin](#dedicated-avatar-origin) that no other host duplicates, and `https://permesi.com` for `profile.json` and vCard URLs. The latter needs an edge proxy that forwards those paths to the API (see [domains](#operations-domains--storage-configuration)). Without one, a static web host answers them with the application shell, so use the API host (`https://auth.permesi.com`) instead. A deployment without a dedicated avatar origin serves avatars next to `profile.json`.
 
 Any application can embed a public Permesi avatar with a standard `<img>` tag:
 
 ```html
 <!-- By human-readable username -->
 <img
-  src="https://permesi.com/alice/avatar?s=128"
+  src="https://avatars.permesicontent.com/alice/avatar?s=128"
   alt="Alice Example"
   width="128"
   height="128"
@@ -42,7 +42,7 @@ Any application can embed a public Permesi avatar with a standard `<img>` tag:
 
 <!-- By immutable opaque public ID (survives username changes) -->
 <img
-  src="https://permesi.com/a/11111111-2222-4333-8444-555555555555?s=128&d=initials"
+  src="https://avatars.permesicontent.com/a/11111111-2222-4333-8444-555555555555?s=128&d=initials"
   alt="Alice Example"
   width="128"
   height="128"
@@ -51,7 +51,7 @@ Any application can embed a public Permesi avatar with a standard `<img>` tag:
 
 ### Endpoints
 
-- `GET /{username}/avatar` — Public avatar by username (development: `https://permesi.dev/{username}/avatar`).
+- `GET /{username}/avatar` — Public avatar by username (development: `https://avatars.permesicontent.dev/{username}/avatar`).
 - `GET /a/{public_id}` and `GET /a/{public_id}/avatar` — Public avatar by immutable opaque `public_id`. Recommended for databases and integrations that must survive username renames. `public_id` is generated separately from internal `users.id` and OIDC `sub` (`CHECK (public_id <> user_id)`).
 
 ### Supported Sizes & Quantization
@@ -104,7 +104,7 @@ curl -sS -H "Accept: application/json" https://permesi.com/alice/profile.json
   "username": "alice",
   "profile_url": "https://permesi.com/alice",
   "display_name": "Alice Example",
-  "avatar_url": "https://permesi.com/a/11111111-2222-4333-8444-555555555555?s=256",
+  "avatar_url": "https://avatars.permesicontent.com/a/11111111-2222-4333-8444-555555555555?s=256",
   "headline": "Software engineer",
   "bio": null,
   "location": null,
@@ -159,7 +159,7 @@ Permesi never hardcodes production domains into application logic. All public UR
 | Environment | Platform / Edge-Proxied Base (`--public-base-url`) | Avatars (`--avatar-base-url`) | OIDC Issuer / API | Genesis |
 | --- | --- | --- | --- | --- |
 | **Production** | `https://permesi.com` | `https://avatars.permesicontent.com` | `https://auth.permesi.com` | `https://genesis.permesi.com` |
-| **Development** | `https://permesi.dev` | `https://avatars.permesi.dev` | `https://auth.permesi.dev` | `https://genesis.permesi.dev` |
+| **Development** | `https://permesi.dev` | `https://avatars.permesicontent.dev` | `https://auth.permesi.dev` | `https://genesis.permesi.dev` |
 
 Keep production and development databases, OpenBao keys, and avatar object storage completely isolated.
 
@@ -176,13 +176,24 @@ Every generated avatar URL (`profile.json`, vCard, OIDC `picture`, the settings 
 
 A separate registrable domain protects more than a subdomain: it cannot set cookies for the login domain, browsers treat it as another site, and an abuse report about an image names a domain nobody signs in on. Choose the domain before publishing avatar URLs, because changing it later breaks every embedded image, and never use it for sign-in, email or pages.
 
+Configure the ingress first:
+
 1. Point the domain at the ingress that serves `permesi`, with its own certificate. Its hostname must not serve anything else: startup fails if it matches the OIDC issuer, the frontend or the public base URL, on any port. Permesi does not know the Genesis hostname, so check that one yourself.
-2. Forward only `GET` and `HEAD` on the three avatar paths, and pass the requested host upstream unchanged. If the proxy rewrites `Host`, avatar requests reach the main route list and return `404`.
-3. Set the option on every replica before sharing the new URLs.
+2. Forward only `GET` and `HEAD` on the three avatar paths, and refuse hostnames you do not serve. Restrict direct access to the backend to the ingress and health probes.
+3. Pass the requested authority upstream unchanged, including a nondefault public port: `Host` for HTTP/1.1, `:authority` for HTTP/2. If the proxy rewrites it, avatar requests reach the main route list and return `404`.
+4. If a cache sits in front, include the hostname in its key.
 
-The requested host selects a route list and proves nothing about the caller, so every route keeps its own checks. `X-Forwarded-Host` and `Forwarded` are ignored. With the option set, a missing, repeated or malformed host returns `400`, and the avatar hostname with the wrong port returns `421`; port 443 can be omitted. Health probes that use the pod address keep working because any other valid host gets the main routes.
+Then switch over:
 
-In local development the generated `.envrc` sets `https://avatars.permesi.localhost:8443`, and both HAProxy configurations forward it.
+1. Set the option on every replica in one deployment. A replica emits the new URLs and stops serving images on the main hosts as soon as it starts, so during a rolling update an image can return `404` from replicas on the other setting. Stop the old replicas first if that matters.
+2. Purge cached avatars of the old hosts from any shared cache. Browsers can keep them for up to 6 minutes.
+3. Once the new URLs are public, keep the avatar hostname serving them, including during a rollback. Unsetting the option while the hostname still reaches the backend serves every route there unless the ingress restricts the paths.
+
+The requested host selects a route list and proves nothing about the caller, so every route keeps its own checks. `X-Forwarded-Host` and `Forwarded` are ignored. With the option set, a missing, repeated or malformed host returns `400`, as does the avatar hostname with a trailing dot, and the avatar hostname with the wrong port returns `421`; port 443 can be omitted. Health probes that use the pod address keep working because any other valid host gets the main routes. A CORS preflight for an image path on a main host still gets the main CORS answer, although the image itself is `404`.
+
+Give the origin in lowercase ASCII, with international names as punycode. To turn the split off, unset the variable; an empty value is refused.
+
+In local development the generated `.envrc` sets `https://avatars.permesi.localhost`, plus `PERMESI_HTTPS_PORT` when it is not 443, and both HAProxy configurations forward it.
 
 ### Clean-Slate Database Schema
 

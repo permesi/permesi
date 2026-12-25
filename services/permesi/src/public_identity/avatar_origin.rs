@@ -22,8 +22,9 @@ impl AvatarOrigin {
     /// Parses an exact canonical HTTPS origin with a DNS hostname.
     ///
     /// # Errors
-    /// Returns an error for any other scheme, an IP address, a trailing dot, credentials, a
-    /// path, a query, a fragment, or a spelling that differs from the canonical origin.
+    /// Returns an error for any other scheme, an IP address, a trailing dot, an invalid DNS
+    /// label, port zero, credentials, a path, a query, a fragment, or a spelling that differs
+    /// from the canonical origin. International names must be given as punycode.
     pub fn parse(value: &str) -> Result<Self> {
         const EXPECTED: &str = "expected a canonical origin such as https://avatars.example.com";
         let url = Url::parse(value).map_err(|_| anyhow::anyhow!(EXPECTED))?;
@@ -32,11 +33,13 @@ impl AvatarOrigin {
         let Some(Host::Domain(host)) = url.host() else {
             anyhow::bail!(EXPECTED);
         };
-        ensure!(!host.ends_with('.'), EXPECTED);
+        ensure!(is_dns_name(host), EXPECTED);
+        let port = url.port().unwrap_or(HTTPS_PORT);
+        ensure!(port != 0, EXPECTED);
         Ok(Self {
             origin: value.to_owned(),
             host: host.to_owned(),
-            port: url.port().unwrap_or(HTTPS_PORT),
+            port,
         })
     }
 
@@ -65,30 +68,53 @@ impl AvatarOrigin {
     }
 }
 
+/// Whether every label is a valid ASCII hostname label; rejects empty ones.
+fn is_dns_name(host: &str) -> bool {
+    host.len() <= 253
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
 /// Host and port a request asked for, normalized for comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RequestAuthority {
+    /// Lowercase name without its DNS root dot, or a canonical IP address.
     host: String,
     port: u16,
+    root_dot: bool,
 }
 
 impl RequestAuthority {
+    /// Whether the host was spelled with a trailing DNS root dot.
+    pub(crate) const fn has_root_dot(&self) -> bool {
+        self.root_dot
+    }
+
     /// Parses `host[:port]`, or returns `None` for anything ambiguous: user information,
-    /// percent-encoding, a trailing dot, lists, or an empty, zero or non-decimal port.
+    /// percent-encoding, lists, or an empty, zero or non-decimal port. One DNS root dot is
+    /// valid and remembered, so the caller can refuse it.
     pub(crate) fn parse(raw: &str) -> Option<Self> {
-        let (host, port) = if let Some(rest) = raw.strip_prefix('[') {
+        let (host, port, root_dot) = if let Some(rest) = raw.strip_prefix('[') {
             let (address, port) = rest.split_once(']')?;
-            address.parse::<Ipv6Addr>().ok()?;
-            (address, port)
+            (address.parse::<Ipv6Addr>().ok()?.to_string(), port, false)
         } else {
             let end = raw.find(':').unwrap_or(raw.len());
             let (host, port) = raw.split_at_checked(end)?;
+            let (host, root_dot) = host
+                .strip_suffix('.')
+                .map_or((host, false), |name| (name, true));
             let valid = !host.is_empty()
                 && !host.ends_with('.')
                 && host
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"-._".contains(&byte));
-            valid.then_some((host, port))?
+            valid.then(|| (host.to_ascii_lowercase(), port, root_dot))?
         };
         let port = match port.strip_prefix(':') {
             Some(digits) if digits.bytes().all(|byte| byte.is_ascii_digit()) => {
@@ -98,8 +124,9 @@ impl RequestAuthority {
             _ => return None,
         };
         Some(Self {
-            host: host.to_ascii_lowercase(),
+            host,
             port,
+            root_dot,
         })
     }
 }
@@ -113,6 +140,7 @@ mod tests {
         let origin = AvatarOrigin::parse("https://avatars.example.com")?;
         assert_eq!(origin.as_str(), "https://avatars.example.com");
         AvatarOrigin::parse("https://avatars.permesi.localhost:8443")?;
+        AvatarOrigin::parse("https://xn--bcher-kva.example")?;
         for invalid in [
             "",
             "avatars.example.com",
@@ -127,6 +155,11 @@ mod tests {
             "https://user@avatars.example.com",
             "https://192.0.2.1",
             "https://[::1]",
+            "https://avatars.example.com:0",
+            "https://avatars..example.com",
+            "https://avatars_example.com",
+            "https://-avatars.example.com",
+            "https://b\u{fc}cher.example",
         ] {
             assert!(AvatarOrigin::parse(invalid).is_err(), "{invalid}");
         }
@@ -151,10 +184,24 @@ mod tests {
         );
         assert_eq!(parsed("10.0.0.7:8443"), Some(("10.0.0.7".to_owned(), 8443)));
         assert_eq!(parsed("[::1]:8443"), Some(("::1".to_owned(), 8443)));
+        // The root dot is valid DNS, and IPv6 spellings of one address are equal.
+        assert_eq!(
+            parsed("Auth.example.com.:443"),
+            Some(("auth.example.com".to_owned(), 443))
+        );
+        assert_eq!(
+            RequestAuthority::parse("[::1]"),
+            RequestAuthority::parse("[0:0:0:0:0:0:0:1]:443")
+        );
+        assert_ne!(
+            RequestAuthority::parse("example.com."),
+            RequestAuthority::parse("example.com")
+        );
         for invalid in [
             "",
+            ".",
             ":443",
-            "example.com.",
+            "example.com..",
             "example.com:",
             "example.com:0",
             "example.com:+443",
