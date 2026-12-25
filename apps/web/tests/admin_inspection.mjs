@@ -114,9 +114,35 @@ try {
  assert.equal(foreign.status,404,'Inspection must not grant ordinary tenant access');
  await clickLink('/console/orgs');await wait(text('operator-owned'));assert(!await evaluate(text('foreign-owned')));
  await clickLink('/console/orgs/operator-owned');await wait(text('New Project'));await wait(text('Danger Zone'));assert(await evaluate(text('Danger Zone')),'Existing owner controls must remain available');
+ // Sign-in activity: operators see every account, organizations only their own applications.
+ const rows="document.querySelectorAll('ul[aria-label=\"Activity\"] > li').length";
+ const unfinished='Sign-in with a password started but not completed';
+ await clickLink('/console/orgs/operator-owned/activity');await wait(`${rows}===1`);
+ assert(await evaluate(text('Signed in to Application')));
+ assert(!await evaluate(text('owner@inspection.test')),'An email the person did not share must not be shown');
+ assert(!await evaluate(text('203.0.113.5'))&&!await evaluate(text('foreign-owned')),'Organizations see neither addresses nor other organizations');
+ await clickLink('/console/admin/activity');await wait(`${rows}===50`);
+ assert(await evaluate(text('Signed in to Application <img')));
+ assert.equal(await evaluate("document.querySelectorAll('ul[aria-label=\"Activity\"] img').length"),0,'Application names must stay text');
+ await clickButton('Older');await wait(`${rows}===13`);await clickButton('Newer');await wait(`${rows}===50`);
+ await clickButton('Older');await wait(`${rows}===13`);
+ await evaluate("(()=>{const e=document.querySelector('#activity-outcome');e.value='incomplete';e.dispatchEvent(new Event('change',{bubbles:true}));})()");
+ await clickButton('Apply');await wait(`${rows}===1&&location.search==='?outcome=incomplete'`);
+ assert(await evaluate(text('203.0.113.5'))&&await evaluate(text(unfinished)),'New filters start at the newest page');
+ await evaluate("[...document.querySelectorAll('ul[aria-label=\"Activity\"] a')].find(e=>e.textContent==='owner@inspection.test').click()");
+ await wait(`${text('Showing one account.')}&&location.search.includes('outcome=incomplete')&&!location.search.includes('@')`);
+ await clickButton('Clear filters');await wait(`${rows}===50&&location.search===''&&${text(unfinished)}`);
+ for(const width of [1280,390]) {
+  await call('Emulation.setDeviceMetricsOverride',{width,height:950,deviceScaleFactor:1,mobile:false});await delay(150);
+  assert(await evaluate(`document.documentElement.scrollWidth<=${width}`),'Activity must wrap without horizontal scrolling');
+  if(process.env.PERMESI_WEB_TEST_KEEP)fs.writeFileSync(path.join(process.env.PERMESI_WEB_TEST_KEEP,`activity-${width}.png`),Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));
+ }
+ await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  await clickLink('/console/admin/orgs');await wait(text('foreign-owned'));
  await cookie(other);await clickButton('Refresh');await wait(text('operation is not authorized'));assert(!await evaluate(text('foreign-owned')),'Rejected reads must retire the previous metadata');
  await call('Page.navigate',{url:origin+'/console/orgs'});await wait(text('foreign-owned'));assert(!await evaluate(text('operator-owned')));assert(!await evaluate(text('Global Organizations')));
+ await call('Page.navigate',{url:origin+'/console/orgs/operator-owned/activity'});await wait(text('Only owners and admins'));assert.equal(await evaluate(rows),0);
+ await call('Page.navigate',{url:origin+'/console/admin/activity'});await wait(text('404'));
  await call('Page.navigate',{url:origin+'/console/admin/orgs'});await wait(text('404'));assert(!await evaluate(text('foreign-owned')));
  assert(!await evaluate("window.__inspectionXss===true"),'Other users metadata must be rendered as escaped text');
  assert.equal(inspectionWrites,0);assert.equal(exceptions.length,0,'No browser runtime exceptions');

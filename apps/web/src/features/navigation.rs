@@ -136,6 +136,9 @@ pub fn header_breadcrumbs(path: &str) -> Vec<String> {
         }
         "/console/users" => return vec!["Admin".to_owned(), "Global Users".to_owned()],
         "/console/admin" => return vec!["Admin".to_owned()],
+        "/console/admin/activity" => {
+            return vec!["Admin".to_owned(), "Sign-in activity".to_owned()];
+        }
         "/console/admin/claim" => return vec!["Admin".to_owned(), "Claim".to_owned()],
         "/console/admin/orgs" => {
             return vec!["Admin".to_owned(), "Global Organizations".to_owned()];
@@ -192,6 +195,9 @@ fn tenant_breadcrumbs(root: &str, rest: &str) -> Vec<String> {
     let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
     if let Some(org_slug) = parts.first() {
         segments.push((*org_slug).to_owned());
+    }
+    if parts.get(1) == Some(&"activity") {
+        segments.push("Sign-in activity".to_owned());
     }
     if parts.get(1) == Some(&"projects")
         && let Some(project_slug) = parts.get(2)

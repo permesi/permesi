@@ -1,7 +1,7 @@
 # Sign-in activity
 
 Permesi records who signed in, how, from which address and with what result. The records live in
-`sign_in_activity`. Pages to read them are not built yet; until then, use SQL.
+`sign_in_activity` and are shown in the console.
 
 ## What is recorded
 
@@ -38,6 +38,30 @@ same response, so the record does not reveal whether an account exists.
 
 An operator's address is not stored on the account they acted on. The address comes from the
 trusted proxy setting described in [authentication operations](authentication-operations.md#transport-trust).
+
+## Who can read it
+
+| Reader | Page | API | What they see |
+| --- | --- | --- | --- |
+| Any user | Account → Security → Recent activity | `GET /v1/me/activity` | Everything recorded about their own account |
+| Platform operator | Admin → Sign-in Activity | `GET /v1/admin/activity` | Every record on the platform |
+| Organization owner or admin | Organization → Sign-in activity | `GET /v1/orgs/{org_slug}/activity` | Sign-ins to applications the organization owns: account, application, time and whether an existing session was reused |
+
+An organization never sees a person's other sign-ins, failed logins, sessions or IP addresses. It
+sees the account ID, which its applications receive as `sub`. It sees the email address only while
+that person's approval of the application includes the `email` scope and the application could still
+read it: account and membership active, client enabled. Otherwise it sees only the ID.
+Other members and outsiders get the same 404 as for an organization they cannot open. Being a
+platform operator gives no access to the organization page without membership.
+
+Lists have 50 records a page, newest first. They are ordered by the time a record was created,
+which never changes, so paging does not repeat or skip records. The operator and organization lists
+can be filtered with `account`, `application`, `outcome`, `from` and `to`. Dates are whole UTC
+days. Accounts are selected by ID, not by email address, because filters are part of the URL and
+URLs end up in logs. In the console, select a name in the list to filter by it.
+
+Hourly counters that dropped to 0 are not shown. A password login in progress appears as
+`incomplete` until it finishes.
 
 ## Limits on growth
 

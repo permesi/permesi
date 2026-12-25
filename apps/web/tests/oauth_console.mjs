@@ -125,6 +125,7 @@ const server=http.createServer(async(req,res)=>{
    if(input.locale!==undefined)profileLocale=input.locale.trim()===''?null:input.locale.trim();
    return send(200,{id:profileId,email:'ui@example.test',display_name:profileDisplayName,locale:profileLocale,created_at:time,updated_at:time,roles:[],scopes:[],mfa_enabled:true,totp_enabled:true});
   }
+  if(p==='/v1/me/activity')return send(200,{items:[{id:profileId,kind:'login',outcome:'failed',method:'password',attempts:3,created_at:time,last_at:time,ip_address:'203.0.113.9'}],next_cursor:null});
   if(p==='/v1/me/sessions'&&req.method==='GET')return send(200,activeSessions);
   if(p.startsWith('/v1/me/sessions/')&&req.method==='DELETE'){
    const sid=p.slice('/v1/me/sessions/'.length);
@@ -517,6 +518,7 @@ try {
  await click('Edit');await fill('profile-display-name','');await fill('profile-locale','');
  await click('Save changes');await wait("document.body.innerText.includes('Personal information saved.') && [...document.querySelectorAll('dd span.rounded')].filter(e=>e.textContent==='Not set').length===2");
  await click('Security');await wait("document.body.innerText.includes('Active sessions') && document.body.innerText.includes('Current session') && document.body.innerText.includes('Session 3')");
+ await wait("document.body.innerText.includes('Recent activity') && document.body.innerText.includes('Refused password') && document.body.innerText.includes('3 in this hour') && document.body.innerText.includes('203.0.113.9')");
  assert(await evaluate("document.querySelector('button[aria-label=\"Sign out session (current)\"]')!==null"),'Current session button must satisfy WCAG Label-in-Name with distinct accessible name');
  await click('Sign out session (current)');
  await wait("document.querySelector('dialog[open]') && document.body.innerText.includes('This is your current browser session.')");

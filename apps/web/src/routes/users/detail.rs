@@ -100,6 +100,7 @@ fn render_user_detail(detail: UserDetail, on_success: Callback<()>) -> impl Into
     let operator_id = detail.id.clone();
     let operator_email = detail.email.clone();
     let copy_id = detail.id.clone();
+    let activity_id = detail.id.clone();
     let picture_id = detail.id.clone();
 
     view! {
@@ -167,6 +168,14 @@ fn render_user_detail(detail: UserDetail, on_success: Callback<()>) -> impl Into
                             )}
                         </MetaItem>
                     </dl>
+                    <div class="px-6 pb-6">
+                        <A
+                            href=format!("{}?account={}", paths::ADMIN_ACTIVITY, activity_id)
+                            attr:class="cursor-pointer rounded text-sm text-blue-600 hover:underline focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-blue-400"
+                        >
+                            "View sign-in activity"
+                        </A>
+                    </div>
                 </div>
             </div>
         </div>

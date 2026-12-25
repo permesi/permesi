@@ -116,7 +116,7 @@ fn VisibilityTiersSection(
                             <StatusBadge tone=StatusTone::Positive label="Default" />
                         </div>
                         <p class="text-sm text-gray-600 dark:text-gray-300">
-                            "Your password, passkeys, two-factor methods, recovery codes, and active sessions stay private to your account. Your email, display name, and language preference are not public, and language preference is not shared with connected apps; authorized Permesi administrators can view your email and view or update your display name and language."
+                            "Your password, passkeys, two-factor methods, recovery codes, and active sessions stay private to your account. Your email, display name, and language preference are not public, and language preference is not shared with connected apps; authorized Permesi administrators can view your email and view or update your display name and language. They can also see your recent sign-ins, including IP addresses, which are deleted automatically after a limited time."
                         </p>
                         <p class="text-xs text-gray-500 dark:text-gray-400">{move || sessions_note.get()}</p>
                     </div>
@@ -136,7 +136,7 @@ fn VisibilityTiersSection(
                             <StatusBadge tone=StatusTone::Neutral label="By approval" />
                         </div>
                         <p class="text-sm text-gray-600 dark:text-gray-300">
-                            "When you approve an app via Sign in with Permesi, it receives only what you allow—such as your account ID (sub), display name, or email address. Revoking access stops future refreshes, though it does not erase data an app already stored."
+                            "When you approve an app via Sign in with Permesi, it receives only what you allow—such as your account ID (sub), display name, or email address. The organization that owns an app can see when you signed in to it. Revoking access stops future refreshes, though it does not erase data an app already stored."
                         </p>
                         <p class="text-xs text-gray-500 dark:text-gray-400">{move || apps_note.get()}</p>
                     </div>

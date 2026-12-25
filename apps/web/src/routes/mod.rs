@@ -1,6 +1,7 @@
 //! Frontend route definitions wired into the root `App` component. Routing is
 //! client-side only, so backend endpoints must enforce access control.
 
+mod activity;
 mod admin;
 mod admin_claim;
 mod admin_tenants;
@@ -78,6 +79,7 @@ pub mod paths {
     pub const ADMIN: &str = "/console/admin";
     pub const ADMIN_CLAIM: &str = "/console/admin/claim";
     pub const ADMIN_ORGS: &str = "/console/admin/orgs";
+    pub const ADMIN_ACTIVITY: &str = "/console/admin/activity";
     pub const ORGS: &str = "/console/orgs";
     pub const USERS: &str = "/console/users";
 
@@ -88,6 +90,10 @@ pub mod paths {
 
     pub fn org_detail(slug: &str) -> String {
         format!("/console/orgs/{slug}")
+    }
+
+    pub fn org_activity(slug: &str) -> String {
+        format!("/console/orgs/{slug}/activity")
     }
 
     pub fn project_detail(org_slug: &str, project_slug: &str) -> String {
@@ -144,6 +150,7 @@ pub fn AppRoutes() -> impl IntoView {
                 <ParentRoute path=path!("admin") view=|| view! { <AdminLayout/> }>
                     <Route path=path!("") view=AdminPage />
                     <Route path=path!("claim") view=AdminClaimPage />
+                    <Route path=path!("activity") view=activity::AdminActivityPage />
                     <Route path=path!("orgs") view=admin_tenants::AdminTenantsPage />
                     <Route path=path!("orgs/:slug") view=admin_tenants::AdminTenantsPage />
                     <Route path=path!("orgs/:slug/projects/:project_slug") view=admin_tenants::AdminTenantsPage />
@@ -153,6 +160,7 @@ pub fn AppRoutes() -> impl IntoView {
 
                 <Route path=path!("orgs") view=OrgsListPage />
                 <Route path=path!("orgs/:slug") view=OrgDetailPage />
+                <Route path=path!("orgs/:slug/activity") view=activity::OrgActivityPage />
                 <Route path=path!("orgs/:slug/projects/:project_slug") view=ProjectDetailPage />
                 <Route path=path!("orgs/:slug/projects/:project_slug/envs/:env_slug") view=EnvironmentDetailPage />
                 <ParentRoute path=path!("orgs/:slug/projects/:project_slug/envs/:env_slug/apps/:app_id") view=ApplicationLayout>

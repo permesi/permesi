@@ -1,6 +1,6 @@
 use super::handlers::{
-    MAX_WEBAUTHN_JSON_BYTES, auth, authorize, health, me, me_webauthn, orgs, public_profile, token,
-    userinfo, users,
+    MAX_WEBAUTHN_JSON_BYTES, activity, auth, authorize, health, me, me_webauthn, orgs,
+    public_profile, token, userinfo, users,
 };
 use super::state::AppState;
 use axum::extract::DefaultBodyLimit;
@@ -88,6 +88,7 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
                 .routes(routes!(me::grants::revoke_grant))
                 .layer(axum::middleware::map_response(me::grants::prevent_cache)),
         )
+        .merge(activity_routes())
         .routes(routes!(me::disable_totp))
         .routes(routes!(me::list_security_keys))
         .routes(routes!(auth::mfa::webauthn::delete_key))
@@ -379,6 +380,15 @@ fn parse_author(author: &str) -> (Option<&str>, Option<&str>) {
         let name = author.trim();
         (if name.is_empty() { None } else { Some(name) }, None)
     }
+}
+
+/// Registers the three views of sign-in activity; errors are not cacheable either.
+fn activity_routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(activity::list_my_activity))
+        .routes(routes!(activity::list_platform_activity))
+        .routes(routes!(orgs::activity::list_organization_activity))
+        .layer(axum::middleware::map_response(me::grants::prevent_cache))
 }
 
 /// Registers tenant management and its explicit bottom-up deletion endpoints.

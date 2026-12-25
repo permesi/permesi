@@ -15,6 +15,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+mod activity;
 mod boundaries;
 mod browser;
 mod pagination;

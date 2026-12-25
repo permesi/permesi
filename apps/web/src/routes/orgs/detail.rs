@@ -154,6 +154,14 @@ fn OrganizationHeader(
                 </div>
             </div>
             <div class="flex flex-wrap items-center gap-3">
+                {move || params.get().ok().and_then(|p| p.slug).map(|slug| view! {
+                    <A
+                        href=paths::org_activity(&slug)
+                        attr:class="inline-flex cursor-pointer items-center gap-1.5 rounded px-2 py-2 text-sm text-gray-500 hover:bg-gray-100 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white"
+                    >
+                        <Icon name=IconName::Clock size=icon_size::INLINE />"Sign-in activity"
+                    </A>
+                })}
                 <button type="button" on:click=move |_| { projects.refetch(); organization.refetch(); }
                     class="inline-flex cursor-pointer items-center gap-1.5 rounded px-2 py-2 text-sm text-gray-500 hover:bg-gray-100 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white">
                     <Icon name=IconName::Refresh size=icon_size::INLINE />"Refresh"

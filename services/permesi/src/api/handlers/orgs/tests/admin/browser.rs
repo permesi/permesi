@@ -45,6 +45,13 @@ async fn admin_inspection_browser_real_postgres() -> Result<()> {
         .bind("Application <img src=x onerror=\"window.__inspectionXss=true\">")
         .execute(&f.db.pool)
         .await?;
+    let app_sign_in = super::activity::record;
+    app_sign_in(&f, Some(f.ordinary), Some(&f.foreign), "success", 3).await?;
+    app_sign_in(&f, Some(f.ordinary), Some(&f.own), "success", 2).await?;
+    app_sign_in(&f, Some(f.ordinary), None, "incomplete", 1).await?;
+    // Older than the rows above and more than one page, for the paging buttons.
+    sqlx::query("INSERT INTO sign_in_activity(kind,outcome,method,user_id,created_at,last_at) SELECT 'login','success','passkey',$1,at,at FROM generate_series(1,60) n, LATERAL (SELECT NOW()-make_interval(hours=>n) AS at) t")
+        .bind(f.operator).execute(&f.db.pool).await?;
     let before = f.snapshot().await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);

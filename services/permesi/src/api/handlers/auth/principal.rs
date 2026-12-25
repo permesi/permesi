@@ -52,6 +52,8 @@ pub enum Permission {
     ManageStatus,
     /// Read-only tenant metadata inspection, restricted to enabled platform operators.
     InspectTenants,
+    /// Reading everyone's sign-in activity, restricted to enabled platform operators.
+    InspectActivity,
     /// Ability to assign roles to users.
     AssignRole,
 }
@@ -60,7 +62,7 @@ impl Principal {
     /// Returns `true` if the principal holds the requested permission.
     ///
     /// Authorization is deny-by-default. Only server-issued scopes are trusted.
-    /// Account-status management and tenant inspection require platform operator authority;
+    /// Account-status management, tenant inspection and activity require platform operator authority;
     /// global user roles do not suffice.
     #[must_use]
     pub fn allows(&self, permission: Permission) -> bool {
@@ -72,7 +74,9 @@ impl Principal {
                         || has(SCOPE_USERS_DELETE)
                         || has(SCOPE_USERS_ASSIGN_ROLE)
                 }
-                Permission::ManageStatus | Permission::InspectTenants => false,
+                Permission::ManageStatus
+                | Permission::InspectTenants
+                | Permission::InspectActivity => false,
                 Permission::Write => has(SCOPE_USERS_WRITE),
                 Permission::Delete => has(SCOPE_USERS_DELETE),
                 Permission::AssignRole => has(SCOPE_USERS_ASSIGN_ROLE),
@@ -263,6 +267,7 @@ mod tests {
         assert!(principal.allows(Permission::AssignRole));
         assert!(principal.allows(Permission::ManageStatus));
         assert!(principal.allows(Permission::InspectTenants));
+        assert!(principal.allows(Permission::InspectActivity));
     }
 
     #[test]
@@ -276,6 +281,7 @@ mod tests {
             Permission::AssignRole,
             Permission::ManageStatus,
             Permission::InspectTenants,
+            Permission::InspectActivity,
         ] {
             assert!(!principal.allows(permission));
         }
@@ -291,6 +297,7 @@ mod tests {
             vec![SCOPE_USERS_ASSIGN_ROLE],
         ] {
             assert!(!principal_with_scopes(&scopes).allows(Permission::InspectTenants));
+            assert!(!principal_with_scopes(&scopes).allows(Permission::InspectActivity));
         }
     }
 }

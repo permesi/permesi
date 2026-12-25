@@ -3,6 +3,7 @@
 //! This module organizes the service's route handlers and provides common
 //! functions for validation, admission token verification, and PASERK caching.
 
+pub mod activity;
 pub mod auth;
 pub(crate) mod authorize;
 pub mod health;

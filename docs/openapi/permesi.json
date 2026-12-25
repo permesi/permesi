@@ -1076,6 +1076,128 @@
         ]
       }
     },
+    "/v1/admin/activity": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Lists activity on the whole platform for enabled operators with a full session.",
+        "operationId": "admin_list_activity",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "description": "Only this account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "application",
+            "in": "query",
+            "description": "Only this application.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "outcome",
+            "in": "query",
+            "description": "Only this outcome.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ActivityOutcome"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "First UTC day, as YYYY-MM-DD.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Last UTC day, included, as YYYY-MM-DD.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to 50 matching records, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid filter or cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enabled platform operator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Activity storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/admin/orgs": {
       "get": {
         "tags": [
@@ -4332,6 +4454,73 @@
         ]
       }
     },
+    "/v1/me/activity": {
+      "get": {
+        "tags": [
+          "me"
+        ],
+        "summary": "Lists the session account's own activity; no parameter can select another account.",
+        "operationId": "list_my_activity",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to 50 records about the caller's own account, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed cursor, or its record was deleted. Start again without one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Activity storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/me/avatar": {
       "get": {
         "tags": [
@@ -5789,6 +5978,137 @@
           },
           "503": {
             "description": "Tenant mutation budget exhausted; reconcile state before retrying.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org_slug}/activity": {
+      "get": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "Lists app sign-ins for active owners and admins. Platform operators get no exception here.",
+        "operationId": "list_organization_activity",
+        "parameters": [
+          {
+            "name": "org_slug",
+            "in": "path",
+            "description": "Organization slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "description": "Only this account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "application",
+            "in": "query",
+            "description": "Only this application.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "outcome",
+            "in": "query",
+            "description": "Only this outcome.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ActivityOutcome"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "First UTC day, as YYYY-MM-DD.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Last UTC day, included, as YYYY-MM-DD.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to 50 sign-ins to this organization's applications, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid filter or cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Organization inaccessible, or owner/admin role missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Activity storage unavailable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10161,6 +10481,136 @@
   },
   "components": {
     "schemas": {
+      "ActivityAccount": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For organizations, present only while the person lets this application see it."
+          },
+          "id": {
+            "type": "string",
+            "description": "Account ID, which applications receive as `sub`."
+          }
+        }
+      },
+      "ActivityApplication": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "organization_slug",
+          "organization_name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "organization_name": {
+            "type": "string"
+          },
+          "organization_slug": {
+            "type": "string"
+          }
+        }
+      },
+      "ActivityEntry": {
+        "type": "object",
+        "description": "One record. See `docs/sign-in-activity.md` for the kinds, outcomes and methods.",
+        "required": [
+          "id",
+          "kind",
+          "outcome",
+          "method",
+          "attempts",
+          "created_at",
+          "last_at"
+        ],
+        "properties": {
+          "account": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActivityAccount",
+                "description": "Absent in the caller's own activity and for attempts on unknown accounts."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "application": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActivityApplication"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attempts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Attempts counted together, which is 1 except for unsuccessful logins."
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "ip_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent when unknown, and always absent for organizations."
+          },
+          "kind": {
+            "type": "string"
+          },
+          "last_at": {
+            "type": "string",
+            "description": "Time of the latest attempt counted here."
+          },
+          "method": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          }
+        }
+      },
+      "ActivityPage": {
+        "type": "object",
+        "description": "One page, newest first. No `next_cursor` means there are no older records.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityEntry"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "AdminBootstrapRequest": {
         "type": "object",
         "required": [

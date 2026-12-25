@@ -22,7 +22,7 @@ use crate::{
     app_lib::{AppError, theme::Theme},
     components::{Alert, AlertKind, Icon, IconName, Spinner, icon_size},
     features::{auth::state::use_auth, me::client},
-    routes::paths,
+    routes::{activity::MyActivitySection, paths},
 };
 use leptos::prelude::*;
 use leptos_router::hooks::use_navigate;
@@ -104,6 +104,8 @@ pub fn MeSecurityPage() -> impl IntoView {
                                 <TwoFactorSection email status profile />
 
                                 <SessionsSection />
+
+                                <MyActivitySection />
                             </div>
                         }.into_any()
                     }
