@@ -39,8 +39,8 @@ pub(super) async fn competing_finishes(
     };
     let ((), a, b) = tokio::try_join!(
         release,
-        f.call(FINISH, body.clone()),
-        f.call(FINISH, body.clone())
+        f.call_from(FINISH, body.clone()),
+        f.call_from(FINISH, body.clone())
     )?;
     let (winner, loser) = if a.status() == StatusCode::NO_CONTENT {
         (a, b)

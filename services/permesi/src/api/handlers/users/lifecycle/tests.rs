@@ -258,6 +258,15 @@ async fn lifecycle_retires_sessions_verifiers_and_pending_proofs_with_runtime_pr
             .await
             .is_err()
     );
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(
+            &f.admin,
+            f.target,
+            "session_ended"
+        )
+        .await?,
+        ["success operator x1 -"]
+    );
     Ok(())
 }
 

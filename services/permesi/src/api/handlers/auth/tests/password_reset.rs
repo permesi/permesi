@@ -1,7 +1,7 @@
 //! Admitted HTTP recovery on owned accounts. Obtain the token only from the production sender;
 //! check the next ordinary login and the persisted state, not just the finish status.
 use super::{
-    opaque_exchange::{post, proof},
+    opaque_exchange::{post, post_from, proof},
     *,
 };
 use crate::api::handlers::auth::{ResetWindow, session_kind::SessionKind};
@@ -72,6 +72,10 @@ impl Fixture {
     }
     async fn call(&self, path: &str, payload: Value) -> Result<axum::response::Response> {
         post(&self.router, path, payload, &self.zero, None).await
+    }
+    async fn call_from(&self, path: &str, payload: Value) -> Result<axum::response::Response> {
+        let ip = Some("203.0.113.5");
+        post_from(&self.router, path, payload, &self.zero, None, ip).await
     }
     /// Obtain exactly the original opaque fragment from Mailpit, never SQL.
     async fn token(&self) -> Result<String> {
@@ -201,13 +205,15 @@ async fn captured_reset_rotates_password_without_granting_a_session_or_removing_
             .status(),
         StatusCode::UNAUTHORIZED
     );
-    let resets: Vec<(String, bool)> = sqlx::query_as(
-        "SELECT method,user_id=$1 FROM sign_in_activity WHERE kind='password_reset'",
-    )
-    .bind(f.user)
-    .fetch_all(&f.db.pool)
-    .await?;
-    assert_eq!(resets, vec![("email_link".to_owned(), true)]);
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(
+            &f.db.pool,
+            f.user,
+            "password_reset"
+        )
+        .await?,
+        ["success email_link x1 203.0.113.5"]
+    );
     let old = proof(&f.router, EMAIL, &f.old, &f.zero, None)
         .await
         .err()
@@ -237,6 +243,86 @@ async fn captured_reset_rotates_password_without_granting_a_session_or_removing_
         )
         .await?
         .is_some()
+    );
+    Ok(())
+}
+
+/// The record waits only briefly for a lock, so it cannot use up the reset's own deadline.
+#[tokio::test]
+async fn password_reset_succeeds_while_its_record_is_blocked() -> Result<()> {
+    let f = Fixture::new([5; 32]).await?;
+    let token = f.token().await?;
+    let upload = f.upload(&token, &test_password()).await?;
+    let mut locker = f.db.pool.begin().await?;
+    sqlx::query("LOCK TABLE sign_in_activity IN SHARE MODE")
+        .execute(&mut *locker)
+        .await?;
+    let body = json!({"token":token,"registration_record":upload});
+    let response = f.call(FINISH, body).await?;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    locker.rollback().await?;
+    let consumed: bool =
+        sqlx::query_scalar("SELECT consumed_at IS NOT NULL FROM password_reset_tokens")
+            .fetch_one(&f.db.pool)
+            .await?;
+    assert!(consumed);
+    Ok(())
+}
+
+/// A proven password is recorded even though a second factor is still missing, and the
+/// counter other logins need stays free until everything else is done.
+#[tokio::test]
+async fn password_login_records_the_missing_second_factor_and_clears_its_attempt_last() -> Result<()>
+{
+    let f = Fixture::new([6; 32]).await?;
+    sqlx::query("DELETE FROM sign_in_activity")
+        .execute(&f.db.pool)
+        .await?;
+    super::super::mfa::storage::upsert_mfa_state(
+        &f.db.pool,
+        f.user,
+        super::super::mfa::MfaState::Enabled,
+        None,
+    )
+    .await?;
+    let proof = proof(&f.router, EMAIL, &f.old, &f.zero, None).await?;
+    let mut blocker = f.db.pool.begin().await?;
+    sqlx::query("LOCK TABLE user_mfa_challenge_sessions IN SHARE MODE")
+        .execute(&mut *blocker)
+        .await?;
+    let finish = f.call_from("/v1/auth/opaque/login/finish", proof.payload());
+    let release = async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE NOT granted
+                    AND relation='user_mfa_challenge_sessions'::regclass)",
+            )
+            .fetch_one(&f.db.pool)
+            .await?;
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let free = sqlx::query("SELECT 1 FROM sign_in_activity FOR UPDATE NOWAIT")
+            .execute(&mut *blocker)
+            .await;
+        blocker.rollback().await?;
+        anyhow::Ok(free.is_ok())
+    };
+    let (response, free) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(finish, release)
+    })
+    .await?;
+    assert_eq!(response?.status(), StatusCode::NO_CONTENT);
+    assert!(
+        free?,
+        "a login held the shared attempt counter while it waited"
+    );
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(&f.db.pool, f.user, "login")
+            .await?,
+        ["second_factor_required password x1 203.0.113.5"]
     );
     Ok(())
 }

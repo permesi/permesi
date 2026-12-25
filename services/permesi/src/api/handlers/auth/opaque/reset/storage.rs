@@ -116,7 +116,7 @@ pub(super) async fn finish(
         {
             return Ok(false);
         }
-        let cancelled = rotate_password_and_clear_sessions_on(&mut tx, user, record)
+        let cancelled = rotate_password_and_clear_sessions_on(&mut tx, user, record, client_ip)
             .await?
             .context("reset identity unavailable")?;
         activity::password_reset(&mut tx, user, client_ip).await;

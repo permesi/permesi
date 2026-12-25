@@ -774,6 +774,15 @@ async fn oauth_lifecycle_revokes_authority_and_never_serializes_credentials() ->
         .bind(grant).fetch_one(&f.db.pool).await?;
     assert!(row.get::<bool, _>("grant_revoked") && row.get::<bool, _>("secret_revoked"));
     assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(
+            &f.db.pool,
+            f.owner,
+            "app_access_revoked"
+        )
+        .await?,
+        ["success organization x1 - app"]
+    );
+    assert_eq!(
         f.call("PATCH", &suffix, &f.token, Some(json!({"disabled":false})))
             .await?
             .0,
@@ -1239,3 +1248,48 @@ mod capabilities;
 mod credentials;
 mod lifecycle;
 mod mutation_deadlines;
+
+/// Disabling a client that many people use still finishes, and records each of them.
+#[tokio::test]
+async fn oauth_client_disable_records_every_affected_account() -> Result<()> {
+    let f = Fixture::new().await?.context("requires PostgreSQL")?;
+    let client = f.client("popular").await?;
+    sqlx::query(
+        "INSERT INTO users(email,opaque_registration_record,status)
+         SELECT 'person'||n||'@example.test','fixture','active' FROM generate_series(1,3000) n",
+    )
+    .execute(&f.db.pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO org_memberships (org_id,user_id,status)
+         SELECT $1,id,'active' FROM users WHERE email LIKE 'person%'",
+    )
+    .bind(f.org)
+    .execute(&f.db.pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO oauth_grants (user_id,client_id,application_id,organization_id)
+         SELECT id,$1,$2,$3 FROM users WHERE email LIKE 'person%'",
+    )
+    .bind(id(&client, "id")?)
+    .bind(f.application)
+    .bind(f.org)
+    .execute(&f.db.pool)
+    .await?;
+    let path = format!("/clients/{}", id(&client, "client_id")?);
+    let started = std::time::Instant::now();
+    let disabled = f
+        .call("PATCH", &path, &f.token, Some(json!({"disabled":true})))
+        .await?;
+    println!("disabled for 3000 accounts in {:?}", started.elapsed());
+    assert_eq!(disabled.0, StatusCode::OK);
+    let (live, recorded): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM oauth_grants WHERE revoked_at IS NULL),
+                (SELECT COUNT(DISTINCT user_id) FROM sign_in_activity
+                 WHERE kind='app_access_revoked' AND method='organization')",
+    )
+    .fetch_one(&f.db.pool)
+    .await?;
+    assert_eq!((live, recorded), (0, 3000));
+    Ok(())
+}

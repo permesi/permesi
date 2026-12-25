@@ -1147,6 +1147,7 @@ async fn me_sessions_marks_current_and_isolates_revocation() -> Result<()> {
         .oneshot(
             Request::builder()
                 .method("DELETE")
+                .header("x-permesi-client-ip", "203.0.113.5")
                 .uri(format!("/v1/me/sessions/{other_session_id}"))
                 .header(COOKIE, format!("permesi_session={token_a1}"))
                 .body(Body::empty())?,
@@ -1159,6 +1160,15 @@ async fn me_sessions_marks_current_and_isolates_revocation() -> Result<()> {
             .fetch_one(&db.pool)
             .await?;
     assert_eq!(remaining_a, 1);
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(&db.pool, user_a, "session_ended")
+            .await?,
+        ["success user x1 203.0.113.5"]
+    );
+    let foreign =
+        crate::api::handlers::auth::activity::fixtures::recorded(&db.pool, user_b, "session_ended")
+            .await?;
+    assert_eq!(foreign, [""; 0]);
     Ok(())
 }
 
@@ -1354,6 +1364,7 @@ async fn opaque_login_finish_rejects_wrong_password() -> Result<()> {
                 .uri("/v1/auth/opaque/login/start")
                 .header(CONTENT_TYPE, "application/json")
                 .header("X-Permesi-Zero-Token", &zero_token)
+                .header("x-permesi-client-ip", "203.0.113.5")
                 .body(Body::from(login_start_payload.to_string()))?,
         )
         .await?;
@@ -1405,6 +1416,7 @@ async fn opaque_login_finish_rejects_wrong_password() -> Result<()> {
                 .uri("/v1/auth/opaque/login/finish")
                 .header(CONTENT_TYPE, "application/json")
                 .header("X-Permesi-Zero-Token", &zero_token)
+                .header("x-permesi-client-ip", "203.0.113.5")
                 .body(Body::from(login_finish_payload.to_string()))?,
         )
         .await?;
@@ -1418,7 +1430,10 @@ async fn opaque_login_finish_rejects_wrong_password() -> Result<()> {
             .await?
     );
     let user = lookup_user_id(&db.pool, email).await?;
-    activity::assert_rows(&db.pool, &[("incomplete", "password", Some(user), 1)]).await?;
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(&db.pool, user, "login").await?,
+        ["incomplete password x1 203.0.113.5"]
+    );
     activity::assert_never_stored(&db.pool, email).await?;
     Ok(())
 }

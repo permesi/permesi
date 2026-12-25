@@ -343,14 +343,6 @@ pub async fn opaque_login_finish(
                         .into_response();
                 }
             };
-            if activity::password_proven(&mut tx, login_state.activity)
-                .await
-                .is_err()
-            {
-                error!("OPAQUE login activity update failed");
-                return (StatusCode::SERVICE_UNAVAILABLE, "Login failed".to_string())
-                    .into_response();
-            }
             let mfa_state =
                 match mfa::resolve_login_mfa_state_on(&mut tx, user_id, auth_state.mfa()).await {
                     Ok(state) => state,
@@ -434,6 +426,14 @@ pub async fn opaque_login_finish(
                     .is_err()
             {
                 error!("OPAQUE login activity record failed");
+                return (StatusCode::SERVICE_UNAVAILABLE, "Login failed".to_string())
+                    .into_response();
+            }
+            if activity::password_proven(&mut tx, login_state.activity)
+                .await
+                .is_err()
+            {
+                error!("OPAQUE login activity update failed");
                 return (StatusCode::SERVICE_UNAVAILABLE, "Login failed".to_string())
                     .into_response();
             }

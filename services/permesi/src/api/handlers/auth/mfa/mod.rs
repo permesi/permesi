@@ -799,6 +799,7 @@ pub async fn mfa_recovery(
         guard.connection(),
         principal.user_id,
         crate::oauth::tokens::UserRevocation::Recovery,
+        client_ip.as_deref(),
     )
     .await
     else {

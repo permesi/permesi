@@ -252,6 +252,7 @@ async fn retire_authority(
         connection,
         user,
         crate::oauth::tokens::UserRevocation::Suspension,
+        None,
     )
     .await?;
     for query in [

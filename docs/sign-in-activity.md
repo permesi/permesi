@@ -11,7 +11,7 @@ Permesi records who signed in, how, from which address and with what result. The
 | `app_sign_in` | An application received an authorization code; includes its application and organization | `existing_session`, or `new_session` when the login was made for this request |
 | `password_reset` | A reset link was used to set a new password | `email_link` |
 | `session_ended` | One action ended one or more sessions | `user`, `operator`, `password_change`, `recovery_code`, `system` |
-| `app_access_revoked` | An application's saved access or refresh tokens were revoked | `user`, `operator`, `application`, `password_change`, `recovery_code`, `system` |
+| `app_access_revoked` | An application's saved access or refresh tokens were revoked. One action is one record for each affected account | `user`, `operator`, `organization` (its client was disabled, deleted or given other redirects or scopes), `application`, `password_change`, `recovery_code`, `system` |
 
 A `login` has one of four outcomes:
 
@@ -23,16 +23,17 @@ A `login` has one of four outcomes:
 - `incomplete`: a password login was started and the password was never proven. With OPAQUE the
   browser finds out by itself that a password is wrong and stops, so the server cannot tell a
   wrong password from a closed tab. Each attempt is counted when it starts and cleared when the
-  password is proven, so a count of 0 means that every attempt succeeded.
+  password is proven, so a count of 0 means that every password was right, not that every login
+  finished. An attempt also stays counted if the server fails before it can finish the login.
 
-Requests refused before an account is looked up, by a rate limit or a missing admission token, are
-not recorded. Sessions that simply expire are not recorded, and neither is each refresh of an
+Requests refused by a rate limit, a missing admission token or the limit on pending logins are not
+recorded. Sessions that simply expire are not recorded, and neither is each refresh of an
 application's token.
 
 ## What is never recorded
 
-Records hold no email address, password, token, authorization code or link. An attempt on an
-unknown account has no `user_id`. Known and unknown accounts run the same statement and get the
+Records hold no email address, password, token, authorization code or link. A
+password attempt on an unknown, suspended or unverified account has no `user_id`. Known and unknown accounts run the same statement and get the
 same response, so the record does not reveal whether an account exists.
 
 An operator's address is not stored on the account they acted on. The address comes from the
@@ -49,7 +50,9 @@ method and outcome. If a slot counts more than one address, it stores no address
 - A login or an application sign-in is refused. It commits in the same transaction as its record.
 - A refused login stays refused.
 - A password reset, a logout and any revocation still go through, and an error is logged. Keeping
-  a session open because its history is unavailable would be worse than losing the record.
+  a session open because its history is unavailable would be worse than losing the record. Such a
+  record waits at most 150 ms for a database lock. When a change to an application's client revokes
+  the access of many accounts, recording stops after one second and the rest are not recorded.
 
 ## Retention
 
@@ -58,12 +61,15 @@ Records and their IP addresses are deleted 90 days after they were last updated.
 an hour, so deletion can be up to an hour late, or later if Permesi is not running. Backups keep
 their own copies for as long as the backups exist.
 
-The runtime database role cannot delete records directly. It can only call
-`purge_sign_in_activity`, which refuses a retention under 30 days. Deleting an account deletes its
-records.
+The runtime database role cannot delete records directly. It can call `purge_sign_in_activity`,
+which refuses a retention under 30 days and never deletes a record created more recently than
+that. A trigger rejects changes to completed records. Hourly counters move by one attempt at a time,
+and counters of refused attempts never go down. `incomplete` counters can, because a proven password
+clears its attempt. Deleting an account deletes its records, and the runtime role can delete accounts.
 
 ## Upgrade
 
 Apply `db/sql/02_permesi.sql` before starting the new version, which refuses to start without the
 table. The previous version keeps working with the new schema, but the logins it handles are not
-recorded.
+recorded. During a rolling update, a password login started by the new version and finished by the
+old one stays counted as `incomplete`.

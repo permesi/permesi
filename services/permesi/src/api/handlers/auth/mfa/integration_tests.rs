@@ -225,6 +225,7 @@ fn challenge_request(token: &str, path: &str, body: String) -> Result<Request<Bo
         .method("POST")
         .uri(path)
         .header(COOKIE, format!("permesi_session={token}"))
+        .header("x-permesi-client-ip", "203.0.113.5")
         .header("Content-Type", "application/json")
         .body(Body::from(body))?)
 }
@@ -903,6 +904,7 @@ async fn mfa_rejected_totp_proofs_commit_failure_audits_without_authority() -> R
 
 /// TOTP, malformed proofs and recovery share one terminal budget across independent API states.
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn mfa_challenge_mixed_failures_lock_out_all_factor_routes() -> Result<()> {
     let Some(ctx) = TestContext::new().await? else {
         return Ok(());
@@ -1001,6 +1003,13 @@ async fn mfa_challenge_mixed_failures_lock_out_all_factor_routes() -> Result<()>
             .fetch_one(&ctx.pool)
             .await?,
         0
+    );
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(&ctx.pool, user, "login").await?,
+        [
+            "failed recovery_code x1 203.0.113.5",
+            "failed totp x2 203.0.113.5"
+        ]
     );
     Ok(())
 }
@@ -1283,6 +1292,7 @@ async fn mfa_recovery_revokes_all_previous_sessions_and_consumes_its_code() -> R
             .uri("/v1/auth/mfa/recovery")
             .header(COOKIE, format!("permesi_session={challenge}"))
             .header("Content-Type", "application/json")
+            .header("x-permesi-client-ip", "203.0.113.5")
             .body(Body::from(json!({"code":code}).to_string()))
     };
     let response = app.clone().oneshot(request()?).await?;
@@ -1315,6 +1325,15 @@ async fn mfa_recovery_revokes_all_previous_sessions_and_consumes_its_code() -> R
     assert_eq!(
         app.oneshot(request()?).await?.status(),
         StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(&ctx.pool, user, "login").await?,
+        ["second_factor_required recovery_code x1 203.0.113.5"]
+    );
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(&ctx.pool, user, "session_ended")
+            .await?,
+        ["success recovery_code x1 203.0.113.5"]
     );
     Ok(())
 }

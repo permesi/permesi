@@ -3,8 +3,8 @@
 use super::{TestDb, insert_active_user, insert_session};
 use crate::api::handlers::auth::{
     activity::{
-        Attempt, Method, Retention, Unsuccessful, count_unsuccessful, password_proven,
-        purge_expired, verify_schema,
+        Attempt, Cause, Method, Retention, Unsuccessful, count_unsuccessful, password_proven,
+        purge_expired, sessions_ended, spawn_purge_worker, verify_schema,
     },
     hash_session_token,
     storage::{
@@ -13,6 +13,7 @@ use crate::api::handlers::auth::{
 };
 use anyhow::{Context, Result, ensure};
 use sqlx::PgPool;
+use std::time::Duration;
 use uuid::Uuid;
 
 type Expected<'a> = (&'a str, &'a str, Option<Uuid>, i32);
@@ -148,8 +149,9 @@ async fn retention_removes_only_expired_records_and_accounts_stay_deletable() ->
     let user = insert_active_user(&db.pool, "retained@example.test").await?;
     for days in [89, 91] {
         sqlx::query(
-            "INSERT INTO sign_in_activity (kind,outcome,method,user_id,last_at)
-             VALUES ('login','success','passkey',$1,clock_timestamp()-make_interval(days=>$2))",
+            "INSERT INTO sign_in_activity (kind,outcome,method,user_id,created_at,last_at)
+             SELECT 'login','success','passkey',$1,past,past
+             FROM (SELECT clock_timestamp()-make_interval(days=>$2) AS past) p",
         )
         .bind(user)
         .bind(days)
@@ -225,13 +227,210 @@ async fn password_change_records_one_event_for_all_ended_sessions() -> Result<()
         insert_session(&db.pool, user).await?;
     }
     let mut tx = db.pool.begin().await?;
-    rotate_password_and_clear_sessions_on(&mut tx, user, b"record").await?;
+    rotate_password_and_clear_sessions_on(&mut tx, user, b"record", Some("203.0.113.9")).await?;
     tx.commit().await?;
     let expected = (
         "session_ended".to_owned(),
         "password_change".to_owned(),
-        None,
+        Some("203.0.113.9".to_owned()),
     );
     assert_eq!(kinds(&db.pool).await?, vec![expected]);
     Ok(())
+}
+
+/// Runs one statement as the application's database role and reports whether it was allowed.
+async fn allowed(pool: &PgPool, statement: &'static str) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL ROLE permesi_runtime")
+        .execute(&mut *tx)
+        .await?;
+    let result = sqlx::query(statement).execute(&mut *tx).await;
+    tx.rollback().await?;
+    Ok(result.is_ok())
+}
+
+#[tokio::test]
+async fn application_role_cannot_rewrite_or_hide_recent_records() -> Result<()> {
+    let db = TestDb::new().await?.context("requires PostgreSQL")?;
+    let mut connection = db.pool.acquire().await?;
+    sqlx::query("CREATE ROLE permesi_runtime NOLOGIN")
+        .execute(&mut *connection)
+        .await?;
+    test_support::sql::execute_script(&mut connection, "02_permesi.sql", super::PERMESI_SCHEMA_SQL)
+        .await?;
+    let user = insert_active_user(&db.pool, "history@example.test").await?;
+    let login = attempt(Some("203.0.113.1"));
+    super::super::activity::login_succeeded(&mut connection, user, login).await?;
+    drop(connection);
+    for denied in [
+        "UPDATE sign_in_activity SET last_at=now()-interval '400 days'",
+        "UPDATE sign_in_activity SET ip_address='198.51.100.1'",
+        "UPDATE sign_in_activity SET attempts=0",
+        "UPDATE sign_in_activity SET ip_address=NULL",
+        "UPDATE sign_in_activity SET last_at=clock_timestamp()",
+        "UPDATE sign_in_activity SET created_at=now()-interval '400 days'",
+        "DELETE FROM sign_in_activity",
+    ] {
+        assert!(!allowed(&db.pool, denied).await?, "allowed: {denied}");
+    }
+    // Counters may move, one attempt at a time and never backwards in time.
+    sqlx::query("DELETE FROM sign_in_activity")
+        .execute(&db.pool)
+        .await?;
+    for _ in 0..3 {
+        count(&db.pool, Some(user), Some("203.0.113.1")).await?;
+    }
+    for denied in [
+        "UPDATE sign_in_activity SET last_at=now()-interval '400 days'",
+        "UPDATE sign_in_activity SET ip_address='198.51.100.1'",
+        "UPDATE sign_in_activity SET attempts=0",
+    ] {
+        assert!(!allowed(&db.pool, denied).await?, "allowed: {denied}");
+    }
+    // A refused attempt can never be taken back; only a started password can be proven.
+    let one_less = "UPDATE sign_in_activity SET attempts=attempts-1";
+    assert!(!allowed(&db.pool, one_less).await?);
+    sqlx::query("DELETE FROM sign_in_activity")
+        .execute(&db.pool)
+        .await?;
+    let mut connection = db.pool.acquire().await?;
+    count_unsuccessful(&mut connection, Some(user), login, Unsuccessful::Incomplete).await?;
+    assert!(allowed(&db.pool, one_less).await?);
+    drop(connection);
+    // Even a row whose last use looks old stays until it really is.
+    sqlx::query("DELETE FROM sign_in_activity")
+        .execute(&db.pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO sign_in_activity (kind,outcome,method,user_id,last_at)
+         VALUES ('login','success','passkey',$1,now()-interval '400 days')",
+    )
+    .bind(user)
+    .execute(&db.pool)
+    .await?;
+    assert_eq!(purge_expired(&db.pool, Retention::from_days(30)?).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn another_attempt_restarts_retention_and_a_refusal_is_never_cleared() -> Result<()> {
+    let db = TestDb::new().await?.context("requires PostgreSQL")?;
+    let user = insert_active_user(&db.pool, "again@example.test").await?;
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO sign_in_activity
+            (kind,outcome,method,user_id,bucket_start,bucket_key,created_at,last_at)
+         VALUES ('login','failed','password',$1,date_trunc('hour',clock_timestamp()),'',
+            now()-interval '100 days',now()-interval '100 days') RETURNING id",
+    )
+    .bind(user)
+    .fetch_one(&db.pool)
+    .await?;
+    count(&db.pool, Some(user), None).await?;
+    let mut connection = db.pool.acquire().await?;
+    password_proven(&mut connection, Some(id)).await?;
+    assert_eq!(purge_expired(&db.pool, Retention::from_days(90)?).await?, 0);
+    let attempts: i64 = sqlx::query_scalar("SELECT SUM(attempts) FROM sign_in_activity")
+        .fetch_one(&db.pool)
+        .await?;
+    assert_eq!(attempts, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn blocked_record_gives_up_quickly_and_restores_the_callers_deadline() -> Result<()> {
+    let db = TestDb::new().await?.context("requires PostgreSQL")?;
+    let user = insert_active_user(&db.pool, "blocked@example.test").await?;
+    let hash = hash_session_token(&insert_session(&db.pool, user).await?);
+    let mut locker = db.pool.begin().await?;
+    sqlx::query("LOCK TABLE sign_in_activity IN SHARE MODE")
+        .execute(&mut *locker)
+        .await?;
+    let mut tx = db.pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout='5s'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM user_sessions WHERE session_hash=$1")
+        .bind(&hash)
+        .execute(&mut *tx)
+        .await?;
+    let started = std::time::Instant::now();
+    sessions_ended(&mut tx, user, Cause::User, 1, None).await;
+    assert!(started.elapsed() < Duration::from_secs(2));
+    let timeout: String = sqlx::query_scalar("SHOW lock_timeout")
+        .fetch_one(&mut *tx)
+        .await?;
+    assert_eq!(timeout, "5s");
+    tx.commit().await?;
+    locker.rollback().await?;
+    let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_sessions")
+        .fetch_one(&db.pool)
+        .await?;
+    assert_eq!(sessions, 0);
+    assert_eq!(kinds(&db.pool).await?, []);
+    Ok(())
+}
+
+/// Logout holds the session and then needs the account; deletion holds the account and then
+/// needs the session. The record gives way before PostgreSQL would abort either of them.
+#[tokio::test]
+async fn logout_and_account_deletion_both_succeed_when_they_overlap() -> Result<()> {
+    let db = TestDb::new().await?.context("requires PostgreSQL")?;
+    let user = insert_active_user(&db.pool, "overlap@example.test").await?;
+    let hash = hash_session_token(&insert_session(&db.pool, user).await?);
+    let mut logout = db.pool.begin().await?;
+    sqlx::query("DELETE FROM user_sessions WHERE session_hash=$1")
+        .bind(&hash)
+        .execute(&mut *logout)
+        .await?;
+    let pool = db.pool.clone();
+    let deleting = tokio::spawn(async move {
+        sqlx::query("DELETE FROM users WHERE id=$1")
+            .bind(user)
+            .execute(&pool)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock'
+                    AND datname=current_database())",
+            )
+            .fetch_one(&db.pool)
+            .await?;
+            if waiting {
+                return anyhow::Ok(());
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await??;
+    sessions_ended(&mut logout, user, Cause::User, 1, None).await;
+    logout.commit().await?;
+    assert_eq!(deleting.await??.rows_affected(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn purge_worker_deletes_expired_records_when_it_starts() -> Result<()> {
+    let db = TestDb::new().await?.context("requires PostgreSQL")?;
+    let user = insert_active_user(&db.pool, "worker@example.test").await?;
+    sqlx::query(
+        "INSERT INTO sign_in_activity (kind,outcome,method,user_id,created_at,last_at)
+         VALUES ('login','success','passkey',$1,now()-interval '91 days',now()-interval '91 days')",
+    )
+    .bind(user)
+    .execute(&db.pool)
+    .await?;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let worker = spawn_purge_worker(db.pool.clone(), Retention::from_days(90)?, cancel.clone());
+    let emptied = tokio::time::timeout(Duration::from_secs(5), async {
+        while !kinds(&db.pool).await?.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await;
+    cancel.cancel();
+    worker.await?;
+    emptied?
 }

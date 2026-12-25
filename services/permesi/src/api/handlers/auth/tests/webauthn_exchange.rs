@@ -745,6 +745,7 @@ async fn webauthn_http_login_commits_authority_and_rejects_replay_or_disabled_us
             .uri("/finish")
             .header(CONTENT_TYPE, "application/json")
             .header("Origin", ORIGIN)
+            .header("x-permesi-client-ip", "203.0.113.5")
             .header("X-Permesi-Zero-Token", &zero)
             .body(Body::from(body.clone()))
     };
@@ -807,6 +808,7 @@ async fn webauthn_http_login_commits_authority_and_rejects_replay_or_disabled_us
                 .uri("/finish")
                 .header(CONTENT_TYPE, "application/json")
                 .header("Origin", ORIGIN)
+                .header("x-permesi-client-ip", "203.0.113.5")
                 .header("X-Permesi-Zero-Token", &zero)
                 .body(Body::from(serde_json::to_vec(
                     &json!({"auth_id":id,"response":proof}),
@@ -823,6 +825,13 @@ async fn webauthn_http_login_commits_authority_and_rejects_replay_or_disabled_us
         .fetch_one(&db.pool)
         .await?,
         recorded
+    );
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(&db.pool, user, "login").await?,
+        [
+            "failed passkey x1 203.0.113.5",
+            "success passkey x1 203.0.113.5"
+        ]
     );
     Ok(())
 }
@@ -917,6 +926,13 @@ async fn webauthn_http_passkey_mfa_storage_failure_returns_unavailable_and_rolls
     sqlx::query("ALTER TABLE unavailable_mfa_state RENAME TO user_mfa_state")
         .execute(&db.pool)
         .await?;
+    super::super::mfa::storage::upsert_mfa_state(
+        &db.pool,
+        user,
+        super::super::mfa::MfaState::Enabled,
+        None,
+    )
+    .await?;
     let (id, challenge) = service.auth_begin(ORIGIN).await?;
     let proof = authenticator.authenticate(&challenge, user)?;
     let response = router
@@ -934,6 +950,10 @@ async fn webauthn_http_passkey_mfa_storage_failure_returns_unavailable_and_rolls
         .await?;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     assert!(response.headers().contains_key(SET_COOKIE));
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(&db.pool, user, "login").await?,
+        ["second_factor_required passkey x1 -"]
+    );
     Ok(())
 }
 
@@ -1408,6 +1428,7 @@ async fn webauthn_http_rejected_current_key_proofs_are_400_without_session_autho
                     .method("POST")
                     .uri("/authenticate")
                     .header("Origin", ORIGIN)
+                    .header("x-permesi-client-ip", "203.0.113.5")
                     .header(COOKIE, format!("permesi_session={token}"))
                     .header(CONTENT_TYPE, "application/json")
                     .body(Body::from(serde_json::to_vec(
@@ -1426,6 +1447,16 @@ async fn webauthn_http_rejected_current_key_proofs_are_400_without_session_autho
         assert_eq!(
             response.headers().get(SET_COOKIE).is_some(),
             mutation.is_none()
+        );
+        let outcome = if mutation.is_some() {
+            "failed"
+        } else {
+            "success"
+        };
+        assert_eq!(
+            crate::api::handlers::auth::activity::fixtures::recorded(&db.pool, user, "login")
+                .await?,
+            [format!("{outcome} security_key x1 203.0.113.5")]
         );
         if mutation.is_some() {
             assert_eq!(

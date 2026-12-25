@@ -252,6 +252,7 @@ pub async fn opaque_password_finish(
         guard.connection(),
         principal.user_id,
         &opaque_record,
+        extract_client_ip(&headers).as_deref(),
     )
     .await
     {

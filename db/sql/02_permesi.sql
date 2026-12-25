@@ -1676,7 +1676,7 @@ CREATE TABLE IF NOT EXISTS sign_in_activity (
          -- An app sign-in either reused an earlier session or followed a login made for it.
          'existing_session','new_session','email_link',
          -- Who or what ended a session or an application's access.
-         'user','operator','application','password_change','system')),
+         'user','operator','organization','application','password_change','system')),
     user_id UUID REFERENCES users(id) ON DELETE CASCADE,
     organization_id UUID REFERENCES organizations(id) ON DELETE CASCADE,
     application_id UUID REFERENCES applications(id) ON DELETE CASCADE,
@@ -1696,16 +1696,56 @@ CREATE TABLE IF NOT EXISTS sign_in_activity (
 CREATE UNIQUE INDEX IF NOT EXISTS sign_in_activity_bucket_idx
     ON sign_in_activity (bucket_start,kind,outcome,method,user_id,bucket_key)
     NULLS NOT DISTINCT WHERE bucket_start IS NOT NULL;
+-- Lists are ordered by created_at, which never changes, so paging cannot repeat or skip a row.
 CREATE INDEX IF NOT EXISTS sign_in_activity_user_idx
-    ON sign_in_activity (user_id,last_at DESC,id DESC);
+    ON sign_in_activity (user_id,created_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS sign_in_activity_organization_idx
-    ON sign_in_activity (organization_id,last_at DESC,id DESC) WHERE organization_id IS NOT NULL;
+    ON sign_in_activity (organization_id,created_at DESC,id DESC) WHERE organization_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS sign_in_activity_application_idx
-    ON sign_in_activity (application_id,last_at DESC,id DESC) WHERE application_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS sign_in_activity_last_idx ON sign_in_activity (last_at DESC,id DESC);
+    ON sign_in_activity (application_id,created_at DESC,id DESC) WHERE application_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS sign_in_activity_created_idx ON sign_in_activity (created_at DESC,id DESC);
 
 -- A pending password login names the attempt it must clear once the password is proven.
 ALTER TABLE opaque_exchanges ADD COLUMN IF NOT EXISTS activity_id UUID;
+
+-- Completed records never change. A counted record moves by one attempt at a time, never back
+-- in time, and can only lose its address. Only a started password attempt can be cleared.
+CREATE OR REPLACE FUNCTION protect_sign_in_activity()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    IF OLD.bucket_start IS NULL
+        OR abs(NEW.attempts - OLD.attempts) > 1
+        OR (NEW.attempts < OLD.attempts AND OLD.outcome <> 'incomplete')
+        OR NEW.last_at < OLD.last_at
+        OR (NEW.ip_address IS NOT NULL AND NEW.ip_address IS DISTINCT FROM OLD.ip_address) THEN
+        RAISE EXCEPTION 'sign-in activity cannot be rewritten' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE OR REPLACE TRIGGER protect_sign_in_activity
+    BEFORE UPDATE ON sign_in_activity
+    FOR EACH ROW EXECUTE FUNCTION protect_sign_in_activity();
+
+-- Records an event that must not hold up the action it describes: it waits only briefly for
+-- any lock, and the caller's own timeouts apply again when it returns.
+CREATE OR REPLACE FUNCTION record_sign_in_event(
+    event_kind TEXT, event_method TEXT, accounts UUID[],
+    organization UUID, application UUID, address INET
+)
+RETURNS void
+LANGUAGE sql
+SET search_path = public, pg_temp
+SET lock_timeout = '150ms'
+AS $$
+    INSERT INTO sign_in_activity
+        (kind,outcome,method,user_id,organization_id,application_id,ip_address)
+    SELECT event_kind,'success',event_method,account,organization,application,address
+    FROM unnest(accounts) AS account;
+$$;
 
 -- The only way the runtime role can delete activity: expired rows, in bounded batches, and
 -- never anything younger than 30 days.
@@ -1725,7 +1765,9 @@ BEGIN
     DELETE FROM sign_in_activity WHERE id IN (
         SELECT id FROM sign_in_activity
         WHERE last_at < clock_timestamp() - make_interval(days => retention_days)
-        ORDER BY last_at LIMIT batch FOR UPDATE SKIP LOCKED
+            -- The runtime role can update last_at but never created_at.
+            AND created_at < clock_timestamp() - make_interval(days => retention_days)
+        ORDER BY created_at LIMIT batch FOR UPDATE SKIP LOCKED
     );
     GET DIAGNOSTICS removed = ROW_COUNT;
     RETURN removed;
@@ -1798,8 +1840,10 @@ BEGIN
             avatar_image_blocked(TEXT) TO permesi_runtime;
         -- Counting an attempt changes only the counter, never what or whom a record is about.
         GRANT UPDATE (attempts,last_at,ip_address) ON TABLE sign_in_activity TO permesi_runtime;
-        REVOKE ALL ON FUNCTION purge_sign_in_activity(INTEGER,INTEGER) FROM PUBLIC;
-        GRANT EXECUTE ON FUNCTION purge_sign_in_activity(INTEGER,INTEGER) TO permesi_runtime;
+        REVOKE ALL ON FUNCTION purge_sign_in_activity(INTEGER,INTEGER),protect_sign_in_activity(),
+            record_sign_in_event(TEXT,TEXT,UUID[],UUID,UUID,INET) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION purge_sign_in_activity(INTEGER,INTEGER),
+            record_sign_in_event(TEXT,TEXT,UUID[],UUID,UUID,INET) TO permesi_runtime;
         REVOKE ALL ON FUNCTION cleanup_expired_tokens() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION cleanup_expired_tokens() TO permesi_runtime;
         GRANT EXECUTE ON FUNCTION oauth_scope_ids_valid(UUID[]),oauth_scope_names_valid(TEXT[]) TO permesi_runtime;

@@ -635,7 +635,8 @@ pub(super) async fn rotate_password_and_clear_sessions(
         .begin()
         .await
         .context("begin password rotation transaction")?;
-    let changed = rotate_password_and_clear_sessions_on(&mut tx, user_id, opaque_record).await?;
+    let changed =
+        rotate_password_and_clear_sessions_on(&mut tx, user_id, opaque_record, None).await?;
     tx.commit()
         .await
         .context("commit password rotation transaction")?;
@@ -649,6 +650,7 @@ pub(super) async fn rotate_password_and_clear_sessions_on(
     connection: &mut PgConnection,
     user_id: Uuid,
     opaque_record: &[u8],
+    client_ip: Option<&str>,
 ) -> Result<Option<u64>> {
     let query = "UPDATE users SET opaque_registration_record = $1, authorization_revision = uuidv4() WHERE id = $2";
     let span = tracing::info_span!(
@@ -672,6 +674,7 @@ pub(super) async fn rotate_password_and_clear_sessions_on(
         &mut *connection,
         user_id,
         crate::oauth::tokens::UserRevocation::Password,
+        client_ip,
     )
     .await?;
 
@@ -694,7 +697,7 @@ pub(super) async fn rotate_password_and_clear_sessions_on(
         user_id,
         super::activity::Cause::PasswordChange,
         ended,
-        None,
+        client_ip,
     )
     .await;
 

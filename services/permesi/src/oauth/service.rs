@@ -16,6 +16,7 @@ use super::{
     redirect_uri::RedirectUri,
     scope::{ApplicationScope, OAuthScope, PROTOCOL_SCOPES, ScopeRecord},
 };
+use crate::api::handlers::auth::activity;
 use crate::api::tenant::{can_manage, lock_roles};
 
 /// Trusted application boundary resolved from session membership and active ancestry.
@@ -351,13 +352,20 @@ async fn write_scopes(
 }
 
 /// Revokes saved consent under a client lock, without exposing user or grant metadata.
+/// Each affected account gets an activity record.
 async fn revoke_grants(tx: &mut Transaction<'_, Postgres>, client_id: Uuid) -> Result<(), Error> {
-    sqlx::query(
-        "UPDATE oauth_grants SET revoked_at = NOW() WHERE client_id = $1 AND revoked_at IS NULL",
+    let revoked: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "UPDATE oauth_grants SET revoked_at = NOW() WHERE client_id = $1 AND revoked_at IS NULL
+         RETURNING user_id,application_id,organization_id",
     )
     .bind(client_id)
-    .execute(&mut **tx)
+    .fetch_all(&mut **tx)
     .await?;
+    if let Some(&(_, id, organization)) = revoked.first() {
+        let users: Vec<Uuid> = revoked.iter().map(|(user, ..)| *user).collect();
+        let application = activity::Application { id, organization };
+        activity::client_access_revoked(tx, &users, application).await;
+    }
     Ok(())
 }
 

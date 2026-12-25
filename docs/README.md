@@ -25,6 +25,7 @@ This directory holds the engineering, security, protocol, and operational docume
 - [Password & MFA Session Lifecycle](mfa-lifecycle.md) — Atomic session/proof/refresh revocation on password rotation and recovery, factor completion guards, 10-minute recency checks, and primary-login MFA challenge lockouts.
 - [Registration & Verification Security](registration-security.md) — Public/restricted/closed signup admission, reserved-domain denial, atomic pending-only verification, and the sealed durable outbox with verified-TLS SMTP delivery.
 - [Authentication Admission & Operations](authentication-operations.md) — Cluster-wide pending-state quotas, per-subject HMAC caps, transport/proxy IP trust, 429/503 responses, outcome tracing, private email delivery metrics, and XChaCha20-Poly1305 key lifetime policy.
+- [Sign-in Activity](sign-in-activity.md) — What is recorded for logins, application sign-ins, password resets and revoked access, how growth is bounded, and the 90-day retention of records and IP addresses.
 - [Authentication Key Material in Memory](key-material-lifetimes.md) — Ownership, lifetime and wiping of the OPAQUE seed, MFA pepper and TOTP keys in the running process, with proposed hardening.
 
 ## OAuth 2.0 & OpenID Connect

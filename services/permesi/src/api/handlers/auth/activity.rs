@@ -24,6 +24,9 @@ use uuid::Uuid;
 
 const PURGE_INTERVAL: Duration = Duration::from_secs(3600);
 const PURGE_BATCH: i32 = 5000;
+/// Accounts recorded together, so one that cannot be recorded affects only its batch.
+const EVENT_BATCH: usize = 500;
+const EVENT_BUDGET: Duration = Duration::from_secs(1);
 
 /// Days an activity record, with its IP address, is kept after it was last updated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,7 +154,7 @@ pub(crate) async fn count_unsuccessful(
          ON CONFLICT (bucket_start,kind,outcome,method,user_id,bucket_key)
             WHERE bucket_start IS NOT NULL
          DO UPDATE SET attempts=sign_in_activity.attempts+1,
-            last_at=clock_timestamp(),
+            last_at=GREATEST(sign_in_activity.last_at,clock_timestamp()),
             ip_address=CASE WHEN sign_in_activity.ip_address=EXCLUDED.ip_address
                 THEN sign_in_activity.ip_address END
          RETURNING id",
@@ -165,6 +168,8 @@ pub(crate) async fn count_unsuccessful(
 }
 
 /// Clears one started attempt after its password was proven. Readers skip a count of zero.
+/// Call it last before the commit: it holds a row that other starts from the same address
+/// need, and they wait for it while holding the lock that serializes every start.
 pub(crate) async fn password_proven(
     connection: &mut PgConnection,
     activity: Option<Uuid>,
@@ -184,6 +189,8 @@ pub(crate) async fn password_proven(
 pub(crate) enum Cause {
     User,
     Operator,
+    /// Someone who manages the application changed or removed its client.
+    Organization,
     Application,
     PasswordChange,
     RecoveryCode,
@@ -196,6 +203,7 @@ impl Cause {
         match self {
             Self::User => "user",
             Self::Operator => "operator",
+            Self::Organization => "organization",
             Self::Application => "application",
             Self::PasswordChange => "password_change",
             Self::RecoveryCode => "recovery_code",
@@ -295,9 +303,28 @@ pub(crate) async fn app_access_revoked(
     best_effort(connection, kind, cause.name(), user, application, client_ip).await;
 }
 
-/// Writes a record that must never stop the action it describes: refusing to end a session
-/// because its history is unavailable would leave access open. The savepoint keeps a failed
-/// insert from aborting the caller's transaction.
+/// Records, for each affected account, that a change to an application's client revoked the
+/// access they had granted.
+pub(crate) async fn client_access_revoked(
+    connection: &mut PgConnection,
+    users: &[Uuid],
+    application: Application,
+) {
+    if !users.is_empty() {
+        let started = std::time::Instant::now();
+        for batch in users.chunks(EVENT_BATCH) {
+            // The revocation itself matters more than a complete history of it.
+            if started.elapsed() > EVENT_BUDGET {
+                error!("Could not record revoked access for every account in time");
+                break;
+            }
+            let cause = Cause::Organization.name();
+            let kind = "app_access_revoked";
+            best_effort_all(connection, kind, cause, batch, Some(application), None).await;
+        }
+    }
+}
+
 async fn best_effort(
     connection: &mut PgConnection,
     kind: &str,
@@ -306,21 +333,32 @@ async fn best_effort(
     application: Option<Application>,
     client_ip: Option<&str>,
 ) {
+    best_effort_all(connection, kind, method, &[user], application, client_ip).await;
+}
+
+/// Writes records that must never stop the action they describe: refusing to end a session
+/// because its history is unavailable would leave access open. The savepoint keeps a failed
+/// insert from aborting the caller's transaction, and the database function gives up on a
+/// lock well before the caller's own deadline or deadlock detection.
+async fn best_effort_all(
+    connection: &mut PgConnection,
+    kind: &str,
+    method: &str,
+    users: &[Uuid],
+    application: Option<Application>,
+    client_ip: Option<&str>,
+) {
     let recorded = async {
         let mut savepoint = connection.begin().await?;
-        sqlx::query(
-            "INSERT INTO sign_in_activity
-                (kind,outcome,method,user_id,organization_id,application_id,ip_address)
-             VALUES ($1,'success',$2,$3,$4,$5,$6::inet)",
-        )
-        .bind(kind)
-        .bind(method)
-        .bind(user)
-        .bind(application.map(|value| value.organization))
-        .bind(application.map(|value| value.id))
-        .bind(client_ip)
-        .execute(&mut *savepoint)
-        .await?;
+        sqlx::query("SELECT record_sign_in_event($1,$2,$3,$4,$5,$6::inet)")
+            .bind(kind)
+            .bind(method)
+            .bind(users)
+            .bind(application.map(|value| value.organization))
+            .bind(application.map(|value| value.id))
+            .bind(client_ip)
+            .execute(&mut *savepoint)
+            .await?;
         savepoint.commit().await
     };
     if recorded.await.is_err() {
@@ -341,6 +379,8 @@ pub(crate) async fn verify_schema(pool: &PgPool) -> Result<()> {
             AND COALESCE(has_column_privilege(to_regclass('public.sign_in_activity'),
                 (SELECT attnum FROM pg_attribute WHERE attrelid=to_regclass('public.sign_in_activity')
                     AND attname='attempts'),'UPDATE'),FALSE)
+            AND COALESCE(has_function_privilege(to_regprocedure(
+                'public.record_sign_in_event(text,text,uuid[],uuid,uuid,inet)'),'EXECUTE'),FALSE)
             AND COALESCE(has_function_privilege(
                 to_regprocedure('public.purge_sign_in_activity(integer,integer)'),'EXECUTE'),FALSE)",
     )
@@ -396,4 +436,31 @@ pub(crate) fn spawn_purge_worker(
             }
         }
     })
+}
+
+#[cfg(test)]
+pub(crate) mod fixtures {
+    use super::{Context as _, PgPool, Result, Uuid};
+
+    /// Everything recorded about one account, sorted, as `outcome method xCOUNT address`, plus
+    /// ` app` when an application is named, checked against the organization that owns it.
+    /// Attempts that were cleared are left out, as readers do.
+    pub(crate) async fn recorded(pool: &PgPool, user: Uuid, kind: &str) -> Result<Vec<String>> {
+        sqlx::query_scalar(
+            "SELECT format('%s %s x%s %s%s',outcome,method,attempts,
+                COALESCE(host(ip_address),'-'),
+                CASE WHEN application_id IS NULL THEN ''
+                    WHEN EXISTS(SELECT 1 FROM applications a
+                        JOIN environments e ON e.id=a.environment_id
+                        JOIN projects p ON p.id=e.project_id
+                        WHERE a.id=s.application_id AND p.org_id=s.organization_id) THEN ' app'
+                    ELSE ' foreign app' END)
+             FROM sign_in_activity s WHERE user_id=$1 AND kind=$2 AND attempts>0 ORDER BY 1",
+        )
+        .bind(user)
+        .bind(kind)
+        .fetch_all(pool)
+        .await
+        .context("Cannot read recorded activity")
+    }
 }

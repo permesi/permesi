@@ -97,6 +97,15 @@ async fn containment_after_inflight_refresh_revokes_committed_successor_across_r
     let state: (String,i64,i64)=sqlx::query_as("SELECT status::text,(SELECT count(*) FROM oauth_refresh_families WHERE user_id=$1 AND revoked_at IS NULL),(SELECT count(*) FROM user_sessions WHERE user_id=$1) FROM users WHERE id=$1")
         .bind(t.f.user).fetch_one(&t.f.pool).await?;
     assert_eq!(state, ("disabled".into(), 0, 0));
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(
+            &t.f.pool,
+            t.f.user,
+            "app_access_revoked"
+        )
+        .await?,
+        ["success operator x1 -"]
+    );
     Ok(())
 }
 
@@ -191,6 +200,31 @@ async fn containment_before_issuance_rejects_waiting_codes_and_refresh_without_r
     assert!(
         code_unchanged,
         "Revocation must not masquerade as code consumption"
+    );
+    Ok(())
+}
+
+/// Suspension also ends saved consent, which exists without any refresh token.
+#[tokio::test]
+async fn containment_records_access_revoked_without_a_refresh_token() -> Result<()> {
+    let t = TokenFixture::new().await?;
+    let (_, cookie) = operator(&t).await?;
+    t.f.issue().await?;
+    let router = runtime_router(&t.f).await?;
+    for action in ["suspend", "suspend"] {
+        assert_eq!(
+            lifecycle(&router, t.f.user, &cookie, action).await?,
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(
+            &t.f.pool,
+            t.f.user,
+            "app_access_revoked"
+        )
+        .await?,
+        ["success operator x1 -"]
     );
     Ok(())
 }

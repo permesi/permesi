@@ -86,6 +86,15 @@ async fn revocation_disables_family_across_replicas_without_a_token_oracle() -> 
     .await?;
     assert_eq!(stored.0, "client");
     assert_ne!(stored.1, successor.as_bytes(), "raw bearer persisted");
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(
+            &t.f.pool,
+            t.f.user,
+            "app_access_revoked"
+        )
+        .await?,
+        ["success application x1 - app"]
+    );
     Ok(())
 }
 

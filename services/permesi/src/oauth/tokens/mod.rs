@@ -317,6 +317,7 @@ pub(crate) async fn revoke_user_authority(
     connection: &mut sqlx::PgConnection,
     user: Uuid,
     cause: UserRevocation,
+    client_ip: Option<&str>,
 ) -> Result<u64, sqlx::Error> {
     let (reason, recorded) = match cause {
         UserRevocation::Password => ("password", activity::Cause::PasswordChange),
@@ -326,8 +327,16 @@ pub(crate) async fn revoke_user_authority(
     let cancelled = crate::api::email::producer::retire_reset(connection, user).await?;
     let revoked = sqlx::query("UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE user_id=$1 AND revoked_at IS NULL")
         .bind(user).bind(reason).execute(&mut *connection).await?.rows_affected();
-    if revoked > 0 {
-        activity::app_access_revoked(connection, user, recorded, None, None).await;
+    // Suspension also ends saved consent, which exists without any refresh token.
+    let ends_consent = matches!(cause, UserRevocation::Suspension)
+        && sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM oauth_grants WHERE user_id=$1 AND revoked_at IS NULL)",
+        )
+        .bind(user)
+        .fetch_one(&mut *connection)
+        .await?;
+    if revoked > 0 || ends_consent {
+        activity::app_access_revoked(connection, user, recorded, None, client_ip).await;
     }
     Ok(cancelled)
 }

@@ -233,6 +233,7 @@ impl Fixture {
         let mut builder = Request::builder()
             .method(method)
             .uri(uri)
+            .header("x-permesi-client-ip", "203.0.113.5")
             .header(COOKIE, cookies.join("; "));
         if form.is_some() {
             builder = builder
@@ -869,6 +870,11 @@ async fn authorize_login_resume_preserves_integrity_across_independent_service_i
         .split_for_parts()
         .0
         .with_state(second_state);
+    // The login page created this session for the pending request.
+    sqlx::query("UPDATE user_sessions SET auth_time=clock_timestamp() WHERE session_hash=$1")
+        .bind(hash_session_token(&f.token))
+        .execute(&f.pool)
+        .await?;
     let uri = format!("/authorize/resume?request_id={id}");
     direct_rejection(
         &f.call(
@@ -958,6 +964,11 @@ async fn authorize_login_resume_preserves_integrity_across_independent_service_i
         )
         .await?;
     protocol_error(&no_login, "login_required")?;
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(&f.pool, f.user, "app_sign_in")
+            .await?,
+        ["success new_session x1 203.0.113.5 app"]
+    );
     Ok(())
 }
 

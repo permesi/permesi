@@ -33,11 +33,26 @@ pub(super) async fn post(
     admission: &str,
     cookie: Option<&str>,
 ) -> Result<Response> {
+    post_from(router, path, payload, admission, cookie, None).await
+}
+
+/// The same request with the address that the trusted transport middleware would install.
+pub(super) async fn post_from(
+    router: &Router,
+    path: &str,
+    payload: Value,
+    admission: &str,
+    cookie: Option<&str>,
+    client_ip: Option<&str>,
+) -> Result<Response> {
     let mut request = Request::builder()
         .method("POST")
         .uri(path)
         .header(CONTENT_TYPE, "application/json")
         .header("X-Permesi-Zero-Token", admission);
+    if let Some(ip) = client_ip {
+        request = request.header("x-permesi-client-ip", ip);
+    }
     if let Some(cookie) = cookie {
         request = request.header(COOKIE, format!("permesi_session={cookie}"));
     }

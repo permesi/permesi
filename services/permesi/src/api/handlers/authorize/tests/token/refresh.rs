@@ -202,12 +202,16 @@ async fn refresh_rejects_user_revoked_grant_across_replicas() -> Result<()> {
     let (status, body) = refresh(&b, t.f.client, token, None).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body, json!({"error":"invalid_grant"}));
-    let recorded: Vec<String> = sqlx::query_scalar(
-        "SELECT method FROM sign_in_activity WHERE kind='app_access_revoked' ORDER BY created_at",
-    )
-    .fetch_all(&t.f.pool)
-    .await?;
-    assert_eq!(recorded.first().map(String::as_str), Some("user"));
+    // The later refresh only catches up with the revocation; it is not a second event.
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(
+            &t.f.pool,
+            t.f.user,
+            "app_access_revoked"
+        )
+        .await?,
+        ["success user x1 203.0.113.5 app"]
+    );
     Ok(())
 }
 
@@ -1000,6 +1004,34 @@ async fn refresh_and_password_rotation_serialize_user_before_family_authority() 
             .fetch_one(&t.f.pool)
             .await?,
         "password"
+    );
+    Ok(())
+}
+
+/// Changing a password and using a recovery code each end application access with their own
+/// cause and the address of the person who did it.
+#[tokio::test]
+async fn refresh_revocation_by_password_and_recovery_records_cause_and_address() -> Result<()> {
+    use crate::oauth::tokens::{UserRevocation, revoke_user_authority};
+    let t = TokenFixture::new().await?;
+    for cause in [UserRevocation::Password, UserRevocation::Recovery] {
+        issue(&t).await?;
+        let mut tx = t.f.pool.begin().await?;
+        let address = Some("203.0.113.5");
+        revoke_user_authority(&mut tx, t.f.user, cause, address).await?;
+        tx.commit().await?;
+    }
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(
+            &t.f.pool,
+            t.f.user,
+            "app_access_revoked"
+        )
+        .await?,
+        [
+            "success password_change x1 203.0.113.5",
+            "success recovery_code x1 203.0.113.5"
+        ]
     );
     Ok(())
 }

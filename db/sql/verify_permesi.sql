@@ -52,7 +52,8 @@ BEGIN
         OR has_column_privilege('permesi_runtime','sign_in_activity','user_id','UPDATE')
         OR has_column_privilege('permesi_runtime','sign_in_activity','outcome','UPDATE')
         OR has_table_privilege('permesi_runtime','sign_in_activity','DELETE')
-        OR NOT has_function_privilege('permesi_runtime','purge_sign_in_activity(integer,integer)','EXECUTE')) THEN
+        OR NOT has_function_privilege('permesi_runtime','purge_sign_in_activity(integer,integer)','EXECUTE')
+        OR NOT has_function_privilege('permesi_runtime','record_sign_in_event(text,text,uuid[],uuid,uuid,inet)','EXECUTE')) THEN
         RAISE EXCEPTION 'invalid runtime containment audit/operator lock privileges';
     END IF;
 END $$;

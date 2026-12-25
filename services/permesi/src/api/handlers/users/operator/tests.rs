@@ -431,6 +431,12 @@ async fn operator_disable_blocks_old_tokens_and_requires_distinct_restoration() 
             .fetch_one(&f.db)
             .await?;
     assert_eq!(surviving_sessions, 0);
+    // Granting and removing the role each ended the session that existed then.
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(&f.db, f.second, "session_ended")
+            .await?,
+        ["success operator x1 -"; 2]
+    );
     Ok(())
 }
 

@@ -75,6 +75,7 @@ async fn finish_password(
             Request::builder()
                 .method("POST")
                 .uri("/password")
+                .header("x-permesi-client-ip", "203.0.113.5")
                 .header(COOKIE, format!("permesi_session={cookie}"))
                 .header("X-Permesi-Zero-Token", zero)
                 .header(CONTENT_TYPE, "application/json")
@@ -180,6 +181,11 @@ async fn password_http_storage_failure_rolls_back_and_returns_unavailable() -> R
             .fetch_one(&db.pool)
             .await?,
         0
+    );
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(&db.pool, user, "session_ended")
+            .await?,
+        ["success password_change x1 203.0.113.5"]
     );
     Ok(())
 }

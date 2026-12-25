@@ -243,9 +243,10 @@ async fn revoke(
     family: Uuid,
     reason: &str,
 ) -> Result<(), TokenError> {
-    let revoked: Option<(Uuid, Uuid, Uuid)> = sqlx::query_as("UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE id=$1 AND revoked_at IS NULL RETURNING user_id,application_id,organization_id")
+    let revoked: Option<(Uuid, Uuid, Uuid, bool)> = sqlx::query_as("UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE id=$1 AND revoked_at IS NULL RETURNING user_id,application_id,organization_id,(SELECT revoked_at IS NULL FROM oauth_grants g WHERE g.id=grant_id)")
         .bind(family).bind(reason).fetch_optional(&mut **tx).await?;
-    if let Some((user, id, organization)) = revoked {
+    // A withdrawn grant was recorded when it was withdrawn; this only catches up with it.
+    if let Some((user, id, organization, true)) = revoked {
         let cause = if reason == "client" {
             activity::Cause::Application
         } else {
