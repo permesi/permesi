@@ -65,6 +65,8 @@ pub(crate) enum RemovalOutcome {
     ImageChanged,
     /// Blocking an image needs an image.
     NothingToBlock,
+    /// There is no image and uploads are blocked already, perhaps for another reason.
+    AlreadyBlocked,
 }
 
 /// Whether this account may upload an image. An error must be treated as a refusal.
@@ -112,9 +114,10 @@ pub(crate) async fn remove(
             return Ok(RemovalOutcome::NothingToBlock);
         }
         // Nothing to take down: only stop uploads, once.
-        if uploads_allowed(&mut *tx, removal.target).await? {
-            record(tx, removal, removal.target, "remove", None).await?;
+        if !uploads_allowed(&mut *tx, removal.target).await? {
+            return Ok(RemovalOutcome::AlreadyBlocked);
         }
+        record(tx, removal, removal.target, "remove", None).await?;
         return Ok(RemovalOutcome::Removed);
     };
 
@@ -162,22 +165,29 @@ pub(crate) async fn remove(
     Ok(RemovalOutcome::Removed)
 }
 
-/// Lets the account upload again; the removed image does not return. Writes nothing when
-/// uploads are already allowed. Same caller duties as [`remove`].
+/// Lets the account upload again; the removed image does not return. Returns `false`,
+/// writing nothing, unless `block` is what blocks its uploads right now, so an old page can
+/// never undo a newer removal. Same caller duties as [`remove`].
 pub(crate) async fn allow_uploads(
     tx: &mut PgConnection,
     actor: Uuid,
     target: Uuid,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    block: i64,
+) -> Result<bool, sqlx::Error> {
+    let done = sqlx::query(
         "INSERT INTO avatar_moderation_events (actor_id, target_id, action)
-         SELECT $1, $2, 'allow_uploads' WHERE NOT avatar_uploads_allowed($2)",
+         SELECT $1, target_id, 'allow_uploads' FROM avatar_moderation_events b
+         WHERE id = $3 AND target_id = $2 AND action = 'remove'
+           AND NOT EXISTS (SELECT 1 FROM avatar_moderation_events newer
+                           WHERE newer.target_id = b.target_id AND newer.id > b.id
+                             AND newer.action IN ('remove','allow_uploads'))",
     )
     .bind(actor)
     .bind(target)
+    .bind(block)
     .execute(tx)
     .await?;
-    Ok(())
+    Ok(done.rows_affected() == 1)
 }
 
 /// Lifts one block that a removal from this account put on an exact image for everyone.
@@ -248,7 +258,8 @@ pub(crate) struct AvatarState {
     pub(crate) avatar_version: Option<Uuid>,
     /// Set only when anyone can see the image right now.
     pub(crate) published_id: Option<Uuid>,
-    pub(crate) uploads_allowed: bool,
+    /// The event that blocks uploads right now.
+    pub(crate) upload_block: Option<i64>,
     pub(crate) blocked_images: Vec<BlockedImage>,
     pub(crate) last_removed_at: Option<String>,
     pub(crate) last_reason: Option<String>,
@@ -264,7 +275,7 @@ pub(crate) async fn state(
                   CASE WHEN a.user_id IS NOT NULL AND p.avatar_public
                             AND u.status = 'active' AND user_images_enabled()
                        THEN p.public_id END AS published_id,
-                  avatar_uploads_allowed(asked.id) AS uploads_allowed,
+                  CASE WHEN held.action = 'remove' THEN held.id END AS upload_block,
                   to_char(e.created_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS removed_at,
                   e.reason
            FROM (SELECT $1::uuid AS id) asked
@@ -275,7 +286,12 @@ pub(crate) async fn state(
                SELECT created_at, reason FROM avatar_moderation_events
                WHERE target_id = asked.id AND action IN ('remove','remove_copy')
                ORDER BY id DESC LIMIT 1
-           ) e ON TRUE"#,
+           ) e ON TRUE
+           LEFT JOIN LATERAL (
+               SELECT id, action FROM avatar_moderation_events
+               WHERE target_id = asked.id AND action IN ('remove','allow_uploads')
+               ORDER BY id DESC LIMIT 1
+           ) held ON TRUE"#,
     )
     .bind(account)
     .fetch_one(&mut *tx)
@@ -285,7 +301,7 @@ pub(crate) async fn state(
         account_exists: row.get("account_exists"),
         avatar_version: row.get("avatar_version"),
         published_id: row.get("published_id"),
-        uploads_allowed: row.get("uploads_allowed"),
+        upload_block: row.get("upload_block"),
         blocked_images,
         last_removed_at: row.get("removed_at"),
         last_reason: row.get("reason"),
@@ -331,7 +347,11 @@ async fn record(
 /// Schedules the deletion of the files for the end of the retention, counted from now rather
 /// than from before any lock wait. Overrides the immediate deletion that the `user_avatars`
 /// trigger just queued, and does not rely on it. Nothing serves these files meanwhile.
-async fn keep_files(tx: &mut PgConnection, prefix: &str, days: i64) -> Result<(), sqlx::Error> {
+pub(super) async fn keep_files(
+    tx: &mut PgConnection,
+    prefix: &str,
+    days: i64,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO avatar_storage_deletions (object_key, storage_key_prefix, next_attempt_at)
          SELECT key, $2, clock_timestamp() + $3 * INTERVAL '1 day' FROM unnest($1::text[]) AS key

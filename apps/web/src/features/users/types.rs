@@ -62,6 +62,8 @@ pub struct AvatarModeration {
     pub avatar_version: Option<String>,
     pub public_url: Option<String>,
     pub uploads_blocked: bool,
+    /// Names the block on uploads when lifting it.
+    pub upload_block_id: Option<i64>,
     pub blocked_images: Vec<BlockedImage>,
     pub last_removed_at: Option<String>,
     pub last_reason: Option<String>,
@@ -84,7 +86,9 @@ pub enum AvatarModerationRequest {
         reason: RemovalReason,
         block_image: bool,
     },
-    AllowUploads,
+    AllowUploads {
+        block_id: i64,
+    },
     UnblockImage {
         block_id: i64,
     },

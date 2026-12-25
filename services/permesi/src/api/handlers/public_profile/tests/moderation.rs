@@ -32,7 +32,11 @@ async fn remove(
 async fn allow(pool: &PgPool, actor: Uuid, target: Uuid) -> Result<()> {
     let mut tx = pool.begin().await?;
     switch::lock(&mut tx).await?;
-    rules::allow_uploads(&mut tx, actor, target).await?;
+    let block = rules::state(&mut tx, target)
+        .await?
+        .upload_block
+        .context("uploads are not blocked")?;
+    assert!(rules::allow_uploads(&mut tx, actor, target, block).await?);
     tx.commit().await?;
     Ok(())
 }
@@ -193,5 +197,25 @@ async fn removal_waits_for_an_upload_that_is_committing() -> Result<()> {
     let waiting =
         tokio::time::timeout(Duration::from_millis(300), switch::lock(&mut removal)).await;
     assert!(waiting.is_err());
+    Ok(())
+}
+
+/// The retention comes from the setting, not from a constant.
+#[tokio::test]
+async fn avatar_removal_keeps_files_for_the_configured_days() -> Result<()> {
+    let (_postgres, pool) = database().await?;
+    let mut tx = pool.begin().await?;
+    let prefix = format!("avatars/{}/{}", Uuid::new_v4(), Uuid::new_v4());
+    rules::keep_files(&mut tx, &prefix, 7).await?;
+    let days: Vec<f64> = sqlx::query_scalar(
+        "SELECT (EXTRACT(EPOCH FROM next_attempt_at-NOW())/86400)::float8 FROM avatar_storage_deletions",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    assert_eq!(days.len(), 4);
+    assert!(
+        days.iter().all(|days| (days - 7.0).abs() < 0.01),
+        "{days:?}"
+    );
     Ok(())
 }

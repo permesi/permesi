@@ -88,6 +88,19 @@ fn removal(version: Option<Uuid>, block_image: bool) -> Value {
     json!({"action":"remove","avatar_version":version,"reason":"sexual","block_image":block_image})
 }
 
+fn allow(block: Option<i64>) -> Value {
+    json!({"action":"allow_uploads","block_id":block})
+}
+
+/// The block on this account's uploads.
+fn hold(state: &Value) -> Option<i64> {
+    assert_eq!(
+        state.get("uploads_blocked").and_then(Value::as_bool),
+        Some(state.get("upload_block_id").is_some_and(Value::is_i64))
+    );
+    state.get("upload_block_id").and_then(Value::as_i64)
+}
+
 fn unblock(block: i64) -> Value {
     json!({"action":"unblock_image","block_id":block})
 }
@@ -144,17 +157,15 @@ async fn avatar_removal_requires_a_live_elevation_and_the_image_that_was_seen() 
         ),
         (&uri, removal(None, false), StatusCode::CONFLICT),
         (&uri, forged, StatusCode::UNPROCESSABLE_ENTITY),
+        (&uri, allow(Some(1)), StatusCode::CONFLICT),
+        (&uri, allow(None), StatusCode::UNPROCESSABLE_ENTITY),
         (
             &uri,
             json!({"action":"restore"}),
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (&own, removal(None, false), StatusCode::CONFLICT),
-        (
-            &own,
-            json!({"action":"allow_uploads"}),
-            StatusCode::CONFLICT,
-        ),
+        (&own, allow(Some(1)), StatusCode::CONFLICT),
         (&unknown, removal(None, false), StatusCode::NOT_FOUND),
         (
             &path("not-an-id"),
@@ -190,6 +201,11 @@ async fn avatar_removal_keeps_files_for_review_and_blocks_only_that_account() ->
     let sha256 = "b".repeat(64);
     let (target, version) = with_image(pool, &sha256).await?;
     let (other, _) = with_image(pool, &sha256).await?;
+    let profile_before: i64 =
+        sqlx::query_scalar("SELECT profile_version FROM user_public_profiles WHERE user_id=$1")
+            .bind(target)
+            .fetch_one(pool)
+            .await?;
     let session = storage::insert_session(pool, target, 3600).await?;
     let uri = path(target);
     assert_eq!(elevate(&router, &cookie).await?.0, StatusCode::OK);
@@ -214,12 +230,22 @@ async fn avatar_removal_keeps_files_for_review_and_blocks_only_that_account() ->
         "{days:?}"
     );
 
-    // Repeating it, now with nothing to remove, neither fails nor adds history.
+    let held = hold(&state);
+    // A profile save prepared before the removal carries the old version and is refused.
+    let (public, saved): (bool, i64) = sqlx::query_as(
+        "SELECT avatar_public,profile_version FROM user_public_profiles WHERE user_id=$1",
+    )
+    .bind(target)
+    .fetch_one(pool)
+    .await?;
+    assert!(!public && saved > profile_before);
+
+    // Repeating it, now with nothing to remove, is refused and adds no history.
     assert_eq!(
         act(&router, Some(&cookie), &uri, &removal(None, false))
             .await?
             .0,
-        StatusCode::OK
+        StatusCode::CONFLICT
     );
     assert_eq!(
         act(&router, Some(&cookie), &uri, &removal(None, true))
@@ -246,22 +272,16 @@ async fn avatar_removal_keeps_files_for_review_and_blocks_only_that_account() ->
     );
     assert_eq!(profile.get("has_avatar"), Some(&json!(false)));
 
-    for _ in 0..2 {
-        let (status, state) = act(
-            &router,
-            Some(&cookie),
-            &uri,
-            &json!({"action":"allow_uploads"}),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(state.get("uploads_blocked"), Some(&json!(false)));
-        assert_eq!(
-            state.get("avatar_version"),
-            Some(&Value::Null),
-            "the image does not return"
-        );
-    }
+    let (status, state) = act(&router, Some(&cookie), &uri, &allow(held)).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hold(&state), None);
+    assert_eq!(
+        state.get("avatar_version"),
+        Some(&Value::Null),
+        "the image does not return"
+    );
+    let repeated = act(&router, Some(&cookie), &uri, &allow(held)).await?;
+    assert_eq!(repeated.0, StatusCode::CONFLICT);
     let allowed = (actor, target, "allow_uploads".to_owned(), None);
     assert_eq!(events(pool).await?, [removed, allowed]);
 
@@ -296,6 +316,7 @@ async fn avatar_removal_can_block_the_exact_image_for_everyone() -> Result<()> {
     .await?;
     assert_eq!(status, StatusCode::OK);
     let block = block_id(&state)?;
+    let held = hold(&state);
     assert!(!has_image(pool, copy).await?);
     assert!(has_image(pool, different).await?);
     let mut recorded = events(pool).await?;
@@ -323,13 +344,7 @@ async fn avatar_removal_can_block_the_exact_image_for_everyone() -> Result<()> {
     assert!(blocked(sha256.clone()).await?);
     assert!(!blocked("d".repeat(64)).await?);
     // Allowing uploads keeps the image itself blocked until that is lifted on its own.
-    let (_, state) = act(
-        &router,
-        Some(&cookie),
-        &path(target),
-        &json!({"action":"allow_uploads"}),
-    )
-    .await?;
+    let (_, state) = act(&router, Some(&cookie), &path(target), &allow(held)).await?;
     assert_eq!(block_id(&state)?, block);
     for expected in [StatusCode::OK, StatusCode::CONFLICT] {
         let (status, state) = act(&router, Some(&cookie), &path(target), &unblock(block)).await?;
@@ -402,6 +417,119 @@ async fn avatar_block_is_lifted_only_by_naming_the_one_in_force() -> Result<()> 
     Ok(())
 }
 
+#[tokio::test]
+async fn avatar_upload_block_is_lifted_only_by_naming_the_one_in_force() -> Result<()> {
+    let f = Fixture::new().await?;
+    f.openbao_token(3600, Duration::ZERO).await;
+    let pool = &f.db.pool;
+    let router = f.replica(3600)?;
+    let (_, cookie) = operator(pool).await?;
+    let (target, version) = with_image(pool, &"1".repeat(64)).await?;
+    let (other, other_version) = with_image(pool, &"2".repeat(64)).await?;
+    let uri = path(target);
+    assert_eq!(elevate(&router, &cookie).await?.0, StatusCode::OK);
+
+    let (_, state) = act(&router, Some(&cookie), &uri, &removal(Some(version), false)).await?;
+    let old = hold(&state);
+    let allowed = act(&router, Some(&cookie), &uri, &allow(old)).await?;
+    assert_eq!(allowed.0, StatusCode::OK);
+    let version = add_image(pool, target, &"3".repeat(64)).await?;
+    let (_, state) = act(&router, Some(&cookie), &uri, &removal(Some(version), false)).await?;
+    let current = hold(&state);
+    assert_ne!(old, current);
+
+    // An old page, or one about another account, cannot lift the newer block.
+    let (_, state) = act(
+        &router,
+        Some(&cookie),
+        &path(other),
+        &removal(Some(other_version), false),
+    )
+    .await?;
+    let before = events(pool).await?;
+    for block in [old, hold(&state)] {
+        let refused = act(&router, Some(&cookie), &uri, &allow(block)).await?;
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+    }
+    assert_eq!(events(pool).await?, before);
+    let (_, state) = read(&router, Some(&cookie), &uri).await?;
+    assert_eq!(hold(&state), current);
+    let allowed = act(&router, Some(&cookie), &uri, &allow(current)).await?;
+    assert_eq!(allowed.0, StatusCode::OK);
+    Ok(())
+}
+
+/// Blocking uploads alone took nothing away, so the owner is not told that it did.
+#[tokio::test]
+async fn avatar_upload_block_without_an_image_is_not_reported_as_a_removal() -> Result<()> {
+    let f = Fixture::new().await?;
+    f.openbao_token(3600, Duration::ZERO).await;
+    let pool = &f.db.pool;
+    let router = f.replica(3600)?;
+    let (_, cookie) = operator(pool).await?;
+    let target = user(pool).await?;
+    let session = storage::insert_session(pool, target, 3600).await?;
+    assert_eq!(elevate(&router, &cookie).await?.0, StatusCode::OK);
+    let (status, state) = act(&router, Some(&cookie), &path(target), &removal(None, false)).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(hold(&state).is_some());
+    let (_, profile) = read(&router, Some(&session), "/v1/me/public-profile").await?;
+    assert_eq!(profile.get("avatar_uploads"), Some(&json!("blocked")));
+    assert!(profile.get("avatar_removed_at").is_none_or(Value::is_null));
+    Ok(())
+}
+
+/// Waits until a removal is blocked on a profile row that the caller holds.
+async fn removal_is_waiting(pool: &PgPool) -> Result<()> {
+    for _ in 0..200 {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+             WHERE wait_event_type='Lock' AND query LIKE '%FROM user_public_profiles%')",
+        )
+        .fetch_one(pool)
+        .await?;
+        if waiting {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    anyhow::bail!("the removal never waited for the profile")
+}
+
+/// The account is deleted while blocking its uploads waits for its profile row.
+#[tokio::test]
+async fn avatar_upload_block_is_not_recorded_for_an_account_deleted_meanwhile() -> Result<()> {
+    let f = Fixture::new().await?;
+    f.openbao_token(3600, Duration::ZERO).await;
+    let pool = &f.db.pool;
+    let router = f.replica(3600)?;
+    let (_, cookie) = operator(pool).await?;
+    let target = user(pool).await?;
+    sqlx::query("INSERT INTO user_public_profiles(user_id) VALUES($1)")
+        .bind(target)
+        .execute(pool)
+        .await?;
+    assert_eq!(elevate(&router, &cookie).await?.0, StatusCode::OK);
+    let mut deletion = pool.begin().await?;
+    sqlx::query("DELETE FROM users WHERE id=$1")
+        .bind(target)
+        .execute(&mut *deletion)
+        .await?;
+    let uri = path(target);
+    let body = removal(None, false);
+    let blocking = act(&router, Some(&cookie), &uri, &body);
+    let deleting = async {
+        removal_is_waiting(pool).await?;
+        deletion.commit().await?;
+        anyhow::Ok(())
+    };
+    let (blocked, deleted) = tokio::join!(blocking, deleting);
+    deleted?;
+    assert_eq!(blocked?.0, StatusCode::NOT_FOUND);
+    assert_eq!(events(pool).await?, []);
+    Ok(())
+}
+
 /// The elevation ends while the removal waits for the owner's profile row.
 #[tokio::test]
 async fn avatar_removal_is_refused_when_the_elevation_ends_during_a_lock_wait() -> Result<()> {
@@ -422,20 +550,7 @@ async fn avatar_removal_is_refused_when_the_elevation_ends_during_a_lock_wait() 
     let body = removal(Some(version), false);
     let removing = act(&router, Some(&cookie), &uri, &body);
     let ending = async {
-        let mut waiting = false;
-        for _ in 0..100 {
-            waiting = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-                 WHERE wait_event_type='Lock' AND query LIKE '%FROM user_public_profiles%')",
-            )
-            .fetch_one(pool)
-            .await?;
-            if waiting {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(waiting, "the removal never waited for the profile");
+        removal_is_waiting(pool).await?;
         sqlx::query(
             "UPDATE platform_operator_elevations
              SET created_at=clock_timestamp()-INTERVAL '2 hours',

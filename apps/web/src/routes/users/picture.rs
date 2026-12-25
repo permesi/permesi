@@ -216,9 +216,9 @@ fn PictureState(
                     {if has_picture { "Remove picture" } else { "Block uploads" }}
                 </button>
             })}
-            {(!own_account && uploads_blocked).then(|| view! {
+            {value.upload_block_id.filter(|_| !own_account).map(|block_id| view! {
                 <button type="button" class=SECONDARY disabled=move || busy.get()
-                    on:click=move |_| request.run(AvatarModerationRequest::AllowUploads)>
+                    on:click=move |_| request.run(AvatarModerationRequest::AllowUploads { block_id })>
                     "Allow uploads again"
                 </button>
             })}

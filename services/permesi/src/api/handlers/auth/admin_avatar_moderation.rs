@@ -44,6 +44,8 @@ pub struct AvatarModerationResponse {
     /// Address of exactly this version, only while anyone can see it.
     pub public_url: Option<String>,
     pub uploads_blocked: bool,
+    /// Names the block on uploads when lifting it; absent while uploads are allowed.
+    pub upload_block_id: Option<i64>,
     /// Images removed from this account that are blocked for every account right now.
     pub blocked_images: Vec<BlockedImage>,
     /// When an operator last removed an image or blocked uploads, and why.
@@ -65,7 +67,10 @@ pub enum AvatarModerationRequest {
         block_image: bool,
     },
     /// Lets the account upload again. The removed image does not return.
-    AllowUploads,
+    AllowUploads {
+        /// `upload_block_id`; refused once another decision replaced that block.
+        block_id: i64,
+    },
     /// Lets everyone upload one exact image again, also after the account was deleted.
     UnblockImage {
         /// `id` from `blocked_images`; refused once another decision replaced that block.
@@ -126,7 +131,7 @@ pub async fn get_avatar_moderation(
         (status = 401, description = "Missing or invalid session cookie."),
         (status = 403, description = "The session holds no current elevation."),
         (status = 404, description = "Account not found, disclosed only to an elevated operator."),
-        (status = 409, description = "The image or the block changed since it was read, which includes repeating a finished request, there is no image to block, or the account is the operator's own. Nothing changed."),
+        (status = 409, description = "The image or the block changed since it was read, which includes repeating a finished request, there is no image to block, uploads are already blocked, or the account is the operator's own. Nothing changed."),
         (status = 422, description = "Invalid request."),
         (status = 503, description = "Database unavailable. The change was not made unless only the commit's acknowledgement was lost."),
     ),
@@ -158,6 +163,10 @@ pub async fn moderate_avatar(
         // The change may have waited for locks on profiles; the elevation must have outlived it.
         confirm_elevation(guard.connection(), &headers).await?;
         let state = load(guard.connection(), target).await?;
+        // The account may have been deleted while this waited; returning rolls the change back.
+        if before.account_exists && !state.account_exists {
+            return Err(StatusCode::NOT_FOUND);
+        }
         guard
             .commit()
             .await
@@ -187,7 +196,8 @@ fn describe(state: AvatarState, config: &PublicIdentityConfig) -> AvatarModerati
             .zip(state.avatar_version)
             .filter(|_| config.avatar_store.s3().is_some())
             .map(|(id, version)| config.versioned_avatar_url(id, REVIEW_SIZE, version)),
-        uploads_blocked: !state.uploads_allowed,
+        uploads_blocked: state.upload_block.is_some(),
+        upload_block_id: state.upload_block,
         blocked_images: state.blocked_images,
         last_removed_at: state.last_removed_at,
         last_reason: state.last_reason,
@@ -218,14 +228,22 @@ async fn apply(
             };
             match moderation::remove(connection, &removal).await {
                 Ok(RemovalOutcome::Removed) => Ok(()),
-                Ok(RemovalOutcome::ImageChanged | RemovalOutcome::NothingToBlock) => {
+                Ok(
+                    RemovalOutcome::ImageChanged
+                    | RemovalOutcome::NothingToBlock
+                    | RemovalOutcome::AlreadyBlocked,
+                ) => {
                     return Err(StatusCode::CONFLICT);
                 }
                 Err(err) => Err(err),
             }
         }
-        AvatarModerationRequest::AllowUploads => {
-            moderation::allow_uploads(connection, actor, target).await
+        AvatarModerationRequest::AllowUploads { block_id } => {
+            match moderation::allow_uploads(connection, actor, target, block_id).await {
+                Ok(true) => Ok(()),
+                Ok(false) => return Err(StatusCode::CONFLICT),
+                Err(err) => Err(err),
+            }
         }
         AvatarModerationRequest::UnblockImage { block_id } => {
             match moderation::unblock_image(connection, actor, target, block_id).await {

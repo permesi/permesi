@@ -146,8 +146,8 @@ const server=http.createServer(async(req,res)=>{
    if(pictureStatus!==200)return send(pictureStatus);
    if(req.method==='POST'){
     pictureChanges.push(input);
-    if(input.action==='remove'){if(input.avatar_version!==picture.avatar_version)return send(409);picture={...picture,avatar_version:null,public_url:null,uploads_blocked:true,blocked_images:input.block_image?[{id:41,blocked_at:time,reason:input.reason}]:[],last_removed_at:time,last_reason:input.reason};}
-    if(input.action==='allow_uploads')picture={...picture,uploads_blocked:false};
+    if(input.action==='remove'){if(input.avatar_version!==picture.avatar_version)return send(409);picture={...picture,avatar_version:null,public_url:null,uploads_blocked:true,upload_block_id:40,blocked_images:input.block_image?[{id:41,blocked_at:time,reason:input.reason}]:[],last_removed_at:time,last_reason:input.reason};}
+    if(input.action==='allow_uploads'){if(input.block_id!==picture.upload_block_id)return send(409);picture={...picture,uploads_blocked:false,upload_block_id:null};}
     if(input.action==='unblock_image'){if(input.block_id!==41)return send(409);picture={...picture,blocked_images:[]};}
    }
    return send(200,picture);
@@ -1136,7 +1136,7 @@ try {
   await press('#user-picture','Allow uploads again');await wait(shows('Block uploads'));
   assert(await evaluate(shows('Blocked for everyone')),'Allowing uploads leaves the picture blocked');
   await press('#user-picture','Unblock this picture');await wait(`!${shows('Blocked for everyone')}`);
-  assert.deepEqual(pictureChanges,[{action:'remove',avatar_version:seen,reason:'sexual',block_image:true},{action:'allow_uploads'},{action:'unblock_image',block_id:41}]);
+  assert.deepEqual(pictureChanges,[{action:'remove',avatar_version:seen,reason:'sexual',block_image:true},{action:'allow_uploads',block_id:40},{action:'unblock_image',block_id:41}]);
   await click('Global Users');await wait("document.body.innerText.includes('profile@example.test')");await click('profile@example.test');await wait(shows('This is your own account'));
   assert(await evaluate(`${card}.querySelector('button')===null`),'No controls on the own account');
   avatarUploads='blocked';avatarRemovedAt=time;const before=publicProfile;publicProfile={...before,state:'initialized',public_id:publicId,has_avatar:false};

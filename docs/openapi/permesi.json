@@ -2458,7 +2458,7 @@
             }
           },
           "409": {
-            "description": "The image or the block changed since it was read, which includes repeating a finished request, there is no image to block, or the account is the operator's own. Nothing changed.",
+            "description": "The image or the block changed since it was read, which includes repeating a finished request, there is no image to block, uploads are already blocked, or the account is the operator's own. Nothing changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10411,6 +10411,7 @@
             "type": "object",
             "description": "Lets the account upload again. The removed image does not return.",
             "required": [
+              "block_id",
               "action"
             ],
             "properties": {
@@ -10419,6 +10420,11 @@
                 "enum": [
                   "allow_uploads"
                 ]
+              },
+              "block_id": {
+                "type": "integer",
+                "format": "int64",
+                "description": "`upload_block_id`; refused once another decision replaced that block."
               }
             }
           },
@@ -10487,6 +10493,14 @@
               "null"
             ],
             "description": "Address of exactly this version, only while anyone can see it."
+          },
+          "upload_block_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Names the block on uploads when lifting it; absent while uploads are allowed."
           },
           "uploads_blocked": {
             "type": "boolean"

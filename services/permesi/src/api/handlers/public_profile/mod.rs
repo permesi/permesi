@@ -1223,12 +1223,12 @@ pub(super) fn user_images_disabled_response() -> Response {
     )
 }
 
-/// Answers an upload by an account whose image an operator removed.
+/// Answers an upload by an account whose uploads an operator blocked.
 fn uploads_blocked_response() -> Response {
     refusal(
         StatusCode::FORBIDDEN,
         "avatar_uploads_blocked",
-        "Your picture was removed and you can't upload another one.",
+        "Picture uploads are blocked for this account.",
     )
 }
 
