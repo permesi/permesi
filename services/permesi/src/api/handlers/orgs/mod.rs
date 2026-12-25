@@ -38,5 +38,14 @@ const PROJECT_SLUG_MAX: usize = 63;
 const ENV_SLUG_MIN: usize = 2;
 const ENV_SLUG_MAX: usize = 32;
 
+/// Answer for a tenant name that [`name_is_valid`] refuses.
+const INVALID_NAME: &str = "Name must contain at most 255 characters without controls.";
+
+/// Applies the bounds of OAuth client names. Listings return every name of a tenant, so an
+/// unbounded one would let a single account make a small request cost any amount of memory.
+fn name_is_valid(name: &str) -> bool {
+    crate::oauth::client::validate_name(name).is_ok()
+}
+
 #[cfg(test)]
 mod tests;

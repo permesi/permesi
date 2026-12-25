@@ -15,6 +15,7 @@ use tracing::error;
 
 use super::super::auth::principal::require_auth;
 use super::{
+    INVALID_NAME, name_is_valid,
     storage::{
         fetch_applications, insert_application, resolve_environment, resolve_org_context,
         resolve_project,
@@ -64,6 +65,9 @@ pub async fn create_application(
             let name = payload.name.trim();
             if name.is_empty() {
                 return (StatusCode::BAD_REQUEST, "Application name is required.").into_response();
+            }
+            if !name_is_valid(name) {
+                return (StatusCode::BAD_REQUEST, INVALID_NAME).into_response();
             }
 
             let context = match resolve_org_context(&pool, principal.user_id, &org_slug).await {

@@ -16,7 +16,7 @@ use tracing::error;
 
 use super::super::auth::principal::require_auth;
 use super::{
-    ENV_SLUG_MAX, ENV_SLUG_MIN,
+    ENV_SLUG_MAX, ENV_SLUG_MIN, INVALID_NAME, name_is_valid,
     slug::normalize_slug,
     storage::{fetch_environments, insert_environment, resolve_org_context, resolve_project},
     types::{CreateEnvironmentRequest, EnvironmentResponse},
@@ -64,6 +64,9 @@ pub async fn create_environment(
             let name = payload.name.trim();
             if name.is_empty() {
                 return (StatusCode::BAD_REQUEST, "Environment name is required.").into_response();
+            }
+            if !name_is_valid(name) {
+                return (StatusCode::BAD_REQUEST, INVALID_NAME).into_response();
             }
 
             let Some(slug) = normalize_slug(&payload.slug, ENV_SLUG_MIN, ENV_SLUG_MAX) else {
