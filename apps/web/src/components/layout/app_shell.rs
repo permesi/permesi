@@ -3,12 +3,13 @@
 //! Navigation remains client-side; backend routes must enforce access control.
 
 use crate::app_lib::theme;
-use crate::components::{BrandMark, Icon, IconName, icon_size, layout::Sidebar, leave_console};
+use crate::components::{BrandMark, Icon, IconName, icon_size, layout::Sidebar};
 use crate::features::{
     auth::{client, state::use_auth},
     navigation::{PersonalSection, header_breadcrumbs},
 };
 use crate::routes::paths;
+use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
 use leptos_router::{components::A, hooks::use_location};
 
@@ -245,7 +246,12 @@ fn HeaderNavigation(
                                                 spawn_local(async move {
                                                     let _ = client::logout().await;
                                                     auth.clear_session();
-                                                    leave_console("/");
+                                                    // Clearing the session closes any editor. Let that
+                                                    // finish, so its warning does not ask a second time.
+                                                    TimeoutFuture::new(0).await;
+                                                    if let Some(window) = web_sys::window() {
+                                                        let _ = window.location().set_href("/");
+                                                    }
                                                 });
                                                 set_menu_open.set(false);
                                             }

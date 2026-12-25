@@ -8,7 +8,6 @@
 use super::{Icon, IconName, icon_size};
 use crate::features::oauth::model::DraftItemState;
 use leptos::prelude::*;
-use std::cell::Cell;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
 /// Displays an accessible banner summarizing pending local edits, operational
@@ -82,11 +81,6 @@ pub fn DraftBadge(state: DraftItemState) -> impl IntoView {
     }
 }
 
-thread_local! {
-    /// Set when a document navigation the user agreed to begins.
-    static LEAVING: Cell<bool> = const { Cell::new(false) };
-}
-
 /// Asks before `dirty` edits are lost by reloading, closing the tab, following a link or
 /// using a control marked `data-leaves-page`, such as Sign Out.
 ///
@@ -98,7 +92,7 @@ thread_local! {
 pub fn use_unsaved_changes_guard(dirty: Signal<bool>) {
     let is_dirty = move || dirty.try_get_untracked().unwrap_or(false);
     listen_on_window("beforeunload", move |event| {
-        if is_dirty() && !LEAVING.get() {
+        if is_dirty() {
             event.prevent_default();
             let _ = js_sys::Reflect::set(
                 event.as_ref(),
@@ -113,18 +107,6 @@ pub fn use_unsaved_changes_guard(dirty: Signal<bool>) {
             event.stop_immediate_propagation();
         }
     });
-}
-
-/// Leaves the console for `path` without the browser's own unsaved-changes question. Call it
-/// only from a control marked `data-leaves-page`, whose click the guard already asked about.
-/// The document is replaced, so later pages start with their warnings armed.
-pub fn leave_console(path: &str) {
-    if let Some(window) = web_sys::window() {
-        LEAVING.set(true);
-        if window.location().set_href(path).is_err() {
-            LEAVING.set(false);
-        }
-    }
 }
 
 /// Whether this click makes the current tab leave the page.
