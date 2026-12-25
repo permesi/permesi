@@ -208,7 +208,7 @@ impl S3AvatarClient {
     }
 
     /// Signs one read of an object that cannot exist, to learn whether the bucket accepts the
-    /// configured credentials. Every upload and image read needs the same permission.
+    /// configured credentials for reading. It proves nothing about write access.
     ///
     /// # Errors
     /// Returns a sanitized [`S3AvatarError`] when the bucket refuses the request or is unreachable.
@@ -835,7 +835,13 @@ mod tests {
     #[tokio::test]
     async fn check_access_reports_refused_credentials_with_fixed_labels() -> Result<()> {
         let server = MockServer::start().await;
-        let client = S3AvatarClient::new(&test_config(&server.uri(), "permesi-avatars", true))?;
+        let client = temp_env::with_vars(
+            [
+                ("AWS_ACCESS_KEY_ID", None::<&str>),
+                ("AWS_SECRET_ACCESS_KEY", None::<&str>),
+            ],
+            || S3AvatarClient::new(&test_config(&server.uri(), "permesi-avatars", true)),
+        )?;
         for (status, code, expected) in [
             (404, "NoSuchKey", None),
             (403, "InvalidAccessKeyId", Some("code=InvalidAccessKeyId")),

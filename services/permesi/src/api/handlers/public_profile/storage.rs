@@ -317,10 +317,7 @@ pub(crate) fn spawn_avatar_cleanup_worker(
         if let AvatarStore::S3(s3) = config.avatar_store.as_ref() {
             tokio::select! {
                 () = cancel.cancelled() => return,
-                () = async {
-                    probe_bucket_access(s3).await;
-                    probe_bucket_versioning(&config, s3).await;
-                } => {}
+                () = probe_bucket(&config, s3) => {}
             }
         }
         let mut interval = tokio::time::interval(CLEANUP_INTERVAL);
@@ -338,14 +335,23 @@ pub(crate) fn spawn_avatar_cleanup_worker(
     }))
 }
 
-/// Reports credentials the bucket refuses, which would otherwise surface only as failed
+/// Runs both advisory checks at once: a slow access check must not delay the versioning
+/// check, which blocks uploads to an unsuitable bucket.
+pub(super) async fn probe_bucket(config: &PublicIdentityConfig, s3: &S3AvatarClient) {
+    tokio::join!(probe_bucket_versioning(config, s3), probe_bucket_access(s3));
+}
+
+/// Reports a bucket that refuses signed reads, which would otherwise surface only as failed
 /// uploads. It never stops the service: login must not depend on image storage.
+///
+/// Reading a missing object needs list permission on AWS S3, so `AccessDenied` can also mean
+/// that only that permission is absent. Write access is not checked.
 async fn probe_bucket_access(s3: &S3AvatarClient) {
     match s3.check_access().await {
         Ok(()) => debug!("Avatar S3 bucket accepted the configured credentials"),
         Err(err @ S3AvatarError::Operational { .. }) => error!(
             error = %err,
-            "Avatar S3 bucket refused a signed request; avatar uploads and stored images will fail until the bucket settings or credentials are corrected"
+            "Avatar S3 bucket refused a signed read; check the credentials, the bucket name, and the s3:GetObject and s3:ListBucket permissions"
         ),
         Err(err) => warn!(error = %err, "Could not verify access to the avatar S3 bucket"),
     }

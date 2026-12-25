@@ -239,9 +239,9 @@ Use OpenBao instead of environment variables for any deployment that is not loca
 
 4. Set the endpoint, bucket and region as usual, plus `PERMESI_AVATAR_S3_CREDENTIAL_SOURCE=openbao`. Leave the two key settings unset; startup refuses both sources at once.
 
-Permesi reads the record once at startup. A missing, unreadable or malformed record stops it with an error that never contains the credentials. Permesi then checks the pair against the bucket in the background and logs an error if the bucket refuses it, but keeps serving, because login must not depend on image storage. Look for that error after every key change. To rotate, create a new key, write it with `-cas` set to the record's current version, restart every replica, then revoke the old key.
+Permesi reads the record once at startup. A missing, unreadable or malformed record stops it with an error that never contains the credentials. Permesi then tries one signed read in the background and logs an error if the bucket refuses it, but keeps serving, because login must not depend on image storage. Look for that error after every key change, and upload an image to confirm write access. To rotate, create a new key, write it with `-cas` set to the record's current version, restart every replica, then revoke the old key.
 
-Cloudflare R2 uses the endpoint `https://<account-id>.r2.cloudflarestorage.com`, region `auto` and `--avatar-s3-force-path-style=true`. Buckets created in a specific jurisdiction have their own endpoint, shown in the dashboard. Do not enable its `r2.dev` address, a custom domain, a bucket lock or an expiry rule: images must pass Permesi's privacy check, and deletions must work. R2 has no bucket versioning, so the startup versioning check is skipped there.
+Cloudflare R2 uses the endpoint `https://<account-id>.r2.cloudflarestorage.com`, region `auto` and `--avatar-s3-force-path-style=true`. Buckets created in a specific jurisdiction have their own endpoint, shown in the dashboard. Do not enable its `r2.dev` address, a custom domain, a bucket lock or an expiry rule: images must pass Permesi's privacy check, and deletions must work. R2 has no bucket versioning: the advisory startup check gets an unsupported answer, logged only at debug level, and uploads stay enabled.
 
 ### Cross-System Consistency & Failure Recovery
 

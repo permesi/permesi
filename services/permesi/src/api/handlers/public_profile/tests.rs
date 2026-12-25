@@ -277,6 +277,48 @@ async fn db_error_response_maps_schema_and_grant_sqlstates_to_503() -> Result<()
     Ok(())
 }
 
+/// A stalled access check must not leave uploads open on a versioned bucket.
+#[tokio::test]
+async fn bucket_probe_blocks_versioned_uploads_while_the_access_check_stalls() -> Result<()> {
+    use wiremock::matchers::{method, path_regex, query_param};
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(method("GET"))
+        .and(path_regex("/avatars/.+/64[.]png$"))
+        .respond_with(wiremock::ResponseTemplate::new(404).set_delay(Duration::from_secs(30)))
+        .mount(&server)
+        .await;
+    wiremock::Mock::given(method("GET"))
+        .and(query_param("versioning", ""))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_string(
+            "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>",
+        ))
+        .mount(&server)
+        .await;
+    let config = build_s3_config(
+        "https://permesi.dev",
+        &S3Config {
+            endpoint: server.uri(),
+            bucket: "permesi-avatars".to_owned(),
+            region: "us-east-1".to_owned(),
+            access_key_id: SecretString::from("fixture-id".to_owned()),
+            secret_access_key: SecretString::from("fixture-key".to_owned()),
+            force_path_style: true,
+            timeout: Duration::from_secs(10),
+        },
+    )?;
+    let s3 = config.avatar_store.s3().context("expected S3 store")?;
+    let blocked = async {
+        while !config.is_bucket_versioning_blocked() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        () = storage::probe_bucket(&config, s3) => anyhow::bail!("the access check did not stall"),
+        blocked = tokio::time::timeout(Duration::from_secs(3), blocked) => blocked?,
+    }
+    Ok(())
+}
+
 async fn assert_all_variants_exist(
     rustfs: &test_support::rustfs::RustfsContainer,
     bucket: &str,
