@@ -18,7 +18,7 @@ This directory holds the engineering, security, protocol, and operational docume
 
 ## Authentication & Identity Lifecycle
 
-- [Public Identity & Universal Avatars](public-identity.md) — Optional public profiles (`/{username}`, `profile.json`, `vcard`), universal Gravatar-alternative avatars (`/u/{username}/avatar`, `/a/{public_id}`), privacy-by-default rules, OIDC `/userinfo` alignment, and PostgreSQL/S3 storage.
+- [Public Identity & Universal Avatars](public-identity.md) — Optional public profiles (`/{username}`, `profile.json`, `vcard`), universal Gravatar-alternative avatars (`/{username}/avatar`, `/a/{public_id}`), privacy-by-default rules, OIDC `/userinfo` alignment, and PostgreSQL/S3 storage.
 - [Brand & Visual Identity](branding.md) — Canonical open-door brand mark geometry, `Permesi — Your identity, everywhere.` messaging, reusable brand components, favicons/social assets, and Lucide `0.456.0` ISC attribution.
 - [Shared OPAQUE Exchanges](opaque-exchanges.md) — Cross-replica password login and reauthentication backed by AEAD-sealed PostgreSQL state (`opaque_exchanges`).
 - [Shared WebAuthn Ceremonies](webauthn-exchanges.md) — Cross-replica passkey registration/discoverable login and hardware security-key MFA backed by sealed PostgreSQL state (`webauthn_exchanges`).

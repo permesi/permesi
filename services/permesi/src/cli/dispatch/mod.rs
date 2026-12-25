@@ -359,7 +359,7 @@ fn http_limits(
 /// Revalidates public identity URLs, upload limits, and optional S3 object storage settings.
 ///
 /// Defaults `--public-base-url` to the configured OAuth issuer (which serves `/a/*`,
-/// `/u/*/avatar`, `profile.json`, and `vcard` on split static-frontend deployments),
+/// `/{username}/avatar`, `profile.json`, and `vcard` on split static-frontend deployments),
 /// falling back to the frontend origin when no OAuth issuer is configured. Profile pages
 /// (`/{username}`) always use the frontend origin, the only one that serves them. Operators
 /// who proxy those paths on the root platform domain pass `--public-base-url` explicitly.
@@ -1259,7 +1259,7 @@ mod tests {
         let Action::Server(args) = handler(&matches)?;
         assert_eq!(
             args.public_identity.profile_json_url("alice"),
-            "https://auth.example.com/u/alice/profile.json"
+            "https://auth.example.com/alice/profile.json"
         );
         assert_eq!(
             args.public_identity.profile_url("alice"),

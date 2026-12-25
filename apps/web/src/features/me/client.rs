@@ -112,7 +112,7 @@ pub fn public_profile_document_url(username: &str, document: &str) -> String {
     let base = crate::app_lib::config::AppConfig::load().api_base_url;
     let base = base.trim_end_matches('/');
     let encoded = crate::features::oauth::paths::segment(username);
-    format!("{base}/u/{encoded}/{document}")
+    format!("{base}/{encoded}/{document}")
 }
 
 /// Fetches a published public profile JSON document by username (unauthenticated).
@@ -120,7 +120,7 @@ pub async fn fetch_public_profile_by_username(
     username: &str,
 ) -> Result<PublicProfileResponse, AppError> {
     let encoded = crate::features::oauth::paths::segment(username);
-    get_public_json(&format!("/u/{encoded}/profile.json")).await
+    get_public_json(&format!("/{encoded}/profile.json")).await
 }
 
 /// Fetches a published public profile JSON document by stable `public_id` (unauthenticated).

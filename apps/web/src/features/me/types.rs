@@ -212,7 +212,7 @@ pub struct AvatarUploadResponse {
     pub profile_version: Option<i64>,
 }
 
-/// Machine-readable public profile returned by `/u/{username}/profile.json` and `/p/{public_id}/profile.json`.
+/// Machine-readable public profile returned by `/{username}/profile.json` and `/p/{public_id}/profile.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct PublicProfileResponse {
     pub version: String,

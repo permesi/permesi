@@ -978,9 +978,9 @@ fn public_identity_uninitialized_and_legacy_dtos_match_openapi()
         "updated_at": "2026-10-05T07:04:00Z",
         "urls": {
             "profile": "https://permesi.com/alice",
-            "profile_json": "https://permesi.com/u/alice/profile.json",
-            "vcard": "https://permesi.com/u/alice/vcard",
-            "username_avatar": "https://permesi.com/u/alice/avatar?s=128",
+            "profile_json": "https://permesi.com/alice/profile.json",
+            "vcard": "https://permesi.com/alice/vcard",
+            "username_avatar": "https://permesi.com/alice/avatar?s=128",
             "stable_avatar": "https://permesi.com/a/11111111-1111-4111-8111-111111111111?s=128",
             "stable_profile_json": "https://permesi.com/p/11111111-1111-4111-8111-111111111111/profile.json"
         }
@@ -1040,9 +1040,9 @@ fn public_identity_response_dtos_match_openapi() -> Result<(), Box<dyn std::erro
         "updated_at": "2026-10-05T07:04:00Z",
         "urls": {
             "profile": "https://permesi.com/alice",
-            "profile_json": "https://permesi.com/u/alice/profile.json",
-            "vcard": "https://permesi.com/u/alice/vcard",
-            "username_avatar": "https://permesi.com/u/alice/avatar?s=128",
+            "profile_json": "https://permesi.com/alice/profile.json",
+            "vcard": "https://permesi.com/alice/vcard",
+            "username_avatar": "https://permesi.com/alice/avatar?s=128",
             "stable_avatar": "https://permesi.com/a/11111111-2222-4333-8444-555555555555?s=128",
             "stable_profile_json": "https://permesi.com/p/11111111-2222-4333-8444-555555555555/profile.json"
         }

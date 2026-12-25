@@ -70,10 +70,10 @@ struct PublishedProfile {
     profile_version: i64,
 }
 
-/// Serves machine-readable public profile JSON (`GET /u/{username}/profile.json`).
+/// Serves machine-readable public profile JSON (`GET /{username}/profile.json`).
 #[utoipa::path(
     get,
-    path = "/u/{username}/profile.json",
+    path = "/{username}/profile.json",
     params(("username" = String, Path, description = "Public username")),
     responses(
         (status = 200, description = "Published public profile JSON.", body = PublicProfileResponse),
@@ -121,10 +121,10 @@ pub async fn get_public_profile_json_by_id(
     serve_profile_json(load_published_by_id(&pool, id, &config).await, &headers)
 }
 
-/// Serves an RFC 6350 vCard 4.0 for a published public profile (`GET /u/{username}/vcard`).
+/// Serves an RFC 6350 vCard 4.0 for a published public profile (`GET /{username}/vcard`).
 #[utoipa::path(
     get,
-    path = "/u/{username}/vcard",
+    path = "/{username}/vcard",
     params(("username" = String, Path, description = "Public username")),
     responses(
         (status = 200, description = "Published public profile vCard."),
@@ -172,10 +172,10 @@ pub async fn get_public_profile_vcard_by_id(
     serve_profile_vcard(load_published_by_id(&pool, id, &config).await, &headers)
 }
 
-/// Universal avatar lookup by username (`GET /u/{username}/avatar`).
+/// Universal avatar lookup by username (`GET /{username}/avatar`).
 #[utoipa::path(
     get,
-    path = "/u/{username}/avatar",
+    path = "/{username}/avatar",
     params(
         ("username" = String, Path, description = "Public username"),
         ("s" = Option<u16>, Query, description = "Requested size in pixels (64, 128, 256, 512)"),

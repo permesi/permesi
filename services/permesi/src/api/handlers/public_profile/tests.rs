@@ -128,21 +128,15 @@ fn router(pool: PgPool, public_identity: Arc<PublicIdentityConfig>) -> Router {
                 .delete(delete_my_avatar),
         )
         .route(
-            "/u/{username}/profile.json",
+            "/{username}/profile.json",
             get(delivery::get_public_profile_json),
         )
         .route(
             "/p/{public_id}/profile.json",
             get(delivery::get_public_profile_json_by_id),
         )
-        .route(
-            "/u/{username}/vcard",
-            get(delivery::get_public_profile_vcard),
-        )
-        .route(
-            "/u/{username}/avatar",
-            get(delivery::get_avatar_by_username),
-        )
+        .route("/{username}/vcard", get(delivery::get_public_profile_vcard))
+        .route("/{username}/avatar", get(delivery::get_avatar_by_username))
         .route("/a/{public_id}", get(delivery::get_avatar_by_public_id))
         .route(
             "/a/{public_id}/avatar",
@@ -380,7 +374,7 @@ async fn assert_published_privacy_etag_quarantine_and_cooldown(
     // Public profile JSON & vCard must omit email, private bio/location, and internal user_id.
     let res = app
         .clone()
-        .oneshot(Request::get("/u/alice-dev/profile.json").body(Body::empty())?)
+        .oneshot(Request::get("/alice-dev/profile.json").body(Body::empty())?)
         .await?;
     assert_eq!(res.status(), StatusCode::OK);
     let etag_before = res
@@ -407,7 +401,7 @@ async fn assert_published_privacy_etag_quarantine_and_cooldown(
     let after = app
         .clone()
         .oneshot(
-            Request::get("/u/alice-dev/profile.json")
+            Request::get("/alice-dev/profile.json")
                 .header(header::IF_NONE_MATCH, &etag_before)
                 .body(Body::empty())?,
         )
@@ -415,7 +409,7 @@ async fn assert_published_privacy_etag_quarantine_and_cooldown(
     assert_eq!(after.status(), StatusCode::OK);
     let vcard_res = app
         .clone()
-        .oneshot(Request::get("/u/alice-dev/vcard").body(Body::empty())?)
+        .oneshot(Request::get("/alice-dev/vcard").body(Body::empty())?)
         .await?;
     assert_eq!(vcard_res.status(), StatusCode::OK);
     let vcard = String::from_utf8(to_bytes(vcard_res.into_body(), 64 * 1024).await?.to_vec())?;
@@ -531,7 +525,7 @@ async fn assert_account_cascade_and_concurrent_writes(
         .execute(pool)
         .await?;
     assert_eq!(
-        get_status(app, "/u/alice-two/profile.json").await?,
+        get_status(app, "/alice-two/profile.json").await?,
         StatusCode::NOT_FOUND
     );
     sqlx::query("DELETE FROM users WHERE id = $1")
@@ -669,7 +663,7 @@ async fn rustfs_full_avatar_lifecycle_privacy_replacement_and_cascade_cleanup() 
         assert_initial_upload_and_publish(&app, &rustfs, &bucket, alice_id, &alice_cookie).await?;
     assert_all_variants_served_with_etag(&app, &first.public_id).await?;
     assert_eq!(
-        get_status(&app, "/u/alice-dev/avatar?s=128").await?,
+        get_status(&app, "/alice-dev/avatar?s=128").await?,
         StatusCode::OK
     );
     assert_eq!(
@@ -889,7 +883,7 @@ async fn assert_gateway_504_preserves_upload_lease_and_budget_isolation(
 
     // Verify full `build_router` with low protocol limits (2) isolates anonymous public
     // avatar delivery from owner mutations (/v1/me/avatar), /v1/me/public-profile, and
-    // /u/{handle}/profile.json.
+    // /{handle}/profile.json.
     let tight = service_utils::work_limit::Limits::new(2, 2, 2)?;
     let public_avatar_budget = Arc::new(service_utils::work_limit::Budget::new(tight));
     let mut state = crate::api::AppState::for_tests(pool.clone())?;
@@ -903,7 +897,7 @@ async fn assert_gateway_504_preserves_upload_lease_and_budget_isolation(
     // Public avatar delivery is rejected (429) while owner mutation, management, and public profile JSON stay unaffected.
     let pub_av_res = full_router
         .clone()
-        .oneshot(Request::get("/u/no-s3-handle/avatar?s=64").body(Body::empty())?)
+        .oneshot(Request::get("/no-s3-handle/avatar?s=64").body(Body::empty())?)
         .await?;
     assert_eq!(pub_av_res.status(), StatusCode::TOO_MANY_REQUESTS);
     let owner_del = full_router
@@ -925,7 +919,7 @@ async fn assert_gateway_504_preserves_upload_lease_and_budget_isolation(
         .await?;
     assert_eq!(me_res.status(), StatusCode::OK);
     let pub_res = full_router
-        .oneshot(Request::get("/u/no-s3-handle/profile.json").body(Body::empty())?)
+        .oneshot(Request::get("/no-s3-handle/profile.json").body(Body::empty())?)
         .await?;
     assert_eq!(pub_res.status(), StatusCode::OK);
     drop(public_permits);
@@ -1091,12 +1085,12 @@ async fn disabled_s3_outage_resilience_lease_fencing_and_schema_verification() -
         StatusCode::OK
     );
     assert_eq!(
-        get_status(&disabled_app, "/u/no-s3-handle/profile.json").await?,
+        get_status(&disabled_app, "/no-s3-handle/profile.json").await?,
         StatusCode::OK
     );
     let svg_resp = disabled_app
         .clone()
-        .oneshot(Request::get("/u/no-s3-handle/avatar?s=128").body(Body::empty())?)
+        .oneshot(Request::get("/no-s3-handle/avatar?s=128").body(Body::empty())?)
         .await?;
     assert_eq!(svg_resp.status(), StatusCode::OK);
     assert_eq!(

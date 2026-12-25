@@ -739,6 +739,32 @@ mod tests {
         }
     }
 
+    /// Public data lives at `/{username}/...` on the API host, beside the protocol endpoints.
+    #[test]
+    fn api_top_level_paths_cannot_be_claimed_as_usernames() -> Result<(), serde_json::Error> {
+        for document in [
+            include_str!("../../../../docs/openapi/permesi.json"),
+            include_str!("../../../../docs/openapi/genesis.json"),
+        ] {
+            let document: serde_json::Value = serde_json::from_str(document)?;
+            let paths = document.get("paths").and_then(serde_json::Value::as_object);
+            let mut checked = 0;
+            for path in paths.into_iter().flatten().map(|(path, _)| path) {
+                let first = path.split('/').find(|segment| !segment.is_empty());
+                let Some(first) = first.filter(|segment| !segment.starts_with('{')) else {
+                    continue;
+                };
+                checked += 1;
+                assert!(
+                    normalize_username(first).is_err(),
+                    "reserve the API path {path:?} in RESERVED_USERNAMES"
+                );
+            }
+            assert!(checked > 0, "expected paths in the OpenAPI document");
+        }
+        Ok(())
+    }
+
     #[test]
     fn web_static_paths_cannot_be_claimed_as_usernames() -> std::io::Result<()> {
         let public = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/web/public");

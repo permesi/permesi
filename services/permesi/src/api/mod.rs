@@ -466,10 +466,10 @@ async fn limit_public_work(
         | "/authorize/resume"
         | "/authorize/consent" => &state.protocol_budget,
         // Separate authenticated owner avatar mutations (/v1/me/avatar) from anonymous
-        // public avatar delivery (/a/*, /u/*/avatar) so public reads cannot block owner
+        // public avatar delivery (/a/*, /{username}/avatar) so public reads cannot block owner
         // uploads/deletions, and neither can starve management or public profile budgets.
         "/v1/me/avatar" => &state.avatar_mutation_budget,
-        _ if path.starts_with("/a/") || (path.starts_with("/u/") && path.ends_with("/avatar")) => {
+        _ if path == "/{username}/avatar" || path.starts_with("/a/") => {
             &state.avatar_storage_budget
         }
         _ if [
@@ -489,7 +489,7 @@ async fn limit_public_work(
         {
             &state.management_budget
         }
-        _ if ["/u/", "/p/"].iter().any(|prefix| path.starts_with(prefix)) => {
+        _ if path.starts_with("/{username}/") || path.starts_with("/p/") => {
             &state.public_identity_budget
         }
         _ => &state.public_budget,

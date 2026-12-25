@@ -49,9 +49,9 @@ let publicProfile={
 };
 const buildPublicUrls=(originBase)=>publicProfile.state==='initialized'?({
  profile:publicProfile.username?`${originBase}/${publicProfile.username}`:null,
- profile_json:publicProfile.username?`${originBase}/u/${publicProfile.username}/profile.json`:null,
- vcard:publicProfile.username?`${originBase}/u/${publicProfile.username}/vcard`:null,
- username_avatar:publicProfile.username?`${originBase}/u/${publicProfile.username}/avatar?s=128`:null,
+ profile_json:publicProfile.username?`${originBase}/${publicProfile.username}/profile.json`:null,
+ vcard:publicProfile.username?`${originBase}/${publicProfile.username}/vcard`:null,
+ username_avatar:publicProfile.username?`${originBase}/${publicProfile.username}/avatar?s=128`:null,
  stable_avatar:`${originBase}/a/${publicId}?s=128`,
  stable_profile_json:`${originBase}/p/${publicId}/profile.json`,
 }):null;
@@ -276,15 +276,15 @@ const server=http.createServer(async(req,res)=>{
  }
  if(p==='/config.js'){res.writeHead(200,{'Content-Type':'application/javascript'});return res.end(`window.PERMESI_CONFIG={api_base_url:location.origin,token_base_url:location.origin,client_id:'00000000-0000-0000-0000-000000000000',opaque_server_id:'auth.permesi.dev'};`);}
  if(p==='/token')return send(200,{token:'fixture-admission'});
- if(/^\/u\/[^/]+\/profile\.json$/.test(p)){
-  const handle=decodeURIComponent(p.slice(3,p.length-'/profile.json'.length)).toLowerCase();
+ if(/^\/[^/]+\/profile\.json$/.test(p)){
+  const handle=decodeURIComponent(p.slice(1,p.length-'/profile.json'.length)).toLowerCase();
   return (publicProfile.profile_public&&publicProfile.username===handle)?send(200,buildPublicDto(reqOrigin)):send(404,'');
  }
  if(/^\/p\/[^/]+\/profile\.json$/.test(p)){
   const pid=decodeURIComponent(p.slice(3,p.length-'/profile.json'.length));
   return (publicProfile.profile_public&&publicProfile.username&&pid===publicId)?send(200,buildPublicDto(reqOrigin)):send(404,'');
  }
- if(/^\/u\/[^/]+\/avatar$/.test(p)||/^\/a\/[^/]+(\/avatar)?$/.test(p)){
+ if(/^\/[^/]+\/avatar$/.test(p)||/^\/a\/[^/]+(\/avatar)?$/.test(p)){
   res.writeHead(200,{'Content-Type':'image/svg+xml; charset=utf-8','Cache-Control':'public, max-age=300, stale-while-revalidate=60'});
   return res.end(fallbackAvatarSvg);
  }

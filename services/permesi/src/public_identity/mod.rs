@@ -6,7 +6,7 @@
 //! 3. Explicitly published public identity attributes and avatars served without auth.
 //!
 //! The profile page people share is `/{username}` on the web origin. Machine-readable
-//! lookups use either a normalized lowercase ASCII username (`/u/{username}/...`)
+//! lookups use either a normalized lowercase ASCII username (`/{username}/...`)
 //! or an immutable opaque `public_id` (`/p/{public_id}/...`, `/a/{public_id}`) that is
 //! strictly independent of `users.id` and OIDC `sub`.
 
@@ -266,7 +266,7 @@ impl PublicIdentityConfig {
     /// Canonical public avatar URL for a username at a given size.
     #[must_use]
     pub fn username_avatar_url(&self, username: &str, size: u16) -> String {
-        format!("{}/u/{username}/avatar?s={size}", self.public_base_url)
+        format!("{}/{username}/avatar?s={size}", self.public_base_url)
     }
 
     /// Immutable public avatar URL bound to `public_id` (survives username changes).
@@ -278,13 +278,13 @@ impl PublicIdentityConfig {
     /// Canonical machine-readable profile JSON URL for a username.
     #[must_use]
     pub fn profile_json_url(&self, username: &str) -> String {
-        format!("{}/u/{username}/profile.json", self.public_base_url)
+        format!("{}/{username}/profile.json", self.public_base_url)
     }
 
     /// Canonical vCard URL for a username.
     #[must_use]
     pub fn vcard_url(&self, username: &str) -> String {
-        format!("{}/u/{username}/vcard", self.public_base_url)
+        format!("{}/{username}/vcard", self.public_base_url)
     }
 }
 

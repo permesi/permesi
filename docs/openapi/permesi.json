@@ -935,147 +935,6 @@
         }
       }
     },
-    "/u/{username}/avatar": {
-      "get": {
-        "tags": [
-          "public-identity"
-        ],
-        "summary": "Universal avatar lookup by username (`GET /u/{username}/avatar`).",
-        "operationId": "get_avatar_by_username",
-        "parameters": [
-          {
-            "name": "username",
-            "in": "path",
-            "description": "Public username",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "s",
-            "in": "query",
-            "description": "Requested size in pixels (64, 128, 256, 512)",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int32",
-              "minimum": 0
-            }
-          },
-          {
-            "name": "d",
-            "in": "query",
-            "description": "Fallback mode: initials, identicon, or 404",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Published PNG avatar or deterministic SVG fallback."
-          },
-          "304": {
-            "description": "Not modified."
-          },
-          "404": {
-            "description": "No public avatar (only when d=404).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/u/{username}/profile.json": {
-      "get": {
-        "tags": [
-          "public-identity"
-        ],
-        "summary": "Serves machine-readable public profile JSON (`GET /u/{username}/profile.json`).",
-        "operationId": "get_public_profile_json",
-        "parameters": [
-          {
-            "name": "username",
-            "in": "path",
-            "description": "Public username",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Published public profile JSON.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicProfileResponse"
-                }
-              }
-            }
-          },
-          "304": {
-            "description": "Not modified."
-          },
-          "404": {
-            "description": "Profile not found or private.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/u/{username}/vcard": {
-      "get": {
-        "tags": [
-          "public-identity"
-        ],
-        "summary": "Serves an RFC 6350 vCard 4.0 for a published public profile (`GET /u/{username}/vcard`).",
-        "operationId": "get_public_profile_vcard",
-        "parameters": [
-          {
-            "name": "username",
-            "in": "path",
-            "description": "Public username",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Published public profile vCard."
-          },
-          "304": {
-            "description": "Not modified."
-          },
-          "404": {
-            "description": "Profile not found or private.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/userinfo": {
       "get": {
         "tags": [
@@ -9289,6 +9148,147 @@
           }
         }
       }
+    },
+    "/{username}/avatar": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Universal avatar lookup by username (`GET /{username}/avatar`).",
+        "operationId": "get_avatar_by_username",
+        "parameters": [
+          {
+            "name": "username",
+            "in": "path",
+            "description": "Public username",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "s",
+            "in": "query",
+            "description": "Requested size in pixels (64, 128, 256, 512)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "d",
+            "in": "query",
+            "description": "Fallback mode: initials, identicon, or 404",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published PNG avatar or deterministic SVG fallback."
+          },
+          "304": {
+            "description": "Not modified."
+          },
+          "404": {
+            "description": "No public avatar (only when d=404).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/{username}/profile.json": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Serves machine-readable public profile JSON (`GET /{username}/profile.json`).",
+        "operationId": "get_public_profile_json",
+        "parameters": [
+          {
+            "name": "username",
+            "in": "path",
+            "description": "Public username",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published public profile JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicProfileResponse"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified."
+          },
+          "404": {
+            "description": "Profile not found or private.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/{username}/vcard": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Serves an RFC 6350 vCard 4.0 for a published public profile (`GET /{username}/vcard`).",
+        "operationId": "get_public_profile_vcard",
+        "parameters": [
+          {
+            "name": "username",
+            "in": "path",
+            "description": "Public username",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published public profile vCard."
+          },
+          "304": {
+            "description": "Not modified."
+          },
+          "404": {
+            "description": "Profile not found or private.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -10989,7 +10989,7 @@
       },
       "PublicProfileResponse": {
         "type": "object",
-        "description": "Dedicated public-only profile representation returned by `/u/{username}/profile.json`\nand `/p/{public_id}/profile.json`. Never embeds internal user records or private fields.",
+        "description": "Dedicated public-only profile representation returned by `/{username}/profile.json`\nand `/p/{public_id}/profile.json`. Never embeds internal user records or private fields.",
         "required": [
           "version",
           "public_id",
