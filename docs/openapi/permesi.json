@@ -540,6 +540,7 @@
         },
         "security": [
           {
+            "authorization_browser_cookie": [],
             "session_cookie": []
           }
         ]
@@ -607,7 +608,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "authorization_browser_cookie": []
+          }
+        ]
       }
     },
     "/health": {
@@ -12253,6 +12259,12 @@
       }
     },
     "securitySchemes": {
+      "authorization_browser_cookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-permesi_oauth",
+        "description": "Set by /authorize. Binds the request to the browser that started it."
+      },
       "oidc_access_token": {
         "type": "http",
         "scheme": "bearer",

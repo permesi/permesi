@@ -37,7 +37,7 @@ use sqlx::PgPool;
 use std::{fmt::Write as _, sync::Arc};
 use uuid::Uuid;
 
-const BROWSER_COOKIE: &str = "__Host-permesi_oauth";
+pub(crate) const BROWSER_COOKIE: &str = "__Host-permesi_oauth";
 
 /// Canonical public JWKS location advertised as `jwks_uri`; `/jwks.json` stays an alias.
 pub(crate) const JWKS_PATH: &str = "/.well-known/jwks.json";

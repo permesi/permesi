@@ -12,6 +12,8 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 /// Name of the session cookie scheme in the generated document.
 const SESSION_SCHEME: &str = "session_cookie";
+/// Name of the authorization browser-binding cookie scheme in the generated document.
+const BROWSER_SCHEME: &str = "authorization_browser_cookie";
 
 #[must_use]
 pub fn openapi() -> utoipa::openapi::OpenApi {
@@ -232,27 +234,37 @@ const SESSION_FREE: [&str; 14] = [
 ];
 
 /// Documents the browser session cookie on every operation that requires it, including the
-/// limited MFA sessions, which use the same cookie. A new `/v1` route counts as
+/// limited MFA sessions, which use the same cookie, and the cookie that binds an
+/// authorization request to the browser that started it. A new `/v1` route counts as
 /// session-authenticated unless it is listed in [`SESSION_FREE`]. This describes the
 /// handlers' checks and authorizes nothing.
 fn document_session_cookie(openapi: &mut utoipa::openapi::OpenApi) {
-    openapi
-        .components
-        .get_or_insert_with(Default::default)
-        .add_security_scheme(
-            SESSION_SCHEME,
-            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
-                auth::session::SESSION_COOKIE_NAME,
-                "Browser session set by sign-in. HttpOnly, so scripts cannot read it.",
-            ))),
-        );
+    let components = openapi.components.get_or_insert_with(Default::default);
+    components.add_security_scheme(
+        BROWSER_SCHEME,
+        SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+            authorize::BROWSER_COOKIE,
+            "Set by /authorize. Binds the request to the browser that started it.",
+        ))),
+    );
+    components.add_security_scheme(
+        SESSION_SCHEME,
+        SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+            auth::session::SESSION_COOKIE_NAME,
+            "Browser session set by sign-in. HttpOnly, so scripts cannot read it.",
+        ))),
+    );
+    let session = SecurityRequirement::new(SESSION_SCHEME, Vec::<String>::new());
+    let browser = SecurityRequirement::new(BROWSER_SCHEME, Vec::<String>::new());
     for (path, item) in &mut openapi.paths.paths {
-        // Consent answers 400, not 401, without the session that opened the request.
-        let session = path.starts_with("/v1/") && !SESSION_FREE.contains(&path.as_str())
-            || path == "/authorize/consent";
-        if !session {
-            continue;
-        }
+        let requirement = match path.as_str() {
+            // Resuming without a session leads to sign-in. Consent needs both cookies and
+            // answers 400, not 401, without them.
+            "/authorize/resume" => browser.clone(),
+            "/authorize/consent" => session.clone().add(BROWSER_SCHEME, Vec::<String>::new()),
+            path if path.starts_with("/v1/") && !SESSION_FREE.contains(&path) => session.clone(),
+            _ => continue,
+        };
         for operation in [
             &mut item.get,
             &mut item.post,
@@ -263,10 +275,7 @@ fn document_session_cookie(openapi: &mut utoipa::openapi::OpenApi) {
         .into_iter()
         .flatten()
         {
-            operation.security = Some(vec![SecurityRequirement::new(
-                SESSION_SCHEME,
-                Vec::<String>::new(),
-            )]);
+            operation.security = Some(vec![requirement.clone()]);
         }
     }
 }
@@ -438,6 +447,21 @@ mod tests {
             document.pointer("/components/securitySchemes/session_cookie/name"),
             Some(&serde_json::json!("permesi_session"))
         );
+        for (pointer, expected) in [
+            ("/paths/~1authorize/get/security", None),
+            (
+                "/paths/~1authorize~1resume/get/security",
+                Some(serde_json::json!([{"authorization_browser_cookie": []}])),
+            ),
+            (
+                "/paths/~1authorize~1consent/post/security",
+                Some(serde_json::json!([
+                    {"authorization_browser_cookie": [], "session_cookie": []}
+                ])),
+            ),
+        ] {
+            assert_eq!(document.pointer(pointer), expected.as_ref(), "{pointer}");
+        }
         let pool = sqlx::postgres::PgPoolOptions::new()
             .acquire_timeout(std::time::Duration::from_millis(50))
             .connect_lazy("postgres://127.0.0.1:1/permesi")?;
