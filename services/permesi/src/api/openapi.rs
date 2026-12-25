@@ -49,6 +49,7 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
         .routes(routes!(auth::opaque::reauth::opaque_reauth_finish))
         .routes(routes!(auth::opaque::password::opaque_password_start))
         .routes(routes!(auth::opaque::password::opaque_password_finish))
+        .routes(routes!(auth::opaque::reset::settings))
         .routes(routes!(auth::opaque::reset::request))
         .routes(routes!(auth::opaque::reset::start))
         .routes(routes!(auth::opaque::reset::finish))
@@ -212,7 +213,8 @@ fn register_access_token_scheme(router: &mut OpenApiRouter<AppState>) {
 }
 
 /// `/v1` operations that work without a session. Everything else under `/v1` needs one.
-const SESSION_FREE: [&str; 13] = [
+const SESSION_FREE: [&str; 14] = [
+    "/v1/auth/settings",
     "/v1/auth/opaque/signup/start",
     "/v1/auth/opaque/signup/finish",
     "/v1/auth/opaque/login/start",

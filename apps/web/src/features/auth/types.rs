@@ -75,6 +75,12 @@ pub struct ResendVerificationRequest {
     pub email: String,
 }
 
+/// Public sign-in features of the server this console talks to.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct AuthSettings {
+    pub password_reset_enabled: bool,
+}
+
 /// Asks for a reset link. The answer is the same whether or not the address has an account.
 #[derive(Serialize)]
 pub struct PasswordResetRequest {

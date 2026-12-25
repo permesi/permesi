@@ -3779,6 +3779,27 @@
         }
       }
     },
+    "/v1/auth/settings": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Public deployment settings. They never depend on an account, a session or the request.",
+        "operationId": "auth_settings",
+        "responses": {
+          "200": {
+            "description": "Sign-in features enabled on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthSettings"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/auth/verify-email": {
       "post": {
         "tags": [
@@ -9931,6 +9952,18 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "AuthSettings": {
+        "type": "object",
+        "description": "Sign-in features of this deployment that the console adapts to.",
+        "required": [
+          "password_reset_enabled"
+        ],
+        "properties": {
+          "password_reset_enabled": {
+            "type": "boolean"
           }
         }
       },

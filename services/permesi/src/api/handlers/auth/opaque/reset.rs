@@ -144,6 +144,24 @@ pub(crate) async fn request(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Sign-in features of this deployment that the console adapts to.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AuthSettings {
+    password_reset_enabled: bool,
+}
+
+/// Public deployment settings. They never depend on an account, a session or the request.
+#[utoipa::path(get,path="/v1/auth/settings",operation_id="auth_settings",
+    responses((status=200,description="Sign-in features enabled on this server",body=AuthSettings)),tag="auth")]
+pub(crate) async fn settings(State(auth): State<Arc<AuthState>>) -> impl IntoResponse {
+    (
+        [(CACHE_CONTROL, "no-store")],
+        Json(AuthSettings {
+            password_reset_enabled: auth.config().password_reset.is_some(),
+        }),
+    )
+}
+
 /// Disclose the canonical registration identifier only to a current verifier with remaining OPRF budget.
 #[utoipa::path(post,path="/v1/auth/opaque/password-reset/start",request_body=PasswordResetStart,
     params(("X-Permesi-Zero-Token"=String,Header)),responses((status=200,description="Registration started",body=PasswordResetRegistration),(status=400,description="Invalid request or authority"),(status=403,description="Admission required"),(status=404,description="Unavailable"),(status=429,description="Rate limited"),(status=503,description="Unavailable")),tag="auth")]

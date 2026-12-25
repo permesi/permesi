@@ -335,6 +335,11 @@ The TTL (`PERMESI_PASSWORD_RESET_TTL_SECONDS`) defaults to 900 seconds and accep
 The cooldown (`PERMESI_PASSWORD_RESET_COOLDOWN_SECONDS`) defaults to 60 seconds and must be
 1–600 and shorter than the TTL. Set the same policy on every replica.
 
+`GET /v1/auth/settings` is public and tells the console whether reset is offered. It
+describes the deployment and never an account. With reset off, the sign-in page has no
+"Forgot password?" link and `/forgot-password` says to contact the operator. If the console
+cannot read the setting, it keeps offering the form, and sign-in is not affected.
+
 The three POSTs under `/v1/auth/opaque/password-reset/` require Genesis admission.
 `request` accepts an email; an empty 204 does not confirm account existence or delivery.
 Only an active verified account receives a link, addressed to its stored mailbox.

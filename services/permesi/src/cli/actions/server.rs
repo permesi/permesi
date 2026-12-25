@@ -212,6 +212,10 @@ fn build_app_config(args: &Args, openbao_addr: String) -> api::AppConfig {
             );
 
     auth_config.password_reset = args.password_reset;
+    tracing::info!(
+        enabled = args.password_reset.is_some(),
+        "password reset by email"
+    );
     let admin_config = api::handlers::auth::AdminConfig::new(openbao_addr)
         .with_openbao_policy("permesi-operators".to_string())
         .with_admin_ttl_seconds(args.platform_admin_ttl_seconds)

@@ -11,6 +11,9 @@
 //! Each page exposes its coarse state as `data-state` on its root element; the values
 //! name the step only and carry no account or token data.
 //!
+//! Password reset is a server setting. When it is off, sign-in does not link here and
+//! `/forgot-password` says so instead of acknowledging a request nobody will answer.
+//!
 //! Flow Overview: `/forgot-password` posts the typed address once per press and
 //! acknowledges. The mailed link opens `/reset-password` with its token in the URL
 //! fragment; that page moves the token into memory, removes the fragment and sends
@@ -22,6 +25,31 @@ mod reset;
 
 pub(crate) use forgot::ForgotPasswordPage;
 pub(crate) use reset::ResetPasswordPage;
+
+use crate::features::auth::client;
+use leptos::prelude::*;
+
+/// Whether this server offers password reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResetOffer {
+    /// The server has not answered yet.
+    Checking,
+    /// Offered, or the setting could not be read: an unreadable setting must not take
+    /// recovery away from a server that has it.
+    Available,
+    /// The server says password reset is switched off.
+    Off,
+}
+
+/// Reads the server's setting once for the calling component. Sign-in never waits for it.
+pub(crate) fn use_reset_offer() -> Signal<ResetOffer> {
+    let settings = LocalResource::new(client::auth_settings);
+    Signal::derive(move || match settings.get() {
+        None => ResetOffer::Checking,
+        Some(Ok(settings)) if !settings.password_reset_enabled => ResetOffer::Off,
+        Some(_) => ResetOffer::Available,
+    })
+}
 
 /// Page title shared by both recovery pages.
 const HEADING: &str = "text-2xl font-semibold text-gray-900 dark:text-white";

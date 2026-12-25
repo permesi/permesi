@@ -4,21 +4,21 @@
 
 use crate::{
     app_lib::{
-        AppError, get_json_with_credentials, get_optional_json_with_credentials,
+        AppError, get_json_with_credentials, get_optional_json_with_credentials, get_public_json,
         post_empty_with_credentials, post_json_with_headers, post_json_with_headers_response,
         post_json_with_headers_with_credentials, post_json_with_headers_with_credentials_response,
     },
     features::auth::types::{
         AdminBootstrapRequest, AdminBootstrapResponse, AdminElevateRequest, AdminElevateResponse,
-        AdminInfraResponse, AdminStatusResponse, MfaRecoveryRequest, MfaTotpEnrollFinishRequest,
-        MfaTotpEnrollStartResponse, MfaTotpVerifyRequest, OpaqueLoginFinishRequest,
-        OpaqueLoginStartRequest, OpaqueLoginStartResponse, OpaquePasswordFinishRequest,
-        OpaquePasswordStartRequest, OpaquePasswordStartResponse, OpaqueReauthFinishRequest,
-        OpaqueReauthStartRequest, OpaqueSignupFinishRequest, OpaqueSignupStartRequest,
-        OpaqueSignupStartResponse, PasskeyLoginFinishRequest, PasskeyLoginStartRequest,
-        PasskeyLoginStartResponse, PasswordResetFinishRequest, PasswordResetRequest,
-        PasswordResetStartRequest, PasswordResetStartResponse, RecoveryCodesResponse,
-        ResendVerificationRequest, UserSession, VerifyEmailRequest,
+        AdminInfraResponse, AdminStatusResponse, AuthSettings, MfaRecoveryRequest,
+        MfaTotpEnrollFinishRequest, MfaTotpEnrollStartResponse, MfaTotpVerifyRequest,
+        OpaqueLoginFinishRequest, OpaqueLoginStartRequest, OpaqueLoginStartResponse,
+        OpaquePasswordFinishRequest, OpaquePasswordStartRequest, OpaquePasswordStartResponse,
+        OpaqueReauthFinishRequest, OpaqueReauthStartRequest, OpaqueSignupFinishRequest,
+        OpaqueSignupStartRequest, OpaqueSignupStartResponse, PasskeyLoginFinishRequest,
+        PasskeyLoginStartRequest, PasskeyLoginStartResponse, PasswordResetFinishRequest,
+        PasswordResetRequest, PasswordResetStartRequest, PasswordResetStartResponse,
+        RecoveryCodesResponse, ResendVerificationRequest, UserSession, VerifyEmailRequest,
         WebauthnAuthenticateFinishRequest, WebauthnAuthenticateStartResponse,
         WebauthnRegisterFinishRequest, WebauthnRegisterStartResponse,
     },
@@ -155,6 +155,11 @@ pub async fn resend_verification(
 ) -> Result<(), AppError> {
     let headers = vec![("X-Permesi-Zero-Token".to_string(), zero_token.to_string())];
     post_json_with_headers("/v1/auth/resend-verification", request, &headers).await
+}
+
+/// Reads the server's public sign-in features; sends no cookies.
+pub async fn auth_settings() -> Result<AuthSettings, AppError> {
+    get_public_json("/v1/auth/settings").await
 }
 
 /// Asks for a password reset link without learning whether the address has an account.

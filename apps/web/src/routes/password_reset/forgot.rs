@@ -2,14 +2,14 @@
 //!
 //! The page cannot tell whether the address has an account and must not appear to.
 //! Every accepted request ends in the same acknowledgement, whether the server mailed
-//! a link, found no account, found an unverified one, throttled the request or has
-//! reset switched off. A request that did not get through shows fixed copy; the typed
+//! a link, found no account, found an unverified one or throttled the request. Only
+//! a server with reset switched off shows no form, which says nothing about an account. A request that did not get through shows fixed copy; the typed
 //! address and the server's reply are never echoed.
 //!
 //! Flow Overview: validate the address locally, fetch a zero token from genesis, POST
 //! the address without cookies, then acknowledge. Nothing is sent before the press.
 
-use super::{HEADING, INPUT, LABEL, LEAD, TEXT_LINK};
+use super::{HEADING, INPUT, LABEL, LEAD, ResetOffer, TEXT_LINK, use_reset_offer};
 use crate::{
     components::{Alert, AlertKind, Button, Spinner},
     features::auth::{client, opaque::normalize_email, token, types::PasswordResetRequest},
@@ -44,12 +44,54 @@ impl RequestStatus {
     }
 }
 
-/// Renders the forgot-password form. One press sends one request; the outcome shown
-/// is the same for every address the server accepts, so it discloses no account.
+/// Renders the page for what the server offers: the request form, or a note that password
+/// reset is switched off.
 #[component]
 pub fn ForgotPasswordPage() -> impl IntoView {
-    let (email, set_email) = signal(String::new());
     let (status, set_status) = signal(RequestStatus::Idle);
+    let offer = use_reset_offer();
+
+    view! {
+        <section
+            id="forgot-password"
+            class="max-w-lg mx-auto"
+            data-state=move || match offer.get() {
+                ResetOffer::Checking => "checking",
+                ResetOffer::Off => "unavailable",
+                ResetOffer::Available => status.get().name(),
+            }
+        >
+            <h1 class=HEADING>"Forgot password"</h1>
+            {move || match offer.get() {
+                ResetOffer::Checking => view! { <div class="mt-4"><Spinner /></div> }.into_any(),
+                ResetOffer::Off => view! {
+                    <p class=LEAD>
+                        "Password reset is not available on this server. Contact its operator to regain access."
+                    </p>
+                }
+                .into_any(),
+                ResetOffer::Available => view! {
+                    <RequestForm status=status set_status=set_status />
+                }
+                .into_any(),
+            }}
+            <p class="mt-4">
+                <A href={paths::LOGIN} {..} class=TEXT_LINK>
+                    "Back to sign in"
+                </A>
+            </p>
+        </section>
+    }
+}
+
+/// Asks for the address. One press sends one request; the outcome shown is the same for
+/// every address the server accepts, so it discloses no account.
+#[component]
+fn RequestForm(
+    status: ReadSignal<RequestStatus>,
+    set_status: WriteSignal<RequestStatus>,
+) -> impl IntoView {
+    let (email, set_email) = signal(String::new());
 
     let request_action = Action::new_local(|email: &String| {
         let request = PasswordResetRequest {
@@ -85,59 +127,47 @@ pub fn ForgotPasswordPage() -> impl IntoView {
     };
 
     view! {
-        <section
-            id="forgot-password"
-            class="max-w-lg mx-auto"
-            data-state=move || status.get().name()
-        >
-            <h1 class=HEADING>"Forgot password"</h1>
-            <p class=LEAD>
-                "Enter your account email and we will send a link to choose a new password."
-            </p>
-            <form class="mt-6" on:submit=on_submit>
-                <label class=LABEL for="forgot_email">
-                    "Email"
-                </label>
-                <input
-                    id="forgot_email"
-                    type="email"
-                    autofocus
-                    class=INPUT
-                    autocomplete="email"
-                    inputmode="email"
-                    placeholder="name@inbox.im"
-                    required
-                    on:input=move |event| set_email.set(event_target_value(&event))
-                />
-                <div class="mt-4">
-                    <Button
-                        button_type="submit"
-                        disabled=Signal::derive(move || status.get() == RequestStatus::Pending)
-                    >
-                        "Send reset link"
-                    </Button>
-                </div>
-            </form>
-            <div class="mt-4 min-h-7">
-                {move || match status.get() {
-                    RequestStatus::Idle => ().into_any(),
-                    RequestStatus::Pending => view! { <Spinner /> }.into_any(),
-                    RequestStatus::Sent => view! {
-                        <Alert kind=AlertKind::Success message=ACKNOWLEDGEMENT.to_owned() />
-                    }
-                    .into_any(),
-                    RequestStatus::Failed(message) => view! {
-                        <Alert kind=AlertKind::Error message=message.to_owned() />
-                    }
-                    .into_any(),
-                }}
+        <p class=LEAD>
+            "Enter your account email and we will send a link to choose a new password."
+        </p>
+        <form class="mt-6" on:submit=on_submit>
+            <label class=LABEL for="forgot_email">
+                "Email"
+            </label>
+            <input
+                id="forgot_email"
+                type="email"
+                autofocus
+                class=INPUT
+                autocomplete="email"
+                inputmode="email"
+                placeholder="name@inbox.im"
+                required
+                on:input=move |event| set_email.set(event_target_value(&event))
+            />
+            <div class="mt-4">
+                <Button
+                    button_type="submit"
+                    disabled=Signal::derive(move || status.get() == RequestStatus::Pending)
+                >
+                    "Send reset link"
+                </Button>
             </div>
-            <p class="mt-4">
-                <A href={paths::LOGIN} {..} class=TEXT_LINK>
-                    "Back to sign in"
-                </A>
-            </p>
-        </section>
+        </form>
+        <div class="mt-4 min-h-7">
+            {move || match status.get() {
+                RequestStatus::Idle => ().into_any(),
+                RequestStatus::Pending => view! { <Spinner /> }.into_any(),
+                RequestStatus::Sent => view! {
+                    <Alert kind=AlertKind::Success message=ACKNOWLEDGEMENT.to_owned() />
+                }
+                .into_any(),
+                RequestStatus::Failed(message) => view! {
+                    <Alert kind=AlertKind::Error message=message.to_owned() />
+                }
+                .into_any(),
+            }}
+        </div>
     }
 }
 
