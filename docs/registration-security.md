@@ -338,7 +338,9 @@ The cooldown (`PERMESI_PASSWORD_RESET_COOLDOWN_SECONDS`) defaults to 60 seconds 
 `GET /v1/auth/settings` is public and tells the console whether reset is offered. It
 describes the deployment and never an account. With reset off, the sign-in page has no
 "Forgot password?" link and `/forgot-password` says to contact the operator. If the console
-cannot read the setting, it keeps offering the form, and sign-in is not affected.
+cannot read the setting, `/forgot-password` offers to check again instead of showing the
+form, and sign-in is not affected. A server without this route (`404`) predates the setting,
+so the console offers the form as before.
 
 The three POSTs under `/v1/auth/opaque/password-reset/` require Genesis admission.
 `request` accepts an email; an empty 204 does not confirm account existence or delivery.

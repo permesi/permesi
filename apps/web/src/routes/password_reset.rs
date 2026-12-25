@@ -26,7 +26,7 @@ mod reset;
 pub(crate) use forgot::ForgotPasswordPage;
 pub(crate) use reset::ResetPasswordPage;
 
-use crate::features::auth::client;
+use crate::{app_lib::AppError, features::auth::client};
 use leptos::prelude::*;
 
 /// Whether this server offers password reset.
@@ -34,21 +34,26 @@ use leptos::prelude::*;
 pub(crate) enum ResetOffer {
     /// The server has not answered yet.
     Checking,
-    /// Offered, or the setting could not be read: an unreadable setting must not take
-    /// recovery away from a server that has it.
+    /// Offered, or the server predates the setting and may offer it.
     Available,
+    /// The setting could not be read, so neither offering nor refusing would be honest.
+    Unknown,
     /// The server says password reset is switched off.
     Off,
 }
 
-/// Reads the server's setting once for the calling component. Sign-in never waits for it.
-pub(crate) fn use_reset_offer() -> Signal<ResetOffer> {
+/// Reads the server's setting for the calling component, and again when the returned
+/// callback runs. Sign-in never waits for it.
+pub(crate) fn use_reset_offer() -> (Signal<ResetOffer>, Callback<()>) {
     let settings = LocalResource::new(client::auth_settings);
-    Signal::derive(move || match settings.get() {
+    let offer = Signal::derive(move || match settings.get() {
         None => ResetOffer::Checking,
-        Some(Ok(settings)) if !settings.password_reset_enabled => ResetOffer::Off,
-        Some(_) => ResetOffer::Available,
-    })
+        Some(Ok(settings)) if settings.password_reset_enabled => ResetOffer::Available,
+        Some(Ok(_)) => ResetOffer::Off,
+        Some(Err(AppError::Http { status: 404, .. })) => ResetOffer::Available,
+        Some(Err(_)) => ResetOffer::Unknown,
+    });
+    (offer, Callback::new(move |()| settings.refetch()))
 }
 
 /// Page title shared by both recovery pages.

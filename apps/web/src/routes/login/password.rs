@@ -207,7 +207,7 @@ fn PasswordFields(
     set_password: WriteSignal<String>,
     login_action: Action<LoginInput, Result<LoginResult, AppError>>,
 ) -> impl IntoView {
-    let reset_offer = use_reset_offer();
+    let (reset_offer, _) = use_reset_offer();
     view! { <div class="mt-6 space-y-4 border-t border-slate-100 pt-5">
         <div class="text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-400">
             "Continue with password"
@@ -234,7 +234,7 @@ fn PasswordFields(
         >
             "Continue with password"
         </Button>
-        <Show when=move || reset_offer.get() == ResetOffer::Available>
+        <Show when=move || matches!(reset_offer.get(), ResetOffer::Available | ResetOffer::Unknown)>
         <p>
             <A
                 href={paths::FORGOT_PASSWORD}

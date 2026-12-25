@@ -49,7 +49,7 @@ impl RequestStatus {
 #[component]
 pub fn ForgotPasswordPage() -> impl IntoView {
     let (status, set_status) = signal(RequestStatus::Idle);
-    let offer = use_reset_offer();
+    let (offer, check_again) = use_reset_offer();
 
     view! {
         <section
@@ -58,6 +58,7 @@ pub fn ForgotPasswordPage() -> impl IntoView {
             data-state=move || match offer.get() {
                 ResetOffer::Checking => "checking",
                 ResetOffer::Off => "unavailable",
+                ResetOffer::Unknown => "unknown",
                 ResetOffer::Available => status.get().name(),
             }
         >
@@ -68,6 +69,15 @@ pub fn ForgotPasswordPage() -> impl IntoView {
                     <p class=LEAD>
                         "Password reset is not available on this server. Contact its operator to regain access."
                     </p>
+                }
+                .into_any(),
+                ResetOffer::Unknown => view! {
+                    <p class=LEAD>
+                        "We could not check whether this server offers password reset."
+                    </p>
+                    <div class="mt-4">
+                        <Button on_click=move |_| check_again.run(())>"Try again"</Button>
+                    </div>
                 }
                 .into_any(),
                 ResetOffer::Available => view! {
