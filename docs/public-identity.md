@@ -180,16 +180,16 @@ Configure the ingress first:
 
 1. Point the domain at the ingress that serves `permesi`, with its own certificate. Its hostname must not serve anything else: startup fails if it matches the OIDC issuer, the frontend or the public base URL, on any port. Permesi does not know the Genesis hostname, so check that one yourself.
 2. Forward only `GET` and `HEAD` on the three avatar paths, and refuse hostnames you do not serve. Restrict direct access to the backend to the ingress and health probes.
-3. Pass the requested authority upstream unchanged, including a nondefault public port: `Host` for HTTP/1.1, `:authority` for HTTP/2. If the proxy rewrites it, avatar requests reach the main route list and return `404`.
-4. If a cache sits in front, include the hostname in its key.
+3. Pass the requested authority upstream unchanged, or set the exact public name and any nondefault port for that virtual host: `Host` for HTTP/1.1, `:authority` for HTTP/2. If the proxy rewrites it, avatar requests reach the main route list and return `404`.
+4. If a cache sits in front, key it by the full public URL: scheme, hostname, port, path and query. `s` and `d` change the image.
 
 Then switch over:
 
-1. Set the option on every replica in one deployment. A replica emits the new URLs and stops serving images on the main hosts as soon as it starts, so during a rolling update an image can return `404` from replicas on the other setting. Stop the old replicas first if that matters.
+1. Set the option on every replica in one deployment. A replica emits the new URLs and stops serving images on the main hosts as soon as it starts, while replicas without the option still serve user images on the main hosts. Stop the old replicas before starting the new ones, or block the three avatar paths on the main hosts at the ingress until the last old replica is gone.
 2. Purge cached avatars of the old hosts from any shared cache. Browsers can keep them for up to 6 minutes.
 3. Once the new URLs are public, keep the avatar hostname serving them, including during a rollback. Unsetting the option while the hostname still reaches the backend serves every route there unless the ingress restricts the paths.
 
-The requested host selects a route list and proves nothing about the caller, so every route keeps its own checks. `X-Forwarded-Host` and `Forwarded` are ignored. With the option set, a missing, repeated or malformed host returns `400`, as does the avatar hostname with a trailing dot, and the avatar hostname with the wrong port returns `421`; port 443 can be omitted. Health probes that use the pod address keep working because any other valid host gets the main routes. A CORS preflight for an image path on a main host still gets the main CORS answer, although the image itself is `404`.
+The requested host selects a route list and proves nothing about the caller, so every route keeps its own checks. `X-Forwarded-Host` and `Forwarded` are ignored. With the option set, a request whose host is missing, repeated or malformed returns `400`, as does the avatar hostname with a trailing dot, and the avatar hostname with the wrong port returns `421`; port 443 can be omitted. Health probes that use the pod address keep working because any other valid host gets the main routes. A CORS preflight for an image path on a main host still gets the main CORS answer, although the image itself is `404`.
 
 Give the origin in lowercase ASCII, with international names as punycode. To turn the split off, unset the variable; an empty value is refused.
 

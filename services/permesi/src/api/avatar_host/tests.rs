@@ -9,8 +9,8 @@ const AVATARS: &str = "avatars.example.com";
 const MAIN: &str = "auth.example.com";
 const ID: &str = "6f1c2b7e-0a4d-4c55-9a53-1f2f3c4d5e6f";
 
-/// The served router with a lazy pool: only routes that never reach PostgreSQL may succeed.
-fn served(avatar_origin: Option<&str>) -> Result<Router> {
+/// Application state with a lazy pool: only routes that never reach PostgreSQL may succeed.
+fn state(avatar_origin: Option<&str>) -> Result<crate::api::AppState> {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(std::time::Duration::from_millis(50))
         .connect_lazy("postgres://127.0.0.1:1/permesi")?;
@@ -20,7 +20,11 @@ fn served(avatar_origin: Option<&str>) -> Result<Router> {
             .with_avatar_origin(AvatarOrigin::parse(origin)?)?;
         state.public_identity = Arc::new(config);
     }
-    crate::api::build_router(&state, crate::api::test_http_limits()?)
+    Ok(state)
+}
+
+fn served(avatar_origin: Option<&str>) -> Result<Router> {
+    crate::api::build_router(&state(avatar_origin)?, crate::api::test_http_limits()?)
 }
 
 async fn status(app: &Router, method: Method, host: &str, path: &str) -> Result<StatusCode> {
@@ -241,6 +245,42 @@ async fn avatar_host_images_use_public_cors_and_revalidate() -> Result<()> {
     Ok(())
 }
 
+/// Image traffic exhausts only the avatar budget, and refused requests spend none of it.
+#[tokio::test]
+async fn avatar_host_keeps_the_avatar_work_budget() -> Result<()> {
+    let mut state = state(Some("https://avatars.example.com"))?;
+    let limits = service_utils::work_limit::Limits::new(1, 2, 1)?;
+    let budget = Arc::new(service_utils::work_limit::Budget::new(limits));
+    state.avatar_storage_budget = Arc::clone(&budget);
+    let app = crate::api::build_router(&state, crate::api::test_http_limits()?)?;
+    for (method, host, path) in [
+        (Method::POST, AVATARS, "/a/x"),
+        (Method::GET, AVATARS, "/live"),
+        (Method::GET, MAIN, "/a/x"),
+    ] {
+        assert_eq!(
+            status(&app, method, host, path).await?,
+            StatusCode::NOT_FOUND
+        );
+    }
+    let permit = budget
+        .enter()
+        .context("refused requests spent the budget")?;
+    for path in ["/a/x", "/a/x/avatar", "/-/avatar"] {
+        assert_eq!(
+            status(&app, Method::GET, AVATARS, path).await?,
+            StatusCode::TOO_MANY_REQUESTS,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        status(&app, Method::GET, MAIN, "/live").await?,
+        StatusCode::OK
+    );
+    drop(permit);
+    Ok(())
+}
+
 /// Both surfaces share one HTTP/2 connection, selected by each request's `:authority`.
 #[tokio::test]
 async fn avatar_host_split_holds_on_one_http2_connection() -> Result<()> {
@@ -250,25 +290,27 @@ async fn avatar_host_split_holds_on_one_http2_connection() -> Result<()> {
     let port = address.port();
     let app = served(Some(&format!("https://{AVATARS}:{port}")))?;
     let server = tokio::spawn(axum_server::from_tcp(listener)?.serve(app.into_make_service()));
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .http2_prior_knowledge()
-        .resolve(AVATARS, address)
-        .resolve(MAIN, address)
-        .build()?;
+    // One handshake: a pooling client would open a connection per authority.
+    let stream = tokio::net::TcpStream::connect(address).await?;
+    let (mut client, connection) = hyper::client::conn::http2::handshake(
+        hyper_util::rt::TokioExecutor::new(),
+        hyper_util::rt::TokioIo::new(stream),
+    )
+    .await?;
+    let connection = tokio::spawn(connection);
     for (host, path, expected) in [
         (AVATARS, "/a/x", StatusCode::OK),
         (MAIN, "/a/x", StatusCode::NOT_FOUND),
         (AVATARS, "/live", StatusCode::NOT_FOUND),
         (MAIN, "/live", StatusCode::OK),
     ] {
-        let response = client
-            .get(format!("http://{host}:{port}{path}"))
-            .send()
-            .await?;
+        let request = HttpRequest::get(format!("http://{host}:{port}{path}")).body(Body::empty())?;
+        client.ready().await?;
+        let response = client.send_request(request).await?;
         assert_eq!(response.version(), Version::HTTP_2);
         assert_eq!(response.status(), expected, "{host} {path}");
     }
+    connection.abort();
     server.abort();
     Ok(())
 }
