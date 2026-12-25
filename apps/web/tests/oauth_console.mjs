@@ -95,6 +95,7 @@ const requests=[];
 const fixtureFailures=[];
 // null answers 404, as a server from before this setting does; a number fails with that status.
 let passwordResetEnabled=null;
+let holdLogout=null, unloadQuestions=0;
 const server=http.createServer(async(req,res)=>{
  try {
  const url=new URL(req.url,'http://localhost');
@@ -112,7 +113,7 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/v1/auth/mfa/recovery'&&req.method==='POST'){assert.equal(input.code,'TEST-RECOVERY');sessionKind='mfa_bootstrap';return send(200,null);}
   if(p==='/v1/auth/mfa/totp/enroll/start'){return send(200,{secret:'JBSWY3DPEHPK3PXP',qr_code_url:'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E',credential_id:'test-enrollment'});}
   if(p==='/v1/auth/mfa/totp/enroll/finish'){assert.equal(input.code,'123456');sessionKind='full';return send(200,{codes:['TEST-RECOVERY-CODE']});}
-  if(p==='/v1/auth/logout'&&req.method==='POST'){sessionKind='none';return send(204);}
+  if(p==='/v1/auth/logout'&&req.method==='POST'){await holdLogout;sessionKind='none';return send(204);}
   if(p==='/v1/auth/settings'){assert.equal(req.headers.cookie,undefined);if(passwordResetEnabled===null)return send(404,'');return typeof passwordResetEnabled==='number'?send(passwordResetEnabled,''):send(200,{password_reset_enabled:passwordResetEnabled});}
   if(p==='/v1/auth/session')return sessionKind==='none'||(sessionKind==='mfa_challenge'&&exhaustMfaChallenge)?send(401,''):send(200,{user_id:profileId,email:'ui@example.test',is_operator:sessionIsOperator,session_kind:sessionKind,totp_enabled:true,webauthn_enabled:false});
   if(p==='/v1/me'&&req.method==='GET')return send(200,{id:profileId,email:'ui@example.test',display_name:profileDisplayName,locale:profileLocale,created_at:time,updated_at:time,roles:[],scopes:[],mfa_enabled:true,totp_enabled:true});
@@ -318,14 +319,20 @@ try {
  let sequence=0;const pending=new Map();const exceptions=[];
  socket.onmessage=event=>{const value=JSON.parse(event.data);if(value.id){const callback=pending.get(value.id);pending.delete(value.id);value.error?callback.reject(value.error):callback.resolve(value.result);}if(value.method==='Runtime.exceptionThrown')exceptions.push(value.params);
   // An open dialog blocks the page, so one no step expects is answered and fails the run.
-  if(value.method==='Page.javascriptDialogOpening'&&value.params.type==='confirm'){exceptions.push(value.params);call('Page.handleJavaScriptDialog',{accept:true}).catch(()=>{});}};
+  if(value.method==='Page.javascriptDialogOpening'&&value.params.type==='confirm'){exceptions.push(value.params);call('Page.handleJavaScriptDialog',{accept:true}).catch(()=>{});}
+  if(value.method==='Page.javascriptDialogOpening'&&value.params.type==='beforeunload'){unloadQuestions+=1;call('Page.handleJavaScriptDialog',{accept:true}).catch(()=>{});}};
  const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++sequence;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));});
  const evaluate=async(expression)=>{const result=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true,userGesture:true});if(result.exceptionDetails)throw Error(JSON.stringify(result.exceptionDetails));return result.result.value;};
  // Runs a page function with serialized arguments, so values never become part of generated code.
  const evaluateWith=async(fn,...args)=>{const scope=await call('Runtime.evaluate',{expression:'globalThis'});const result=await call('Runtime.callFunctionOn',{objectId:scope.result.objectId,functionDeclaration:String(fn),arguments:args.map(value=>({value})),returnByValue:true,awaitPromise:true,userGesture:true});if(result.exceptionDetails)throw Error(JSON.stringify(result.exceptionDetails));return result.result.value;};
  async function poll(expression, description) {
    for (let i = 0; i < 100; i++) {
-     if (await evaluate(expression)) return;
+     // A document that is being replaced cannot answer; ask its successor.
+     const holds = await evaluate(expression).catch(error => {
+       if (/navigated or closed|context was destroyed|Cannot find context/.test(error.message)) return false;
+       throw error;
+     });
+     if (holds) return;
      await delay(150);
    }
    throw Error(`Timeout: ${description}\n${await evaluate('document.body.innerText')}`);
@@ -1049,6 +1056,26 @@ try {
  assert(await evaluate(`document.querySelector('a[href="/console/users/${profileId}"]')!==null`),'Owners link to user inspection');
  assert.equal(await evaluate("document.querySelectorAll('article a button').length"),0);
  await captureMetadata('admin-orgs-metadata');
+ // Chromium asks on unload only after real input, so these edits use the keyboard.
+ const typeEdit=async()=>{await evaluate("document.querySelector('#profile-display-name').focus()");for(const type of ['keyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key:'x',code:'KeyX',text:type==='keyDown'?'x':undefined,windowsVirtualKeyCode:88});};
+ const openProfile=async path=>{await goto(path);await wait(`location.pathname+location.search===${JSON.stringify(path)} && document.body.innerText.includes('Basic info')`);await click('Edit');await wait("document.querySelector('#profile-display-name')");await evaluate('window.leaveQuestions=0;window.confirm=()=>{window.leaveQuestions+=1;return true;}');};
+ {
+  // A link that only changes the query keeps the draft, so the reload warning stays armed.
+  await openProfile('/account/profile?from=bookmark');await typeEdit();
+  await evaluate("document.querySelector('aside a[href=\"/account/profile\"]').click()");await wait("location.search===''");
+  assert.equal(await evaluate('window.leaveQuestions'),0,'Staying on the page discards nothing');
+  await typeEdit();await call('Page.reload');await wait("window.leaveQuestions===undefined && document.body.innerText.includes('Basic info')");
+  assert.equal(unloadQuestions,1,'Reloading with a draft asks');
+  // Signing out asks once, even when another click happens before the server answers.
+  await openProfile('/account/profile');await typeEdit();
+  let release;holdLogout=new Promise(resolve=>{release=resolve;});
+  const before=requests.filter(value=>value.path==='/v1/auth/logout').length;
+  await click('Sign Out');await poll('window.leaveQuestions===1','the sign-out question');
+  await evaluate("document.querySelector('#theme-toggle').click()");release();
+  await wait("location.pathname==='/'");holdLogout=null;
+  assert.equal(requests.filter(value=>value.path==='/v1/auth/logout').length,before+1);
+  assert.equal(unloadQuestions,1,'An accepted sign-out is not questioned again');
+ }
  assert.deepEqual(exceptions,[]);
  assert.deepEqual(fixtureFailures,[]);
  console.log('Browser smoke passed: composed security settings, five rejected OPAQUE mutation proofs with unchanged factors, keyboard authenticator controls, connected-app consent display/revocation, Lucide SVG icons with visible scope labels, keyboard/focus, dark/mobile checks, bottom-up typed resource deletion, immediate-child blockers with conflict refetch, recent-auth feedback, conflict retry and parent navigation, independent environment creation, production selection limits, environment error drafts, hierarchy, empty states, creation, public ID/copy, exact redirect bytes, rejected drafts, scope assignment/system immutability, name edits, lifecycle, typed deletion, role rejection, fixed 390px layout, dark mode, busy Escape/forced-close protection, queued-close reopening, independent navigation/icon states, disabled cursor, unchanged redirect save, resource/action composition and grouped assignment, opaque authorization login/MFA resume, enrollment recovery-code acknowledgement, malicious return-handle rejection, confidential one-time disclosure/copy/clearing, overlap rotation, revocation, response-loss recovery, and credential role rejection, no JS exceptions.');

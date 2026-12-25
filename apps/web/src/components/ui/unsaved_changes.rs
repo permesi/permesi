@@ -8,6 +8,7 @@
 use super::{Icon, IconName, icon_size};
 use crate::features::oauth::model::DraftItemState;
 use leptos::prelude::*;
+use std::cell::Cell;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
 /// Displays an accessible banner summarizing pending local edits, operational
@@ -81,6 +82,11 @@ pub fn DraftBadge(state: DraftItemState) -> impl IntoView {
     }
 }
 
+thread_local! {
+    /// Set when a document navigation the user agreed to begins.
+    static LEAVING: Cell<bool> = const { Cell::new(false) };
+}
+
 /// Asks before `dirty` edits are lost by reloading, closing the tab, following a link or
 /// using a control marked `data-leaves-page`, such as Sign Out.
 ///
@@ -91,10 +97,8 @@ pub fn DraftBadge(state: DraftItemState) -> impl IntoView {
 /// reactive scope.
 pub fn use_unsaved_changes_guard(dirty: Signal<bool>) {
     let is_dirty = move || dirty.try_get_untracked().unwrap_or(false);
-    // Set while the user's accepted click is leaving, so the browser does not ask again.
-    let accepted = StoredValue::new(false);
     listen_on_window("beforeunload", move |event| {
-        if is_dirty() && !accepted.try_get_value().unwrap_or(false) {
+        if is_dirty() && !LEAVING.get() {
             event.prevent_default();
             let _ = js_sys::Reflect::set(
                 event.as_ref(),
@@ -104,14 +108,23 @@ pub fn use_unsaved_changes_guard(dirty: Signal<bool>) {
         }
     });
     listen_on_window("click", move |event| {
-        let leaving = is_dirty() && leaves_page(&event);
-        let confirmed = leaving && confirm_discard();
-        let _ = accepted.try_set_value(confirmed);
-        if leaving && !confirmed {
+        if is_dirty() && leaves_page(&event) && !confirm_discard() {
             event.prevent_default();
             event.stop_immediate_propagation();
         }
     });
+}
+
+/// Leaves the console for `path` without the browser's own unsaved-changes question. Call it
+/// only from a control marked `data-leaves-page`, whose click the guard already asked about.
+/// The document is replaced, so later pages start with their warnings armed.
+pub fn leave_console(path: &str) {
+    if let Some(window) = web_sys::window() {
+        LEAVING.set(true);
+        if window.location().set_href(path).is_err() {
+            LEAVING.set(false);
+        }
+    }
 }
 
 /// Whether this click makes the current tab leave the page.
@@ -146,7 +159,8 @@ fn leaves_page(event: &web_sys::Event) -> bool {
     same_tab && !link.has_attribute("download") && !stays_on_page(&link)
 }
 
-/// Whether a link leads to the page already shown, including its fragments.
+/// Whether a link leads to the page already shown. A different query or fragment keeps the
+/// page and its draft in place.
 fn stays_on_page(link: &web_sys::Element) -> bool {
     let current = web_sys::window().and_then(|window| window.location().href().ok());
     let (Some(current), Some(href)) = (current, link.get_attribute("href")) else {
@@ -158,9 +172,7 @@ fn stays_on_page(link: &web_sys::Element) -> bool {
     ) else {
         return false;
     };
-    target.origin() == current.origin()
-        && target.pathname() == current.pathname()
-        && target.search() == current.search()
+    target.origin() == current.origin() && target.pathname() == current.pathname()
 }
 
 /// Asks the user; without a usable dialog the navigation goes ahead as it did before.

@@ -3,7 +3,7 @@
 //! Navigation remains client-side; backend routes must enforce access control.
 
 use crate::app_lib::theme;
-use crate::components::{BrandMark, Icon, IconName, icon_size, layout::Sidebar};
+use crate::components::{BrandMark, Icon, IconName, icon_size, layout::Sidebar, leave_console};
 use crate::features::{
     auth::{client, state::use_auth},
     navigation::{PersonalSection, header_breadcrumbs},
@@ -245,9 +245,7 @@ fn HeaderNavigation(
                                                 spawn_local(async move {
                                                     let _ = client::logout().await;
                                                     auth.clear_session();
-                                                    if let Some(window) = web_sys::window() {
-                                                        let _ = window.location().set_href("/");
-                                                    }
+                                                    leave_console("/");
                                                 });
                                                 set_menu_open.set(false);
                                             }

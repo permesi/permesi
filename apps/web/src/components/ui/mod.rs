@@ -30,4 +30,6 @@ pub(crate) use icon::{Icon, IconName, size as icon_size};
 pub(crate) use meta::MetaItem;
 pub(crate) use spinner::Spinner;
 pub(crate) use status_badge::{StatusBadge, StatusTone};
-pub(crate) use unsaved_changes::{DraftBadge, UnsavedChangesBanner, use_unsaved_changes_guard};
+pub(crate) use unsaved_changes::{
+    DraftBadge, UnsavedChangesBanner, leave_console, use_unsaved_changes_guard,
+};
