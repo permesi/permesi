@@ -1036,6 +1036,7 @@ fn public_identity_response_dtos_match_openapi() -> Result<(), Box<dyn std::erro
         },
         "user_images": "off",
         "avatar_uploads": "blocked",
+        "avatar_removed_at": null,
         "profile_version": 2,
         "username_quarantine_days": 90,
         "username_changed_at": "2026-10-05T07:04:00Z",

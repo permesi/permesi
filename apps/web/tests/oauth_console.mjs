@@ -28,7 +28,7 @@ const grantId='44444444-4444-4444-8444-444444444444';
 const profileId='a4ce5e44-b738-48dd-8c2e-0eb930aa0c8b';
 const publicId='b5df6f55-c849-49ee-9d3f-1fc041bb1d9c';
 let failNextPublicProfileGet=false;
-const pictureChanges=[];let pictureStatus=200,avatarUploads='allowed',picture={avatar_version:'99999999-9999-4999-8999-999999999999',public_url:'https://avatars.example.test/a/fixture?s=512',uploads_blocked:false,image_blocked:false,last_removed_at:null,last_reason:null};
+const pictureChanges=[];let pictureStatus=200,avatarUploads='allowed',avatarRemovedAt=null,picture={avatar_version:'99999999-9999-4999-8999-999999999999',public_url:'https://avatars.example.test/a/fixture?s=512',uploads_blocked:false,blocked_images:[],last_removed_at:null,last_reason:null};
 let userImagesOn=true,userImagesStatus=200;const userImageChanges=[];
 let publicProfile={
  state:'uninitialized',
@@ -139,13 +139,16 @@ const server=http.createServer(async(req,res)=>{
    if(req.method==='PUT'){userImageChanges.push(input);userImagesOn=input.enabled;}
    return send(200,{enabled:userImagesOn});
   }
-  if(p===`/v1/auth/admin/users/${profileId}/avatar`){
+  if(p===`/v1/users/${publicId}`)return send(200,{id:publicId,email:'older@example.test',display_name:null,locale:'en-US',role:null,created_at:time,updated_at:time,last_login_at:null,login_tracking_complete:true});
+  if(p===`/v1/users/${publicId}/operator`)return send(200,{designation:'disabled',pending_enable:false,requested_by_me:false,requested_by_email:null,requested_reason:null,requested_at:null,can_approve:false});
+  if(p===`/v1/auth/admin/users/${profileId}/avatar`)return req.method==='GET'?send(200,picture):send(409);
+  if(p===`/v1/auth/admin/users/${publicId}/avatar`){
    if(pictureStatus!==200)return send(pictureStatus);
    if(req.method==='POST'){
     pictureChanges.push(input);
-    if(input.action==='remove'){if(input.avatar_version!==picture.avatar_version)return send(409);picture={...picture,avatar_version:null,public_url:null,uploads_blocked:true,image_blocked:input.block_image,last_removed_at:time,last_reason:input.reason};}
+    if(input.action==='remove'){if(input.avatar_version!==picture.avatar_version)return send(409);picture={...picture,avatar_version:null,public_url:null,uploads_blocked:true,blocked_images:input.block_image?[{id:41,blocked_at:time,reason:input.reason}]:[],last_removed_at:time,last_reason:input.reason};}
     if(input.action==='allow_uploads')picture={...picture,uploads_blocked:false};
-    if(input.action==='unblock_image')picture={...picture,image_blocked:false};
+    if(input.action==='unblock_image'){if(input.block_id!==41)return send(409);picture={...picture,blocked_images:[]};}
    }
    return send(200,picture);
   }
@@ -170,7 +173,7 @@ const server=http.createServer(async(req,res)=>{
   if(p===`/v1/me/oauth/grants/${grantId}`&&req.method==='DELETE'){savedGrants=[];return send(204);}
   if(p==='/v1/me/public-profile'&&req.method==='GET'){
    if(failNextPublicProfileGet){failNextPublicProfileGet=false;return send(500,{error:{code:'internal_error',message:'Internal server error.'}});}
-   return send(200,{...publicProfile,user_images:userImagesOn?'on':'off',avatar_uploads:avatarUploads,display_name:profileDisplayName,urls:buildPublicUrls(reqOrigin)});
+   return send(200,{...publicProfile,user_images:userImagesOn?'on':'off',avatar_uploads:avatarUploads,avatar_removed_at:avatarRemovedAt,display_name:profileDisplayName,urls:buildPublicUrls(reqOrigin)});
   }
   if(p==='/v1/me/public-profile'&&req.method==='PUT'){
    if(input.expected_version!==undefined&&input.expected_version!==publicProfile.profile_version){
@@ -1101,31 +1104,48 @@ try {
   await goto('/console/admin/claim');await stepUp();userImagesStatus=503;await click('Admin Overview');await wait(cardText('Unavailable'));
   assert.equal(await evaluate(`${card}.querySelectorAll('button[class*="border-gray-300"]').length&&[...${card}.querySelectorAll('button')].some(e=>e.textContent.includes('user images')&&e.getClientRects().length)`),false,'No control without a known state');
   userImagesStatus=200;await click('Refresh system status');await wait(cardText('Turn off user images'));
+  await click('Turn off user images');await wait("document.querySelector('#user-images-off-dialog').open");userImagesStatus=403;
+  await evaluate("[...document.querySelectorAll('#user-images-off-dialog button')].find(e=>e.textContent.trim()==='Turn off for everyone').click()");
+  await wait("!document.querySelector('#user-images-off-dialog')?.open");await new Promise(r=>setTimeout(r,300));
+  assert.deepEqual(exceptions,[],'A refused switch does not crash the page');userImagesStatus=200;
  }
  {
   // Removing one picture asks for a reason first, names the version shown, and can be lifted in two steps.
   const card="document.querySelector('#user-picture')";const shows=text=>`${card}?.innerText.includes(${JSON.stringify(text)})`;
   const press=async(scope,text)=>{await wait(`[...document.querySelectorAll('${scope} button')].some(e=>e.textContent.trim()===${JSON.stringify(text)}&&!e.disabled&&e.getClientRects().length)`);await evaluate(`[...document.querySelectorAll('${scope} button')].find(e=>e.textContent.trim()===${JSON.stringify(text)}&&e.getClientRects().length).click()`);};
   const seen=picture.avatar_version,dialog='#remove-picture-dialog';
-  const open=async()=>{await goto('/console/admin/claim');await stepUp();await click('Global Users');await wait("document.body.innerText.includes('profile@example.test')");await click('profile@example.test');};
+  const open=async()=>{await goto('/console/admin/claim');await stepUp();await click('Global Users');await wait("document.body.innerText.includes('profile@example.test')");await click('Next');await wait("document.body.innerText.includes('older@example.test')");await click('older@example.test');};
   pictureStatus=403;await open();await wait("document.body.innerText.includes('Elevation Required')");
   assert(await evaluate(`${card}===null`),'A refused operator gets no controls');
   pictureStatus=200;await open();await wait(shows('View picture'));
   assert(await evaluate(`${card}.querySelector('img')===null`),'The picture itself is not shown unasked');
+  // Refusing a change replaces the page while the card is still handling the answer.
   await press('#user-picture','Remove picture');await wait(`document.querySelector('${dialog}').open`);
+  const choose=()=>evaluate(`(()=>{const s=document.querySelector('#remove-picture-reason');s.value='sexual';s.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('#remove-picture-everyone').click();})()`);
+  await choose();pictureStatus=403;await press(dialog,'Remove picture');await wait("document.body.innerText.includes('Elevation Required')");
+  await new Promise(r=>setTimeout(r,300));assert.deepEqual(exceptions,[],'A refused change does not crash the page');
+  pictureStatus=200;await open();await wait(shows('View picture'));
+  // Cancelling forgets the choices, so a broad one cannot be confirmed later by accident.
+  await press('#user-picture','Remove picture');await wait(`document.querySelector('${dialog}').open`);await choose();await press(dialog,'Cancel');await wait(`!document.querySelector('${dialog}').open`);
+  await press('#user-picture','Remove picture');await wait(`document.querySelector('${dialog}').open`);
+  assert(await evaluate(`document.querySelector('#remove-picture-reason').value===''&&!document.querySelector('#remove-picture-everyone').checked`),'Reopening starts empty');
   assert(await evaluate(`[...document.querySelectorAll('${dialog} button')].find(e=>e.textContent.trim()==='Remove picture').disabled`),'A reason is required');
   assert.deepEqual(pictureChanges,[]);
-  await evaluate(`(()=>{const s=document.querySelector('#remove-picture-reason');s.value='sexual';s.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('#remove-picture-everyone').click();})()`);
-  await press(dialog,'Remove picture');await wait(shows('blocked for everyone'));
+  await choose();await press(dialog,'Remove picture');await wait(shows('Blocked for everyone'));
   assert(await evaluate(`${shows('Sexual content')}&&!${shows('View picture')}`));
   await press('#user-picture','Allow uploads again');await wait(shows('Block uploads'));
-  assert(await evaluate(shows('blocked for everyone')),'Allowing uploads leaves the picture blocked');
-  await press('#user-picture','Unblock that picture');await wait(`!${shows('blocked for everyone')}`);
-  assert.deepEqual(pictureChanges,[{action:'remove',avatar_version:seen,reason:'sexual',block_image:true},{action:'allow_uploads'},{action:'unblock_image'}]);
-  avatarUploads='blocked';const before=publicProfile;publicProfile={...before,state:'initialized',public_id:publicId,has_avatar:false};
+  assert(await evaluate(shows('Blocked for everyone')),'Allowing uploads leaves the picture blocked');
+  await press('#user-picture','Unblock this picture');await wait(`!${shows('Blocked for everyone')}`);
+  assert.deepEqual(pictureChanges,[{action:'remove',avatar_version:seen,reason:'sexual',block_image:true},{action:'allow_uploads'},{action:'unblock_image',block_id:41}]);
+  await click('Global Users');await wait("document.body.innerText.includes('profile@example.test')");await click('profile@example.test');await wait(shows('This is your own account'));
+  assert(await evaluate(`${card}.querySelector('button')===null`),'No controls on the own account');
+  avatarUploads='blocked';avatarRemovedAt=time;const before=publicProfile;publicProfile={...before,state:'initialized',public_id:publicId,has_avatar:false};
   await goto('/account/public');await wait("document.body.innerText.includes('Your photo was removed by the people who run this server')");
   assert(await evaluate("document.querySelector('#avatar-file-input')===null"),'No upload control while blocked');
-  avatarUploads='allowed';publicProfile=before;
+  avatarRemovedAt=null;await goto('/account/public');await wait("document.body.innerText.includes('have blocked photo uploads for this account')");
+  avatarUploads='allowed';avatarRemovedAt=time;await goto('/account/public');await wait("document.body.innerText.includes('You can upload a different one')");
+  assert(await evaluate("document.querySelector('#avatar-file-input')!==null"));
+  avatarRemovedAt=null;publicProfile=before;
  }
  // Chromium asks on unload only after real input, so these edits use the keyboard.
  const typeEdit=async()=>{await evaluate("document.querySelector('#profile-display-name').focus()");for(const type of ['keyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key:'x',code:'KeyX',text:type==='keyDown'?'x':undefined,windowsVirtualKeyCode:88});};

@@ -61,7 +61,7 @@ impl AppError {
             Self::Http {
                 code: Some(code), ..
             } if code == "avatar_uploads_blocked" => {
-                "Your photo was removed and you can't upload another one.".to_owned()
+                "Photo uploads are blocked for this account.".to_owned()
             }
             Self::Http {
                 code: Some(code), ..

@@ -38,6 +38,7 @@ pub(super) fn AvatarEditorSection(
     saved_avatar_public: RwSignal<bool>,
     images_on: bool,
     uploads_blocked: bool,
+    photo_removed: bool,
     on_avatar_updated: Callback<AvatarUpdate>,
 ) -> impl IntoView {
     let auth = use_auth();
@@ -101,7 +102,7 @@ pub(super) fn AvatarEditorSection(
             aria-labelledby="avatar-heading"
             class="min-w-0 rounded-lg border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800 space-y-5"
         >
-            <AvatarSectionHeader has_avatar saved_avatar_public images_on uploads_blocked />
+            <AvatarSectionHeader has_avatar saved_avatar_public images_on uploads_blocked photo_removed />
             <AvatarCurrentRow
                 can_upload={images_on && !uploads_blocked}
                 current_preview_url
@@ -150,12 +151,29 @@ pub(super) fn AvatarEditorSection(
     }
 }
 
+/// What an operator's decision means for the owner; the reason stays with the operators.
+const fn operator_notice(photo_removed: bool, uploads_blocked: bool) -> Option<&'static str> {
+    match (photo_removed, uploads_blocked) {
+        (true, true) => Some(
+            "Your photo was removed by the people who run this server, and you can't upload another one for now. The rest of your account works as before. Contact them if you think this is a mistake.",
+        ),
+        (true, false) => Some(
+            "Your photo was removed by the people who run this server. You can upload a different one.",
+        ),
+        (false, true) => Some(
+            "The people who run this server have blocked photo uploads for this account. The rest of your account works as before. Contact them if you think this is a mistake.",
+        ),
+        (false, false) => None,
+    }
+}
+
 #[component]
 fn AvatarSectionHeader(
     has_avatar: RwSignal<bool>,
     saved_avatar_public: RwSignal<bool>,
     images_on: bool,
     uploads_blocked: bool,
+    photo_removed: bool,
 ) -> impl IntoView {
     view! {
         <div class="space-y-1">
@@ -177,8 +195,8 @@ fn AvatarSectionHeader(
             {(!images_on).then(|| view! {
                 <Alert kind=AlertKind::Info message="Photos are turned off on this server right now. A photo you uploaded earlier is kept and returns when they are turned on again.".to_owned() />
             })}
-            {uploads_blocked.then(|| view! {
-                <Alert kind=AlertKind::Info message="Your photo was removed by the people who run this server, and you can't upload another one for now. The rest of your account works as before. Contact them if you think this is a mistake.".to_owned() />
+            {operator_notice(photo_removed && !has_avatar.get_untracked(), uploads_blocked).map(|message| view! {
+                <Alert kind=AlertKind::Info message=message.to_owned() />
             })}
         </div>
     }

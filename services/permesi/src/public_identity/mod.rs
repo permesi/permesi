@@ -373,6 +373,18 @@ impl PublicIdentityConfig {
         format!("{}/a/{public_id}?s={size}", self.avatar_base_url())
     }
 
+    /// [`Self::stable_avatar_url`] with the version in the query, so that no cache can answer
+    /// it with an earlier image of the account.
+    #[must_use]
+    pub fn versioned_avatar_url(
+        &self,
+        public_id: uuid::Uuid,
+        size: u16,
+        version: uuid::Uuid,
+    ) -> String {
+        format!("{}&v={version}", self.stable_avatar_url(public_id, size))
+    }
+
     /// Canonical machine-readable profile JSON URL for a username.
     #[must_use]
     pub fn profile_json_url(&self, username: &str) -> String {

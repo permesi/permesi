@@ -164,6 +164,8 @@ pub struct MePublicProfileResponse {
     pub has_avatar: bool,
     pub user_images: UserImagesState,
     pub avatar_uploads: AvatarUploadsState,
+    /// When an operator last removed this account's image; absent while it has another one.
+    pub avatar_removed_at: Option<String>,
     pub avatar_version: Option<String>,
     pub display_name: Option<String>,
     pub headline: Option<String>,
@@ -1048,7 +1050,16 @@ pub(crate) async fn verify_schema(pool: &PgPool) -> anyhow::Result<()> {
         (
             "avatar_moderation_events",
             &["SELECT", "INSERT"],
-            &["target_id", "action", "image_sha256", "block_image"],
+            &[
+                "actor_id",
+                "target_id",
+                "action",
+                "reason",
+                "image_sha256",
+                "storage_key_prefix",
+                "block_image",
+                "created_at",
+            ],
         ),
     ];
     let mut missing_tables = Vec::new();
@@ -1085,6 +1096,11 @@ pub(crate) async fn verify_schema(pool: &PgPool) -> anyhow::Result<()> {
         );
     }
     verify_image_switch(pool).await?;
+    verify_deletion_trigger(pool).await
+}
+
+/// Without this trigger, replaced and deleted images would stay in the bucket.
+async fn verify_deletion_trigger(pool: &PgPool) -> anyhow::Result<()> {
     let trigger_enabled: bool = sqlx::query_scalar(
         "SELECT EXISTS (
             SELECT 1 FROM pg_catalog.pg_trigger
@@ -1279,6 +1295,22 @@ fn db_error_response_for_sqlstate(
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
 }
 
+/// Every public address of the owner's profile; those by name only once a name is claimed.
+fn owner_urls(
+    config: &PublicIdentityConfig,
+    public_id: Uuid,
+    username: Option<&str>,
+) -> PublicIdentityUrls {
+    PublicIdentityUrls {
+        profile: username.map(|name| config.profile_url(name)),
+        profile_json: username.map(|name| config.profile_json_url(name)),
+        vcard: username.map(|name| config.vcard_url(name)),
+        username_avatar: username.map(|name| config.username_avatar_url(name, DEFAULT_AVATAR_SIZE)),
+        stable_avatar: config.stable_avatar_url(public_id, DEFAULT_AVATAR_SIZE),
+        stable_profile_json: format!("{}/p/{public_id}/profile.json", config.public_base_url),
+    }
+}
+
 async fn fetch_my_profile(
     pool: &PgPool,
     user_id: Uuid,
@@ -1310,7 +1342,12 @@ async fn fetch_my_profile(
             to_char(COALESCE(p.updated_at, u.updated_at) AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at,
             a.avatar_version::text AS avatar_version,
             user_images_enabled() AS user_images_enabled,
-            avatar_uploads_allowed(u.id) AS avatar_uploads_allowed
+            avatar_uploads_allowed(u.id) AS avatar_uploads_allowed,
+            CASE WHEN a.user_id IS NULL THEN (
+                SELECT to_char(MAX(created_at) AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+                FROM avatar_moderation_events
+                WHERE target_id = u.id AND storage_key_prefix IS NOT NULL
+            ) END AS avatar_removed_at
         FROM users u
         LEFT JOIN user_public_profiles p ON p.user_id = u.id
         LEFT JOIN user_avatars a ON a.user_id = u.id
@@ -1331,23 +1368,12 @@ async fn fetch_my_profile(
     let links_text: String = row.get("links");
     let links: Vec<PublicProfileLink> = serde_json::from_str(&links_text).unwrap_or_default();
 
-    let (state, urls) = if let Some(pid) = public_id {
-        (
-            PublicProfileState::Initialized,
-            Some(PublicIdentityUrls {
-                profile: username.as_deref().map(|u| config.profile_url(u)),
-                profile_json: username.as_deref().map(|u| config.profile_json_url(u)),
-                vcard: username.as_deref().map(|u| config.vcard_url(u)),
-                username_avatar: username
-                    .as_deref()
-                    .map(|u| config.username_avatar_url(u, DEFAULT_AVATAR_SIZE)),
-                stable_avatar: config.stable_avatar_url(pid, DEFAULT_AVATAR_SIZE),
-                stable_profile_json: format!("{}/p/{pid}/profile.json", config.public_base_url),
-            }),
-        )
+    let state = if public_id.is_some() {
+        PublicProfileState::Initialized
     } else {
-        (PublicProfileState::Uninitialized, None)
+        PublicProfileState::Uninitialized
     };
+    let urls = public_id.map(|id| owner_urls(config, id, username.as_deref()));
 
     Ok(Some(MePublicProfileResponse {
         state,
@@ -1358,6 +1384,7 @@ async fn fetch_my_profile(
         has_avatar: avatar_version.is_some(),
         user_images: UserImagesState::from_enabled(row.get("user_images_enabled")),
         avatar_uploads: AvatarUploadsState::from_allowed(row.get("avatar_uploads_allowed")),
+        avatar_removed_at: row.get("avatar_removed_at"),
         avatar_version,
         display_name: row.get("display_name"),
         headline: row.get("headline"),

@@ -2408,7 +2408,7 @@
         },
         "responses": {
           "200": {
-            "description": "Done, including repeated requests. Returns the new state.",
+            "description": "Done. Returns the new state.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2458,7 +2458,7 @@
             }
           },
           "409": {
-            "description": "The image changed since it was read, there is no image to block, or the account is the operator's own. Nothing changed.",
+            "description": "The image or the block changed since it was read, which includes repeating a finished request, there is no image to block, or the account is the operator's own. Nothing changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10424,8 +10424,9 @@
           },
           {
             "type": "object",
-            "description": "Lets everyone upload the exact images that removals from this account blocked.",
+            "description": "Lets everyone upload one exact image again, also after the account was deleted.",
             "required": [
+              "block_id",
               "action"
             ],
             "properties": {
@@ -10434,6 +10435,11 @@
                 "enum": [
                   "unblock_image"
                 ]
+              },
+              "block_id": {
+                "type": "integer",
+                "format": "int64",
+                "description": "`id` from `blocked_images`; refused once another decision replaced that block."
               }
             }
           }
@@ -10445,7 +10451,7 @@
         "description": "State of one account's image.",
         "required": [
           "uploads_blocked",
-          "image_blocked"
+          "blocked_images"
         ],
         "properties": {
           "avatar_version": {
@@ -10455,9 +10461,12 @@
             ],
             "description": "Version to send back with a removal; absent when the account has no image."
           },
-          "image_blocked": {
-            "type": "boolean",
-            "description": "An image removed from this account is blocked for every account."
+          "blocked_images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlockedImage"
+            },
+            "description": "Images removed from this account that are blocked for every account right now."
           },
           "last_reason": {
             "type": [
@@ -10469,14 +10478,15 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "When an operator last removed an image or blocked uploads, and why."
           },
           "public_url": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Address of the image, only while anyone can see it."
+            "description": "Address of exactly this version, only while anyone can see it."
           },
           "uploads_blocked": {
             "type": "boolean"
@@ -10524,6 +10534,28 @@
           "allowed",
           "blocked"
         ]
+      },
+      "BlockedImage": {
+        "type": "object",
+        "description": "One image currently blocked for everyone.",
+        "required": [
+          "id",
+          "blocked_at",
+          "reason"
+        ],
+        "properties": {
+          "blocked_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Names this block when lifting it."
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
       },
       "ClientResponse": {
         "type": "object",
@@ -11077,6 +11109,13 @@
         "properties": {
           "avatar_public": {
             "type": "boolean"
+          },
+          "avatar_removed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When an operator last removed this account's image; absent while it has another one."
           },
           "avatar_uploads": {
             "$ref": "#/components/schemas/AvatarUploadsState"

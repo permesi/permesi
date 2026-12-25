@@ -470,10 +470,24 @@ async fn delete_user_record(
     user_id: Uuid,
 ) -> Result<bool, ServiceError> {
     ensure_permission(principal, Permission::Delete)?;
-    let query = "DELETE FROM users WHERE id = $1";
-    let result = sqlx::query(query)
+    let mut tx = service_utils::database::begin(pool)
+        .await
+        .map_err(ServiceError::Database)?;
+    // User, then profile, then image, like every other writer. The cascade alone follows the
+    // order in which the foreign keys were created, which a dump and restore can change.
+    for lock in [
+        "SELECT 1 FROM users WHERE id = $1 FOR UPDATE",
+        "SELECT 1 FROM user_public_profiles WHERE user_id = $1 FOR UPDATE",
+    ] {
+        sqlx::query(lock)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(ServiceError::Database)?;
+    }
+    let result = sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(user_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|error| {
             if error.as_database_error().is_some_and(|database| {
@@ -484,6 +498,7 @@ async fn delete_user_record(
                 ServiceError::Database(error)
             }
         })?;
+    tx.commit().await.map_err(ServiceError::Database)?;
     Ok(result.rows_affected() > 0)
 }
 
@@ -687,6 +702,83 @@ mod tests {
         assert_eq!(reply.status(), StatusCode::FORBIDDEN);
         pool.close().await;
         admin.close().await;
+        Ok(())
+    }
+
+    /// A restored database can cascade to the image before the profile, the opposite of the
+    /// order an operator removing that image uses.
+    #[tokio::test]
+    async fn user_delete_waits_for_an_image_removal_whatever_the_cascade_order() -> Result<()> {
+        use std::time::Duration;
+        use test_support::{postgres::PostgresContainer, runtime};
+
+        runtime::ensure_container_runtime()?;
+        let postgres = PostgresContainer::start("bridge").await?;
+        postgres.wait_until_ready().await?;
+        postgres.bootstrap().await?;
+        let pool = PgPoolOptions::new()
+            .max_connections(3)
+            .connect(&postgres.admin_dsn_for_db("permesi"))
+            .await?;
+        // Recreating the profile's foreign key puts it after the image's.
+        sqlx::raw_sql(
+            "ALTER TABLE user_public_profiles DROP CONSTRAINT user_public_profiles_user_id_fkey;
+             ALTER TABLE user_public_profiles ADD CONSTRAINT user_public_profiles_user_id_fkey
+                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;",
+        )
+        .execute(&pool)
+        .await?;
+        let user: Uuid = sqlx::query_scalar(
+            "INSERT INTO users(email,opaque_registration_record,status)
+             VALUES('restored@example.test','\\x01','active') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query("INSERT INTO user_public_profiles(user_id) VALUES($1)")
+            .bind(user)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO user_avatars(user_id,storage_key_prefix,byte_size_64,byte_size_128,
+                byte_size_256,byte_size_512,sha256_etag)
+             VALUES($1,'avatars/'||uuidv4()||'/'||uuidv4(),1,1,1,1,repeat('a',64))",
+        )
+        .bind(user)
+        .execute(&pool)
+        .await?;
+
+        let mut removal = pool.begin().await?;
+        sqlx::query("SELECT 1 FROM user_public_profiles WHERE user_id=$1 FOR UPDATE")
+            .bind(user)
+            .execute(&mut *removal)
+            .await?;
+        let mut principal = writer_principal();
+        principal.scopes = vec!["users:delete".to_owned()];
+        let deleting = {
+            let pool = pool.clone();
+            tokio::spawn(async move { delete_user_record(&pool, &principal, user).await })
+        };
+        let mut waiting = false;
+        for _ in 0..200 {
+            waiting = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+                 WHERE wait_event_type='Lock' AND datname=current_database())",
+            )
+            .fetch_one(&pool)
+            .await?;
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(waiting, "the deletion never waited");
+        let removed = sqlx::query("DELETE FROM user_avatars WHERE user_id=$1")
+            .bind(user)
+            .execute(&mut *removal)
+            .await?;
+        assert_eq!(removed.rows_affected(), 1);
+        removal.commit().await?;
+        assert!(matches!(deleting.await?, Ok(true)));
         Ok(())
     }
 

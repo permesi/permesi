@@ -11,7 +11,7 @@ use crate::{
         auth::{state::use_auth, types::AdminElevateResponse},
         users::{
             client,
-            types::{AvatarModeration, AvatarModerationRequest, RemovalReason},
+            types::{AvatarModeration, AvatarModerationRequest, BlockedImage, RemovalReason},
         },
     },
     routes::oauth::common::{DESTRUCTIVE, SECONDARY},
@@ -51,21 +51,27 @@ pub(super) fn PictureCard(user_id: String) -> impl IntoView {
     let auth = use_auth();
     // Each request owns the ID: a refusal replaces the page while requests are still running.
     let read_id = user_id.clone();
+    let own_account = auth
+        .session
+        .get_untracked()
+        .is_some_and(|session| session.user_id == user_id);
     let remove_open = RwSignal::new(false);
     let error = RwSignal::new(String::new());
     // Drops the elevation the refused request was sent with, never a newer one. The page
-    // then asks for a new step-up in place of its content.
+    // then asks for a new step-up in place of its content, which `true` reports.
     let refused = move |err: &AppError, used: Option<&AdminElevateResponse>| {
         if let AppError::Http {
             status: status @ (401 | 403),
             ..
         } = err
         {
-            auth.forget_rejected_elevation(used);
+            let replaced = auth.forget_rejected_elevation(used);
             if *status == 401 {
                 auth.reconcile_session_after_refusal();
             }
+            return replaced;
         }
+        false
     };
     let state = LocalResource::new(move || {
         let used = auth.admin_elevation.get();
@@ -89,12 +95,17 @@ pub(super) fn PictureCard(user_id: String) -> impl IntoView {
     });
     Effect::new(move |_| {
         if let Some((result, used)) = change.value().get() {
+            // A refusal replaces the whole page, so nothing here may be touched after it.
+            if let Err(err) = &result
+                && refused(err, used.as_ref())
+            {
+                return;
+            }
             remove_open.set(false);
             if let Err(err) = result {
-                refused(&err, used.as_ref());
                 error.set(match err {
                     AppError::Http { status: 409, .. } => {
-                        "Nothing was changed: the picture is no longer the one shown, or this is your own account.".to_owned()
+                        "Nothing was changed: the picture or its block is no longer the one that was shown.".to_owned()
                     }
                     err => err.friendly_message(
                         "The change could not be confirmed. Check the state shown here.",
@@ -130,8 +141,10 @@ pub(super) fn PictureCard(user_id: String) -> impl IntoView {
                         <Alert kind=AlertKind::Error message=err.friendly_message("The picture's state could not be read.") />
                     }.into_any(),
                     Some(Ok(value)) => view! {
-                        <PictureState value=value.clone() busy=change.pending() remove_open request />
-                        <RemoveDialog value open=remove_open busy=change.pending() request />
+                        <PictureState value=value.clone() own_account busy=change.pending() remove_open request />
+                        {(!own_account).then(|| view! {
+                            <RemoveDialog value open=remove_open busy=change.pending() request />
+                        })}
                     }.into_any(),
                 }}
             </div>
@@ -143,6 +156,8 @@ pub(super) fn PictureCard(user_id: String) -> impl IntoView {
 #[component]
 fn PictureState(
     value: AvatarModeration,
+    /// The server refuses every change to the operator's own account.
+    own_account: bool,
     #[prop(into)] busy: Signal<bool>,
     remove_open: RwSignal<bool>,
     request: Callback<AvatarModerationRequest>,
@@ -157,7 +172,7 @@ fn PictureState(
     let last = value.last_removed_at.map(|at| {
         let reason = value.last_reason.as_deref().map(reason_label);
         view! {
-            <MetaItem icon=IconName::Calendar label="Last removed">
+            <MetaItem icon=IconName::Calendar label="Last removal or block">
                 <DateTime value=at with_time=true />
             </MetaItem>
             <MetaItem icon=IconName::Warning label="Reason">
@@ -188,32 +203,58 @@ fn PictureState(
             </MetaItem>
             {last}
         </dl>
-        {value.image_blocked.then(|| view! {
+        <BlockedImages blocks=value.blocked_images busy own_account request />
+        {own_account.then(|| view! {
             <p class="text-sm text-gray-600 dark:text-gray-300">
-                "A picture removed from this account is blocked for everyone."
+                "This is your own account. Another operator has to change this."
             </p>
         })}
         <div class="flex flex-wrap gap-3">
-            {(has_picture || !uploads_blocked).then(|| view! {
+            {(!own_account && (has_picture || !uploads_blocked)).then(|| view! {
                 <button type="button" class=DESTRUCTIVE disabled=move || busy.get()
                     on:click=move |_| remove_open.set(true)>
                     {if has_picture { "Remove picture" } else { "Block uploads" }}
                 </button>
             })}
-            {uploads_blocked.then(|| view! {
+            {(!own_account && uploads_blocked).then(|| view! {
                 <button type="button" class=SECONDARY disabled=move || busy.get()
                     on:click=move |_| request.run(AvatarModerationRequest::AllowUploads)>
                     "Allow uploads again"
                 </button>
             })}
-            {value.image_blocked.then(|| view! {
-                <button type="button" class=SECONDARY disabled=move || busy.get()
-                    on:click=move |_| request.run(AvatarModerationRequest::UnblockImage)>
-                    "Unblock that picture"
-                </button>
-            })}
         </div>
     }
+}
+
+/// Pictures from this account that are blocked for everyone, each lifted on its own.
+#[component]
+fn BlockedImages(
+    blocks: Vec<BlockedImage>,
+    busy: Signal<bool>,
+    own_account: bool,
+    request: Callback<AvatarModerationRequest>,
+) -> impl IntoView {
+    (!blocks.is_empty()).then(|| view! {
+        <div class="space-y-2">
+            <h3 class="text-sm font-medium text-gray-900 dark:text-white">"Blocked for everyone"</h3>
+            <ul class="space-y-2">
+                {blocks.into_iter().map(|block| view! {
+                    <li class="flex flex-wrap items-center justify-between gap-3 text-sm text-gray-600 dark:text-gray-300">
+                        <span>
+                            {format!("Picture removed for: {}, ", reason_label(&block.reason))}
+                            <DateTime value=block.blocked_at with_time=true />
+                        </span>
+                        {(!own_account).then(|| view! {
+                            <button type="button" class=SECONDARY disabled=move || busy.get()
+                                on:click=move |_| request.run(AvatarModerationRequest::UnblockImage { block_id: block.id })>
+                                "Unblock this picture"
+                            </button>
+                        })}
+                    </li>
+                }).collect_view()}
+            </ul>
+        </div>
+    })
 }
 
 /// Asks for the reason and whether the exact picture is blocked for everyone.
@@ -226,6 +267,12 @@ fn RemoveDialog(
 ) -> impl IntoView {
     let reason = RwSignal::new(None::<RemovalReason>);
     let block_image = RwSignal::new(false);
+    Effect::new(move |_| {
+        if open.get() {
+            reason.set(None);
+            block_image.set(false);
+        }
+    });
     let version = StoredValue::new(value.avatar_version.clone());
     let has_picture = value.avatar_version.is_some();
     let (title, confirm, effect) = if has_picture {
@@ -243,6 +290,8 @@ fn RemoveDialog(
     };
     view! {
         <Dialog id="remove-picture-dialog" title open busy>
+            // Built for each opening, so a cancelled choice is never still there next time.
+            {move || open.get().then(|| view! {
             <div class="space-y-4 text-sm text-gray-700 dark:text-gray-200">
                 <p>{effect}</p>
                 <div class="space-y-2">
@@ -265,6 +314,7 @@ fn RemoveDialog(
                     </label>
                 })}
             </div>
+            })}
             <div class="mt-4 flex flex-wrap justify-end gap-3">
                 <button type="button" class=SECONDARY disabled=move || busy.get()
                     on:click=move |_| open.set(false)>"Cancel"</button>

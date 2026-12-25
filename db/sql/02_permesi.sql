@@ -1528,6 +1528,9 @@ CREATE TABLE IF NOT EXISTS user_avatars (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Finds the copies of an image an operator blocks for everyone.
+CREATE INDEX IF NOT EXISTS idx_user_avatars_sha256 ON user_avatars (sha256_etag);
+
 DROP TRIGGER IF EXISTS update_user_avatars_updated_at ON user_avatars;
 CREATE TRIGGER update_user_avatars_updated_at
     BEFORE UPDATE ON user_avatars
@@ -1614,9 +1617,11 @@ CREATE TABLE IF NOT EXISTS avatar_moderation_events (
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     CHECK ((action IN ('remove','remove_copy')) = (reason IS NOT NULL)),
     CHECK (NOT block_image OR (action = 'remove' AND image_sha256 IS NOT NULL)),
-    CHECK (action <> 'remove_copy' OR (image_sha256 IS NOT NULL AND storage_key_prefix IS NOT NULL)),
+    CHECK (action NOT IN ('remove_copy','unblock_image') OR image_sha256 IS NOT NULL),
     CHECK (action <> 'allow_uploads' OR image_sha256 IS NULL),
-    CHECK (action <> 'unblock_image' OR image_sha256 IS NOT NULL)
+    -- Removing an image names its files; nothing else does.
+    CHECK ((storage_key_prefix IS NOT NULL)
+        = (action IN ('remove','remove_copy') AND image_sha256 IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS avatar_moderation_events_target_idx
     ON avatar_moderation_events (target_id, id DESC);

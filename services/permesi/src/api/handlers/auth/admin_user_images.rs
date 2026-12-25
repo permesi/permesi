@@ -25,7 +25,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::sync::Arc;
 use tracing::error;
 use utoipa::ToSchema;
@@ -122,9 +122,6 @@ pub(super) async fn lock_images_as_operator(
     // authorizes the change is the one below, made once that lock is held.
     require_elevation(headers, pool).await?;
     let principal = require_auth(headers, pool).await?;
-    let session_hash = extract_session_token(headers)
-        .map(|token| hash_session_token(&token))
-        .ok_or(StatusCode::UNAUTHORIZED)?;
     let mut guard = AuthorityGuard::acquire(
         pool,
         headers,
@@ -136,11 +133,24 @@ pub(super) async fn lock_images_as_operator(
     switch::lock(guard.connection())
         .await
         .map_err(|err| unavailable("lock user images", &err))?;
-    match admin_elevation::authorize(guard.connection(), &session_hash)
+    confirm_elevation(guard.connection(), headers).await?;
+    Ok((guard, principal.user_id))
+}
+
+/// Refuses unless the caller's session is elevated at this moment, read on the transaction
+/// that makes the change. Repeat it after any later wait for a lock.
+pub(super) async fn confirm_elevation(
+    connection: &mut PgConnection,
+    headers: &HeaderMap,
+) -> Result<(), StatusCode> {
+    let session_hash = extract_session_token(headers)
+        .map(|token| hash_session_token(&token))
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    match admin_elevation::authorize(connection, &session_hash)
         .await
         .map_err(|err| unavailable("look up operator elevation", &err))?
     {
-        Access::Elevated => Ok((guard, principal.user_id)),
+        Access::Elevated => Ok(()),
         Access::NotElevated => Err(StatusCode::FORBIDDEN),
         Access::NoSession => Err(StatusCode::UNAUTHORIZED),
     }

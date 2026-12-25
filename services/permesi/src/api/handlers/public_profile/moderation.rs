@@ -180,75 +180,116 @@ pub(crate) async fn allow_uploads(
     Ok(())
 }
 
-/// Lifts the blocks for everyone that removals from this account put on exact images. Same
-/// caller duties as [`remove`].
-pub(crate) async fn unblock_images(
+/// Lifts one block that a removal from this account put on an exact image for everyone.
+/// Returns `false`, writing nothing, unless `block` is what blocks that image right now, so
+/// an old block can never undo a newer decision about the same image. The account may have
+/// been deleted since. Same caller duties as [`remove`].
+pub(crate) async fn unblock_image(
     tx: &mut PgConnection,
     actor: Uuid,
     target: Uuid,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    block: i64,
+) -> Result<bool, sqlx::Error> {
+    let done = sqlx::query(
         "INSERT INTO avatar_moderation_events (actor_id, target_id, action, image_sha256)
-         SELECT $1, $2, 'unblock_image', image_sha256
-         FROM (SELECT DISTINCT image_sha256 FROM avatar_moderation_events
-               WHERE target_id = $2 AND block_image) blocked
-         WHERE avatar_image_blocked(image_sha256)",
+         SELECT $1, target_id, 'unblock_image', image_sha256
+         FROM avatar_moderation_events b
+         WHERE id = $3 AND target_id = $2 AND block_image
+           AND NOT EXISTS (SELECT 1 FROM avatar_moderation_events newer
+                           WHERE newer.image_sha256 = b.image_sha256 AND newer.id > b.id
+                             AND (newer.block_image OR newer.action = 'unblock_image'))",
     )
     .bind(actor)
     .bind(target)
+    .bind(block)
     .execute(tx)
     .await?;
-    Ok(())
+    Ok(done.rows_affected() == 1)
+}
+
+/// One image currently blocked for everyone.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BlockedImage {
+    /// Names this block when lifting it.
+    pub id: i64,
+    pub blocked_at: String,
+    pub reason: String,
+}
+
+/// The blocks in force that removals from this account created, newest first.
+async fn blocks(tx: &mut PgConnection, account: Uuid) -> Result<Vec<BlockedImage>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"SELECT id, reason,
+                  to_char(created_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS blocked_at
+           FROM avatar_moderation_events b
+           WHERE target_id = $1 AND block_image
+             AND NOT EXISTS (SELECT 1 FROM avatar_moderation_events newer
+                             WHERE newer.image_sha256 = b.image_sha256 AND newer.id > b.id
+                               AND (newer.block_image OR newer.action = 'unblock_image'))
+           ORDER BY id DESC"#,
+    )
+    .bind(account)
+    .fetch_all(tx)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| BlockedImage {
+            id: row.get("id"),
+            blocked_at: row.get("blocked_at"),
+            reason: row.get("reason"),
+        })
+        .collect())
 }
 
 /// What an operator needs to decide about one account's image.
 pub(crate) struct AvatarState {
+    /// False when the account was deleted or never existed.
+    pub(crate) account_exists: bool,
     pub(crate) avatar_version: Option<Uuid>,
     /// Set only when anyone can see the image right now.
     pub(crate) published_id: Option<Uuid>,
     pub(crate) uploads_allowed: bool,
-    pub(crate) image_blocked: bool,
+    pub(crate) blocked_images: Vec<BlockedImage>,
     pub(crate) last_removed_at: Option<String>,
     pub(crate) last_reason: Option<String>,
 }
 
-/// Reads the state of one account, or `None` when it does not exist.
+/// Reads the state of one account. A deleted account can still have blocks to lift.
 pub(crate) async fn state(
     tx: &mut PgConnection,
     account: Uuid,
-) -> Result<Option<AvatarState>, sqlx::Error> {
+) -> Result<AvatarState, sqlx::Error> {
     let row = sqlx::query(
-        r#"SELECT a.avatar_version,
+        r#"SELECT u.id IS NOT NULL AS account_exists, a.avatar_version,
                   CASE WHEN a.user_id IS NOT NULL AND p.avatar_public
                             AND u.status = 'active' AND user_images_enabled()
                        THEN p.public_id END AS published_id,
-                  avatar_uploads_allowed(u.id) AS uploads_allowed,
-                  EXISTS (SELECT 1 FROM avatar_moderation_events b
-                          WHERE b.target_id = u.id AND b.block_image
-                            AND avatar_image_blocked(b.image_sha256)) AS image_blocked,
+                  avatar_uploads_allowed(asked.id) AS uploads_allowed,
                   to_char(e.created_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS removed_at,
                   e.reason
-           FROM users u
+           FROM (SELECT $1::uuid AS id) asked
+           LEFT JOIN users u ON u.id = asked.id
            LEFT JOIN user_public_profiles p ON p.user_id = u.id
            LEFT JOIN user_avatars a ON a.user_id = u.id
            LEFT JOIN LATERAL (
                SELECT created_at, reason FROM avatar_moderation_events
-               WHERE target_id = u.id AND action IN ('remove','remove_copy')
+               WHERE target_id = asked.id AND action IN ('remove','remove_copy')
                ORDER BY id DESC LIMIT 1
-           ) e ON TRUE
-           WHERE u.id = $1"#,
+           ) e ON TRUE"#,
     )
     .bind(account)
-    .fetch_optional(tx)
+    .fetch_one(&mut *tx)
     .await?;
-    Ok(row.map(|row| AvatarState {
+    let blocked_images = blocks(tx, account).await?;
+    Ok(AvatarState {
+        account_exists: row.get("account_exists"),
         avatar_version: row.get("avatar_version"),
         published_id: row.get("published_id"),
         uploads_allowed: row.get("uploads_allowed"),
-        image_blocked: row.get("image_blocked"),
+        blocked_images,
         last_removed_at: row.get("removed_at"),
         last_reason: row.get("reason"),
-    }))
+    })
 }
 
 async fn lock_profiles(tx: &mut PgConnection, accounts: &[Uuid]) -> Result<(), sqlx::Error> {
@@ -287,15 +328,18 @@ async fn record(
     Ok(())
 }
 
-/// Moves the deletion that the `user_avatars` trigger just queued to the end of the
-/// retention. Nothing serves these files meanwhile.
+/// Schedules the deletion of the files for the end of the retention, counted from now rather
+/// than from before any lock wait. Overrides the immediate deletion that the `user_avatars`
+/// trigger just queued, and does not rely on it. Nothing serves these files meanwhile.
 async fn keep_files(tx: &mut PgConnection, prefix: &str, days: i64) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE avatar_storage_deletions
-         SET next_attempt_at = NOW() + $2 * INTERVAL '1 day'
-         WHERE object_key = ANY($1)",
+        "INSERT INTO avatar_storage_deletions (object_key, storage_key_prefix, next_attempt_at)
+         SELECT key, $2, clock_timestamp() + $3 * INTERVAL '1 day' FROM unnest($1::text[]) AS key
+         ON CONFLICT (object_key) DO UPDATE
+         SET next_attempt_at = EXCLUDED.next_attempt_at, claim_id = NULL, claim_expires_at = NULL",
     )
     .bind(&variant_keys(prefix)[..])
+    .bind(prefix)
     .bind(days)
     .execute(tx)
     .await?;

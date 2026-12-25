@@ -62,9 +62,17 @@ pub struct AvatarModeration {
     pub avatar_version: Option<String>,
     pub public_url: Option<String>,
     pub uploads_blocked: bool,
-    pub image_blocked: bool,
+    pub blocked_images: Vec<BlockedImage>,
     pub last_removed_at: Option<String>,
     pub last_reason: Option<String>,
+}
+
+/// A picture blocked for everyone; `id` names the block when lifting it.
+#[derive(Clone, Debug, Deserialize)]
+pub struct BlockedImage {
+    pub id: i64,
+    pub blocked_at: String,
+    pub reason: String,
 }
 
 /// One operator action on a picture; the server authorizes it.
@@ -77,5 +85,7 @@ pub enum AvatarModerationRequest {
         block_image: bool,
     },
     AllowUploads,
-    UnblockImage,
+    UnblockImage {
+        block_id: i64,
+    },
 }
