@@ -91,6 +91,10 @@ fn refused_run(log_format: Option<&str>, environment: &[(&str, &str)]) -> std::i
         "--smtp-tls",
         "implicit",
     ]);
+    // A coverage build writes its profile where this says, or into the source tree.
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
     command.envs(environment.iter().copied());
     if let Some(format) = log_format {
         command.env("PERMESI_LOG_FORMAT", format);
