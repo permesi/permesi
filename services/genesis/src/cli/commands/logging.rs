@@ -1,4 +1,7 @@
 use clap::{Arg, Command, builder::ValueParser};
+use service_utils::logging::LogFormat;
+
+pub const ARG_LOG_FORMAT: &str = "log-format";
 
 #[must_use]
 pub fn validator_log_level() -> ValueParser {
@@ -21,15 +24,26 @@ pub fn validator_log_level() -> ValueParser {
     })
 }
 
+#[must_use]
 pub fn with_args(command: Command) -> Command {
-    command.arg(
-        Arg::new("verbosity")
-            .short('v')
-            .long("verbose")
-            .help("Verbosity level: ERROR, WARN, INFO, DEBUG, TRACE (default: ERROR)")
-            .env("GENESIS_LOG_LEVEL")
-            .global(true)
-            .action(clap::ArgAction::Count)
-            .value_parser(validator_log_level()),
-    )
+    command
+        .arg(
+            Arg::new("verbosity")
+                .short('v')
+                .long("verbose")
+                .help("Verbosity level: ERROR, WARN, INFO, DEBUG, TRACE (default: ERROR)")
+                .env("GENESIS_LOG_LEVEL")
+                .global(true)
+                .action(clap::ArgAction::Count)
+                .value_parser(validator_log_level()),
+        )
+        .arg(
+            Arg::new(ARG_LOG_FORMAT)
+                .long("log-format")
+                .help("Log format: pretty for a terminal, json for one object per line")
+                .env("GENESIS_LOG_FORMAT")
+                .global(true)
+                .default_value("pretty")
+                .value_parser(LogFormat::VALUES),
+        )
 }

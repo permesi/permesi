@@ -1,6 +1,6 @@
 pub mod database;
 pub mod http;
-mod logging;
+pub mod logging;
 mod openbao;
 mod tls;
 

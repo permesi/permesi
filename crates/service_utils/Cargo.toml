@@ -15,6 +15,7 @@ anyhow = { workspace = true }
 axum = { workspace = true }
 secrecy = { workspace = true }
 tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 url = { workspace = true }
 tokio = { workspace = true }
 rand = { workspace = true }
@@ -37,7 +38,6 @@ test_support = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 temp-env = { workspace = true }
 tower = { workspace = true }
-tracing-subscriber = { workspace = true }
 wiremock = "0.6"
 rcgen = { workspace = true }
 uuid = { workspace = true }

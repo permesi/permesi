@@ -2,6 +2,7 @@
 //! Invalid settings stay private to this binary while other CLI tests run in parallel.
 
 use permesi::cli::{commands, dispatch::handler};
+use std::process::{Command, Output};
 
 /// The charts always set both opt-out variables, to `false` unless the operator
 /// asked for the opt-out, so that a shared `ConfigMap` cannot switch one on. A
@@ -62,4 +63,72 @@ fn opt_out_variables_are_read_by_value_not_by_presence() {
         assert_eq!(with(Some(value), Some("true")), invalid);
         assert_eq!(with(Some("true"), Some(value)), invalid);
     }
+}
+
+/// Runs the real binary with a configuration it refuses after logging has started. The
+/// two opt-outs log their notices first, so a run has both ordinary events and a failure.
+fn refused_run(log_format: Option<&str>) -> std::io::Result<Output> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_permesi"));
+    command.env_clear().args([
+        "--tls-pem-bundle",
+        "/nonexistent/bundle.pem",
+        "--openbao-role-id",
+        "role",
+        "--openbao-secret-id",
+        "role-secret",
+        "--openbao-url",
+        "http://openbao.invalid:8200",
+        "--openbao-allow-insecure-http",
+        "--dsn",
+        "postgres://app:dsn-secret@db.invalid/app",
+        "--db-allow-unverified-tls",
+        "--smtp-host",
+        "127.0.0.1",
+        "--smtp-port",
+        "465",
+        "--smtp-from",
+        "fixture@permesi.test",
+        "--smtp-tls",
+        "implicit",
+    ]);
+    if let Some(format) = log_format {
+        command.env("PERMESI_LOG_FORMAT", format);
+    }
+    command.output()
+}
+
+/// A collector reads line by line, so every line must stand alone, including the error
+/// that stops the service. Neither format may repeat a credential.
+#[test]
+fn json_log_format_covers_startup_and_the_final_error() -> anyhow::Result<()> {
+    let json = refused_run(Some("json"))?;
+    let lines = String::from_utf8(json.stdout)?;
+    let events = lines
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(json.status.code(), Some(1), "{lines}");
+    assert!(json.stderr.is_empty(), "{lines}");
+    assert!(events.len() > 1, "{lines}");
+    let last = events.last().and_then(|event| event.get("message"));
+    assert_eq!(
+        last,
+        Some(&serde_json::json!("service stopped with an error"))
+    );
+
+    let pretty = refused_run(None)?;
+    assert_eq!(pretty.status.code(), Some(1));
+    let printed = String::from_utf8(pretty.stderr)?;
+    assert!(printed.starts_with("Error: "), "{printed}");
+
+    for output in [lines, printed, String::from_utf8(pretty.stdout)?] {
+        assert!(!output.contains("secret@"), "{output}");
+        assert!(!output.contains("role-secret"), "{output}");
+    }
+
+    let unknown = refused_run(Some("text"))?;
+    assert_eq!(unknown.status.code(), Some(2));
+    let printed = String::from_utf8(unknown.stderr)?;
+    assert!(printed.contains("pretty, json"), "{printed}");
+    Ok(())
 }

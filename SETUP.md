@@ -534,6 +534,23 @@ explicitly configured via `PERMESI_AUTH_TRUSTED_PROXIES` (or
 `PERMESI_AUTH_TRUST_UNIX_PROXY` for a restricted same-host Unix edge); see
 [authentication operations](docs/authentication-operations.md).
 
+Password reset by email is off by default. Set `PERMESI_PASSWORD_RESET_ENABLED=true` on
+every replica to offer it; the console hides "Forgot password?" while it is off, and
+Permesi logs the setting at startup (level `info`). See
+[incident containment](docs/registration-security.md#incident-containment).
+
+### Log format
+
+Both services log in a multi-line, coloured format meant for a terminal. For a log
+collector, including Kubernetes, set `PERMESI_LOG_FORMAT=json` and
+`GENESIS_LOG_FORMAT=json` (or `--log-format json`). Each event is then one JSON object on
+one line, without colour codes: `timestamp`, `level`, `message` and the event's own fields
+at the top level, and the fields of the surrounding spans, including `request_id`, in
+`spans`. Levels and filters are the same in both formats, so JSON does not log more. An
+error that stops the service is also logged this way. Two things are still plain text on
+standard error: a command line that cannot be parsed, which is reported before logging
+starts, and a Rust panic.
+
 ---
 
 ## 6. Frontend Deployment

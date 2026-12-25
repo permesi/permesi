@@ -86,6 +86,7 @@ CLI args (also available via env vars):
 - `GENESIS_OPENBAO_SECRET_ID` (required for AppRole unless `GENESIS_OPENBAO_WRAPPED_TOKEN` is set)
 - `GENESIS_OPENBAO_WRAPPED_TOKEN` (optional; alternative to secret-id for AppRole)
 - `GENESIS_LOG_LEVEL` (optional) numeric or string log level (e.g. `info`) / `-v` flags
+- `GENESIS_LOG_FORMAT` (optional; default `pretty`) `json` writes one object per line for log collectors, see [log format](../../SETUP.md#log-format)
 
 PostgreSQL pool (also CLI flags):
 

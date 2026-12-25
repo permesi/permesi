@@ -1287,24 +1287,29 @@ mod tests {
     fn driver_diagnostics_omit_raw_server_text() -> anyhow::Result<()> {
         use tracing_subscriber::{filter::filter_fn, layer::SubscriberExt};
 
-        let output = Captured::default();
-        let writer = output.clone();
-        let subscriber = tracing_subscriber::Registry::default()
-            .with(filter_fn(super::safe_driver_event))
-            .with(tracing_subscriber::fmt::layer().with_writer(move || writer.clone()));
-        tracing::subscriber::with_default(subscriber, || {
-            tracing::debug!(target: "sqlx_core::pool::inner", "private pool text");
-            tracing::warn!(target: "sqlx::postgres::notice", "private notice text");
-            tracing::info!("safe service diagnostic");
-        });
-        let bytes = output
-            .0
-            .lock()
-            .map_err(|_| anyhow::anyhow!("log buffer poisoned"))?;
-        let logged = String::from_utf8_lossy(&bytes);
-        assert!(logged.contains("safe service diagnostic"), "{logged}");
-        assert!(!logged.contains("private pool text"), "{logged}");
-        assert!(!logged.contains("private notice text"), "{logged}");
+        for format in [
+            crate::logging::LogFormat::Pretty,
+            crate::logging::LogFormat::Json,
+        ] {
+            let output = Captured::default();
+            let writer = output.clone();
+            let subscriber = tracing_subscriber::Registry::default()
+                .with(filter_fn(super::safe_driver_event))
+                .with(crate::logging::fmt_layer(format, move || writer.clone()));
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::debug!(target: "sqlx_core::pool::inner", "private pool text");
+                tracing::warn!(target: "sqlx::postgres::notice", "private notice text");
+                tracing::info!("safe service diagnostic");
+            });
+            let bytes = output
+                .0
+                .lock()
+                .map_err(|_| anyhow::anyhow!("log buffer poisoned"))?;
+            let logged = String::from_utf8_lossy(&bytes);
+            assert!(logged.contains("safe service diagnostic"), "{logged}");
+            assert!(!logged.contains("private pool text"), "{logged}");
+            assert!(!logged.contains("private notice text"), "{logged}");
+        }
         Ok(())
     }
 

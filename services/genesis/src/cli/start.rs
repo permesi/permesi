@@ -1,5 +1,6 @@
 use crate::cli::{actions::Action, commands, dispatch, telemetry};
 use anyhow::Result;
+use service_utils::logging::LogFormat;
 
 /// Map verbosity count to tracing level
 const fn get_verbosity_level(verbosity: u8) -> Option<tracing::Level> {
@@ -26,7 +27,10 @@ pub fn start() -> Result<Action> {
         get_verbosity_level(matches.get_one::<u8>("verbosity").copied().unwrap_or(0));
 
     // 3. Initialize telemetry
-    telemetry::init(verbosity_level)?;
+    let log_format = matches
+        .get_one::<String>(commands::logging::ARG_LOG_FORMAT)
+        .map_or(Ok(LogFormat::default()), |value| value.parse())?;
+    telemetry::init(verbosity_level, log_format)?;
 
     // 4. Dispatch to appropriate action
     let action = dispatch::handler(&matches)?;

@@ -13,7 +13,8 @@
 //!   dropping traces.
 //!
 //! Flow Overview:
-//! 1) `init` builds the console layer and the `EnvFilter` from the CLI verbosity.
+//! 1) `init` builds the console layer in the CLI's log format and the `EnvFilter` from its
+//!    verbosity. Both formats sit behind the same filters.
 //! 2) With the feature and an endpoint, `init_tracer` builds a gzip-compressed tonic
 //!    exporter (TLS with native roots for `https://` endpoints), registers the global
 //!    tracer provider and the W3C trace-context + baggage propagators, and keeps the
@@ -41,6 +42,7 @@ use opentelemetry_sdk::{
     propagation::{BaggagePropagator, TraceContextPropagator},
     trace::{SdkTracerProvider, Tracer},
 };
+use service_utils::logging::LogFormat;
 use std::env::var;
 #[cfg(feature = "telemetry")]
 use std::{collections::HashMap, sync::OnceLock, time::Duration};
@@ -52,7 +54,7 @@ use tonic::{
 use tracing::Level;
 #[cfg(feature = "telemetry")]
 use tracing::{debug, warn};
-use tracing_subscriber::{EnvFilter, Registry, fmt, layer::SubscriberExt};
+use tracing_subscriber::{EnvFilter, Registry, layer::SubscriberExt};
 #[cfg(feature = "telemetry")]
 use ulid::Ulid;
 
@@ -204,16 +206,10 @@ fn init_tracer() -> Result<Tracer> {
 /// # Errors
 ///
 /// Returns an error if tracer or subscriber initialization fails
-pub fn init(verbosity_level: Option<Level>) -> Result<()> {
+pub fn init(verbosity_level: Option<Level>, log_format: LogFormat) -> Result<()> {
     let verbosity_level = verbosity_level.unwrap_or(Level::ERROR);
 
-    let fmt_layer = fmt::layer()
-        .with_file(false)
-        .with_line_number(false)
-        .with_thread_ids(false)
-        .with_thread_names(false)
-        .with_target(false)
-        .pretty();
+    let fmt_layer = service_utils::logging::install(log_format);
 
     let filter = EnvFilter::builder()
         .with_default_directive(verbosity_level.into())
