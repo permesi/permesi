@@ -588,11 +588,12 @@ def main():
             len(base64.b64decode(data.get(k, ""))) == 32 for k in ("opaque_server_seed", "mfa_recovery_pepper")))
         check("genesis cannot read the permesi config", bao.call("GET", "secret/permesi/data/config", token=tokens["genesis"])[0] == 403)
 
-        # The operator supplies both KV records outside state. Exercise the deployed policy
+        # The operator supplies these KV records outside state. Exercise the deployed policy
         # with fresh fixture values and keep the contents out of the qualification output.
         for record, fields in {
             "email-outbox": {"active_kid": "fixture", "keys": {"fixture": base64.b64encode(secrets.token_bytes(32)).decode()}},
             "smtp": {"username": "fixture", "password": secrets.token_urlsafe(32)},
+            "avatar-s3": {"access_key_id": "fixture", "secret_access_key": secrets.token_urlsafe(32)},
         }.items():
             path = f"secret/permesi/data/{record}"
             written, _ = bao.call("POST", path, body={"data": fields})

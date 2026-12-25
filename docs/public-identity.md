@@ -211,6 +211,7 @@ All avatar image binaries (`64.png`, `128.png`, `256.png`, `512.png`) are stored
   - `--avatar-s3-endpoint` / `PERMESI_AVATAR_S3_ENDPOINT` (HTTPS required; plain `http://` permitted only on loopback with `--avatar-s3-force-path-style=true`)
   - `--avatar-s3-bucket` / `PERMESI_AVATAR_S3_BUCKET` (dedicated **private, unversioned** bucket; dot-free in virtual-hosted mode)
   - `--avatar-s3-region` / `PERMESI_AVATAR_S3_REGION` (default `us-east-1`)
+  - `--avatar-s3-credential-source` / `PERMESI_AVATAR_S3_CREDENTIAL_SOURCE` (`options`, the default, uses the next two settings; `openbao` reads the pair from OpenBao)
   - `--avatar-s3-access-key-id` / `PERMESI_AVATAR_S3_ACCESS_KEY_ID`
   - `--avatar-s3-secret-access-key` / `PERMESI_AVATAR_S3_SECRET_ACCESS_KEY`
   - `--avatar-s3-force-path-style` / `PERMESI_AVATAR_S3_FORCE_PATH_STYLE` (default `false`; set `true` for RustFS, MinIO, or loopback endpoints)
@@ -219,6 +220,28 @@ All avatar image binaries (`64.png`, `128.png`, `256.png`, `512.png`) are stored
 - **Ambient `AWS_*` guard:** Because `s3m-core`'s `Credentials::new` reads ambient `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, Permesi verifies at startup that the effective credential pair matches the configured `--avatar-s3-*` values and refuses to boot on conflict.
 - **Core IAM independence:** Omit all `--avatar-s3-*` variables to run with avatar uploads disabled. Both disabled storage and S3 outages leave authentication, OAuth/OIDC authorization, token issuance, personal account settings, public profile metadata, and the Developer Console fully operational. Avatar routes use a dedicated router concurrency budget and separate S3 read/upload permit pools so slow or failing object storage cannot exhaust management or public-profile budgets.
 - **Local development with RustFS:** `just infra` / `just start` automatically starts pinned `ghcr.io/rustfs/rustfs:1.0.0` on `127.0.0.1:9000` with persistent volume `permesi-rustfs-data`, provisions the `permesi-avatars` bucket, and writes `PERMESI_AVATAR_S3_*` into `.envrc`. Use `just rustfs-reset` (or `just reset`) to flush local avatar objects cleanly.
+
+### Bucket Credentials in OpenBao
+
+Use OpenBao instead of environment variables for any deployment that is not local development:
+
+1. Create a private bucket for user content only, such as `permesi-content-dev`, one per environment, and a key limited to reading, writing and deleting objects in that bucket. Object keys start with `avatars/`, so other kinds of public content can use their own prefix later. Keep private data and backups in other buckets with other keys.
+2. Grant the workload `read` on `secret/permesi/data/avatar-s3`. The policy in [`openbao/contrib/opentofu`](../openbao/contrib/opentofu/README.md) includes it.
+3. Write the KV v2 record `avatar-s3` on the mount in `--openbao-kv-mount`, from a file that only you can read, and delete the file afterwards:
+
+   ```json
+   {"access_key_id": "<key id>", "secret_access_key": "<secret>"}
+   ```
+
+   ```bash
+   bao kv put -mount=secret/permesi -cas=0 avatar-s3 - < "$AVATAR_S3_RECORD_FILE" >/dev/null
+   ```
+
+4. Set the endpoint, bucket and region as usual, plus `PERMESI_AVATAR_S3_CREDENTIAL_SOURCE=openbao`. Leave the two key settings unset; startup refuses both sources at once.
+
+Permesi reads the record once at startup. A missing, unreadable or malformed record stops it with an error that never contains the credentials. To rotate, create a new key, write it with `-cas` set to the record's current version, restart every replica, then revoke the old key.
+
+Cloudflare R2 uses the endpoint `https://<account-id>.r2.cloudflarestorage.com`, region `auto` and `--avatar-s3-force-path-style=true`. Do not enable its public address, a bucket lock or an expiry rule: images must pass Permesi's privacy check, and deletions must work.
 
 ### Cross-System Consistency & Failure Recovery
 

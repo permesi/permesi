@@ -8,7 +8,7 @@ use anyhow::{Context, Result, anyhow};
 use base64::{Engine, engine::general_purpose};
 use http::Method;
 use lettre::transport::smtp::authentication::Credentials;
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use tracing::instrument;
 
@@ -133,7 +133,38 @@ pub(crate) async fn read_smtp_credentials(
     globals: &GlobalArgs,
     mount: &str,
 ) -> Result<Credentials> {
-    // The mount may be nested but must not rewrite the URL's fixed `/data/smtp` suffix.
+    let [username, password] =
+        read_credential_pair(globals, mount, "smtp", "SMTP", ["username", "password"]).await?;
+    Ok(Credentials::new(username, password))
+}
+
+/// Read only the dedicated avatar bucket KV v2 record with the workload's existing identity.
+/// Returns the access key ID and the secret access key.
+pub(crate) async fn read_avatar_s3_credentials(
+    globals: &GlobalArgs,
+    mount: &str,
+) -> Result<[SecretString; 2]> {
+    let pair = read_credential_pair(
+        globals,
+        mount,
+        "avatar-s3",
+        "avatar S3",
+        ["access_key_id", "secret_access_key"],
+    )
+    .await?;
+    Ok(pair.map(SecretString::from))
+}
+
+/// Read two nonblank strings from one fixed KV v2 record.
+/// Errors name only the `label`: transport and response details could expose credentials.
+async fn read_credential_pair(
+    globals: &GlobalArgs,
+    mount: &str,
+    record: &str,
+    label: &str,
+    names: [&str; 2],
+) -> Result<[String; 2]> {
+    // The mount may be nested but must not rewrite the URL's fixed `/data/<record>` suffix.
     anyhow::ensure!(
         mount.split('/').all(|part| {
             !matches!(part, "" | "." | "..")
@@ -141,7 +172,7 @@ pub(crate) async fn read_smtp_credentials(
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
         }),
-        "invalid OpenBao SMTP KV mount"
+        "invalid OpenBao {label} KV mount"
     );
     let token = globals
         .openbao_transport
@@ -149,12 +180,17 @@ pub(crate) async fn read_smtp_credentials(
         .then(|| globals.openbao_token.expose_secret());
     let response = globals
         .openbao_transport
-        .request_json(Method::GET, &format!("/v1/{mount}/data/smtp"), token, None)
+        .request_json(
+            Method::GET,
+            &format!("/v1/{mount}/data/{record}"),
+            token,
+            None,
+        )
         .await
-        .map_err(|_| anyhow!("OpenBao SMTP credential read failed"))?;
+        .map_err(|_| anyhow!("OpenBao {label} credential read failed"))?;
     anyhow::ensure!(
         response.status.is_success(),
-        "OpenBao SMTP credential read failed"
+        "OpenBao {label} credential read failed"
     );
 
     let field = |name| {
@@ -164,24 +200,22 @@ pub(crate) async fn read_smtp_credentials(
             .and_then(|data| data.get(name))
             .and_then(Value::as_str)
             .filter(|value| !value.trim().is_empty() && !value.chars().any(char::is_control))
-            .context("invalid OpenBao SMTP credential record")
+            .map(str::to_owned)
+            .with_context(|| format!("invalid OpenBao {label} credential record"))
     };
-    Ok(Credentials::new(
-        field("username")?.to_owned(),
-        field("password")?.to_owned(),
-    ))
+    Ok([field(names[0])?, field(names[1])?])
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{read_config_secrets, read_smtp_credentials};
+    use super::{read_avatar_s3_credentials, read_config_secrets, read_smtp_credentials};
     use crate::cli::globals::GlobalArgs;
     use anyhow::{Result, anyhow};
     use base64::{Engine, engine::general_purpose};
     use lettre::transport::smtp::authentication::Credentials;
     use openbao_client::{OpenBaoTarget, OpenBaoTransport};
-    use secrecy::SecretString;
+    use secrecy::{ExposeSecret, SecretString};
     use serde_json::json;
     use std::net::TcpListener;
     use wiremock::matchers::{header, method, path};
@@ -307,6 +341,103 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// A bad record stops startup, and the error never repeats what OpenBao returned.
+    #[tokio::test]
+    async fn avatar_s3_credentials_require_the_scoped_kv_pair() -> Result<()> {
+        let server = MockServer::start().await;
+        let mut globals = create_global_args(&server.uri());
+        globals.set_token(SecretString::from("fixture-workload-token".to_owned()));
+        let record = |id: serde_json::Value, secret: serde_json::Value| {
+            ResponseTemplate::new(200).set_body_json(json!({
+                "data": {"data": {"access_key_id": id, "secret_access_key": secret}}
+            }))
+        };
+
+        for (response, valid) in [
+            (
+                ResponseTemplate::new(403).set_body_string("fixture-key"),
+                false,
+            ),
+            (ResponseTemplate::new(404), false),
+            (record(json!("fixture-id"), json!(null)), false),
+            (record(json!(" "), json!("fixture-key")), false),
+            (record(json!("fixture-id"), json!("fixture-key\n")), false),
+            (record(json!("fixture-id"), json!("fixture-key")), true),
+        ] {
+            let _mock = Mock::given(method("GET"))
+                .and(path("/v1/secret/permesi/data/avatar-s3"))
+                .and(header("X-Vault-Token", "fixture-workload-token"))
+                .respond_with(response)
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            match read_avatar_s3_credentials(&globals, "secret/permesi").await {
+                Ok([id, secret]) => {
+                    assert!(valid);
+                    assert_eq!(id.expose_secret(), "fixture-id");
+                    assert_eq!(secret.expose_secret(), "fixture-key");
+                }
+                Err(error) => {
+                    assert!(!valid);
+                    assert!(!format!("{error:?}").contains("fixture-"));
+                }
+            }
+        }
+        assert!(
+            read_avatar_s3_credentials(&globals, "secret/../sys")
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    /// Uploads turn on only after the record is read; a failed read is an error, not a fallback.
+    #[tokio::test]
+    async fn avatar_s3_credentials_enable_the_pending_bucket() -> Result<()> {
+        use crate::public_identity::{AvatarStore, PublicIdentityConfig, s3::S3Config};
+        let server = MockServer::start().await;
+        let mut globals = create_global_args(&server.uri());
+        globals.set_token(SecretString::from("fixture-workload-token".to_owned()));
+        let pending = PublicIdentityConfig::for_tests().with_pending_s3(S3Config {
+            endpoint: "https://s3.example.com".to_owned(),
+            bucket: "avatars".to_owned(),
+            region: "auto".to_owned(),
+            access_key_id: SecretString::from(String::new()),
+            secret_access_key: SecretString::from(String::new()),
+            force_path_style: true,
+            timeout: std::time::Duration::from_secs(10),
+        })?;
+        assert!(matches!(*pending.avatar_store, AvatarStore::Disabled));
+        assert!(
+            pending
+                .load_avatar_credentials(&globals, "secret/permesi")
+                .await
+                .is_err()
+        );
+
+        Mock::given(method("GET"))
+            .and(path("/v1/secret/permesi/data/avatar-s3"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": {"data": {"access_key_id": "fixture-id", "secret_access_key": "fixture-key"}}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let ready = pending
+            .load_avatar_credentials(&globals, "secret/permesi")
+            .await?;
+        assert!(matches!(*ready.avatar_store, AvatarStore::S3(_)));
+        let printed = format!("{ready:?}");
+        assert!(printed.contains("credentials_pending: false") && !printed.contains("fixture-"));
+
+        // Without a pending bucket, OpenBao is not contacted.
+        let unused = PublicIdentityConfig::for_tests()
+            .load_avatar_credentials(&globals, "secret/permesi")
+            .await?;
+        assert!(matches!(*unused.avatar_store, AvatarStore::Disabled));
         Ok(())
     }
 }

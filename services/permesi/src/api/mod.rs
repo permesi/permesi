@@ -149,10 +149,12 @@ pub async fn new(
 ) -> Result<()> {
     let (shutdown_tx, rx) = mpsc::unbounded_channel();
 
-    // Resolve SMTP credentials before renewal starts or the pool opens.
+    // Resolve SMTP and avatar bucket credentials before renewal starts or the pool opens.
     let pool = Box::pin(async {
         let (mail, mount) = (&mut config.email_delivery, &config.kv.mount);
         mail.load_smtp_credentials(globals, mount).await?;
+        let identity = &config.public_identity;
+        config.public_identity = Arc::new(identity.load_avatar_credentials(globals, mount).await?);
         openbao::renew::try_renew(globals, shutdown_tx.clone()).await?;
         config
             .database

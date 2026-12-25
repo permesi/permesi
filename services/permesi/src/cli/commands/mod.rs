@@ -448,6 +448,14 @@ fn public_identity_args(command: Command) -> Command {
                 .help("S3 signing region (default: us-east-1)"),
         )
         .arg(
+            Arg::new("avatar-s3-credential-source")
+                .long("avatar-s3-credential-source")
+                .env("PERMESI_AVATAR_S3_CREDENTIAL_SOURCE")
+                .default_value("options")
+                .value_parser(["options", "openbao"])
+                .help("Where the S3 key pair comes from: the two options below, or the KV v2 record avatar-s3 in OpenBao"),
+        )
+        .arg(
             Arg::new("avatar-s3-access-key-id")
                 .long("avatar-s3-access-key-id")
                 .env("PERMESI_AVATAR_S3_ACCESS_KEY_ID")

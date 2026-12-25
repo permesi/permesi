@@ -41,6 +41,20 @@ pub struct S3Config {
     pub timeout: Duration,
 }
 
+impl S3Config {
+    /// Checks every setting except the credentials, which may still have to be loaded.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid endpoint, bucket, region or timeout.
+    pub fn validate_settings(&self) -> Result<()> {
+        parse_and_validate_endpoint(&self.endpoint, self.force_path_style)?;
+        validate_bucket(&self.bucket, self.force_path_style)?;
+        validate_region(&self.region)?;
+        validate_timeout(self.timeout)?;
+        Ok(())
+    }
+}
+
 impl std::fmt::Debug for S3Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("S3Config")
@@ -135,7 +149,7 @@ impl S3AvatarClient {
         let secret_key = config.secret_access_key.expose_secret().trim();
         if access_key.is_empty() || secret_key.is_empty() {
             return Err(anyhow!(
-                "S3 avatar storage requires --avatar-s3-access-key-id and --avatar-s3-secret-access-key"
+                "S3 avatar storage requires an access key ID and a secret access key"
             ));
         }
 

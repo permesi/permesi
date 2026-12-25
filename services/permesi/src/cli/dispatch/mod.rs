@@ -356,7 +356,89 @@ fn http_limits(
     Ok(http)
 }
 
-/// Revalidates public identity URLs, upload limits, and optional S3 object storage settings.
+/// Where uploaded avatars go, decided before OpenBao is reachable.
+enum AvatarStorage {
+    Disabled,
+    Ready(crate::public_identity::s3::S3Config),
+    /// The key pair is read from OpenBao at startup; both secrets are still empty here.
+    AwaitingCredentials(crate::public_identity::s3::S3Config),
+}
+
+/// Revalidates the optional avatar bucket settings and the source of its key pair.
+///
+/// Naming any setting requires the complete set. With OpenBao as the source, a leftover key
+/// option is refused rather than ignored, so it is always clear which pair is in use.
+fn avatar_storage(matches: &clap::ArgMatches) -> Result<AvatarStorage> {
+    let non_empty_arg = |name: &str| -> Option<String> {
+        matches
+            .get_one::<String>(name)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    let endpoint = non_empty_arg("avatar-s3-endpoint");
+    let bucket = non_empty_arg("avatar-s3-bucket");
+    let access_key_id = non_empty_arg("avatar-s3-access-key-id");
+    let secret_access_key = non_empty_arg("avatar-s3-secret-access-key");
+    let from_openbao = match matches
+        .get_one::<String>("avatar-s3-credential-source")
+        .map(String::as_str)
+    {
+        Some("options") => false,
+        Some("openbao") => true,
+        _ => anyhow::bail!("invalid --avatar-s3-credential-source"),
+    };
+
+    let any_key_configured = access_key_id.is_some() || secret_access_key.is_some();
+    if endpoint.is_none() && bucket.is_none() && !any_key_configured && !from_openbao {
+        return Ok(AvatarStorage::Disabled);
+    }
+    let endpoint = endpoint
+        .context("--avatar-s3-endpoint is required when S3 avatar storage is configured")?;
+    let bucket =
+        bucket.context("--avatar-s3-bucket is required when S3 avatar storage is configured")?;
+    let (access_key_id, secret_access_key) = if from_openbao {
+        anyhow::ensure!(
+            !any_key_configured,
+            "--avatar-s3-credential-source=openbao cannot be combined with --avatar-s3-access-key-id or --avatar-s3-secret-access-key"
+        );
+        (String::new(), String::new())
+    } else {
+        (
+            access_key_id.context(
+                "--avatar-s3-access-key-id is required when S3 avatar storage is configured",
+            )?,
+            secret_access_key.context(
+                "--avatar-s3-secret-access-key is required when S3 avatar storage is configured",
+            )?,
+        )
+    };
+    let region = matches
+        .get_one::<String>("avatar-s3-region")
+        .cloned()
+        .context("missing --avatar-s3-region")?;
+    let force_path_style = *matches
+        .get_one::<bool>("avatar-s3-force-path-style")
+        .context("missing --avatar-s3-force-path-style")?;
+    let timeout_secs = *matches
+        .get_one::<u64>("avatar-s3-timeout-seconds")
+        .context("missing --avatar-s3-timeout-seconds")?;
+    let s3 = crate::public_identity::s3_config(
+        endpoint,
+        bucket,
+        region,
+        secrecy::SecretString::from(access_key_id),
+        secrecy::SecretString::from(secret_access_key),
+        force_path_style,
+        std::time::Duration::from_secs(timeout_secs),
+    );
+    Ok(if from_openbao {
+        AvatarStorage::AwaitingCredentials(s3)
+    } else {
+        AvatarStorage::Ready(s3)
+    })
+}
+
+/// Revalidates public identity URLs, upload limits, and the optional avatar origin and bucket.
 ///
 /// Defaults `--public-base-url` to the configured OAuth issuer (which serves `/a/*`,
 /// `/{username}/avatar`, `profile.json`, and `vcard` on split static-frontend deployments),
@@ -383,66 +465,16 @@ fn public_identity_config(
         .get_one::<i64>("username-quarantine-days")
         .context("missing username-quarantine-days")?;
 
-    let non_empty_arg = |name: &str| -> Option<String> {
-        matches
-            .get_one::<String>(name)
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-    };
-    let endpoint = non_empty_arg("avatar-s3-endpoint");
-    let bucket = non_empty_arg("avatar-s3-bucket");
-    let access_key_id = non_empty_arg("avatar-s3-access-key-id");
-    let secret_access_key = non_empty_arg("avatar-s3-secret-access-key");
-
-    let any_s3_configured = endpoint.is_some()
-        || bucket.is_some()
-        || access_key_id.is_some()
-        || secret_access_key.is_some();
-
-    let config = if any_s3_configured {
-        let endpoint = endpoint
-            .context("--avatar-s3-endpoint is required when S3 avatar storage is configured")?;
-        let bucket = bucket
-            .context("--avatar-s3-bucket is required when S3 avatar storage is configured")?;
-        let access_key_id = access_key_id.context(
-            "--avatar-s3-access-key-id is required when S3 avatar storage is configured",
-        )?;
-        let secret_access_key = secret_access_key.context(
-            "--avatar-s3-secret-access-key is required when S3 avatar storage is configured",
-        )?;
-        let region = matches
-            .get_one::<String>("avatar-s3-region")
-            .cloned()
-            .context("missing --avatar-s3-region")?;
-        let force_path_style = *matches
-            .get_one::<bool>("avatar-s3-force-path-style")
-            .context("missing --avatar-s3-force-path-style")?;
-        let timeout_secs = *matches
-            .get_one::<u64>("avatar-s3-timeout-seconds")
-            .context("missing --avatar-s3-timeout-seconds")?;
-        let s3 = crate::public_identity::s3_config(
-            endpoint,
-            bucket,
-            region,
-            secrecy::SecretString::from(access_key_id),
-            secrecy::SecretString::from(secret_access_key),
-            force_path_style,
-            std::time::Duration::from_secs(timeout_secs),
-        );
-        crate::public_identity::PublicIdentityConfig::s3(
-            base_url,
-            auth_opts.frontend_urls.origin(),
-            max_upload,
-            quarantine_days,
-            &s3,
-        )?
-    } else {
-        crate::public_identity::PublicIdentityConfig::disabled(
-            base_url,
-            auth_opts.frontend_urls.origin(),
-            max_upload,
-            quarantine_days,
-        )?
+    let config = crate::public_identity::PublicIdentityConfig::disabled(
+        base_url,
+        auth_opts.frontend_urls.origin(),
+        max_upload,
+        quarantine_days,
+    )?;
+    let config = match avatar_storage(matches)? {
+        AvatarStorage::Disabled => config,
+        AvatarStorage::Ready(s3) => config.with_s3(&s3)?,
+        AvatarStorage::AwaitingCredentials(s3) => config.with_pending_s3(s3)?,
     };
     let avatar_origin =
         matches.get_one::<crate::public_identity::avatar_origin::AvatarOrigin>("avatar-base-url");
@@ -1448,5 +1480,66 @@ mod tests {
                 Ok(())
             },
         )
+    }
+
+    /// OpenBao supplies the key pair later; every other setting is still checked up front.
+    #[test]
+    fn public_identity_dispatch_defers_only_the_avatar_keys_to_openbao() -> Result<()> {
+        let command = smtp_fixture_command().mut_args(|arg| arg.env(None::<&str>));
+        let parse = |extra: &[&str]| {
+            let base = [
+                "permesi",
+                "--dsn",
+                "postgres://localhost/app",
+                "--socket-path",
+                "/tmp/permesi-public-identity.sock",
+                "--openbao-url",
+                "/tmp/permesi-public-identity-agent.sock",
+                "--avatar-s3-credential-source",
+                "openbao",
+            ];
+            let matches = command
+                .clone()
+                .try_get_matches_from(base.into_iter().chain(extra.iter().copied()))?;
+            let Action::Server(args) = handler(&matches)?;
+            anyhow::Ok(args.public_identity)
+        };
+        let bucket = [
+            "--avatar-s3-endpoint",
+            "https://s3.example.com",
+            "--avatar-s3-bucket",
+            "avatars",
+        ];
+
+        // Uploads stay off until the credentials have been read.
+        let identity = parse(&bucket)?;
+        assert!(matches!(
+            *identity.avatar_store,
+            crate::public_identity::AvatarStore::Disabled
+        ));
+        assert!(format!("{identity:?}").contains("credentials_pending: true"));
+
+        assert!(parse(&[]).is_err());
+        assert!(parse(&bucket[..2]).is_err());
+        for extra in [
+            ["--avatar-s3-access-key-id", "ak"],
+            ["--avatar-s3-secret-access-key", "sk"],
+            ["--avatar-s3-region", "not a region"],
+        ] {
+            assert!(
+                parse(&[&bucket[..], &extra[..]].concat()).is_err(),
+                "{extra:?}"
+            );
+        }
+        assert!(
+            parse(&[
+                "--avatar-s3-endpoint",
+                "http://s3.example.com",
+                "--avatar-s3-bucket",
+                "avatars"
+            ])
+            .is_err()
+        );
+        Ok(())
     }
 }

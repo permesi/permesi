@@ -1202,6 +1202,7 @@ role_token genesis
 bao_must 200 GET secret/permesi/data/email-outbox "" "$scratch/permesi.curl"
 bao_must 403 GET secret/permesi/data/email-outbox "" "$scratch/genesis.curl"
 bao_must 403 GET secret/permesi/data/smtp "" "$scratch/genesis.curl"
+bao_must 403 GET secret/permesi/data/avatar-s3 "" "$scratch/genesis.curl"
 pass service_policy_isolation
 
 # --- Old flags, schema, embedded keys -----------------------------------------------------------

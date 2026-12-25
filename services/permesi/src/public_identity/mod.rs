@@ -88,6 +88,8 @@ pub struct PublicIdentityConfig {
     pub username_quarantine_days: i64,
     /// Configured S3-compatible avatar object store (`Disabled` when omitted).
     pub avatar_store: Arc<AvatarStore>,
+    /// Bucket settings still waiting for credentials from OpenBao.
+    pending_s3: Option<s3::S3Config>,
     /// Lifecycle durations for upload staging leases and deletion worker backoff.
     pub timing: AvatarLifecycleTiming,
     /// Dedicated concurrency pool for S3 avatar reads (isolated from uploads and core IAM).
@@ -108,6 +110,7 @@ impl std::fmt::Debug for PublicIdentityConfig {
             .field("avatar_max_upload_bytes", &self.avatar_max_upload_bytes)
             .field("username_quarantine_days", &self.username_quarantine_days)
             .field("storage_backend", &self.avatar_store.backend_name())
+            .field("credentials_pending", &self.pending_s3.is_some())
             .field("timing", &self.timing)
             .field(
                 "avatar_s3_read_permits_available",
@@ -149,6 +152,7 @@ impl PublicIdentityConfig {
             avatar_max_upload_bytes,
             username_quarantine_days,
             avatar_store: Arc::new(AvatarStore::Disabled),
+            pending_s3: None,
             timing: AvatarLifecycleTiming::default(),
             avatar_s3_read_permits: Arc::new(tokio::sync::Semaphore::new(
                 DEFAULT_AVATAR_S3_READ_CONCURRENCY,
@@ -171,9 +175,20 @@ impl PublicIdentityConfig {
         username_quarantine_days: i64,
         s3_config: &s3::S3Config,
     ) -> Result<Self> {
-        let base = normalize_public_base_url(public_base_url)?;
-        let profile_origin = normalize_public_base_url(profile_origin)?;
-        validate_limits(avatar_max_upload_bytes, username_quarantine_days)?;
+        Self::disabled(
+            public_base_url,
+            profile_origin,
+            avatar_max_upload_bytes,
+            username_quarantine_days,
+        )?
+        .with_s3(s3_config)
+    }
+
+    /// Enables avatar uploads on this configuration's object store.
+    ///
+    /// # Errors
+    /// Returns an error if a bucket setting or credential is invalid.
+    pub fn with_s3(mut self, s3_config: &s3::S3Config) -> Result<Self> {
         let client = s3::S3AvatarClient::new(s3_config)?;
         let req_timeout = client.request_timeout();
         let upload_deadline = req_timeout.saturating_mul(2).clamp(
@@ -186,27 +201,45 @@ impl PublicIdentityConfig {
             .saturating_mul(AVATAR_CLEANUP_BATCH_LIMIT)
             .saturating_add(std::time::Duration::from_secs(30))
             .max(std::time::Duration::from_secs(180));
-        let timing = AvatarLifecycleTiming {
+        self.timing = AvatarLifecycleTiming {
             cleanup_claim_ttl,
             upload_deadline,
             ..AvatarLifecycleTiming::default()
         };
-        Ok(Self {
-            public_base_url: base,
-            profile_origin,
-            avatar_origin: None,
-            avatar_max_upload_bytes,
-            username_quarantine_days,
-            avatar_store: Arc::new(AvatarStore::S3(Box::new(client))),
-            timing,
-            avatar_s3_read_permits: Arc::new(tokio::sync::Semaphore::new(
-                DEFAULT_AVATAR_S3_READ_CONCURRENCY,
-            )),
-            avatar_s3_upload_permits: Arc::new(tokio::sync::Semaphore::new(
-                DEFAULT_AVATAR_S3_UPLOAD_CONCURRENCY,
-            )),
-            bucket_versioning_blocked: Arc::new(AtomicBool::new(false)),
-        })
+        self.avatar_store = Arc::new(AvatarStore::S3(Box::new(client)));
+        self.pending_s3 = None;
+        Ok(self)
+    }
+
+    /// Records a bucket whose credentials come from OpenBao at startup.
+    ///
+    /// Storage stays disabled until [`Self::load_avatar_credentials`] succeeds.
+    ///
+    /// # Errors
+    /// Returns an error if any other bucket setting is invalid.
+    pub fn with_pending_s3(mut self, s3_config: s3::S3Config) -> Result<Self> {
+        s3_config.validate_settings()?;
+        self.pending_s3 = Some(s3_config);
+        Ok(self)
+    }
+
+    /// Reads the bucket credentials from OpenBao when the configuration asks for them.
+    ///
+    /// Runs once before serving. A missing or malformed record is an error, so a deployment
+    /// that expects uploads never starts without them.
+    pub(crate) async fn load_avatar_credentials(
+        &self,
+        globals: &crate::cli::globals::GlobalArgs,
+        kv_mount: &str,
+    ) -> Result<Self> {
+        let Some(mut s3_config) = self.pending_s3.clone() else {
+            return Ok(self.clone());
+        };
+        let [access_key_id, secret_access_key] =
+            crate::openbao::kv::read_avatar_s3_credentials(globals, kv_mount).await?;
+        s3_config.access_key_id = access_key_id;
+        s3_config.secret_access_key = secret_access_key;
+        self.clone().with_s3(&s3_config)
     }
 
     /// Serves public avatars only from a dedicated origin.
@@ -283,6 +316,7 @@ impl PublicIdentityConfig {
             avatar_max_upload_bytes: DEFAULT_AVATAR_MAX_UPLOAD_BYTES,
             username_quarantine_days: DEFAULT_USERNAME_QUARANTINE_DAYS,
             avatar_store: Arc::new(AvatarStore::Disabled),
+            pending_s3: None,
             timing: AvatarLifecycleTiming::default(),
             avatar_s3_read_permits: Arc::new(tokio::sync::Semaphore::new(
                 DEFAULT_AVATAR_S3_READ_CONCURRENCY,
