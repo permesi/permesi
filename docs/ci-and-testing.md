@@ -151,3 +151,25 @@ Interpretation notes:
 - Runner names identify execution slots, not necessarily distinct physical hosts, so they cannot by themselves justify increasing fixture concurrency.
 - Parallel job durations cannot be summed to represent workflow wall time.
 - Compare the explicit `--no-run --timings` compilation steps and test-execution steps separately; single-run observations are not controlled hardware benchmarks.
+
+## Slowest CI Groups
+
+Measured in December 2026 from the 12 most recent successful `Test & Build` runs (`51437078912` to `51811993349`). A run takes a median of 27.5 minutes, and `CI OK` reports after 26.9.
+
+| Job | Runner | Median | Longest | Slowest step |
+| --- | --- | --- | --- | --- |
+| Coverage | hosted | 24.3 min | 26.2 min | `cargo llvm-cov`, 21.0 min |
+| Integration Tests | self-hosted | 16.3 min | 18.0 min | integration suites, 8.8 min; mail qualification, 6.1 min |
+| Unit Tests (Permesi) | self-hosted | 14.7 min | 16.1 min | all-features run, 8.7 min; default run, 3.0 min |
+| Containment, shared profile | see workflow | 13.9 min | 16.0 min | containment profile, 13.8 min |
+| Mail browser | hosted | 8.7 min | 14.5 min | frontend build, 3.1 min |
+
+Coverage decides how long a run takes: it ends about eight minutes after the next slowest test job. Waiting for a runner is minor; the longest median wait among these jobs is 2.5 minutes, for Integration Tests.
+
+Of the 60 most recent runs, 36 succeeded, 15 were cancelled and 8 failed. Five runs succeeded only after being run again. On their first attempt, two had failed in `cargo llvm-cov`, two while installing the browser, and one in the unit tests of the other workspace components. A rerun that succeeds points to flakiness but does not prove its cause.
+
+Priorities, in order:
+
+1. Shorten Coverage. It is the only job whose duration changes the total, and it repeats tests that the unit and integration jobs already run. Separate its compile time from its test time first, then compare a self-hosted runner with splitting the job.
+2. Make the browser installation reliable. It caused two of the five reruns.
+3. Leave the unit and integration jobs alone until Coverage takes less than about 17 minutes; until then, faster tests there do not finish a run sooner.
