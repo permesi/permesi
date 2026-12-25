@@ -86,15 +86,15 @@ When an avatar is private, deleted, or nonexistent, `?d=` controls the response 
 
 An elevated platform operator can stop every user image at once with the **User images** card on the admin overview, or with `PUT /v1/auth/admin/user-images` and `{"enabled": false}`. `GET` on the same path reads the state. Use it when abusive images appear and the accounts behind them are not yet known.
 
-While the switch is off, on every replica and from the next request:
+While the switch is off, every replica applies this from the next request that reaches Permesi:
 
-- The public avatar routes answer as if no image existed: the default picture, or `404` with `d=404`. A conditional request for a cached PNG is not answered with `304`.
+- The public avatar routes answer as if no image existed: the default picture, or `404` with `d=404`, both marked `no-store`. A conditional request for a cached PNG is not answered with `304`.
 - The owner preview and uploads answer `503` with the code `user_images_disabled`. An upload already in progress cannot commit once the change has succeeded.
 - `GET /v1/me/public-profile` reports `user_images: "off"`, and the settings page hides the upload control. Removing an avatar still works.
 
-Nothing is deleted, so the same images return when the switch is turned on. The cache limits above still apply: purge a shared cache if copies must disappear within its 6 minutes. If Permesi cannot read the switch, it refuses the request instead of serving the image.
+Nothing is deleted, so the same images return when the switch is turned on. Images that browsers and shared caches stored before the change stay visible until they expire, at most 6 minutes at compliant caches; purge a shared cache to remove its copies sooner. If Permesi cannot read the switch, it refuses the request instead of serving the image.
 
-Every change is one row in the append-only table `user_image_switch_events` with the operator and the time, and the newest row is the current state. No row means on. The table is part of `db/sql/02_permesi.sql`; reapply that file before upgrading an existing database, because Permesi checks for the table at startup.
+Every change is one row in the append-only table `user_image_switch_events` with the operator and the time, and the newest row is the current state. No row means on. The table is part of `db/sql/02_permesi.sql`; reapply that file before upgrading an existing database, because Permesi checks at startup that it can read the switch. Upgrade every replica before relying on it: an older one ignores it.
 
 ## Public Profile Page & Machine-Readable API
 

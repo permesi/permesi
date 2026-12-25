@@ -952,6 +952,17 @@ async fn transition_username(
     Ok(UsernameTransition::Ok)
 }
 
+/// Refuses to start when the connected role cannot read the user image switch: every image
+/// and upload depends on it, and a table check alone misses a lost function or grant.
+async fn verify_image_switch(pool: &PgPool) -> anyhow::Result<()> {
+    switch::user_images_enabled(pool).await.map_err(|err| {
+        anyhow::anyhow!(
+            "Cannot read the user image switch: {err}. Reapply db/sql/02_permesi.sql as openbao_permesi before starting permesi."
+        )
+    })?;
+    Ok(())
+}
+
 /// Verifies at startup that the clean-slate S3-only public identity schema is present,
 /// no legacy PostgreSQL blob tables/columns remain, and the connected runtime role holds
 /// the required privileges.
@@ -1020,6 +1031,7 @@ pub(crate) async fn verify_schema(pool: &PgPool) -> anyhow::Result<()> {
             missing_grants.join(", ")
         );
     }
+    verify_image_switch(pool).await?;
     let trigger_enabled: bool = sqlx::query_scalar(
         "SELECT EXISTS (
             SELECT 1 FROM pg_catalog.pg_trigger
@@ -1171,7 +1183,7 @@ fn db_error_response_for_sqlstate(
     operation: &str,
 ) -> Response {
     if let Some(code) = sqlstate
-        && matches!(code, "42P01" | "42703" | "42501")
+        && matches!(code, "42P01" | "42703" | "42883" | "42501")
     {
         error!(
             sqlstate = %code,

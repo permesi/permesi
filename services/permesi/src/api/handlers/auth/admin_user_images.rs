@@ -118,6 +118,9 @@ async fn change(
         auth.config().opaque_exchange_timeout_ms(),
     )
     .await?;
+    switch::lock(guard.connection())
+        .await
+        .map_err(|err| unavailable("lock the user image switch")(&err))?;
     match admin_elevation::authorize(guard.connection(), &session_hash)
         .await
         .map_err(|err| unavailable("look up operator elevation")(&err))?

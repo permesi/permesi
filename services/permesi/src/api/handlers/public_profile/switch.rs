@@ -27,7 +27,7 @@ pub(crate) async fn user_images_enabled<'e>(db: impl PgExecutor<'e>) -> Result<b
 
 /// Reads the switch for an upload about to commit and keeps it from changing until this
 /// transaction ends, so no upload can commit after an operator's "off" has succeeded.
-pub(super) async fn enabled_until_commit(tx: &mut PgConnection) -> Result<bool, sqlx::Error> {
+pub(crate) async fn enabled_until_commit(tx: &mut PgConnection) -> Result<bool, sqlx::Error> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(SWITCH_LOCK_ID)
         .execute(&mut *tx)
@@ -35,25 +35,31 @@ pub(super) async fn enabled_until_commit(tx: &mut PgConnection) -> Result<bool, 
     user_images_enabled(&mut *tx).await
 }
 
+/// Waits for upload commits in progress and holds the switch for this transaction. Taken
+/// before the caller verifies the operator, so no authority can expire during the wait.
+pub(crate) async fn lock(tx: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(SWITCH_LOCK_ID)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
 /// Appends the event that turns user images on or off. Repeating the current state writes
-/// nothing. Authorizes nothing: the caller must have verified the operator's elevation on
-/// this same transaction.
+/// nothing. Authorizes nothing: the caller must hold [`lock`] and then have verified the
+/// operator's elevation on this same transaction.
 pub(crate) async fn set_user_images(
     tx: &mut PgConnection,
     actor: Uuid,
     enabled: bool,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(SWITCH_LOCK_ID)
-        .execute(&mut *tx)
-        .await?;
     sqlx::query(
         "INSERT INTO user_image_switch_events (actor_id, enabled)
          SELECT $1, $2 WHERE user_images_enabled() IS DISTINCT FROM $2",
     )
     .bind(actor)
     .bind(enabled)
-    .execute(&mut *tx)
+    .execute(tx)
     .await?;
     Ok(())
 }

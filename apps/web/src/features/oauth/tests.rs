@@ -1034,6 +1034,7 @@ fn public_identity_response_dtos_match_openapi() -> Result<(), Box<dyn std::erro
             "website": "public",
             "links": "public"
         },
+        "user_images": "off",
         "profile_version": 2,
         "username_quarantine_days": 90,
         "username_changed_at": "2026-10-05T07:04:00Z",
@@ -1051,6 +1052,7 @@ fn public_identity_response_dtos_match_openapi() -> Result<(), Box<dyn std::erro
     assert_eq!(me_public.username.as_deref(), Some("alice"));
     assert!(me_public.visibility.display_name.is_public());
     assert!(!me_public.visibility.bio.is_public());
+    assert_eq!(me_public.user_images, crate::me_types::UserImagesState::Off);
 
     let public_json = json!({
         "version": "1",

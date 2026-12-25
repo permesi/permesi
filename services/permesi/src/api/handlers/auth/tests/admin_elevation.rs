@@ -183,7 +183,7 @@ pub(super) async fn logout(router: &Router, cookie: &str) -> Result<StatusCode> 
 
 /// Polls `ready` until it holds, so a test acts on an observed state and not on a guess
 /// about how long another task needs to reach it.
-async fn eventually<F, Fut>(what: &str, mut ready: F) -> Result<()>
+pub(super) async fn eventually<F, Fut>(what: &str, mut ready: F) -> Result<()>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<bool>>,
@@ -199,7 +199,7 @@ where
 
 /// Whether a backend is blocked on a lock held by backend `blocker`, as the elevation
 /// is while that lifecycle transaction holds the account.
-async fn waits_for(pool: &PgPool, blocker: i32) -> Result<bool> {
+pub(super) async fn waits_for(pool: &PgPool, blocker: i32) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pg_stat_activity a
                        WHERE a.wait_event_type='Lock' AND pg_blocking_pids(a.pid) @> ARRAY[$1])",

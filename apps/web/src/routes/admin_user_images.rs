@@ -6,49 +6,57 @@ use crate::{
     components::{
         Alert, AlertKind, Icon, IconName, StatusBadge, StatusTone, icon_size, ui::Dialog,
     },
-    features::auth::{client, state::use_auth, types::UserImagesSwitch},
+    features::auth::{
+        client,
+        state::use_auth,
+        types::{AdminElevateResponse, UserImagesSwitch},
+    },
     routes::oauth::common::{DESTRUCTIVE, SECONDARY},
 };
 use leptos::prelude::*;
 
 /// Shows whether user images are on and lets an elevated operator change it. Turning them
-/// off asks first; an unreadable state is reported and never shown as on.
+/// off asks first; an unreadable state is reported and never shown as on. The state is
+/// read again whenever `refresh` changes.
 #[component]
-pub(super) fn UserImagesCard() -> impl IntoView {
+pub(super) fn UserImagesCard(refresh: RwSignal<u32>) -> impl IntoView {
     let auth = use_auth();
     let confirm_open = RwSignal::new(false);
     let error = RwSignal::new(String::new());
-    let refused = move |err: &AppError| {
+    // Drops the elevation the refused request was sent with, never a newer one.
+    let refused = move |err: &AppError, used: Option<&AdminElevateResponse>| {
         if let AppError::Http {
             status: status @ (401 | 403),
             ..
         } = err
         {
-            auth.forget_rejected_elevation(auth.admin_elevation.get_untracked().as_ref());
+            auth.forget_rejected_elevation(used);
             if *status == 401 {
                 auth.reconcile_session_after_refusal();
             }
         }
     };
     let state = LocalResource::new(move || {
-        auth.admin_elevation.track();
+        refresh.track();
+        let used = auth.admin_elevation.get();
         async move {
             let answer = client::admin_user_images().await;
             if let Err(err) = &answer {
-                refused(err);
+                refused(err, used.as_ref());
             }
             answer
         }
     });
-    let change = Action::new_local(|enabled: &bool| {
+    let change = Action::new_local(move |enabled: &bool| {
         let request = UserImagesSwitch { enabled: *enabled };
-        async move { client::admin_set_user_images(&request).await }
+        let used = auth.admin_elevation.get_untracked();
+        async move { (client::admin_set_user_images(&request).await, used) }
     });
     Effect::new(move |_| {
-        if let Some(result) = change.value().get() {
+        if let Some((result, used)) = change.value().get() {
             confirm_open.set(false);
             if let Err(err) = result {
-                refused(&err);
+                refused(&err, used.as_ref());
                 error.set(err.friendly_message(
                     "The change could not be confirmed. Check the state shown here.",
                 ));

@@ -1,10 +1,10 @@
 //! Authorization and audit of the platform-wide user image switch, on the real routes.
 
 use super::{
-    admin_elevation::{Fixture, elevate, logout, operator, send, user},
+    admin_elevation::{Fixture, elevate, eventually, logout, operator, send, user, waits_for},
     *,
 };
-use crate::api::handlers::auth::storage;
+use crate::api::handlers::{auth::storage, public_profile::switch};
 use serde_json::Value;
 
 const SWITCH: &str = "/v1/auth/admin/user-images";
@@ -129,5 +129,42 @@ async fn user_image_switch_refuses_when_its_state_cannot_be_read() -> Result<()>
             .0,
         StatusCode::SERVICE_UNAVAILABLE
     );
+    Ok(())
+}
+
+/// The change waits for uploads that are committing. An elevation that runs out during
+/// that wait must not authorize it.
+#[tokio::test]
+async fn user_image_switch_checks_the_elevation_after_waiting_for_uploads() -> Result<()> {
+    let f = Fixture::new().await?;
+    f.openbao_token(3600, Duration::ZERO).await;
+    let pool = &f.db.pool;
+    let router = f.replica(3600)?;
+    let (_, cookie) = operator(pool).await?;
+    assert_eq!(elevate(&router, &cookie).await?.0, StatusCode::OK);
+
+    let mut upload = pool.begin().await?;
+    assert!(switch::enabled_until_commit(&mut upload).await?);
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *upload)
+        .await?;
+    let change = tokio::spawn({
+        let (router, cookie) = (router.clone(), cookie.clone());
+        async move { put(&router, Some(&cookie), json!({"enabled": false})).await }
+    });
+    eventually("the change waits for the upload", || {
+        waits_for(pool, blocker)
+    })
+    .await?;
+    sqlx::query(
+        "UPDATE platform_operator_elevations
+         SET created_at=clock_timestamp()-INTERVAL '2 minutes',
+             expires_at=clock_timestamp()-INTERVAL '1 minute'",
+    )
+    .execute(pool)
+    .await?;
+    upload.commit().await?;
+    assert_eq!(change.await??.0, StatusCode::FORBIDDEN);
+    assert_eq!(events(pool).await?, [] as [(Uuid, bool); 0]);
     Ok(())
 }

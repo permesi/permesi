@@ -185,6 +185,7 @@ pub async fn get_public_profile_vcard_by_id(
         (status = 200, description = "Published PNG avatar or deterministic SVG fallback."),
         (status = 304, description = "Not modified."),
         (status = 404, description = "No public avatar (only when d=404)."),
+        (status = 503, description = "The image or its state cannot be read right now."),
     ),
     tag = "public-identity"
 )]
@@ -226,6 +227,7 @@ pub async fn get_avatar_by_username(
         (status = 200, description = "Published PNG avatar or deterministic SVG fallback."),
         (status = 304, description = "Not modified."),
         (status = 404, description = "No public avatar (only when d=404)."),
+        (status = 503, description = "The image or its state cannot be read right now."),
     ),
     tag = "public-identity"
 )]
@@ -252,6 +254,7 @@ pub async fn get_avatar_by_public_id(
         (status = 200, description = "Published PNG avatar or deterministic SVG fallback."),
         (status = 304, description = "Not modified."),
         (status = 404, description = "No public avatar (only when d=404)."),
+        (status = 503, description = "The image or its state cannot be read right now."),
     ),
     tag = "public-identity"
 )]
@@ -370,7 +373,11 @@ async fn serve_public_avatar(
 
     let record = match load_public_avatar_record(pool, lookup, size).await {
         Ok(Some(record)) => record,
-        Ok(None) => return fallback_avatar_response(seed, fallback, size, headers, false),
+        Ok(None) => {
+            // While the switch is off, a cached fallback would outlive turning it on.
+            let no_store = !matches!(super::switch::user_images_enabled(pool).await, Ok(true));
+            return fallback_avatar_response(seed, fallback, size, headers, no_store);
+        }
         Err(err) => {
             error!("Failed to lookup public avatar metadata: {err}");
             return transient_avatar_unavailable();

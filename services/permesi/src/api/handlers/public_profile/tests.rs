@@ -253,7 +253,7 @@ async fn get_status(app: &Router, uri: &str) -> Result<StatusCode> {
 
 #[tokio::test]
 async fn db_error_response_maps_schema_and_grant_sqlstates_to_503() -> Result<()> {
-    for code in ["42P01", "42703", "42501"] {
+    for code in ["42P01", "42703", "42883", "42501"] {
         let res = db_error_response_for_sqlstate(
             Some(code),
             &"relation \"user_public_profiles\" does not exist",
@@ -736,6 +736,7 @@ async fn assert_initial_upload_and_publish(
 
 async fn switch_images(pool: &PgPool, actor: Uuid, enabled: bool) -> Result<()> {
     let mut tx = pool.begin().await?;
+    switch::lock(&mut tx).await?;
     switch::set_user_images(&mut tx, actor, enabled).await?;
     tx.commit().await?;
     Ok(())
@@ -784,8 +785,15 @@ async fn assert_switch_stops_and_restores_images(
             response.headers().get(header::CONTENT_TYPE),
             Some(&HeaderValue::from_static("image/svg+xml; charset=utf-8"))
         );
-        let missing = fetch(format!("{uri}?s=128&d=404")).await?.status();
-        assert_eq!(missing, StatusCode::NOT_FOUND);
+        let missing = fetch(format!("{uri}?s=128&d=404")).await?;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        // Neither answer may be cached, or it would outlive turning images on again.
+        for answer in [&response, &missing] {
+            assert_eq!(
+                answer.headers().get(header::CACHE_CONTROL),
+                Some(&HeaderValue::from_static("no-store"))
+            );
+        }
     }
     assert_eq!(
         fetch("/v1/me/avatar".to_owned()).await?.status(),
@@ -1245,6 +1253,18 @@ async fn assert_startup_schema_checks(
             .contains("SELECT ON user_public_profiles")
     );
     restricted_pool.close().await;
+
+    sqlx::query("ALTER FUNCTION user_images_enabled() RENAME TO user_images_lost")
+        .execute(pool)
+        .await?;
+    let switch_err = verify_schema(pool)
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("verify_schema must reject an unreadable switch"))?;
+    assert!(switch_err.to_string().contains("user image switch"));
+    sqlx::query("ALTER FUNCTION user_images_lost() RENAME TO user_images_enabled")
+        .execute(pool)
+        .await?;
 
     sqlx::query("CREATE TABLE user_avatar_blobs (id INT)")
         .execute(pool)

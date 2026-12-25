@@ -207,6 +207,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The image or its state cannot be read right now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         }
       }
@@ -258,6 +268,16 @@
           },
           "404": {
             "description": "No public avatar (only when d=404).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The image or its state cannot be read right now.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9804,6 +9824,16 @@
           },
           "404": {
             "description": "No public avatar (only when d=404).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The image or its state cannot be read right now.",
             "content": {
               "application/json": {
                 "schema": {

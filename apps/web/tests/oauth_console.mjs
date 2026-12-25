@@ -1082,7 +1082,7 @@ try {
   publicProfile=before;
   await goto('/console/admin/claim');await stepUp();userImagesStatus=503;await click('Admin Overview');await wait(cardText('Unavailable'));
   assert.equal(await evaluate(`${card}.querySelectorAll('button[class*="border-gray-300"]').length&&[...${card}.querySelectorAll('button')].some(e=>e.textContent.includes('user images')&&e.getClientRects().length)`),false,'No control without a known state');
-  userImagesStatus=200;
+  userImagesStatus=200;await click('Refresh system status');await wait(cardText('Turn off user images'));
  }
  // Chromium asks on unload only after real input, so these edits use the keyboard.
  const typeEdit=async()=>{await evaluate("document.querySelector('#profile-display-name').focus()");for(const type of ['keyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key:'x',code:'KeyX',text:type==='keyDown'?'x':undefined,windowsVirtualKeyCode:88});};

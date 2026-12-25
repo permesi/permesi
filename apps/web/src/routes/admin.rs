@@ -13,6 +13,7 @@ use leptos_router::components::A;
 #[component]
 pub fn AdminPage() -> impl IntoView {
     let auth = use_auth();
+    let refresh = RwSignal::new(0_u32);
 
     let infra = LocalResource::new(move || {
         // Tracked so the status reloads when the session is elevated again.
@@ -48,7 +49,7 @@ pub fn AdminPage() -> impl IntoView {
                     </p>
                 </div>
                 <button
-                    on:click=move |_| infra.refetch()
+                    on:click=move |_| { infra.refetch(); refresh.update(|count| *count = count.wrapping_add(1)); }
                     class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-600 hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800"
                     aria-label="Refresh system status"
                     title="Refresh system status"
@@ -69,7 +70,7 @@ pub fn AdminPage() -> impl IntoView {
                 }}
             </Suspense>
 
-            <super::admin_user_images::UserImagesCard />
+            <super::admin_user_images::UserImagesCard refresh />
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mt-8">
                 <A href={paths::USERS} {..} class="cursor-pointer min-w-0 p-6 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 hover:border-gray-400 dark:hover:border-gray-500 focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors">
