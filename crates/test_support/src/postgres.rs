@@ -587,7 +587,9 @@ mod tests {
                 .is_err()
         );
         drop(held.pop());
-        let acquired = timeout(Duration::from_secs(1), waiting).await???;
+        // The slots are shared with every fixture in this process, and fixtures queued earlier
+        // start their containers first.
+        let acquired = timeout(Duration::from_mins(1), waiting).await???;
         drop(acquired);
         Ok(())
     }
