@@ -4,9 +4,14 @@ use super::handlers::{
 };
 use super::state::AppState;
 use axum::extract::DefaultBodyLimit;
-use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::openapi::security::{
+    ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityRequirement, SecurityScheme,
+};
 use utoipa::openapi::{Contact, InfoBuilder, License, OpenApiBuilder, Tag};
 use utoipa_axum::{router::OpenApiRouter, routes};
+
+/// Name of the session cookie scheme in the generated document.
+const SESSION_SCHEME: &str = "session_cookie";
 
 #[must_use]
 pub fn openapi() -> utoipa::openapi::OpenApi {
@@ -103,6 +108,7 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
 
     router.get_openapi_mut().tags = Some(openapi_tags());
     register_access_token_scheme(&mut router);
+    document_session_cookie(router.get_openapi_mut());
     router
 }
 
@@ -203,6 +209,64 @@ fn register_access_token_scheme(router: &mut OpenApiRouter<AppState>) {
                     .build(),
             ),
         );
+}
+
+/// `/v1` operations that work without a session. Everything else under `/v1` needs one.
+const SESSION_FREE: [&str; 13] = [
+    "/v1/auth/opaque/signup/start",
+    "/v1/auth/opaque/signup/finish",
+    "/v1/auth/opaque/login/start",
+    "/v1/auth/opaque/login/finish",
+    "/v1/auth/opaque/password-reset/request",
+    "/v1/auth/opaque/password-reset/start",
+    "/v1/auth/opaque/password-reset/finish",
+    "/v1/auth/passkey/login/start",
+    "/v1/auth/passkey/login/finish",
+    "/v1/auth/verify-email",
+    "/v1/auth/resend-verification",
+    // These accept the cookie but also answer without it.
+    "/v1/auth/session",
+    "/v1/auth/logout",
+];
+
+/// Documents the browser session cookie on every operation that requires it, including the
+/// limited MFA sessions, which use the same cookie. A new `/v1` route counts as
+/// session-authenticated unless it is listed in [`SESSION_FREE`]. This describes the
+/// handlers' checks and authorizes nothing.
+fn document_session_cookie(openapi: &mut utoipa::openapi::OpenApi) {
+    openapi
+        .components
+        .get_or_insert_with(Default::default)
+        .add_security_scheme(
+            SESSION_SCHEME,
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                auth::session::SESSION_COOKIE_NAME,
+                "Browser session set by sign-in. HttpOnly, so scripts cannot read it.",
+            ))),
+        );
+    for (path, item) in &mut openapi.paths.paths {
+        // Consent answers 400, not 401, without the session that opened the request.
+        let session = path.starts_with("/v1/") && !SESSION_FREE.contains(&path.as_str())
+            || path == "/authorize/consent";
+        if !session {
+            continue;
+        }
+        for operation in [
+            &mut item.get,
+            &mut item.post,
+            &mut item.put,
+            &mut item.patch,
+            &mut item.delete,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            operation.security = Some(vec![SecurityRequirement::new(
+                SESSION_SCHEME,
+                Vec::<String>::new(),
+            )]);
+        }
+    }
 }
 
 /// Registers credential management and the implemented code/token protocol routes.
@@ -341,6 +405,80 @@ mod tests {
         http::{Request, StatusCode},
     };
     use tower::ServiceExt;
+
+    /// Generated clients name their functions after the operation ID.
+    #[test]
+    fn operation_ids_are_unique() -> Result<()> {
+        let document = serde_json::to_value(openapi())?;
+        let mut seen = std::collections::HashSet::new();
+        for (path, item) in document
+            .get("paths")
+            .and_then(serde_json::Value::as_object)
+            .context("OpenAPI paths")?
+        {
+            for operation in item.as_object().context("path item")?.values() {
+                let id = operation
+                    .get("operationId")
+                    .and_then(serde_json::Value::as_str)
+                    .context("operation ID")?;
+                assert!(seen.insert(id.to_owned()), "{path} reuses {id}");
+            }
+        }
+        Ok(())
+    }
+
+    /// The documented requirement matches the served router: without a cookie, operations
+    /// that need no other valid input answer 401 exactly when the cookie is documented.
+    #[tokio::test]
+    async fn session_cookie_is_documented_where_the_server_requires_it() -> Result<()> {
+        let document = serde_json::to_value(openapi())?;
+        assert_eq!(
+            document.pointer("/components/securitySchemes/session_cookie/name"),
+            Some(&serde_json::json!("permesi_session"))
+        );
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://127.0.0.1:1/permesi")?;
+        let app =
+            crate::api::build_router(&AppState::for_tests(pool)?, crate::api::test_http_limits()?)?;
+        let mut required = 0;
+        for (path, item) in document
+            .get("paths")
+            .and_then(serde_json::Value::as_object)
+            .context("OpenAPI paths")?
+        {
+            for (method, operation) in item.as_object().context("path item")? {
+                let documented = operation.pointer("/security/0/session_cookie").is_some();
+                // A body is validated before the session, so those would answer 400 or 415.
+                if !path.starts_with("/v1/") || operation.get("requestBody").is_some() {
+                    continue;
+                }
+                let target = path
+                    .split('/')
+                    .map(|part| match part {
+                        "{org_slug}" | "{project_slug}" | "{env_slug}" => "sample",
+                        part if part.starts_with('{') => "6f1c2b7e-0a4d-4c55-9a53-1f2f3c4d5e6f",
+                        part => part,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/")
+                    .replace("username-available", "username-available?username=sample");
+                let request = Request::builder()
+                    .method(method.to_uppercase().as_str())
+                    .uri(target)
+                    .body(Body::empty())?;
+                let status = app.clone().oneshot(request).await?.status();
+                assert_eq!(
+                    status == StatusCode::UNAUTHORIZED,
+                    documented,
+                    "{method} {path} answered {status}"
+                );
+                required += usize::from(documented);
+            }
+        }
+        assert!(required > 30, "only {required} operations were checked");
+        Ok(())
+    }
 
     /// New inspection operations must not shadow identifiers used by existing generated clients.
     #[test]

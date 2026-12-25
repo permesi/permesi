@@ -537,7 +537,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/authorize/resume": {
@@ -1123,7 +1128,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/admin/orgs/{org_slug}": {
@@ -1204,7 +1214,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/admin/orgs/{org_slug}/projects": {
@@ -1294,7 +1309,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/admin/orgs/{org_slug}/projects/{project_slug}": {
@@ -1384,7 +1404,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/admin/orgs/{org_slug}/projects/{project_slug}/envs": {
@@ -1483,7 +1508,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/admin/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}": {
@@ -1582,7 +1612,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/admin/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps": {
@@ -1690,7 +1725,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/admin/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}": {
@@ -1798,7 +1838,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/auth/admin/bootstrap": {
@@ -1878,7 +1923,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/auth/admin/elevate": {
@@ -1978,7 +2028,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/auth/admin/infra": {
@@ -2028,7 +2083,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/auth/admin/status": {
@@ -2058,7 +2118,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/auth/logout": {
@@ -2145,7 +2210,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/auth/mfa/totp/enroll/finish": {
@@ -2216,7 +2286,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/auth/mfa/totp/enroll/start": {
@@ -2267,7 +2342,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/auth/mfa/totp/verify": {
@@ -2331,7 +2411,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/auth/mfa/webauthn/authenticate/finish": {
@@ -2405,7 +2490,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/auth/mfa/webauthn/authenticate/start": {
@@ -2466,7 +2556,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/auth/mfa/webauthn/register/finish": {
@@ -2476,7 +2571,7 @@
         ],
         "summary": "Finishes the registration of a new `WebAuthn` security key.",
         "description": "Side Effects:\n- Enables MFA (`MfaState::Enabled`) for the user if not already enabled.\n- Logs an audit event.",
-        "operationId": "register_finish",
+        "operationId": "mfa_webauthn_register_finish",
         "requestBody": {
           "content": {
             "application/json": {
@@ -2531,7 +2626,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/auth/mfa/webauthn/register/start": {
@@ -2582,7 +2682,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/auth/opaque/login/finish": {
@@ -3023,7 +3128,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/auth/opaque/password/start": {
@@ -3105,7 +3215,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/auth/opaque/reauth/finish": {
@@ -3170,7 +3285,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/auth/opaque/reauth/start": {
@@ -3252,7 +3372,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/auth/opaque/signup/finish": {
@@ -3756,7 +3881,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "patch": {
         "tags": [
@@ -3804,7 +3934,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/me/avatar": {
@@ -3848,7 +3983,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "put": {
         "tags": [
@@ -3932,7 +4072,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "delete": {
         "tags": [
@@ -3965,7 +4110,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/me/mfa/recovery-codes": {
@@ -4016,7 +4166,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/me/mfa/security-keys": {
@@ -4049,7 +4204,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/me/mfa/totp": {
@@ -4083,7 +4243,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/me/mfa/webauthn/{credential_id}": {
@@ -4149,7 +4314,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/me/oauth/grants": {
@@ -4211,7 +4381,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/me/oauth/grants/{grant_id}": {
@@ -4276,7 +4451,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/me/public-profile": {
@@ -4318,7 +4498,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "put": {
         "tags": [
@@ -4397,7 +4582,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/me/public-profile/username-available": {
@@ -4449,7 +4639,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/me/sessions": {
@@ -4482,7 +4677,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/me/sessions/{sid}": {
@@ -4536,7 +4736,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/me/webauthn/credentials": {
@@ -4578,7 +4783,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/me/webauthn/credentials/{credential_id}": {
@@ -4652,7 +4862,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/me/webauthn/register/finish": {
@@ -4745,7 +4960,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/me/webauthn/register/options": {
@@ -4818,7 +5038,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs": {
@@ -4852,7 +5077,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -4922,7 +5152,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org_slug}": {
@@ -4974,7 +5209,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "delete": {
         "tags": [
@@ -5061,7 +5301,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "patch": {
         "tags": [
@@ -5152,7 +5397,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org_slug}/capabilities": {
@@ -5214,7 +5464,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org_slug}/projects": {
@@ -5269,7 +5524,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -5360,7 +5620,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}": {
@@ -5435,7 +5700,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}/envs": {
@@ -5499,7 +5769,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -5599,7 +5874,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}": {
@@ -5683,7 +5963,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps": {
@@ -5756,7 +6041,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -5865,7 +6155,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}": {
@@ -5968,7 +6263,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}/oauth/clients": {
@@ -6070,7 +6370,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -6207,7 +6512,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}/oauth/clients/{client_id}": {
@@ -6315,7 +6625,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "delete": {
         "tags": [
@@ -6424,7 +6739,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "patch": {
         "tags": [
@@ -6580,7 +6900,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}/oauth/clients/{client_id}/redirect-uris": {
@@ -6691,7 +7016,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "put": {
         "tags": [
@@ -6840,7 +7170,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}/oauth/clients/{client_id}/scopes": {
@@ -6951,7 +7286,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "put": {
         "tags": [
@@ -7100,7 +7440,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}/oauth/clients/{client_id}/secrets": {
@@ -7221,7 +7566,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -7397,7 +7747,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}/oauth/clients/{client_id}/secrets/rotate": {
@@ -7575,7 +7930,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}/oauth/clients/{client_id}/secrets/{secret_id}": {
@@ -7715,7 +8075,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}/oauth/scopes": {
@@ -7817,7 +8182,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -7954,7 +8324,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}/oauth/scopes/{scope_id}": {
@@ -8055,7 +8430,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "patch": {
         "tags": [
@@ -8191,7 +8571,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/users": {
@@ -8235,7 +8620,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/users/{id}": {
@@ -8307,7 +8697,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "delete": {
         "tags": [
@@ -8379,7 +8774,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       },
       "patch": {
         "tags": [
@@ -8458,7 +8858,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/users/{id}/operator": {
@@ -8540,7 +8945,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/users/{id}/operator/disable": {
@@ -8645,7 +9055,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/users/{id}/operator/enable": {
@@ -8750,7 +9165,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/users/{id}/operator/request-enable": {
@@ -8855,7 +9275,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/users/{id}/reactivate": {
@@ -8960,7 +9385,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/users/{id}/role": {
@@ -9041,7 +9471,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/users/{id}/suspend": {
@@ -9146,7 +9581,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/{username}/avatar": {
@@ -11784,6 +12224,12 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT"
+      },
+      "session_cookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "permesi_session",
+        "description": "Browser session set by sign-in. HttpOnly, so scripts cannot read it."
       }
     }
   },

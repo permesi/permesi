@@ -30,7 +30,7 @@ use super::{
     utils::hash_session_token,
 };
 
-const SESSION_COOKIE_NAME: &str = "permesi_session";
+pub(crate) const SESSION_COOKIE_NAME: &str = "permesi_session";
 
 #[utoipa::path(
     get,

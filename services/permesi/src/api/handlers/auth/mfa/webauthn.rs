@@ -120,6 +120,7 @@ pub async fn register_start(
 /// - Logs an audit event.
 #[utoipa::path(
     post,
+    operation_id = "mfa_webauthn_register_finish",
     path = "/v1/auth/mfa/webauthn/register/finish",
     request_body = WebauthnRegisterFinishRequest,
     responses(
