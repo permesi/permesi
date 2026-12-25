@@ -337,7 +337,7 @@ pub(crate) fn spawn_avatar_cleanup_worker(
 
 /// Runs both advisory checks at once: a slow access check must not delay the versioning
 /// check, which blocks uploads to an unsuitable bucket.
-pub(super) async fn probe_bucket(config: &PublicIdentityConfig, s3: &S3AvatarClient) {
+async fn probe_bucket(config: &PublicIdentityConfig, s3: &S3AvatarClient) {
     tokio::join!(probe_bucket_versioning(config, s3), probe_bucket_access(s3));
 }
 

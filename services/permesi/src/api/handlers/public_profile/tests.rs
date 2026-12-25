@@ -294,7 +294,7 @@ async fn bucket_probe_blocks_versioned_uploads_while_the_access_check_stalls() -
         ))
         .mount(&server)
         .await;
-    let config = build_s3_config(
+    let config = Arc::new(build_s3_config(
         "https://permesi.dev",
         &S3Config {
             endpoint: server.uri(),
@@ -305,17 +305,22 @@ async fn bucket_probe_blocks_versioned_uploads_while_the_access_check_stalls() -
             force_path_style: true,
             timeout: Duration::from_secs(10),
         },
-    )?;
-    let s3 = config.avatar_store.s3().context("expected S3 store")?;
-    let blocked = async {
+    )?);
+    let pool =
+        sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://127.0.0.1:1/permesi")?;
+    let cancel = CancellationToken::new();
+    let worker = spawn_avatar_cleanup_worker(pool, Arc::clone(&config), cancel.clone())
+        .context("expected a worker")?;
+    tokio::time::timeout(Duration::from_secs(3), async {
         while !config.is_bucket_versioning_blocked() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-    };
-    tokio::select! {
-        () = storage::probe_bucket(&config, s3) => anyhow::bail!("the access check did not stall"),
-        blocked = tokio::time::timeout(Duration::from_secs(3), blocked) => blocked?,
-    }
+    })
+    .await
+    .context("uploads stayed open while the access check stalled")?;
+    // Shutdown does not wait for the stalled check either.
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(3), worker).await??;
     Ok(())
 }
 
