@@ -1375,7 +1375,7 @@ doctor:
   fi
   # Check each name: a hosts file can list some names without a wildcard resolver.
   unresolved=()
-  for name in permesi.localhost auth.permesi.localhost genesis.permesi.localhost; do
+  for name in permesi.localhost auth.permesi.localhost genesis.permesi.localhost avatars.permesi.localhost; do
     resolved=""
     if [[ "$os" == "Darwin" ]]; then
       resolved="$(dscacheutil -q host -a name "$name" 2>/dev/null | awk '/address:/{print $2}')"
@@ -1385,9 +1385,9 @@ doctor:
     print -r -- "$resolved" | grep -Eq '^(127\.|::1$)' || unresolved+=("$name")
   done
   if (( ${#unresolved} == 0 )); then
-    ok "permesi.localhost, auth.permesi.localhost and genesis.permesi.localhost resolve to loopback"
+    ok "permesi.localhost and its auth, genesis and avatars subdomains resolve to loopback"
   else
-    fail "${unresolved[*]} not resolving to loopback (permesi fetches PASERK from genesis.permesi.localhost); add '127.0.0.1 permesi.localhost auth.permesi.localhost genesis.permesi.localhost' to /etc/hosts"
+    fail "${unresolved[*]} not resolving to loopback (permesi fetches PASERK from genesis.permesi.localhost); add '127.0.0.1 permesi.localhost auth.permesi.localhost genesis.permesi.localhost avatars.permesi.localhost' to /etc/hosts"
   fi
   if [[ -n "${SSH_CONNECTION:-}" ]] && have loginctl; then
     if [[ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" == "yes" ]]; then

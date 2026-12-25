@@ -1085,7 +1085,7 @@ async fn webauthn_finish_body_cap_applies_after_session_checks() -> Result<()> {
     let full_user = insert_test_user(&db.pool).await?;
     let full = storage::insert_session(&db.pool, full_user, 300).await?;
     let app = crate::api::build_router(
-        AppState::for_tests(db.pool.clone())?,
+        &AppState::for_tests(db.pool.clone())?,
         crate::api::test_http_limits()?,
     )?;
 

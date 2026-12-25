@@ -893,7 +893,7 @@ async fn assert_gateway_504_preserves_upload_lease_and_budget_isolation(
     state.avatar_mutation_budget = Arc::new(service_utils::work_limit::Budget::new(tight));
     let public_permits = [public_avatar_budget.enter(), public_avatar_budget.enter()];
     assert!(public_permits.iter().all(Option::is_some));
-    let full_router = crate::api::build_router(state, crate::api::test_http_limits()?)?;
+    let full_router = crate::api::build_router(&state, crate::api::test_http_limits()?)?;
     // Public avatar delivery is rejected (429) while owner mutation, management, and public profile JSON stay unaffected.
     let pub_av_res = full_router
         .clone()

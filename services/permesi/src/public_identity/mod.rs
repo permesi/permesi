@@ -11,6 +11,7 @@
 //! strictly independent of `users.id` and OIDC `sub`.
 
 pub mod avatar;
+pub mod avatar_origin;
 pub mod s3;
 pub mod username;
 
@@ -79,6 +80,8 @@ pub struct PublicIdentityConfig {
     /// Kept apart from `public_base_url`, which defaults to the API host: root-level
     /// usernames must never share a namespace with protocol endpoints.
     pub profile_origin: String,
+    /// Dedicated origin for public avatar images; `None` serves them from `public_base_url`.
+    avatar_origin: Option<avatar_origin::AvatarOrigin>,
     /// Maximum accepted raw upload size in bytes for `PUT /v1/me/avatar`.
     pub avatar_max_upload_bytes: usize,
     /// Days a changed username stays quarantined from being claimed by another account.
@@ -101,6 +104,7 @@ impl std::fmt::Debug for PublicIdentityConfig {
         f.debug_struct("PublicIdentityConfig")
             .field("public_base_url", &self.public_base_url)
             .field("profile_origin", &self.profile_origin)
+            .field("avatar_origin", &self.avatar_origin)
             .field("avatar_max_upload_bytes", &self.avatar_max_upload_bytes)
             .field("username_quarantine_days", &self.username_quarantine_days)
             .field("storage_backend", &self.avatar_store.backend_name())
@@ -141,6 +145,7 @@ impl PublicIdentityConfig {
         Ok(Self {
             public_base_url: base,
             profile_origin,
+            avatar_origin: None,
             avatar_max_upload_bytes,
             username_quarantine_days,
             avatar_store: Arc::new(AvatarStore::Disabled),
@@ -189,6 +194,7 @@ impl PublicIdentityConfig {
         Ok(Self {
             public_base_url: base,
             profile_origin,
+            avatar_origin: None,
             avatar_max_upload_bytes,
             username_quarantine_days,
             avatar_store: Arc::new(AvatarStore::S3(Box::new(client))),
@@ -201,6 +207,36 @@ impl PublicIdentityConfig {
             )),
             bucket_versioning_blocked: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    /// Serves public avatars only from a dedicated origin.
+    ///
+    /// # Errors
+    /// Returns an error if the avatar host also serves profile pages or public documents:
+    /// the split would hide those routes and put user images on the same browser origin.
+    pub fn with_avatar_origin(mut self, origin: avatar_origin::AvatarOrigin) -> Result<Self> {
+        for other in [&self.public_base_url, &self.profile_origin] {
+            if origin.shares_host_with(other) {
+                return Err(anyhow!(
+                    "--avatar-base-url needs its own hostname, but {other} uses it too"
+                ));
+            }
+        }
+        self.avatar_origin = Some(origin);
+        Ok(self)
+    }
+
+    /// The dedicated avatar origin, when configured.
+    #[must_use]
+    pub const fn avatar_origin(&self) -> Option<&avatar_origin::AvatarOrigin> {
+        self.avatar_origin.as_ref()
+    }
+
+    /// Base of every public avatar URL.
+    fn avatar_base_url(&self) -> &str {
+        self.avatar_origin
+            .as_ref()
+            .map_or(&self.public_base_url, |origin| origin.as_str())
     }
 
     /// Marks the configured bucket as versioned so new avatar uploads fail closed
@@ -243,6 +279,7 @@ impl PublicIdentityConfig {
         Self {
             public_base_url: "https://permesi.dev".to_owned(),
             profile_origin: "https://permesi.dev".to_owned(),
+            avatar_origin: None,
             avatar_max_upload_bytes: DEFAULT_AVATAR_MAX_UPLOAD_BYTES,
             username_quarantine_days: DEFAULT_USERNAME_QUARANTINE_DAYS,
             avatar_store: Arc::new(AvatarStore::Disabled),
@@ -266,13 +303,13 @@ impl PublicIdentityConfig {
     /// Canonical public avatar URL for a username at a given size.
     #[must_use]
     pub fn username_avatar_url(&self, username: &str, size: u16) -> String {
-        format!("{}/{username}/avatar?s={size}", self.public_base_url)
+        format!("{}/{username}/avatar?s={size}", self.avatar_base_url())
     }
 
     /// Immutable public avatar URL bound to `public_id` (survives username changes).
     #[must_use]
     pub fn stable_avatar_url(&self, public_id: uuid::Uuid, size: u16) -> String {
-        format!("{}/a/{public_id}?s={size}", self.public_base_url)
+        format!("{}/a/{public_id}?s={size}", self.avatar_base_url())
     }
 
     /// Canonical machine-readable profile JSON URL for a username.

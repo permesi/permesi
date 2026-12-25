@@ -422,6 +422,13 @@ fn public_identity_args(command: Command) -> Command {
                 .help("Public origin for avatar, profile.json and vCard URLs (defaults to --oidc-issuer, or the frontend origin when unset); profile pages always use the frontend origin"),
         )
         .arg(
+            Arg::new("avatar-base-url")
+                .long("avatar-base-url")
+                .env("PERMESI_AVATAR_BASE_URL")
+                .help("Dedicated HTTPS origin that serves only public avatar images, such as https://avatars.example.com; its hostname must not serve anything else, and public avatars stop being served on every other host (defaults to the public base URL without a split)")
+                .value_parser(crate::public_identity::avatar_origin::AvatarOrigin::parse),
+        )
+        .arg(
             Arg::new("avatar-s3-endpoint")
                 .long("avatar-s3-endpoint")
                 .env("PERMESI_AVATAR_S3_ENDPOINT")

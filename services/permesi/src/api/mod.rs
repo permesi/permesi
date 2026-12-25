@@ -52,6 +52,7 @@ pub(crate) mod email;
 pub(crate) mod email_metrics;
 pub(crate) mod handlers;
 // OpenAPI router wiring and route registration live in openapi.rs.
+mod avatar_host;
 mod openapi;
 mod state;
 pub mod tenant;
@@ -194,7 +195,7 @@ pub async fn new(
     let public_identity = Arc::clone(&config.public_identity);
     let make_budget = |limits| Arc::new(service_utils::work_limit::Budget::new(limits));
     let app = build_router(
-        AppState {
+        &AppState {
             public_budget: make_budget(config.public_limits),
             public_identity_budget: make_budget(config.protocol_limits),
             avatar_storage_budget: make_budget(config.protocol_limits),
@@ -388,8 +389,10 @@ async fn stop_worker(name: &str, mut worker: JoinHandle<()>) {
 /// Assemble the served router: documented routes, `/`, `OPTIONS /health`, the JSON
 /// error envelope, CORS, shared state, and request correlation (outermost, so every
 /// response carries it).
-fn build_router(state: AppState, http: service_utils::http_limits::HttpLimits) -> Result<Router> {
-    let operations = state.auth.config().operations().clone();
+///
+/// With a dedicated avatar origin, public images move to their own router, chosen by the
+/// requested host.
+fn build_router(state: &AppState, http: service_utils::http_limits::HttpLimits) -> Result<Router> {
     let allowed_origins = frontend_origins(state.auth.config().cors_allowed_origins())?;
     let cors = CorsLayer::new()
         .allow_headers([
@@ -416,27 +419,49 @@ fn build_router(state: AppState, http: service_utils::http_limits::HttpLimits) -
 
     // Build the router from OpenAPI-wired routes, then extend it with non-doc routes like `/` and
     // preflight-only `OPTIONS /health`. The spec stays in openapi.rs for the `openapi` binary.
-    // Error responses get the JSON envelope inside CORS, so browsers can read them.
-    let (router, _openapi) = router().split_for_parts();
+    let serve_main = |routes: OpenApiRouter<AppState>| {
+        let (routes, _openapi) = routes.split_for_parts();
+        let routes = routes
+            .route("/", get(root::root))
+            .route("/health", options(health::health));
+        serve_routes(routes, state, http, Some(cors))
+    };
+    let Some(avatar_origin) = state.public_identity.avatar_origin().cloned() else {
+        return Ok(serve_main(router()));
+    };
+    // Images carry their own wildcard CORS headers; the credentialed policy stays on main.
+    let (avatar_routes, _openapi) = openapi::public_avatar_routes().split_for_parts();
+    let avatars = serve_routes(avatar_routes, state, http, None);
+    Ok(avatar_host::split(
+        avatar_origin,
+        serve_main(openapi::main_router()),
+        avatars,
+    ))
+}
+
+/// Wrap routes in the policies every served surface needs: work budgets, the request
+/// deadline, the JSON error envelope, verified client addresses and request correlation.
+fn serve_routes(
+    routes: Router<AppState>,
+    state: &AppState,
+    http: service_utils::http_limits::HttpLimits,
+    cors: Option<CorsLayer>,
+) -> Router {
     // The request deadline sits inside the envelope, so its `503` is a JSON error too.
-    let app = with_response_policy(
-        http.bound_requests(
-            router
-                .route("/", get(root::root))
-                .route("/health", options(health::health))
-                .route_layer(axum::middleware::from_fn_with_state(
-                    state.clone(),
-                    limit_public_work,
-                )),
-        ),
-    )
-    .layer(cors)
-    .with_state(state)
-    .layer(axum::middleware::from_fn_with_state(
-        operations,
-        auth::operations::verified_peer,
-    ));
-    Ok(request_id::with_request_correlation(app))
+    let mut routes = with_response_policy(http.bound_requests(routes.route_layer(
+        axum::middleware::from_fn_with_state(state.clone(), limit_public_work),
+    )));
+    // Error responses get the JSON envelope inside CORS, so browsers can read them.
+    if let Some(cors) = cors {
+        routes = routes.layer(cors);
+    }
+    let app = routes
+        .with_state(state.clone())
+        .layer(axum::middleware::from_fn_with_state(
+            state.auth.config().operations().clone(),
+            auth::operations::verified_peer,
+        ));
+    request_id::with_request_correlation(app)
 }
 
 /// Shed work before invoking handlers, acquiring a database connection or signing.
@@ -995,7 +1020,7 @@ mod tests {
             Duration::from_secs(1),
             Duration::from_secs(1),
         )?;
-        let app = super::build_router(super::AppState::for_tests(pool)?, limits)?;
+        let app = super::build_router(&super::AppState::for_tests(pool)?, limits)?;
         let token = crate::api::auth::generate_session_token()?;
 
         let started = std::time::Instant::now();
@@ -1023,7 +1048,7 @@ mod tests {
         let pool =
             sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/permesi")?;
         super::build_router(
-            super::AppState::for_tests(pool)?,
+            &super::AppState::for_tests(pool)?,
             super::test_http_limits()?,
         )
     }
@@ -1147,7 +1172,7 @@ mod tests {
         let _busy = budget
             .enter()
             .ok_or_else(|| anyhow::anyhow!("missing fixture permit"))?;
-        let app = super::build_router(state, super::test_http_limits()?)?;
+        let app = super::build_router(&state, super::test_http_limits()?)?;
         for (method, uri, expected) in [
             ("POST", "/v1/auth/opaque/signup/start", 429),
             ("GET", "/v1/auth/session", 204),

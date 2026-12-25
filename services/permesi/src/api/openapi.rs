@@ -23,6 +23,12 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
 /// and included in the generated `OpenAPI` spec.
 /// Routes added outside (like `/` or `OPTIONS /health`) are intentionally not documented.
 pub(crate) fn api_router() -> OpenApiRouter<AppState> {
+    main_router().merge(public_avatar_routes())
+}
+
+/// Every documented route except public avatar delivery, for the main host of a split
+/// deployment.
+pub(crate) fn main_router() -> OpenApiRouter<AppState> {
     let mut router = OpenApiRouter::with_openapi(cargo_openapi())
         .merge(oauth_router())
         .routes(routes!(health::live))
@@ -146,9 +152,14 @@ fn public_identity_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(
             public_profile::delivery::get_public_profile_vcard_by_id
         ))
+        .routes(routes!(public_profile::delivery::get_my_avatar))
+}
+
+/// Public avatar images, the only routes a dedicated avatar host serves.
+pub(crate) fn public_avatar_routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
         .routes(routes!(public_profile::delivery::get_avatar_by_username))
         .routes(routes!(public_profile::delivery::get_avatar_by_public_id))
-        .routes(routes!(public_profile::delivery::get_my_avatar))
         .routes(routes!(
             public_profile::delivery::get_avatar_by_public_id_alias
         ))

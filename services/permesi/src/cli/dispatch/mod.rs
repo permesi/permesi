@@ -444,6 +444,22 @@ fn public_identity_config(
             quarantine_days,
         )?
     };
+    let avatar_origin =
+        matches.get_one::<crate::public_identity::avatar_origin::AvatarOrigin>("avatar-base-url");
+    let config = match avatar_origin {
+        Some(origin) => {
+            // The issuer can differ from --public-base-url, and losing it would hide login.
+            anyhow::ensure!(
+                !oauth
+                    .issuer
+                    .as_deref()
+                    .is_some_and(|issuer| origin.shares_host_with(issuer)),
+                "--avatar-base-url needs its own hostname, but --oidc-issuer uses it too"
+            );
+            config.with_avatar_origin(origin.clone())?
+        }
+        None => config,
+    };
     Ok(std::sync::Arc::new(config))
 }
 
@@ -1290,6 +1306,62 @@ mod tests {
                 )
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn public_identity_dispatch_requires_a_dedicated_avatar_hostname() -> Result<()> {
+        let command = smtp_fixture_command().mut_args(|arg| arg.env(None::<&str>));
+        let base = [
+            "permesi",
+            "--dsn",
+            "postgres://localhost/app",
+            "--socket-path",
+            "/tmp/permesi-public-identity.sock",
+            "--openbao-url",
+            "/tmp/permesi-public-identity-agent.sock",
+        ];
+        // A dedicated avatar origin moves only the images, and never shares a hostname.
+        let split = |avatar: &'static str| {
+            let matches = command
+                .clone()
+                .try_get_matches_from(base.into_iter().chain([
+                    "--oidc-issuer",
+                    "https://auth.example.com",
+                    "--oauth-audience",
+                    "https://api.example.com",
+                    "--frontend-base-url",
+                    "https://example.com",
+                    "--public-base-url",
+                    "https://public.example.com",
+                    "--avatar-base-url",
+                    avatar,
+                ]))?;
+            let Action::Server(args) = handler(&matches)?;
+            anyhow::Ok(args.public_identity)
+        };
+        let identity = split("https://avatars.example.net")?;
+        assert_eq!(
+            identity.username_avatar_url("alice", 128),
+            "https://avatars.example.net/alice/avatar?s=128"
+        );
+        assert_eq!(
+            identity.stable_avatar_url(uuid::Uuid::nil(), 128),
+            "https://avatars.example.net/a/00000000-0000-0000-0000-000000000000?s=128"
+        );
+        assert_eq!(
+            identity.profile_json_url("alice"),
+            "https://public.example.com/alice/profile.json"
+        );
+        for collision in [
+            "https://auth.example.com",
+            "https://example.com:8443",
+            "https://public.example.com",
+            "https://avatars.example.net/path",
+            "http://avatars.example.net",
+        ] {
+            assert!(split(collision).is_err(), "{collision}");
+        }
         Ok(())
     }
 

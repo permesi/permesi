@@ -526,6 +526,7 @@ dev-env:
     "export PERMESI_TLS_PEM_BUNDLE=\"{{root}}/certs/permesi/tls.bundle.pem\"" \
     "export PERMESI_FRONTEND_BASE_URL=\"\${PERMESI_FRONTEND_BASE_URL:-https://permesi.localhost{{https_suffix}}}\"" \
     "export PERMESI_API_BASE_URL=\"https://auth.permesi.localhost{{https_suffix}}\"" \
+    "export PERMESI_AVATAR_BASE_URL=\"https://avatars.permesi.localhost{{https_suffix}}\"" \
     "export PERMESI_TOKEN_BASE_URL=\"https://genesis.permesi.localhost{{https_suffix}}\"" \
     "export PERMESI_PASSKEYS_ALLOWED_ORIGINS=\"https://permesi.localhost{{https_suffix}}\"" \
     "export PERMESI_OIDC_ISSUER=\"https://auth.permesi.localhost{{https_suffix}}\"" \
