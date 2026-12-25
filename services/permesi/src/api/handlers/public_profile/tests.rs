@@ -6,6 +6,8 @@
 //! a real `RustFS` S3 container, claim-fenced upload/cleanup recovery, active-object
 //! protection, and core IAM/profile availability when object storage is disabled or down.
 
+mod moderation;
+
 use super::*;
 use crate::public_identity::{AvatarLifecycleTiming, s3::S3Config};
 use anyhow::{Context, Result};

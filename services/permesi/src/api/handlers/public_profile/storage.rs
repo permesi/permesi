@@ -53,6 +53,10 @@ pub(super) enum PersistAvatarError {
     LeaseLost,
     /// An operator turned user images off while the upload was in flight.
     ImagesDisabled,
+    /// An operator blocked uploads by this account.
+    UploadsBlocked,
+    /// An operator blocked this exact image for every account.
+    ImageBlocked,
     /// The user was deactivated or deleted while the upload was in flight.
     UserInactive,
 }
@@ -185,12 +189,7 @@ pub(super) async fn persist_avatar_metadata(
     if active_user.is_none() {
         return Err(PersistAvatarError::UserInactive);
     }
-    if !super::switch::enabled_until_commit(&mut tx)
-        .await
-        .map_err(PersistAvatarError::Database)?
-    {
-        return Err(PersistAvatarError::ImagesDisabled);
-    }
+    ensure_upload_permitted(&mut tx, user_id, &processed.sha256_etag).await?;
 
     let _: Uuid = sqlx::query_scalar(
         "SELECT user_id FROM user_public_profiles WHERE user_id = $1 FOR UPDATE",
@@ -280,6 +279,35 @@ pub(super) async fn persist_avatar_metadata(
 
     tx.commit().await.map_err(PersistAvatarError::Database)?;
     Ok(profile_version)
+}
+
+/// Refuses an upload that an operator has stopped for everyone, for this account or for this
+/// exact image. The lock taken here keeps that decision from changing until the commit.
+async fn ensure_upload_permitted(
+    tx: &mut sqlx::PgConnection,
+    user_id: Uuid,
+    sha256: &str,
+) -> Result<(), PersistAvatarError> {
+    let database = PersistAvatarError::Database;
+    if !super::switch::enabled_until_commit(tx)
+        .await
+        .map_err(database)?
+    {
+        return Err(PersistAvatarError::ImagesDisabled);
+    }
+    if !super::moderation::uploads_allowed(&mut *tx, user_id)
+        .await
+        .map_err(database)?
+    {
+        return Err(PersistAvatarError::UploadsBlocked);
+    }
+    if super::moderation::image_blocked(tx, sha256)
+        .await
+        .map_err(database)?
+    {
+        return Err(PersistAvatarError::ImageBlocked);
+    }
+    Ok(())
 }
 
 async fn enqueue_replaced_avatar_keys(

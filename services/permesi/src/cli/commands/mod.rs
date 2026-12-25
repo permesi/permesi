@@ -501,6 +501,14 @@ fn public_identity_args(command: Command) -> Command {
                 .value_parser(clap::value_parser!(i64).range(0..=365))
                 .help("Days a changed public username stays quarantined from claim by another account"),
         )
+        .arg(
+            Arg::new("removed-avatar-retention-days")
+                .long("removed-avatar-retention-days")
+                .env("PERMESI_REMOVED_AVATAR_RETENTION_DAYS")
+                .default_value("30")
+                .value_parser(clap::value_parser!(i64).range(0..=365))
+                .help("Days the files of an avatar removed by an operator are kept, unserved, before deletion (0..=365)"),
+        )
 }
 
 /// Defines opt-in OAuth runtime policy; dispatch independently validates every value.

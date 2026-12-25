@@ -27,6 +27,8 @@ use url::Url;
 pub const DEFAULT_AVATAR_MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
 /// Default quarantine duration (days) after a username is changed before reuse.
 pub const DEFAULT_USERNAME_QUARANTINE_DAYS: i64 = 90;
+/// Default days the files of an image removed by an operator are kept before deletion.
+pub const DEFAULT_REMOVED_AVATAR_RETENTION_DAYS: i64 = 30;
 
 /// Tunable lifecycle timings for staged upload leases and background deletion cleanup.
 ///
@@ -86,6 +88,8 @@ pub struct PublicIdentityConfig {
     pub avatar_max_upload_bytes: usize,
     /// Days a changed username stays quarantined from being claimed by another account.
     pub username_quarantine_days: i64,
+    /// Days the files of an image removed by an operator are kept, unserved, for review.
+    pub removed_avatar_retention_days: i64,
     /// Configured S3-compatible avatar object store (`Disabled` when omitted).
     pub avatar_store: Arc<AvatarStore>,
     /// Bucket settings still waiting for credentials from OpenBao.
@@ -109,6 +113,10 @@ impl std::fmt::Debug for PublicIdentityConfig {
             .field("avatar_origin", &self.avatar_origin)
             .field("avatar_max_upload_bytes", &self.avatar_max_upload_bytes)
             .field("username_quarantine_days", &self.username_quarantine_days)
+            .field(
+                "removed_avatar_retention_days",
+                &self.removed_avatar_retention_days,
+            )
             .field("storage_backend", &self.avatar_store.backend_name())
             .field("credentials_pending", &self.pending_s3.is_some())
             .field("timing", &self.timing)
@@ -151,6 +159,7 @@ impl PublicIdentityConfig {
             avatar_origin: None,
             avatar_max_upload_bytes,
             username_quarantine_days,
+            removed_avatar_retention_days: DEFAULT_REMOVED_AVATAR_RETENTION_DAYS,
             avatar_store: Arc::new(AvatarStore::Disabled),
             pending_s3: None,
             timing: AvatarLifecycleTiming::default(),
@@ -182,6 +191,20 @@ impl PublicIdentityConfig {
             username_quarantine_days,
         )?
         .with_s3(s3_config)
+    }
+
+    /// Sets how long the files of an image removed by an operator are kept.
+    ///
+    /// # Errors
+    /// Returns an error outside 0 to 365 days; 0 deletes them right away.
+    pub fn with_removed_avatar_retention(mut self, days: i64) -> Result<Self> {
+        if !(0..=365).contains(&days) {
+            return Err(anyhow!(
+                "--removed-avatar-retention-days must be between 0 and 365"
+            ));
+        }
+        self.removed_avatar_retention_days = days;
+        Ok(self)
     }
 
     /// Enables avatar uploads on this configuration's object store.
@@ -318,6 +341,7 @@ impl PublicIdentityConfig {
             avatar_origin: None,
             avatar_max_upload_bytes: DEFAULT_AVATAR_MAX_UPLOAD_BYTES,
             username_quarantine_days: DEFAULT_USERNAME_QUARANTINE_DAYS,
+            removed_avatar_retention_days: DEFAULT_REMOVED_AVATAR_RETENTION_DAYS,
             avatar_store: Arc::new(AvatarStore::Disabled),
             pending_s3: None,
             timing: AvatarLifecycleTiming::default(),

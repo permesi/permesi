@@ -47,8 +47,9 @@ call and never stored. On success Permesi writes one row for that session in
 `platform_operator_elevations` and returns only its expiry. `GET /v1/auth/admin/infra`
 is then authorized by the session cookie and that row: `401` without a live full
 session of an active account, `403` while the session holds no current elevation.
-The [user image switch](public-identity.md#turning-all-user-images-off) needs the same
-elevation, rechecked under the identity and session locks when it changes.
+The [user image switch](public-identity.md#turning-all-user-images-off) and
+[removing one account's image](public-identity.md#removing-one-accounts-image) need the same
+elevation, rechecked under the identity and session locks when something changes.
 
 The elevation lasts no longer than `--platform-admin-ttl-seconds` (1 to 46800, default
 43200), the remaining life of the OpenBao token, or the session. The OpenBao bound is

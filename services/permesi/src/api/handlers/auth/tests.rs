@@ -1,5 +1,6 @@
 //! Unit and integration tests for the auth module.
 
+mod admin_avatar_moderation;
 mod admin_elevation;
 mod admin_user_images;
 mod mfa_lifecycle;

@@ -39,7 +39,13 @@ BEGIN
         OR NOT has_table_privilege('permesi_runtime','user_image_switch_events','INSERT')
         OR has_table_privilege('permesi_runtime','user_image_switch_events','UPDATE')
         OR has_table_privilege('permesi_runtime','user_image_switch_events','DELETE')
-        OR NOT has_function_privilege('permesi_runtime','user_images_enabled()','EXECUTE')) THEN
+        OR NOT has_function_privilege('permesi_runtime','user_images_enabled()','EXECUTE')
+        OR NOT has_table_privilege('permesi_runtime','avatar_moderation_events','SELECT')
+        OR NOT has_table_privilege('permesi_runtime','avatar_moderation_events','INSERT')
+        OR has_table_privilege('permesi_runtime','avatar_moderation_events','UPDATE')
+        OR has_table_privilege('permesi_runtime','avatar_moderation_events','DELETE')
+        OR NOT has_function_privilege('permesi_runtime','avatar_uploads_allowed(uuid)','EXECUTE')
+        OR NOT has_function_privilege('permesi_runtime','avatar_image_blocked(text)','EXECUTE')) THEN
         RAISE EXCEPTION 'invalid runtime containment audit/operator lock privileges';
     END IF;
 END $$;

@@ -158,6 +158,16 @@ pub enum UserImagesState {
     Off,
 }
 
+/// Whether this account may upload a photo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AvatarUploadsState {
+    #[default]
+    Allowed,
+    /// An operator removed the account's photo and has not allowed another one.
+    Blocked,
+}
+
 /// Authenticated user's editable public identity configuration (`GET`/`PUT /v1/me/public-profile`).
 #[derive(Clone, Debug, Deserialize)]
 pub struct MePublicProfileResponse {
@@ -173,6 +183,9 @@ pub struct MePublicProfileResponse {
     /// Defaults to `On` for servers from before the platform-wide switch existed.
     #[serde(default)]
     pub user_images: UserImagesState,
+    /// Defaults to `Allowed` for servers from before operators could remove one photo.
+    #[serde(default)]
+    pub avatar_uploads: AvatarUploadsState,
     pub avatar_version: Option<String>,
     pub display_name: Option<String>,
     pub headline: Option<String>,

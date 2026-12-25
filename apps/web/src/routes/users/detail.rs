@@ -100,6 +100,7 @@ fn render_user_detail(detail: UserDetail, on_success: Callback<()>) -> impl Into
     let operator_id = detail.id.clone();
     let operator_email = detail.email.clone();
     let copy_id = detail.id.clone();
+    let picture_id = detail.id.clone();
 
     view! {
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -125,6 +126,8 @@ fn render_user_detail(detail: UserDetail, on_success: Callback<()>) -> impl Into
                         </dl>
                     </div>
                 </div>
+
+                <super::picture::PictureCard user_id=picture_id />
 
                 <super::operator::OperatorManager user_id=operator_id email=operator_email />
 

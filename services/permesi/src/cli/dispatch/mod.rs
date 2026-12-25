@@ -470,6 +470,11 @@ fn public_identity_config(
         auth_opts.frontend_urls.origin(),
         max_upload,
         quarantine_days,
+    )?
+    .with_removed_avatar_retention(
+        *matches
+            .get_one::<i64>("removed-avatar-retention-days")
+            .context("missing removed-avatar-retention-days")?,
     )?;
     let config = match avatar_storage(matches)? {
         AvatarStorage::Disabled => config,
@@ -1330,14 +1335,17 @@ mod tests {
                 )
                 .is_err()
         );
-        assert!(
-            command
-                .try_get_matches_from(
-                    base.into_iter()
-                        .chain(["--username-quarantine-days", "400"])
-                )
-                .is_err()
-        );
+        for flag in [
+            "--username-quarantine-days",
+            "--removed-avatar-retention-days",
+        ] {
+            assert!(
+                command
+                    .clone()
+                    .try_get_matches_from(base.into_iter().chain([flag, "400"]))
+                    .is_err()
+            );
+        }
         Ok(())
     }
 

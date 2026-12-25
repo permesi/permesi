@@ -2293,6 +2293,208 @@
         ]
       }
     },
+    "/v1/auth/admin/users/{id}/avatar": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Reads the state of one account's image. Requires a live operator elevation.",
+        "operationId": "get_avatar_moderation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Account UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "State of the account's image.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AvatarModerationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid account ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account not found, disclosed only to an elevated operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Removes an account's image, or lifts what a removal blocked. Requires a live operator\nelevation; operators cannot act on themselves.",
+        "operationId": "moderate_avatar",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Account UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AvatarModerationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Done, including repeated requests. Returns the new state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AvatarModerationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid account ID or malformed JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account not found, disclosed only to an elevated operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The image changed since it was read, there is no image to block, or the account is the operator's own. Nothing changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable. The change was not made unless only the commit's acknowledgement was lost.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/auth/logout": {
       "post": {
         "tags": [
@@ -4222,6 +4424,16 @@
           },
           "401": {
             "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An operator blocked uploads by this account (`avatar_uploads_blocked`) or this exact image (`avatar_image_blocked`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -10162,6 +10374,115 @@
           }
         }
       },
+      "AvatarModerationRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Removes the image and blocks uploads by this account.",
+            "required": [
+              "reason",
+              "block_image",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "remove"
+                ]
+              },
+              "avatar_version": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The version the operator looked at; null when there was no image."
+              },
+              "block_image": {
+                "type": "boolean",
+                "description": "Also remove this exact image from other accounts and refuse it from everyone."
+              },
+              "reason": {
+                "$ref": "#/components/schemas/RemovalReason"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Lets the account upload again. The removed image does not return.",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "allow_uploads"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Lets everyone upload the exact images that removals from this account blocked.",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "unblock_image"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One operator action."
+      },
+      "AvatarModerationResponse": {
+        "type": "object",
+        "description": "State of one account's image.",
+        "required": [
+          "uploads_blocked",
+          "image_blocked"
+        ],
+        "properties": {
+          "avatar_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Version to send back with a removal; absent when the account has no image."
+          },
+          "image_blocked": {
+            "type": "boolean",
+            "description": "An image removed from this account is blocked for every account."
+          },
+          "last_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_removed_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "public_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the image, only while anyone can see it."
+          },
+          "uploads_blocked": {
+            "type": "boolean"
+          }
+        }
+      },
       "AvatarUploadResponse": {
         "type": "object",
         "description": "Response returned after uploading an avatar via `PUT /v1/me/avatar`.",
@@ -10195,6 +10516,14 @@
             "type": "string"
           }
         }
+      },
+      "AvatarUploadsState": {
+        "type": "string",
+        "description": "Whether this account may upload an image.",
+        "enum": [
+          "allowed",
+          "blocked"
+        ]
       },
       "ClientResponse": {
         "type": "object",
@@ -10738,6 +11067,7 @@
           "avatar_public",
           "has_avatar",
           "user_images",
+          "avatar_uploads",
           "links",
           "visibility",
           "profile_version",
@@ -10747,6 +11077,9 @@
         "properties": {
           "avatar_public": {
             "type": "boolean"
+          },
+          "avatar_uploads": {
+            "$ref": "#/components/schemas/AvatarUploadsState"
           },
           "avatar_version": {
             "type": [
@@ -11803,6 +12136,18 @@
           }
         },
         "additionalProperties": false
+      },
+      "RemovalReason": {
+        "type": "string",
+        "description": "Fixed classification kept with a removal; never free text about a person.",
+        "enum": [
+          "illegal",
+          "sexual",
+          "violent_or_hateful",
+          "impersonation",
+          "copyright",
+          "other"
+        ]
       },
       "ResendVerificationRequest": {
         "type": "object",

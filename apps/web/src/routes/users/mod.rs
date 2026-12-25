@@ -3,6 +3,7 @@
 mod detail;
 mod list;
 mod operator;
+mod picture;
 
 pub(crate) use detail::UserDetailPage;
 pub(crate) use list::UsersListPage;

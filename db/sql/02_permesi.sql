@@ -1597,6 +1597,59 @@ AS $$
     SELECT COALESCE((SELECT enabled FROM user_image_switch_events ORDER BY id DESC LIMIT 1), TRUE);
 $$;
 
+-- Append-only history of operator decisions about single images. The newest relevant event
+-- is the current state. `target_id` has no foreign key: the history outlives the account
+-- and never prevents its deletion, and a removal needs no lock on other accounts.
+CREATE TABLE IF NOT EXISTS avatar_moderation_events (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    actor_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    target_id UUID NOT NULL,
+    -- remove_copy records the same image taken from another account by a blocked image;
+    -- it does not stop that account from uploading.
+    action TEXT NOT NULL CHECK (action IN ('remove','remove_copy','allow_uploads','unblock_image')),
+    reason TEXT CHECK (reason IN ('illegal','sexual','violent_or_hateful','impersonation','copyright','other')),
+    image_sha256 TEXT CHECK (image_sha256 ~ '^[0-9a-f]{64}$'),
+    storage_key_prefix TEXT CHECK (storage_key_prefix ~ '^avatars/[0-9a-f-]{36}/[0-9a-f-]{36}$'),
+    block_image BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    CHECK ((action IN ('remove','remove_copy')) = (reason IS NOT NULL)),
+    CHECK (NOT block_image OR (action = 'remove' AND image_sha256 IS NOT NULL)),
+    CHECK (action <> 'remove_copy' OR (image_sha256 IS NOT NULL AND storage_key_prefix IS NOT NULL)),
+    CHECK (action <> 'allow_uploads' OR image_sha256 IS NULL),
+    CHECK (action <> 'unblock_image' OR image_sha256 IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS avatar_moderation_events_target_idx
+    ON avatar_moderation_events (target_id, id DESC);
+CREATE INDEX IF NOT EXISTS avatar_moderation_events_image_idx
+    ON avatar_moderation_events (image_sha256, id DESC)
+    WHERE block_image OR action = 'unblock_image';
+
+CREATE OR REPLACE FUNCTION avatar_uploads_allowed(account UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT COALESCE((
+        SELECT action = 'allow_uploads' FROM avatar_moderation_events
+        WHERE target_id = account AND action IN ('remove','allow_uploads')
+        ORDER BY id DESC LIMIT 1
+    ), TRUE);
+$$;
+
+CREATE OR REPLACE FUNCTION avatar_image_blocked(sha256 TEXT)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT COALESCE((
+        SELECT block_image FROM avatar_moderation_events
+        WHERE image_sha256 = sha256 AND (block_image OR action = 'unblock_image')
+        ORDER BY id DESC LIMIT 1
+    ), FALSE);
+$$;
+
 -- Runtime privilege policy. Reapplication removes legacy broad table and column grants.
 -- Only actual service operations are granted; new tables/sequences require an explicit migration.
 -- Users retain their existing administrative DELETE API, but retained-history RESTRICT
@@ -1637,7 +1690,8 @@ BEGIN
             platform_operator_audit_log,role_audit_log,user_lifecycle_audit_log,oauth_grant_scopes,
             oauth_client_secrets,oauth_token_issuances,oauth_refresh_families,oauth_refresh_tokens,
             opaque_exchanges,webauthn_exchanges,admin_attempts,totp_audit_log,
-            security_key_audit_log,passkey_audit_log,user_image_switch_events TO permesi_runtime;
+            security_key_audit_log,passkey_audit_log,user_image_switch_events,
+            avatar_moderation_events TO permesi_runtime;
         GRANT DELETE ON TABLE users,user_sessions,platform_operator_enable_requests,
             oauth_client_redirect_uris,oauth_client_scopes,
             oauth_scopes,auth_rate_limits,opaque_exchanges,webauthn_exchanges,
@@ -1656,8 +1710,10 @@ BEGIN
         GRANT UPDATE (scope_id) ON TABLE oauth_grant_scopes TO permesi_runtime;
         GRANT UPDATE (revoked_at,revocation_reason) ON TABLE oauth_refresh_families TO permesi_runtime;
         GRANT UPDATE (consumed_at) ON TABLE oauth_refresh_tokens TO permesi_runtime;
-        REVOKE ALL ON FUNCTION user_images_enabled() FROM PUBLIC;
-        GRANT EXECUTE ON FUNCTION user_images_enabled() TO permesi_runtime;
+        REVOKE ALL ON FUNCTION user_images_enabled(),avatar_uploads_allowed(UUID),
+            avatar_image_blocked(TEXT) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION user_images_enabled(),avatar_uploads_allowed(UUID),
+            avatar_image_blocked(TEXT) TO permesi_runtime;
         REVOKE ALL ON FUNCTION cleanup_expired_tokens() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION cleanup_expired_tokens() TO permesi_runtime;
         GRANT EXECUTE ON FUNCTION oauth_scope_ids_valid(UUID[]),oauth_scope_names_valid(TEXT[]) TO permesi_runtime;

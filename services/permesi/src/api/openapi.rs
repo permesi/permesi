@@ -73,6 +73,10 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
             auth::admin_user_images::get_user_images,
             auth::admin_user_images::set_user_images
         ))
+        .routes(routes!(
+            auth::admin_avatar_moderation::get_avatar_moderation,
+            auth::admin_avatar_moderation::moderate_avatar
+        ))
         .routes(routes!(me::get_me))
         .routes(routes!(me::patch_me))
         .routes(routes!(me::list_sessions))

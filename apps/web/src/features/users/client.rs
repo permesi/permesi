@@ -3,7 +3,9 @@
 
 use crate::{
     app_lib::{AppError, get_json_with_credentials},
-    features::users::types::{OperatorStatus, UserDetail, UserPage},
+    features::users::types::{
+        AvatarModeration, AvatarModerationRequest, OperatorStatus, UserDetail, UserPage,
+    },
 };
 
 /// Fetches one page of users, newest first; `after` is the previous page's `next_cursor`.
@@ -59,4 +61,27 @@ pub async fn set_user_role(id: &str, role: &str) -> Result<(), AppError> {
         &[],
     )
     .await
+}
+
+/// Reads the state of an account's picture; the server requires an elevated operator.
+pub async fn avatar_moderation(id: &str) -> Result<AvatarModeration, AppError> {
+    get_json_with_credentials(&avatar_moderation_path(id)).await
+}
+
+/// Removes a picture or lifts a block; the server requires an elevated operator.
+pub async fn moderate_avatar(
+    id: &str,
+    request: &AvatarModerationRequest,
+) -> Result<AvatarModeration, AppError> {
+    crate::app_lib::post_json_with_headers_with_credentials_response(
+        &avatar_moderation_path(id),
+        request,
+        &[],
+    )
+    .await
+}
+
+fn avatar_moderation_path(id: &str) -> String {
+    let id = crate::features::oauth::paths::segment(id);
+    format!("/v1/auth/admin/users/{id}/avatar")
 }

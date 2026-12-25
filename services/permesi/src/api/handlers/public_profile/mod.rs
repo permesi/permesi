@@ -12,6 +12,7 @@
 //!    endpoints without requiring OAuth registration or API keys.
 
 pub mod delivery;
+pub(crate) mod moderation;
 pub(crate) mod storage;
 pub(crate) mod switch;
 #[cfg(test)]
@@ -127,6 +128,31 @@ pub enum UserImagesState {
     Off,
 }
 
+impl UserImagesState {
+    const fn from_enabled(enabled: bool) -> Self {
+        if enabled { Self::On } else { Self::Off }
+    }
+}
+
+/// Whether this account may upload an image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AvatarUploadsState {
+    Allowed,
+    /// An operator removed this account's image and has not allowed another one.
+    Blocked,
+}
+
+impl AvatarUploadsState {
+    const fn from_allowed(allowed: bool) -> Self {
+        if allowed {
+            Self::Allowed
+        } else {
+            Self::Blocked
+        }
+    }
+}
+
 /// Authenticated user's full editable public identity configuration (`GET`/`PUT /v1/me/public-profile`).
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct MePublicProfileResponse {
@@ -137,6 +163,7 @@ pub struct MePublicProfileResponse {
     pub avatar_public: bool,
     pub has_avatar: bool,
     pub user_images: UserImagesState,
+    pub avatar_uploads: AvatarUploadsState,
     pub avatar_version: Option<String>,
     pub display_name: Option<String>,
     pub headline: Option<String>,
@@ -389,6 +416,7 @@ pub async fn check_username_available(
         (status = 200, description = "Avatar processed and stored.", body = AvatarUploadResponse),
         (status = 400, description = "Unsupported, malformed, or oversized image."),
         (status = 401, description = "Missing or invalid session cookie."),
+        (status = 403, description = "An operator blocked uploads by this account (`avatar_uploads_blocked`) or this exact image (`avatar_image_blocked`)."),
         (status = 413, description = "Avatar payload exceeds size limit."),
         (status = 429, description = "Avatar processing concurrency limit reached."),
         (status = 503, description = "Avatar storage backend unavailable, or user images are turned off (`user_images_disabled`)."),
@@ -419,10 +447,8 @@ pub async fn upload_my_avatar(
         );
     }
 
-    match switch::user_images_enabled(&*pool).await {
-        Ok(true) => {}
-        Ok(false) => return user_images_disabled_response(),
-        Err(err) => return db_error_response(&err, "read the user image switch"),
+    if let Some(refusal) = refuse_stopped_upload(&pool, principal.user_id).await {
+        return refusal;
     }
 
     let processed = match decode_uploaded_avatar(body, config.avatar_max_upload_bytes).await {
@@ -498,6 +524,8 @@ pub async fn upload_my_avatar(
         Err(storage::PersistAvatarError::ImagesDisabled) => {
             return user_images_disabled_response();
         }
+        Err(storage::PersistAvatarError::UploadsBlocked) => return uploads_blocked_response(),
+        Err(storage::PersistAvatarError::ImageBlocked) => return image_blocked_response(),
         Err(storage::PersistAvatarError::UserInactive) => {
             return StatusCode::UNAUTHORIZED.into_response();
         }
@@ -514,6 +542,21 @@ pub async fn upload_my_avatar(
             profile_version,
         },
     )
+}
+
+/// Answers early when an operator stopped uploads for everyone or for this account, before
+/// any work on the image. The commit checks again, under the lock that operators take.
+async fn refuse_stopped_upload(pool: &PgPool, user_id: Uuid) -> Option<Response> {
+    match switch::user_images_enabled(pool).await {
+        Ok(true) => {}
+        Ok(false) => return Some(user_images_disabled_response()),
+        Err(err) => return Some(db_error_response(&err, "read the user image switch")),
+    }
+    match moderation::uploads_allowed(pool, user_id).await {
+        Ok(true) => None,
+        Ok(false) => Some(uploads_blocked_response()),
+        Err(err) => Some(db_error_response(&err, "read whether uploads are blocked")),
+    }
 }
 
 async fn decode_uploaded_avatar(
@@ -952,12 +995,17 @@ async fn transition_username(
     Ok(UsernameTransition::Ok)
 }
 
-/// Refuses to start when the connected role cannot read the user image switch: every image
+/// Refuses to start when the connected role cannot read the switch or the blocks: every image
 /// and upload depends on it, and a table check alone misses a lost function or grant.
 async fn verify_image_switch(pool: &PgPool) -> anyhow::Result<()> {
-    switch::user_images_enabled(pool).await.map_err(|err| {
+    let readable = async {
+        switch::user_images_enabled(pool).await?;
+        moderation::uploads_allowed(pool, Uuid::nil()).await?;
+        moderation::image_blocked(pool, "").await
+    };
+    readable.await.map_err(|err| {
         anyhow::anyhow!(
-            "Cannot read the user image switch: {err}. Reapply db/sql/02_permesi.sql as openbao_permesi before starting permesi."
+            "Cannot read the user image switch or image blocks: {err}. Reapply db/sql/02_permesi.sql as openbao_permesi before starting permesi."
         )
     })?;
     Ok(())
@@ -969,7 +1017,7 @@ async fn verify_image_switch(pool: &PgPool) -> anyhow::Result<()> {
 pub(crate) async fn verify_schema(pool: &PgPool) -> anyhow::Result<()> {
     verify_no_legacy_avatar_schema(pool).await?;
 
-    let required: [(&str, &[&str], &[&str]); 5] = [
+    let required: [(&str, &[&str], &[&str]); 6] = [
         ("user_public_profiles", &["SELECT", "INSERT", "UPDATE"], &[]),
         (
             "username_reservations",
@@ -996,6 +1044,11 @@ pub(crate) async fn verify_schema(pool: &PgPool) -> anyhow::Result<()> {
             "user_image_switch_events",
             &["SELECT", "INSERT"],
             &["actor_id", "enabled"],
+        ),
+        (
+            "avatar_moderation_events",
+            &["SELECT", "INSERT"],
+            &["target_id", "action", "image_sha256", "block_image"],
         ),
     ];
     let mut missing_tables = Vec::new();
@@ -1153,9 +1206,31 @@ pub(super) fn user_images_disabled_response() -> Response {
     )
 }
 
+/// Answers an upload by an account whose image an operator removed.
+fn uploads_blocked_response() -> Response {
+    refusal(
+        StatusCode::FORBIDDEN,
+        "avatar_uploads_blocked",
+        "Your picture was removed and you can't upload another one.",
+    )
+}
+
+/// Answers an upload of an image that an operator blocked for every account.
+fn image_blocked_response() -> Response {
+    refusal(
+        StatusCode::FORBIDDEN,
+        "avatar_image_blocked",
+        "This picture can't be used here.",
+    )
+}
+
 fn avatar_refusal(code: &str, message: &str) -> Response {
+    refusal(StatusCode::SERVICE_UNAVAILABLE, code, message)
+}
+
+fn refusal(status: StatusCode, code: &str, message: &str) -> Response {
     no_store_json(
-        StatusCode::SERVICE_UNAVAILABLE,
+        status,
         serde_json::json!({
             "error": {
                 "code": code,
@@ -1234,7 +1309,8 @@ async fn fetch_my_profile(
             END AS username_changed_at,
             to_char(COALESCE(p.updated_at, u.updated_at) AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at,
             a.avatar_version::text AS avatar_version,
-            user_images_enabled() AS user_images_enabled
+            user_images_enabled() AS user_images_enabled,
+            avatar_uploads_allowed(u.id) AS avatar_uploads_allowed
         FROM users u
         LEFT JOIN user_public_profiles p ON p.user_id = u.id
         LEFT JOIN user_avatars a ON a.user_id = u.id
@@ -1280,11 +1356,8 @@ async fn fetch_my_profile(
         profile_public: row.get("profile_public"),
         avatar_public: row.get("avatar_public"),
         has_avatar: avatar_version.is_some(),
-        user_images: if row.get("user_images_enabled") {
-            UserImagesState::On
-        } else {
-            UserImagesState::Off
-        },
+        user_images: UserImagesState::from_enabled(row.get("user_images_enabled")),
+        avatar_uploads: AvatarUploadsState::from_allowed(row.get("avatar_uploads_allowed")),
         avatar_version,
         display_name: row.get("display_name"),
         headline: row.get("headline"),

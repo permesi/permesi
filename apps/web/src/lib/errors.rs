@@ -58,6 +58,16 @@ impl AppError {
             Self::Http { status: 401, .. } => {
                 "Your session expired. Please sign in again.".to_owned()
             }
+            Self::Http {
+                code: Some(code), ..
+            } if code == "avatar_uploads_blocked" => {
+                "Your photo was removed and you can't upload another one.".to_owned()
+            }
+            Self::Http {
+                code: Some(code), ..
+            } if code == "avatar_image_blocked" => {
+                "This photo can't be used here. Please choose a different one.".to_owned()
+            }
             Self::Http { status: 403, .. } => {
                 "You do not have permission to perform this action.".to_owned()
             }

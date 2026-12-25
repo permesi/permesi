@@ -22,8 +22,9 @@ use crate::{
         me::{
             client,
             types::{
-                FieldVisibility, MePublicProfileResponse, MePublicProfileUpdateRequest,
-                PublicProfileLink, PublicProfileVisibility, UserImagesState,
+                AvatarUploadsState, FieldVisibility, MePublicProfileResponse,
+                MePublicProfileUpdateRequest, PublicProfileLink, PublicProfileVisibility,
+                UserImagesState,
             },
         },
     },
@@ -295,6 +296,7 @@ fn PublicProfileWorkspace(
                     avatar_version=avatar_version
                     saved_avatar_public=saved_avatar_public
                     images_on=saved.user_images == UserImagesState::On
+                    uploads_blocked=saved.avatar_uploads == AvatarUploadsState::Blocked
                     on_avatar_updated=on_avatar_updated
                 />
 

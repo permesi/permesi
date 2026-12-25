@@ -96,6 +96,30 @@ Nothing is deleted, so the same images return when the switch is turned on. Imag
 
 Every change is one row in the append-only table `user_image_switch_events` with the operator and the time, and the newest row is the current state. No row means on. The table is part of `db/sql/02_permesi.sql`; reapply that file before upgrading an existing database, because Permesi checks at startup that it can read the switch. Upgrade every replica before relying on it: an older one ignores it.
 
+### Removing One Account's Image
+
+When one image is the problem, an elevated platform operator opens the account under **Global Users** and uses the **Picture** card, or `POST /v1/auth/admin/users/{id}/avatar`. `GET` on the same path reads the state, including `avatar_version` and, while the image is public, its address.
+
+```json
+{ "action": "remove", "avatar_version": "<version from GET>", "reason": "sexual", "block_image": false }
+```
+
+1. **Remove** takes the image down and blocks uploads by that account. Every address, a revalidation of a cached copy included, answers from the next request as if there were no image. The request names the version the operator looked at, so a late report cannot remove a newer image: it answers `409` and changes nothing. With no image, `avatar_version` is null and the action only blocks uploads.
+2. `{"action": "allow_uploads"}` lets the account upload again. The removed image does not return, and a new one stays private until its owner publishes it.
+3. With `"block_image": true`, the exact image is also removed from every other account and refused from everyone. Those accounts keep the right to upload something else. `{"action": "unblock_image"}` on the same account lifts it; copies already removed do not return.
+
+`reason` is one of `illegal`, `sexual`, `violent_or_hateful`, `impersonation`, `copyright` or `other`. It is never shown to the owner. Their settings page says that the photo was removed and that uploads are blocked, and an upload answers `403` with `avatar_uploads_blocked`, or `avatar_image_blocked` for a blocked image. Sign-in, tokens, account status and the rest of the profile are not touched. Operators cannot act on their own account.
+
+What this does not do:
+
+- It recognizes only identical images. The comparison is the SHA-256 of the PNG that Permesi stores, so a cropped, recompressed or edited copy counts as a different image.
+- It does not follow a person to a new account.
+- It cannot recall copies outside Permesi. Compliant caches drop theirs within 6 minutes; purge a shared cache to remove them sooner.
+
+**Files are kept for 30 days.** Nothing serves a removed image, but its four files stay in the bucket for `--removed-avatar-retention-days` (`PERMESI_REMOVED_AVATAR_RETENTION_DAYS`, 0 to 365) so a mistake or complaint can be reviewed. Afterwards the cleanup worker deletes them; with 0 it does so at its next run. The setting applies to removals made after it changes. Someone with access to the bucket finds the files under the `storage_key_prefix` of the event. Whether illegal content must be kept, reported or deleted sooner depends on the law where you operate: get legal advice before opening uploads to the public.
+
+Every action is one row in the append-only table `avatar_moderation_events` with the operator, account, time, reason and image hash; the newest row is the current state, and `remove_copy` rows record images taken from other accounts. The rows outlive the account they describe. Permesi checks at startup that it can read the table, so reapply `db/sql/02_permesi.sql` before upgrading an existing database, and upgrade every replica before relying on a removal: an older one still accepts uploads.
+
 ## Public Profile Page & Machine-Readable API
 
 When a user enables `profile_public`, Permesi serves:

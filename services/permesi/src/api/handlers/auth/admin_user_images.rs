@@ -29,6 +29,7 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use tracing::error;
 use utoipa::ToSchema;
+use uuid::Uuid;
 
 /// State of the switch: `false` stops serving and accepting user images.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -92,20 +93,31 @@ pub async fn set_user_images(
     }
 }
 
-/// Commits the change on the transaction that authorizes it, so a logout, suspension or
-/// lost designation that commits first refuses it.
 async fn change(
     headers: &HeaderMap,
     pool: &PgPool,
     auth: &AuthState,
     enabled: bool,
 ) -> Result<(), StatusCode> {
-    let unavailable = |step: &'static str| {
-        move |err: &dyn std::fmt::Display| {
-            error!("Failed to {step}: {err}");
-            StatusCode::SERVICE_UNAVAILABLE
-        }
-    };
+    let (mut guard, actor) = lock_images_as_operator(headers, pool, auth).await?;
+    switch::set_user_images(guard.connection(), actor, enabled)
+        .await
+        .map_err(|err| unavailable("change the user image switch", &err))?;
+    guard
+        .commit()
+        .await
+        .map_err(|err| unavailable("commit the user image switch", &err))
+}
+
+/// Opens the transaction for an operator's change to user images and returns it with the
+/// operator's ID. The change must commit on it, so a logout, suspension or lost designation
+/// that commits first refuses the change. Requires a live elevation, checked again once no
+/// upload can commit any more.
+pub(super) async fn lock_images_as_operator(
+    headers: &HeaderMap,
+    pool: &PgPool,
+    auth: &AuthState,
+) -> Result<(AuthorityGuard, Uuid), StatusCode> {
     // Only an elevated operator may queue for the platform-wide lock. The check that
     // authorizes the change is the one below, made once that lock is held.
     require_elevation(headers, pool).await?;
@@ -123,20 +135,19 @@ async fn change(
     .await?;
     switch::lock(guard.connection())
         .await
-        .map_err(|err| unavailable("lock the user image switch")(&err))?;
+        .map_err(|err| unavailable("lock user images", &err))?;
     match admin_elevation::authorize(guard.connection(), &session_hash)
         .await
-        .map_err(|err| unavailable("look up operator elevation")(&err))?
+        .map_err(|err| unavailable("look up operator elevation", &err))?
     {
-        Access::Elevated => {}
-        Access::NotElevated => return Err(StatusCode::FORBIDDEN),
-        Access::NoSession => return Err(StatusCode::UNAUTHORIZED),
+        Access::Elevated => Ok((guard, principal.user_id)),
+        Access::NotElevated => Err(StatusCode::FORBIDDEN),
+        Access::NoSession => Err(StatusCode::UNAUTHORIZED),
     }
-    switch::set_user_images(guard.connection(), principal.user_id, enabled)
-        .await
-        .map_err(|err| unavailable("change the user image switch")(&err))?;
-    guard
-        .commit()
-        .await
-        .map_err(|err| unavailable("commit the user image switch")(&err))
+}
+
+/// Logs a failed step and refuses the request without telling the caller why.
+pub(super) fn unavailable(step: &str, err: &dyn std::fmt::Display) -> StatusCode {
+    error!("Failed to {step}: {err}");
+    StatusCode::SERVICE_UNAVAILABLE
 }

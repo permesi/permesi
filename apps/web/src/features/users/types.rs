@@ -42,3 +42,40 @@ pub struct OperatorStatus {
     pub requested_at: Option<String>,
     pub can_approve: bool,
 }
+
+/// Why an operator removed a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemovalReason {
+    Illegal,
+    Sexual,
+    ViolentOrHateful,
+    Impersonation,
+    Copyright,
+    Other,
+}
+
+/// State of one account's picture (`/v1/auth/admin/users/{id}/avatar`).
+#[derive(Clone, Debug, Deserialize)]
+pub struct AvatarModeration {
+    /// Sent back with a removal, so it cannot hit a newer picture.
+    pub avatar_version: Option<String>,
+    pub public_url: Option<String>,
+    pub uploads_blocked: bool,
+    pub image_blocked: bool,
+    pub last_removed_at: Option<String>,
+    pub last_reason: Option<String>,
+}
+
+/// One operator action on a picture; the server authorizes it.
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum AvatarModerationRequest {
+    Remove {
+        avatar_version: Option<String>,
+        reason: RemovalReason,
+        block_image: bool,
+    },
+    AllowUploads,
+    UnblockImage,
+}
