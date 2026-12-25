@@ -8,7 +8,7 @@ pub mod operator;
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -19,6 +19,23 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::auth::principal::{Permission, Principal, require_auth};
+
+/// Most accounts one `GET /v1/users` response carries.
+const PAGE_SIZE: usize = 50;
+
+/// Cursor of `GET /v1/users`: the last account ID of the page before.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserListQuery {
+    after: Option<Uuid>,
+}
+
+/// One page of accounts, newest first. No `next_cursor` means there are no older ones.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UserPage {
+    pub users: Vec<UserSummary>,
+    pub next_cursor: Option<String>,
+}
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct UserSummary {
@@ -67,22 +84,31 @@ pub struct UserRoleResponse {
 #[utoipa::path(
     get,
     path = "/v1/users",
+    params(("after" = Option<String>, Query, description = "`next_cursor` of the previous page.")),
     responses(
-        (status = 200, description = "List users (role-based).", body = [UserSummary]),
+        (status = 200, description = "Up to 50 users, newest first (role-based).", body = UserPage),
+        (status = 400, description = "Malformed cursor, or its account no longer exists. Start again without one."),
         (status = 401, description = "Missing or invalid session cookie."),
         (status = 403, description = "Forbidden."),
     ),
     tag = "users"
 )]
-/// List users only for requests with a valid full-session cookie.
-pub async fn list_users(headers: HeaderMap, pool: State<PgPool>) -> impl IntoResponse {
+/// Lists one page of users only for requests with a valid full-session cookie and global
+/// user read access. Accounts keep their place in the order, so a traversal neither
+/// repeats nor skips an account that existed when it began, whatever signs up meanwhile.
+pub async fn list_users(
+    headers: HeaderMap,
+    pool: State<PgPool>,
+    Query(query): Query<UserListQuery>,
+) -> impl IntoResponse {
     let principal = match require_auth(&headers, &pool).await {
         Ok(principal) => principal,
         Err(status) => return status.into_response(),
     };
 
-    match list_user_summaries_for_principal(&pool, &principal).await {
-        Ok(list) => (StatusCode::OK, Json(list)).into_response(),
+    match list_user_summaries_for_principal(&pool, &principal, query.after).await {
+        Ok(Some(page)) => (StatusCode::OK, Json(page)).into_response(),
+        Ok(None) => StatusCode::BAD_REQUEST.into_response(),
         Err(err) => err.into_response(),
     }
 }
@@ -273,31 +299,70 @@ fn ensure_permission(principal: &Principal, permission: Permission) -> Result<()
 }
 
 /// Lists users after verifying that the caller has global user-management read access.
+/// The cursor is looked up only then, so it reveals nothing to other callers. `None`
+/// means the cursor names no account.
 async fn list_user_summaries_for_principal(
     pool: &PgPool,
     principal: &Principal,
-) -> Result<Vec<UserSummary>, ServiceError> {
+    after: Option<Uuid>,
+) -> Result<Option<UserPage>, ServiceError> {
     ensure_permission(principal, Permission::Read)?;
-    fetch_user_summaries(pool)
+    fetch_user_page(pool, after)
         .await
         .map_err(ServiceError::Database)
 }
 
-async fn fetch_user_summaries(pool: &PgPool) -> Result<Vec<UserSummary>, sqlx::Error> {
-    let query = r"
-        SELECT id, email, display_name
-        FROM users
-        ORDER BY created_at DESC
-    ";
-    let rows = sqlx::query(query).fetch_all(pool).await?;
-    Ok(rows
+/// Reads one page ordered by creation time and then ID, both of which never change.
+async fn fetch_user_page(
+    pool: &PgPool,
+    after: Option<Uuid>,
+) -> Result<Option<UserPage>, sqlx::Error> {
+    // One row more than a page tells whether another page follows.
+    let limit = i64::try_from(PAGE_SIZE + 1).unwrap_or(i64::MAX);
+    // Reading the cursor's position first keeps the page complete even if that account is
+    // deleted before the page is read.
+    let position: Option<jiff_sqlx::Timestamp> = match after {
+        Some(after) => {
+            let created: Option<jiff_sqlx::Timestamp> =
+                sqlx::query_scalar("SELECT created_at FROM users WHERE id = $1")
+                    .bind(after)
+                    .fetch_optional(pool)
+                    .await?;
+            if created.is_none() {
+                return Ok(None);
+            }
+            created
+        }
+        None => None,
+    };
+    let mut query =
+        sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT id, email, display_name FROM users");
+    if let (Some(created), Some(after)) = (position, after) {
+        query.push(" WHERE (created_at, id) < (");
+        query
+            .push_bind(created)
+            .push(", ")
+            .push_bind(after)
+            .push(")");
+    }
+    query.push(" ORDER BY created_at DESC, id DESC LIMIT ");
+    let rows = query.push_bind(limit).build().fetch_all(pool).await?;
+    let has_more = rows.len() > PAGE_SIZE;
+    let users: Vec<UserSummary> = rows
         .into_iter()
+        .take(PAGE_SIZE)
         .map(|row| UserSummary {
             id: row.get::<Uuid, _>("id").to_string(),
             email: row.get("email"),
             display_name: row.get("display_name"),
         })
-        .collect())
+        .collect();
+    let next_cursor = if has_more {
+        users.last().map(|user| user.id.clone())
+    } else {
+        None
+    };
+    Ok(Some(UserPage { users, next_cursor }))
 }
 
 /// Reads profile metadata and conditionally exposes login history to platform administrators.
@@ -514,10 +579,10 @@ mod tests {
         update_user_profile,
     };
     use crate::api::handlers::auth::principal::{Permission, Principal};
-    use anyhow::Result;
+    use anyhow::{Context as _, Result};
     use axum::{
         Json,
-        extract::{Path, State},
+        extract::{Path, Query, State},
         http::{HeaderMap, StatusCode},
         response::IntoResponse,
     };
@@ -627,11 +692,81 @@ mod tests {
 
     #[tokio::test]
     async fn list_users_requires_auth() -> Result<()> {
-        let response = list_users(HeaderMap::new(), State(lazy_pool()?))
-            .await
-            .into_response();
+        let response = list_users(
+            HeaderMap::new(),
+            State(lazy_pool()?),
+            Query(super::UserListQuery::default()),
+        )
+        .await
+        .into_response();
 
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    /// Many accounts share one creation time here, which is where a careless order repeats
+    /// or drops rows between pages.
+    #[tokio::test]
+    async fn list_users_traverses_every_account_once_in_bounded_pages() -> Result<()> {
+        use test_support::{postgres::PostgresContainer, runtime};
+
+        runtime::ensure_container_runtime()?;
+        let postgres = PostgresContainer::start("bridge").await?;
+        postgres.wait_until_ready().await?;
+        postgres.bootstrap().await?;
+        let pool = PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&postgres.admin_dsn_for_db("permesi"))
+            .await?;
+        let add = |from: i32, to: i32| {
+            sqlx::query(
+                "INSERT INTO users(email,opaque_registration_record,status,created_at)
+                 SELECT 'page-'||n||'@example.test','\\x01','active',
+                        TIMESTAMPTZ '2026-01-01'+(n/40)*INTERVAL '1 day'
+                 FROM generate_series($1,$2) n",
+            )
+            .bind(from)
+            .bind(to)
+        };
+        add(1, 120).execute(&pool).await?;
+        let expected: Vec<Uuid> =
+            sqlx::query_scalar("SELECT id FROM users ORDER BY created_at DESC, id DESC")
+                .fetch_all(&pool)
+                .await?;
+        let page = async |after: Option<Uuid>| {
+            list_user_summaries_for_principal(&pool, &writer_principal(), after)
+                .await
+                .map_err(|_| anyhow::anyhow!("listing failed"))
+        };
+
+        let (mut seen, mut sizes, mut after) = (Vec::new(), Vec::new(), None);
+        loop {
+            let current = page(after).await?.context("the cursor must be known")?;
+            sizes.push(current.users.len());
+            for user in &current.users {
+                seen.push(Uuid::parse_str(&user.id)?);
+            }
+            // Newer accounts that arrive during a traversal do not shift the older pages.
+            add(
+                1000 + i32::try_from(seen.len())?,
+                1005 + i32::try_from(seen.len())?,
+            )
+            .execute(&pool)
+            .await?;
+            let Some(next) = current.next_cursor else {
+                break;
+            };
+            after = Some(Uuid::parse_str(&next)?);
+        }
+        assert_eq!(sizes, [50, 50, 20]);
+        assert_eq!(seen, expected);
+
+        let gone = expected.first().copied().context("expected an account")?;
+        sqlx::query("DELETE FROM users WHERE id=$1")
+            .bind(gone)
+            .execute(&pool)
+            .await?;
+        assert!(page(Some(gone)).await?.is_none());
         Ok(())
     }
 
@@ -740,7 +875,12 @@ mod tests {
 
     #[tokio::test]
     async fn list_users_forbids_non_admin() -> Result<()> {
-        let result = list_user_summaries_for_principal(&lazy_pool()?, &non_admin_principal()).await;
+        let result = list_user_summaries_for_principal(
+            &lazy_pool()?,
+            &non_admin_principal(),
+            Some(Uuid::new_v4()),
+        )
+        .await;
 
         assert!(matches!(result, Err(ServiceError::Forbidden)));
         Ok(())

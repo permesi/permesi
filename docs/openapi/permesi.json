@@ -8772,18 +8772,36 @@
         "tags": [
           "users"
         ],
-        "summary": "List users only for requests with a valid full-session cookie.",
+        "summary": "Lists one page of users only for requests with a valid full-session cookie and global\nuser read access. Accounts keep their place in the order, so a traversal neither\nrepeats nor skips an account that existed when it began, whatever signs up meanwhile.",
         "operationId": "list_users",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "List users (role-based).",
+            "description": "Up to 50 users, newest first (role-based).",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/UserSummary"
-                  }
+                  "$ref": "#/components/schemas/UserPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed cursor, or its account no longer exists. Start again without one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -12283,6 +12301,27 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "UserPage": {
+        "type": "object",
+        "description": "One page of accounts, newest first. No `next_cursor` means there are no older ones.",
+        "required": [
+          "users"
+        ],
+        "properties": {
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UserSummary"
+            }
           }
         }
       },

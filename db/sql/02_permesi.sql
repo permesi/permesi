@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 CREATE INDEX IF NOT EXISTS idx_users_status ON users (status);
+-- Order of the paginated operator listing (GET /v1/users).
+CREATE INDEX IF NOT EXISTS idx_users_created ON users (created_at DESC, id DESC);
 
 -- An authentication revision invalidates pending delegated authority after password/recovery changes.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS authorization_revision UUID NOT NULL DEFAULT uuidv4();

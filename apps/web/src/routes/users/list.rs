@@ -4,7 +4,7 @@
 use crate::{
     components::{Alert, AlertKind, EmptyValue, Icon, IconName, Spinner, icon_size},
     features::{auth::RequireAdmin, users::client},
-    routes::paths,
+    routes::{oauth::common::SECONDARY, paths},
 };
 use leptos::prelude::*;
 use leptos_router::components::A;
@@ -35,10 +35,15 @@ pub fn UsersListPage() -> impl IntoView {
 /// Loads the platform user table inside the existing administrator gate.
 #[component]
 fn UsersTable() -> impl IntoView {
-    let users = LocalResource::new(move || async move { client::list_users().await });
+    let after = RwSignal::new(None::<String>);
+    let history = RwSignal::new(Vec::<Option<String>>::new());
+    let users = LocalResource::new(move || {
+        let after = after.get();
+        async move { client::list_users(after.as_deref()).await }
+    });
     view! {
                 <div class="flex justify-end">
-                    <button type="button" on:click=move |_| users.refetch()
+                    <button type="button" on:click=move |_| { history.set(Vec::new()); after.set(None); users.refetch(); }
                         class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-800">
                         <Icon name=IconName::Refresh size=icon_size::INLINE />
                         "Refresh"
@@ -68,7 +73,7 @@ fn UsersTable() -> impl IntoView {
                                 </tr>
                             }>
                                 {move || match users.get() {
-                                    Some(Ok(list)) if list.is_empty() => {
+                                    Some(Ok(page)) if page.users.is_empty() => {
                                         view! {
                                             <tr>
                                                 <td colspan="3" class="px-6 py-12 text-center text-sm text-gray-500 dark:text-gray-400">
@@ -77,7 +82,8 @@ fn UsersTable() -> impl IntoView {
                                             </tr>
                                         }.into_any()
                                     }
-                                    Some(Ok(list)) => {
+                                    Some(Ok(page)) => {
+                                        let list = page.users;
                                         view! {
                                             <For
                                                 each=move || list.clone()
@@ -135,5 +141,36 @@ fn UsersTable() -> impl IntoView {
                         </tbody>
                     </table>
                 </div>
+                <PageControls after history next=Signal::derive(move || {
+                    users.get().and_then(Result::ok).and_then(|page| page.next_cursor)
+                }) />
+    }
+}
+
+/// Previous and next page buttons, shown only when there is more than one page.
+#[component]
+fn PageControls(
+    after: RwSignal<Option<String>>,
+    history: RwSignal<Vec<Option<String>>>,
+    next: Signal<Option<String>>,
+) -> impl IntoView {
+    view! {
+        <Show when=move || !history.get().is_empty() || next.get().is_some()>
+            <nav aria-label="User pages" class="flex items-center gap-3">
+                <button type="button" class=SECONDARY disabled=move || history.get().is_empty()
+                    on:click=move |_| {
+                        if let Some(Some(previous)) = history.try_update(Vec::pop) {
+                            after.set(previous);
+                        }
+                    }>"Previous"</button>
+                <button type="button" class=SECONDARY disabled=move || next.get().is_none()
+                    on:click=move |_| {
+                        if let Some(cursor) = next.get_untracked() {
+                            history.update(|pages| pages.push(after.get_untracked()));
+                            after.set(Some(cursor));
+                        }
+                    }>"Next"</button>
+            </nav>
+        </Show>
     }
 }

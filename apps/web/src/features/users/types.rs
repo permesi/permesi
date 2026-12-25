@@ -10,6 +10,13 @@ pub struct UserSummary {
     pub display_name: Option<String>,
 }
 
+/// One page of the platform user list (`GET /v1/users`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UserPage {
+    pub users: Vec<UserSummary>,
+    pub next_cursor: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 /// Detailed representation returned by the user detail endpoint.
 pub struct UserDetail {

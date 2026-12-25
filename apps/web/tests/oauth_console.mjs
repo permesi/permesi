@@ -139,7 +139,11 @@ const server=http.createServer(async(req,res)=>{
    return send(200,{enabled:userImagesOn});
   }
   if(p==='/v1/auth/admin/elevate'&&req.method==='POST'){assert(sessionIsOperator);return send(200,{expires_at:new Date(Date.now()+600000).toISOString()});}
-  if(p==='/v1/users')return send(200,[{id:profileId,email:'profile@example.test',display_name:'Fixture profile'}]);
+  if(p==='/v1/users'){
+   const after=url.searchParams.get('after');if(after!==null&&after!==profileId)return send(400);
+   const user=(id,name)=>({id,email:`${name}@example.test`,display_name:`Fixture ${name}`});
+   return send(200,after?{users:[user(publicId,'older')],next_cursor:null}:{users:[user(profileId,'profile')],next_cursor:profileId});
+  }
   if(p===`/v1/users/${profileId}`)return send(200,{id:profileId,email:'profile@example.test',display_name:null,locale:'en-US',role:null,created_at:time,updated_at:time,last_login_at:lastLogin,login_tracking_complete:loginTrackingComplete});
   if(p===`/v1/users/${profileId}/operator`)return send(200,{designation:'disabled',pending_enable:false,requested_by_me:false,requested_by_email:null,requested_reason:null,requested_at:null,can_approve:false});
   if(p==='/v1/admin/orgs')return send(200,{items:[
@@ -1050,7 +1054,10 @@ try {
   assert.equal(await evaluate("document.body.innerText.includes('Password reset is not available on this server')"),offered===false);
  }
  infraStatus=200;sessionKind='full';await goto('/console/admin/claim');await stepUp();
- await click('Global Users');await wait("document.body.innerText.includes('profile@example.test')");await click('profile@example.test');
+ await click('Global Users');await wait("document.body.innerText.includes('profile@example.test')");
+ await click('Next');await wait("document.body.innerText.includes('older@example.test')&&!document.body.innerText.includes('profile@example.test')");
+ assert(await evaluate("[...document.querySelectorAll('nav[aria-label=\"User pages\"] button')].find(e=>e.textContent==='Next').disabled"),'The last page offers no next one');
+ await click('Previous');await wait("document.body.innerText.includes('profile@example.test')");await click('profile@example.test');
  await wait("document.body.innerText.includes('Profile Information') && document.body.innerText.includes('Designation') && document.querySelector('button[aria-label=\"Copy user ID\"]')");
  await wait("[...document.querySelectorAll('dt')].some(e=>e.textContent==='Last Login') && document.querySelectorAll('time').length===3");
  await captureMetadata('user-metadata');

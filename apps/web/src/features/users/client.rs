@@ -3,12 +3,19 @@
 
 use crate::{
     app_lib::{AppError, get_json_with_credentials},
-    features::users::types::{OperatorStatus, UserDetail, UserSummary},
+    features::users::types::{OperatorStatus, UserDetail, UserPage},
 };
 
-/// Fetches the user list from the API.
-pub async fn list_users() -> Result<Vec<UserSummary>, AppError> {
-    get_json_with_credentials("/v1/users").await
+/// Fetches one page of users, newest first; `after` is the previous page's `next_cursor`.
+pub async fn list_users(after: Option<&str>) -> Result<UserPage, AppError> {
+    let path = after.map_or_else(
+        || "/v1/users".to_owned(),
+        |after| {
+            let after = crate::features::oauth::paths::segment(after);
+            format!("/v1/users?after={after}")
+        },
+    );
+    get_json_with_credentials(&path).await
 }
 
 /// Reads designation state through the operator-only API.
