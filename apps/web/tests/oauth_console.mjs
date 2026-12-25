@@ -1140,10 +1140,10 @@ try {
   await click('Global Users');await wait("document.body.innerText.includes('profile@example.test')");await click('profile@example.test');await wait(shows('This is your own account'));
   assert(await evaluate(`${card}.querySelector('button')===null`),'No controls on the own account');
   avatarUploads='blocked';avatarRemovedAt=time;const before=publicProfile;publicProfile={...before,state:'initialized',public_id:publicId,has_avatar:false};
-  await goto('/account/public');await wait("document.body.innerText.includes('Your photo was removed by the people who run this server')");
+  await goto('/account/public');await wait("document.body.innerText.includes('removed a photo of yours on')&&document.body.innerText.includes('have blocked photo uploads for this account')");
   assert(await evaluate("document.querySelector('#avatar-file-input')===null"),'No upload control while blocked');
   avatarRemovedAt=null;await goto('/account/public');await wait("document.body.innerText.includes('have blocked photo uploads for this account')");
-  avatarUploads='allowed';avatarRemovedAt=time;await goto('/account/public');await wait("document.body.innerText.includes('You can upload a different one')");
+  avatarUploads='allowed';avatarRemovedAt=time;await goto('/account/public');await wait("document.body.innerText.includes('removed a photo of yours on')&&!document.body.innerText.includes('have blocked photo uploads')");
   assert(await evaluate("document.querySelector('#avatar-file-input')!==null"));
   avatarRemovedAt=null;publicProfile=before;
  }

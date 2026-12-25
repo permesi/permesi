@@ -186,7 +186,7 @@ pub struct MePublicProfileResponse {
     /// Defaults to `Allowed` for servers from before operators could remove one photo.
     #[serde(default)]
     pub avatar_uploads: AvatarUploadsState,
-    /// Set when an operator removed the photo and no other one has been uploaded since.
+    /// When an operator last removed a photo of this account; absent while it has one.
     #[serde(default)]
     pub avatar_removed_at: Option<String>,
     pub avatar_version: Option<String>,

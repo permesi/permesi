@@ -164,7 +164,8 @@ pub struct MePublicProfileResponse {
     pub has_avatar: bool,
     pub user_images: UserImagesState,
     pub avatar_uploads: AvatarUploadsState,
-    /// When an operator last removed this account's image; absent while it has another one.
+    /// When an operator last removed an image of this account; absent while it has one. It
+    /// stays after the owner uploads and deletes a later image, so show it with its date.
     pub avatar_removed_at: Option<String>,
     pub avatar_version: Option<String>,
     pub display_name: Option<String>,

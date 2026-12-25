@@ -98,7 +98,20 @@ async fn removed_avatar_stops_everywhere_and_its_files_outlive_the_cleanup_worke
         format!("avatars/{}/{}", image.public_id, image.avatar_version)
     };
 
+    // The link an operator opens to judge the image reaches it, and stops with it.
+    let seen = config.versioned_avatar_url(
+        Uuid::parse_str(&first.public_id)?,
+        512,
+        Uuid::parse_str(&first.avatar_version)?,
+    );
+    let (_, address) = seen
+        .split_once("/a/")
+        .context("expected an avatar address")?;
+    let seen = format!("/a/{address}&d=404");
+    assert_eq!(get_status(&app, &seen).await?, StatusCode::OK);
+
     remove(&pool, (operator, alice), &first.avatar_version, false).await?;
+    assert_eq!(get_status(&app, &seen).await?, StatusCode::NOT_FOUND);
 
     // Every address answers as if there were no image, also to a browser holding a copy.
     let id = &first.public_id;

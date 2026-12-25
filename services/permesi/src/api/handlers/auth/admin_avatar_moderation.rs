@@ -102,6 +102,8 @@ pub async fn get_avatar_moderation(
             .await
             .map_err(|err| unavailable("read an account's image state", &err))?;
         let state = load(&mut connection, target).await?;
+        // Checked after the read, so nothing written after the authority ended is disclosed.
+        confirm_elevation(&mut connection, &headers).await?;
         if !state.account_exists && state.blocked_images.is_empty() {
             return Err(StatusCode::NOT_FOUND);
         }

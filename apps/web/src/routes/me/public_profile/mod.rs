@@ -297,7 +297,7 @@ fn PublicProfileWorkspace(
                     saved_avatar_public=saved_avatar_public
                     images_on=saved.user_images == UserImagesState::On
                     uploads_blocked=saved.avatar_uploads == AvatarUploadsState::Blocked
-                    photo_removed=saved.avatar_removed_at.is_some()
+                    photo_removed_at=saved.avatar_removed_at.clone()
                     on_avatar_updated=on_avatar_updated
                 />
 
