@@ -15,7 +15,7 @@ use crate::{
     app_lib::AppError,
     components::{
         Alert, AlertKind, Button, Icon, IconName, Spinner, UnsavedChangesBanner, icon_size,
-        use_beforeunload_guard,
+        use_unsaved_changes_guard,
     },
     features::{
         auth::state::use_auth,
@@ -203,7 +203,7 @@ fn PublicProfileWorkspace(
     });
 
     let dirty = Signal::derive(move || current_request.get() != baseline.get());
-    use_beforeunload_guard(dirty);
+    use_unsaved_changes_guard(dirty);
 
     let check_handle = Action::new_local(move |candidate: &String| {
         let candidate = candidate.clone();

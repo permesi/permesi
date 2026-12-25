@@ -3,7 +3,7 @@
 //! Forms that mutate security-sensitive configuration (such as OAuth redirect URIs or
 //! allowed scopes) keep edits in a local draft until explicitly saved. These components
 //! make persisted vs. pending state unmistakable, surface operational consequences
-//! before save, offer one-click discard, and warn on browser unload when dirty.
+//! before save, offer one-click discard, and ask before the page is left when dirty.
 
 use super::{Icon, IconName, icon_size};
 use crate::features::oauth::model::DraftItemState;
@@ -81,14 +81,16 @@ pub fn DraftBadge(state: DraftItemState) -> impl IntoView {
     }
 }
 
-/// Registers a browser `beforeunload` warning while `dirty` is `true` and cleans
-/// up the listener automatically when the owning reactive scope unmounts.
-pub fn use_beforeunload_guard(dirty: Signal<bool>) {
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
-        if dirty.try_get_untracked().unwrap_or(false) {
+/// Asks before `dirty` edits are lost by reloading, closing the tab or following a link.
+///
+/// The browser asks on unload. The router follows links inside the console without
+/// unloading, so those clicks are caught before it sees them. The browser's Back button
+/// cannot be caught this way and still discards the draft. Both listeners are removed with
+/// the owning reactive scope.
+pub fn use_unsaved_changes_guard(dirty: Signal<bool>) {
+    let is_dirty = move || dirty.try_get_untracked().unwrap_or(false);
+    listen_on_window("beforeunload", move |event| {
+        if is_dirty() {
             event.prevent_default();
             let _ = js_sys::Reflect::set(
                 event.as_ref(),
@@ -97,15 +99,73 @@ pub fn use_beforeunload_guard(dirty: Signal<bool>) {
             );
         }
     });
-    let _ =
-        window.add_event_listener_with_callback("beforeunload", handler.as_ref().unchecked_ref());
+    listen_on_window("click", move |event| {
+        if is_dirty() && follows_link_in_place(&event) && !confirm_discard() {
+            event.prevent_default();
+            event.stop_immediate_propagation();
+        }
+    });
+}
+
+/// Whether this click makes the current tab leave the page through a link.
+fn follows_link_in_place(event: &web_sys::Event) -> bool {
+    let Some(click) = event.dyn_ref::<web_sys::MouseEvent>() else {
+        return false;
+    };
+    // The browser opens these in another tab or window, or not at all.
+    if click.button() != 0
+        || click.ctrl_key()
+        || click.meta_key()
+        || click.shift_key()
+        || click.alt_key()
+    {
+        return false;
+    }
+    let link = event
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        .and_then(|element| element.closest("a[href]").ok().flatten());
+    let Some(link) = link else {
+        return false;
+    };
+    let same_tab = link
+        .get_attribute("target")
+        .is_none_or(|target| target.is_empty() || target == "_self");
+    // A fragment link, such as the skip link, stays on the page.
+    let stays = link
+        .get_attribute("href")
+        .is_some_and(|href| href.starts_with('#'));
+    same_tab && !stays && !link.has_attribute("download")
+}
+
+/// Asks the user; without a usable dialog the navigation goes ahead as it did before.
+fn confirm_discard() -> bool {
+    web_sys::window().is_none_or(|window| {
+        window
+            .confirm_with_message("You have unsaved changes. Leave this page and discard them?")
+            .unwrap_or(true)
+    })
+}
+
+/// Adds a capturing window listener that lives as long as the owning reactive scope.
+fn listen_on_window(name: &'static str, handler: impl FnMut(web_sys::Event) + 'static) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let handler = Closure::<dyn FnMut(web_sys::Event)>::new(handler);
+    let _ = window.add_event_listener_with_callback_and_bool(
+        name,
+        handler.as_ref().unchecked_ref(),
+        true,
+    );
     let stored = StoredValue::new_local(handler);
     on_cleanup(move || {
         if let Some(window) = web_sys::window() {
             let _ = stored.try_with_value(|closure| {
-                let _ = window.remove_event_listener_with_callback(
-                    "beforeunload",
+                let _ = window.remove_event_listener_with_callback_and_bool(
+                    name,
                     closure.as_ref().unchecked_ref(),
+                    true,
                 );
             });
         }

@@ -13,7 +13,7 @@ use crate::{
     components::{
         Alert, AlertKind, Button, CopyValue, DateTime, DraftBadge, EntityHeader, Icon, IconName,
         MetaItem, StatusBadge, StatusTone, UnsavedChangesBanner, icon_size, ui::Dialog,
-        use_beforeunload_guard,
+        use_unsaved_changes_guard,
     },
     features::oauth::{
         client,
@@ -90,7 +90,7 @@ fn ClientConfiguration(
     let scopes_dirty = RwSignal::new(false);
     let any_dirty =
         Signal::derive(move || name_dirty.get() || redirects_dirty.get() || scopes_dirty.get());
-    use_beforeunload_guard(any_dirty);
+    use_unsaved_changes_guard(any_dirty);
     view! { <div class="space-y-6">
         <div class=CARD><EntityHeader icon=IconName::Clients>{move || client.get().name}</EntityHeader>
             <dl class="mt-3">

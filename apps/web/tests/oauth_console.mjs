@@ -93,6 +93,8 @@ let mutationForbidden=false;
 let denyNextLifecycle=false;
 const requests=[];
 const fixtureFailures=[];
+// null answers 404, as a server from before this setting does.
+let passwordResetEnabled=null;
 const server=http.createServer(async(req,res)=>{
  try {
  const url=new URL(req.url,'http://localhost');
@@ -111,6 +113,7 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/v1/auth/mfa/totp/enroll/start'){return send(200,{secret:'JBSWY3DPEHPK3PXP',qr_code_url:'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E',credential_id:'test-enrollment'});}
   if(p==='/v1/auth/mfa/totp/enroll/finish'){assert.equal(input.code,'123456');sessionKind='full';return send(200,{codes:['TEST-RECOVERY-CODE']});}
   if(p==='/v1/auth/logout'&&req.method==='POST'){sessionKind='none';return send(204);}
+  if(p==='/v1/auth/settings'){assert.equal(req.headers.cookie,undefined);return passwordResetEnabled===null?send(404,''):send(200,{password_reset_enabled:passwordResetEnabled});}
   if(p==='/v1/auth/session')return sessionKind==='none'||(sessionKind==='mfa_challenge'&&exhaustMfaChallenge)?send(401,''):send(200,{user_id:profileId,email:'ui@example.test',is_operator:sessionIsOperator,session_kind:sessionKind,totp_enabled:true,webauthn_enabled:false});
   if(p==='/v1/me'&&req.method==='GET')return send(200,{id:profileId,email:'ui@example.test',display_name:profileDisplayName,locale:profileLocale,created_at:time,updated_at:time,roles:[],scopes:[],mfa_enabled:true,totp_enabled:true});
   if(p==='/v1/me'&&req.method==='PATCH'){
@@ -313,7 +316,9 @@ try {
  socket=new WebSocket(targets.find(value=>value.type==='page').webSocketDebuggerUrl);
  await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject;});
  let sequence=0;const pending=new Map();const exceptions=[];
- socket.onmessage=event=>{const value=JSON.parse(event.data);if(value.id){const callback=pending.get(value.id);pending.delete(value.id);value.error?callback.reject(value.error):callback.resolve(value.result);}if(value.method==='Runtime.exceptionThrown')exceptions.push(value.params);};
+ socket.onmessage=event=>{const value=JSON.parse(event.data);if(value.id){const callback=pending.get(value.id);pending.delete(value.id);value.error?callback.reject(value.error):callback.resolve(value.result);}if(value.method==='Runtime.exceptionThrown')exceptions.push(value.params);
+  // An open dialog blocks the page, so one no step expects is answered and fails the run.
+  if(value.method==='Page.javascriptDialogOpening'&&value.params.type==='confirm'){exceptions.push(value.params);call('Page.handleJavaScriptDialog',{accept:true}).catch(()=>{});}};
  const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++sequence;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));});
  const evaluate=async(expression)=>{const result=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true,userGesture:true});if(result.exceptionDetails)throw Error(JSON.stringify(result.exceptionDetails));return result.result.value;};
  // Runs a page function with serialized arguments, so values never become part of generated code.
@@ -629,6 +634,24 @@ try {
  await wait("document.body.innerText.includes('Pending removal') && document.body.innerText.includes('Unsaved changes (1 to remove)')");
  await click('Discard changes');
  assert(await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent==='Save Allowed Scopes').disabled"),'Discarding scope edits must return to saved state');
+ // Following a link inside the console asks before it discards a draft.
+ {
+  const followLink=()=>evaluateWith(href=>{[...document.querySelectorAll('a')].find(e=>e.getAttribute('href')===href).click();},`${route}/oauth/clients`);
+  const answerWith=answer=>evaluateWith(answer=>{window.leaveQuestions=0;window.confirm=()=>{window.leaveQuestions+=1;return answer;};},answer);
+  const here=`location.pathname===${JSON.stringify(`${route}/oauth/clients/${clientId}`)}`;
+  await fill('redirect-uri-input','https://example/draft');await click('Add URI');await wait("document.body.innerText.includes('Pending add')");
+  await answerWith(false);await followLink();
+  assert(await evaluate(`${here} && window.leaveQuestions===1 && document.body.innerText.includes('https://example/draft')`),'Declining must keep the page and its draft');
+  await answerWith(true);await followLink();
+  await wait(`location.pathname===${JSON.stringify(`${route}/oauth/clients`)}`);
+  assert.equal(await evaluate('window.leaveQuestions'),1,'Leaving asks once');
+  assert(!redirects.includes('https://example/draft'),'A discarded draft is never saved');
+  const reopen=async()=>{await wait(`document.querySelector('a[href="${route}/oauth/clients/${clientId}"]')`);await evaluateWith(href=>{[...document.querySelectorAll('a')].find(e=>e.getAttribute('href')===href).click();},`${route}/oauth/clients/${clientId}`);await wait("document.body.innerText.includes('Allowed Scopes')");};
+  await reopen();await answerWith(false);await followLink();
+  await wait(`location.pathname===${JSON.stringify(`${route}/oauth/clients`)}`);
+  assert.equal(await evaluate('window.leaveQuestions'),0,'A page without a draft is left without a question');
+  await reopen();
+ }
  await fill('client-edit-name','renamed-web');await click('Save Name');await wait("document.body.innerText.includes('Client name saved.')");
  await evaluate('window.scrollTo(0, 0)');
  const themeEdge = await evaluateWith(() => {
@@ -748,7 +771,9 @@ try {
  await click('Save Allowed Scopes');await wait("document.body.innerText.includes('Allowed scopes saved.')");assert(!allowed.includes('old.opaque'));registry=registry.filter(scope=>scope.name!=='old.opaque');
  const assignment=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});workspace.writeScreenshot('permesi-resource-action-assignment.png',Buffer.from(assignment.data,'base64'));
  mutationForbidden=true;await fill('client-edit-name','must-stay-draft');await click('Save Name');await wait("document.querySelector('#client-settings-error').innerText.includes('organization role')");assert.equal(await evaluate("document.getElementById('client-edit-name').value"),'must-stay-draft');mutationForbidden=false;
- await click('Scopes');await wait("document.body.innerText.includes('Read jobs and execution history')");await assertNavigation('Scopes');await evaluate(`${scopeActions()}[1].focus()`);await call('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',text:' ',windowsVirtualKeyCode:32});await call('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32});await wait("document.querySelector('#delete-scope-scope-api').open");assert(await evaluate("!!document.querySelector('#delete-scope-scope-api h2 span[aria-hidden=true] svg.lucide')"));
+ // The refused name is still a draft, so leaving through the navigation asks first.
+ await evaluate('window.leaveQuestions=0;window.confirm=()=>{window.leaveQuestions+=1;return true;}');
+ await click('Scopes');await wait("document.body.innerText.includes('Read jobs and execution history')");await assertNavigation('Scopes');assert.equal(await evaluate('window.leaveQuestions'),1,'A refused save must keep its unsaved state');await evaluate(`${scopeActions()}[1].focus()`);await call('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',text:' ',windowsVirtualKeyCode:32});await call('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32});await wait("document.querySelector('#delete-scope-scope-api').open");assert(await evaluate("!!document.querySelector('#delete-scope-scope-api h2 span[aria-hidden=true] svg.lucide')"));
  assert(await evaluate("[...document.querySelectorAll('#delete-scope-scope-api button')].find(e=>e.textContent==='Delete Scope').disabled"));await fill('scope-confirmation-scope-api','jobs:read');await click('Delete Scope');await wait("document.body.innerText.includes('No application scopes')");assert(!allowed.includes('jobs:read'));
  await goto(`${route}/oauth/clients/${clientId}`);await wait("document.body.innerText.includes('Allowed Scopes')");await click('Delete Client');await wait("document.querySelector('#client-delete').open");
  assert(await evaluate("[...document.querySelectorAll('#client-delete button')].find(e=>e.textContent==='Delete Client').disabled"));await fill('delete-client-confirmation',clientId);await click('Delete Client');await wait("document.body.innerText.includes('No OAuth clients')");
@@ -982,6 +1007,23 @@ try {
  {
   const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
   workspace.writeScreenshot('permesi-signup-desktop.png',Buffer.from(shot.data,'base64'));
+ }
+ // Password reset is offered unless the server says it is off.
+ const resetLink="[...document.querySelectorAll('a')].some(e=>e.getAttribute('href')==='/forgot-password')";
+ for(const offered of [null,true,false]) {
+  passwordResetEnabled=offered;
+  const asked=requests.filter(value=>value.path==='/v1/auth/settings').length;
+  await goto(`/login?reset=${offered}`);await wait(`location.search==='?reset=${offered}' && document.querySelector('h1')?.textContent.trim()==='Sign in'`);
+  await click('Use password instead');await wait("document.querySelector('#password')");
+  if(offered===false){for(let i=0;i<40&&requests.filter(value=>value.path==='/v1/auth/settings').length===asked;i++)await delay(50);await delay(300);}
+  else await wait(resetLink);
+  assert.equal(requests.filter(value=>value.path==='/v1/auth/settings').length,asked+1);
+  assert.equal(await evaluate(resetLink),offered!==false,`Sign-in link with reset ${offered}`);
+  assert(await evaluate("document.querySelector('#password')!==null"),'Sign-in never depends on the setting');
+  await goto('/forgot-password');
+  await wait(`document.querySelector('#forgot-password')?.dataset.state===${JSON.stringify(offered===false?'unavailable':'idle')}`);
+  assert.equal(await evaluate("document.querySelector('#forgot-password form')!==null"),offered!==false,`Request form with reset ${offered}`);
+  assert.equal(await evaluate("document.body.innerText.includes('Password reset is not available on this server')"),offered===false);
  }
  infraStatus=200;sessionKind='full';await goto('/console/admin/claim');await stepUp();
  await click('Global Users');await wait("document.body.innerText.includes('profile@example.test')");await click('profile@example.test');

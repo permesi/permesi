@@ -8,7 +8,8 @@ use crate::{
     app_lib::AppError,
     components::{
         Alert, AlertKind, Button, CopyValue, DateTime, EmptyValue, Icon, IconName, MetaItem,
-        Spinner, StatusBadge, StatusTone, UnsavedChangesBanner, icon_size, use_beforeunload_guard,
+        Spinner, StatusBadge, StatusTone, UnsavedChangesBanner, icon_size,
+        use_unsaved_changes_guard,
     },
     features::{
         auth::state::use_auth,
@@ -278,7 +279,7 @@ fn ProfileEditForm(
         name.get().trim() != saved_name.get_value().trim()
             || locale.get().trim() != saved_locale.get_value().trim()
     });
-    use_beforeunload_guard(dirty);
+    use_unsaved_changes_guard(dirty);
 
     let save = Action::new_local(move |request: &MeUpdateRequest| {
         let request = request.clone();
