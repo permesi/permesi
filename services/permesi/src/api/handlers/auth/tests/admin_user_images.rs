@@ -148,6 +148,16 @@ async fn user_image_switch_checks_the_elevation_after_waiting_for_uploads() -> R
     let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut *upload)
         .await?;
+    // A session without elevation is refused at once and never joins the queue.
+    let ordinary = user(pool).await?;
+    let ordinary = storage::insert_session(pool, ordinary, 3600).await?;
+    let refused = tokio::time::timeout(
+        Duration::from_secs(5),
+        put(&router, Some(&ordinary), json!({"enabled": false})),
+    );
+    assert_eq!(refused.await??.0, StatusCode::FORBIDDEN);
+    assert!(!waits_for(pool, blocker).await?);
+
     let change = tokio::spawn({
         let (router, cookie) = (router.clone(), cookie.clone());
         async move { put(&router, Some(&cookie), json!({"enabled": false})).await }

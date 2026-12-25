@@ -314,46 +314,49 @@ fn expected_size_column(row: &sqlx::postgres::PgRow, size: u16) -> Option<usize>
     usize::try_from(raw).ok()
 }
 
-/// Finds a published image, or nothing while user images are turned off platform-wide.
+/// What one statement found, so the image and the switch come from the same snapshot.
+enum PublicAvatar {
+    Published(AvatarRecord),
+    Missing,
+    /// User images are turned off platform-wide; says nothing about this user.
+    SwitchedOff,
+}
+
+/// Finds a published image unless user images are turned off platform-wide.
 async fn load_public_avatar_record(
     pool: &PgPool,
     lookup: &AvatarLookup,
     size: u16,
-) -> Result<Option<AvatarRecord>, sqlx::Error> {
-    let row = match lookup {
-        AvatarLookup::Username(username) => {
-            sqlx::query(
-                "SELECT a.storage_key_prefix, a.sha256_etag,
-                        a.byte_size_64, a.byte_size_128, a.byte_size_256, a.byte_size_512
-                 FROM user_public_profiles p
-                 JOIN users u ON u.id = p.user_id AND u.status = 'active'
-                 JOIN user_avatars a ON a.user_id = p.user_id
-                 WHERE p.username = $1 AND p.avatar_public = TRUE AND user_images_enabled()
-                 LIMIT 1",
-            )
-            .bind(username)
-            .fetch_optional(pool)
-            .await?
-        }
-        AvatarLookup::PublicId(public_id) => {
-            sqlx::query(
-                "SELECT a.storage_key_prefix, a.sha256_etag,
-                        a.byte_size_64, a.byte_size_128, a.byte_size_256, a.byte_size_512
-                 FROM user_public_profiles p
-                 JOIN users u ON u.id = p.user_id AND u.status = 'active'
-                 JOIN user_avatars a ON a.user_id = p.user_id
-                 WHERE p.public_id = $1 AND p.avatar_public = TRUE AND user_images_enabled()
-                 LIMIT 1",
-            )
-            .bind(public_id)
-            .fetch_optional(pool)
-            .await?
-        }
+) -> Result<PublicAvatar, sqlx::Error> {
+    let (username, public_id) = match lookup {
+        AvatarLookup::Username(username) => (Some(username.as_str()), None),
+        AvatarLookup::PublicId(public_id) => (None, Some(*public_id)),
     };
-    Ok(row.map(|r| AvatarRecord {
-        storage_key_prefix: r.get("storage_key_prefix"),
-        sha256_etag: r.get("sha256_etag"),
-        expected_len: expected_size_column(&r, size),
+    let row = sqlx::query(
+        "SELECT s.images_on, a.storage_key_prefix, a.sha256_etag,
+                a.byte_size_64, a.byte_size_128, a.byte_size_256, a.byte_size_512
+         FROM (SELECT user_images_enabled() AS images_on) s
+         LEFT JOIN (
+             user_public_profiles p
+             JOIN users u ON u.id = p.user_id AND u.status = 'active'
+             JOIN user_avatars a ON a.user_id = p.user_id
+         ) ON s.images_on AND p.avatar_public AND (p.username = $1 OR p.public_id = $2)
+         LIMIT 1",
+    )
+    .bind(username)
+    .bind(public_id)
+    .fetch_one(pool)
+    .await?;
+    if !row.get::<bool, _>("images_on") {
+        return Ok(PublicAvatar::SwitchedOff);
+    }
+    let Some(storage_key_prefix) = row.get("storage_key_prefix") else {
+        return Ok(PublicAvatar::Missing);
+    };
+    Ok(PublicAvatar::Published(AvatarRecord {
+        storage_key_prefix,
+        sha256_etag: row.get("sha256_etag"),
+        expected_len: expected_size_column(&row, size),
     }))
 }
 
@@ -372,11 +375,13 @@ async fn serve_public_avatar(
     };
 
     let record = match load_public_avatar_record(pool, lookup, size).await {
-        Ok(Some(record)) => record,
-        Ok(None) => {
-            // While the switch is off, a cached fallback would outlive turning it on.
-            let no_store = !matches!(super::switch::user_images_enabled(pool).await, Ok(true));
-            return fallback_avatar_response(seed, fallback, size, headers, no_store);
+        Ok(PublicAvatar::Published(record)) => record,
+        Ok(PublicAvatar::Missing) => {
+            return fallback_avatar_response(seed, fallback, size, headers, false);
+        }
+        // A cached fallback would outlive turning images on again.
+        Ok(PublicAvatar::SwitchedOff) => {
+            return fallback_avatar_response(seed, fallback, size, headers, true);
         }
         Err(err) => {
             error!("Failed to lookup public avatar metadata: {err}");
@@ -402,7 +407,9 @@ async fn serve_public_avatar(
         Err(S3AvatarError::MissingObject) => {
             // Re-read metadata once in case this GET raced an avatar replacement or deletion.
             match load_public_avatar_record(pool, lookup, size).await {
-                Ok(Some(fresh)) if fresh.storage_key_prefix != record.storage_key_prefix => {
+                Ok(PublicAvatar::Published(fresh))
+                    if fresh.storage_key_prefix != record.storage_key_prefix =>
+                {
                     let fresh_etag = format!("\"a-{}-{size}\"", fresh.sha256_etag);
                     match fetch_s3_variant(s3, &fresh, size).await {
                         Ok(bytes) => {

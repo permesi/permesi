@@ -106,6 +106,9 @@ async fn change(
             StatusCode::SERVICE_UNAVAILABLE
         }
     };
+    // Only an elevated operator may queue for the platform-wide lock. The check that
+    // authorizes the change is the one below, made once that lock is held.
+    require_elevation(headers, pool).await?;
     let principal = require_auth(headers, pool).await?;
     let session_hash = extract_session_token(headers)
         .map(|token| hash_session_token(&token))
