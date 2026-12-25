@@ -226,20 +226,36 @@ All avatar image binaries (`64.png`, `128.png`, `256.png`, `512.png`) are stored
 Use OpenBao instead of environment variables for any deployment that is not local development:
 
 1. Create a private bucket for user content only, such as `permesi-content-dev`, one per environment, and a key limited to reading, writing and deleting objects in that bucket (on R2, **Object Read & Write** scoped to it). Object keys start with `avatars/`, so other kinds of public content can use their own prefix later. Keep private data and backups in other buckets with other keys.
-2. Grant the workload `read` on `secret/permesi/data/avatar-s3`. The policy in [`openbao/contrib/opentofu`](../openbao/contrib/opentofu/README.md) includes it. These steps use the default mount; with another `--openbao-kv-mount`, change both the policy path and the `-mount` below.
-3. Write the KV v2 record `avatar-s3` on the mount in `--openbao-kv-mount`, from a file that only you can read, and delete the file afterwards:
-
-   ```json
-   {"access_key_id": "<key id>", "secret_access_key": "<secret>"}
-   ```
+2. Grant the workload `read` on `secret/permesi/data/avatar-s3`. The policy in [`openbao/contrib/opentofu`](../openbao/contrib/opentofu/README.md) includes it, so apply that module if it manages your OpenBao. Otherwise append the line to the existing policy with an operator token:
 
    ```bash
-   bao kv put -mount=secret/permesi -cas=0 avatar-s3 - < "$AVATAR_S3_RECORD_FILE" >/dev/null
+   { bao policy read permesi; echo 'path "secret/permesi/data/avatar-s3" { capabilities = ["read"] }'; } |
+     bao policy write permesi -
+   ```
+
+   These steps use the default mount and policy name; with another `--openbao-kv-mount`, change both the policy path and the `-mount` below.
+3. Write the KV v2 record `avatar-s3`. The prompts keep both values out of the shell history, the process list and the disk; the braces let you paste the block at once:
+
+   ```bash
+   {
+     printf 'Access key ID: '; read -r S3_ID
+     printf 'Secret access key: '; read -rs S3_SECRET; echo
+     S3_ID="$S3_ID" S3_SECRET="$S3_SECRET" \
+       jq -n '{access_key_id: env.S3_ID, secret_access_key: env.S3_SECRET}' |
+       bao kv put -mount=secret/permesi -cas=0 avatar-s3 - >/dev/null
+     unset S3_ID S3_SECRET
+   }
+   ```
+
+   `-cas=0` refuses to replace an existing record. Confirm the result by length, without printing the values:
+
+   ```bash
+   bao kv get -mount=secret/permesi -format=json avatar-s3 | jq -c '.data.data | map_values(length)'
    ```
 
 4. Set the endpoint, bucket and region as usual, plus `PERMESI_AVATAR_S3_CREDENTIAL_SOURCE=openbao`. Leave the two key settings unset; startup refuses both sources at once.
 
-Permesi reads the record once at startup. A missing, unreadable or malformed record stops it with an error that never contains the credentials. Permesi then tries one signed read in the background and logs an error if the bucket refuses it, but keeps serving, because login must not depend on image storage. Look for that error after every key change, and upload an image to confirm write access. To rotate, create a new key, write it with `-cas` set to the record's current version, restart every replica, then revoke the old key.
+Permesi reads the record once at startup. A missing, unreadable or malformed record stops it with an error that never contains the credentials. Permesi then tries one signed read in the background and logs an error if the bucket refuses it, but keeps serving, because login must not depend on image storage. Look for that error after every key change, and upload an image to confirm write access. To rotate, create a new key, repeat step 3 with `-cas` set to the record's current version (`bao kv metadata get -mount=secret/permesi avatar-s3` shows it), restart every replica, then revoke the old key.
 
 Cloudflare R2 uses the endpoint `https://<account-id>.r2.cloudflarestorage.com`, region `auto` and `--avatar-s3-force-path-style=true`. Buckets created in a specific jurisdiction have their own endpoint, shown in the dashboard. Do not enable its `r2.dev` address, a custom domain, a bucket lock or an expiry rule: images must pass Permesi's privacy check, and deletions must work. R2 has no bucket versioning: the advisory startup check gets an unsupported answer, logged only at debug level, and uploads stay enabled.
 
