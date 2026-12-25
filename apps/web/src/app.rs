@@ -26,6 +26,7 @@ use leptos_router::components::Router;
 /// Renders the root auth provider and router for the CSR app.
 #[component]
 pub fn App() -> impl IntoView {
+    crate::components::ui::provide_history_guard();
     view! {
         <AuthProvider>
             <Router>

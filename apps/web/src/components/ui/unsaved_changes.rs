@@ -8,6 +8,7 @@
 use super::{Icon, IconName, icon_size};
 use crate::features::oauth::model::DraftItemState;
 use leptos::prelude::*;
+use leptos_router::{hooks::use_location, location::Location};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
 /// Displays an accessible banner summarizing pending local edits, operational
@@ -81,14 +82,14 @@ pub fn DraftBadge(state: DraftItemState) -> impl IntoView {
     }
 }
 
-/// Asks before `dirty` edits are lost by reloading, closing the tab, following a link or
-/// using a control marked `data-leaves-page`, such as Sign Out.
+/// Asks before `dirty` edits are lost by reloading, closing the tab, following a link,
+/// going back or forward, or using a control marked `data-leaves-page`, such as Sign Out.
 ///
 /// The browser asks on unload. The router follows links inside the console without
 /// unloading, and signing out ends the session before it unloads, so those clicks are
-/// caught before anything else handles them. The browser's Back button cannot be caught
-/// this way and still discards the draft. Both listeners are removed with the owning
-/// reactive scope.
+/// caught before anything else handles them. Back and Forward inside the console change
+/// the address before anyone is told: when the user stays, the router never hears of it
+/// and the address is put back. The listeners are removed with the owning reactive scope.
 pub fn use_unsaved_changes_guard(dirty: Signal<bool>) {
     let is_dirty = move || dirty.try_get_untracked().unwrap_or(false);
     listen_on_window("beforeunload", move |event| {
@@ -107,6 +108,94 @@ pub fn use_unsaved_changes_guard(dirty: Signal<bool>) {
             event.stop_immediate_propagation();
         }
     });
+    let Some(HistoryGuard(guarded)) = use_context::<HistoryGuard>() else {
+        return;
+    };
+    let location = use_location();
+    let position = StoredValue::new(None::<i32>);
+    guarded.set_value(Some(GuardedPage {
+        dirty,
+        location: location.clone(),
+        position,
+    }));
+    Effect::new(move |_| {
+        location.pathname.track();
+        location.search.track();
+        location.hash.track();
+        position.set_value(history_position());
+    });
+}
+
+/// The page that asks before Back or Forward leaves it. A page that is gone reads as clean.
+#[derive(Clone)]
+struct GuardedPage {
+    dirty: Signal<bool>,
+    location: Location,
+    /// Where the page sits in the tab's history, to find the way back to it.
+    position: StoredValue<Option<i32>>,
+}
+
+#[derive(Clone, Copy)]
+struct HistoryGuard(StoredValue<Option<GuardedPage>>);
+
+/// Lets `use_unsaved_changes_guard` stop Back and Forward. Call it before the router is
+/// created: browsers tell window listeners about a history move in registration order, and
+/// the router replaces the page as soon as it hears of one.
+pub fn provide_history_guard() {
+    let guarded = StoredValue::new(None::<GuardedPage>);
+    provide_context(HistoryGuard(guarded));
+    let mut returning = false;
+    listen_on_window("popstate", move |event| {
+        if returning {
+            returning = false;
+            event.stop_immediate_propagation();
+            return;
+        }
+        let Some(page) = guarded.get_value() else {
+            return;
+        };
+        let here = web_sys::window().and_then(|window| window.location().pathname().ok());
+        let shown = page.location.pathname.get_untracked();
+        if page.dirty.try_get_untracked().unwrap_or(false)
+            && here.is_some_and(|here| here != shown)
+            && !confirm_discard()
+        {
+            event.stop_immediate_propagation();
+            let address = format!(
+                "{shown}{}{}",
+                page.location.search.get_untracked(),
+                page.location.hash.get_untracked()
+            );
+            returning = return_to_page(page.position.try_get_value().flatten(), &address);
+        }
+    });
+}
+
+/// Undoes a Back or Forward the user declined. Returns whether the browser will report
+/// another history move for it.
+fn return_to_page(position: Option<i32>, page: &str) -> bool {
+    let Some(history) = web_sys::window().and_then(|window| window.history().ok()) else {
+        return false;
+    };
+    if let (Some(page), Some(now)) = (position, history_position())
+        && page != now
+    {
+        return history.go_with_delta(page - now).is_ok();
+    }
+    // Without a known position the address can still be restored, as a new history entry.
+    let _ = history.push_state_with_url(&JsValue::NULL, "", Some(page));
+    false
+}
+
+/// Index of the current entry in the tab's history, where the browser exposes it.
+fn history_position() -> Option<i32> {
+    let window = web_sys::window()?;
+    let read = |object: &JsValue, name: &str| js_sys::Reflect::get(object, &name.into()).ok();
+    let navigation = read(window.as_ref(), "navigation").filter(JsValue::is_object)?;
+    let entry = read(&navigation, "currentEntry").filter(JsValue::is_object)?;
+    let index = read(&entry, "index")?.as_f64()?;
+    // Indexes are small whole numbers; anything else is treated as unknown.
+    format!("{index:.0}").parse().ok()
 }
 
 /// Whether this click makes the current tab leave the page.

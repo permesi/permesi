@@ -1101,6 +1101,27 @@ try {
   assert.equal(await evaluate('window.leaveQuestions'),0,'Staying on the page discards nothing');
   await typeEdit();await call('Page.reload');await wait("window.leaveQuestions===undefined && document.body.innerText.includes('Basic info')");
   assert.equal(unloadQuestions,1,'Reloading with a draft asks');
+  // Back and Forward inside the console ask too. Declining keeps the page, its address and the draft.
+  const draft="document.querySelector('#profile-display-name')?.value";
+  const follow=async path=>{await evaluate(`document.querySelector('aside a[href="${path}"]').click()`);await wait(`location.pathname==='${path}'`);};
+  const edit=async()=>{await wait("document.body.innerText.includes('Basic info')");await click('Edit');await wait("document.querySelector('#profile-display-name')");await typeEdit();return evaluate(draft);};
+  const answer=async(stay)=>evaluate(`window.leaveQuestions=0;window.confirm=()=>{window.leaveQuestions+=1;return ${!stay};}`);
+  const declined=async(move,value)=>{
+   await answer(true);const entries=await evaluate('history.length');await evaluate(`history.${move}()`);
+   await poll('window.leaveQuestions===1',`the ${move} question`);await wait("location.pathname==='/account/profile'");await delay(200);
+   assert.equal(await evaluate(draft),value,`Declining ${move} keeps the draft`);
+   assert.equal(await evaluate('window.leaveQuestions'),1,`Declining ${move} asks once`);
+   return await evaluate('history.length')-entries;
+  };
+  const accepted=async move=>{await answer(false);await evaluate(`history.${move}()`);await wait("location.pathname==='/account/public'&&!document.querySelector('#profile-display-name')");assert.equal(await evaluate('window.leaveQuestions'),1);};
+  await goto('/account/public');await wait("document.querySelector('aside a[href=\"/account/profile\"]')");
+  await follow('/account/profile');let typed=await edit();
+  assert.equal(await declined('back',typed),0,'Returning adds no history entry');await declined('back',typed);await accepted('back');
+  await follow('/account/profile');await follow('/account/public');await evaluate('history.back()');await wait("location.pathname==='/account/profile'");
+  typed=await edit();assert.equal(await declined('forward',typed),0);await accepted('forward');
+  // Browsers that do not expose the history position still keep the page and the draft.
+  await evaluate("void Object.defineProperty(window,'navigation',{value:undefined,configurable:true})");
+  await follow('/account/profile');typed=await edit();await declined('back',typed);await accepted('back');
   // Signing out asks once, even when another click happens before the server answers.
   await openProfile('/account/profile');await typeEdit();
   let release;holdLogout=new Promise(resolve=>{release=resolve;});
