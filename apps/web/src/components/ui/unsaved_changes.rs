@@ -81,16 +81,20 @@ pub fn DraftBadge(state: DraftItemState) -> impl IntoView {
     }
 }
 
-/// Asks before `dirty` edits are lost by reloading, closing the tab or following a link.
+/// Asks before `dirty` edits are lost by reloading, closing the tab, following a link or
+/// using a control marked `data-leaves-page`, such as Sign Out.
 ///
 /// The browser asks on unload. The router follows links inside the console without
-/// unloading, so those clicks are caught before it sees them. The browser's Back button
-/// cannot be caught this way and still discards the draft. Both listeners are removed with
-/// the owning reactive scope.
+/// unloading, and signing out ends the session before it unloads, so those clicks are
+/// caught before anything else handles them. The browser's Back button cannot be caught
+/// this way and still discards the draft. Both listeners are removed with the owning
+/// reactive scope.
 pub fn use_unsaved_changes_guard(dirty: Signal<bool>) {
     let is_dirty = move || dirty.try_get_untracked().unwrap_or(false);
+    // Set while the user's accepted click is leaving, so the browser does not ask again.
+    let accepted = StoredValue::new(false);
     listen_on_window("beforeunload", move |event| {
-        if is_dirty() {
+        if is_dirty() && !accepted.try_get_value().unwrap_or(false) {
             event.prevent_default();
             let _ = js_sys::Reflect::set(
                 event.as_ref(),
@@ -100,15 +104,30 @@ pub fn use_unsaved_changes_guard(dirty: Signal<bool>) {
         }
     });
     listen_on_window("click", move |event| {
-        if is_dirty() && follows_link_in_place(&event) && !confirm_discard() {
+        let leaving = is_dirty() && leaves_page(&event);
+        let confirmed = leaving && confirm_discard();
+        let _ = accepted.try_set_value(confirmed);
+        if leaving && !confirmed {
             event.prevent_default();
             event.stop_immediate_propagation();
         }
     });
 }
 
-/// Whether this click makes the current tab leave the page through a link.
-fn follows_link_in_place(event: &web_sys::Event) -> bool {
+/// Whether this click makes the current tab leave the page.
+fn leaves_page(event: &web_sys::Event) -> bool {
+    let Some(target) = event
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+    else {
+        return false;
+    };
+    if matches!(target.closest("[data-leaves-page]"), Ok(Some(_))) {
+        return true;
+    }
+    let Ok(Some(link)) = target.closest("a[href]") else {
+        return false;
+    };
     let Some(click) = event.dyn_ref::<web_sys::MouseEvent>() else {
         return false;
     };
@@ -121,21 +140,27 @@ fn follows_link_in_place(event: &web_sys::Event) -> bool {
     {
         return false;
     }
-    let link = event
-        .target()
-        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
-        .and_then(|element| element.closest("a[href]").ok().flatten());
-    let Some(link) = link else {
-        return false;
-    };
     let same_tab = link
         .get_attribute("target")
         .is_none_or(|target| target.is_empty() || target == "_self");
-    // A fragment link, such as the skip link, stays on the page.
-    let stays = link
-        .get_attribute("href")
-        .is_some_and(|href| href.starts_with('#'));
-    same_tab && !stays && !link.has_attribute("download")
+    same_tab && !link.has_attribute("download") && !stays_on_page(&link)
+}
+
+/// Whether a link leads to the page already shown, including its fragments.
+fn stays_on_page(link: &web_sys::Element) -> bool {
+    let current = web_sys::window().and_then(|window| window.location().href().ok());
+    let (Some(current), Some(href)) = (current, link.get_attribute("href")) else {
+        return false;
+    };
+    let (Ok(target), Ok(current)) = (
+        web_sys::Url::new_with_base(&href, &current),
+        web_sys::Url::new(&current),
+    ) else {
+        return false;
+    };
+    target.origin() == current.origin()
+        && target.pathname() == current.pathname()
+        && target.search() == current.search()
 }
 
 /// Asks the user; without a usable dialog the navigation goes ahead as it did before.

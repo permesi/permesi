@@ -239,6 +239,7 @@ fn HeaderNavigation(
                                         }}
                                         <button
                                             type="button"
+                                            data-leaves-page=""
                                             class="inline-flex items-center gap-1 text-sm font-medium text-gray-700 hover:text-black dark:text-gray-200 dark:hover:text-white cursor-pointer"
                                             on:click=move |_| {
                                                 spawn_local(async move {

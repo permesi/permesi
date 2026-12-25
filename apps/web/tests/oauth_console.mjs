@@ -93,7 +93,7 @@ let mutationForbidden=false;
 let denyNextLifecycle=false;
 const requests=[];
 const fixtureFailures=[];
-// null answers 404, as a server from before this setting does.
+// null answers 404, as a server from before this setting does; a number fails with that status.
 let passwordResetEnabled=null;
 const server=http.createServer(async(req,res)=>{
  try {
@@ -113,7 +113,7 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/v1/auth/mfa/totp/enroll/start'){return send(200,{secret:'JBSWY3DPEHPK3PXP',qr_code_url:'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E',credential_id:'test-enrollment'});}
   if(p==='/v1/auth/mfa/totp/enroll/finish'){assert.equal(input.code,'123456');sessionKind='full';return send(200,{codes:['TEST-RECOVERY-CODE']});}
   if(p==='/v1/auth/logout'&&req.method==='POST'){sessionKind='none';return send(204);}
-  if(p==='/v1/auth/settings'){assert.equal(req.headers.cookie,undefined);return passwordResetEnabled===null?send(404,''):send(200,{password_reset_enabled:passwordResetEnabled});}
+  if(p==='/v1/auth/settings'){assert.equal(req.headers.cookie,undefined);if(passwordResetEnabled===null)return send(404,'');return typeof passwordResetEnabled==='number'?send(passwordResetEnabled,''):send(200,{password_reset_enabled:passwordResetEnabled});}
   if(p==='/v1/auth/session')return sessionKind==='none'||(sessionKind==='mfa_challenge'&&exhaustMfaChallenge)?send(401,''):send(200,{user_id:profileId,email:'ui@example.test',is_operator:sessionIsOperator,session_kind:sessionKind,totp_enabled:true,webauthn_enabled:false});
   if(p==='/v1/me'&&req.method==='GET')return send(200,{id:profileId,email:'ui@example.test',display_name:profileDisplayName,locale:profileLocale,created_at:time,updated_at:time,roles:[],scopes:[],mfa_enabled:true,totp_enabled:true});
   if(p==='/v1/me'&&req.method==='PATCH'){
@@ -642,6 +642,12 @@ try {
   await fill('redirect-uri-input','https://example/draft');await click('Add URI');await wait("document.body.innerText.includes('Pending add')");
   await answerWith(false);await followLink();
   assert(await evaluate(`${here} && window.leaveQuestions===1 && document.body.innerText.includes('https://example/draft')`),'Declining must keep the page and its draft');
+  const logouts=()=>requests.filter(value=>value.path==='/v1/auth/logout').length;
+  const before=logouts();await click('Sign Out');await delay(100);
+  assert(await evaluate(`${here} && window.leaveQuestions===2 && document.body.innerText.includes('https://example/draft')`),'Declining to sign out must keep the page and its draft');
+  assert.equal(logouts(),before,'Declining to sign out must keep the session');
+  await evaluateWith(()=>{const link=document.createElement('a');link.id='same-page';link.href=location.pathname+'#main';link.textContent='same page';document.body.append(link);link.addEventListener('click',event=>event.preventDefault());link.click();link.remove();});
+  assert.equal(await evaluate('window.leaveQuestions'),2,'A link to the current page discards nothing');
   await answerWith(true);await followLink();
   await wait(`location.pathname===${JSON.stringify(`${route}/oauth/clients`)}`);
   assert.equal(await evaluate('window.leaveQuestions'),1,'Leaving asks once');
@@ -1008,6 +1014,11 @@ try {
   const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
   workspace.writeScreenshot('permesi-signup-desktop.png',Buffer.from(shot.data,'base64'));
  }
+ // A page only offers what it could check, and checks again on request.
+ passwordResetEnabled=503;
+ await goto('/forgot-password');await wait("document.querySelector('#forgot-password')?.dataset.state==='unknown'");
+ assert.equal(await evaluate("document.querySelector('#forgot-password form')"),null,'A failed check must not offer a form that may do nothing');
+ passwordResetEnabled=false;await click('Try again');await wait("document.querySelector('#forgot-password')?.dataset.state==='unavailable'");
  // Password reset is offered unless the server says it is off.
  const resetLink="[...document.querySelectorAll('a')].some(e=>e.getAttribute('href')==='/forgot-password')";
  for(const offered of [null,true,false]) {
