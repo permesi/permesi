@@ -1010,6 +1010,8 @@ async fn runtime_role_can_record_and_replace_a_grant_but_not_move_or_delete_one(
         "UPDATE user_image_switch_events SET enabled=TRUE",
         "DELETE FROM avatar_moderation_events",
         "UPDATE avatar_moderation_events SET action='allow_uploads'",
+        "DELETE FROM username_withdrawal_events",
+        "UPDATE username_withdrawal_events SET reason='other'",
         "DELETE FROM platform_operator_elevations",
         "UPDATE platform_operator_elevations SET session_id=session_id",
     ] {

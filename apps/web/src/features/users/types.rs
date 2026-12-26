@@ -93,3 +93,51 @@ pub enum AvatarModerationRequest {
         block_id: i64,
     },
 }
+
+/// Why an operator withdrew a username.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WithdrawalReason {
+    Impersonation,
+    Trademark,
+    Offensive,
+    Policy,
+    Other,
+}
+
+/// Who may claim a withdrawn username while it is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldFor {
+    Nobody,
+    PreviousHolder,
+}
+
+/// State of one account's username (`/v1/auth/admin/users/{id}/username`).
+#[derive(Clone, Debug, Deserialize)]
+pub struct UsernameModeration {
+    pub username: Option<String>,
+    /// Sent back with a withdrawal, so it cannot hit a newer state.
+    pub profile_version: Option<i64>,
+    pub last_withdrawal: Option<UsernameWithdrawal>,
+}
+
+/// The newest withdrawal; `held_until` is absent once the name is no longer held.
+#[derive(Clone, Debug, Deserialize)]
+pub struct UsernameWithdrawal {
+    pub username: String,
+    pub withdrawn_at: String,
+    pub reason: String,
+    pub held_until: Option<String>,
+    pub held_for: Option<HeldFor>,
+}
+
+/// Withdraws the username the operator looked at; the server authorizes it.
+#[derive(Clone, Debug, Serialize)]
+pub struct WithdrawUsernameRequest {
+    pub username: String,
+    pub profile_version: i64,
+    pub reason: WithdrawalReason,
+    pub hold_days: u16,
+    pub held_for: HeldFor,
+}

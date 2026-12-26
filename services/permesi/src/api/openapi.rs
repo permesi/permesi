@@ -77,6 +77,10 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
             auth::admin_avatar_moderation::get_avatar_moderation,
             auth::admin_avatar_moderation::moderate_avatar
         ))
+        .routes(routes!(
+            auth::admin_username::get_username_moderation,
+            auth::admin_username::withdraw_username
+        ))
         .routes(routes!(me::get_me))
         .routes(routes!(me::patch_me))
         .routes(routes!(me::list_sessions))

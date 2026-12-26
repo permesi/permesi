@@ -199,6 +199,11 @@ pub struct MePublicProfileResponse {
     pub profile_version: i64,
     pub username_quarantine_days: i64,
     pub username_changed_at: Option<String>,
+    /// The username an operator last withdrew, and when; absent while the account has one.
+    #[serde(default)]
+    pub username_withdrawn: Option<String>,
+    #[serde(default)]
+    pub username_withdrawn_at: Option<String>,
     pub updated_at: String,
     pub urls: Option<PublicIdentityUrls>,
 }

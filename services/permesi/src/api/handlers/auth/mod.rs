@@ -34,6 +34,7 @@ mod admin_elevation;
 mod admin_rate_limit;
 mod admin_storage;
 pub(crate) mod admin_user_images;
+pub(crate) mod admin_username;
 pub(crate) mod authority_guard;
 pub(crate) mod mfa;
 pub(crate) mod opaque;

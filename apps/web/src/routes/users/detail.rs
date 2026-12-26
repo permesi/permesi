@@ -102,6 +102,7 @@ fn render_user_detail(detail: UserDetail, on_success: Callback<()>) -> impl Into
     let copy_id = detail.id.clone();
     let activity_id = detail.id.clone();
     let picture_id = detail.id.clone();
+    let username_id = detail.id.clone();
 
     view! {
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -127,6 +128,8 @@ fn render_user_detail(detail: UserDetail, on_success: Callback<()>) -> impl Into
                         </dl>
                     </div>
                 </div>
+
+                <super::username::UsernameCard user_id=username_id />
 
                 <super::picture::PictureCard user_id=picture_id />
 

@@ -8,7 +8,7 @@ use crate::{
         StatusTone, ui::Dialog,
     },
     features::{
-        auth::{state::use_auth, types::AdminElevateResponse},
+        auth::state::use_auth,
         users::{
             client,
             types::{AvatarModeration, AvatarModerationRequest, BlockedImage, RemovalReason},
@@ -57,29 +57,13 @@ pub(super) fn PictureCard(user_id: String) -> impl IntoView {
         .is_some_and(|session| session.user_id == user_id);
     let remove_open = RwSignal::new(false);
     let error = RwSignal::new(String::new());
-    // Drops the elevation the refused request was sent with, never a newer one. The page
-    // then asks for a new step-up in place of its content, which `true` reports.
-    let refused = move |err: &AppError, used: Option<&AdminElevateResponse>| {
-        if let AppError::Http {
-            status: status @ (401 | 403),
-            ..
-        } = err
-        {
-            let replaced = auth.forget_rejected_elevation(used);
-            if *status == 401 {
-                auth.reconcile_session_after_refusal();
-            }
-            return replaced;
-        }
-        false
-    };
     let state = LocalResource::new(move || {
         let used = auth.admin_elevation.get();
         let id = read_id.clone();
         async move {
             let answer = client::avatar_moderation(&id).await;
             if let Err(err) = &answer {
-                refused(err, used.as_ref());
+                super::elevation_refused(auth, err, used.as_ref());
             }
             answer
         }
@@ -97,7 +81,7 @@ pub(super) fn PictureCard(user_id: String) -> impl IntoView {
         if let Some((result, used)) = change.value().get() {
             // A refusal replaces the whole page, so nothing here may be touched after it.
             if let Err(err) = &result
-                && refused(err, used.as_ref())
+                && super::elevation_refused(auth, err, used.as_ref())
             {
                 return;
             }

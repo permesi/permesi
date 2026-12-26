@@ -5,6 +5,7 @@ use crate::{
     app_lib::{AppError, get_json_with_credentials},
     features::users::types::{
         AvatarModeration, AvatarModerationRequest, OperatorStatus, UserDetail, UserPage,
+        UsernameModeration, WithdrawUsernameRequest,
     },
 };
 
@@ -84,4 +85,27 @@ pub async fn moderate_avatar(
 fn avatar_moderation_path(id: &str) -> String {
     let id = crate::features::oauth::paths::segment(id);
     format!("/v1/auth/admin/users/{id}/avatar")
+}
+
+/// Reads the state of an account's username; the server requires an elevated operator.
+pub async fn username_moderation(id: &str) -> Result<UsernameModeration, AppError> {
+    get_json_with_credentials(&username_moderation_path(id)).await
+}
+
+/// Withdraws a username; the server requires an elevated operator.
+pub async fn withdraw_username(
+    id: &str,
+    request: &WithdrawUsernameRequest,
+) -> Result<UsernameModeration, AppError> {
+    crate::app_lib::post_json_with_headers_with_credentials_response(
+        &username_moderation_path(id),
+        request,
+        &[],
+    )
+    .await
+}
+
+fn username_moderation_path(id: &str) -> String {
+    let id = crate::features::oauth::paths::segment(id);
+    format!("/v1/auth/admin/users/{id}/username")
 }

@@ -110,6 +110,26 @@ What this does not do:
 
 Every change is recorded in the append-only table `avatar_moderation_events` with the operator, account, time, reason and image hash; the newest row is the current state, and `remove_copy` rows record images taken from other accounts. A request that changes nothing adds no row. The rows, and blocks on exact images, outlive the account they describe. To lift a block after its account was deleted, find it with `SELECT id, target_id FROM avatar_moderation_events WHERE block_image ORDER BY id DESC` and send `unblock_image` to the same path with that `target_id`. Permesi checks at startup that it can read the table, so reapply `db/sql/02_permesi.sql` before upgrading an existing database, and upgrade every replica before relying on a removal: an older one still accepts uploads.
 
+## Withdraw One Username
+
+An elevated platform operator can take a username away from an account, for example when someone poses as a company, without touching the rest of the account. Open the account under **Global Users** and use the **Username** card, or `POST /v1/auth/admin/users/{id}/username`. `GET` on the same path reads the state, with the `username` and `profile_version` to send back:
+
+```json
+{ "username": "alice", "profile_version": 4, "reason": "impersonation", "hold_days": 90, "held_for": "nobody" }
+```
+
+1. The username is removed at once. The profile stays published at its public ID, and sign-in, sessions, grants and organizations are not touched. Shared caches can show the old page for up to 60 seconds.
+2. For `hold_days` (0 to 365) nobody else can claim the name. With `"held_for": "previous_holder"` the same account may claim it again during that time; with `"nobody"` it may not.
+3. After the hold, or at once with 0, anyone can claim the name under the ordinary rules, the previous holder included.
+
+`reason` is one of `impersonation`, `trademark`, `offensive`, `policy` or `other`. It is never shown to the owner, whose settings page says which username was withdrawn and when until they have another one. The rename cooldown and the cap on quarantined usernames do not limit an operator. The account may claim a different username right away.
+
+If the username or anything else in the profile changed since it was read, the answer is `409` and nothing changes. A repeated request therefore cannot take a name that was claimed again, or extend a hold. Operators cannot act on their own account. A hold cannot be changed through the API once it is set.
+
+A name the account gave up earlier by renaming stays in its ordinary quarantine, during which that account can take it back. Withdraw it again if that happens.
+
+Every withdrawal is one row in the append-only table `username_withdrawal_events` with the operator, account, username, reason and hold; the rows outlive the account. The hold itself is a row in `username_reservations`. Reapply `db/sql/02_permesi.sql` before upgrading an existing database: Permesi checks at startup that it can use the table.
+
 ## Public ID and Username
 
 The public ID works like an IP address and a username like a hostname. Every public identity has one random `public_id` that never changes and is never reused. A username is an optional, memorable alias that leads to the profile of whoever holds it now.
@@ -234,7 +254,7 @@ In local development the generated `.envrc` sets `https://avatars.permesi.localh
 
 ### Clean-Slate Database Schema
 
-Public identity and universal avatar metadata live in `db/sql/02_permesi.sql` (`user_public_profiles`, `username_reservations`, `user_avatars`, `avatar_storage_deletions`, `user_image_switch_events`, triggers, and least-privilege `permesi_runtime` grants). PostgreSQL stores **only metadata and versioned S3 object key prefixes** (`avatars/{public_id}/{avatar_version}`)—never image binaries:
+Public identity and universal avatar metadata live in `db/sql/02_permesi.sql` (`user_public_profiles`, `username_reservations`, `user_avatars`, `avatar_storage_deletions`, `user_image_switch_events`, `avatar_moderation_events`, `username_withdrawal_events`, triggers, and least-privilege `permesi_runtime` grants). PostgreSQL stores **only metadata and versioned S3 object key prefixes** (`avatars/{public_id}/{avatar_version}`)—never image binaries:
 
 1. Initialize the database from `db/sql/02_permesi.sql` as `openbao_permesi` (in local dev, `just reset` then `just start` or `just infra && just db-verify`).
 2. `permesi` verifies the required S3-only tables, columns, enabled `trg_enqueue_s3_avatar_deletions` trigger, absence of legacy binary tables/columns, and runtime privileges at startup and fails fast if the database does not match.

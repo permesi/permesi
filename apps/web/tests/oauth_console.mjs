@@ -28,6 +28,7 @@ const grantId='44444444-4444-4444-8444-444444444444';
 const profileId='a4ce5e44-b738-48dd-8c2e-0eb930aa0c8b';
 const publicId='b5df6f55-c849-49ee-9d3f-1fc041bb1d9c';
 let failNextPublicProfileGet=false;
+const usernameChanges=[];let usernameWithdrawn=null,usernameState={username:'older-name',profile_version:3,last_withdrawal:null};
 const pictureChanges=[];let pictureStatus=200,avatarUploads='allowed',avatarRemovedAt=null,picture={avatar_version:'99999999-9999-4999-8999-999999999999',public_url:'https://avatars.example.test/a/fixture?s=512',uploads_blocked:false,blocked_images:[],last_removed_at:null,last_reason:null};
 let userImagesOn=true,userImagesStatus=200;const userImageChanges=[];
 let publicProfile={
@@ -142,6 +143,16 @@ const server=http.createServer(async(req,res)=>{
   }
   if(p===`/v1/users/${publicId}`)return send(200,{id:publicId,email:'older@example.test',display_name:null,locale:'en-US',role:null,created_at:time,updated_at:time,last_login_at:null,login_tracking_complete:true});
   if(p===`/v1/users/${publicId}/operator`)return send(200,{designation:'disabled',pending_enable:false,requested_by_me:false,requested_by_email:null,requested_reason:null,requested_at:null,can_approve:false});
+  if(p===`/v1/auth/admin/users/${profileId}/username`)return req.method==='GET'?send(200,{username:'own-name',profile_version:1,last_withdrawal:null}):send(409);
+  if(p===`/v1/auth/admin/users/${publicId}/username`){
+   if(pictureStatus!==200)return send(pictureStatus);
+   if(req.method==='POST'){
+    usernameChanges.push(input);
+    if(input.username!==usernameState.username||input.profile_version!==usernameState.profile_version)return send(409);
+    usernameState={username:null,profile_version:4,last_withdrawal:{username:input.username,withdrawn_at:time,reason:input.reason,held_until:time,held_for:input.held_for}};
+   }
+   return send(200,usernameState);
+  }
   if(p===`/v1/auth/admin/users/${profileId}/avatar`)return req.method==='GET'?send(200,picture):send(409);
   if(p===`/v1/auth/admin/users/${publicId}/avatar`){
    if(pictureStatus!==200)return send(pictureStatus);
@@ -174,7 +185,7 @@ const server=http.createServer(async(req,res)=>{
   if(p===`/v1/me/oauth/grants/${grantId}`&&req.method==='DELETE'){savedGrants=[];return send(204);}
   if(p==='/v1/me/public-profile'&&req.method==='GET'){
    if(failNextPublicProfileGet){failNextPublicProfileGet=false;return send(500,{error:{code:'internal_error',message:'Internal server error.'}});}
-   return send(200,{...publicProfile,user_images:userImagesOn?'on':'off',avatar_uploads:avatarUploads,avatar_removed_at:avatarRemovedAt,display_name:profileDisplayName,urls:buildPublicUrls(reqOrigin)});
+   return send(200,{...publicProfile,user_images:userImagesOn?'on':'off',avatar_uploads:avatarUploads,avatar_removed_at:avatarRemovedAt,username_withdrawn:usernameWithdrawn,username_withdrawn_at:usernameWithdrawn&&time,display_name:profileDisplayName,urls:buildPublicUrls(reqOrigin)});
   }
   if(p==='/v1/me/public-profile'&&req.method==='PUT'){
    if(input.expected_version!==undefined&&input.expected_version!==publicProfile.profile_version){
@@ -1145,7 +1156,28 @@ try {
   assert(await evaluate(shows('Blocked for everyone')),'Allowing uploads leaves the picture blocked');
   await press('#user-picture','Unblock this picture');await wait(`!${shows('Blocked for everyone')}`);
   assert.deepEqual(pictureChanges,[{action:'remove',avatar_version:seen,reason:'sexual',block_image:true},{action:'allow_uploads',block_id:40},{action:'unblock_image',block_id:41}]);
+  {
+   // Withdrawing a username names what is shown, asks for a reason and forgets a cancelled choice.
+   const has=text=>`document.querySelector('#user-username')?.innerText.includes(${JSON.stringify(text)})`,box='#withdraw-username-dialog';
+   const opened=async()=>{await press('#user-username','Withdraw username');await wait(`document.querySelector('${box}').open`);};
+   const fill=days=>evaluate(`(()=>{const s=document.querySelector('#withdraw-username-reason');s.value='impersonation';s.dispatchEvent(new Event('change',{bubbles:true}));const d=document.querySelector('#withdraw-username-days');d.value='${days}';d.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#withdraw-username-reclaim').click();})()`);
+   const blocked=`[...document.querySelectorAll('${box} button')].find(e=>e.textContent.trim()==='Withdraw username').disabled`;
+   await wait(has('older-name'));await opened();
+   assert(await evaluate(blocked),'A reason is required');
+   await fill(366);await wait(blocked);await fill(16);await wait(`!${blocked}`);
+   await press(box,'Cancel');await wait(`!document.querySelector('${box}').open`);await opened();
+   assert(await evaluate(`document.querySelector('#withdraw-username-reason').value===''&&document.querySelector('#withdraw-username-days').value==='90'&&!document.querySelector('#withdraw-username-reclaim').checked`),'Reopening starts fresh');
+   assert.deepEqual(usernameChanges,[]);
+   // The profile changed meanwhile: nothing is withdrawn and the card says so.
+   usernameState={...usernameState,profile_version:5};await fill(16);await press(box,'Withdraw username');await wait(has('Nothing was changed'));
+   await opened();await fill(16);await press(box,'Withdraw username');await wait(has('this account may claim it again'));
+   assert(await evaluate(`!document.querySelector('#user-username button')`),'Nothing left to withdraw');
+   const body={username:'older-name',reason:'impersonation',hold_days:16,held_for:'previous_holder'};
+   assert.deepEqual(usernameChanges,[{...body,profile_version:3},{...body,profile_version:5}]);
+  }
   await click('Global Users');await wait("document.body.innerText.includes('profile@example.test')");await click('profile@example.test');await wait(shows('This is your own account'));
+  await wait("document.querySelector('#user-username')?.innerText.includes('This is your own account')");
+  assert(await evaluate("document.querySelector('#user-username button')===null"),'No controls on the own username');
   assert(await evaluate(`${card}.querySelector('button')===null`),'No controls on the own account');
   avatarUploads='blocked';avatarRemovedAt=time;const before=publicProfile;publicProfile={...before,state:'initialized',public_id:publicId,has_avatar:false};
   await goto('/account/public');await wait("document.body.innerText.includes('removed a photo of yours on')&&document.body.innerText.includes('have blocked photo uploads for this account')");
@@ -1153,6 +1185,7 @@ try {
   avatarRemovedAt=null;await goto('/account/public');await wait("document.body.innerText.includes('have blocked photo uploads for this account')");
   avatarUploads='allowed';avatarRemovedAt=time;await goto('/account/public');await wait("document.body.innerText.includes('removed a photo of yours on')&&!document.body.innerText.includes('have blocked photo uploads')");
   assert(await evaluate("document.querySelector('#avatar-file-input')!==null"));
+  usernameWithdrawn='older-name';await goto('/account/public');await wait("document.body.innerText.includes('withdrew your username older-name on')");usernameWithdrawn=null;
   avatarRemovedAt=null;publicProfile=before;
  }
  // Chromium asks on unload only after real input, so these edits use the keyboard.

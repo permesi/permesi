@@ -112,7 +112,8 @@ single-attempt consumption match the shared exchange boundary described in
 require outstanding ceremonies to restart; permanent credentials remain usable.
 
 Public identity and universal avatars add `user_public_profiles`, `username_reservations`,
-`user_avatars`, and `avatar_storage_deletions`, along with triggers for display-name revision
+`user_avatars`, `avatar_storage_deletions`, and the append-only operator histories
+`user_image_switch_events`, `avatar_moderation_events` and `username_withdrawal_events`, along with triggers for display-name revision
 bumps, deletion quarantine, and S3 object cleanup, plus narrow `permesi_runtime` grants
 (`DELETE` is withheld on `user_public_profiles`). PostgreSQL stores only avatar metadata and
 versioned S3 object key prefixes (`avatars/{public_id}/{avatar_version}`)—all image binaries

@@ -20,6 +20,7 @@ pub(crate) mod storage;
 pub(crate) mod switch;
 #[cfg(test)]
 mod tests;
+pub(crate) mod withdrawal;
 
 use crate::{
     api::handlers::auth::principal::require_auth,
@@ -182,6 +183,10 @@ pub struct MePublicProfileResponse {
     pub profile_version: i64,
     pub username_quarantine_days: i64,
     pub username_changed_at: Option<String>,
+    /// The username an operator last withdrew from this account, and when; absent while it
+    /// has one.
+    pub username_withdrawn: Option<String>,
+    pub username_withdrawn_at: Option<String>,
     pub updated_at: String,
     pub urls: Option<PublicIdentityUrls>,
 }
@@ -1016,7 +1021,7 @@ async fn verify_image_switch(pool: &PgPool) -> anyhow::Result<()> {
 pub(crate) async fn verify_schema(pool: &PgPool) -> anyhow::Result<()> {
     verify_no_legacy_avatar_schema(pool).await?;
 
-    let required: [(&str, &[&str], &[&str]); 6] = [
+    let required: [(&str, &[&str], &[&str]); 7] = [
         ("user_public_profiles", &["SELECT", "INSERT", "UPDATE"], &[]),
         (
             "username_reservations",
@@ -1055,6 +1060,19 @@ pub(crate) async fn verify_schema(pool: &PgPool) -> anyhow::Result<()> {
                 "image_sha256",
                 "storage_key_prefix",
                 "block_image",
+                "created_at",
+            ],
+        ),
+        (
+            "username_withdrawal_events",
+            &["SELECT", "INSERT"],
+            &[
+                "actor_id",
+                "target_id",
+                "username",
+                "reason",
+                "hold_days",
+                "previous_holder_may_reclaim",
                 "created_at",
             ],
         ),
@@ -1343,10 +1361,17 @@ async fn fetch_my_profile(
                 SELECT to_char(MAX(created_at) AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
                 FROM avatar_moderation_events
                 WHERE target_id = u.id AND storage_key_prefix IS NOT NULL
-            ) END AS avatar_removed_at
+            ) END AS avatar_removed_at,
+            w.username AS username_withdrawn,
+            to_char(w.created_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS username_withdrawn_at
         FROM users u
         LEFT JOIN user_public_profiles p ON p.user_id = u.id
         LEFT JOIN user_avatars a ON a.user_id = u.id
+        LEFT JOIN LATERAL (
+            SELECT username, created_at FROM username_withdrawal_events
+            WHERE target_id = u.id AND p.username IS NULL
+            ORDER BY id DESC LIMIT 1
+        ) w ON TRUE
         WHERE u.id = $1 AND u.status = 'active'
         LIMIT 1
     "#;
@@ -1400,6 +1425,8 @@ async fn fetch_my_profile(
         profile_version: row.get("profile_version"),
         username_quarantine_days: config.username_quarantine_days,
         username_changed_at: row.get("username_changed_at"),
+        username_withdrawn: row.get("username_withdrawn"),
+        username_withdrawn_at: row.get("username_withdrawn_at"),
         updated_at: row.get("updated_at"),
         urls,
     }))

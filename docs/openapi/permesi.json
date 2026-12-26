@@ -2552,6 +2552,208 @@
         ]
       }
     },
+    "/v1/auth/admin/users/{id}/username": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Reads the state of one account's username. Requires a live operator elevation.",
+        "operationId": "get_username_moderation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Account UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "State of the account's username.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsernameModerationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid account ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account not found, disclosed only to an elevated operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Withdraws an account's username and holds it. Requires a live operator elevation;\noperators cannot act on themselves.",
+        "operationId": "withdraw_username",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Account UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawUsernameRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Withdrawn. Returns the new state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsernameModerationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid account ID or malformed JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account not found, disclosed only to an elevated operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The username or profile changed since it was read, which includes repeating a finished request, or the account is the operator's own. Nothing changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable. The change was not made unless only the commit's acknowledgement was lost.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/auth/logout": {
       "post": {
         "tags": [
@@ -11325,6 +11527,14 @@
           }
         }
       },
+      "HeldFor": {
+        "type": "string",
+        "description": "Who may claim a withdrawn username while it is held.",
+        "enum": [
+          "nobody",
+          "previous_holder"
+        ]
+      },
       "IssuedSecretResponse": {
         "type": "object",
         "description": "Sole plaintext-bearing DTO; returned once by successful create/rotate with no-store.",
@@ -11537,6 +11747,19 @@
           "username_quarantine_days": {
             "type": "integer",
             "format": "int64"
+          },
+          "username_withdrawn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The username an operator last withdrew from this account, and when; absent while it\nhas one."
+          },
+          "username_withdrawn_at": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "visibility": {
             "$ref": "#/components/schemas/PublicProfileVisibility"
@@ -13122,6 +13345,74 @@
           }
         }
       },
+      "UsernameModerationResponse": {
+        "type": "object",
+        "description": "State of one account's username.",
+        "properties": {
+          "last_withdrawal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UsernameWithdrawal",
+                "description": "The newest withdrawal from this account."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "profile_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sent back with a withdrawal; absent when the account has no profile."
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UsernameWithdrawal": {
+        "type": "object",
+        "description": "One past withdrawal and what is left of its hold.",
+        "required": [
+          "username",
+          "withdrawn_at",
+          "reason"
+        ],
+        "properties": {
+          "held_for": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HeldFor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "held_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent once the hold ended or the name was claimed again."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "withdrawn_at": {
+            "type": "string"
+          }
+        }
+      },
       "VerifyEmailRequest": {
         "type": "object",
         "required": [
@@ -13194,6 +13485,52 @@
             "type": "string"
           }
         }
+      },
+      "WithdrawUsernameRequest": {
+        "type": "object",
+        "description": "Withdraws the username the operator looked at.",
+        "required": [
+          "username",
+          "profile_version",
+          "reason",
+          "hold_days",
+          "held_for"
+        ],
+        "properties": {
+          "held_for": {
+            "$ref": "#/components/schemas/HeldFor",
+            "description": "Who may claim the name while it is held."
+          },
+          "hold_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Days the name stays held; 0 lets anyone claim it at once.",
+            "maximum": 365,
+            "minimum": 0
+          },
+          "profile_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/WithdrawalReason"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WithdrawalReason": {
+        "type": "string",
+        "description": "Fixed classification kept with a withdrawal; never free text about a person.",
+        "enum": [
+          "impersonation",
+          "trademark",
+          "offensive",
+          "policy",
+          "other"
+        ]
       }
     },
     "securitySchemes": {

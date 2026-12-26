@@ -1658,6 +1658,21 @@ AS $$
     ), FALSE);
 $$;
 
+-- Append-only history of usernames an operator withdrew. The hold itself is a row in
+-- username_reservations. `target_id` has no foreign key, as above.
+CREATE TABLE IF NOT EXISTS username_withdrawal_events (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    actor_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    target_id UUID NOT NULL,
+    username TEXT NOT NULL,
+    reason TEXT NOT NULL CHECK (reason IN ('impersonation','trademark','offensive','policy','other')),
+    hold_days INTEGER NOT NULL CHECK (hold_days BETWEEN 0 AND 365),
+    previous_holder_may_reclaim BOOLEAN NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS username_withdrawal_events_target_idx
+    ON username_withdrawal_events (target_id, id DESC);
+
 -- -----------------------------------------------------------------------------
 -- Sign-in activity
 -- -----------------------------------------------------------------------------
@@ -1830,7 +1845,7 @@ BEGIN
             oauth_client_secrets,oauth_token_issuances,oauth_refresh_families,oauth_refresh_tokens,
             opaque_exchanges,webauthn_exchanges,admin_attempts,totp_audit_log,
             security_key_audit_log,passkey_audit_log,user_image_switch_events,
-            avatar_moderation_events,sign_in_activity TO permesi_runtime;
+            avatar_moderation_events,username_withdrawal_events,sign_in_activity TO permesi_runtime;
         GRANT DELETE ON TABLE users,user_sessions,platform_operator_enable_requests,
             oauth_client_redirect_uris,oauth_client_scopes,
             oauth_scopes,auth_rate_limits,opaque_exchanges,webauthn_exchanges,

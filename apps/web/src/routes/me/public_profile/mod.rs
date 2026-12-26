@@ -14,8 +14,8 @@ use self::{
 use crate::{
     app_lib::AppError,
     components::{
-        Alert, AlertKind, Button, Icon, IconName, Spinner, UnsavedChangesBanner, icon_size,
-        use_unsaved_changes_guard,
+        Alert, AlertKind, Button, DateTime, Icon, IconName, Spinner, UnsavedChangesBanner,
+        icon_size, use_unsaved_changes_guard,
     },
     features::{
         auth::state::use_auth,
@@ -313,6 +313,7 @@ fn PublicProfileWorkspace(
 
                     <UsernameField
                         username=username
+                        withdrawn=saved.username_withdrawn.clone().zip(saved.username_withdrawn_at.clone())
                         quarantine_days=quarantine_days
                         availability_msg=availability_msg
                         checking=check_handle.pending()
@@ -454,6 +455,8 @@ fn VisibilityControls(
 #[component]
 fn UsernameField(
     username: RwSignal<String>,
+    /// The name an operator took back and when, while the account has no other.
+    withdrawn: Option<(String, String)>,
     quarantine_days: i64,
     availability_msg: RwSignal<Option<(bool, String)>>,
     checking: Memo<bool>,
@@ -469,6 +472,15 @@ fn UsernameField(
     view! {
         <div class="space-y-2 border-b border-gray-100 pb-5 dark:border-gray-700">
             <label for="public-username" class=LABEL>"Public username"</label>
+            {withdrawn.map(|(name, at)| view! {
+                <p class="text-sm text-gray-700 dark:text-gray-200">
+                    "The people who run this server withdrew your username "
+                    <strong class="break-all">{name}</strong>
+                    " on "
+                    <DateTime value=at with_time=false />
+                    ". Your profile stays reachable by its ID. Contact them if you think this is a mistake."
+                </p>
+            })}
             <div class="flex flex-wrap items-center gap-2">
                 <input
                     id="public-username"
