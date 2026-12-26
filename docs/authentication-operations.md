@@ -29,7 +29,8 @@ Bounded admission does not guarantee availability under distributed abuse.
 A work slot stands for database or signing work, so a request gets one only after its whole
 body has arrived. A body must arrive within `--header-read-timeout-seconds` (default 10) or the
 answer is `408`; more than 256 KiB is `413`. One process reads at most 128 bodies at a time
-and at most 16 for one client; beyond that the answer is `429` with `Retry-After`. `/token`
+and at most 16 for one client, counted separately for the OAuth endpoints and for the rest of
+the API, so a flood on one side leaves the other working; beyond that the answer is `429` with `Retry-After`. `/token`
 and `/revoke` say the same in the OAuth error format. Requests without a body do not wait
 here. A client is one IPv4 address or one IPv6 `/64`, because an IPv6 customer normally owns
 a whole `/64`.
@@ -45,6 +46,25 @@ without a trusted address header only the total applies.
 This does not replace connection limits. An attacker with many addresses can still occupy all
 128 places for 10 seconds at a time, so the proxy or load balancer in front has to limit
 connections and slow requests as well.
+
+## What a browser may send
+
+Two rules apply in front of every route, so a new endpoint cannot forget them:
+
+- A `POST`, `PUT`, `PATCH` or `DELETE` under `/v1/` is refused with `403` when its `Origin` is not
+  the console (`--frontend-base-url`) or listed in `--cors-allowed-origins`, or when a browser
+  marks it as coming from another site. Programs that send neither header are not affected.
+- On HTTPS the session and signup cookies are named `__Host-permesi_session` and
+  `__Host-permesi_signup`. Browsers accept such a name only from the host itself, so another
+  host of the same domain cannot plant one. The names without the prefix exist only for
+  plain-HTTP development and are ignored on HTTPS.
+
+Responses are `Cache-Control: no-store` unless the handler chose another policy, and scripts of
+other origins cannot read the `/authorize` pages.
+
+Admission is checked before an attempt counts against the account it names. A caller without a
+valid admission token therefore cannot use up someone else's sign-in, signup or reset attempts.
+Per-address limits count an IPv6 `/64` as one client; sign-in history keeps the full address.
 
 ## Transport trust
 

@@ -102,7 +102,7 @@ impl Fixture {
                 Request::builder()
                     .method("POST")
                     .uri(format!("/v1/users/{target}/{action}"))
-                    .header("cookie", format!("permesi_session={cookie}"))
+                    .header("cookie", format!("__Host-permesi_session={cookie}"))
                     .header("content-type", "application/json")
                     .body(Body::from(r#"{"reason":"administrative"}"#))?,
             )
@@ -428,7 +428,7 @@ async fn lifecycle_rechecks_operator_and_exact_session_after_lock_wait() -> Resu
                     Request::builder()
                         .method("POST")
                         .uri(format!("/v1/users/{target}/suspend"))
-                        .header("cookie", format!("permesi_session={actor_cookie}"))
+                        .header("cookie", format!("__Host-permesi_session={actor_cookie}"))
                         .header("content-type", "application/json")
                         .body(Body::from(r#"{"reason":"abuse"}"#))?,
                 )

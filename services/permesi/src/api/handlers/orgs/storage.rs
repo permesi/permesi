@@ -6,7 +6,9 @@
 //! commit; deletion exclusively locks the target and requires no immediate active
 //! children. Rows remain retained, and normal API resolution filters deleted ancestry.
 
-use crate::api::tenant::{MutationPolicy, ORG_ROLE_ADMIN, ORG_ROLE_OWNER, can_manage};
+use crate::api::tenant::{
+    MutationPolicy, ORG_ROLE_ADMIN, ORG_ROLE_OWNER, can_manage, record_change,
+};
 use axum::{http::StatusCode, response::IntoResponse};
 use sqlx::{PgPool, Row};
 use tracing::error;
@@ -217,6 +219,9 @@ pub(super) async fn create_org_with_roles(
         .await
         .map_err(OrgError::from)?;
 
+        record_change(&mut tx, org_id, user_id, "organization_create", org_id)
+            .await
+            .map_err(OrgError::from)?;
         tx.commit().await.map_err(OrgError::from)?;
 
         return Ok(OrgResponse {
@@ -354,6 +359,9 @@ pub(super) async fn update_org_record(
 
         match update {
             Ok(Some(row)) => {
+                record_change(&mut tx, context.id, user, "organization_update", context.id)
+                    .await
+                    .map_err(OrgError::from)?;
                 tx.commit().await.map_err(OrgError::from)?;
                 return Ok(OrgResponse {
                     id: row.get("id"),
@@ -397,6 +405,7 @@ pub(super) async fn insert_project(
         INSERT INTO projects (org_id, slug, name)
         VALUES ($1, $2, $3)
         RETURNING
+            id AS target_id,
             id::text AS id,
             slug,
             name,
@@ -409,7 +418,16 @@ pub(super) async fn insert_project(
     .fetch_one(&mut *tx)
     .await;
 
-    if insert.is_ok() {
+    if let Ok(row) = &insert {
+        record_change(
+            &mut tx,
+            org_id,
+            user,
+            "project_create",
+            row.get("target_id"),
+        )
+        .await
+        .map_err(OrgError::from)?;
         tx.commit().await.map_err(OrgError::from)?;
     }
 
@@ -490,6 +508,7 @@ pub(super) async fn insert_environment(
         INSERT INTO environments (project_id, slug, name, tier)
         VALUES ($1, $2, $3, $4::environment_tier)
         RETURNING
+            id AS target_id,
             id::text AS id,
             slug,
             name,
@@ -505,7 +524,16 @@ pub(super) async fn insert_environment(
     .await;
 
     // Preserve the existing conflict mapping before committing an aborted insert.
-    if insert.is_ok() {
+    if let Ok(row) = &insert {
+        record_change(
+            &mut tx,
+            project_id,
+            user,
+            "environment_create",
+            row.get("target_id"),
+        )
+        .await
+        .map_err(OrgError::from)?;
         tx.commit().await.map_err(OrgError::from)?;
     }
 
@@ -580,6 +608,7 @@ pub(super) async fn insert_application(
         INSERT INTO applications (environment_id, name)
         VALUES ($1, $2)
         RETURNING
+            id AS target_id,
             id::text AS id,
             name,
             to_char(created_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
@@ -590,7 +619,16 @@ pub(super) async fn insert_application(
     .fetch_one(&mut *tx)
     .await;
 
-    if insert.is_ok() {
+    if let Ok(row) = &insert {
+        record_change(
+            &mut tx,
+            environment_id,
+            user,
+            "application_create",
+            row.get("target_id"),
+        )
+        .await
+        .map_err(OrgError::from)?;
         tx.commit().await.map_err(OrgError::from)?;
     }
 

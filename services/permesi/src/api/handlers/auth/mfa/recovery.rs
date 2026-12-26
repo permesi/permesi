@@ -5,6 +5,7 @@
 
 use anyhow::{Context, Result};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use tokio::sync::{Semaphore, SemaphorePermit};
 use uuid::Uuid;
 
 const RECOVERY_CODE_COUNT: usize = 10;
@@ -38,7 +39,20 @@ impl RecoveryCodeBatch {
     }
 }
 
-/// Generates a batch on the blocking pool.
+/// Batches hashed at the same time by one process.
+static HASHING: Semaphore = Semaphore::const_new(2);
+
+/// Waits for a hashing place. Take it before locking the account: the wait then holds no
+/// database connection, and the places also bound the connections held while hashing.
+///
+/// # Errors
+/// Returns an error only if the places were closed, which nothing does.
+pub async fn hashing_place() -> Result<SemaphorePermit<'static>> {
+    Ok(HASHING.acquire().await?)
+}
+
+/// Generates a batch on the blocking pool. The place moves with the work, which keeps
+/// running when the request is cancelled.
 ///
 /// A batch is ten Argon2id hashes (19 MiB, two passes each); run inline they
 /// would hold an async worker for hundreds of milliseconds and stall every
@@ -46,11 +60,17 @@ impl RecoveryCodeBatch {
 ///
 /// # Errors
 /// Returns generation errors, or an error if the blocking task fails.
-pub async fn generate_batch(pepper: &[u8]) -> Result<RecoveryCodeBatch> {
+pub async fn generate_batch(
+    pepper: &[u8],
+    place: SemaphorePermit<'static>,
+) -> Result<RecoveryCodeBatch> {
     let pepper = pepper.to_vec();
-    tokio::task::spawn_blocking(move || RecoveryCodeBatch::generate(&pepper))
-        .await
-        .map_err(|_| anyhow::anyhow!("recovery-code hashing task failed"))?
+    tokio::task::spawn_blocking(move || {
+        let _place = place;
+        RecoveryCodeBatch::generate(&pepper)
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("recovery-code hashing task failed"))?
 }
 
 /// Finds the stored hash a submitted code matches, on the blocking pool for

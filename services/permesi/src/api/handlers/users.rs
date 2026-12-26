@@ -13,12 +13,17 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
+use std::sync::Arc;
 use tracing::error;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::auth::principal::{Permission, Principal, require_auth};
+use super::auth::{
+    AuthState,
+    authority_guard::AuthorityGuard,
+    principal::{Permission, Principal, require_auth},
+};
 
 /// Most accounts one `GET /v1/users` response carries.
 const PAGE_SIZE: usize = 50;
@@ -197,18 +202,21 @@ pub async fn patch_user(
     responses(
         (status = 204, description = "User deleted (admin-only)."),
         (status = 400, description = "Invalid user id."),
-        (status = 401, description = "Missing or invalid session cookie."),
+        (status = 401, description = "Missing or invalid session cookie, or recent authentication required."),
         (status = 403, description = "Forbidden."),
         (status = 404, description = "User not found."),
+        (status = 503, description = "Authentication storage unavailable."),
         (status = 409, description = "User has dependent records or retained authorization history."),
     ),
     tag = "users"
 )]
-/// Delete a user after session authentication and scope authorization.
+/// Delete a user after recent session authentication and scope authorization. It can't be
+/// undone, so a forgotten or stolen session must not be enough.
 pub async fn delete_user(
     headers: HeaderMap,
     Path(id): Path<String>,
     pool: State<PgPool>,
+    auth: State<Arc<AuthState>>,
 ) -> impl IntoResponse {
     let principal = match require_auth(&headers, &pool).await {
         Ok(principal) => principal,
@@ -219,7 +227,25 @@ pub async fn delete_user(
         return StatusCode::BAD_REQUEST.into_response();
     };
 
-    match delete_user_record(&pool, &principal, user_id).await {
+    if let Err(err) = ensure_permission(&principal, Permission::Delete) {
+        return err.into_response();
+    }
+    let mut guard = match AuthorityGuard::acquire_for_target(
+        &pool,
+        &headers,
+        principal.user_id,
+        user_id,
+        auth.config().opaque_exchange_timeout_ms(),
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(status) => return status.into_response(),
+    };
+    match delete_user_record(guard.connection(), &principal, user_id).await {
+        Ok(true) if guard.commit().await.is_err() => {
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
         Err(err) => err.into_response(),
@@ -463,16 +489,14 @@ async fn update_user_profile(
 }
 
 /// Deletes only after global delete authorization; dependent history blocks deletion atomically.
-/// Foreign-key conflicts disclose no tenant, grant or token identifiers.
+/// Foreign-key conflicts disclose no tenant, grant or token identifiers. The caller commits
+/// the deletion together with its audit row.
 async fn delete_user_record(
-    pool: &PgPool,
+    connection: &mut PgConnection,
     principal: &Principal,
     user_id: Uuid,
 ) -> Result<bool, ServiceError> {
     ensure_permission(principal, Permission::Delete)?;
-    let mut tx = service_utils::database::begin(pool)
-        .await
-        .map_err(ServiceError::Database)?;
     // User, then profile, then image, like every other writer. The cascade alone follows the
     // order in which the foreign keys were created, which a dump and restore can change.
     for lock in [
@@ -481,13 +505,13 @@ async fn delete_user_record(
     ] {
         sqlx::query(lock)
             .bind(user_id)
-            .execute(&mut *tx)
+            .execute(&mut *connection)
             .await
             .map_err(ServiceError::Database)?;
     }
     let result = sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(user_id)
-        .execute(&mut *tx)
+        .execute(&mut *connection)
         .await
         .map_err(|error| {
             if error.as_database_error().is_some_and(|database| {
@@ -498,8 +522,16 @@ async fn delete_user_record(
                 ServiceError::Database(error)
             }
         })?;
-    tx.commit().await.map_err(ServiceError::Database)?;
-    Ok(result.rows_affected() > 0)
+    if result.rows_affected() == 0 {
+        return Ok(false);
+    }
+    sqlx::query("INSERT INTO user_deletion_audit_log (actor_id, target_id) VALUES ($1, $2)")
+        .bind(principal.user_id)
+        .bind(user_id)
+        .execute(connection)
+        .await
+        .map_err(ServiceError::Database)?;
+    Ok(true)
 }
 
 async fn assign_user_role(
@@ -593,7 +625,10 @@ mod tests {
         list_user_summaries_for_principal, list_users, patch_user, set_user_role,
         update_user_profile,
     };
-    use crate::api::handlers::auth::principal::{Permission, Principal};
+    use crate::api::{
+        AppState,
+        handlers::auth::principal::{Permission, Principal},
+    };
     use anyhow::{Context as _, Result};
     use axum::{
         Json,
@@ -602,6 +637,7 @@ mod tests {
         response::IntoResponse,
     };
     use sqlx::postgres::PgPoolOptions;
+    use std::sync::Arc;
     use uuid::Uuid;
 
     fn non_admin_principal() -> Principal {
@@ -679,11 +715,26 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(
             axum::http::header::COOKIE,
-            format!("permesi_session={token}").parse()?,
+            format!("__Host-permesi_session={token}").parse()?,
         );
-        let reply = delete_user(headers.clone(), Path(user.to_string()), State(pool.clone()))
-            .await
-            .into_response();
+        let auth = AppState::for_tests(pool.clone())?.auth;
+        let delete = |headers: HeaderMap| {
+            delete_user(
+                headers,
+                Path(user.to_string()),
+                State(pool.clone()),
+                State(Arc::clone(&auth)),
+            )
+        };
+        sqlx::query("UPDATE user_sessions SET created_at=NOW()-INTERVAL '1 hour',auth_time=NOW()-INTERVAL '1 hour'")
+            .execute(&admin)
+            .await?;
+        let reply = delete(headers.clone()).await.into_response();
+        assert_eq!(reply.status(), StatusCode::UNAUTHORIZED, "stale sign-in");
+        sqlx::query("UPDATE user_sessions SET auth_time=NOW()")
+            .execute(&admin)
+            .await?;
+        let reply = delete(headers.clone()).await.into_response();
         assert_eq!(reply.status(), StatusCode::CONFLICT);
         let body = axum::body::to_bytes(reply.into_body(), 1024).await?;
         assert_eq!(body.as_ref(), b"User has dependent records.");
@@ -696,9 +747,7 @@ mod tests {
             .bind(user)
             .execute(&admin)
             .await?;
-        let reply = delete_user(headers, Path(user.to_string()), State(pool.clone()))
-            .await
-            .into_response();
+        let reply = delete(headers).await.into_response();
         assert_eq!(reply.status(), StatusCode::FORBIDDEN);
         pool.close().await;
         admin.close().await;
@@ -756,7 +805,12 @@ mod tests {
         principal.scopes = vec!["users:delete".to_owned()];
         let deleting = {
             let pool = pool.clone();
-            tokio::spawn(async move { delete_user_record(&pool, &principal, user).await })
+            tokio::spawn(async move {
+                let mut tx = pool.begin().await.map_err(ServiceError::Database)?;
+                let deleted = delete_user_record(&mut tx, &principal, user).await?;
+                tx.commit().await.map_err(ServiceError::Database)?;
+                Ok::<_, ServiceError>(deleted)
+            })
         };
         let mut waiting = false;
         for _ in 0..200 {
@@ -779,6 +833,11 @@ mod tests {
         assert_eq!(removed.rows_affected(), 1);
         removal.commit().await?;
         assert!(matches!(deleting.await?, Ok(true)));
+        let audited: Vec<Uuid> =
+            sqlx::query_scalar("SELECT target_id FROM user_deletion_audit_log")
+                .fetch_all(&pool)
+                .await?;
+        assert_eq!(audited, [user]);
         Ok(())
     }
 
@@ -900,6 +959,7 @@ mod tests {
             HeaderMap::new(),
             Path(Uuid::new_v4().to_string()),
             State(lazy_pool()?),
+            State(AppState::for_tests(lazy_pool()?)?.auth),
         )
         .await
         .into_response();
@@ -937,15 +997,6 @@ mod tests {
             update,
         )
         .await;
-
-        assert!(matches!(result, Err(ServiceError::Forbidden)));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn delete_user_record_forbids_non_admin() -> Result<()> {
-        let result =
-            delete_user_record(&lazy_pool()?, &non_admin_principal(), Uuid::new_v4()).await;
 
         assert!(matches!(result, Err(ServiceError::Forbidden)));
         Ok(())

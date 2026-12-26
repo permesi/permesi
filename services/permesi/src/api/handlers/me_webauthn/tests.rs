@@ -232,7 +232,7 @@ async fn register_options_returns_public_key() -> anyhow::Result<()> {
                 .header("Origin", "https://permesi.dev")
                 .header("X-Permesi-Zero-Token", zero_token.clone())
                 .header(CONTENT_TYPE, "application/json")
-                .header("Cookie", format!("permesi_session={session_token}"))
+                .header("Cookie", format!("__Host-permesi_session={session_token}"))
                 .body(Body::from("{}"))?,
         )
         .await?;
@@ -257,7 +257,7 @@ async fn register_options_returns_public_key() -> anyhow::Result<()> {
                 .header("Origin", "https://permesi.dev")
                 .header("X-Permesi-Zero-Token", zero_token)
                 .header(CONTENT_TYPE, "application/json")
-                .header("Cookie", format!("permesi_session={session_token}"))
+                .header("Cookie", format!("__Host-permesi_session={session_token}"))
                 .body(Body::from("{}"))?,
         )
         .await?;
@@ -309,7 +309,7 @@ async fn list_credentials_returns_empty_in_preview_mode() -> anyhow::Result<()> 
             Request::builder()
                 .method("GET")
                 .uri("/v1/me/webauthn/credentials")
-                .header("Cookie", format!("permesi_session={session_token}"))
+                .header("Cookie", format!("__Host-permesi_session={session_token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -391,7 +391,7 @@ async fn delete_credential_requires_zero_token() -> anyhow::Result<()> {
             Request::builder()
                 .method("DELETE")
                 .uri("/v1/me/webauthn/credentials/AA")
-                .header("Cookie", format!("permesi_session={session_token}"))
+                .header("Cookie", format!("__Host-permesi_session={session_token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -460,7 +460,7 @@ async fn delete_credential_rejects_invalid_credential_id() -> anyhow::Result<()>
             Request::builder()
                 .method("DELETE")
                 .uri("/v1/me/webauthn/credentials/0")
-                .header("Cookie", format!("permesi_session={session_token}"))
+                .header("Cookie", format!("__Host-permesi_session={session_token}"))
                 .header("X-Permesi-Zero-Token", zero_token)
                 .body(Body::empty())?,
         )

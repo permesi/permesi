@@ -325,6 +325,9 @@ pub async fn totp_enroll_finish(
         return (StatusCode::BAD_REQUEST, "Invalid credential ID").into_response();
     };
 
+    let Ok(place) = recovery::hashing_place().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     let mut guard = match AuthorityGuard::acquire(
         &pool,
         &headers,
@@ -366,7 +369,7 @@ pub async fn totp_enroll_finish(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
 
-    let batch = match recovery::generate_batch(pepper).await {
+    let batch = match recovery::generate_batch(pepper, place).await {
         Ok(batch) => batch,
         Err(err) => {
             error!("Failed to generate recovery codes: {err}");

@@ -186,6 +186,12 @@ pub async fn resend_verification(
         }
         .into_response();
     }
+    // Only a caller with a valid admission token may spend the account's budget: anyone can
+    // name an address, and an exhausted budget keeps its owner out.
+    if let Err(_err) = require_zero_token(&headers, &admission).await {
+        // Fail closed but keep the response opaque.
+        return StatusCode::NO_CONTENT.into_response();
+    }
     if let Some(status) = auth_state
         .rate_limiter()
         .check_email(&email, RateLimitAction::ResendVerification)
@@ -198,11 +204,6 @@ pub async fn resend_verification(
             StatusCode::NO_CONTENT
         }
         .into_response();
-    }
-
-    if let Err(_err) = require_zero_token(&headers, &admission).await {
-        // Fail closed but keep the response opaque.
-        return StatusCode::NO_CONTENT.into_response();
     }
 
     match enqueue_resend_verification(&pool, &email, auth_state.config()).await {

@@ -224,7 +224,7 @@ fn challenge_request(token: &str, path: &str, body: String) -> Result<Request<Bo
     Ok(Request::builder()
         .method("POST")
         .uri(path)
-        .header(COOKIE, format!("permesi_session={token}"))
+        .header(COOKIE, format!("__Host-permesi_session={token}"))
         .header("x-permesi-client-ip", "203.0.113.5")
         .header("Content-Type", "application/json")
         .body(Body::from(body))?)
@@ -294,7 +294,7 @@ async fn mfa_http_verification_and_enrollment_enforce_shared_admission() -> Resu
                 Request::builder()
                     .method("POST")
                     .uri(uri)
-                    .header(COOKIE, format!("permesi_session={token}"))
+                    .header(COOKIE, format!("__Host-permesi_session={token}"))
                     .header("Content-Type", "application/json")
                     .body(Body::from(json!({"code":"bogus"}).to_string()))
             };
@@ -351,7 +351,7 @@ async fn mfa_enrollment_flow() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri("/v1/auth/mfa/totp/enroll/start")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -393,7 +393,7 @@ async fn mfa_enrollment_flow() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri("/v1/auth/mfa/totp/enroll/finish")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header("Content-Type", "application/json")
                 .body(Body::from(payload))?,
         )
@@ -416,7 +416,7 @@ async fn mfa_enrollment_flow() -> Result<()> {
         .oneshot(
             Request::builder()
                 .uri("/v1/me")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -460,7 +460,7 @@ async fn mfa_totp_enroll_start_rejects_stale_full_session() -> Result<()> {
         Request::builder()
             .method("POST")
             .uri("/v1/auth/mfa/totp/enroll/start")
-            .header(COOKIE, format!("permesi_session={token}"))
+            .header(COOKIE, format!("__Host-permesi_session={token}"))
             .body(Body::empty())
     };
     let rejected = app.clone().oneshot(request()?).await?;
@@ -523,7 +523,7 @@ async fn security_key_deletion_disables_mfa() -> Result<()> {
             Request::builder()
                 .method("DELETE")
                 .uri(format!("/v1/me/mfa/webauthn/{cred_id_hex}"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -576,7 +576,7 @@ async fn security_key_preserves_totp() -> Result<()> {
             Request::builder()
                 .method("DELETE")
                 .uri(format!("/v1/me/mfa/webauthn/{cred_id_hex}"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -609,7 +609,7 @@ async fn security_key_delete_rejects_invalid_hex_credential_id() -> Result<()> {
             Request::builder()
                 .method("DELETE")
                 .uri("/v1/me/mfa/webauthn/0")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -652,7 +652,7 @@ async fn totp_deletion_preserves_security_key() -> Result<()> {
             Request::builder()
                 .method("DELETE")
                 .uri("/v1/me/mfa/totp")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -695,7 +695,7 @@ async fn totp_deletion_disables_mfa_when_no_keys() -> Result<()> {
             Request::builder()
                 .method("DELETE")
                 .uri("/v1/me/mfa/totp")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -751,7 +751,7 @@ async fn session_response_includes_mfa_flags() -> Result<()> {
             Request::builder()
                 .method("GET")
                 .uri("/v1/auth/session")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -794,7 +794,7 @@ async fn mfa_enrollment_rejects_confirmed_credential_without_fresh_proof() -> Re
                 Request::builder()
                     .method("POST")
                     .uri("/v1/auth/mfa/totp/enroll/finish")
-                    .header(COOKIE, format!("permesi_session={bootstrap}"))
+                    .header(COOKIE, format!("__Host-permesi_session={bootstrap}"))
                     .header("Content-Type", "application/json")
                     .body(Body::from(serde_json::to_vec(
                         &json!({"credential_id":credential,"code":code}),
@@ -839,7 +839,7 @@ async fn mfa_rejected_totp_proofs_commit_failure_audits_without_authority() -> R
             Request::builder()
                 .method("POST")
                 .uri("/v1/auth/mfa/totp/enroll/finish")
-                .header(COOKIE, format!("permesi_session={bootstrap}"))
+                .header(COOKIE, format!("__Host-permesi_session={bootstrap}"))
                 .header("Content-Type", "application/json")
                 .body(Body::from(
                     json!({"credential_id":credential,"code":"bogus"}).to_string(),
@@ -870,7 +870,7 @@ async fn mfa_rejected_totp_proofs_commit_failure_audits_without_authority() -> R
             Request::builder()
                 .method("POST")
                 .uri("/v1/auth/mfa/totp/verify")
-                .header(COOKIE, format!("permesi_session={challenge}"))
+                .header(COOKIE, format!("__Host-permesi_session={challenge}"))
                 .header("Content-Type", "application/json")
                 .body(Body::from(json!({"code":"bogus"}).to_string()))?,
         )
@@ -1060,7 +1060,7 @@ async fn password_rotation_blocks_revoked_mfa_routes_and_removes_unconfirmed_tot
                 Request::builder()
                     .method("POST")
                     .uri(path)
-                    .header(COOKIE, format!("permesi_session={token}"))
+                    .header(COOKIE, format!("__Host-permesi_session={token}"))
                     .header("Content-Type", "application/json")
                     .body(Body::from(serde_json::to_vec(&body)?))?,
             )
@@ -1202,7 +1202,7 @@ async fn mfa_totp_completion_revokes_other_bootstraps_and_pending_enrollment() -
             Request::builder()
                 .method("POST")
                 .uri("/v1/auth/mfa/totp/enroll/finish")
-                .header(COOKIE, format!("permesi_session={first}"))
+                .header(COOKIE, format!("__Host-permesi_session={first}"))
                 .header("Content-Type", "application/json")
                 .body(Body::from(payload.clone()))?,
         )
@@ -1232,7 +1232,7 @@ async fn mfa_totp_completion_revokes_other_bootstraps_and_pending_enrollment() -
                 Request::builder()
                     .method(method)
                     .uri(path)
-                    .header(COOKIE, format!("permesi_session={stale}"))
+                    .header(COOKIE, format!("__Host-permesi_session={stale}"))
                     .header("Content-Type", "application/json")
                     .body(Body::from(body))?,
             )
@@ -1290,7 +1290,7 @@ async fn mfa_recovery_revokes_all_previous_sessions_and_consumes_its_code() -> R
         Request::builder()
             .method("POST")
             .uri("/v1/auth/mfa/recovery")
-            .header(COOKIE, format!("permesi_session={challenge}"))
+            .header(COOKIE, format!("__Host-permesi_session={challenge}"))
             .header("Content-Type", "application/json")
             .header("x-permesi-client-ip", "203.0.113.5")
             .body(Body::from(json!({"code":code}).to_string()))
@@ -1306,7 +1306,7 @@ async fn mfa_recovery_revokes_all_previous_sessions_and_consumes_its_code() -> R
         .split(';')
         .next()
         .context("cookie pair")?
-        .strip_prefix("permesi_session=")
+        .strip_prefix("__Host-permesi_session=")
         .context("cookie token")?;
     assert_eq!(
         crate::api::handlers::auth::session_kind::SessionKind::from_token(token),

@@ -7,6 +7,7 @@
 
 use serde::Deserialize;
 use sqlx::{Postgres, Row, Transaction};
+use std::collections::HashMap;
 use utoipa::IntoParams;
 use uuid::Uuid;
 
@@ -192,7 +193,7 @@ async fn requested_scopes(
     context: &ClientContext,
     names: &str,
 ) -> Result<Vec<RequestedScope>, Error> {
-    if names.len() > 8192 {
+    if names.len() > crate::oauth::scope::MAX_SCOPE_TEXT_BYTES {
         return Err(Error::protocol(ProtocolError::InvalidScope));
     }
     let scopes = OAuthScope::validate_list(names.split(' ').map(str::to_owned).collect())
@@ -208,15 +209,28 @@ async fn requested_scopes(
     {
         return Err(Error::protocol(ProtocolError::InvalidScope));
     }
-    let mut result = Vec::new();
-    for scope in scopes {
-        let row = sqlx::query("SELECT s.id, s.name, s.description FROM oauth_scopes s JOIN oauth_client_scopes cs ON cs.scope_id=s.id AND cs.application_id=s.application_id WHERE cs.client_id=$1 AND s.application_id=$2 AND s.name=$3 FOR SHARE OF s, cs")
-            .bind(context.id).bind(context.application_id).bind(scope.as_str()).fetch_optional(&mut **tx).await?.ok_or_else(|| Error::protocol(ProtocolError::InvalidScope))?;
-        result.push(RequestedScope {
-            id: row.try_get("id")?,
-            name: row.try_get("name")?,
-            description: row.try_get("description")?,
-        });
-    }
-    Ok(result)
+    let names: Vec<String> = scopes.iter().map(|s| s.as_str().to_owned()).collect();
+    let rows = sqlx::query("SELECT s.id, s.name, s.description FROM oauth_scopes s JOIN oauth_client_scopes cs ON cs.scope_id=s.id AND cs.application_id=s.application_id WHERE cs.client_id=$1 AND s.application_id=$2 AND s.name=ANY($3) ORDER BY s.id FOR SHARE OF s, cs")
+        .bind(context.id).bind(context.application_id).bind(&names).fetch_all(&mut **tx).await?;
+    let mut found = rows
+        .into_iter()
+        .map(|row| {
+            let name: String = row.try_get("name")?;
+            let scope = RequestedScope {
+                id: row.try_get("id")?,
+                name: name.clone(),
+                description: row.try_get("description")?,
+            };
+            Ok((name, scope))
+        })
+        .collect::<Result<HashMap<_, _>, sqlx::Error>>()?;
+    // Consent and the code keep the order the client asked for.
+    names
+        .iter()
+        .map(|name| {
+            found
+                .remove(name)
+                .ok_or_else(|| Error::protocol(ProtocolError::InvalidScope))
+        })
+        .collect()
 }

@@ -16,7 +16,7 @@ fn path(account: impl std::fmt::Display) -> String {
 async fn read(router: &Router, cookie: Option<&str>, uri: &str) -> Result<(StatusCode, Value)> {
     let mut request = Request::builder().uri(uri);
     if let Some(cookie) = cookie {
-        request = request.header(COOKIE, format!("permesi_session={cookie}"));
+        request = request.header(COOKIE, format!("__Host-permesi_session={cookie}"));
     }
     send(router, request.body(Body::empty())?).await
 }
@@ -32,7 +32,7 @@ async fn act(
         .uri(uri)
         .header(CONTENT_TYPE, "application/json");
     if let Some(cookie) = cookie {
-        request = request.header(COOKIE, format!("permesi_session={cookie}"));
+        request = request.header(COOKIE, format!("__Host-permesi_session={cookie}"));
     }
     send(router, request.body(Body::from(body.to_string()))?).await
 }

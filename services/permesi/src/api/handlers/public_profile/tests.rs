@@ -177,7 +177,7 @@ async fn create_active_user_with_session(
     .execute(pool)
     .await?;
 
-    Ok((user_id, format!("permesi_session={token}")))
+    Ok((user_id, format!("__Host-permesi_session={token}")))
 }
 
 fn sample_png_bytes(width: u32, height: u32, tint: u8) -> Result<Vec<u8>> {

@@ -146,7 +146,7 @@ async fn request(
 ) -> Result<(StatusCode, Value)> {
     let mut builder = Request::builder().method(method).uri(path);
     if !token.is_empty() {
-        builder = builder.header(COOKIE, format!("permesi_session={token}"));
+        builder = builder.header(COOKIE, format!("__Host-permesi_session={token}"));
     }
     let response = router
         .clone()

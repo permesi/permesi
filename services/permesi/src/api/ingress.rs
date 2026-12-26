@@ -30,7 +30,7 @@ use std::{
     time::Duration,
 };
 
-/// Bodies read at the same time by one process, and by one client address. Fixed, because
+/// Bodies read at the same time by one process for each surface, and by one client address. Fixed, because
 /// they bound memory (readers times the body limit) and a complete body is read in
 /// milliseconds; the work budgets are what an operator tunes for load.
 const READERS: usize = 128;
@@ -39,19 +39,23 @@ const READERS_PER_CLIENT: usize = 16;
 /// Reads its own, larger body after checking the session.
 const AVATAR_UPLOAD: &str = "/v1/me/avatar";
 
+/// Whether the request is for the OAuth endpoints, and whose it is. The two surfaces have
+/// separate places, so a flood on one leaves the other working.
+type Place = (bool, Option<IpAddr>);
+
 #[derive(Debug)]
 pub(super) struct BodyReaders {
     limit: usize,
     deadline: Duration,
-    /// Readers by client; entries disappear with their last reader, so this holds at most
-    /// [`READERS`] addresses.
-    active: Mutex<HashMap<Option<IpAddr>, usize>>,
+    /// Readers by surface and client; entries disappear with their last reader, so this holds
+    /// at most [`READERS`] addresses per surface.
+    active: Mutex<HashMap<Place, usize>>,
 }
 
 /// One admitted reader; dropping it, also on cancellation, gives the place back.
 struct Reader<'a> {
     readers: &'a BodyReaders,
-    client: Option<IpAddr>,
+    place: Place,
 }
 
 impl BodyReaders {
@@ -63,27 +67,33 @@ impl BodyReaders {
         }
     }
 
-    fn admit(&self, headers: &HeaderMap) -> Option<Reader<'_>> {
+    fn admit(&self, oauth: bool, headers: &HeaderMap) -> Option<Reader<'_>> {
         let client = headers
             .get("x-permesi-client-ip")
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse().ok())
             .map(client_network);
         let mut active = self.active.lock().ok()?;
-        let own = active.get(&client).copied().unwrap_or_default();
+        let place = (oauth, client);
+        let own = active.get(&place).copied().unwrap_or_default();
+        let total: usize = active
+            .iter()
+            .filter(|((surface, _), _)| *surface == oauth)
+            .map(|(_, count)| count)
+            .sum();
         let share = if client.is_none() {
             READERS
         } else {
             READERS_PER_CLIENT
         };
-        if own >= share || active.values().sum::<usize>() >= READERS {
+        if own >= share || total >= READERS {
             return None;
         }
-        active.insert(client, own + 1);
+        active.insert(place, own + 1);
         drop(active);
         Some(Reader {
             readers: self,
-            client,
+            place,
         })
     }
 }
@@ -95,10 +105,10 @@ impl Drop for Reader<'_> {
             .active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(count) = active.get_mut(&self.client) {
+        if let Some(count) = active.get_mut(&self.place) {
             *count -= 1;
             if *count == 0 {
-                active.remove(&self.client);
+                active.remove(&self.place);
             }
         }
     }
@@ -127,7 +137,10 @@ pub(super) async fn read_body_first(
         return refused(oauth, StatusCode::PAYLOAD_TOO_LARGE);
     }
     let (parts, body) = request.into_parts();
-    let Some(reader) = readers.admit(&parts.headers) else {
+    let Some(reader) = readers.admit(
+        oauth || parts.uri.path().starts_with("/authorize"),
+        &parts.headers,
+    ) else {
         tracing::debug!("request body reader rejected");
         return refused(oauth, StatusCode::TOO_MANY_REQUESTS);
     };

@@ -82,7 +82,7 @@ pub async fn opaque_login_start(
         return (StatusCode::BAD_REQUEST, "Invalid email".to_string()).into_response();
     }
 
-    // Rate-limit before zero-token verification to keep abuse cheap to reject.
+    // Rate-limit the address before zero-token verification to keep abuse cheap to reject.
     let client_ip = extract_client_ip(&headers);
     if let Some(status) = auth_state
         .rate_limiter()
@@ -92,6 +92,12 @@ pub async fn opaque_login_start(
     {
         return (status, "Rate limited".to_string()).into_response();
     }
+    // Only a caller with a valid admission token may spend the account's budget: anyone can
+    // name an address, and an exhausted budget keeps its owner out.
+    if let Err(err) = require_zero_token(&headers, &admission).await {
+        let (status, message) = zero_token_error_response(&err);
+        return (status, message).into_response();
+    }
     if let Some(status) = auth_state
         .rate_limiter()
         .check_email(&email, RateLimitAction::Login)
@@ -99,11 +105,6 @@ pub async fn opaque_login_start(
         .denial_status()
     {
         return (status, "Rate limited".to_string()).into_response();
-    }
-
-    if let Err(err) = require_zero_token(&headers, &admission).await {
-        let (status, message) = zero_token_error_response(&err);
-        return (status, message).into_response();
     }
 
     // Decode the OPAQUE credential request before touching stored credentials.

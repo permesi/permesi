@@ -109,7 +109,7 @@ impl Api {
             .and_then(Value::as_array)
             .and_then(|cookies| {
                 cookies.iter().find(|cookie| {
-                    cookie.get("name").and_then(Value::as_str) == Some("permesi_session")
+                    cookie.get("name").and_then(Value::as_str) == Some("__Host-permesi_session")
                 })
             })
             .and_then(|cookie| cookie.get("value"))
@@ -136,7 +136,12 @@ impl Api {
             .get_all(reqwest::header::SET_COOKIE)
             .iter()
             .filter_map(|value| value.to_str().ok())
-            .find_map(|value| value.split(';').next()?.strip_prefix("permesi_session="))
+            .find_map(|value| {
+                value
+                    .split(';')
+                    .next()?
+                    .strip_prefix("__Host-permesi_session=")
+            })
             .ok_or_else(|| {
                 Failure::assertion("Native OPAQUE login did not issue its session cookie.")
             })?;
@@ -155,7 +160,7 @@ impl Api {
         Self {
             origin: self.origin.clone(),
             client: self.client.clone(),
-            cookie: SecretString::from(format!("permesi_session={cookie}")),
+            cookie: SecretString::from(format!("__Host-permesi_session={cookie}")),
             user_id: None,
             admission: self.admission.clone(),
         }
@@ -500,7 +505,7 @@ impl Actor {
             .iter()
             .filter_map(|value| value.to_str().ok())
             .filter_map(|value| value.split(';').next())
-            .find(|pair| pair.starts_with("permesi_signup="))
+            .find(|pair| pair.starts_with("__Host-permesi_signup="))
             .map(str::to_owned)
             .ok_or_else(|| Failure::assertion("Signup finish set no browser binding."))?;
         Ok((

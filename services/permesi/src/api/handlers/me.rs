@@ -20,10 +20,11 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::auth::{
-    AuthState, activity,
+    AuthState, RateLimitAction, activity,
     authority_guard::{AuthorityGuard, Policy},
     extract_client_ip,
     mfa::{self, MfaState},
+    operations::factor_admission,
     principal::require_auth,
 };
 use super::orgs::types::{Page, PageQuery};
@@ -276,6 +277,19 @@ pub async fn revoke_session(
     }
 }
 
+/// Counts the request for its account and address, then waits for a hashing place: each batch
+/// costs ten password-strength hashes and ten rows. This authorizes nothing.
+async fn admit_regeneration(
+    auth: &AuthState,
+    headers: &HeaderMap,
+    email: &str,
+) -> Result<tokio::sync::SemaphorePermit<'static>, StatusCode> {
+    factor_admission(auth, headers, email, RateLimitAction::WebauthnEnrollment).await?;
+    mfa::recovery::hashing_place()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
 /// Replaces recovery authority only after locking the exact current, recently authenticated session.
 /// Code and batch writes commit together; dependency failures disclose no new recovery codes.
 #[utoipa::path(
@@ -284,6 +298,7 @@ pub async fn revoke_session(
     responses(
         (status = 200, description = "Recovery codes regenerated.", body = RecoveryCodesResponse),
         (status = 503, description = "Authentication storage unavailable."),
+        (status = 429, description = "Too many batches for this account or address."),
         (status = 401, description = "Missing or invalid session cookie."),
         (status = 409, description = "MFA not enabled.")
     ),
@@ -314,6 +329,10 @@ pub async fn regenerate_recovery_codes(
             "Recovery unavailable.".to_string(),
         )
             .into_response();
+    };
+    let place = match admit_regeneration(&auth_state, &headers, &principal.email).await {
+        Ok(place) => place,
+        Err(status) => return status.into_response(),
     };
 
     let mut guard = match AuthorityGuard::acquire(
@@ -349,7 +368,7 @@ pub async fn regenerate_recovery_codes(
         return (StatusCode::CONFLICT, "MFA not enabled.".to_string()).into_response();
     }
 
-    let batch = match mfa::recovery::generate_batch(pepper).await {
+    let batch = match mfa::recovery::generate_batch(pepper, place).await {
         Ok(batch) => batch,
         Err(err) => {
             error!("Failed to generate recovery codes: {err}");

@@ -24,8 +24,9 @@ pub(super) async fn rollback_and_capacity(fixture: &Fixture) -> Result<()> {
     let address = listener.local_addr()?;
     let options = ServeOptions {
         capacity: Some(OutboxCapacity {
-            pending: 1,
-            retained: 2,
+            // One slot of each cap is kept for password resets.
+            pending: 2,
+            retained: 3,
         }),
         ..profile()
     };

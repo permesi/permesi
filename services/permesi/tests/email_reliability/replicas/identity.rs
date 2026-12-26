@@ -92,7 +92,7 @@ impl Identity {
             .iter()
             .find_map(|cookie| {
                 let (pair, attributes) = cookie.to_str().ok()?.split_once(';')?;
-                let value = pair.strip_prefix("permesi_signup=")?;
+                let value = pair.strip_prefix("__Host-permesi_signup=")?;
                 (!value.is_empty()
                     && attributes.contains("HttpOnly")
                     && attributes.contains("Secure"))
@@ -143,7 +143,7 @@ impl Identity {
             .headers()
             .get_all(SET_COOKIE)
             .iter()
-            .any(|header| header.as_bytes().starts_with(b"permesi_session="));
+            .any(|header| header.as_bytes().starts_with(b"__Host-permesi_session="));
         ensure!(
             status == StatusCode::NO_CONTENT && session_cookie,
             "Unrelated login did not issue a session: status={} session_cookie={session_cookie}",

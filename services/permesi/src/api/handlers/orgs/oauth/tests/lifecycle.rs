@@ -912,3 +912,96 @@ async fn application_deletion_and_scope_creation_preserve_metadata_lifecycle() -
     }
     Ok(())
 }
+
+/// Simultaneous requests must not add more scopes than an application may define.
+#[tokio::test]
+async fn oauth_scope_cap_holds_for_simultaneous_requests() -> Result<()> {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    sqlx::query("INSERT INTO oauth_scopes(application_id,name,kind) SELECT $1,'fill:' || n,'application' FROM generate_series((SELECT count(*) FROM oauth_scopes WHERE application_id=$1 AND kind='application')+2,100) n")
+        .bind(f.application)
+        .execute(&f.db.pool)
+        .await?;
+    // Hold every request at the same lock, so they all count at once when it is released.
+    let mut barrier = f.db.pool.begin().await?;
+    sqlx::query("SELECT id FROM applications WHERE id=$1 FOR UPDATE")
+        .bind(f.application)
+        .execute(&mut *barrier)
+        .await?;
+    let mut requests = tokio::task::JoinSet::new();
+    for n in 0..3 {
+        let pool = f.db.pool.clone();
+        let context = crate::oauth::service::ApplicationContext::resolved(f.application, f.owner);
+        requests.spawn(async move {
+            crate::oauth::service::create_scope(&pool, &context, format!("late:{n}"), String::new())
+                .await
+                .is_ok()
+        });
+    }
+    wait_for_waiters(&f.db.pool, 3).await?;
+    barrier.rollback().await?;
+    let created = requests
+        .join_all()
+        .await
+        .into_iter()
+        .filter(|ok| *ok)
+        .count();
+    assert_eq!(created, 1);
+    Ok(())
+}
+
+/// Every kind of change names its actor and target once, however often it is repeated.
+#[tokio::test]
+async fn tenant_changes_are_audited_once_a_minute_per_target() -> Result<()> {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let environment = f.base.split("/apps").next().context("path")?.to_owned();
+    let created = request(
+        &f.router,
+        "POST",
+        &format!("{environment}/apps"),
+        &f.token,
+        Some(json!({"name":"Audited"})),
+    )
+    .await?;
+    assert_eq!(created.0, StatusCode::CREATED);
+    let client = id(&f.client("audited").await?, "client_id")?;
+    for _ in 0..3 {
+        let path = format!("/clients/{client}/redirect-uris");
+        let body = json!({"redirect_uris":["https://example.com/other"]});
+        assert_eq!(
+            f.call("PUT", &path, &f.token, Some(body)).await?.0,
+            StatusCode::OK
+        );
+    }
+    let path = format!("/clients/{client}");
+    assert_eq!(
+        f.call("DELETE", &path, &f.token, None).await?.0,
+        StatusCode::NO_CONTENT
+    );
+    // A refused change leaves nothing behind.
+    assert_eq!(
+        f.call("DELETE", &path, &f.token, None).await?.0,
+        StatusCode::NOT_FOUND
+    );
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT t.action, t.actor_id=$1 AND t.organization_id=p.org_id
+         FROM tenant_audit_log t, applications a JOIN environments e ON e.id=a.environment_id
+         JOIN projects p ON p.id=e.project_id WHERE a.id=$2 ORDER BY t.created_at",
+    )
+    .bind(f.owner)
+    .bind(f.application)
+    .fetch_all(&f.db.pool)
+    .await?;
+    let expected = [
+        "organization_create",
+        "application_create",
+        "client_create",
+        "client_redirects",
+        "client_delete",
+    ];
+    assert_eq!(rows, expected.map(|action| (action.to_owned(), true)));
+    Ok(())
+}

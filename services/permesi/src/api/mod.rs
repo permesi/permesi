@@ -53,6 +53,7 @@ pub(crate) mod email_metrics;
 pub(crate) mod handlers;
 // OpenAPI router wiring and route registration live in openapi.rs.
 mod avatar_host;
+mod browser;
 mod ingress;
 mod openapi;
 mod state;
@@ -73,7 +74,7 @@ pub fn router() -> OpenApiRouter<AppState> {
 }
 
 /// Installs error fallbacks before privacy policy so unsupported methods cannot bypass it.
-/// Admin metadata responses prohibit caching; other routes retain their existing headers.
+/// No response may be cached unless its handler says so; admin metadata never.
 pub(crate) fn with_response_policy<S>(router: Router<S>) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -403,6 +404,10 @@ async fn stop_worker(name: &str, mut worker: JoinHandle<()>) {
 /// requested host.
 fn build_router(state: &AppState, http: service_utils::http_limits::HttpLimits) -> Result<Router> {
     let allowed_origins = frontend_origins(state.auth.config().cors_allowed_origins())?;
+    let boundary = std::sync::Arc::new(browser::Boundary::new(
+        allowed_origins.clone(),
+        state.auth.config().session_cookie_secure(),
+    ));
     let cors = CorsLayer::new()
         .allow_headers([
             CONTENT_TYPE,
@@ -418,10 +423,12 @@ fn build_router(state: &AppState, http: service_utils::http_limits::HttpLimits) 
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_origin(AllowOrigin::predicate(move |origin, _| {
-            origin
-                .to_str()
-                .is_ok_and(|o| allowed_origins.iter().any(|a| a == o))
+        // Browsers navigate to the authorization pages; no script may read them (RFC 9700).
+        .allow_origin(AllowOrigin::predicate(move |origin, request| {
+            allowed_origins
+                .iter()
+                .any(|allowed| origin == allowed.as_str())
+                && !request.uri.path().starts_with("/authorize")
         }))
         .allow_credentials(true)
         .max_age(Duration::from_hours(24));
@@ -433,14 +440,26 @@ fn build_router(state: &AppState, http: service_utils::http_limits::HttpLimits) 
         let routes = routes
             .route("/", get(root::root))
             .route("/health", options(health::health));
-        serve_routes(routes, state, http, Some(cors))
+        serve_routes(
+            routes,
+            state,
+            http,
+            Some(cors),
+            std::sync::Arc::clone(&boundary),
+        )
     };
     let Some(avatar_origin) = state.public_identity.avatar_origin().cloned() else {
         return Ok(serve_main(router()));
     };
     // Images carry their own wildcard CORS headers; the credentialed policy stays on main.
     let (avatar_routes, _openapi) = openapi::public_avatar_routes().split_for_parts();
-    let avatars = serve_routes(avatar_routes, state, http, None);
+    let avatars = serve_routes(
+        avatar_routes,
+        state,
+        http,
+        None,
+        std::sync::Arc::clone(&boundary),
+    );
     Ok(avatar_host::split(
         avatar_origin,
         serve_main(openapi::main_router()),
@@ -449,12 +468,14 @@ fn build_router(state: &AppState, http: service_utils::http_limits::HttpLimits) 
 }
 
 /// Wrap routes in the policies every served surface needs: work budgets, the request
-/// deadline, the JSON error envelope, verified client addresses and request correlation.
+/// deadline, the JSON error envelope, the browser boundary, verified client addresses and
+/// request correlation.
 fn serve_routes(
     routes: Router<AppState>,
     state: &AppState,
     http: service_utils::http_limits::HttpLimits,
     cors: Option<CorsLayer>,
+    boundary: std::sync::Arc<browser::Boundary>,
 ) -> Router {
     // The request deadline sits inside the envelope, so its `503` is a JSON error too.
     // Bodies are complete before a work slot is taken; the later route layer runs first.
@@ -481,6 +502,10 @@ fn serve_routes(
     }
     let app = routes
         .with_state(state.clone())
+        .layer(axum::middleware::from_fn_with_state(
+            boundary,
+            browser::enforce,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.auth.config().operations().clone(),
             auth::operations::verified_peer,
@@ -1047,7 +1072,7 @@ mod tests {
         let response = app
             .oneshot(
                 Request::get("/v1/me")
-                    .header("cookie", format!("permesi_session={token}"))
+                    .header("cookie", format!("__Host-permesi_session={token}"))
                     .body(Body::empty())?,
             )
             .await?;
@@ -1130,6 +1155,36 @@ mod tests {
         let envelope = error_envelope(response).await?;
         assert_eq!(envelope.error.code, "invalid_request");
         assert_eq!(envelope.error.message, "Missing zero token");
+        Ok(())
+    }
+
+    /// No answer may be stored unless its handler says so, and only navigation reaches the
+    /// authorization pages: a script of the console must not be able to read them.
+    #[tokio::test]
+    async fn served_router_forbids_caching_and_scripts_on_authorize() -> Result<()> {
+        use tower::ServiceExt;
+        for (path, readable) in [("/v1/orgs", true), ("/authorize", false)] {
+            let response = served_app()?
+                .oneshot(
+                    axum::http::Request::get(path)
+                        .header("origin", "https://permesi.dev")
+                        .body(axum::body::Body::empty())?,
+                )
+                .await?;
+            let headers = response.headers();
+            assert_eq!(
+                headers
+                    .get("cache-control")
+                    .map(axum::http::HeaderValue::as_bytes),
+                Some(b"no-store".as_slice()),
+                "{path}"
+            );
+            assert_eq!(
+                headers.contains_key("access-control-allow-origin"),
+                readable,
+                "{path}"
+            );
+        }
         Ok(())
     }
 

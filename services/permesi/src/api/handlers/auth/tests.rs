@@ -254,7 +254,7 @@ async fn signup_cookie(pool: &PgPool, user_id: Uuid) -> Result<String> {
             .await?;
     let binding = binding_state().signup_binding(user_id, &record)?;
     Ok(format!(
-        "permesi_signup={}",
+        "__Host-permesi_signup={}",
         URL_SAFE_NO_PAD.encode(binding)
     ))
 }
@@ -404,6 +404,17 @@ async fn rate_limiter_window_rollover_restores_the_budget_without_extending_it()
         RateLimitConfig::new(1, 2, 2),
         super::SubjectKey::derive(&[3u8; 32])?,
     );
+    for (address, expected) in [
+        ("2001:db8:0:1::1", RateLimitDecision::Allowed),
+        ("2001:db8:0:1:ffff::2", RateLimitDecision::Allowed),
+        ("2001:db8:0:1:1:2:3:4", RateLimitDecision::Limited),
+        ("2001:db8:0:2::1", RateLimitDecision::Allowed),
+    ] {
+        let decision = limiter
+            .check_ip(Some(address), RateLimitAction::Login)
+            .await;
+        assert_eq!(decision, expected, "{address}");
+    }
     let attempt = || limiter.check_ip(Some("192.0.2.20"), RateLimitAction::Authorize);
     let window = || {
         sqlx::query_as::<_, (i64, jiff_sqlx::Timestamp)>(
@@ -419,7 +430,10 @@ async fn rate_limiter_window_rollover_restores_the_budget_without_extending_it()
     assert_eq!(attempt().await, RateLimitDecision::Limited);
     assert_eq!(attempt().await, RateLimitDecision::Limited);
     let (attempts, still) = window().await?;
-    assert_eq!(attempts, 4, "rejected attempts are still counted");
+    assert_eq!(
+        attempts, 3,
+        "only the attempt that reached the limit is written"
+    );
     assert_eq!(
         still.to_jiff(),
         opened.to_jiff(),
@@ -462,7 +476,7 @@ async fn logout_storage_failure_returns_503_and_clears_cookie() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri("/v1/auth/logout")
-                .header(COOKIE, "permesi_session=previous-authority")
+                .header(COOKIE, "__Host-permesi_session=previous-authority")
                 .body(Body::empty())?,
         )
         .await?;
@@ -790,7 +804,7 @@ async fn run_opaque_signup(
         .context("signup finish must set the binding cookie")?;
     assert!(set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Lax"));
     let pair = set_cookie.split(';').next().context("cookie pair")?;
-    assert!(pair.starts_with("permesi_signup="));
+    assert!(pair.starts_with("__Host-permesi_signup="));
     Ok(pair.to_owned())
 }
 
@@ -821,7 +835,7 @@ async fn open_verification_link(
 }
 
 fn extract_session_cookie_token(set_cookie: &str) -> Option<String> {
-    let cookie_name = "permesi_session=";
+    let cookie_name = "__Host-permesi_session=";
     set_cookie
         .split(';')
         .next()
@@ -907,7 +921,7 @@ async fn session_listing_is_paged_with_the_current_session_first() -> Result<()>
         let query = after.map_or_else(String::new, |after| format!("?after={after}"));
         let request = Request::builder()
             .uri(format!("/v1/me/sessions{query}"))
-            .header(COOKIE, format!("permesi_session={token}"))
+            .header(COOKIE, format!("__Host-permesi_session={token}"))
             .body(Body::empty())?;
         let response = app.clone().oneshot(request).await?;
         let status = response.status();
@@ -981,7 +995,7 @@ async fn me_returns_current_user() -> Result<()> {
         .oneshot(
             Request::builder()
                 .uri("/v1/me")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -1019,7 +1033,7 @@ async fn me_patch_updates_allowed_fields() -> Result<()> {
             Request::builder()
                 .method("PATCH")
                 .uri("/v1/me")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(payload.to_string()))?,
         )
@@ -1053,7 +1067,7 @@ async fn me_ignores_other_user_ids() -> Result<()> {
             Request::builder()
                 .method("PATCH")
                 .uri("/v1/me")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(payload.to_string()))?,
         )
@@ -1092,7 +1106,7 @@ async fn me_revoke_session_rejects_invalid_session_id() -> Result<()> {
             Request::builder()
                 .method("DELETE")
                 .uri("/v1/me/sessions/0")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -1117,7 +1131,7 @@ async fn me_patch_clears_profile_fields() -> Result<()> {
             Request::builder()
                 .method("PATCH")
                 .uri("/v1/me")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({ "display_name": "Ada Lovelace", "locale": "en-US" }).to_string(),
@@ -1131,7 +1145,7 @@ async fn me_patch_clears_profile_fields() -> Result<()> {
             Request::builder()
                 .method("PATCH")
                 .uri("/v1/me")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({ "display_name": "", "locale": "   " }).to_string(),
@@ -1175,7 +1189,7 @@ async fn me_sessions_marks_current_and_isolates_revocation() -> Result<()> {
         .oneshot(
             Request::builder()
                 .uri("/v1/me/sessions")
-                .header(COOKIE, format!("permesi_session={token_a1}"))
+                .header(COOKIE, format!("__Host-permesi_session={token_a1}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -1209,7 +1223,7 @@ async fn me_sessions_marks_current_and_isolates_revocation() -> Result<()> {
             Request::builder()
                 .method("DELETE")
                 .uri(format!("/v1/me/sessions/{foreign_session_id}"))
-                .header(COOKIE, format!("permesi_session={token_a1}"))
+                .header(COOKIE, format!("__Host-permesi_session={token_a1}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -1228,7 +1242,7 @@ async fn me_sessions_marks_current_and_isolates_revocation() -> Result<()> {
                 .method("DELETE")
                 .header("x-permesi-client-ip", "203.0.113.5")
                 .uri(format!("/v1/me/sessions/{other_session_id}"))
-                .header(COOKIE, format!("permesi_session={token_a1}"))
+                .header(COOKIE, format!("__Host-permesi_session={token_a1}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -1748,7 +1762,7 @@ async fn password_change_flow() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri("/v1/auth/opaque/password/start")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .header("X-Permesi-Zero-Token", verified_token.clone())
                 .body(Body::from(start_payload.to_string()))?,
@@ -1782,7 +1796,7 @@ async fn password_change_flow() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri("/v1/auth/opaque/password/finish")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .header("X-Permesi-Zero-Token", verified_token)
                 .body(Body::from(finish_payload.to_string()))?,
@@ -1948,7 +1962,7 @@ async fn password_change_fails_with_invalid_reauth() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri("/v1/auth/opaque/reauth/start")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .header("X-Permesi-Zero-Token", verified_token.clone())
                 .body(Body::from(start_payload.to_string()))?,
@@ -1988,7 +2002,7 @@ async fn password_change_fails_with_invalid_reauth() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri("/v1/auth/opaque/reauth/finish")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .header("X-Permesi-Zero-Token", verified_token)
                 .body(Body::from(finish_payload.to_string()))?,

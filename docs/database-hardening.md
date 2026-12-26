@@ -59,7 +59,8 @@ Reapplying the schema upgrades existing cascading constraints without removing r
 Even a user deletion that would otherwise cascade through membership and grants
 cannot erase retained refresh lineage or receipts. Administrative user deletion
 continues to work for unreferenced users; dependent records produce a generic HTTP
-409 with no tenant, grant or token identifiers. This is not a new account-erasure
+409 with no tenant, grant or token identifiers. Deleting a user needs a recent sign-in and
+writes who deleted whom to `user_deletion_audit_log`, which keeps IDs only, for one year. This is not a new account-erasure
 workflow. Privileged maintenance removes history under the existing expiry/retention
 policy; live families and their spent predecessors remain protected.
 

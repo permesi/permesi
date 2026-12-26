@@ -266,7 +266,7 @@ fn document_session_cookie(openapi: &mut utoipa::openapi::OpenApi) {
     components.add_security_scheme(
         SESSION_SCHEME,
         SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
-            auth::session::SESSION_COOKIE_NAME,
+            auth::session::HOST_SESSION_COOKIE_NAME,
             "Browser session set by sign-in. HttpOnly, so scripts cannot read it.",
         ))),
     );
@@ -473,7 +473,7 @@ mod tests {
         let document = serde_json::to_value(openapi())?;
         assert_eq!(
             document.pointer("/components/securitySchemes/session_cookie/name"),
-            Some(&serde_json::json!("permesi_session"))
+            Some(&serde_json::json!("__Host-permesi_session"))
         );
         for (pointer, expected) in [
             ("/paths/~1authorize/get/security", None),

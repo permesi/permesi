@@ -28,7 +28,7 @@ async fn tenant_capabilities_are_current_no_store_and_omit_raw_authority() -> Re
             .clone()
             .oneshot(
                 Request::get(CAPS)
-                    .header(COOKIE, format!("permesi_session={token}"))
+                    .header(COOKIE, format!("__Host-permesi_session={token}"))
                     .body(Body::empty())?,
             )
             .await?;
@@ -137,7 +137,7 @@ async fn tenant_capabilities_fail_closed_for_session_and_tenant_changes() -> Res
 /// Sends an optional/repeated expected-ID header through the production deletion handler.
 async fn pinned_delete(f: &Fixture, slug: &str, ids: &[String]) -> Result<StatusCode> {
     let mut request = Request::delete(format!("/v1/orgs/{slug}"))
-        .header(COOKIE, format!("permesi_session={}", f.token));
+        .header(COOKIE, format!("__Host-permesi_session={}", f.token));
     for id in ids {
         request = request.header("X-Permesi-Expected-Organization-Id", id);
     }

@@ -150,7 +150,7 @@ pub(super) async fn elevate(router: &Router, cookie: &str) -> Result<(StatusCode
         Request::builder()
             .method("POST")
             .uri(ELEVATE)
-            .header(COOKIE, format!("permesi_session={cookie}"))
+            .header(COOKIE, format!("__Host-permesi_session={cookie}"))
             .header(CONTENT_TYPE, "application/json")
             .body(Body::from(
                 json!({"openbao_token":"s.operator"}).to_string(),
@@ -162,7 +162,7 @@ pub(super) async fn elevate(router: &Router, cookie: &str) -> Result<(StatusCode
 async fn infra(router: &Router, cookie: Option<&str>) -> Result<StatusCode> {
     let mut request = Request::builder().uri(INFRA);
     if let Some(cookie) = cookie {
-        request = request.header(COOKIE, format!("permesi_session={cookie}"));
+        request = request.header(COOKIE, format!("__Host-permesi_session={cookie}"));
     }
     Ok(send(router, request.body(Body::empty())?).await?.0)
 }
@@ -174,7 +174,7 @@ pub(super) async fn logout(router: &Router, cookie: &str) -> Result<StatusCode> 
             Request::builder()
                 .method("POST")
                 .uri("/v1/auth/logout")
-                .header(COOKIE, format!("permesi_session={cookie}"))
+                .header(COOKIE, format!("__Host-permesi_session={cookie}"))
                 .body(Body::empty())?,
         )
         .await?
@@ -276,7 +276,7 @@ async fn elevation_recorded_by_one_replica_authorizes_the_status_route_on_anothe
             .uri(INFRA)
             .header(AUTHORIZATION, format!("Bearer {reported}"));
         if let Some(cookie) = cookie {
-            request = request.header(COOKIE, format!("permesi_session={cookie}"));
+            request = request.header(COOKIE, format!("__Host-permesi_session={cookie}"));
         }
         let (status, _) = send(&second, request.body(Body::empty())?).await?;
         assert_eq!(status, expected, "a bearer header carries no authority");
@@ -297,7 +297,7 @@ async fn session_activity_is_recorded_once_a_minute_and_logout_stays_immediate()
     let get = async || {
         let request = Request::builder()
             .uri("/v1/me")
-            .header(COOKIE, format!("permesi_session={cookie}"))
+            .header(COOKIE, format!("__Host-permesi_session={cookie}"))
             .body(Body::empty())?;
         anyhow::Ok(router.clone().oneshot(request).await?.status())
     };
@@ -766,7 +766,7 @@ async fn replaced_session_does_not_inherit_the_elevation() -> Result<()> {
     assert_eq!(elevate(&router, &cookie).await?.0, StatusCode::OK);
 
     let mut headers = HeaderMap::new();
-    headers.insert(COOKIE, format!("permesi_session={cookie}").parse()?);
+    headers.insert(COOKIE, format!("__Host-permesi_session={cookie}").parse()?);
     let auth = crate::api::AppState::for_tests(pool.clone())?.auth;
     let issued = AuthorityGuard::acquire(pool, &headers, operator_id, Policy::Full, 1000)
         .await
@@ -784,7 +784,7 @@ async fn replaced_session_does_not_inherit_the_elevation() -> Result<()> {
         .to_str()?
         .split(';')
         .next()
-        .and_then(|pair| pair.strip_prefix("permesi_session="))
+        .and_then(|pair| pair.strip_prefix("__Host-permesi_session="))
         .context("replacement cookie")?
         .to_string();
     assert_ne!(replacement, cookie);
@@ -998,7 +998,7 @@ async fn runtime_role_can_record_and_replace_a_grant_but_not_move_or_delete_one(
         Request::builder()
             .method("PUT")
             .uri("/v1/auth/admin/user-images")
-            .header(COOKIE, format!("permesi_session={cookie}"))
+            .header(COOKIE, format!("__Host-permesi_session={cookie}"))
             .header(CONTENT_TYPE, "application/json")
             .body(Body::from(json!({"enabled": enabled}).to_string()))
     };

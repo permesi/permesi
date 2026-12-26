@@ -54,7 +54,7 @@ pub(super) async fn post_from(
         request = request.header("x-permesi-client-ip", ip);
     }
     if let Some(cookie) = cookie {
-        request = request.header(COOKIE, format!("permesi_session={cookie}"));
+        request = request.header(COOKIE, format!("__Host-permesi_session={cookie}"));
     }
     Ok(router
         .clone()
@@ -333,6 +333,86 @@ async fn opaque_exchange_identity_lock_wait_is_bounded() -> Result<()> {
             StatusCode::UNAUTHORIZED
         );
     }
+    Ok(())
+}
+
+/// Accounts nobody confirmed leave after a month; anything with authority or a usable link stays.
+#[tokio::test]
+async fn maintenance_deletes_only_old_accounts_nobody_confirmed() -> Result<()> {
+    let db = TestDb::new()
+        .await?
+        .context("account maintenance requires PostgreSQL")?;
+    sqlx::raw_sql(
+        "INSERT INTO users(email,opaque_registration_record,status,created_at,email_verified_at) VALUES
+            ('abandoned@example.test','x','pending_verification',now()-interval '31 days',NULL),
+            ('linked@example.test','x','pending_verification',now()-interval '31 days',NULL),
+            ('blocked@example.test','x','pending_verification',now()-interval '40 days',NULL),
+            ('operator@example.test','x','pending_verification',now()-interval '31 days',NULL),
+            ('recent@example.test','x','pending_verification',now()-interval '29 days',NULL),
+            ('suspended@example.test','x','disabled',now()-interval '31 days',NULL),
+            ('active@example.test','x','active',now()-interval '31 days',now());
+         INSERT INTO email_verification_tokens(user_id,token_hash,expires_at)
+            SELECT id,decode(repeat('ab',32),'hex'),now()+interval '1 hour' FROM users WHERE email='linked@example.test';
+         INSERT INTO platform_operators(user_id) SELECT id FROM users WHERE email='operator@example.test';
+         INSERT INTO organizations(slug,name,created_by) SELECT 'kept-org','Kept',id FROM users WHERE email='blocked@example.test';
+         INSERT INTO username_reservations(username,reserved_at,reserved_until) VALUES
+            ('expired-name',now()-interval '2 days',now()-interval '1 day'),
+            ('held-name',now(),now()+interval '1 day');
+         SELECT cleanup_expired_tokens();",
+    )
+    .execute(&db.pool)
+    .await?;
+    let left: Vec<String> = sqlx::query_scalar("SELECT email::text FROM users ORDER BY email")
+        .fetch_all(&db.pool)
+        .await?;
+    assert_eq!(
+        left,
+        [
+            "active@example.test",
+            "blocked@example.test",
+            "linked@example.test",
+            "operator@example.test",
+            "recent@example.test",
+            "suspended@example.test"
+        ]
+    );
+    let names: Vec<String> = sqlx::query_scalar("SELECT username FROM username_reservations")
+        .fetch_all(&db.pool)
+        .await?;
+    assert_eq!(names, ["held-name"]);
+    Ok(())
+}
+
+/// A link sent while the cleanup waits for its turn keeps the account.
+#[tokio::test]
+async fn maintenance_leaves_an_account_that_is_being_used() -> Result<()> {
+    let db = TestDb::new()
+        .await?
+        .context("account maintenance requires PostgreSQL")?;
+    let user: uuid::Uuid = sqlx::query_scalar("INSERT INTO users(email,opaque_registration_record,status,created_at) VALUES('late@example.test','x','pending_verification',now()-interval '31 days') RETURNING id")
+        .fetch_one(&db.pool)
+        .await?;
+    let mut resend = db.pool.begin().await?;
+    sqlx::query("SELECT 1 FROM users WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(user)
+        .execute(&mut *resend)
+        .await?;
+    sqlx::query("SELECT cleanup_expired_tokens()")
+        .execute(&db.pool)
+        .await?;
+    sqlx::query("INSERT INTO email_verification_tokens(user_id,token_hash,expires_at) VALUES($1,decode(repeat('cd',32),'hex'),now()+interval '1 hour')")
+        .bind(user)
+        .execute(&mut *resend)
+        .await?;
+    resend.commit().await?;
+    sqlx::query("SELECT cleanup_expired_tokens()")
+        .execute(&db.pool)
+        .await?;
+    let kept: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1)")
+        .bind(user)
+        .fetch_one(&db.pool)
+        .await?;
+    assert!(kept);
     Ok(())
 }
 

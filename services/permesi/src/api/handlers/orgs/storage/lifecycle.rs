@@ -11,7 +11,7 @@ use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::{MutationPolicy, OrgContext, OrgError, resolve_org_context};
-use crate::api::tenant::{can_manage, lock_roles};
+use crate::api::tenant::{can_manage, lock_roles, record_change};
 
 #[cfg(test)]
 mod tests;
@@ -183,6 +183,7 @@ struct LockedDeletion {
     children: &'static str,
     update: &'static str,
     message: &'static str,
+    action: &'static str,
 }
 
 /// Resolves the exact active target and prepares its immediate-child check under lock.
@@ -197,6 +198,7 @@ async fn lock_target(
             children: "SELECT EXISTS(SELECT 1 FROM projects WHERE org_id=$1 AND deleted_at IS NULL)",
             update: "UPDATE organizations SET deleted_at=NOW() WHERE id=$1",
             message: "Organization contains active projects.",
+            action: "organization_delete",
         },
         Deletion::Project(slug) => {
             let id = lock_child(tx, "SELECT id FROM projects WHERE org_id=$1 AND slug=$2 AND deleted_at IS NULL FOR UPDATE", org.id(), slug).await?;
@@ -205,6 +207,7 @@ async fn lock_target(
                 children: "SELECT EXISTS(SELECT 1 FROM environments WHERE project_id=$1 AND deleted_at IS NULL)",
                 update: "UPDATE projects SET deleted_at=NOW() WHERE id=$1",
                 message: "Project contains active environments.",
+                action: "project_delete",
             }
         }
         Deletion::Environment(project, environment)
@@ -224,6 +227,7 @@ async fn lock_target(
                     children: "SELECT EXISTS(SELECT 1 FROM oauth_clients WHERE application_id=$1 AND deleted_at IS NULL)",
                     update: "UPDATE applications SET deleted_at=NOW() WHERE id=$1",
                     message: "Application contains undeleted OAuth clients.",
+                    action: "application_delete",
                 }
             } else {
                 LockedDeletion {
@@ -231,6 +235,7 @@ async fn lock_target(
                     children: "SELECT EXISTS(SELECT 1 FROM applications WHERE environment_id=$1 AND deleted_at IS NULL)",
                     update: "UPDATE environments SET deleted_at=NOW() WHERE id=$1",
                     message: "Environment contains active applications.",
+                    action: "environment_delete",
                 }
             }
         }
@@ -279,6 +284,9 @@ pub(in super::super) async fn delete_resource(
     sqlx::query(row.update)
         .bind(row.id)
         .execute(&mut *tx)
+        .await
+        .map_err(OrgError::from)?;
+    record_change(&mut tx, org.id(), user, row.action, row.id)
         .await
         .map_err(OrgError::from)?;
     tx.commit().await.map_err(OrgError::from)?;

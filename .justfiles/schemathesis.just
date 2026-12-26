@@ -45,7 +45,7 @@ schemathesis-permesi:
 
   headers=()
   if [[ -n "${PERMESI_SESSION_COOKIE:-}" ]]; then
-    headers+=(--header "Cookie: permesi_session=${PERMESI_SESSION_COOKIE}")
+    headers+=(--header "Cookie: __Host-permesi_session=${PERMESI_SESSION_COOKIE}")
   fi
 
   help_text="$("${runner[@]}" run -h 2>/dev/null || true)"
@@ -229,7 +229,7 @@ schemathesis-permesi-auth-env email="schemathesis.local@example.com" role="owner
     # only credential the run needs.
     curl -fsS -k \
       -H "Content-Type: application/json" \
-      -H "Cookie: permesi_session=${session_token}" \
+      -H "Cookie: __Host-permesi_session=${session_token}" \
       -X POST \
       "${api_base%/}/v1/auth/admin/elevate" \
       -d "{\"openbao_token\":\"${openbao_token}\"}" \

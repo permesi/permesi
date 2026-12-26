@@ -104,7 +104,7 @@ pub(super) async fn replace_password(
                 .next()
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|cookie| {
-                    cookie.starts_with("permesi_session=;")
+                    cookie.starts_with("__Host-permesi_session=;")
                         && cookie.split(';').any(|part| part.trim() == "Max-Age=0")
                 })
             && cookies.next().is_none()

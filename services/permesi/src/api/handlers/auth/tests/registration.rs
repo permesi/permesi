@@ -183,7 +183,7 @@ async fn held_capacity_is_uniform_and_failed_commit_rolls_back_all_effects() -> 
     let db = TestDb::new().await?.context("PostgreSQL is required")?;
     let config = auth_config();
     let record = opaque_test_record()?;
-    sqlx::query("UPDATE email_outbox_policy SET retained_cap=1,pending_cap=1")
+    sqlx::query("UPDATE email_outbox_policy SET retained_cap=2,pending_cap=2")
         .execute(&db.pool)
         .await?;
     for (email, status) in [
@@ -566,7 +566,10 @@ async fn signup_link_activates_only_the_record_its_browser_registered() -> Resul
     // control, activates nothing and does not burn the link.
     let attacker = run_opaque_signup(&app, email, b"attacker password", &zero()?, [43; 32]).await?;
     let hostile_link = latest_verification_token(&db.pool, email).await?;
-    let forged = format!("permesi_signup={}", URL_SAFE_NO_PAD.encode([9u8; 32]));
+    let forged = format!(
+        "__Host-permesi_signup={}",
+        URL_SAFE_NO_PAD.encode([9u8; 32])
+    );
     for cookie in [Some(owner.as_str()), Some(forged.as_str()), None] {
         let response = open_verification_link(&app, &hostile_link, &zero()?, cookie).await?;
         assert_eq!(response.status(), StatusCode::CONFLICT);
@@ -597,7 +600,7 @@ async fn signup_link_activates_only_the_record_its_browser_registered() -> Resul
         .get(SET_COOKIE)
         .and_then(|value| value.to_str().ok())
         .context("activation clears the binding cookie")?;
-    assert!(cleared.starts_with("permesi_signup=;") && cleared.contains("Max-Age=0"));
+    assert!(cleared.starts_with("__Host-permesi_signup=;") && cleared.contains("Max-Age=0"));
     let (_, active_record, status) = record().await?;
     assert_eq!(status, "active");
     assert_eq!(

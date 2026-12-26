@@ -185,6 +185,15 @@ and expires with the server-issued exchange. [WebAuthn/passkey ceremonies](webau
 also persist in shared PostgreSQL. See [identity scenario follow-ups](https://github.com/permesi/permesi/issues/38).
 OAuth authorization requests/codes and tenant lifecycle coordination remain PostgreSQL-backed.
 
+## Who changed what
+
+Creating, editing and deleting organizations, projects, environments, applications, OAuth
+clients, redirect addresses, scopes and client secrets writes a row to `tenant_audit_log` in
+the same transaction: organization, actor, action, target and time. It holds IDs only, never
+names, addresses or secrets. Repeating one change to one target within a minute adds no second
+row, and the daily cleanup removes rows after a year. The runtime role can add and read rows but
+not change or delete them. There is no page or API for it yet; read it in the database.
+
 ## Testing and scope limits
 
 PostgreSQL regressions cover both queue orders for child/client creation against

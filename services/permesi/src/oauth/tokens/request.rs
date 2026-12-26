@@ -160,7 +160,7 @@ fn grant_request(
             let scopes = fields
                 .remove("scope")
                 .map(|s| {
-                    if s.is_empty() || s.len() > 8192 {
+                    if s.is_empty() || s.len() > crate::oauth::scope::MAX_SCOPE_TEXT_BYTES {
                         return Err(TokenError::InvalidScope);
                     }
                     let scopes = crate::oauth::scope::OAuthScope::validate_list(

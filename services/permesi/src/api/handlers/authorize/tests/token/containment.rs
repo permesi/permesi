@@ -27,7 +27,7 @@ async fn lifecycle(router: &Router, user: Uuid, cookie: &str, action: &str) -> R
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/users/{user}/{action}"))
-                .header(COOKIE, format!("permesi_session={cookie}"))
+                .header(COOKIE, format!("__Host-permesi_session={cookie}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(r#"{"reason":"administrative"}"#))?,
         )

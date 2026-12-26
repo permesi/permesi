@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 CREATE INDEX IF NOT EXISTS idx_users_status ON users (status);
+-- Finds accounts nobody confirmed; cleanup_expired_tokens() removes them after 30 days.
+CREATE INDEX IF NOT EXISTS idx_users_unconfirmed ON users (created_at) WHERE status = 'pending_verification';
 -- Order of the paginated operator listing (GET /v1/users).
 CREATE INDEX IF NOT EXISTS idx_users_created ON users (created_at DESC, id DESC);
 
@@ -136,6 +138,29 @@ ALTER TABLE platform_operator_audit_log DROP CONSTRAINT IF EXISTS platform_opera
 ALTER TABLE platform_operator_audit_log DROP CONSTRAINT IF EXISTS platform_operator_audit_bootstrap_actor_check;
 ALTER TABLE platform_operator_audit_log ADD CONSTRAINT platform_operator_audit_bootstrap_actor_check
     CHECK ((action='bootstrap')=(actor_id=target_id));
+
+-- Who deleted which account. The IDs are plain values: a reference would either block the
+-- deletion or disappear with it. No address or name is kept.
+CREATE TABLE IF NOT EXISTS user_deletion_audit_log (
+    id UUID PRIMARY KEY DEFAULT uuidv4(),
+    actor_id UUID NOT NULL,
+    target_id UUID NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS user_deletion_audit_created_idx ON user_deletion_audit_log(created_at);
+
+-- Who changed which organization, project, environment, application, OAuth client, scope or
+-- secret. Plain IDs for the same reason; `target_id` of a secret or redirect change is the client.
+CREATE TABLE IF NOT EXISTS tenant_audit_log (
+    id UUID PRIMARY KEY DEFAULT uuidv4(),
+    organization_id UUID NOT NULL,
+    actor_id UUID NOT NULL,
+    action TEXT NOT NULL CHECK (action ~ '^[a-z_]{1,40}$'),
+    target_id UUID NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS tenant_audit_target_idx ON tenant_audit_log(target_id,created_at);
+CREATE INDEX IF NOT EXISTS tenant_audit_created_idx ON tenant_audit_log(created_at);
 
 -- Append-only operator lifecycle history; fixed reason codes exclude arbitrary secret-bearing text.
 CREATE TABLE IF NOT EXISTS user_lifecycle_audit_log (
@@ -274,8 +299,8 @@ CREATE INDEX IF NOT EXISTS applications_environment_created_idx
 
 -- The API accepts names of up to 255 characters without controls, but older rows may hold
 -- anything. A NOT VALID check would still refuse every later update of such a row, its
--- deletion included, so these names are shortened first. The ID fragment keeps names that
--- must be unique apart from each other.
+-- deletion included, so these names are shortened first. The random part
+-- keeps names that must be unique apart, also from one somebody chose to be in the way.
 DO $$
 DECLARE
     tenant_table TEXT;
@@ -287,7 +312,7 @@ BEGIN
               AND conname = tenant_table || '_name_bounds_check'
         ) THEN
             EXECUTE pg_catalog.format(
-                'UPDATE public.%I SET name = btrim(left(regexp_replace(name, ''[[:cntrl:]]+'', '' '', ''g''), 240)) || '' '' || left(id::text, 8)
+                'UPDATE public.%I SET name = btrim(left(regexp_replace(name, ''[[:cntrl:]]+'', '' '', ''g''), 240)) || '' '' || left(replace(uuidv4()::text, ''-'', ''''), 14)
                  WHERE char_length(name) > 255 OR name ~ ''[[:cntrl:]]''', tenant_table);
             EXECUTE pg_catalog.format(
                 'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (char_length(name) <= 255 AND name !~ ''[[:cntrl:]]'')',
@@ -1122,6 +1147,7 @@ CREATE INDEX IF NOT EXISTS email_outbox_ready_idx
 DROP INDEX IF EXISTS email_outbox_due_idx;
 CREATE INDEX IF NOT EXISTS email_outbox_expiry_idx ON email_outbox (deliver_by,id) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS email_outbox_terminal_idx ON email_outbox (terminal_at,id) WHERE terminal_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS email_outbox_history_idx ON email_outbox (user_id,terminal_at DESC) WHERE terminal_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS email_outbox_user_idx ON email_outbox (user_id) WHERE status='pending';
 
 CREATE TABLE IF NOT EXISTS email_outbox_policy (
@@ -1165,11 +1191,11 @@ BEGIN
         END IF;
     ELSE
         SELECT slot_no INTO retained FROM email_outbox_slot
-            WHERE kind='retained' AND holder IS NULL AND slot_no<=policy.retained_cap-policy.retained_cap/5
+            WHERE kind='retained' AND holder IS NULL AND slot_no<=policy.retained_cap-GREATEST(1,policy.retained_cap/5)
             ORDER BY slot_no LIMIT 1 FOR UPDATE SKIP LOCKED;
         IF retained IS NOT NULL THEN
             SELECT slot_no INTO pending FROM email_outbox_slot
-                WHERE kind='pending' AND holder IS NULL AND slot_no<=policy.pending_cap-policy.pending_cap/5
+                WHERE kind='pending' AND holder IS NULL AND slot_no<=policy.pending_cap-GREATEST(1,policy.pending_cap/5)
                 ORDER BY slot_no LIMIT 1 FOR UPDATE SKIP LOCKED;
         END IF;
     END IF;
@@ -1274,6 +1300,7 @@ SECURITY DEFINER
 -- Runtime sessions may create temporary objects; never resolve them before trusted tables.
 SET search_path = public, pg_temp
 AS $$
+DECLARE abandoned UUID;
 BEGIN
     DELETE FROM webauthn_exchanges WHERE expires_at <= NOW();
     DELETE FROM opaque_exchanges WHERE expires_at <= NOW();
@@ -1286,9 +1313,34 @@ BEGIN
     DELETE FROM admin_attempts WHERE created_at < NOW() - INTERVAL '24 hours';
     DELETE FROM auth_rate_limits WHERE expires_at < NOW();
     DELETE FROM oauth_refresh_families WHERE expires_at < NOW() - INTERVAL '7 days';
-    DELETE FROM oauth_token_issuances WHERE GREATEST(access_expires_at,id_expires_at) < NOW() - INTERVAL '7 days';
+    DELETE FROM oauth_token_issuances WHERE access_expires_at < NOW() - INTERVAL '7 days'
+        AND (id_expires_at IS NULL OR id_expires_at < NOW() - INTERVAL '7 days');
     DELETE FROM oauth_authorization_codes WHERE expires_at < NOW() - INTERVAL '7 days';
-    DELETE FROM oauth_authorization_requests WHERE expires_at < NOW() - INTERVAL '7 days';
+    -- A completed request stays as long as its code; an abandoned one proves nothing.
+    DELETE FROM oauth_authorization_requests WHERE expires_at < NOW() - INTERVAL '7 days'
+        OR (completed_at IS NULL AND expires_at < NOW() - INTERVAL '1 day');
+    DELETE FROM oauth_client_secrets WHERE LEAST(revoked_at,expires_at) < NOW() - INTERVAL '90 days';
+    DELETE FROM username_reservations WHERE reserved_until < NOW();
+    DELETE FROM user_deletion_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
+    DELETE FROM tenant_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
+    -- Anyone can start a signup for any address, so accounts nobody confirmed must not stay
+    -- for ever. They never had a session; the address can sign up again afterwards.
+    FOR abandoned IN
+        SELECT id FROM users
+        WHERE status = 'pending_verification' AND email_verified_at IS NULL
+            AND created_at < NOW() - INTERVAL '30 days'
+            AND NOT EXISTS (SELECT 1 FROM email_verification_tokens t WHERE t.user_id = users.id)
+            AND NOT EXISTS (SELECT 1 FROM platform_operators o WHERE o.user_id = users.id)
+        ORDER BY created_at LIMIT 10000 FOR UPDATE SKIP LOCKED
+    LOOP
+        BEGIN
+            -- A new statement sees a link that was sent while the row was being locked.
+            DELETE FROM users WHERE id = abandoned AND NOT EXISTS
+                (SELECT 1 FROM email_verification_tokens t WHERE t.user_id = abandoned);
+        EXCEPTION WHEN foreign_key_violation OR restrict_violation THEN
+            NULL; -- Retained history still refers to the account.
+        END;
+    END LOOP;
 END;
 $$;
 
@@ -1901,7 +1953,7 @@ BEGIN
             avatar_storage_deletions
             TO permesi_runtime;
         GRANT INSERT ON TABLE platform_operators,platform_operator_enable_requests,
-            platform_operator_audit_log,role_audit_log,user_lifecycle_audit_log,oauth_grant_scopes,
+            platform_operator_audit_log,role_audit_log,user_lifecycle_audit_log,user_deletion_audit_log,tenant_audit_log,oauth_grant_scopes,
             oauth_client_secrets,oauth_token_issuances,oauth_refresh_families,oauth_refresh_tokens,
             opaque_exchanges,webauthn_exchanges,admin_attempts,totp_audit_log,
             security_key_audit_log,passkey_audit_log,user_image_switch_events,

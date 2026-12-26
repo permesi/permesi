@@ -71,7 +71,8 @@ impl SmtpSettings {
     }
 }
 /// Catalog-only check of the mail tables and column types the runtime statements use, and that
-/// the retired `payload_json` column is gone. It reads no row, takes no grant beyond the runtime
+/// the retired `payload_json` column is gone, and that the capacity function this version calls
+/// exists and may be called. It reads no row, takes no grant beyond the runtime
 /// role's and compares type names, so it does not depend on the session search path.
 const MAIL_STORAGE_CONTRACT: &str = "
 WITH want(rel, col, typ) AS (VALUES
@@ -93,6 +94,7 @@ SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.emai
    AND (SELECT count(*) FROM want) = count(*)
    AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.email_outbox')
                    AND attname = 'payload_json' AND NOT attisdropped)
+   AND COALESCE(has_function_privilege(to_regprocedure('public.reserve_email_slots(boolean)'),'EXECUTE'),false)
 FROM want
 JOIN pg_attribute a ON a.attrelid = to_regclass('public.' || want.rel)
                    AND a.attname = want.col AND NOT a.attisdropped
@@ -187,7 +189,7 @@ impl DeliveryConfig {
             .get_one::<i32>("email-outbox-retained-cap")
             .context("missing retained cap")?;
         ensure!(
-            1 <= pending && pending <= retained && retained <= 20000,
+            2 <= pending && pending <= retained && retained <= 20000,
             "invalid outbox capacity"
         );
         let host = val("smtp-host").context("SMTP host required")?;

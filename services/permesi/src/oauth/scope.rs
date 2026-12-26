@@ -16,6 +16,10 @@ use uuid::Uuid;
 
 use super::{MAX_CLIENT_ENTRIES, ValidationError};
 
+/// Longest scope text of one request. The text goes into the access token, which is refused
+/// above 8 KiB after base64 adds a third.
+pub(crate) const MAX_SCOPE_TEXT_BYTES: usize = 4096;
+
 pub(crate) const PROTOCOL_SCOPES: [&str; 6] = [
     "openid",
     "profile",

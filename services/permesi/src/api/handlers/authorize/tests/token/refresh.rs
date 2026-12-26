@@ -705,7 +705,7 @@ async fn refresh_mfa_recovery_revokes_family_and_pre_recovery_code() -> Result<(
                 Request::builder()
                     .method("POST")
                     .uri("/v1/auth/mfa/recovery")
-                    .header(COOKIE, format!("permesi_session={challenge}"))
+                    .header(COOKIE, format!("__Host-permesi_session={challenge}"))
                     .header(CONTENT_TYPE, "application/json")
                     .body(Body::from(
                         json!({"code":batch.codes.first().context("recovery code")?}).to_string(),

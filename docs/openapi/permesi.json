@@ -4913,6 +4913,16 @@
               }
             }
           },
+          "429": {
+            "description": "Too many batches for this account or address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Authentication storage unavailable.",
             "content": {
@@ -9950,7 +9960,7 @@
         "tags": [
           "users"
         ],
-        "summary": "Delete a user after session authentication and scope authorization.",
+        "summary": "Delete a user after recent session authentication and scope authorization. It can't be\nundone, so a forgotten or stolen session must not be enough.",
         "operationId": "delete_user",
         "parameters": [
           {
@@ -9977,7 +9987,7 @@
             }
           },
           "401": {
-            "description": "Missing or invalid session cookie.",
+            "description": "Missing or invalid session cookie, or recent authentication required.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10008,6 +10018,16 @@
           },
           "409": {
             "description": "User has dependent records or retained authorization history.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authentication storage unavailable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14194,7 +14214,7 @@
       "session_cookie": {
         "type": "apiKey",
         "in": "cookie",
-        "name": "permesi_session",
+        "name": "__Host-permesi_session",
         "description": "Browser session set by sign-in. HttpOnly, so scripts cannot read it."
       }
     }

@@ -12,7 +12,7 @@ const SWITCH: &str = "/v1/auth/admin/user-images";
 async fn read(router: &Router, cookie: Option<&str>) -> Result<(StatusCode, Value)> {
     let mut request = Request::builder().uri(SWITCH);
     if let Some(cookie) = cookie {
-        request = request.header(COOKIE, format!("permesi_session={cookie}"));
+        request = request.header(COOKIE, format!("__Host-permesi_session={cookie}"));
     }
     send(router, request.body(Body::empty())?).await
 }
@@ -23,7 +23,7 @@ async fn put(router: &Router, cookie: Option<&str>, body: Value) -> Result<(Stat
         .uri(SWITCH)
         .header(CONTENT_TYPE, "application/json");
     if let Some(cookie) = cookie {
-        request = request.header(COOKIE, format!("permesi_session={cookie}"));
+        request = request.header(COOKIE, format!("__Host-permesi_session={cookie}"));
     }
     send(router, request.body(Body::from(body.to_string()))?).await
 }

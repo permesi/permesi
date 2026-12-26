@@ -623,7 +623,7 @@ mod tests {
             };
         let request = Request::builder()
             .uri("/v1/auth/session")
-            .header(header::COOKIE, "permesi_session=session-proof")
+            .header(header::COOKIE, "__Host-permesi_session=session-proof")
             .header(header::COOKIE, "permesi_oauth_binding=binding-proof")
             .body(Body::empty())
             .safe("Cannot build test request.")?;
@@ -633,7 +633,8 @@ mod tests {
             .await
             .safe("Cannot read test response.")?;
         check(
-            bytes.as_ref() == b"permesi_session=session-proof; permesi_oauth_binding=binding-proof",
+            bytes.as_ref()
+                == b"__Host-permesi_session=session-proof; permesi_oauth_binding=binding-proof",
             "Proxy lost a cookie proof.",
         )
     }

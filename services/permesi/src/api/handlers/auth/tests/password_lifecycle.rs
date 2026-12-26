@@ -76,7 +76,7 @@ async fn finish_password(
                 .method("POST")
                 .uri("/password")
                 .header("x-permesi-client-ip", "203.0.113.5")
-                .header(COOKIE, format!("permesi_session={cookie}"))
+                .header(COOKIE, format!("__Host-permesi_session={cookie}"))
                 .header("X-Permesi-Zero-Token", zero)
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(
@@ -244,7 +244,7 @@ async fn recovery_regeneration_storage_failures_preserve_batch_and_return_unavai
             Request::builder()
                 .method("POST")
                 .uri("/recovery")
-                .header(COOKIE, format!("permesi_session={cookie}"))
+                .header(COOKIE, format!("__Host-permesi_session={cookie}"))
                 .body(Body::empty())
         };
         let response = router.clone().oneshot(request()?).await?;
@@ -315,7 +315,7 @@ async fn mfa_mutation_http_revalidates_recent_auth_after_identity_lock_wait() ->
                 "DELETE"
             })
             .uri(path)
-            .header(COOKIE, format!("permesi_session={cookie}"))
+            .header(COOKIE, format!("__Host-permesi_session={cookie}"))
             .body(Body::empty())?;
         let mut blocker = db.pool.begin().await?;
         sqlx::query("SELECT id FROM users WHERE id=$1 FOR SHARE")

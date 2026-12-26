@@ -17,7 +17,7 @@ use super::{
     scope::{ApplicationScope, OAuthScope, PROTOCOL_SCOPES, ScopeRecord},
 };
 use crate::api::handlers::auth::activity;
-use crate::api::tenant::{can_manage, lock_roles};
+use crate::api::tenant::{can_manage, lock_roles, record_change};
 
 const CLIENT_PAGE_SIZE: usize = 50;
 
@@ -94,6 +94,14 @@ pub(crate) async fn create_client(
     .fetch_one(&mut *tx).await?;
     write_redirects(&mut tx, client.id, &config.redirects).await?;
     write_scopes(&mut tx, context, client.id, &scope_ids).await?;
+    record_change(
+        &mut tx,
+        context.application_id,
+        context.user_id,
+        "client_create",
+        client.id,
+    )
+    .await?;
     tx.commit().await?;
     Ok(client)
 }
@@ -215,6 +223,19 @@ pub(crate) async fn patch_client(
          WHEN $3 = TRUE THEN COALESCE(disabled_at, NOW()) WHEN $3 = FALSE THEN NULL ELSE disabled_at END
          WHERE id = $1 RETURNING *",
     ).bind(client.id).bind(name).bind(disabled).fetch_one(&mut *tx).await?;
+    let action = match disabled {
+        Some(true) => "client_disable",
+        Some(false) => "client_enable",
+        None => "client_update",
+    };
+    record_change(
+        &mut tx,
+        context.application_id,
+        context.user_id,
+        action,
+        client.id,
+    )
+    .await?;
     tx.commit().await?;
     Ok(updated)
 }
@@ -234,6 +255,14 @@ pub(crate) async fn delete_client(
         .bind(client.id).execute(&mut *tx).await?;
     sqlx::query("UPDATE oauth_clients SET disabled_at = COALESCE(disabled_at, NOW()), deleted_at = NOW() WHERE id = $1")
         .bind(client.id).execute(&mut *tx).await?;
+    record_change(
+        &mut tx,
+        context.application_id,
+        context.user_id,
+        "client_delete",
+        client.id,
+    )
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -267,6 +296,14 @@ pub(crate) async fn replace_redirects(
         .await?;
     write_redirects(&mut tx, client.id, &redirects).await?;
     touch_client(&mut tx, client.id).await?;
+    record_change(
+        &mut tx,
+        context.application_id,
+        context.user_id,
+        "client_redirects",
+        client.id,
+    )
+    .await?;
     tx.commit().await?;
     Ok(redirects
         .iter()
@@ -329,6 +366,14 @@ pub(crate) async fn replace_client_scopes(
         .await?;
     write_scopes(&mut tx, context, client.id, &scope_ids).await?;
     touch_client(&mut tx, client.id).await?;
+    record_change(
+        &mut tx,
+        context.application_id,
+        context.user_id,
+        "client_scopes",
+        client.id,
+    )
+    .await?;
     tx.commit().await?;
     Ok(scopes
         .iter()
@@ -425,7 +470,7 @@ fn validate_description(value: &str) -> Result<(), ValidationError> {
 }
 
 /// Creates application API authority; reserved protocol/internal names cannot be defined.
-/// The application lock is shared, so simultaneous requests may pass the cap by a few.
+/// The application lock is shared, so counting takes its own lock per application.
 pub(crate) async fn create_scope(
     pool: &PgPool,
     context: &ApplicationContext,
@@ -436,6 +481,10 @@ pub(crate) async fn create_scope(
     validate_description(&description)?;
     let mut tx = service_utils::database::begin(pool).await?;
     lock_application(&mut tx, context).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('oauth-scopes/' || $1::text, 0))")
+        .bind(context.application_id)
+        .execute(&mut *tx)
+        .await?;
     let defined: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM oauth_scopes WHERE application_id = $1 AND kind = 'application'",
     )
@@ -445,8 +494,16 @@ pub(crate) async fn create_scope(
     if defined >= MAX_APPLICATION_SCOPES {
         return Err(ValidationError("An application can define at most 100 scopes.").into());
     }
-    let scope = sqlx::query_as("INSERT INTO oauth_scopes (application_id, name, description, kind) VALUES ($1, $2, $3, 'application') RETURNING *")
+    let scope: ScopeRecord = sqlx::query_as("INSERT INTO oauth_scopes (application_id, name, description, kind) VALUES ($1, $2, $3, 'application') RETURNING *")
         .bind(context.application_id).bind(name.as_str()).bind(description).fetch_one(&mut *tx).await?;
+    record_change(
+        &mut tx,
+        context.application_id,
+        context.user_id,
+        "scope_create",
+        scope.id,
+    )
+    .await?;
     tx.commit().await?;
     Ok(scope)
 }
@@ -462,9 +519,17 @@ pub(crate) async fn patch_scope(
     validate_description(&description)?;
     let mut tx = service_utils::database::begin(pool).await?;
     lock_application(&mut tx, context).await?;
-    let scope = sqlx::query_as("UPDATE oauth_scopes SET description = $3 WHERE application_id = $1 AND id = $2 AND kind = 'application' RETURNING *")
+    let scope: ScopeRecord = sqlx::query_as("UPDATE oauth_scopes SET description = $3 WHERE application_id = $1 AND id = $2 AND kind = 'application' RETURNING *")
         .bind(context.application_id).bind(scope_id).bind(description).fetch_optional(&mut *tx).await?
         .ok_or(Error::NotFound)?;
+    record_change(
+        &mut tx,
+        context.application_id,
+        context.user_id,
+        "scope_update",
+        scope.id,
+    )
+    .await?;
     tx.commit().await?;
     Ok(scope)
 }
@@ -488,6 +553,14 @@ pub(crate) async fn delete_scope(
     if deleted.rows_affected() == 0 {
         return Err(Error::NotFound);
     }
+    record_change(
+        &mut tx,
+        context.application_id,
+        context.user_id,
+        "scope_delete",
+        scope_id,
+    )
+    .await?;
     tx.commit().await?;
     Ok(())
 }

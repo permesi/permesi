@@ -136,14 +136,14 @@ fn parse_client_args(
     if let Ok(Query(args)) = query {
         Ok(args)
     } else {
-        error!("Failed to parse query parameters");
+        debug!("Failed to parse query parameters");
         Err((StatusCode::BAD_REQUEST, "Missing Client ID".to_string()))
     }
 }
 
 fn parse_client_uuid(client_id: &str) -> Result<Uuid, (StatusCode, String)> {
     client_id.parse::<Uuid>().map_err(|err| {
-        error!("Failed to parse uuid: {}", err);
+        debug!("Failed to parse uuid: {}", err);
         (
             StatusCode::BAD_REQUEST,
             "Invalid Client ID format".to_string(),

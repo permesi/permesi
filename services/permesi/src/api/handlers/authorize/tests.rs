@@ -225,7 +225,7 @@ impl Fixture {
     ) -> Result<Reply> {
         let mut cookies = Vec::new();
         if let Some(token) = token {
-            cookies.push(format!("permesi_session={token}"));
+            cookies.push(format!("__Host-permesi_session={token}"));
         }
         if let Some(browser) = browser {
             cookies.push(format!("{BROWSER_COOKIE}={}", browser.expose()));
@@ -1563,7 +1563,7 @@ async fn authorize_consent_accepts_same_origin_opaque_origin_without_accepting_c
             .header(
                 COOKIE,
                 format!(
-                    "permesi_session={}; {BROWSER_COOKIE}={}",
+                    "__Host-permesi_session={}; {BROWSER_COOKIE}={}",
                     f.token,
                     f.browser.expose()
                 ),

@@ -204,7 +204,7 @@ async fn org_creation_assigns_owner_role() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri("/v1/orgs")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(payload.to_string()))?,
         )
@@ -242,7 +242,7 @@ async fn project_creation_requires_owner_or_admin() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri("/v1/orgs")
-                .header(COOKIE, format!("permesi_session={owner_token}"))
+                .header(COOKIE, format!("__Host-permesi_session={owner_token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(org_payload.to_string()))?,
         )
@@ -264,7 +264,7 @@ async fn project_creation_requires_owner_or_admin() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/orgs/{org_slug}/projects"))
-                .header(COOKIE, format!("permesi_session={member_token}"))
+                .header(COOKIE, format!("__Host-permesi_session={member_token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(payload.to_string()))?,
         )
@@ -276,7 +276,7 @@ async fn project_creation_requires_owner_or_admin() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/orgs/{org_slug}/projects"))
-                .header(COOKIE, format!("permesi_session={owner_token}"))
+                .header(COOKIE, format!("__Host-permesi_session={owner_token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(payload.to_string()))?,
         )
@@ -303,7 +303,7 @@ async fn environment_creation_enforces_single_production() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri("/v1/orgs")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(org_payload.to_string()))?,
         )
@@ -323,7 +323,7 @@ async fn environment_creation_enforces_single_production() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/orgs/{org_slug}/projects"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(project_payload.to_string()))?,
         )
@@ -347,7 +347,7 @@ async fn environment_creation_enforces_single_production() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/orgs/{org_slug}/projects/{project_slug}/envs"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(non_prod_payload.to_string()))?,
         )
@@ -365,7 +365,7 @@ async fn environment_creation_enforces_single_production() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/orgs/{org_slug}/projects/{project_slug}/envs"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(prod_payload.to_string()))?,
         )
@@ -377,7 +377,7 @@ async fn environment_creation_enforces_single_production() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/orgs/{org_slug}/projects/{project_slug}/envs"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(prod_payload.to_string()))?,
         )
@@ -404,7 +404,7 @@ async fn environment_list_returns_created_envs() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri("/v1/orgs")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(org_payload.to_string()))?,
         )
@@ -424,7 +424,7 @@ async fn environment_list_returns_created_envs() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/orgs/{org_slug}/projects"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(project_payload.to_string()))?,
         )
@@ -448,7 +448,7 @@ async fn environment_list_returns_created_envs() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/orgs/{org_slug}/projects/{project_slug}/envs"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(prod_payload.to_string()))?,
         )
@@ -466,7 +466,7 @@ async fn environment_list_returns_created_envs() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/orgs/{org_slug}/projects/{project_slug}/envs"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(staging_payload.to_string()))?,
         )
@@ -477,7 +477,7 @@ async fn environment_list_returns_created_envs() -> Result<()> {
         .oneshot(
             Request::builder()
                 .uri(format!("/v1/orgs/{org_slug}/projects/{project_slug}/envs"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -505,7 +505,7 @@ async fn non_member_access_returns_404() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri("/v1/orgs")
-                .header(COOKIE, format!("permesi_session={owner_token}"))
+                .header(COOKIE, format!("__Host-permesi_session={owner_token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(org_payload.to_string()))?,
         )
@@ -521,7 +521,7 @@ async fn non_member_access_returns_404() -> Result<()> {
         .oneshot(
             Request::builder()
                 .uri(format!("/v1/orgs/{org_slug}"))
-                .header(COOKIE, format!("permesi_session={stranger_token}"))
+                .header(COOKIE, format!("__Host-permesi_session={stranger_token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -547,7 +547,7 @@ async fn owner_can_create_app() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri("/v1/orgs")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(org_payload.to_string()))?,
         )
@@ -567,7 +567,7 @@ async fn owner_can_create_app() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/orgs/{org_slug}/projects"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(project_payload.to_string()))?,
         )
@@ -591,7 +591,7 @@ async fn owner_can_create_app() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/orgs/{org_slug}/projects/{project_slug}/envs"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(prod_payload.to_string()))?,
         )
@@ -606,7 +606,7 @@ async fn owner_can_create_app() -> Result<()> {
                 .uri(format!(
                     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/prod/apps"
                 ))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(app_payload.to_string()))?,
         )
@@ -633,7 +633,7 @@ async fn soft_deleted_org_is_hidden_by_default() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri("/v1/orgs")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(payload.to_string()))?,
         )
@@ -656,7 +656,7 @@ async fn soft_deleted_org_is_hidden_by_default() -> Result<()> {
         .oneshot(
             Request::builder()
                 .uri(format!("/v1/orgs/{org_slug}"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -666,7 +666,7 @@ async fn soft_deleted_org_is_hidden_by_default() -> Result<()> {
         .oneshot(
             Request::builder()
                 .uri("/v1/orgs")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -698,7 +698,7 @@ async fn soft_deleted_project_is_hidden_even_with_envs() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri("/v1/orgs")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(org_payload.to_string()))?,
         )
@@ -718,7 +718,7 @@ async fn soft_deleted_project_is_hidden_even_with_envs() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/orgs/{org_slug}/projects"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(project_payload.to_string()))?,
         )
@@ -743,7 +743,7 @@ async fn soft_deleted_project_is_hidden_even_with_envs() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/orgs/{org_slug}/projects/{project_slug}/envs"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(env_payload.to_string()))?,
         )
@@ -760,7 +760,7 @@ async fn soft_deleted_project_is_hidden_even_with_envs() -> Result<()> {
         .oneshot(
             Request::builder()
                 .uri(format!("/v1/orgs/{org_slug}/projects"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -773,7 +773,7 @@ async fn soft_deleted_project_is_hidden_even_with_envs() -> Result<()> {
         .oneshot(
             Request::builder()
                 .uri(format!("/v1/orgs/{org_slug}/projects/{project_slug}/envs"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -801,7 +801,7 @@ async fn soft_deleted_environment_is_hidden_even_with_apps() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri("/v1/orgs")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(org_payload.to_string()))?,
         )
@@ -821,7 +821,7 @@ async fn soft_deleted_environment_is_hidden_even_with_apps() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/orgs/{org_slug}/projects"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(project_payload.to_string()))?,
         )
@@ -846,7 +846,7 @@ async fn soft_deleted_environment_is_hidden_even_with_apps() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/orgs/{org_slug}/projects/{project_slug}/envs"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(env_payload.to_string()))?,
         )
@@ -869,7 +869,7 @@ async fn soft_deleted_environment_is_hidden_even_with_apps() -> Result<()> {
                 .uri(format!(
                     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps"
                 ))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(app_payload.to_string()))?,
         )
@@ -886,7 +886,7 @@ async fn soft_deleted_environment_is_hidden_even_with_apps() -> Result<()> {
         .oneshot(
             Request::builder()
                 .uri(format!("/v1/orgs/{org_slug}/projects/{project_slug}/envs"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -901,7 +901,7 @@ async fn soft_deleted_environment_is_hidden_even_with_apps() -> Result<()> {
                 .uri(format!(
                     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps"
                 ))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -929,7 +929,7 @@ async fn soft_deleted_app_is_hidden_by_default() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri("/v1/orgs")
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(org_payload.to_string()))?,
         )
@@ -949,7 +949,7 @@ async fn soft_deleted_app_is_hidden_by_default() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/orgs/{org_slug}/projects"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(project_payload.to_string()))?,
         )
@@ -974,7 +974,7 @@ async fn soft_deleted_app_is_hidden_by_default() -> Result<()> {
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/orgs/{org_slug}/projects/{project_slug}/envs"))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(env_payload.to_string()))?,
         )
@@ -997,7 +997,7 @@ async fn soft_deleted_app_is_hidden_by_default() -> Result<()> {
                 .uri(format!(
                     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps"
                 ))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(app_payload.to_string()))?,
         )
@@ -1021,7 +1021,7 @@ async fn soft_deleted_app_is_hidden_by_default() -> Result<()> {
                 .uri(format!(
                     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps"
                 ))
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .body(Body::empty())?,
         )
         .await?;

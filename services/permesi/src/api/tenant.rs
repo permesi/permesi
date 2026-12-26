@@ -21,7 +21,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 pub(crate) const ORG_ROLE_OWNER: &str = "owner";
@@ -32,6 +32,38 @@ pub(crate) fn can_manage(roles: &[String]) -> bool {
     roles
         .iter()
         .any(|role| role == ORG_ROLE_OWNER || role == ORG_ROLE_ADMIN)
+}
+
+/// Records who changed what, in the transaction that makes the change. It authorizes nothing.
+///
+/// `within` is the organization, project, environment or application the change belongs to.
+/// Only IDs are kept, never names, addresses or secrets. Repeating the same change to the same
+/// target within a minute adds no row, so a loop cannot fill the table.
+pub(crate) async fn record_change(
+    connection: &mut PgConnection,
+    within: Uuid,
+    actor: Uuid,
+    action: &'static str,
+    target: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO tenant_audit_log (organization_id, actor_id, action, target_id)
+         SELECT COALESCE(
+             (SELECT id FROM organizations WHERE id=$1),
+             (SELECT org_id FROM projects WHERE id=$1),
+             (SELECT p.org_id FROM environments e JOIN projects p ON p.id=e.project_id WHERE e.id=$1),
+             (SELECT p.org_id FROM applications a JOIN environments e ON e.id=a.environment_id
+              JOIN projects p ON p.id=e.project_id WHERE a.id=$1)), $2, $3, $4
+         WHERE NOT EXISTS (SELECT 1 FROM tenant_audit_log WHERE target_id=$4 AND action=$3
+             AND actor_id=$2 AND created_at > clock_timestamp() - INTERVAL '1 minute')",
+    )
+    .bind(within)
+    .bind(actor)
+    .bind(action)
+    .bind(target)
+    .execute(connection)
+    .await?;
+    Ok(())
 }
 
 /// Share-locks the active user, membership and roles until the caller's transaction ends.

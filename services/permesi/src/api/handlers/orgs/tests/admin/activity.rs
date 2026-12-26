@@ -474,7 +474,7 @@ async fn activity_responses_are_never_cached() -> Result<()> {
                 Request::builder()
                     .method(method)
                     .uri(path)
-                    .header(COOKIE, format!("permesi_session={}", f.token))
+                    .header(COOKIE, format!("__Host-permesi_session={}", f.token))
                     .body(Body::empty())?,
             )
             .await?;

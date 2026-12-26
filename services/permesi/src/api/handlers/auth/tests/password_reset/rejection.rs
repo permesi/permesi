@@ -173,6 +173,77 @@ async fn denied_admission_preserves_the_reset_link() -> Result<()> {
     Ok(())
 }
 
+/// Each accepted request sends mail that would hold a place in the queue for a week. One
+/// address, asked for again and again, must not use up everyone's places.
+#[tokio::test]
+async fn repeated_requests_for_one_account_leave_room_in_the_mail_queue() -> Result<()> {
+    use crate::api::email::{payload::Purpose, producer::Slots};
+    let f = Fixture::new([33; 32]).await?;
+    sqlx::query("UPDATE email_outbox_policy SET retained_cap=10,pending_cap=5")
+        .execute(&f.db.pool)
+        .await?;
+    for sent in [false, true] {
+        for _ in 0..10 {
+            sqlx::query("UPDATE password_reset_tokens SET created_at=now()-interval '2 minutes'")
+                .execute(&f.db.pool)
+                .await?;
+            empty(
+                f.call(REQUEST, json!({"email":EMAIL})).await?,
+                StatusCode::NO_CONTENT,
+            )
+            .await?;
+            if sent {
+                sqlx::query("UPDATE email_outbox SET status='sent',outcome='smtp_accepted' WHERE status='pending'")
+                    .execute(&f.db.pool)
+                    .await?;
+            }
+        }
+    }
+    let held: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM email_outbox_slot WHERE kind='retained' AND holder IS NOT NULL",
+    )
+    .fetch_one(&f.db.pool)
+    .await?;
+    assert_eq!(held, 5, "four finished messages and the last one");
+    for purpose in [Purpose::PasswordReset, Purpose::Verification] {
+        let mut tx = f.db.pool.begin().await?;
+        Slots::reserve(&mut tx, purpose).await?;
+        tx.rollback().await?;
+    }
+    Ok(())
+}
+
+/// Attempts without a valid admission token must not count against the account they name.
+#[tokio::test]
+async fn unadmitted_attempts_do_not_spend_the_named_account_budget() -> Result<()> {
+    let f = Fixture::new([34; 32]).await?;
+    let spent = async || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COALESCE(sum(attempts),0)::bigint FROM auth_rate_limits WHERE dimension='account'",
+        )
+        .fetch_one(&f.db.pool)
+        .await
+    };
+    let before = spent().await?;
+    for (path, body) in [
+        (
+            "/v1/auth/opaque/login/start",
+            json!({"email":EMAIL,"credential_request":"AAAA"}),
+        ),
+        (
+            "/v1/auth/opaque/signup/start",
+            json!({"email":EMAIL,"registration_request":"AAAA"}),
+        ),
+        (REQUEST, json!({"email":EMAIL})),
+    ] {
+        let ip = Some("198.51.100.66");
+        let response = post_from(&f.router, path, body, "not-a-token", None, ip).await?;
+        assert!(response.status().is_client_error(), "{path}");
+        assert_eq!(spent().await?, before, "{path}");
+    }
+    Ok(())
+}
+
 /// Throttling an otherwise valid reset must preserve the link and permit retry after the window.
 #[tokio::test]
 async fn reset_start_preserves_valid_link_at_account_limit() -> Result<()> {
@@ -180,15 +251,20 @@ async fn reset_start_preserves_valid_link_at_account_limit() -> Result<()> {
     let token = fixture.token().await?;
     let password = test_password();
     fixture.upload(&token, &password).await?;
-    let limiter =
-        "UPDATE auth_rate_limits SET attempts=50 WHERE action='login' AND dimension='account'";
-    assert_eq!(
-        sqlx::query(limiter)
-            .execute(&fixture.db.pool)
-            .await?
-            .rows_affected(),
-        1
-    );
+    let exhaust = async |action: &str| {
+        sqlx::query(
+            "UPDATE auth_rate_limits SET attempts=50 WHERE action=$1 AND dimension='account'",
+        )
+        .bind(action)
+        .execute(&fixture.db.pool)
+        .await
+        .map(|done| done.rows_affected())
+    };
+    // Anyone who knows the address can use up its sign-in budget; the link must survive that.
+    assert_eq!(exhaust("login").await?, 1);
+    fixture.upload(&token, &password).await?;
+    // One count for the link and one for the account.
+    assert_eq!(exhaust("password_reset_start").await?, 2);
     let before = protected::snapshot(&fixture).await?;
     let mut rng = ChaCha20Rng::from_seed([32; 32]);
     let request = ClientRegistration::<OpaqueSuite>::start(&mut rng, &password)?
@@ -209,7 +285,7 @@ async fn reset_start_preserves_valid_link_at_account_limit() -> Result<()> {
         "throttling changed protected state"
     );
     sqlx::query(
-        "UPDATE auth_rate_limits SET expires_at=now() WHERE action='login' AND dimension='account'",
+        "UPDATE auth_rate_limits SET expires_at=now() WHERE action='password_reset_start' AND dimension='account'",
     )
     .execute(&fixture.db.pool)
     .await?;

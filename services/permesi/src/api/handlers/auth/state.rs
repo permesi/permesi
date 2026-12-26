@@ -376,7 +376,7 @@ impl AuthConfig {
         self.session_ttl_seconds
     }
 
-    pub(super) fn session_cookie_secure(&self) -> bool {
+    pub(crate) fn session_cookie_secure(&self) -> bool {
         self.frontend_origin().starts_with("https://")
     }
 }

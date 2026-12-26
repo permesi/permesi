@@ -371,7 +371,7 @@ async fn oauth_credentials_reject_unknown_fields_origins_and_cache_disclosure() 
             .clone()
             .oneshot(
                 Request::post(&path)
-                    .header(COOKIE, format!("permesi_session={}", f.token))
+                    .header(COOKIE, format!("__Host-permesi_session={}", f.token))
                     .header(CONTENT_TYPE, "application/json")
                     .header("origin", origin)
                     .body(Body::from(body))?,
@@ -391,7 +391,7 @@ async fn oauth_credentials_reject_unknown_fields_origins_and_cache_disclosure() 
         .clone()
         .oneshot(
             Request::post(&path)
-                .header(COOKIE, format!("permesi_session={}", f.token))
+                .header(COOKIE, format!("__Host-permesi_session={}", f.token))
                 .header(CONTENT_TYPE, "application/json")
                 .header("sec-fetch-site", "cross-site")
                 .body(Body::from("{}"))?,

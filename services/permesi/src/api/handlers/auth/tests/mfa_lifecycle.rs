@@ -11,7 +11,7 @@ async fn user(pool: &PgPool) -> Result<Uuid> {
 
 fn headers(token: &str) -> Result<axum::http::HeaderMap> {
     let mut headers = axum::http::HeaderMap::new();
-    headers.insert(COOKIE, format!("permesi_session={token}").parse()?);
+    headers.insert(COOKIE, format!("__Host-permesi_session={token}").parse()?);
     Ok(headers)
 }
 

@@ -258,7 +258,7 @@ fn original_binding(response: &reqwest::Response) -> Result<HeaderValue> {
         .find_map(|header| {
             let text = header.to_str().ok()?;
             let (pair, attributes) = text.split_once(';')?;
-            let binding = pair.strip_prefix("permesi_signup=")?;
+            let binding = pair.strip_prefix("__Host-permesi_signup=")?;
             (!binding.is_empty()
                 && attributes.contains("HttpOnly")
                 && attributes.contains("Secure"))

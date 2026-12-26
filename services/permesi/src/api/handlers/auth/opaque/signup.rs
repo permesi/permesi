@@ -88,6 +88,12 @@ pub async fn opaque_signup_start(
     {
         return (status, "Rate limited".to_string()).into_response();
     }
+    // Only a caller with a valid admission token may spend the account's budget: anyone can
+    // name an address, and an exhausted budget keeps its owner out.
+    if let Err(err) = require_zero_token(&headers, &admission).await {
+        let (status, message) = zero_token_error_response(&err);
+        return (status, message).into_response();
+    }
     if let Some(status) = auth_state
         .rate_limiter()
         .check_email(&email, RateLimitAction::Signup)
@@ -108,11 +114,6 @@ pub async fn opaque_signup_start(
         .denial_status()
     {
         return (status, "Rate limited".to_string()).into_response();
-    }
-
-    if let Err(err) = require_zero_token(&headers, &admission).await {
-        let (status, message) = zero_token_error_response(&err);
-        return (status, message).into_response();
     }
 
     // Decode the OPAQUE registration request before starting the server flow.

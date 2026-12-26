@@ -99,7 +99,7 @@ async fn inspection_is_read_only_and_all_responses_prohibit_caching() -> Result<
                 .oneshot(
                     Request::builder()
                         .uri(format!("{path}{suffix}"))
-                        .header(COOKIE, format!("permesi_session={token}"))
+                        .header(COOKIE, format!("__Host-permesi_session={token}"))
                         .body(Body::empty())?,
                 )
                 .await?;
@@ -125,7 +125,7 @@ async fn inspection_is_read_only_and_all_responses_prohibit_caching() -> Result<
                 Request::builder()
                     .method(method)
                     .uri(path)
-                    .header(COOKIE, format!("permesi_session={}", f.token))
+                    .header(COOKIE, format!("__Host-permesi_session={}", f.token))
                     .body(Body::empty())?,
             )
             .await?;

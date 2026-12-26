@@ -267,7 +267,7 @@ async fn request(
             Request::builder()
                 .method(method)
                 .uri(path)
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(payload.map_or_else(Body::empty, |value| Body::from(value.to_string())))?,
         )
@@ -1229,7 +1229,7 @@ async fn oauth_management_json_rejections_match_documented_status_codes() -> Res
         let mut request = Request::builder()
             .method("POST")
             .uri(format!("{}/clients", f.base))
-            .header(COOKIE, format!("permesi_session={}", f.token));
+            .header(COOKIE, format!("__Host-permesi_session={}", f.token));
         if content_type {
             request = request.header(CONTENT_TYPE, "application/json");
         }

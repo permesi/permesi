@@ -84,14 +84,14 @@ pub(crate) fn with_registration_args(mut command: clap::Command) -> clap::Comman
                 .long("email-outbox-pending-cap")
                 .env("PERMESI_EMAIL_OUTBOX_PENDING_CAP")
                 .default_value("10000")
-                .value_parser(clap::value_parser!(i32).range(1..=20000)),
+                .value_parser(clap::value_parser!(i32).range(2..=20000)),
         )
         .arg(
             Arg::new("email-outbox-retained-cap")
                 .long("email-outbox-retained-cap")
                 .env("PERMESI_EMAIL_OUTBOX_RETAINED_CAP")
                 .default_value("20000")
-                .value_parser(clap::value_parser!(i32).range(1..=20000)),
+                .value_parser(clap::value_parser!(i32).range(2..=20000)),
         )
         .arg(
             Arg::new("smtp-port")

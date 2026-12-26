@@ -378,7 +378,7 @@ must be configured together; without them protocol routes return 503 while manag
 remains available. Clap validates values and dispatch validates them again.
 The issuer must be the public origin that serves Permesi itself (production:
 `https://auth.permesi.com`), not the frontend: every advertised endpoint is derived
-from it, and `/authorize` reads the host-only `permesi_session` cookie set by that
+from it, and `/authorize` reads the host-only `__Host-permesi_session` cookie set by that
 same host. Discovery is therefore at `<issuer>/.well-known/openid-configuration`. TTL settings
 are `PERMESI_OAUTH_CODE_TTL_SECONDS` / `--oauth-code-ttl-seconds` and
 `PERMESI_OAUTH_REQUEST_TTL_SECONDS` / `--oauth-request-ttl-seconds`.
@@ -475,7 +475,7 @@ from it. The OPAQUE server ID is configured separately: set the backend's
 convention the issuer host), because the backend default is `auth.permesi.dev`. The
 hosted production backend must therefore set `PERMESI_OPAQUE_SERVER_ID=auth.permesi.com`.
 
-One host is required because `permesi_session` and the OAuth browser-binding cookie
+One host is required because `__Host-permesi_session` and the OAuth browser-binding cookie
 are host-only. `/authorize` must see the session created by console login, and the
 console resumes authorization at `<API base URL>/authorize/resume`. The frontend's
 `PERMESI_API_BASE_URL` must therefore equal the issuer. The session cookie is also

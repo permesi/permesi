@@ -792,7 +792,7 @@ async fn webauthn_http_login_commits_authority_and_rejects_replay_or_disabled_us
     let challenge_token = storage::insert_mfa_challenge_session(&db.pool, user, 300).await?;
     headers.insert(
         COOKIE,
-        format!("permesi_session={challenge_token}").parse()?,
+        format!("__Host-permesi_session={challenge_token}").parse()?,
     );
     assert!(require_auth(&headers, &db.pool).await.is_err());
     let (id, challenge) = a.auth_begin(ORIGIN).await?;
@@ -1052,7 +1052,7 @@ async fn webauthn_malformed_finish_exhausts_shared_challenge() -> Result<()> {
         Request::builder()
             .method("POST")
             .uri("/authenticate")
-            .header(COOKIE, format!("permesi_session={token}"))
+            .header(COOKIE, format!("__Host-permesi_session={token}"))
             .header(CONTENT_TYPE, "application/json")
             .body(Body::from("{}"))
     };
@@ -1127,10 +1127,10 @@ async fn webauthn_finish_body_cap_applies_after_session_checks() -> Result<()> {
         let mut request = Request::builder()
             .method("POST")
             .uri(path)
-            .header("Origin", ORIGIN)
+            .header("Origin", "https://permesi.dev")
             .header(CONTENT_TYPE, "application/json");
         if let Some(token) = session {
-            request = request.header(COOKIE, format!("permesi_session={token}"));
+            request = request.header(COOKIE, format!("__Host-permesi_session={token}"));
         }
         request.body(Body::from(oversized.clone()))
     };
@@ -1181,9 +1181,9 @@ async fn webauthn_enrollment_refuses_long_labels_and_full_accounts() -> Result<(
         let request = Request::builder()
             .method("POST")
             .uri(path)
-            .header("Origin", ORIGIN)
+            .header("Origin", "https://permesi.dev")
             .header(CONTENT_TYPE, "application/json")
-            .header(COOKIE, format!("permesi_session={session}"))
+            .header(COOKIE, format!("__Host-permesi_session={session}"))
             .body(Body::from(body.to_string()))?;
         Ok(app.clone().oneshot(request).await?.status())
     };
@@ -1284,7 +1284,7 @@ async fn webauthn_http_mfa_elevation_is_single_session_and_rotation_safe() -> Re
         )
         .await?;
     let mut authenticator = Authenticator::new()?;
-    let response = app.clone().oneshot(Request::builder().method("POST").uri("/register").header("Origin",ORIGIN).header(COOKIE,format!("permesi_session={bootstrap}")).header(CONTENT_TYPE,"application/json").body(Body::from(serde_json::to_vec(&json!({"reg_id":id,"label":"test","response":authenticator.register(&challenge)?}))?))?).await?;
+    let response = app.clone().oneshot(Request::builder().method("POST").uri("/register").header("Origin",ORIGIN).header(COOKIE,format!("__Host-permesi_session={bootstrap}")).header(CONTENT_TYPE,"application/json").body(Body::from(serde_json::to_vec(&json!({"reg_id":id,"label":"test","response":authenticator.register(&challenge)?}))?))?).await?;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(
@@ -1317,7 +1317,7 @@ async fn webauthn_http_mfa_elevation_is_single_session_and_rotation_safe() -> Re
     );
     let attacker = Authenticator::new()?;
     let stale_response = app.clone().oneshot(Request::builder().method("POST").uri("/register")
-        .header("Origin", ORIGIN).header(COOKIE,format!("permesi_session={stale}"))
+        .header("Origin", ORIGIN).header(COOKIE,format!("__Host-permesi_session={stale}"))
         .header(CONTENT_TYPE,"application/json").body(Body::from(serde_json::to_vec(&json!({"reg_id":stale_id,"label":"attacker","response":attacker.register(&stale_challenge)?}))?))?).await?;
     assert_eq!(stale_response.status(), StatusCode::UNAUTHORIZED);
     assert!(stale_response.headers().get(SET_COOKIE).is_none());
@@ -1332,7 +1332,7 @@ async fn webauthn_http_mfa_elevation_is_single_session_and_rotation_safe() -> Re
             Request::builder()
                 .method("DELETE")
                 .uri(format!("/key/{}", hex::encode(credential)))
-                .header(COOKIE, format!("permesi_session={stale}"))
+                .header(COOKIE, format!("__Host-permesi_session={stale}"))
                 .body(Body::empty())?,
         )
         .await?;
@@ -1355,7 +1355,7 @@ async fn webauthn_http_mfa_elevation_is_single_session_and_rotation_safe() -> Re
             .method("POST")
             .uri("/authenticate")
             .header("Origin", ORIGIN)
-            .header(COOKIE, format!("permesi_session={limited}"))
+            .header(COOKIE, format!("__Host-permesi_session={limited}"))
             .header(CONTENT_TYPE, "application/json")
             .body(Body::from(body.clone()))
     };
@@ -1378,7 +1378,7 @@ async fn webauthn_http_mfa_elevation_is_single_session_and_rotation_safe() -> Re
                 .method("POST")
                 .uri("/authenticate")
                 .header("Origin", ORIGIN)
-                .header(COOKIE, format!("permesi_session={limited}"))
+                .header(COOKIE, format!("__Host-permesi_session={limited}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(serde_json::to_vec(
                     &json!({"auth_id":id,"response":proof}),
@@ -1478,7 +1478,7 @@ async fn webauthn_http_rejected_current_key_proofs_are_400_without_session_autho
                     .uri("/authenticate")
                     .header("Origin", ORIGIN)
                     .header("x-permesi-client-ip", "203.0.113.5")
-                    .header(COOKIE, format!("permesi_session={token}"))
+                    .header(COOKIE, format!("__Host-permesi_session={token}"))
                     .header(CONTENT_TYPE, "application/json")
                     .body(Body::from(serde_json::to_vec(
                         &json!({"auth_id":id,"response":proof}),

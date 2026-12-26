@@ -152,7 +152,7 @@ async fn expired_lease_recovers_after_one_hundred_attempts_then_erases_authority
 #[tokio::test]
 async fn queue_metrics_expose_retained_admission_pressure() -> Result<()> {
     let (_pg, pool) = database().await?;
-    sqlx::query("UPDATE email_outbox_policy SET pending_cap=1,retained_cap=1")
+    sqlx::query("UPDATE email_outbox_policy SET pending_cap=2,retained_cap=2")
         .execute(&pool)
         .await?;
     enqueue(&pool).await?;
@@ -173,7 +173,7 @@ async fn queue_metrics_expose_retained_admission_pressure() -> Result<()> {
                 );
                 assert_eq!(
                     metric_sample(&samples, "permesi_email_retained_capacity")?,
-                    "1"
+                    "2"
                 );
                 return anyhow::Ok(());
             }

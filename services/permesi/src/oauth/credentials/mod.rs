@@ -20,6 +20,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use super::service::ApplicationContext;
+use crate::api::tenant::record_change;
 use crypto::{ClientSecret, hash_secret, verify_secret};
 
 /// Validated nonsecret hashing/rotation policy; management works with OIDC disabled.
@@ -258,6 +259,19 @@ impl CredentialService {
             None => None,
         };
         let credential = storage::insert(&mut tx, client_id, id, &hash).await?;
+        let action = if previous.is_some() {
+            "secret_rotate"
+        } else {
+            "secret_create"
+        };
+        record_change(
+            &mut tx,
+            context.application_id,
+            context.user_id,
+            action,
+            client_id,
+        )
+        .await?;
         tx.commit().await?;
         Ok(IssuedSecret {
             credential,
@@ -278,6 +292,14 @@ impl CredentialService {
         storage::timeout(&mut tx, self.config.lock_timeout_ms).await?;
         let id = storage::management_client(&mut tx, context, client, true, false).await?;
         storage::revoke(&mut tx, id, secret).await?;
+        record_change(
+            &mut tx,
+            context.application_id,
+            context.user_id,
+            "secret_revoke",
+            id,
+        )
+        .await?;
         tx.commit().await?;
         Ok(())
     }

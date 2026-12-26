@@ -196,12 +196,16 @@ impl RateLimiter {
     }
 
     /// Count an IP attempt for an action and return whether it may proceed.
+    /// An IPv6 `/64` counts as one client, because its owner can use every address in it.
     ///
     /// A missing client IP shares a sentinel bucket rather than bypassing the
     /// IP limit. Deployments must still sanitize forwarding headers at the
     /// trusted reverse-proxy boundary.
     pub async fn check_ip(&self, ip: Option<&str>, action: RateLimitAction) -> RateLimitDecision {
-        let subject = ip.unwrap_or("unknown");
+        let network = ip
+            .and_then(|ip| ip.parse().ok())
+            .map(|ip| service_utils::work_limit::client_network(ip).to_string());
+        let subject = network.as_deref().or(ip).unwrap_or("unknown");
         self.check("ip", subject, action, |config| config.ip_attempts)
             .await
     }
@@ -246,18 +250,25 @@ impl RateLimiter {
                     THEN clock_timestamp() + ($4 * INTERVAL '1 second')
                     ELSE auth_rate_limits.expires_at
                 END
+            WHERE auth_rate_limits.expires_at <= clock_timestamp()
+                OR auth_rate_limits.attempts <= $5
             RETURNING attempts
         ";
 
+        let limit = limit(*config);
         if let Ok(attempts) = sqlx::query_scalar::<_, i64>(query)
             .bind(dimension)
             .bind(subject_hash.as_slice())
             .bind(action.as_str())
             .bind(config.window_seconds)
-            .fetch_one(pool)
+            .bind(limit)
+            .fetch_optional(pool)
             .await
         {
-            decision_for_attempts(attempts, limit(*config))
+            // No row: the subject was already over the limit, so nothing was written.
+            attempts.map_or(RateLimitDecision::Limited, |attempts| {
+                decision_for_attempts(attempts, limit)
+            })
         } else {
             error!(
                 dimension,

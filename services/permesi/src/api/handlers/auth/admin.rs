@@ -869,7 +869,7 @@ mod tests {
 
         // 3. Prepare Request
         let mut headers = axum::http::HeaderMap::new();
-        headers.insert(COOKIE, format!("permesi_session={token}").parse()?);
+        headers.insert(COOKIE, format!("__Host-permesi_session={token}").parse()?);
 
         let payload = AdminBootstrapRequest {
             openbao_token: "s.validtoken".to_string(),

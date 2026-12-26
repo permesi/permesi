@@ -97,7 +97,7 @@ async fn request(
             Request::builder()
                 .method(method)
                 .uri(uri)
-                .header(COOKIE, format!("permesi_session={token}"))
+                .header(COOKIE, format!("__Host-permesi_session={token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(body)?,
         )

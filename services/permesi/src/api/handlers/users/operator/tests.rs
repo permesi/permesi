@@ -132,7 +132,7 @@ impl Fixture {
                 Request::builder()
                     .method("POST")
                     .uri(format!("/v1/users/{target}/operator/{action}"))
-                    .header("cookie", format!("permesi_session={actor_cookie}"))
+                    .header("cookie", format!("__Host-permesi_session={actor_cookie}"))
                     .header("content-type", "application/json")
                     .body(Body::from(r#"{"reason":"administrative"}"#))?,
             )
@@ -172,7 +172,10 @@ async fn operator_suspension_clears_pending_designation_request() -> Result<()> 
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/users/{}/suspend", f.second))
-                .header("cookie", format!("permesi_session={}", f.first_cookie))
+                .header(
+                    "cookie",
+                    format!("__Host-permesi_session={}", f.first_cookie),
+                )
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"reason":"suspected_compromise"}"#))?,
         )
@@ -257,7 +260,10 @@ async fn operator_requires_separate_approval_after_first_expansion() -> Result<(
         .oneshot(
             Request::builder()
                 .uri(format!("/v1/users/{}/operator", f.second))
-                .header("cookie", format!("permesi_session={}", f.first_cookie))
+                .header(
+                    "cookie",
+                    format!("__Host-permesi_session={}", f.first_cookie),
+                )
                 .body(Body::empty())?,
         )
         .await?;
@@ -333,7 +339,10 @@ async fn operator_request_audits_selected_reason_without_free_text() -> Result<(
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/users/{}/operator/request-enable", f.second))
-                .header("cookie", format!("permesi_session={}", f.first_cookie))
+                .header(
+                    "cookie",
+                    format!("__Host-permesi_session={}", f.first_cookie),
+                )
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"reason":"free-form incident details"}"#))?,
         )
@@ -350,7 +359,10 @@ async fn operator_request_audits_selected_reason_without_free_text() -> Result<(
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/users/{}/operator/request-enable", f.second))
-                .header("cookie", format!("permesi_session={}", f.first_cookie))
+                .header(
+                    "cookie",
+                    format!("__Host-permesi_session={}", f.first_cookie),
+                )
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"reason":"incident_recovery"}"#))?,
         )

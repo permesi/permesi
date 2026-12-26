@@ -225,7 +225,7 @@ async fn call(
     let mut request = Request::builder()
         .method(method)
         .uri(path)
-        .header(COOKIE, format!("permesi_session={token}"))
+        .header(COOKIE, format!("__Host-permesi_session={token}"))
         .header("X-Permesi-Zero-Token", admission);
     if let Some(expected) = expected {
         request = request.header("X-Permesi-Expected-Organization-Id", expected.to_string());

@@ -102,6 +102,27 @@ async fn body_reader_gives_one_client_only_its_share() -> Result<()> {
     Ok(())
 }
 
+/// Many client networks can take every place of one surface, but not those of the other.
+#[tokio::test]
+async fn body_readers_of_one_surface_leave_the_other_working() -> Result<()> {
+    let readers = BodyReaders::new(8, Duration::from_mins(1));
+    let mut held = Vec::new();
+    for client in 0..super::READERS {
+        let mut headers = axum::http::HeaderMap::new();
+        let address = format!("192.0.2.{}", client / READERS_PER_CLIENT);
+        headers.insert("x-permesi-client-ip", address.parse()?);
+        held.push(readers.admit(false, &headers));
+    }
+    assert!(held.iter().all(Option::is_some));
+    let mut other = axum::http::HeaderMap::new();
+    other.insert("x-permesi-client-ip", "198.51.100.7".parse()?);
+    assert!(readers.admit(false, &other).is_none());
+    assert!(readers.admit(true, &other).is_some());
+    drop(held);
+    assert!(readers.admit(false, &other).is_some());
+    Ok(())
+}
+
 /// The served router with a single work slot: a sender that never finishes must not take it.
 #[tokio::test]
 async fn served_router_keeps_work_slots_free_of_stalled_bodies() -> Result<()> {

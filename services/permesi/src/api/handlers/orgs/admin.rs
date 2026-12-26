@@ -64,8 +64,9 @@ pub struct PageQuery {
 }
 
 /// Applies privacy policy even when Axum rejects a path, query or unsupported method.
-/// Covers tenant inspection, platform activity and the operator routes under `/v1/auth/admin`, whose
-/// responses are authorized by cookie and describe operators or infrastructure.
+/// Tenant inspection, platform activity and the operator routes under `/v1/auth/admin` are
+/// never cacheable. Everything else is not unless its handler chose a policy, since most
+/// answers depend on a cookie that caches don't look at.
 pub(crate) async fn prevent_cache(uri: axum::http::Uri, mut response: Response) -> Response {
     let covered = ["/v1/admin/orgs", "/v1/admin/activity", "/v1/auth/admin"]
         .iter()
@@ -74,7 +75,7 @@ pub(crate) async fn prevent_cache(uri: axum::http::Uri, mut response: Response) 
                 .strip_prefix(prefix)
                 .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
         });
-    if !covered {
+    if !covered && response.headers().contains_key(header::CACHE_CONTROL) {
         return response;
     }
     response

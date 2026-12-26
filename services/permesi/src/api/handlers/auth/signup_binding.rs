@@ -29,6 +29,16 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use super::state::AuthConfig;
 
 const COOKIE_NAME: &str = "permesi_signup";
+const HOST_COOKIE_NAME: &str = "__Host-permesi_signup";
+
+/// Same rule as the session cookie: another host of the domain can't set the prefixed name.
+fn cookie_name(config: &AuthConfig) -> &'static str {
+    if config.session_cookie_secure() {
+        HOST_COOKIE_NAME
+    } else {
+        COOKIE_NAME
+    }
+}
 
 /// Message for a live link opened without the registering browser's binding.
 pub(super) const UNBOUND_BROWSER_MESSAGE: &str =
@@ -41,8 +51,10 @@ pub(super) fn cookie(
 ) -> Result<HeaderValue, InvalidHeaderValue> {
     let value = URL_SAFE_NO_PAD.encode(binding);
     let max_age = config.email_token_ttl_seconds();
-    let mut cookie =
-        format!("{COOKIE_NAME}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}");
+    let mut cookie = format!(
+        "{}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}",
+        cookie_name(config)
+    );
     if config.session_cookie_secure() {
         cookie.push_str("; Secure");
     }
@@ -51,7 +63,10 @@ pub(super) fn cookie(
 
 /// Builds the header that removes the binding after activation.
 pub(super) fn clear_cookie(config: &AuthConfig) -> Result<HeaderValue, InvalidHeaderValue> {
-    let mut cookie = format!("{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+    let mut cookie = format!(
+        "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+        cookie_name(config)
+    );
     if config.session_cookie_secure() {
         cookie.push_str("; Secure");
     }
@@ -70,7 +85,7 @@ pub(super) fn presented(headers: &HeaderMap) -> Option<Vec<u8>> {
     let header = headers.get(COOKIE)?.to_str().ok()?;
     let value = header.split(';').find_map(|pair| {
         let (name, value) = pair.trim().split_once('=')?;
-        (name.trim() == COOKIE_NAME).then(|| value.trim())
+        matches!(name.trim(), COOKIE_NAME | HOST_COOKIE_NAME).then(|| value.trim())
     })?;
     let decoded = URL_SAFE_NO_PAD.decode(value).ok()?;
     (decoded.len() == 32).then_some(decoded)
@@ -96,7 +111,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(
             COOKIE,
-            HeaderValue::from_str(&format!("permesi_session=x; {pair}"))?,
+            HeaderValue::from_str(&format!("__Host-permesi_session=x; {pair}"))?,
         );
         assert_eq!(presented(&headers).as_deref(), Some(binding.as_slice()));
         assert!(clear_cookie(&config)?.to_str()?.contains("Max-Age=0"));
@@ -107,9 +122,9 @@ mod tests {
     fn presented_rejects_missing_and_malformed_values() -> Result<()> {
         assert!(presented(&HeaderMap::new()).is_none());
         for value in [
-            "permesi_signup=",
-            "permesi_signup=not base64!",
-            "permesi_signup=c2hvcnQ",
+            "__Host-permesi_signup=",
+            "__Host-permesi_signup=not base64!",
+            "__Host-permesi_signup=c2hvcnQ",
             "other=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         ] {
             let mut headers = HeaderMap::new();

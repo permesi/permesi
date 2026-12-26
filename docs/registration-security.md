@@ -54,8 +54,12 @@ requests per IP/action and 10 per account/action per 600 seconds. Signup start a
 finish both count. Configure these through `--auth-rate-limit-*`; trusted transport
 handling is described in [authentication operations](authentication-operations.md).
 These controls constrain request volume, not the number of distinct people, and do
-not guarantee availability against distributed automation. CAPTCHA integration,
-signup analytics and pending-account retention remain separate roadmap items.
+not guarantee availability against distributed automation. CAPTCHA integration and
+signup analytics remain separate roadmap items.
+
+An account whose address was never confirmed is deleted 30 days after signup, once its last
+link has been expired for a week. It never had a session, and the address can sign up again.
+The daily `cleanup_expired_tokens()` job does this; without that job nothing is deleted.
 
 ## Signup binding
 
@@ -71,7 +75,7 @@ and issues a fresh link. An unverified record carries no authority, so squatting
 an address does not block its owner. Accounts that are active or disabled are never
 touched, and the response stays the same generic 201 in every case.
 
-Signup finish also sets an `HttpOnly` cookie, `permesi_signup`, derived with a keyed
+Signup finish also sets an `HttpOnly` cookie, `__Host-permesi_signup`, derived with a keyed
 MAC from the pending account and its exact registration record. Verification
 activates the account only when the link arrives with that cookie, compared in
 constant time under the user lock. A link opened in any other browser answers 409,
@@ -136,8 +140,8 @@ default relay and no delivery mode to switch.
 | `--smtp-credential-source` | `PERMESI_SMTP_CREDENTIAL_SOURCE` | `none` (default) or `openbao` |
 | `--smtp-timeout-seconds` | `PERMESI_SMTP_TIMEOUT_SECONDS` | `10` (1 to 300) |
 | `--email-lease-seconds` | `PERMESI_EMAIL_LEASE_SECONDS` | `60` (5 to 600) |
-| `--email-outbox-pending-cap` | `PERMESI_EMAIL_OUTBOX_PENDING_CAP` | `10000` (1 to 20000) |
-| `--email-outbox-retained-cap` | `PERMESI_EMAIL_OUTBOX_RETAINED_CAP` | `20000` (1 to 20000, at least the pending cap) |
+| `--email-outbox-pending-cap` | `PERMESI_EMAIL_OUTBOX_PENDING_CAP` | `10000` (2 to 20000) |
+| `--email-outbox-retained-cap` | `PERMESI_EMAIL_OUTBOX_RETAINED_CAP` | `20000` (2 to 20000, at least the pending cap) |
 
 The lease must exceed the send deadline plus two database phase budgets
 (`--auth-registration-timeout-ms`) plus one second. The first replica to start fixes
@@ -145,7 +149,8 @@ the two caps in PostgreSQL; a replica configured with different values refuses t
 start, so set them identically everywhere. Each pending or terminal message occupies
 a retained slot until purge, normally seven days after it becomes terminal. At the
 default cap, even a healthy relay can exhaust admission after 20,000 messages in
-that window. Signup and verification mail may use four fifths of each cap; the last fifth
+that window. One account keeps at most four finished messages: a new one removes its older
+history, so repeated requests for the same address cannot fill the queue. Signup and verification mail may use four fifths of each cap; the last fifth
 is kept for password resets, which only go to verified accounts, so a flood of signups
 cannot stop people from recovering theirs. Monitor `permesi_email_retained_depth` against
 `permesi_email_retained_capacity` as well as pending depth. The worker flags (poll interval, batch
@@ -348,8 +353,8 @@ The three POSTs under `/v1/auth/opaque/password-reset/` require Genesis admissio
 `request` accepts an email; an empty 204 does not confirm account existence or delivery.
 Only an active verified account receives a link, addressed to its stored mailbox.
 The fragment carries a single-use capability, not an account identifier. A later request
-after cooldown replaces the old capability. When the account login budget is exhausted,
-reset start returns 429. Missing or rejected admission on an enabled reset endpoint returns
+after cooldown replaces the old capability. Reset start has its own limit per account, so
+someone else's sign-in attempts cannot make the mailed link useless; over it the answer is 429. Missing or rejected admission on an enabled reset endpoint returns
 403 before the server checks the mailed token. The browser keeps the link in memory for
 a retry with fresh admission within its original lifetime. `start` takes the token and OPAQUE
 registration request; only an authorized start returns `registration_response` and

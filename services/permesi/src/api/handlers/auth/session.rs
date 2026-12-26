@@ -30,7 +30,8 @@ use super::{
     utils::{extract_client_ip, hash_session_token},
 };
 
-pub(crate) const SESSION_COOKIE_NAME: &str = "permesi_session";
+const SESSION_COOKIE_NAME: &str = "permesi_session";
+pub(crate) const HOST_SESSION_COOKIE_NAME: &str = "__Host-permesi_session";
 
 #[utoipa::path(
     get,
@@ -145,7 +146,8 @@ pub(crate) fn session_cookie_with_ttl(
     // Only mark cookies secure when the frontend is served over HTTPS.
     let secure = auth_state.config().session_cookie_secure();
     let mut cookie = format!(
-        "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={ttl_seconds}"
+        "{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={ttl_seconds}",
+        cookie_name(secure)
     );
     if secure {
         cookie.push_str("; Secure");
@@ -160,14 +162,27 @@ pub(crate) fn clear_session_cookie(
     auth_config: &super::state::AuthConfig,
 ) -> Result<HeaderValue, InvalidHeaderValue> {
     let secure = auth_config.session_cookie_secure();
-    let mut cookie = format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+    let mut cookie = format!(
+        "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+        cookie_name(secure)
+    );
     if secure {
         cookie.push_str("; Secure");
     }
     HeaderValue::from_str(&cookie)
 }
 
-/// Extract a session token from the `permesi_session` cookie.
+/// On HTTPS the `__Host-` prefix makes browsers refuse the cookie from any other host.
+const fn cookie_name(secure: bool) -> &'static str {
+    if secure {
+        HOST_SESSION_COOKIE_NAME
+    } else {
+        SESSION_COOKIE_NAME
+    }
+}
+
+/// Extract a session token from the session cookie. The browser boundary has already
+/// dropped the unprefixed name where the prefixed one is issued.
 pub(crate) fn extract_session_token(headers: &HeaderMap) -> Option<String> {
     let header = headers.get(axum::http::header::COOKIE)?;
     let value = header.to_str().ok()?;
@@ -177,7 +192,7 @@ pub(crate) fn extract_session_token(headers: &HeaderMap) -> Option<String> {
         let key = parts.next()?.trim();
         let val = parts.next()?.trim();
         // Issued values are under 64 bytes; a longer one can't be a session.
-        if key == SESSION_COOKIE_NAME && val.len() <= 128 {
+        if (key == SESSION_COOKIE_NAME || key == HOST_SESSION_COOKIE_NAME) && val.len() <= 128 {
             return Some(val.to_string());
         }
     }

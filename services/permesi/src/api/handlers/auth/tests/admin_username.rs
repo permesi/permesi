@@ -23,7 +23,7 @@ async fn call(
 ) -> Result<(StatusCode, Value)> {
     let mut request = Request::builder().method(method).uri(uri);
     if let Some(cookie) = cookie {
-        request = request.header(COOKIE, format!("permesi_session={cookie}"));
+        request = request.header(COOKIE, format!("__Host-permesi_session={cookie}"));
     }
     let body = match body {
         Some(body) => {
@@ -86,7 +86,7 @@ async fn claim(router: &Router, session: &str, username: &str) -> Result<StatusC
     let request = Request::builder()
         .method("PUT")
         .uri(PROFILE)
-        .header(COOKIE, format!("permesi_session={session}"))
+        .header(COOKIE, format!("__Host-permesi_session={session}"))
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from(body.to_string()))?;
     Ok(router.clone().oneshot(request).await?.status())
