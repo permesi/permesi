@@ -53,7 +53,7 @@ pub fn router() -> OpenApiRouter<AppState> {
 /// What the routes need beyond the listener and the database: all of it validated CLI
 /// configuration, none of it read from the environment at request time.
 pub struct Settings {
-    /// Budget for the public `/token` and `/paserk.json` routes.
+    /// Budget for each of the public `/token` and `/paserk.json` routes.
     pub public_limits: service_utils::work_limit::Limits,
     /// Published Transit version that signs new admission tokens.
     pub signing_version: u32,
@@ -116,7 +116,8 @@ pub async fn new(
     let app = build_router(
         AppState {
             public_budget: Arc::new(service_utils::work_limit::Budget::new(public_limits)),
-
+            mint_share: Arc::new(service_utils::work_limit::ClientShare::new(public_limits)),
+            key_budget: Arc::new(service_utils::work_limit::Budget::new(public_limits)),
             observation,
             admission,
             metadata: Arc::new(metadata),
@@ -178,10 +179,19 @@ async fn limit_public_work(
         .get::<axum::extract::MatchedPath>()
         .map_or("", |p| p.as_str());
     let budget = match path {
-        "/token" | "/paserk.json" => &state.public_budget,
+        "/token" => &state.public_budget,
+        // Permesi fetches the keys to verify tokens; minting must not be able to block that.
+        "/paserk.json" => &state.key_budget,
         _ => return next.run(request).await,
     };
-    let Some(_permit) = budget.enter() else {
+    let permit = if path == "/token" {
+        let peer = peer::Peer::of(request.extensions());
+        let client = state.metadata.client_address(peer, request.headers());
+        state.mint_share.enter(client, budget)
+    } else {
+        budget.enter()
+    };
+    let Some(_permit) = permit else {
         tracing::debug!(route = path, "public work rejected");
         return (
             [("Cache-Control", "no-store"), ("Retry-After", "1")],

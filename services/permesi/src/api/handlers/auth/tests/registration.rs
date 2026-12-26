@@ -242,16 +242,32 @@ async fn held_capacity_is_uniform_and_failed_commit_rolls_back_all_effects() -> 
 /// Signup mail can fill its own share only; the rest stays free for password resets.
 #[tokio::test]
 async fn signup_mail_leaves_capacity_for_password_resets() -> Result<()> {
+    // Once the pending slots run out first, once the retained ones.
+    for (retained, pending) in [(10, 5), (5, 5)] {
+        check_reset_share(retained, pending).await?;
+    }
+    Ok(())
+}
+
+async fn check_reset_share(retained: i32, pending: i32) -> Result<()> {
     use crate::api::email::{payload::Purpose, producer::Slots};
     let db = TestDb::new().await?.context("PostgreSQL is required")?;
     let config = auth_config();
     let record = opaque_test_record()?;
-    sqlx::query("UPDATE email_outbox_policy SET retained_cap=10,pending_cap=5")
+    sqlx::query("UPDATE email_outbox_policy SET retained_cap=$1,pending_cap=$2")
+        .bind(retained)
+        .bind(pending)
         .execute(&db.pool)
         .await?;
     for n in 0..4 {
         let email = format!("new-{n}@example.com");
         insert_user_and_verification(&db.pool, &email, &record, &config).await?;
+    }
+    if retained == pending {
+        // Delivered mail frees its pending slot at once and keeps the retained one for days.
+        sqlx::query("UPDATE email_outbox_slot SET holder=NULL WHERE kind='pending'")
+            .execute(&db.pool)
+            .await?;
     }
     let refused =
         insert_user_and_verification(&db.pool, "one-more@example.com", &record, &config).await;

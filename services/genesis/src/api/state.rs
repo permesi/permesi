@@ -20,6 +20,10 @@ use tokio::sync::mpsc;
 pub struct AppState {
     #[from_ref(skip)]
     pub public_budget: Arc<service_utils::work_limit::Budget>,
+    /// Keeps one client network from using up the minting budget.
+    pub mint_share: Arc<service_utils::work_limit::ClientShare>,
+    /// Key delivery, separate from minting.
+    pub key_budget: Arc<service_utils::work_limit::Budget>,
 
     /// Last bounded background readiness observation.
     pub observation: service_utils::health::Observation,

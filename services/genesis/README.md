@@ -53,6 +53,8 @@ Implemented routes (see `services/genesis/src/api/mod.rs` and `services/genesis/
 | `GET` | `/health` | Returns coarse status and build commit from cached SQL and signing observations |
 | `OPTIONS` | `/health` | Health preflight |
 
+`/token` and `/paserk.json` each have their own budget (`--public-requests-per-second`, `--public-burst`, `--public-max-in-flight`), so minting can't block key delivery. One client, meaning one IPv4 address or one IPv6 `/64`, may use at most a quarter of the minting rate per minute; more gets `429`. Behind a proxy that isn't configured as trusted, all callers share the proxy's address and therefore that quarter. When the cached keys expire, one request refreshes them from OpenBao; if that fails, the previous keys are served for 5 seconds before the next try.
+
 Every response carries an `x-request-id` header holding a ULID issued by the server for that request. The same ID is recorded on the request's `http.request` trace span, so a failing response can be matched to its log lines. A client-supplied `x-request-id` is never adopted as the correlation ID; it is only logged as `client_request_id`, and only when it is at most 128 visible ASCII characters.
 
 Every error response (4xx/5xx) uses one JSON body, `{"error": {"code": "...", "message": "..."}}`,

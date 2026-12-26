@@ -192,6 +192,15 @@ pub(crate) fn limited_response() -> Response {
     failure(TokenError::Limited, false)
 }
 
+/// A body the router did not accept: too many at once, or an invalid request.
+pub(crate) fn body_refused(status: StatusCode) -> Response {
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        limited_response()
+    } else {
+        failure(TokenError::InvalidRequest, false)
+    }
+}
+
 /// Uses RFC 6749 status/challenge semantics without revealing registration or credential state.
 fn failure(error: TokenError, supplied_auth: bool) -> Response {
     let status = match error {

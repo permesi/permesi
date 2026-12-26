@@ -78,6 +78,10 @@ pub async fn find_matching_hash(
 
 /// Normalize a recovery code for verification.
 pub fn normalize_recovery_code(input: &str) -> Result<String> {
+    // Leaves room for any separators a person might type.
+    if input.len() > RECOVERY_CODE_LEN * 4 {
+        return Err(anyhow::anyhow!("invalid recovery code length"));
+    }
     let normalized: String = input
         .chars()
         .filter(char::is_ascii_alphanumeric)

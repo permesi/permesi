@@ -222,6 +222,10 @@ fn authentication(
     if !scheme.eq_ignore_ascii_case("Basic") {
         return Err(TokenError::InvalidClient);
     }
+    // A percent-encoded client ID and secret need under 500 bytes.
+    if value.len() > 1024 {
+        return Err(TokenError::InvalidClient);
+    }
     let bytes = STANDARD
         .decode(value)
         .map_err(|_| TokenError::InvalidClient)?;

@@ -367,8 +367,8 @@ pub(crate) async fn revoke_user_authority(
         UserRevocation::Suspension => ("suspension", activity::Cause::Operator),
     };
     let cancelled = crate::api::email::producer::retire_reset(connection, user).await?;
-    let revoked: Vec<bool> = sqlx::query_scalar("UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE user_id=$1 AND revoked_at IS NULL RETURNING expires_at>clock_timestamp()")
-        .bind(user).bind(reason).fetch_all(&mut *connection).await?;
+    let ended_live_family: bool = sqlx::query_scalar("WITH ended AS (UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE user_id=$1 AND revoked_at IS NULL RETURNING expires_at>clock_timestamp() AS live) SELECT COALESCE(bool_or(live),FALSE) FROM ended")
+        .bind(user).bind(reason).fetch_one(&mut *connection).await?;
     let ends_access =
         match cause {
             // Suspension also ends saved consent, which exists without any token.
@@ -383,7 +383,7 @@ pub(crate) async fn revoke_user_authority(
                 holds_live_access(connection, user, replaced).await
             }
         };
-    if ends_access || revoked.contains(&true) {
+    if ends_access || ended_live_family {
         activity::app_access_revoked(connection, user, recorded, None, client_ip).await;
     }
     Ok(cancelled)

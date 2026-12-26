@@ -103,7 +103,7 @@ async fn removed_avatar_stops_everywhere_and_its_files_outlive_the_cleanup_worke
     let bucket = test_support::rustfs::unique_bucket("avatars");
     rustfs.create_bucket(&bucket).await?;
     let config = Arc::new(rustfs_public_config(&rustfs, &bucket)?);
-    let app = router(pool.clone(), Arc::clone(&config));
+    let app = router(pool.clone(), Arc::clone(&config))?;
     let (operator, _) =
         create_active_user_with_session(&pool, "operator@example.test", "Operator").await?;
     let (alice, alice_cookie) =
@@ -245,7 +245,7 @@ async fn removal_during_a_storage_read_is_respected_by_that_response() -> Result
             timeout: Duration::from_secs(10),
         },
     )?);
-    let app = router(pool.clone(), config);
+    let app = router(pool.clone(), config)?;
     let saved = put_profile(&app, &cookie, &profile_payload("alice-dev", true, false)).await?;
     assert_eq!(saved, StatusCode::OK);
     let [small, shown, preview, large] = image.variants().map(|(_, bytes)| bytes.len());

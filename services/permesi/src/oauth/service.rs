@@ -371,10 +371,8 @@ async fn write_scopes(
     client_id: Uuid,
     scope_ids: &[Uuid],
 ) -> Result<(), Error> {
-    for scope_id in scope_ids {
-        sqlx::query("INSERT INTO oauth_client_scopes (client_id, application_id, scope_id) VALUES ($1, $2, $3)")
-            .bind(client_id).bind(context.application_id).bind(scope_id).execute(&mut **tx).await?;
-    }
+    sqlx::query("INSERT INTO oauth_client_scopes (client_id, application_id, scope_id) SELECT $1, $2, scope FROM unnest($3::uuid[]) scope ORDER BY scope")
+        .bind(client_id).bind(context.application_id).bind(scope_ids).execute(&mut **tx).await?;
     Ok(())
 }
 

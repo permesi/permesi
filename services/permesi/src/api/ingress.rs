@@ -7,7 +7,7 @@
 //! A work slot stands for database or signing work. If a handler read the body itself, a
 //! client sending one byte at a time would hold such a slot for the whole request deadline,
 //! and eight of them would stop sign-in for everyone. Slow senders now only compete with
-//! each other: reads without a body never wait here, one address gets a small share, and
+//! each other: reads without a body never wait here, one client network gets a small share, and
 //! memory is bounded by the number of readers times the body limit.
 //!
 //! The address comes from the header that `verified_peer` writes after checking the
@@ -17,19 +17,22 @@
 use axum::{
     body::{Body, to_bytes},
     extract::{MatchedPath, Request, State},
-    http::{HeaderMap, Method, StatusCode, header::CONTENT_LENGTH},
+    http::{HeaderMap, StatusCode, header::CONTENT_LENGTH},
     middleware::Next,
     response::{IntoResponse, Response},
 };
 use http_body::Body as _;
-use service_utils::api_error::ApiError;
+use service_utils::{api_error::ApiError, work_limit::client_network};
 use std::{
     collections::HashMap,
+    net::IpAddr,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-/// Bodies read at the same time by one process, and by one client address.
+/// Bodies read at the same time by one process, and by one client address. Fixed, because
+/// they bound memory (readers times the body limit) and a complete body is read in
+/// milliseconds; the work budgets are what an operator tunes for load.
 const READERS: usize = 128;
 const READERS_PER_CLIENT: usize = 16;
 
@@ -42,13 +45,13 @@ pub(super) struct BodyReaders {
     deadline: Duration,
     /// Readers by client; entries disappear with their last reader, so this holds at most
     /// [`READERS`] addresses.
-    active: Mutex<HashMap<String, usize>>,
+    active: Mutex<HashMap<Option<IpAddr>, usize>>,
 }
 
 /// One admitted reader; dropping it, also on cancellation, gives the place back.
 struct Reader<'a> {
     readers: &'a BodyReaders,
-    client: String,
+    client: Option<IpAddr>,
 }
 
 impl BodyReaders {
@@ -64,11 +67,11 @@ impl BodyReaders {
         let client = headers
             .get("x-permesi-client-ip")
             .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_owned();
+            .and_then(|value| value.parse().ok())
+            .map(client_network);
         let mut active = self.active.lock().ok()?;
         let own = active.get(&client).copied().unwrap_or_default();
-        let share = if client.is_empty() {
+        let share = if client.is_none() {
             READERS
         } else {
             READERS_PER_CLIENT
@@ -76,7 +79,7 @@ impl BodyReaders {
         if own >= share || active.values().sum::<usize>() >= READERS {
             return None;
         }
-        active.insert(client.clone(), own + 1);
+        active.insert(client, own + 1);
         drop(active);
         Some(Reader {
             readers: self,
@@ -101,21 +104,18 @@ impl Drop for Reader<'_> {
     }
 }
 
-/// Completes the body of a write request before any work budget is charged.
+/// Completes the body, if the request has one, before any work budget is charged.
 pub(super) async fn read_body_first(
     State(readers): State<Arc<BodyReaders>>,
     request: Request,
     next: Next,
 ) -> Response {
+    let oauth = matches!(request.uri().path(), "/token" | "/revoke");
     let avatar = request
         .extensions()
         .get::<MatchedPath>()
         .is_some_and(|path| path.as_str() == AVATAR_UPLOAD);
-    let writes = matches!(
-        *request.method(),
-        Method::POST | Method::PUT | Method::PATCH
-    );
-    if avatar || !writes || request.body().is_end_stream() {
+    if avatar || request.body().is_end_stream() {
         return next.run(request).await;
     }
     let announced = request
@@ -124,15 +124,12 @@ pub(super) async fn read_body_first(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<usize>().ok());
     if announced.is_some_and(|bytes| bytes > readers.limit) {
-        return refused(StatusCode::PAYLOAD_TOO_LARGE);
+        return refused(oauth, StatusCode::PAYLOAD_TOO_LARGE);
     }
     let (parts, body) = request.into_parts();
     let Some(reader) = readers.admit(&parts.headers) else {
         tracing::debug!("request body reader rejected");
-        if matches!(parts.uri.path(), "/token" | "/revoke") {
-            return super::handlers::token::limited_response();
-        }
-        return refused(StatusCode::TOO_MANY_REQUESTS);
+        return refused(oauth, StatusCode::TOO_MANY_REQUESTS);
     };
     let read = tokio::time::timeout(readers.deadline, to_bytes(body, readers.limit)).await;
     drop(reader);
@@ -143,17 +140,22 @@ pub(super) async fn read_body_first(
         }
         Ok(Err(error)) => {
             let error = error.into_inner();
-            refused(if error.is::<http_body_util::LengthLimitError>() {
+            let status = if error.is::<http_body_util::LengthLimitError>() {
                 StatusCode::PAYLOAD_TOO_LARGE
             } else {
                 StatusCode::BAD_REQUEST
-            })
+            };
+            refused(oauth, status)
         }
-        Err(_) => refused(StatusCode::REQUEST_TIMEOUT),
+        Err(_) => refused(oauth, StatusCode::REQUEST_TIMEOUT),
     }
 }
 
-fn refused(status: StatusCode) -> Response {
+/// The token endpoints answer in the format RFC 6749 requires, everything else in the API's.
+fn refused(oauth: bool, status: StatusCode) -> Response {
+    if oauth {
+        return super::handlers::token::body_refused(status);
+    }
     let mut response = ApiError::from_status(status).into_response();
     let headers = response.headers_mut();
     headers.insert(

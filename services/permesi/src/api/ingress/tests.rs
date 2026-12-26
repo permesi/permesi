@@ -85,7 +85,7 @@ async fn body_reader_gives_one_client_only_its_share() -> Result<()> {
     while readers
         .active
         .lock()
-        .is_ok_and(|active| active.get("192.0.2.1") != Some(&READERS_PER_CLIENT))
+        .is_ok_and(|active| active.values().sum::<usize>() != READERS_PER_CLIENT)
     {
         tokio::task::yield_now().await;
     }
@@ -139,9 +139,53 @@ async fn served_router_keeps_work_slots_free_of_stalled_bodies() -> Result<()> {
         let slot = budget.enter();
         assert!(slot.is_some(), "a stalled body holds the only work slot");
     }
+    // The token endpoints keep the OAuth error format for a body the router refused.
+    let request = Request::post("/token")
+        .header("content-length", "9999999")
+        .body(Body::new(Stalled))?;
+    let response = app.clone().oneshot(request).await?;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = axum::body::to_bytes(response.into_body(), 1024).await?;
+    let failure: serde_json::Value = serde_json::from_slice(&body)?;
+    assert_eq!(
+        failure.pointer("/error").and_then(|error| error.as_str()),
+        Some("invalid_request")
+    );
     // Uploads are not read ahead, so an anonymous one has to be refused without its body.
     let upload = Request::put("/v1/me/avatar").body(Body::new(Stalled))?;
     let response = tokio::time::timeout(Duration::from_secs(5), app.oneshot(upload)).await??;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+/// One peer stays one client, whatever address it claims in its own headers.
+#[tokio::test]
+async fn served_router_counts_body_readers_by_the_real_peer() -> Result<()> {
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/permesi")?;
+    let state = crate::api::AppState::for_tests(pool)?;
+    let app = crate::api::build_router(&state, crate::api::test_http_limits()?)?;
+    let request = |claimed: usize, peer: &str, body: Body| -> Result<Request<Body>> {
+        let mut request = Request::post("/v1/orgs")
+            .header("x-permesi-client-ip", format!("198.51.100.{claimed}"))
+            .header("x-real-ip", format!("198.51.100.{claimed}"))
+            .body(body)?;
+        let peer: std::net::SocketAddr = peer.parse()?;
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
+        Ok(request)
+    };
+    let mut stalled = tokio::task::JoinSet::new();
+    for claimed in 0..READERS_PER_CLIENT {
+        let request = request(claimed, "192.0.2.9:4000", Body::new(Stalled))?;
+        stalled.spawn(app.clone().oneshot(request));
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let crowded = request(99, "192.0.2.9:4001", "{}".into())?;
+    let response = app.clone().oneshot(crowded).await?;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let other = request(99, "192.0.2.10:4000", "{}".into())?;
+    let response = app.oneshot(other).await?;
+    assert_ne!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     Ok(())
 }

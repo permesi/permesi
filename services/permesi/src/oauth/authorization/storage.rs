@@ -471,10 +471,8 @@ async fn save_grant(
                 .ok_or_else(|| Error::protocol(ProtocolError::AccessDenied))?,
         }
     };
-    for scope in &request.scope_ids {
-        sqlx::query("INSERT INTO oauth_grant_scopes (grant_id,client_id,application_id,scope_id) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING")
-            .bind(grant).bind(request.client_id).bind(request.application_id).bind(scope).execute(&mut **tx).await?;
-    }
+    sqlx::query("INSERT INTO oauth_grant_scopes (grant_id,client_id,application_id,scope_id) SELECT $1,$2,$3,scope FROM unnest($4::uuid[]) scope ORDER BY scope ON CONFLICT DO NOTHING")
+        .bind(grant).bind(request.client_id).bind(request.application_id).bind(&request.scope_ids).execute(&mut **tx).await?;
     Ok(grant)
 }
 

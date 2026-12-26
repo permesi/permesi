@@ -176,7 +176,8 @@ pub(crate) fn extract_session_token(headers: &HeaderMap) -> Option<String> {
         let mut parts = trimmed.splitn(2, '=');
         let key = parts.next()?.trim();
         let val = parts.next()?.trim();
-        if key == SESSION_COOKIE_NAME {
+        // Issued values are under 64 bytes; a longer one can't be a session.
+        if key == SESSION_COOKIE_NAME && val.len() <= 128 {
             return Some(val.to_string());
         }
     }

@@ -28,7 +28,7 @@
 use axum::{
     Router,
     extract::{MatchedPath, Request},
-    http::{HeaderMap, HeaderName, HeaderValue},
+    http::{HeaderMap, HeaderName, HeaderValue, Method},
     middleware::{self, Next},
     response::Response,
 };
@@ -102,11 +102,27 @@ pub fn make_span(request: &Request) -> Span {
         .map(|id| field::display(*id));
     tracing::info_span!(
         "http.request",
-        http.method = %request.method(),
+        http.method = method_name(request.method()),
         http.route = route,
         request_id = request_id,
         client_request_id = client_request_id(request.headers()),
     )
+}
+
+/// The standard methods by name; an extension method is caller text of any length.
+fn method_name(method: &Method) -> &'static str {
+    match *method {
+        Method::GET => "GET",
+        Method::POST => "POST",
+        Method::PUT => "PUT",
+        Method::PATCH => "PATCH",
+        Method::DELETE => "DELETE",
+        Method::HEAD => "HEAD",
+        Method::OPTIONS => "OPTIONS",
+        Method::CONNECT => "CONNECT",
+        Method::TRACE => "TRACE",
+        _ => "_OTHER",
+    }
 }
 
 /// Return the caller's `x-request-id` when it is safe to log verbatim.
@@ -120,7 +136,7 @@ fn client_request_id(headers: &HeaderMap) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CLIENT_REQUEST_ID_MAX_LEN, REQUEST_ID_HEADER, RequestId, client_request_id,
+        CLIENT_REQUEST_ID_MAX_LEN, REQUEST_ID_HEADER, RequestId, client_request_id, method_name,
         with_request_correlation,
     };
     use anyhow::{Context, Result};
@@ -204,6 +220,15 @@ mod tests {
             .await?;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         issued_request_id(&response)?;
+        Ok(())
+    }
+
+    #[test]
+    fn method_name_never_repeats_an_extension_method()
+    -> Result<(), axum::http::method::InvalidMethod> {
+        use axum::http::Method;
+        assert_eq!(method_name(&Method::PATCH), "PATCH");
+        assert_eq!(method_name(&Method::from_bytes(b"CALLERTEXT")?), "_OTHER");
         Ok(())
     }
 

@@ -1239,7 +1239,7 @@ CREATE TABLE IF NOT EXISTS auth_rate_limits (
     subject_hash BYTEA NOT NULL CHECK (octet_length(subject_hash) = 32),
     action TEXT NOT NULL CHECK (action IN (
         'password_reset_request','password_reset_start','password_reset_finish',
-        'signup', 'login','reauthenticate','passkey_login','webauthn_enrollment','mfa_verification', 'verify_email', 'resend_verification', 'mfa_recovery', 'authorize', 'token_exchange','token_revocation','userinfo','jwks_refresh', 'client_credentials_management','client_credentials_revocation'
+        'signup', 'login','reauthenticate','passkey_login','webauthn_enrollment','mfa_verification', 'verify_email', 'resend_verification', 'mfa_recovery', 'authorize', 'token_exchange','token_revocation','userinfo','jwks_refresh', 'client_credentials_management','client_credentials_revocation','avatar_upload'
     )),
     attempts BIGINT NOT NULL CHECK (attempts > 0),
     expires_at TIMESTAMPTZ NOT NULL,
@@ -1247,6 +1247,13 @@ CREATE TABLE IF NOT EXISTS auth_rate_limits (
 );
 
 CREATE INDEX IF NOT EXISTS auth_rate_limits_expires_at_idx ON auth_rate_limits (expires_at);
+
+-- An existing table keeps the list of actions it was created with.
+ALTER TABLE auth_rate_limits DROP CONSTRAINT IF EXISTS auth_rate_limits_action_check;
+ALTER TABLE auth_rate_limits ADD CONSTRAINT auth_rate_limits_action_check CHECK (action IN (
+    'password_reset_request','password_reset_start','password_reset_finish',
+    'signup', 'login','reauthenticate','passkey_login','webauthn_enrollment','mfa_verification', 'verify_email', 'resend_verification', 'mfa_recovery', 'authorize', 'token_exchange','token_revocation','userinfo','jwks_refresh', 'client_credentials_management','client_credentials_revocation','avatar_upload'
+));
 
 CREATE TABLE IF NOT EXISTS admin_attempts (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
@@ -1537,6 +1544,9 @@ CREATE TABLE IF NOT EXISTS username_reservations (
 
 CREATE INDEX IF NOT EXISTS idx_username_reservations_until
     ON username_reservations (reserved_until);
+-- Counting one account's held names, and clearing the reference when it is deleted.
+CREATE INDEX IF NOT EXISTS username_reservations_previous_user_idx
+    ON username_reservations (previous_user_id, reserved_until);
 
 CREATE OR REPLACE FUNCTION quarantine_deleted_public_username()
 RETURNS TRIGGER

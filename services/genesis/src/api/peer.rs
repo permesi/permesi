@@ -20,7 +20,7 @@
 use anyhow::{Context, Result, ensure};
 use axum::{
     extract::{ConnectInfo, FromRequestParts},
-    http::{HeaderMap, HeaderName, request::Parts},
+    http::{Extensions, HeaderMap, HeaderName, request::Parts},
 };
 use sqlx::types::ipnetwork::IpNetwork;
 use std::{
@@ -42,6 +42,20 @@ pub struct Peer {
     pub unix: bool,
 }
 
+impl Peer {
+    /// Read what the listener recorded; nothing a caller sends ends up here.
+    #[must_use]
+    pub fn of(extensions: &Extensions) -> Self {
+        Self {
+            // A dual-stack listener reports IPv4 peers as IPv4-mapped IPv6 addresses.
+            address: extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|info| info.0.ip().to_canonical()),
+            unix: extensions.get::<UnixPeer>().is_some(),
+        }
+    }
+}
+
 impl<S: Send + Sync> FromRequestParts<S> for Peer {
     type Rejection = Infallible;
 
@@ -49,14 +63,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Peer {
         parts: &mut Parts,
         _state: &S,
     ) -> impl Future<Output = Result<Self, Infallible>> + Send {
-        std::future::ready(Ok(Self {
-            // A dual-stack listener reports IPv4 peers as IPv4-mapped IPv6 addresses.
-            address: parts
-                .extensions
-                .get::<ConnectInfo<SocketAddr>>()
-                .map(|info| info.0.ip().to_canonical()),
-            unix: parts.extensions.get::<UnixPeer>().is_some(),
-        }))
+        std::future::ready(Ok(Self::of(&parts.extensions)))
     }
 }
 

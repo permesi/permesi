@@ -70,8 +70,14 @@ pub(super) fn build_verify_url(config: &AuthConfig, token: &str) -> String {
     format!("{}/verify-email#token={token}", config.mail_base_url())
 }
 
+/// Every OPAQUE message here is a few hundred bytes; longer text is refused before decoding.
+const MAX_OPAQUE_FIELD_BYTES: usize = 4096;
+
 /// Decode a base64 payload (used by OPAQUE handlers).
 pub(super) fn decode_base64_field(value: &str) -> Result<Vec<u8>, String> {
+    if value.len() > MAX_OPAQUE_FIELD_BYTES {
+        return Err("Invalid base64 payload".to_string());
+    }
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return Err("Missing opaque payload".to_string());
@@ -160,6 +166,8 @@ mod tests {
     fn decode_base64_field_rejects_empty_or_invalid() {
         assert!(decode_base64_field(" ").is_err());
         assert!(decode_base64_field("not-base64").is_err());
+        assert!(decode_base64_field(&"A".repeat(4096)).is_ok());
+        assert!(decode_base64_field(&"A".repeat(4100)).is_err());
     }
 
     #[test]

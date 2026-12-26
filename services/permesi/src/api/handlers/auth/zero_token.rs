@@ -39,7 +39,8 @@ fn extract_zero_token(headers: &HeaderMap) -> Option<String> {
         .get(ZERO_TOKEN_HEADER)
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
-        .filter(|token| !token.is_empty())
+        // An admission token is a few hundred bytes; longer text is refused before parsing.
+        .filter(|token| !token.is_empty() && token.len() <= 4096)
         .map(str::to_string)
 }
 

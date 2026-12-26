@@ -4789,6 +4789,16 @@
               }
             }
           },
+          "408": {
+            "description": "The image did not arrive within 20 seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "413": {
             "description": "Avatar payload exceeds size limit.",
             "content": {
@@ -4800,7 +4810,7 @@
             }
           },
           "429": {
-            "description": "Avatar processing concurrency limit reached.",
+            "description": "Avatar processing concurrency limit reached, or more than 10 uploads by this account in 10 minutes.",
             "content": {
               "application/json": {
                 "schema": {

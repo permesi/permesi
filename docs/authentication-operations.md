@@ -27,12 +27,16 @@ Bounded admission does not guarantee availability under distributed abuse.
 ## Reading request bodies
 
 A work slot stands for database or signing work, so a request gets one only after its whole
-body has arrived. The body of a `POST`, `PUT` or `PATCH` must arrive within
-`--header-read-timeout-seconds` (default 10) or the answer is `408`; more than 256 KiB is
-`413`. One process reads at most 128 bodies at a time and at most 16 for one client address;
-beyond that the answer is `429` with `Retry-After`. Requests without a body do not wait here.
+body has arrived. A body must arrive within `--header-read-timeout-seconds` (default 10) or the
+answer is `408`; more than 256 KiB is `413`. One process reads at most 128 bodies at a time
+and at most 16 for one client; beyond that the answer is `429` with `Retry-After`. `/token`
+and `/revoke` say the same in the OAuth error format. Requests without a body do not wait
+here. A client is one IPv4 address or one IPv6 `/64`, because an IPv6 customer normally owns
+a whole `/64`.
+
 Avatar uploads are larger and have their own work slots: the session is checked first, and
-only then is the image read.
+only then is the image read, within 20 seconds. One account may start 10 uploads in 10
+minutes, because each can leave four objects for the cleanup worker.
 
 The client address is the verified one described below. Behind a proxy that is not listed as
 trusted, all clients share the proxy's address and therefore its 16 places. On a Unix socket

@@ -22,12 +22,14 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tracing::{info, warn};
 
 use crate::{cli::globals::GlobalArgs, openbao};
 
 const PASERK_CACHE_TTL_SECONDS: u64 = 300;
+/// After a failed refresh the previous keys are served this long before OpenBao is asked again.
+const PASERK_RETRY: Duration = Duration::from_secs(5);
 const TRANSIT_KEY_NAME: &str = "genesis-signing";
 #[cfg(test)]
 const TRANSIT_MOUNT_DEFAULT: &str = "transit/genesis";
@@ -49,6 +51,8 @@ pub struct AdmissionSigner {
     openbao_token: Option<SecretString>,
     openbao_transport: openbao::OpenBaoTransport,
     cache: Arc<RwLock<Option<CachedKeySet>>>,
+    /// Held by the one refresh in progress; keeps when the last one failed.
+    refresh: Arc<Mutex<Option<Instant>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -62,6 +66,14 @@ struct CachedKeySet {
 impl CachedKeySet {
     fn is_fresh(&self) -> bool {
         self.fetched_at.elapsed() < Duration::from_secs(PASERK_CACHE_TTL_SECONDS)
+    }
+
+    fn snapshot(&self) -> PaserkSnapshot {
+        PaserkSnapshot {
+            keyset: self.keyset.clone(),
+            latest_version: self.latest_version,
+            previous_version: self.previous_version,
+        }
     }
 }
 
@@ -103,6 +115,7 @@ impl AdmissionSigner {
             openbao_token,
             openbao_transport,
             cache: Arc::new(RwLock::new(None)),
+            refresh: Arc::new(Mutex::new(None)),
         };
 
         signer.refresh_paserk().await?;
@@ -221,37 +234,47 @@ impl AdmissionSigner {
     /// Return the cached PASERK keyset (refreshing if stale) for offline verification.
     /// We publish the current and previous OpenBao key versions to support safe rotations.
     ///
+    /// One caller refreshes at a time. While it does, and for a few seconds after a failure,
+    /// the others get the previous keys, so request volume never turns into `OpenBao` load.
+    ///
     /// # Errors
     /// Returns an error if OpenBao keyset refresh fails and no cached keys exist.
     pub async fn paserk_snapshot(&self) -> Result<PaserkSnapshot> {
-        let cached = { self.cache.read().await.clone() };
-        if let Some(cache) = cached.clone()
+        let cached = self.cache.read().await.clone();
+        if let Some(cache) = &cached
             && cache.is_fresh()
         {
-            return Ok(PaserkSnapshot {
-                keyset: cache.keyset,
-                latest_version: cache.latest_version,
-                previous_version: cache.previous_version,
-            });
+            return Ok(cache.snapshot());
+        }
+        let mut failed = match (&cached, self.refresh.try_lock()) {
+            (_, Ok(guard)) => guard,
+            (Some(cache), Err(_)) => return Ok(cache.snapshot()),
+            (None, Err(_)) => self.refresh.lock().await,
+        };
+        // The refresh that held the lock may have finished since the first look.
+        let cached = self.cache.read().await.clone();
+        if let Some(cache) = &cached
+            && (cache.is_fresh() || failed.is_some_and(|at| at.elapsed() < PASERK_RETRY))
+        {
+            return Ok(cache.snapshot());
         }
 
         match self.refresh_paserk().await {
-            Ok(snapshot) => Ok(snapshot),
+            Ok(snapshot) => {
+                *failed = None;
+                Ok(snapshot)
+            }
             Err(err) => {
-                if let Some(cache) = cached {
-                    warn!(
-                        error = %err,
-                        latest_version = cache.latest_version,
-                        "using stale paserk cache"
-                    );
-                    Ok(PaserkSnapshot {
-                        keyset: cache.keyset,
-                        latest_version: cache.latest_version,
-                        previous_version: cache.previous_version,
-                    })
-                } else {
-                    Err(err)
-                }
+                *failed = Some(Instant::now());
+                let Some(cache) = cached else {
+                    return Err(err);
+                };
+                warn!(
+                    error = %err,
+                    latest_version = cache.latest_version,
+                    "using stale paserk cache"
+                );
+                Ok(cache.snapshot())
             }
         }
     }
@@ -362,6 +385,7 @@ mod tests {
             openbao_token: Some(SecretString::from("token".to_string())),
             openbao_transport,
             cache: Arc::new(RwLock::new(None)),
+            refresh: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -415,6 +439,58 @@ mod tests {
         assert_eq!(snapshot.latest_version, 1);
         assert_eq!(snapshot.previous_version, None);
         assert_eq!(snapshot.keyset.active_kid, keyset.active_kid);
+        Ok(())
+    }
+
+    /// With expired keys and `OpenBao` failing, a crowd of callers causes one request to it.
+    #[tokio::test]
+    async fn paserk_snapshot_asks_a_failing_openbao_once() -> Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let asked = Arc::new(AtomicUsize::new(0));
+        let server = tokio::spawn({
+            let asked = Arc::clone(&asked);
+            async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    drop(stream);
+                }
+            }
+        });
+        let target = crate::openbao::OpenBaoTarget::parse(&format!("http://{address}"))?;
+        let mut signer = test_signer()?;
+        signer.openbao_transport =
+            crate::openbao::OpenBaoTransport::from_target("test-agent", target)?;
+        assert!(signer.refresh_paserk().await.is_err());
+        let once = asked.swap(0, Ordering::SeqCst);
+        assert!(once > 0);
+
+        let key = PaserkKey::from_ed25519_public_key_base64(&BASE64_STANDARD.encode([42u8; 32]))?;
+        *signer.cache.write().await = Some(CachedKeySet {
+            keyset: PaserkKeySet {
+                version: "v4".to_string(),
+                purpose: "public".to_string(),
+                active_kid: key.kid.clone(),
+                keys: vec![key],
+            },
+            fetched_at: Instant::now()
+                .checked_sub(Duration::from_secs(PASERK_CACHE_TTL_SECONDS + 1))
+                .ok_or_else(|| anyhow!("clock too young"))?,
+            latest_version: 1,
+            previous_version: None,
+        });
+        let mut callers = tokio::task::JoinSet::new();
+        for _ in 0..20 {
+            let signer = signer.clone();
+            callers.spawn(async move { signer.paserk_snapshot().await });
+        }
+        while let Some(result) = callers.join_next().await {
+            assert_eq!(result??.latest_version, 1);
+        }
+        assert_eq!(signer.paserk_snapshot().await?.latest_version, 1);
+        assert_eq!(asked.load(Ordering::SeqCst), once);
+        server.abort();
         Ok(())
     }
 

@@ -38,6 +38,7 @@ pub enum RateLimitAction {
     JwksRefresh,
     ClientCredentials,
     ClientCredentialRevocation,
+    AvatarUpload,
 }
 
 impl RateLimitAction {
@@ -60,6 +61,7 @@ impl RateLimitAction {
             Self::TokenRevocation => "token_revocation",
             Self::UserInfo => "userinfo",
             Self::JwksRefresh => "jwks_refresh",
+            Self::AvatarUpload => "avatar_upload",
             Self::ClientCredentials => "client_credentials_management",
             Self::ClientCredentialRevocation => "client_credentials_revocation",
         }

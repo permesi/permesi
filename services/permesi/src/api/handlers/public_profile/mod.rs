@@ -22,6 +22,7 @@ pub(crate) mod switch;
 mod tests;
 pub(crate) mod withdrawal;
 
+use crate::api::handlers::auth::{AuthState, RateLimitAction, RateLimitConfig};
 use crate::{
     api::handlers::auth::principal::require_auth,
     public_identity::{
@@ -426,8 +427,9 @@ pub async fn check_username_available(
         (status = 400, description = "Unsupported, malformed, or oversized image."),
         (status = 401, description = "Missing or invalid session cookie."),
         (status = 403, description = "An operator blocked uploads by this account (`avatar_uploads_blocked`) or this exact image (`avatar_image_blocked`)."),
+        (status = 408, description = "The image did not arrive within 20 seconds."),
         (status = 413, description = "Avatar payload exceeds size limit."),
-        (status = 429, description = "Avatar processing concurrency limit reached."),
+        (status = 429, description = "Avatar processing concurrency limit reached, or more than 10 uploads by this account in 10 minutes."),
         (status = 503, description = "Avatar storage backend unavailable, or user images are turned off (`user_images_disabled`)."),
     ),
     tag = "public-identity"
@@ -438,6 +440,7 @@ pub async fn check_username_available(
 pub async fn upload_my_avatar(
     pool: State<PgPool>,
     config: State<Arc<PublicIdentityConfig>>,
+    auth: State<Arc<AuthState>>,
     request: Request,
 ) -> impl IntoResponse {
     let principal = match require_auth(request.headers(), &pool).await {
@@ -458,7 +461,7 @@ pub async fn upload_my_avatar(
         );
     }
 
-    if let Some(refusal) = refuse_stopped_upload(&pool, principal.user_id).await {
+    if let Some(refusal) = refuse_upload(&auth, &pool, principal.user_id).await {
         return refusal;
     }
 
@@ -570,12 +573,34 @@ async fn refuse_stopped_upload(pool: &PgPool, user_id: Uuid) -> Option<Response>
     }
 }
 
+/// Refuses an account an operator stopped, and one that uploaded too often lately.
+async fn refuse_upload(auth: &AuthState, pool: &PgPool, user: Uuid) -> Option<Response> {
+    if let Some(refusal) = refuse_stopped_upload(pool, user).await {
+        return Some(refusal);
+    }
+    let status = auth
+        .rate_limiter()
+        .configured(AVATAR_UPLOADS)
+        .check_email(&format!("avatar/{user}"), RateLimitAction::AvatarUpload)
+        .await
+        .denial_status()?;
+    Some((status, "Too many avatar uploads. Try again later.").into_response())
+}
+
+/// The upload holds a work slot while the image arrives; 2 MiB in this time is a slow uplink.
+const AVATAR_BODY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Ten uploads per account in ten minutes. Each one can leave four objects for the cleanup
+/// worker, so one account must not be able to outrun it. The address limit is unused here.
+const AVATAR_UPLOADS: RateLimitConfig = RateLimitConfig::new(600, 10, 10);
+
 async fn decode_uploaded_avatar(
     request: Request,
     max_bytes: usize,
 ) -> Result<crate::public_identity::avatar::ProcessedAvatar, Response> {
-    let body = Bytes::from_request(request, &())
+    let body = tokio::time::timeout(AVATAR_BODY_DEADLINE, Bytes::from_request(request, &()))
         .await
+        .map_err(|_| StatusCode::REQUEST_TIMEOUT.into_response())?
         .map_err(IntoResponse::into_response)?;
     if body.len() > max_bytes {
         return Err((

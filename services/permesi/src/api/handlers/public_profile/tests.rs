@@ -95,6 +95,13 @@ fn rustfs_public_config(
 struct TestState {
     pool: PgPool,
     public_identity: Arc<PublicIdentityConfig>,
+    auth: Arc<AuthState>,
+}
+
+impl axum::extract::FromRef<TestState> for Arc<AuthState> {
+    fn from_ref(state: &TestState) -> Self {
+        Arc::clone(&state.auth)
+    }
 }
 
 impl axum::extract::FromRef<TestState> for PgPool {
@@ -109,12 +116,14 @@ impl axum::extract::FromRef<TestState> for Arc<PublicIdentityConfig> {
     }
 }
 
-fn router(pool: PgPool, public_identity: Arc<PublicIdentityConfig>) -> Router {
+fn router(pool: PgPool, public_identity: Arc<PublicIdentityConfig>) -> Result<Router> {
+    let auth = crate::api::AppState::for_tests(pool.clone())?.auth;
     let state = TestState {
         pool,
         public_identity,
+        auth,
     };
-    Router::new()
+    Ok(Router::new()
         .route(
             "/v1/me/public-profile",
             get(get_my_public_profile).put(update_my_public_profile),
@@ -139,7 +148,7 @@ fn router(pool: PgPool, public_identity: Arc<PublicIdentityConfig>) -> Router {
             "/a/{public_id}/avatar",
             get(delivery::get_avatar_by_public_id_alias),
         )
-        .with_state(state)
+        .with_state(state))
 }
 
 async fn create_active_user_with_session(
@@ -445,7 +454,7 @@ async fn assert_invalid_credentials_preserve_active_avatar(
             timeout: Duration::from_secs(5),
         },
     )?);
-    let bad_app = router(pool.clone(), bad_cfg);
+    let bad_app = router(pool.clone(), bad_cfg)?;
     let (bad_status, _) = upload_avatar(&bad_app, cookie, sample_png_bytes(80, 80, 30)?).await?;
     assert_eq!(bad_status, StatusCode::SERVICE_UNAVAILABLE);
     // Worker drains the 4 staged rows released by the failed upload (idempotent NoSuchKey)
@@ -474,7 +483,7 @@ async fn get_public_profile(app: &Router, address: &str) -> Result<PublicProfile
 /// A name leads to whoever holds it now. Everything a site may have stored leads to the ID,
 /// so it stays with the first holder after the name moved to somebody else.
 async fn assert_name_follows_its_holder_and_id_does_not(pool: &PgPool) -> Result<()> {
-    let app = router(pool.clone(), Arc::new(PublicIdentityConfig::for_tests()));
+    let app = router(pool.clone(), Arc::new(PublicIdentityConfig::for_tests()))?;
     let (_, first_cookie) =
         create_active_user_with_session(pool, "first@example.test", "First Holder").await?;
     let (_, second_cookie) =
@@ -952,7 +961,7 @@ async fn rustfs_full_avatar_lifecycle_privacy_replacement_and_cascade_cleanup() 
     verify_schema(&pool).await?;
 
     let config = Arc::new(rustfs_public_config(&rustfs, &bucket)?);
-    let app = router(pool.clone(), Arc::clone(&config));
+    let app = router(pool.clone(), Arc::clone(&config))?;
     let (alice_id, alice_cookie) =
         create_active_user_with_session(&pool, "alice@example.test", "Alice Example").await?;
     let (_bob_id, bob_cookie) =
@@ -1064,7 +1073,7 @@ async fn assert_s3_outage_backoff_and_isolation(pool: &PgPool, cookie: &str) -> 
             timeout: Duration::from_secs(2),
         },
     )?);
-    let outage_app = router(pool.clone(), Arc::clone(&unreachable_cfg));
+    let outage_app = router(pool.clone(), Arc::clone(&unreachable_cfg))?;
     let (outage_status, _) =
         upload_avatar(&outage_app, cookie, sample_png_bytes(64, 64, 50)?).await?;
     assert_eq!(outage_status, StatusCode::SERVICE_UNAVAILABLE);
@@ -1159,7 +1168,7 @@ async fn assert_gateway_504_preserves_upload_lease_and_budget_isolation(
             timeout: Duration::from_secs(5),
         },
     )?);
-    let gw_app = router(pool.clone(), Arc::clone(&gw_cfg));
+    let gw_app = router(pool.clone(), Arc::clone(&gw_cfg))?;
     let (status, _) = upload_avatar(&gw_app, cookie, sample_png_bytes(64, 64, 77)?).await?;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 
@@ -1391,7 +1400,7 @@ async fn disabled_s3_outage_resilience_lease_fencing_and_schema_verification() -
     verify_schema(&pool).await?;
 
     // Disabled S3: public profile creation & publishing work; avatar upload fails fast with 503.
-    let disabled_app = router(pool.clone(), Arc::new(PublicIdentityConfig::for_tests()));
+    let disabled_app = router(pool.clone(), Arc::new(PublicIdentityConfig::for_tests()))?;
     let (user_id, cookie) =
         create_active_user_with_session(&pool, "disabled-s3@example.test", "No S3 User").await?;
 
@@ -1433,5 +1442,37 @@ async fn disabled_s3_outage_resilience_lease_fencing_and_schema_verification() -
     assert_gateway_504_preserves_upload_lease_and_budget_isolation(&pool, &cookie).await?;
     assert_upload_lease_fencing(&pool, user_id).await?;
     assert_startup_schema_checks(&postgres, &pool).await?;
+    Ok(())
+}
+
+/// Uploads leave work for the cleanup worker, so one account may only start ten in ten minutes.
+#[tokio::test]
+async fn avatar_uploads_are_limited_per_account() -> Result<()> {
+    use crate::api::handlers::auth::{AuthConfig, RateLimiter, SubjectKey};
+    let (_postgres, pool) = database().await?;
+    let auth = AuthState::new(
+        AuthConfig::new("https://permesi.dev".to_string()),
+        crate::api::handlers::auth::OpaqueState::from_seed(
+            [1u8; 32],
+            "auth.permesi.dev".to_string(),
+            Duration::from_secs(30),
+            100,
+        ),
+        Arc::new(RateLimiter::postgres(
+            pool.clone(),
+            RateLimitConfig::new(60, 1, 1),
+            SubjectKey::derive(b"test")?,
+        )),
+        crate::api::handlers::auth::mfa::MfaConfig::new(),
+    );
+    let (busy, other) = (Uuid::new_v4(), Uuid::new_v4());
+    for _ in 0..10 {
+        assert!(refuse_upload(&auth, &pool, busy).await.is_none());
+    }
+    let refused = refuse_upload(&auth, &pool, busy)
+        .await
+        .context("the eleventh upload was accepted")?;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(refuse_upload(&auth, &pool, other).await.is_none());
     Ok(())
 }
