@@ -6,7 +6,7 @@
 //! before save, offer one-click discard, and ask before the page is left when dirty.
 
 use super::{Icon, IconName, icon_size};
-use crate::features::oauth::model::DraftItemState;
+use crate::features::{auth::state::AccountChanged, oauth::model::DraftItemState};
 use leptos::prelude::*;
 use leptos_router::{hooks::use_location, location::Location};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -89,9 +89,16 @@ pub fn DraftBadge(state: DraftItemState) -> impl IntoView {
 /// unloading, and signing out ends the session before it unloads, so those clicks are
 /// caught before anything else handles them. Back and Forward inside the console change
 /// the address before anyone is told: when the user stays, the router never hears of it
-/// and the address is put back. The listeners are removed with the owning reactive scope.
+/// and the address is put back. Nobody is asked when another account signed in: the draft
+/// belongs to the previous one and must not be saved. The listeners are removed with the
+/// owning reactive scope.
 pub fn use_unsaved_changes_guard(dirty: Signal<bool>) {
-    let is_dirty = move || dirty.try_get_untracked().unwrap_or(false);
+    let account_changed = use_context::<AccountChanged>();
+    let is_dirty = move || {
+        dirty.try_get_untracked().unwrap_or(false)
+            && !account_changed
+                .is_some_and(|changed| changed.0.try_get_untracked().unwrap_or(false))
+    };
     listen_on_window("beforeunload", move |event| {
         if is_dirty() {
             event.prevent_default();

@@ -362,7 +362,7 @@ Forms validate the minimum required fields before submitting. Login checks that 
 
 Async actions disable the triggering button and show a spinner below the form. Success states render green alerts in place, such as the signup verification prompt or the resend confirmation. The verify-email page reads the token from the URL fragment, clears it immediately to reduce accidental exposure, and offers a resend option with a generic success message to avoid account enumeration.
 
-Session hydration happens once on app mount by calling `/v1/auth/session`. Navigation switches between sign-in/sign-up and sign-out based on that session signal, and sign-out clears local state after hitting the API. Route guards are strictly a UX convenience; backend authorization remains the source of truth.
+Session hydration happens on app mount by calling `/v1/auth/session`. Tabs share one session cookie, so a signed-in tab asks again when the user returns to it. If another account has signed in, the page reloads without offering to keep unsaved edits, because they belong to the previous account. Navigation switches between sign-in/sign-up and sign-out based on that session signal, and sign-out clears local state after hitting the API. Route guards are strictly a UX convenience; backend authorization remains the source of truth.
 
 ## API base URL configuration
 

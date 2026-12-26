@@ -1,13 +1,19 @@
 //! Auth session state and context for the frontend. The provider hydrates the
-//! session once on mount using cookie-based API calls and exposes derived auth
-//! signals for guards and routes. The admin elevation lives on the server; only
-//! its expiry is kept here, in memory.
+//! session on mount using cookie-based API calls and exposes derived auth signals for
+//! guards and routes. All tabs share one session cookie, so a tab asks the server again
+//! when the user returns to it and reloads if another account signed in. The admin
+//! elevation lives on the server; only its expiry is kept here, in memory.
 
 use crate::features::auth::{
     client,
     types::{AdminElevateResponse, UserSession},
 };
 use leptos::{prelude::*, task::spawn_local};
+
+/// True once another account was found signed in and this page is being reloaded. Drafts
+/// belong to the previous account, so nothing may offer to keep them.
+#[derive(Clone, Copy)]
+pub struct AccountChanged(pub RwSignal<bool>);
 
 #[derive(Clone, Copy)]
 /// Auth session context shared through Leptos.
@@ -141,6 +147,32 @@ impl AuthContext {
         });
     }
 
+    /// Reloads the page when the session cookie now belongs to another account, because
+    /// another tab signed in. Every mounted view still holds the previous account's data
+    /// and drafts, and saving them would write to the new account, so nothing is kept and
+    /// the user is not asked. A missing session or a failed check changes nothing: a
+    /// session being replaced can look missing for a moment, and the next refused request
+    /// handles one that is really gone.
+    fn reload_if_account_changed(&self, changed: AccountChanged) {
+        let auth = *self;
+        let shown = move || auth.session.get_untracked().map(|session| session.user_id);
+        let Some(asked_for) = shown() else {
+            return;
+        };
+        spawn_local(async move {
+            let Ok(Some(session)) = client::fetch_session().await else {
+                return;
+            };
+            if session.user_id == asked_for || shown().as_ref() != Some(&asked_for) {
+                return;
+            }
+            changed.0.set(true);
+            if let Some(window) = web_sys::window() {
+                let _ = window.location().reload();
+            }
+        });
+    }
+
     /// Reconciles local auth state when an API call returns HTTP 401.
     pub fn reconcile_if_unauthorized<T>(&self, result: &Result<T, crate::app_lib::AppError>) {
         if matches!(
@@ -171,14 +203,18 @@ pub fn AuthProvider(children: Children) -> impl IntoView {
     let is_loading = RwSignal::new(true);
     let auth = AuthContext::new(session, admin_elevation, is_loading);
     provide_context(auth);
+    let changed = AccountChanged(RwSignal::new(false));
+    provide_context(changed);
 
     // Clear oauth_resuming if the browser restores a cached login/MFA page via Back navigation.
     let pageshow_handle = window_event_listener(leptos::ev::pageshow, move |event| {
         if event.persisted() {
             auth.oauth_resuming.set(false);
+            auth.reload_if_account_changed(changed);
         }
     });
     on_cleanup(move || pageshow_handle.remove());
+    watch_for_account_change(auth, changed);
 
     // Automatically forget the elevation when it expires.
     Effect::new(move |_| {
@@ -242,6 +278,27 @@ pub fn AuthProvider(children: Children) -> impl IntoView {
     });
 
     view! { {children()} }
+}
+
+/// Checks the signed-in account whenever the user returns to this tab. Switching tabs changes
+/// visibility; moving between two visible windows only changes focus. Browsers often report
+/// both together, so a second report within half a second does not ask again.
+fn watch_for_account_change(auth: AuthContext, changed: AccountChanged) {
+    let last_check = StoredValue::new(0.0_f64);
+    let returned = move || {
+        let now = js_sys::Date::now();
+        if document().hidden() || (now - last_check.get_value()).abs() < 500.0 {
+            return;
+        }
+        last_check.set_value(now);
+        auth.reload_if_account_changed(changed);
+    };
+    let focus = window_event_listener(leptos::ev::focus, move |_| returned());
+    let visible = window_event_listener_untyped("visibilitychange", move |_| returned());
+    on_cleanup(move || {
+        focus.remove();
+        visible.remove();
+    });
 }
 
 /// Returns the current auth context or a fallback empty context.

@@ -90,6 +90,7 @@ let registry=['openid','profile','email','address','phone','offline_access'].map
 let redirects=[], allowed=[];
 let secrets=[], secretSequence=0, delaySecretIssue=false, loseNextSecretResponse=false;
 let sessionKind='full';
+let sessionUser=null;
 let exhaustMfaChallenge=false;
 let mutationForbidden=false;
 let denyNextLifecycle=false;
@@ -117,7 +118,7 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/v1/auth/mfa/totp/enroll/finish'){assert.equal(input.code,'123456');sessionKind='full';return send(200,{codes:['TEST-RECOVERY-CODE']});}
   if(p==='/v1/auth/logout'&&req.method==='POST'){await holdLogout;sessionKind='none';return send(204);}
   if(p==='/v1/auth/settings'){assert.equal(req.headers.cookie,undefined);if(passwordResetEnabled===null)return send(404,'');return typeof passwordResetEnabled==='number'?send(passwordResetEnabled,''):send(200,{password_reset_enabled:passwordResetEnabled});}
-  if(p==='/v1/auth/session')return sessionKind==='none'||(sessionKind==='mfa_challenge'&&exhaustMfaChallenge)?send(401,''):send(200,{user_id:profileId,email:'ui@example.test',is_operator:sessionIsOperator,session_kind:sessionKind,totp_enabled:true,webauthn_enabled:false});
+  if(p==='/v1/auth/session')return sessionKind==='none'||(sessionKind==='mfa_challenge'&&exhaustMfaChallenge)?send(401,''):send(200,{user_id:sessionUser?.id??profileId,email:sessionUser?.email??'ui@example.test',is_operator:sessionIsOperator,session_kind:sessionKind,totp_enabled:true,webauthn_enabled:false});
   if(p==='/v1/me'&&req.method==='GET')return send(200,{id:profileId,email:'ui@example.test',display_name:profileDisplayName,locale:profileLocale,created_at:time,updated_at:time,roles:[],scopes:[],mfa_enabled:true,totp_enabled:true});
   if(p==='/v1/me'&&req.method==='PATCH'){
    if(input.locale!==undefined&&input.locale.trim()!==''&&!/^[A-Za-z0-9-]+$/.test(input.locale.trim()))return send(400,'Locale must be a valid BCP 47 language tag (letters, digits, and hyphens, up to 32 characters).');
@@ -1189,6 +1190,27 @@ try {
   await wait("location.pathname==='/'");holdLogout=null;
   assert.equal(requests.filter(value=>value.path==='/v1/auth/logout').length,before+1);
   assert.equal(unloadQuestions,1,'An accepted sign-out is not questioned again');
+ }
+ {
+  // Another tab signs in as somebody else: returning to this page reloads it, draft included.
+  const sessionReads=()=>requests.filter(value=>value.path==='/v1/auth/session').length;
+  const returnToTab=async name=>{await delay(600);const reads=sessionReads();await evaluate(`${name==='focus'?'window':'document'}.dispatchEvent(new Event('${name}',{bubbles:true}))`);for(let i=0;i<60&&sessionReads()===reads;i++)await delay(50);assert(sessionReads()>reads,`Returning by ${name} asks who is signed in`);};
+  const draft="document.querySelector('#profile-display-name')";
+  const original=()=>evaluate('window.originalPage===true');
+  for(const name of ['visibilitychange','focus']) {
+   sessionUser=null;sessionKind='full';
+   await openProfile('/account/profile');await wait("document.querySelector('header').innerText.includes('ui@example.test')");
+   await typeEdit();await wait("document.body.innerText.includes('Unsaved changes')");await evaluate('window.originalPage=true');
+   await returnToTab(name);await delay(300);assert(await original(),'The same account keeps the page and its draft');
+   sessionKind='none';await returnToTab(name);await delay(300);assert(await original(),'A missing session alone does not reload');
+   sessionKind='full';sessionUser={id:publicId,email:'second@example.test'};
+   const asked=unloadQuestions;
+   await returnToTab(name);await wait("!window.originalPage&&document.querySelector('header').innerText.includes('second@example.test')&&document.body.innerText.includes('Basic info')");
+   assert.equal(unloadQuestions,asked,'A draft of the previous account is not offered back');
+   assert(await evaluate(`!${draft}&&!document.body.innerText.includes('Unsaved changes')`),'The draft is gone');
+   assert.equal(await evaluate('location.pathname'),'/account/profile');
+  }
+  sessionUser=null;
  }
  assert.deepEqual(exceptions,[]);
  assert.deepEqual(fixtureFailures,[]);
