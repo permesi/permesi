@@ -293,7 +293,11 @@ async fn issue_verification_token(
     config: &AuthConfig,
 ) -> Result<String> {
     let mut tx = pool.begin().await.context("begin token transaction")?;
-    let slots = crate::api::email::producer::Slots::reserve(&mut tx).await?;
+    let slots = crate::api::email::producer::Slots::reserve(
+        &mut tx,
+        crate::api::email::payload::Purpose::Verification,
+    )
+    .await?;
     let (token, _) = insert_verification_records(&mut tx, user_id, email, config, slots).await?;
     tx.commit().await.context("commit token transaction")?;
     Ok(token)

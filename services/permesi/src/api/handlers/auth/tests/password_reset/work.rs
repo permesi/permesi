@@ -15,7 +15,7 @@ async fn counts(f: &Fixture, email: &str) -> Result<[i64; 6]> {
                 WHERE statement NOT ILIKE '%pg_prepared_statements%'
              ) SELECT
                 coalesce(sum(uses) FILTER (WHERE shape LIKE '%set_config(''lock_timeout''%'),0)::bigint,
-                coalesce(sum(uses) FILTER (WHERE shape LIKE '%fromreserve_email_slots()%'),0)::bigint,
+                coalesce(sum(uses) FILTER (WHERE shape LIKE '%fromreserve_email_slots(%'),0)::bigint,
                 coalesce(sum(uses) FILTER (WHERE shape LIKE '%fromusers%'),0)::bigint,
                 coalesce(sum(uses) FILTER (WHERE shape LIKE '%fromuserswhereemail=$1%'),0)::bigint,
                 coalesce((SELECT attempts FROM auth_rate_limits WHERE action='password_reset_request'

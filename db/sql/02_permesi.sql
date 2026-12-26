@@ -1145,19 +1145,33 @@ CROSS JOIN generate_series(1,20000) AS slots(slot_no) ON CONFLICT DO NOTHING;
 
 -- Lock, but don't assign, both slots before resolving the account. No-op
 -- transactions can commit without inserting a job or leaking a reservation.
-CREATE OR REPLACE FUNCTION reserve_email_slots()
+-- Anyone can cause signup mail, so it may fill four fifths of each cap at most. Only a
+-- password reset uses the rest, and it starts there; its mail goes to verified accounts only.
+DROP FUNCTION IF EXISTS reserve_email_slots();
+CREATE OR REPLACE FUNCTION reserve_email_slots(for_reset boolean DEFAULT false)
 RETURNS TABLE(retained integer,pending integer)
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 DECLARE policy email_outbox_policy%ROWTYPE;
 BEGIN
     SELECT * INTO STRICT policy FROM email_outbox_policy WHERE singleton;
-    SELECT slot_no INTO retained FROM email_outbox_slot
-        WHERE kind='retained' AND holder IS NULL AND slot_no<=policy.retained_cap
-        ORDER BY slot_no LIMIT 1 FOR UPDATE SKIP LOCKED;
-    IF retained IS NOT NULL THEN
-        SELECT slot_no INTO pending FROM email_outbox_slot
-            WHERE kind='pending' AND holder IS NULL AND slot_no<=policy.pending_cap
+    IF for_reset THEN
+        SELECT slot_no INTO retained FROM email_outbox_slot
+            WHERE kind='retained' AND holder IS NULL AND slot_no<=policy.retained_cap
+            ORDER BY slot_no DESC LIMIT 1 FOR UPDATE SKIP LOCKED;
+        IF retained IS NOT NULL THEN
+            SELECT slot_no INTO pending FROM email_outbox_slot
+                WHERE kind='pending' AND holder IS NULL AND slot_no<=policy.pending_cap
+                ORDER BY slot_no DESC LIMIT 1 FOR UPDATE SKIP LOCKED;
+        END IF;
+    ELSE
+        SELECT slot_no INTO retained FROM email_outbox_slot
+            WHERE kind='retained' AND holder IS NULL AND slot_no<=policy.retained_cap-policy.retained_cap/5
             ORDER BY slot_no LIMIT 1 FOR UPDATE SKIP LOCKED;
+        IF retained IS NOT NULL THEN
+            SELECT slot_no INTO pending FROM email_outbox_slot
+                WHERE kind='pending' AND holder IS NULL AND slot_no<=policy.pending_cap-policy.pending_cap/5
+                ORDER BY slot_no LIMIT 1 FOR UPDATE SKIP LOCKED;
+        END IF;
     END IF;
     IF pending IS NULL THEN RAISE EXCEPTION 'Email admission unavailable'; END IF;
     RETURN NEXT;
@@ -1864,8 +1878,8 @@ BEGIN
         GRANT INSERT, UPDATE(consumed_at) ON password_reset_tokens TO permesi_runtime;
         GRANT INSERT ON email_outbox_policy TO permesi_runtime;
         GRANT DELETE ON email_outbox TO permesi_runtime;
-        REVOKE ALL ON FUNCTION reserve_email_slots(),maintain_email_outbox(),retire_email_job() FROM PUBLIC;
-        GRANT EXECUTE ON FUNCTION reserve_email_slots(),maintain_email_outbox() TO permesi_runtime;
+        REVOKE ALL ON FUNCTION reserve_email_slots(boolean),maintain_email_outbox(),retire_email_job() FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION reserve_email_slots(boolean),maintain_email_outbox() TO permesi_runtime;
         GRANT INSERT, UPDATE ON TABLE
             users,user_roles,organizations,org_memberships,org_roles,org_member_roles,
             projects,environments,applications,oauth_clients,oauth_client_redirect_uris,

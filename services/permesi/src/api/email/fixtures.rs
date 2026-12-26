@@ -48,7 +48,7 @@ pub(crate) async fn pending_reset(
     };
     initialize(pool).await?;
     let mut tx = pool.begin().await?;
-    let slots = Slots::reserve(&mut tx).await?;
+    let slots = Slots::reserve(&mut tx, Purpose::Verification).await?;
     let (id, revision, deadline, recipient) = sqlx::query_as::<_, (_, _, _, String)>(
         "INSERT INTO password_reset_tokens(user_id,user_revision,token_hash,expires_at)
          SELECT id,authorization_revision,sha256(uuidv4()::text::bytea),now()+interval '15 minutes'

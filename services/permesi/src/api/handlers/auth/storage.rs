@@ -121,7 +121,11 @@ pub(super) async fn insert_user_and_verification(
             .await
             .context("begin signup transaction")?;
 
-        let slots = crate::api::email::producer::Slots::reserve(&mut tx).await?;
+        let slots = crate::api::email::producer::Slots::reserve(
+            &mut tx,
+            crate::api::email::payload::Purpose::Verification,
+        )
+        .await?;
         // DO NOTHING keeps the transaction usable when the email is taken, so the
         // pending-account replacement below runs under the same atomic unit.
         let query = r"
@@ -877,7 +881,11 @@ pub(super) async fn enqueue_resend_verification(
         if config.registration().delivery_domain(email).is_none() {
             return Ok(ResendOutcome::Noop);
         }
-        let slots = crate::api::email::producer::Slots::reserve(&mut tx).await?;
+        let slots = crate::api::email::producer::Slots::reserve(
+            &mut tx,
+            crate::api::email::payload::Purpose::Verification,
+        )
+        .await?;
 
         let query = r"
         SELECT id, email, status::text AS status

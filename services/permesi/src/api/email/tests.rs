@@ -60,7 +60,7 @@ async fn enqueue(pool: &PgPool) -> Result<Uuid> {
 /// Commit an independent synthetic recipient and sealed verification job in a single transaction.
 async fn enqueue_for(pool: &PgPool, recipient: &str) -> Result<Uuid> {
     let mut tx = pool.begin().await?;
-    let slots = producer::Slots::reserve(&mut tx).await?;
+    let slots = producer::Slots::reserve(&mut tx, payload::Purpose::Verification).await?;
     let user: Uuid = sqlx::query_scalar(
         "INSERT INTO users(email,opaque_registration_record) VALUES($1,'a'::bytea) RETURNING id",
     )

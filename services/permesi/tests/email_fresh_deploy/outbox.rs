@@ -198,7 +198,7 @@ pub(super) async fn assert_runtime_grants(pool: &PgPool) -> Result<()> {
             AND has_column_privilege('permesi_runtime', 'email_outbox_slot', 'holder', 'UPDATE')
             AND NOT has_table_privilege('permesi_runtime', 'email_outbox_slot', 'INSERT')
             AND has_table_privilege('permesi_runtime', 'password_reset_tokens', 'INSERT')
-            AND has_function_privilege('permesi_runtime', 'reserve_email_slots()', 'EXECUTE')
+            AND has_function_privilege('permesi_runtime', 'reserve_email_slots(boolean)', 'EXECUTE')
             AND NOT has_schema_privilege('permesi_runtime', 'public', 'CREATE')
             AND NOT (SELECT rolcanlogin OR rolsuper OR rolcreaterole
                      FROM pg_roles WHERE rolname = 'permesi_runtime')",

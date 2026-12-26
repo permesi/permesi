@@ -194,7 +194,11 @@ async fn held_capacity_is_uniform_and_failed_commit_rolls_back_all_effects() -> 
         sqlx::query("INSERT INTO users(email,opaque_registration_record,status,email_verified_at) VALUES($1,$2,$3::user_status,CASE WHEN $3='active' THEN now() END)").bind(email).bind(&record).bind(status).execute(&db.pool).await?;
     }
     let mut blocker = db.pool.begin().await?;
-    crate::api::email::producer::Slots::reserve(&mut blocker).await?;
+    crate::api::email::producer::Slots::reserve(
+        &mut blocker,
+        crate::api::email::payload::Purpose::Verification,
+    )
+    .await?;
     sqlx::query("SELECT id FROM users FOR UPDATE")
         .execute(&mut *blocker)
         .await?;
@@ -232,6 +236,35 @@ async fn held_capacity_is_uniform_and_failed_commit_rolls_back_all_effects() -> 
     );
     let counts:(i64,i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM users),(SELECT count(*) FROM email_verification_tokens),(SELECT count(*) FROM email_outbox),(SELECT count(*) FROM email_outbox_slot WHERE holder IS NOT NULL)").fetch_one(&db.pool).await?;
     assert_eq!(counts, (3, 0, 0, 0));
+    Ok(())
+}
+
+/// Signup mail can fill its own share only; the rest stays free for password resets.
+#[tokio::test]
+async fn signup_mail_leaves_capacity_for_password_resets() -> Result<()> {
+    use crate::api::email::{payload::Purpose, producer::Slots};
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let config = auth_config();
+    let record = opaque_test_record()?;
+    sqlx::query("UPDATE email_outbox_policy SET retained_cap=10,pending_cap=5")
+        .execute(&db.pool)
+        .await?;
+    for n in 0..4 {
+        let email = format!("new-{n}@example.com");
+        insert_user_and_verification(&db.pool, &email, &record, &config).await?;
+    }
+    let refused =
+        insert_user_and_verification(&db.pool, "one-more@example.com", &record, &config).await;
+    assert!(refused.is_err(), "signup used the reserved share");
+    let mut tx = db.pool.begin().await?;
+    assert!(
+        Slots::reserve(&mut tx, Purpose::Verification)
+            .await
+            .is_err()
+    );
+    tx.rollback().await?;
+    let mut tx = db.pool.begin().await?;
+    Slots::reserve(&mut tx, Purpose::PasswordReset).await?;
     Ok(())
 }
 

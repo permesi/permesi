@@ -20,9 +20,13 @@ pub(crate) struct Slots {
     pending: i32,
 }
 impl Slots {
-    pub(crate) async fn reserve(tx: &mut Transaction<'_, Postgres>) -> Result<Self> {
+    pub(crate) async fn reserve(
+        tx: &mut Transaction<'_, Postgres>,
+        purpose: Purpose,
+    ) -> Result<Self> {
         let (retained, pending) =
-            sqlx::query_as("SELECT retained,pending FROM reserve_email_slots()")
+            sqlx::query_as("SELECT retained,pending FROM reserve_email_slots($1)")
+                .bind(purpose == Purpose::PasswordReset)
                 .fetch_one(&mut **tx)
                 .await?;
         Ok(Self { retained, pending })

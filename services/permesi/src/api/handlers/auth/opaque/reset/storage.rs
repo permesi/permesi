@@ -26,7 +26,7 @@ pub(super) async fn request(
     let timeout = config.registration().timeout_ms;
     bounded(timeout, async {
         let mut tx = operations::begin(pool, timeout).await?;
-        let slots = Slots::reserve(&mut tx).await?;
+        let slots = Slots::reserve(&mut tx, Purpose::PasswordReset).await?;
         // NULL cannot match a user. Keep the same indexed lookup for malformed subjects,
         // including a JSON NUL that PostgreSQL cannot represent in a text parameter.
         let lookup = config.registration().delivery_domain(email).map(|_| email);
