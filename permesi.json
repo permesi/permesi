@@ -11,7 +11,7 @@
       "name": "BSD-3-Clause",
       "identifier": "BSD-3-Clause"
     },
-    "version": "0.6.8"
+    "version": "0.6.9"
   },
   "paths": {
     "/.well-known/jwks.json": {
@@ -189,6 +189,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "v",
+            "in": "query",
+            "description": "Only this exact image version: any other answers 404, and the answer is never cached.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -199,7 +208,17 @@
             "description": "Not modified."
           },
           "404": {
-            "description": "No public avatar (only when d=404).",
+            "description": "No public avatar (only when d=404 or v is given).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The image or its state cannot be read right now.",
             "content": {
               "application/json": {
                 "schema": {
@@ -247,6 +266,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "v",
+            "in": "query",
+            "description": "Only this exact image version: any other answers 404, and the answer is never cached.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -257,7 +285,17 @@
             "description": "Not modified."
           },
           "404": {
-            "description": "No public avatar (only when d=404).",
+            "description": "No public avatar (only when d=404 or v is given).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The image or its state cannot be read right now.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1052,6 +1090,128 @@
         "security": [
           {
             "oidc_access_token": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/activity": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Lists activity on the whole platform for enabled operators with a full session.",
+        "operationId": "admin_list_activity",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "description": "Only this account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "application",
+            "in": "query",
+            "description": "Only this application.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "outcome",
+            "in": "query",
+            "description": "Only this outcome.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ActivityOutcome"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "First UTC day, as YYYY-MM-DD.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Last UTC day, included, as YYYY-MM-DD.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to 50 matching records, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid filter or cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enabled platform operator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Activity storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
           }
         ]
       }
@@ -2116,6 +2276,349 @@
           },
           "401": {
             "description": "Missing or invalid session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/admin/user-images": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Reads whether user images are on. Requires a live operator elevation.",
+        "operationId": "get_user_images",
+        "responses": {
+          "200": {
+            "description": "Current state of the switch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserImagesSwitch"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Turns user images on or off for the whole platform. Requires a live operator elevation.",
+        "description": "Off stops serving stored images and refuses uploads on every replica from the next\nrequest; stored images are kept and return when it is turned on again.",
+        "operationId": "set_user_images",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserImagesSwitch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The switch is in the requested state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserImagesSwitch"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable. The change was not made unless only the commit's acknowledgement was lost.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/admin/users/{id}/avatar": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Reads the state of one account's image. Requires a live operator elevation.",
+        "operationId": "get_avatar_moderation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Account UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "State of the account's image.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AvatarModerationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid account ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account not found, disclosed only to an elevated operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Removes an account's image, or lifts what a removal blocked. Requires a live operator\nelevation; operators cannot act on themselves.",
+        "operationId": "moderate_avatar",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Account UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AvatarModerationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Done. Returns the new state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AvatarModerationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid account ID or malformed JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account not found, disclosed only to an elevated operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The image or the block changed since it was read, which includes repeating a finished request, there is no image to block, uploads are already blocked, or the account is the operator's own. Nothing changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable. The change was not made unless only the commit's acknowledgement was lost.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3969,6 +4472,73 @@
         ]
       }
     },
+    "/v1/me/activity": {
+      "get": {
+        "tags": [
+          "me"
+        ],
+        "summary": "Lists the session account's own activity; no parameter can select another account.",
+        "operationId": "list_my_activity",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to 50 records about the caller's own account, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed cursor, or its record was deleted. Start again without one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Activity storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/me/avatar": {
       "get": {
         "tags": [
@@ -4001,7 +4571,7 @@
             }
           },
           "503": {
-            "description": "Public identity storage is unavailable.",
+            "description": "Public identity storage is unavailable, or user images are turned off (`user_images_disabled`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4069,6 +4639,16 @@
               }
             }
           },
+          "403": {
+            "description": "An operator blocked uploads by this account (`avatar_uploads_blocked`) or this exact image (`avatar_image_blocked`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "413": {
             "description": "Avatar payload exceeds size limit.",
             "content": {
@@ -4090,7 +4670,7 @@
             }
           },
           "503": {
-            "description": "Avatar storage backend unavailable.",
+            "description": "Avatar storage backend unavailable, or user images are turned off (`user_images_disabled`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5416,6 +5996,137 @@
           },
           "503": {
             "description": "Tenant mutation budget exhausted; reconcile state before retrying.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/orgs/{org_slug}/activity": {
+      "get": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "Lists app sign-ins for active owners and admins. Platform operators get no exception here.",
+        "operationId": "list_organization_activity",
+        "parameters": [
+          {
+            "name": "org_slug",
+            "in": "path",
+            "description": "Organization slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "description": "Only this account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "application",
+            "in": "query",
+            "description": "Only this application.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "outcome",
+            "in": "query",
+            "description": "Only this outcome.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ActivityOutcome"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "First UTC day, as YYYY-MM-DD.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Last UTC day, included, as YYYY-MM-DD.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to 50 sign-ins to this organization's applications, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid filter or cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Organization inaccessible, or owner/admin role missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Activity storage unavailable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8611,18 +9322,36 @@
         "tags": [
           "users"
         ],
-        "summary": "List users only for requests with a valid full-session cookie.",
+        "summary": "Lists one page of users only for requests with a valid full-session cookie and global\nuser read access. Accounts keep their place in the order, so a traversal neither\nrepeats nor skips an account that existed when it began, whatever signs up meanwhile.",
         "operationId": "list_users",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "List users (role-based).",
+            "description": "Up to 50 users, newest first (role-based).",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/UserSummary"
-                  }
+                  "$ref": "#/components/schemas/UserPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed cursor, or its account no longer exists. Start again without one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -9670,6 +10399,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The image or its state cannot be read right now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         }
       }
@@ -9760,6 +10499,136 @@
   },
   "components": {
     "schemas": {
+      "ActivityAccount": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For organizations, present only while the person lets this application see it."
+          },
+          "id": {
+            "type": "string",
+            "description": "Account ID, which applications receive as `sub`."
+          }
+        }
+      },
+      "ActivityApplication": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "organization_slug",
+          "organization_name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "organization_name": {
+            "type": "string"
+          },
+          "organization_slug": {
+            "type": "string"
+          }
+        }
+      },
+      "ActivityEntry": {
+        "type": "object",
+        "description": "One record. See `docs/sign-in-activity.md` for the kinds, outcomes and methods.",
+        "required": [
+          "id",
+          "kind",
+          "outcome",
+          "method",
+          "attempts",
+          "created_at",
+          "last_at"
+        ],
+        "properties": {
+          "account": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActivityAccount",
+                "description": "Absent in the caller's own activity and for attempts on unknown accounts."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "application": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActivityApplication"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attempts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Attempts counted together, which is 1 except for unsuccessful logins."
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "ip_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent when unknown, and always absent for organizations."
+          },
+          "kind": {
+            "type": "string"
+          },
+          "last_at": {
+            "type": "string",
+            "description": "Time of the latest attempt counted here."
+          },
+          "method": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          }
+        }
+      },
+      "ActivityPage": {
+        "type": "object",
+        "description": "One page, newest first. No `next_cursor` means there are no older records.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityEntry"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "AdminBootstrapRequest": {
         "type": "object",
         "required": [
@@ -9973,6 +10842,139 @@
           }
         }
       },
+      "AvatarModerationRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Removes the image and blocks uploads by this account.",
+            "required": [
+              "reason",
+              "block_image",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "remove"
+                ]
+              },
+              "avatar_version": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The version the operator looked at; null when there was no image."
+              },
+              "block_image": {
+                "type": "boolean",
+                "description": "Also remove this exact image from other accounts and refuse it from everyone."
+              },
+              "reason": {
+                "$ref": "#/components/schemas/RemovalReason"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Lets the account upload again. The removed image does not return.",
+            "required": [
+              "block_id",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "allow_uploads"
+                ]
+              },
+              "block_id": {
+                "type": "integer",
+                "format": "int64",
+                "description": "`upload_block_id`; refused once another decision replaced that block."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Lets everyone upload one exact image again, also after the account was deleted.",
+            "required": [
+              "block_id",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "unblock_image"
+                ]
+              },
+              "block_id": {
+                "type": "integer",
+                "format": "int64",
+                "description": "`id` from `blocked_images`; refused once another decision replaced that block."
+              }
+            }
+          }
+        ],
+        "description": "One operator action."
+      },
+      "AvatarModerationResponse": {
+        "type": "object",
+        "description": "State of one account's image.",
+        "required": [
+          "uploads_blocked",
+          "blocked_images"
+        ],
+        "properties": {
+          "avatar_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Version to send back with a removal; absent when the account has no image."
+          },
+          "blocked_images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlockedImage"
+            },
+            "description": "Images removed from this account that are blocked for every account right now."
+          },
+          "last_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_removed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When an operator last removed an image or blocked uploads, and why."
+          },
+          "public_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of exactly this version, only while anyone can see it."
+          },
+          "upload_block_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Names the block on uploads when lifting it; absent while uploads are allowed."
+          },
+          "uploads_blocked": {
+            "type": "boolean"
+          }
+        }
+      },
       "AvatarUploadResponse": {
         "type": "object",
         "description": "Response returned after uploading an avatar via `PUT /v1/me/avatar`.",
@@ -10003,6 +11005,36 @@
             "type": "string"
           },
           "stable_avatar_url": {
+            "type": "string"
+          }
+        }
+      },
+      "AvatarUploadsState": {
+        "type": "string",
+        "description": "Whether this account may upload an image.",
+        "enum": [
+          "allowed",
+          "blocked"
+        ]
+      },
+      "BlockedImage": {
+        "type": "object",
+        "description": "One image currently blocked for everyone.",
+        "required": [
+          "id",
+          "blocked_at",
+          "reason"
+        ],
+        "properties": {
+          "blocked_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Names this block when lifting it."
+          },
+          "reason": {
             "type": "string"
           }
         }
@@ -10548,6 +11580,8 @@
           "profile_public",
           "avatar_public",
           "has_avatar",
+          "user_images",
+          "avatar_uploads",
           "links",
           "visibility",
           "profile_version",
@@ -10557,6 +11591,16 @@
         "properties": {
           "avatar_public": {
             "type": "boolean"
+          },
+          "avatar_removed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When an operator last removed an image of this account; absent while it has one. It\nstays after the owner uploads and deletes a later image, so show it with its date."
+          },
+          "avatar_uploads": {
+            "$ref": "#/components/schemas/AvatarUploadsState"
           },
           "avatar_version": {
             "type": [
@@ -10625,6 +11669,9 @@
                 "type": "null"
               }
             ]
+          },
+          "user_images": {
+            "$ref": "#/components/schemas/UserImagesState"
           },
           "username": {
             "type": [
@@ -11611,6 +12658,18 @@
         },
         "additionalProperties": false
       },
+      "RemovalReason": {
+        "type": "string",
+        "description": "Fixed classification kept with a removal; never free text about a person.",
+        "enum": [
+          "illegal",
+          "sexual",
+          "violent_or_hateful",
+          "impersonation",
+          "copyright",
+          "other"
+        ]
+      },
       "ResendVerificationRequest": {
         "type": "object",
         "required": [
@@ -12036,6 +13095,27 @@
           }
         }
       },
+      "UserImagesState": {
+        "type": "string",
+        "description": "Whether an operator currently allows user-uploaded images on this platform.",
+        "enum": [
+          "on",
+          "off"
+        ]
+      },
+      "UserImagesSwitch": {
+        "type": "object",
+        "description": "State of the switch: `false` stops serving and accepting user images.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "UserInfo": {
         "type": "object",
         "description": "Minimal public subject and optional registry-authorized profile claims.",
@@ -12087,6 +13167,27 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "UserPage": {
+        "type": "object",
+        "description": "One page of accounts, newest first. No `next_cursor` means there are no older ones.",
+        "required": [
+          "users"
+        ],
+        "properties": {
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UserSummary"
+            }
           }
         }
       },
