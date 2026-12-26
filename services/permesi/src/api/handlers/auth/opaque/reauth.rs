@@ -94,7 +94,7 @@ pub async fn opaque_reauth_start(
     // so the endpoints cannot be combined into extra guesses.
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_email(&principal.email, RateLimitAction::Login)
+        .check_password_guess(&principal.email, &client)
         .await
         .denial_status()
     {

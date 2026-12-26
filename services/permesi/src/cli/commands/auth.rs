@@ -23,6 +23,7 @@ pub const ARG_AUTH_MAX_PENDING_STATES: &str = "auth-max-pending-states";
 pub const ARG_AUTH_RATE_LIMIT_WINDOW: &str = "auth-rate-limit-window-seconds";
 pub const ARG_AUTH_RATE_LIMIT_IP_ATTEMPTS: &str = "auth-rate-limit-ip-attempts";
 pub const ARG_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS: &str = "auth-rate-limit-account-attempts";
+pub const ARG_AUTH_RATE_LIMIT_ACCOUNT_TOTAL: &str = "auth-rate-limit-account-total";
 
 pub const ARG_PLATFORM_ADMIN_TTL: &str = "platform-admin-ttl-seconds";
 /// Accepted operator elevation lifetimes: at least a second, at most 13 hours.
@@ -114,6 +115,7 @@ pub struct RateLimitOptions {
     pub window_seconds: i64,
     pub ip_attempts: i64,
     pub account_attempts: i64,
+    pub account_total: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -232,6 +234,10 @@ impl Options {
                     .get_one::<i64>(ARG_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS)
                     .copied()
                     .unwrap_or(10),
+                account_total: matches
+                    .get_one::<i64>(ARG_AUTH_RATE_LIMIT_ACCOUNT_TOTAL)
+                    .copied()
+                    .unwrap_or(50),
             },
             admin: AdminOptions {
                 ttl_seconds: matches
@@ -408,9 +414,17 @@ fn with_auth_rate_limit_args(command: Command) -> Command {
         .arg(
             Arg::new(ARG_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS)
                 .long(ARG_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS)
-                .help("Maximum authentication attempts per account and action per window")
+                .help("Maximum authentication attempts per account and action per window; for passwords, per account and network")
                 .env("PERMESI_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS")
                 .default_value("10")
+                .value_parser(clap::value_parser!(i64).range(1..)),
+        )
+        .arg(
+            Arg::new(ARG_AUTH_RATE_LIMIT_ACCOUNT_TOTAL)
+                .long(ARG_AUTH_RATE_LIMIT_ACCOUNT_TOTAL)
+                .help("Maximum password attempts per account and window from all networks together; not below the limit for one network")
+                .env("PERMESI_AUTH_RATE_LIMIT_ACCOUNT_TOTAL")
+                .default_value("50")
                 .value_parser(clap::value_parser!(i64).range(1..)),
         )
 }

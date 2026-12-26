@@ -282,7 +282,8 @@ fn build_auth_state(
                 auth_config.rate_limit_window_seconds(),
                 auth_config.rate_limit_ip_attempts(),
                 auth_config.rate_limit_account_attempts(),
-            ),
+            )
+            .with_account_total(auth_config.rate_limit_account_total()),
             auth::SubjectKey::derive(&secrets.opaque_server_seed)?,
         )),
         mfa_config,

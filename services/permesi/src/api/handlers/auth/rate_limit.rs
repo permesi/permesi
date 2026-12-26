@@ -11,6 +11,7 @@
 //! who attempted to log in. The key is identical on every replica, so counters
 //! stay shared, and it never leaves process memory.
 
+use super::utils::Client;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use sqlx::PgPool;
@@ -91,6 +92,7 @@ pub struct RateLimitConfig {
     window_seconds: i64,
     ip_attempts: i64,
     account_attempts: i64,
+    account_total: i64,
 }
 
 impl RateLimitConfig {
@@ -100,7 +102,16 @@ impl RateLimitConfig {
             window_seconds,
             ip_attempts,
             account_attempts,
+            account_total: account_attempts,
         }
+    }
+
+    /// Password guesses against one account from all networks together. Without it the total
+    /// equals the limit of a single network.
+    #[must_use]
+    pub const fn with_account_total(mut self, account_total: i64) -> Self {
+        self.account_total = account_total;
+        self
     }
 }
 
@@ -214,6 +225,34 @@ impl RateLimiter {
             .await
     }
 
+    /// Count one evaluation of an account's OPRF key, worth one password guess. Every endpoint
+    /// that evaluates it draws on this budget, so they cannot be combined into extra guesses.
+    ///
+    /// Each network has its own share, so a stranger who names somebody's account uses up the
+    /// stranger's share and not the owner's. The total bounds guessing from many networks. It is
+    /// charged only after the share allowed the attempt: otherwise one network could spend it.
+    pub(crate) async fn check_password_guess(
+        &self,
+        email: &str,
+        client: &Client,
+    ) -> RateLimitDecision {
+        let share = self
+            .check(
+                "ip",
+                &guess_subject(email, client),
+                RateLimitAction::Login,
+                |config| config.account_attempts,
+            )
+            .await;
+        if share != RateLimitDecision::Allowed {
+            return share;
+        }
+        self.check("account", email, RateLimitAction::Login, |config| {
+            config.account_total
+        })
+        .await
+    }
+
     async fn check(
         &self,
         dimension: &'static str,
@@ -276,6 +315,12 @@ impl RateLimiter {
             RateLimitDecision::Unavailable
         }
     }
+}
+
+/// Names one client's password attempts on one account. An address never contains a space, so
+/// no chosen email can name another client's share.
+pub(crate) fn guess_subject(email: &str, client: &Client) -> String {
+    format!("{} {email}", client_subject(client.ip()))
 }
 
 /// The name a client address is counted under, alone or as part of a longer subject.

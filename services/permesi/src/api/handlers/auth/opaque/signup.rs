@@ -21,7 +21,7 @@ use crate::api::handlers::{
             OpaqueSignupFinishRequest, OpaqueSignupFinishResponse, OpaqueSignupStartRequest,
             OpaqueSignupStartResponse,
         },
-        utils::{decode_base64_field, extract_client_ip, normalize_email, valid_email},
+        utils::{Client, decode_base64_field, extract_client_ip, normalize_email, valid_email},
         zero_token::{require_zero_token, zero_token_error_response},
     },
 };
@@ -79,10 +79,10 @@ pub async fn opaque_signup_start(
     }
 
     // Rate-limit before zero-token verification to keep abuse cheap to reject.
-    let client_ip = extract_client_ip(&headers);
+    let client = Client::of(&headers);
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_ip(client_ip.as_deref(), RateLimitAction::Signup)
+        .check_ip(client.ip(), RateLimitAction::Signup)
         .await
         .denial_status()
     {
@@ -109,7 +109,7 @@ pub async fn opaque_signup_start(
     // hand out extra guesses.
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_email(&email, RateLimitAction::Login)
+        .check_password_guess(&email, &client)
         .await
         .denial_status()
     {

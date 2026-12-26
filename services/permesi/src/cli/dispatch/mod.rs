@@ -511,21 +511,27 @@ fn public_identity_config(
     Ok(std::sync::Arc::new(config))
 }
 
-fn validate_rate_limits(auth_opts: &auth::Options) -> Result<(i64, i64, i64)> {
-    Ok((
-        require_positive(
-            auth::ARG_AUTH_RATE_LIMIT_WINDOW,
-            auth_opts.rate_limit.window_seconds,
-        )?,
-        require_positive(
-            auth::ARG_AUTH_RATE_LIMIT_IP_ATTEMPTS,
-            auth_opts.rate_limit.ip_attempts,
-        )?,
-        require_positive(
+/// The account total also may not be lower than one network's share, which could then never be
+/// used up and would let that network block the account for everybody.
+fn validate_rate_limits(auth_opts: &auth::Options) -> Result<auth::RateLimitOptions> {
+    let limits = auth_opts.rate_limit.clone();
+    for (name, value) in [
+        (auth::ARG_AUTH_RATE_LIMIT_WINDOW, limits.window_seconds),
+        (auth::ARG_AUTH_RATE_LIMIT_IP_ATTEMPTS, limits.ip_attempts),
+        (
             auth::ARG_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS,
-            auth_opts.rate_limit.account_attempts,
-        )?,
-    ))
+            limits.account_attempts,
+        ),
+    ] {
+        require_positive(name, value)?;
+    }
+    anyhow::ensure!(
+        limits.account_total >= limits.account_attempts,
+        "--{} must not be lower than --{}",
+        auth::ARG_AUTH_RATE_LIMIT_ACCOUNT_TOTAL,
+        auth::ARG_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS
+    );
+    Ok(limits)
 }
 
 /// Map validated CLI matches to a server action.
@@ -556,11 +562,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
     let auth_opts = auth::Options::parse(matches)?;
     validate_opaque_limits(&auth_opts)?;
     let auth_max_pending_states = pending_state_limit(auth_opts.max_pending_states)?;
-    let (
-        auth_rate_limit_window_seconds,
-        auth_rate_limit_ip_attempts,
-        auth_rate_limit_account_attempts,
-    ) = validate_rate_limits(&auth_opts)?;
+    let rate_limit = validate_rate_limits(&auth_opts)?;
     let passkeys = passkey_config(matches, &auth_opts)?;
     let mfa_challenge_max_attempts = mfa_challenge_limit(matches)?;
     let tls_opts = tls::Options::parse(matches)?;
@@ -626,9 +628,10 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         auth_operations: crate::api::handlers::auth::operations::OperationsConfig::from_matches(
             matches,
         )?,
-        auth_rate_limit_window_seconds,
-        auth_rate_limit_ip_attempts,
-        auth_rate_limit_account_attempts,
+        auth_rate_limit_window_seconds: rate_limit.window_seconds,
+        auth_rate_limit_ip_attempts: rate_limit.ip_attempts,
+        auth_rate_limit_account_attempts: rate_limit.account_attempts,
+        auth_rate_limit_account_total: rate_limit.account_total,
         platform_admin_ttl_seconds: admin_ttl(auth_opts.admin.ttl_seconds)?,
         platform_recent_auth_seconds: auth_opts.admin.recent_auth_seconds,
         openbao_kv_mount,

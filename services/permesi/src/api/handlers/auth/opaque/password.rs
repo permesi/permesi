@@ -114,7 +114,7 @@ pub async fn opaque_password_start(
     // against the same per-account budget as login.
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_email(&principal.email, RateLimitAction::Login)
+        .check_password_guess(&principal.email, &client)
         .await
         .denial_status()
     {

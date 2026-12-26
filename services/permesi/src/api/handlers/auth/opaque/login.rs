@@ -100,7 +100,7 @@ pub async fn opaque_login_start(
     }
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_email(&email, RateLimitAction::Login)
+        .check_password_guess(&email, &client)
         .await
         .denial_status()
     {
@@ -206,7 +206,7 @@ async fn build_login_start_response(
             identity,
             ExchangePurpose::Login,
             super::exchange::Admission {
-                subject: email,
+                subject: &super::super::rate_limit::guess_subject(email, client),
                 policy: auth_state.config().operations(),
                 timeout_ms: auth_state.config().opaque_exchange_timeout_ms(),
                 client,
