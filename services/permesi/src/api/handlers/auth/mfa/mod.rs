@@ -46,7 +46,7 @@ use crate::{
             MfaRecoveryRequest, MfaTotpEnrollFinishRequest, MfaTotpEnrollStartResponse,
             MfaTotpVerifyRequest,
         },
-        utils::extract_client_ip,
+        utils::Client,
     },
     totp::TotpService,
 };
@@ -340,8 +340,8 @@ pub async fn totp_enroll_finish(
         Ok(guard) => guard,
         Err(status) => return status.into_response(),
     };
-    let client_ip = extract_client_ip(&headers);
-    let attempt = Attempt::new(Method::Totp, client_ip.as_deref());
+    let client = Client::of(&headers);
+    let attempt = Attempt::new(Method::Totp, &client);
 
     // Verify code via TotpService
     match totp_service
@@ -350,7 +350,7 @@ pub async fn totp_enroll_finish(
             principal.user_id,
             credential_id,
             &request.code,
-            client_ip.as_deref(),
+            client.ip(),
             None,
         )
         .await
@@ -494,14 +494,14 @@ pub async fn totp_verify(
 
     // Note: We don't use record.totp_secret anymore.
 
-    let client_ip = extract_client_ip(&headers);
+    let client = Client::of(&headers);
 
     match totp_service
         .verify_on(
             guard.connection(),
             principal.user_id,
             &request.code,
-            client_ip.as_deref(),
+            client.ip(),
             None,
         )
         .await
@@ -510,7 +510,7 @@ pub async fn totp_verify(
         Ok(false) => {
             return commit_challenge_rejection(
                 guard,
-                Attempt::new(Method::Totp, client_ip.as_deref()),
+                Attempt::new(Method::Totp, &client),
                 StatusCode::BAD_REQUEST,
             )
             .await;
@@ -522,10 +522,7 @@ pub async fn totp_verify(
     }
 
     match guard
-        .issue_full(
-            &auth_state,
-            Attempt::new(Method::Totp, client_ip.as_deref()),
-        )
+        .issue_full(&auth_state, Attempt::new(Method::Totp, &client))
         .await
     {
         Ok(cookie) => (
@@ -592,8 +589,8 @@ async fn reject_challenge(
         Ok(guard) => guard,
         Err(status) => return status.into_response(),
     };
-    let client_ip = extract_client_ip(headers);
-    let attempt = Attempt::new(method, client_ip.as_deref());
+    let client = Client::of(headers);
+    let attempt = Attempt::new(method, &client);
     commit_challenge_rejection(guard, attempt, invalid_status).await
 }
 
@@ -623,10 +620,10 @@ pub async fn mfa_recovery(
         Err(status) => return status.into_response(),
     };
 
-    let client_ip = extract_client_ip(&headers);
+    let client = Client::of(&headers);
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_ip(client_ip.as_deref(), RateLimitAction::MfaRecovery)
+        .check_ip(client.ip(), RateLimitAction::MfaRecovery)
         .await
         .denial_status()
     {
@@ -768,7 +765,7 @@ pub async fn mfa_recovery(
         warn!(user_id = %principal.user_id, "MFA recovery code already used");
         return commit_challenge_rejection(
             guard,
-            Attempt::new(Method::RecoveryCode, client_ip.as_deref()),
+            Attempt::new(Method::RecoveryCode, &client),
             StatusCode::UNAUTHORIZED,
         )
         .await;
@@ -804,7 +801,7 @@ pub async fn mfa_recovery(
         guard.connection(),
         principal.user_id,
         crate::oauth::tokens::UserRevocation::Recovery(replaced),
-        client_ip.as_deref(),
+        &client,
     )
     .await
     else {
@@ -822,7 +819,7 @@ pub async fn mfa_recovery(
         principal.user_id,
         activity::Cause::RecoveryCode,
         ended,
-        client_ip.as_deref(),
+        &client,
     )
     .await;
     if let Err(err) =
@@ -840,7 +837,7 @@ pub async fn mfa_recovery(
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let recovered = Attempt::new(Method::RecoveryCode, client_ip.as_deref());
+    let recovered = Attempt::new(Method::RecoveryCode, &client);
     if activity::second_factor_required(guard.connection(), principal.user_id, recovered)
         .await
         .is_err()

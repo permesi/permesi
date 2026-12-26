@@ -37,7 +37,7 @@ use crate::api::handlers::{
         types::{
             OpaquePasswordFinishRequest, OpaquePasswordStartRequest, OpaquePasswordStartResponse,
         },
-        utils::{decode_base64_field, extract_client_ip},
+        utils::{Client, decode_base64_field},
         zero_token::{require_zero_token, zero_token_error_response},
     },
 };
@@ -100,10 +100,10 @@ pub async fn opaque_password_start(
         None => return (StatusCode::BAD_REQUEST, "Missing payload".to_string()).into_response(),
     };
 
-    let client_ip = extract_client_ip(&headers);
+    let client = Client::of(&headers);
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_ip(client_ip.as_deref(), RateLimitAction::Login)
+        .check_ip(client.ip(), RateLimitAction::Login)
         .await
         .denial_status()
     {
@@ -252,7 +252,7 @@ pub async fn opaque_password_finish(
         guard.connection(),
         principal.user_id,
         &opaque_record,
-        extract_client_ip(&headers).as_deref(),
+        &Client::of(&headers),
     )
     .await
     {

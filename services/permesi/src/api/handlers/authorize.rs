@@ -8,7 +8,8 @@
 //! No submitted URL, code, cookie, nonce, SQL error, or authorization context is logged.
 
 use super::auth::{
-    AuthConfig, AuthState, RateLimitAction, SessionKind, extract_client_ip, hash_session_token,
+    AuthConfig, AuthState, Client, RateLimitAction, SessionKind, extract_client_ip,
+    hash_session_token,
     session::{authenticate_session, extract_session_token},
 };
 use crate::oauth::{
@@ -329,7 +330,7 @@ async fn session_binding(
             extract_session_token(headers).map(|token| SessionBinding {
                 user_id: s.user_id,
                 hash: hash_session_token(&token),
-                client_ip: extract_client_ip(headers),
+                client: Client::of(headers),
             })
         }))
 }

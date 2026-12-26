@@ -110,6 +110,7 @@ pub struct Entry {
     pub created_at: String,
     pub last_at: String,
     pub ip_address: Option<String>,
+    pub country: Option<String>,
     pub account: Option<Account>,
     pub application: Option<Application>,
 }
@@ -217,6 +218,7 @@ mod tests {
             created_at: String::new(),
             last_at: String::new(),
             ip_address: None,
+            country: None,
             account: None,
             application: None,
         }

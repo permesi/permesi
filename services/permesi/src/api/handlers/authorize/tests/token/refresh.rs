@@ -1039,7 +1039,13 @@ async fn password_change_records_ended_access_tokens_once() -> Result<()> {
         .bind(t.f.user)
         .fetch_one(&mut *tx)
         .await?;
-        revoke_user_authority(&mut tx, t.f.user, UserRevocation::Password(replaced), None).await?;
+        revoke_user_authority(
+            &mut tx,
+            t.f.user,
+            UserRevocation::Password(replaced),
+            &crate::api::handlers::auth::Client::default(),
+        )
+        .await?;
         tx.commit().await?;
     }
     let recorded = crate::api::handlers::auth::activity::fixtures::recorded(
@@ -1068,7 +1074,13 @@ async fn password_change_survives_a_blocked_look_at_issued_tokens() -> Result<()
         .bind(t.f.user)
         .execute(&mut *tx)
         .await?;
-    revoke_user_authority(&mut tx, t.f.user, UserRevocation::Password(replaced), None).await?;
+    revoke_user_authority(
+        &mut tx,
+        t.f.user,
+        UserRevocation::Password(replaced),
+        &crate::api::handlers::auth::Client::default(),
+    )
+    .await?;
     let timeouts: (String, String) = sqlx::query_as(
         "SELECT current_setting('statement_timeout'),current_setting('lock_timeout')",
     )
@@ -1090,8 +1102,8 @@ async fn refresh_revocation_by_password_and_recovery_records_cause_and_address()
         issue(&t).await?;
         let cause = cause(revision(&t).await?);
         let mut tx = t.f.pool.begin().await?;
-        let address = Some("203.0.113.5");
-        revoke_user_authority(&mut tx, t.f.user, cause, address).await?;
+        let client = crate::api::handlers::auth::Client::at("203.0.113.5");
+        revoke_user_authority(&mut tx, t.f.user, cause, &client).await?;
         tx.commit().await?;
     }
     assert_eq!(

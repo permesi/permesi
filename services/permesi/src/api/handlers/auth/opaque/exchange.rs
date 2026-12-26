@@ -11,6 +11,7 @@
 //! Ciphertext may survive in PostgreSQL backups/WAL: encryption under a long-lived seed
 //! does not promise cryptographic erasure or forward secrecy for archived transcripts.
 
+use crate::api::handlers::auth::Client;
 use anyhow::{Context, Result, anyhow};
 use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
@@ -40,7 +41,7 @@ pub(in crate::api::handlers::auth) struct Admission<'a> {
     pub policy: &'a super::super::operations::OperationsConfig,
     pub timeout_ms: i64,
     /// Trusted client address, recorded only for logins.
-    pub client_ip: Option<&'a str>,
+    pub client: &'a Client,
 }
 
 /// Server-derived identity and the exact registered credential used at start.
@@ -269,7 +270,7 @@ impl OpaqueState {
                 activity::count_unsuccessful(
                     &mut tx,
                     identity.as_ref().map(|value| value.user_id),
-                    activity::Attempt::new(activity::Method::Password, admission.client_ip),
+                    activity::Attempt::new(activity::Method::Password, admission.client),
                     activity::Unsuccessful::Incomplete,
                 )
                 .await?,

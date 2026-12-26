@@ -1847,6 +1847,8 @@ CREATE TABLE IF NOT EXISTS sign_in_activity (
     application_id UUID REFERENCES applications(id) ON DELETE CASCADE,
     -- NULL when unknown, or when one unknown-account slot counted several addresses.
     ip_address INET,
+    -- As reported by the trusted proxy, and NULL like the address. Shown, never decided on.
+    country CHAR(2),
     attempts INTEGER NOT NULL DEFAULT 1 CHECK (attempts >= 0),
     bucket_start TIMESTAMPTZ,
     bucket_key TEXT,
@@ -1858,6 +1860,7 @@ CREATE TABLE IF NOT EXISTS sign_in_activity (
     CHECK ((bucket_start IS NOT NULL) = (outcome IN ('failed','incomplete'))),
     CHECK (user_id IS NOT NULL OR outcome IN ('failed','incomplete'))
 );
+ALTER TABLE sign_in_activity ADD COLUMN IF NOT EXISTS country CHAR(2);
 CREATE UNIQUE INDEX IF NOT EXISTS sign_in_activity_bucket_idx
     ON sign_in_activity (bucket_start,kind,outcome,method,user_id,bucket_key)
     NULLS NOT DISTINCT WHERE bucket_start IS NOT NULL;
@@ -1885,7 +1888,8 @@ BEGIN
         OR abs(NEW.attempts - OLD.attempts) > 1
         OR (NEW.attempts < OLD.attempts AND OLD.outcome <> 'incomplete')
         OR NEW.last_at < OLD.last_at OR NEW.last_at > GREATEST(OLD.last_at, clock_timestamp())
-        OR (NEW.ip_address IS NOT NULL AND NEW.ip_address IS DISTINCT FROM OLD.ip_address) THEN
+        OR (NEW.ip_address IS NOT NULL AND NEW.ip_address IS DISTINCT FROM OLD.ip_address)
+        OR (NEW.country IS NOT NULL AND NEW.country IS DISTINCT FROM OLD.country) THEN
         RAISE EXCEPTION 'sign-in activity cannot be rewritten' USING ERRCODE = 'check_violation';
     END IF;
     RETURN NEW;
@@ -1898,9 +1902,10 @@ CREATE OR REPLACE TRIGGER protect_sign_in_activity
 -- Records an event that must not hold up the action it describes: it waits for a lock at most
 -- a tenth of the caller's statement timeout, and never longer than 150 ms. The caller's own
 -- timeouts apply again when it returns.
+DROP FUNCTION IF EXISTS record_sign_in_event(TEXT,TEXT,UUID[],UUID,UUID,INET);
 CREATE OR REPLACE FUNCTION record_sign_in_event(
     event_kind TEXT, event_method TEXT, accounts UUID[],
-    organization UUID, application UUID, address INET
+    organization UUID, application UUID, address INET, client_country TEXT
 )
 RETURNS void
 LANGUAGE plpgsql
@@ -1915,8 +1920,8 @@ BEGIN
             GREATEST(1, LEAST(150, floor(deadline_ms / 10)))::text || 'ms', TRUE);
     END IF;
     INSERT INTO sign_in_activity
-        (kind,outcome,method,user_id,organization_id,application_id,ip_address)
-    SELECT event_kind,'success',event_method,account,organization,application,address
+        (kind,outcome,method,user_id,organization_id,application_id,ip_address,country)
+    SELECT event_kind,'success',event_method,account,organization,application,address,client_country
     FROM unnest(accounts) AS account;
 END;
 $$;
@@ -2016,11 +2021,11 @@ BEGIN
         GRANT EXECUTE ON FUNCTION user_images_enabled(),avatar_uploads_allowed(UUID),
             avatar_image_blocked(TEXT) TO permesi_runtime;
         -- Counting an attempt changes only the counter, never what or whom a record is about.
-        GRANT UPDATE (attempts,last_at,ip_address) ON TABLE sign_in_activity TO permesi_runtime;
+        GRANT UPDATE (attempts,last_at,ip_address,country) ON TABLE sign_in_activity TO permesi_runtime;
         REVOKE ALL ON FUNCTION purge_sign_in_activity(INTEGER,INTEGER),protect_sign_in_activity(),
-            record_sign_in_event(TEXT,TEXT,UUID[],UUID,UUID,INET) FROM PUBLIC;
+            record_sign_in_event(TEXT,TEXT,UUID[],UUID,UUID,INET,TEXT) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION purge_sign_in_activity(INTEGER,INTEGER),
-            record_sign_in_event(TEXT,TEXT,UUID[],UUID,UUID,INET) TO permesi_runtime;
+            record_sign_in_event(TEXT,TEXT,UUID[],UUID,UUID,INET,TEXT) TO permesi_runtime;
         REVOKE ALL ON FUNCTION cleanup_expired_tokens() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION cleanup_expired_tokens() TO permesi_runtime;
         GRANT EXECUTE ON FUNCTION oauth_scope_ids_valid(UUID[]),oauth_scope_names_valid(TEXT[]) TO permesi_runtime;

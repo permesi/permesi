@@ -2,6 +2,7 @@
 
 use super::{TestDb, insert_active_user, insert_session};
 use crate::api::handlers::auth::{
+    Client,
     activity::{
         Attempt, Cause, Method, Retention, Unsuccessful, count_unsuccessful, password_proven,
         purge_expired, sessions_ended, spawn_purge_worker, verify_schema,
@@ -18,8 +19,8 @@ use uuid::Uuid;
 
 type Expected<'a> = (&'a str, &'a str, Option<Uuid>, i32);
 
-fn attempt(client_ip: Option<&str>) -> Attempt<'_> {
-    Attempt::new(Method::Password, client_ip)
+fn attempt(client: &Client) -> Attempt<'_> {
+    Attempt::new(Method::Password, client)
 }
 
 /// Compares every stored record: outcome, method, account and count.
@@ -58,7 +59,14 @@ pub(super) async fn assert_never_stored(pool: &PgPool, value: &str) -> Result<()
 
 async fn count(pool: &PgPool, user: Option<Uuid>, ip: Option<&str>) -> Result<()> {
     let mut connection = pool.acquire().await?;
-    count_unsuccessful(&mut connection, user, attempt(ip), Unsuccessful::Failed).await?;
+    let client = ip.map_or_else(Client::default, Client::at);
+    count_unsuccessful(
+        &mut connection,
+        user,
+        attempt(&client),
+        Unsuccessful::Failed,
+    )
+    .await?;
     Ok(())
 }
 
@@ -97,7 +105,12 @@ async fn blocked_records_use_only_a_small_part_of_a_short_deadline() -> Result<(
     let mut tx = super::super::operations::begin(&db.pool, 300).await?;
     let started = std::time::Instant::now();
     for _ in 0..3 {
-        super::super::activity::password_reset(&mut tx, user, None).await;
+        super::super::activity::password_reset(
+            &mut tx,
+            user,
+            &crate::api::handlers::auth::Client::default(),
+        )
+        .await;
     }
     let waited = started.elapsed();
     assert!(waited < std::time::Duration::from_millis(300), "{waited:?}");
@@ -119,7 +132,7 @@ async fn login_without_a_stored_record_is_not_issued() -> Result<()> {
         .await?;
     let mut tx = db.pool.begin().await?;
     assert!(
-        insert_login_session_on(&mut tx, user, 300, attempt(None))
+        insert_login_session_on(&mut tx, user, 300, attempt(&Client::default()))
             .await
             .is_err()
     );
@@ -130,6 +143,41 @@ async fn login_without_a_stored_record_is_not_issued() -> Result<()> {
         .await?;
     assert_eq!(sessions, 0);
     assert!(verify_schema(&db.pool).await.is_err());
+    Ok(())
+}
+
+/// Counted together, attempts from two countries name neither, as with addresses.
+#[tokio::test]
+async fn counted_attempts_keep_the_country_only_while_it_is_the_same() -> Result<()> {
+    let db = TestDb::new().await?.context("requires PostgreSQL")?;
+    for (sent, stored) in [
+        ("ES", Some("ES")),
+        ("ES", Some("ES")),
+        ("FR", None),
+        ("ES", None),
+    ] {
+        let client = Client::at("203.0.113.9").with_country(sent);
+        let mut connection = db.pool.acquire().await?;
+        // One hour bucket for the whole test, even across a full hour.
+        sqlx::query(
+            "UPDATE sign_in_activity SET bucket_start=date_trunc('hour',clock_timestamp())",
+        )
+        .execute(&mut *connection)
+        .await?;
+        count_unsuccessful(
+            &mut connection,
+            None,
+            attempt(&client),
+            Unsuccessful::Failed,
+        )
+        .await?;
+        let (address, country): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT host(ip_address),country FROM sign_in_activity")
+                .fetch_one(&mut *connection)
+                .await?;
+        assert_eq!(address.as_deref(), Some("203.0.113.9"));
+        assert_eq!(country.as_deref(), stored);
+    }
     Ok(())
 }
 
@@ -180,10 +228,11 @@ async fn proving_a_password_clears_only_its_own_started_attempt() -> Result<()> 
     let db = TestDb::new().await?.context("requires PostgreSQL")?;
     let user = insert_active_user(&db.pool, "proven@example.test").await?;
     let mut connection = db.pool.acquire().await?;
-    let started = |ip| (attempt(ip), Unsuccessful::Incomplete);
-    let (first, outcome) = started(None);
+    let client = Client::default();
+    let started = || (attempt(&client), Unsuccessful::Incomplete);
+    let (first, outcome) = started();
     count_unsuccessful(&mut connection, Some(user), first, outcome).await?;
-    let (second, outcome) = started(None);
+    let (second, outcome) = started();
     let id = count_unsuccessful(&mut connection, Some(user), second, outcome).await?;
     password_proven(&mut connection, Some(id)).await?;
     assert_rows(&db.pool, &[("incomplete", "password", Some(user), 1)]).await?;
@@ -243,7 +292,12 @@ async fn ending_a_session_is_recorded_once_and_never_blocked_by_its_record() -> 
     let second = hash_session_token(&insert_session(&db.pool, user).await?);
     for _ in 0..2 {
         // A repeated logout finds nothing to end.
-        delete_full_session(&db.pool, &first, Some("203.0.113.9")).await?;
+        delete_full_session(
+            &db.pool,
+            &first,
+            &crate::api::handlers::auth::Client::at("203.0.113.9"),
+        )
+        .await?;
     }
     let ended = |cause: &str, ip: Option<&str>| {
         (
@@ -259,7 +313,12 @@ async fn ending_a_session_is_recorded_once_and_never_blocked_by_its_record() -> 
     sqlx::query("ALTER TABLE sign_in_activity RENAME TO unavailable")
         .execute(&db.pool)
         .await?;
-    delete_full_session(&db.pool, &second, None).await?;
+    delete_full_session(
+        &db.pool,
+        &second,
+        &crate::api::handlers::auth::Client::default(),
+    )
+    .await?;
     let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_sessions")
         .fetch_one(&db.pool)
         .await?;
@@ -275,7 +334,13 @@ async fn password_change_records_one_event_for_all_ended_sessions() -> Result<()
         insert_session(&db.pool, user).await?;
     }
     let mut tx = db.pool.begin().await?;
-    rotate_password_and_clear_sessions_on(&mut tx, user, b"record", Some("203.0.113.9")).await?;
+    rotate_password_and_clear_sessions_on(
+        &mut tx,
+        user,
+        b"record",
+        &crate::api::handlers::auth::Client::at("203.0.113.9"),
+    )
+    .await?;
     tx.commit().await?;
     let expected = (
         "session_ended".to_owned(),
@@ -307,12 +372,14 @@ async fn application_role_cannot_rewrite_or_hide_recent_records() -> Result<()> 
     test_support::sql::execute_script(&mut connection, "02_permesi.sql", super::PERMESI_SCHEMA_SQL)
         .await?;
     let user = insert_active_user(&db.pool, "history@example.test").await?;
-    let login = attempt(Some("203.0.113.1"));
+    let client = Client::at("203.0.113.1").with_country("ES");
+    let login = attempt(&client);
     super::super::activity::login_succeeded(&mut connection, user, login).await?;
     drop(connection);
     for denied in [
         "UPDATE sign_in_activity SET last_at=now()-interval '400 days'",
         "UPDATE sign_in_activity SET ip_address='198.51.100.1'",
+        "UPDATE sign_in_activity SET country='FR'",
         "UPDATE sign_in_activity SET attempts=0",
         "UPDATE sign_in_activity SET ip_address=NULL",
         "UPDATE sign_in_activity SET last_at=clock_timestamp()",
@@ -332,6 +399,7 @@ async fn application_role_cannot_rewrite_or_hide_recent_records() -> Result<()> 
         "UPDATE sign_in_activity SET last_at=now()-interval '400 days'",
         "UPDATE sign_in_activity SET last_at=now()+interval '1 day'",
         "UPDATE sign_in_activity SET ip_address='198.51.100.1'",
+        "UPDATE sign_in_activity SET country='FR'",
         "UPDATE sign_in_activity SET attempts=0",
     ] {
         assert!(!allowed(&db.pool, denied).await?, "allowed: {denied}");
@@ -403,7 +471,14 @@ async fn blocked_record_gives_up_quickly_and_restores_the_callers_deadline() -> 
         .execute(&mut *tx)
         .await?;
     let started = std::time::Instant::now();
-    sessions_ended(&mut tx, user, Cause::User, 1, None).await;
+    sessions_ended(
+        &mut tx,
+        user,
+        Cause::User,
+        1,
+        &crate::api::handlers::auth::Client::default(),
+    )
+    .await;
     assert!(started.elapsed() < Duration::from_secs(2));
     let timeout: String = sqlx::query_scalar("SHOW lock_timeout")
         .fetch_one(&mut *tx)
@@ -453,7 +528,14 @@ async fn logout_and_account_deletion_both_succeed_when_they_overlap() -> Result<
         }
     })
     .await??;
-    sessions_ended(&mut logout, user, Cause::User, 1, None).await;
+    sessions_ended(
+        &mut logout,
+        user,
+        Cause::User,
+        1,
+        &crate::api::handlers::auth::Client::default(),
+    )
+    .await;
     logout.commit().await?;
     assert_eq!(deleting.await??.rows_affected(), 1);
     Ok(())

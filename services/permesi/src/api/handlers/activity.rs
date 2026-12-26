@@ -112,6 +112,9 @@ pub struct ActivityEntry {
     /// Absent when unknown, and always absent for organizations.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ip_address: Option<String>,
+    /// Two-character country code as the edge reported it. Absent when the address is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
     /// Absent in the caller's own activity and for attempts on unknown accounts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<ActivityAccount>,
@@ -335,9 +338,9 @@ fn entry(row: &PgRow, scope: Scope) -> Result<ActivityEntry, sqlx::Error> {
             email: row.try_get("email")?,
         }),
     };
-    let ip_address = match scope {
-        Scope::Organization(_) => None,
-        Scope::Account(_) | Scope::Platform => row.try_get("address")?,
+    let (ip_address, country) = match scope {
+        Scope::Organization(_) => (None, None),
+        Scope::Account(_) | Scope::Platform => (row.try_get("address")?, row.try_get("country")?),
     };
     let application = match row.try_get::<Option<Uuid>, _>("application_id")? {
         Some(id) => Some(ActivityApplication {
@@ -357,6 +360,7 @@ fn entry(row: &PgRow, scope: Scope) -> Result<ActivityEntry, sqlx::Error> {
         created_at: rfc3339(row.try_get("created_at")?),
         last_at: rfc3339(row.try_get("last_at")?),
         ip_address,
+        country,
         account,
         application,
     })

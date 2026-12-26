@@ -11,6 +11,7 @@
 //! within that transaction. Limited MFA authority, full-session reauthentication,
 //! OAuth authorization and refresh issuance never record an interactive login.
 
+use crate::api::handlers::auth::Client;
 use anyhow::{Context, Result, anyhow};
 use sqlx::{PgConnection, PgPool, Row};
 use subtle::ConstantTimeEq;
@@ -654,8 +655,13 @@ pub(super) async fn rotate_password_and_clear_sessions(
         .begin()
         .await
         .context("begin password rotation transaction")?;
-    let changed =
-        rotate_password_and_clear_sessions_on(&mut tx, user_id, opaque_record, None).await?;
+    let changed = rotate_password_and_clear_sessions_on(
+        &mut tx,
+        user_id,
+        opaque_record,
+        &crate::api::handlers::auth::Client::default(),
+    )
+    .await?;
     tx.commit()
         .await
         .context("commit password rotation transaction")?;
@@ -669,7 +675,7 @@ pub(super) async fn rotate_password_and_clear_sessions_on(
     connection: &mut PgConnection,
     user_id: Uuid,
     opaque_record: &[u8],
-    client_ip: Option<&str>,
+    client: &Client,
 ) -> Result<Option<u64>> {
     let query = "UPDATE users SET opaque_registration_record = $1, authorization_revision = uuidv4() WHERE id = $2 RETURNING OLD.authorization_revision";
     let span = tracing::info_span!(
@@ -693,7 +699,7 @@ pub(super) async fn rotate_password_and_clear_sessions_on(
         &mut *connection,
         user_id,
         crate::oauth::tokens::UserRevocation::Password(replaced),
-        client_ip,
+        client,
     )
     .await?;
 
@@ -716,7 +722,7 @@ pub(super) async fn rotate_password_and_clear_sessions_on(
         user_id,
         super::activity::Cause::PasswordChange,
         ended,
-        client_ip,
+        client,
     )
     .await;
 
@@ -741,7 +747,7 @@ pub(super) async fn rotate_password_and_clear_sessions_on(
 pub(super) async fn delete_full_session(
     pool: &PgPool,
     token_hash: &[u8],
-    client_ip: Option<&str>,
+    client: &Client,
 ) -> Result<()> {
     // Logout is idempotent; it's fine if no rows are deleted.
     let query = "DELETE FROM user_sessions WHERE session_hash = $1 RETURNING user_id";
@@ -759,7 +765,7 @@ pub(super) async fn delete_full_session(
         .await
         .context("failed to delete session")?;
     if let Some(user) = user {
-        super::activity::sessions_ended(&mut tx, user, super::activity::Cause::User, 1, client_ip)
+        super::activity::sessions_ended(&mut tx, user, super::activity::Cause::User, 1, client)
             .await;
     }
     tx.commit().await.context("failed to delete session")

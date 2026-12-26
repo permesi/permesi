@@ -310,7 +310,10 @@ async fn mfa_challenge_attempt_is_spent_even_when_it_cannot_be_recorded() -> Res
             .await
             .map_err(|_| anyhow!("challenge"))?;
     let terminal = guard
-        .record_failed_challenge(Attempt::new(Method::Totp, None))
+        .record_failed_challenge(Attempt::new(
+            Method::Totp,
+            &crate::api::handlers::auth::Client::default(),
+        ))
         .await;
     assert_eq!(terminal, Ok(false));
     guard.commit().await?;
@@ -342,7 +345,7 @@ async fn mfa_challenge_failure_limit_is_terminal_across_connections() -> Result<
         !first
             .record_failed_challenge(crate::api::handlers::auth::activity::Attempt::new(
                 crate::api::handlers::auth::activity::Method::Totp,
-                None
+                &crate::api::handlers::auth::Client::default()
             ))
             .await
             .map_err(|_| anyhow!("first failure"))?
@@ -360,7 +363,7 @@ async fn mfa_challenge_failure_limit_is_terminal_across_connections() -> Result<
             let terminal = guard
                 .record_failed_challenge(crate::api::handlers::auth::activity::Attempt::new(
                     crate::api::handlers::auth::activity::Method::Totp,
-                    None,
+                    &crate::api::handlers::auth::Client::default(),
                 ))
                 .await?;
             guard
@@ -375,7 +378,7 @@ async fn mfa_challenge_failure_limit_is_terminal_across_connections() -> Result<
             let terminal = guard
                 .record_failed_challenge(crate::api::handlers::auth::activity::Attempt::new(
                     crate::api::handlers::auth::activity::Method::Totp,
-                    None,
+                    &crate::api::handlers::auth::Client::default(),
                 ))
                 .await?;
             guard
@@ -461,7 +464,7 @@ async fn mfa_completion_records_login_only_when_promoting_limited_authority() ->
                 &auth,
                 crate::api::handlers::auth::activity::Attempt::new(
                     crate::api::handlers::auth::activity::Method::Totp,
-                    None,
+                    &crate::api::handlers::auth::Client::default(),
                 ),
             )
             .await
@@ -480,7 +483,7 @@ async fn mfa_completion_records_login_only_when_promoting_limited_authority() ->
                 &auth,
                 crate::api::handlers::auth::activity::Attempt::new(
                     crate::api::handlers::auth::activity::Method::Totp,
-                    None,
+                    &crate::api::handlers::auth::Client::default(),
                 ),
             )
             .await

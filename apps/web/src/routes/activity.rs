@@ -316,6 +316,7 @@ fn EntryRow(entry: Entry, filters: Signal<Filters>, filterable: bool) -> impl In
                 {unknown.then(|| view! { <MetaItem icon=IconName::Person label="Account">"Unknown"</MetaItem> })}
                 {application.map(|application| view! { <MetaItem icon=IconName::ConnectedApps label="Application">{application}</MetaItem> })}
                 {entry.ip_address.map(|ip| view! { <MetaItem icon=IconName::Globe label="IP address" mono=true>{ip}</MetaItem> })}
+                {entry.country.map(|country| view! { <MetaItem icon=IconName::Globe label="Country">{country}</MetaItem> })}
             </dl>
         </li>
     }

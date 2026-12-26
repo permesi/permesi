@@ -7,6 +7,7 @@
 //! account eligibility; old sessions, proofs, grants and refresh families remain invalid.
 //! Offline resource servers still accept already-issued JWTs until their normal expiry.
 
+use crate::api::handlers::auth::Client;
 use std::sync::Arc;
 
 use axum::{
@@ -252,7 +253,7 @@ async fn retire_authority(
         connection,
         user,
         crate::oauth::tokens::UserRevocation::Suspension,
-        None,
+        &Client::default(),
     )
     .await?;
     for query in [
@@ -272,8 +273,14 @@ async fn retire_authority(
             .await?
             .rows_affected();
         if query.starts_with("DELETE FROM user_sessions ") {
-            activity::sessions_ended(connection, user, activity::Cause::Operator, ended, None)
-                .await;
+            activity::sessions_ended(
+                connection,
+                user,
+                activity::Cause::Operator,
+                ended,
+                &Client::default(),
+            )
+            .await;
         }
     }
     let verification = crate::api::email::producer::retire_verification(connection, user).await?;

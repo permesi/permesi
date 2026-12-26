@@ -78,7 +78,7 @@ Per-address limits count an IPv6 `/64` as one client; sign-in history keeps the 
 TCP listeners supply their real peer address. The router removes incoming
 `X-Permesi-Client-IP`, `X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP` and
 `X-Real-IP` before installing its own canonical address. Browser forwarding headers
-cannot change throttling identity. Country hints from untrusted peers are removed.
+cannot change throttling identity.
 IPv4-mapped IPv6 peers and forwarded addresses are canonicalized to IPv4, so IPv4
 CIDRs match correctly on the production dual-stack listener and share the same
 address identity as native IPv4 connections.
@@ -98,6 +98,13 @@ implicitly grants Unix trust. Deployment upgrades must configure the actual edge
 The local `just permesi` recipe explicitly trusts only loopback CIDRs for its
 HAProxy; `just permesi-socket` explicitly enables the local Unix edge. Environment
 overrides remain available; service defaults do not trust proxies.
+
+The same trusted proxies may name the client's country, once and as two characters, in the header
+set with `--auth-client-country-header` (`PERMESI_COUNTRY_HEADER`, default `CF-IPCountry`, as in
+Genesis). Any source works: a CDN sends its own header, and a proxy with a GeoIP database such as
+MaxMind can set one. The proxy must overwrite or remove a header that arrives from outside. The
+country is stored with [sign-in activity](sign-in-activity.md) and operator login attempts. It
+never decides whether somebody may sign in, because a VPN can choose it and people travel.
 
 ## Outcomes and deadlines
 

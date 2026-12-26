@@ -10,6 +10,7 @@
 //! a rotated successor cannot outlive a committed revocation. No grace window or
 //! process-local state exists. Lost responses require reauthorization.
 
+use crate::api::handlers::auth::Client;
 use jiff_sqlx::Timestamp;
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
@@ -254,7 +255,7 @@ async fn revoke(
         };
         // The caller is the application's server, so its address says nothing about the user.
         let application = activity::Application { id, organization };
-        activity::app_access_revoked(tx, user, cause, Some(application), None).await;
+        activity::app_access_revoked(tx, user, cause, Some(application), &Client::default()).await;
     }
     Ok(())
 }

@@ -10,6 +10,7 @@
 //! lifecycle, consent, and protocol-specific conditions; future refresh must do the same.
 //! Membership existence or a saved grant alone never authorizes a resource.
 
+use crate::api::handlers::auth::Client;
 use crate::api::handlers::auth::activity;
 use crate::api::tenant::{ORG_ROLE_ADMIN, ORG_ROLE_OWNER};
 use jiff_sqlx::Timestamp;
@@ -124,7 +125,7 @@ pub(crate) async fn revoke_user_grant(
     pool: &PgPool,
     user_id: Uuid,
     grant_id: Uuid,
-    client_ip: Option<&str>,
+    client: &Client,
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let revoked: Option<(Uuid, Uuid)> = sqlx::query_as(
@@ -138,14 +139,8 @@ pub(crate) async fn revoke_user_grant(
     .await?;
     if let Some((id, organization)) = revoked {
         let application = Some(activity::Application { id, organization });
-        activity::app_access_revoked(
-            &mut tx,
-            user_id,
-            activity::Cause::User,
-            application,
-            client_ip,
-        )
-        .await;
+        activity::app_access_revoked(&mut tx, user_id, activity::Cause::User, application, client)
+            .await;
     }
     tx.commit().await?;
     Ok(revoked.is_some())

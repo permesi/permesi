@@ -15,6 +15,7 @@ mod refresh;
 pub(crate) mod request;
 mod storage;
 
+use crate::api::handlers::auth::Client;
 use crate::api::handlers::auth::activity;
 use anyhow::{Context, Result, ensure};
 use clap::ArgMatches;
@@ -359,7 +360,7 @@ pub(crate) async fn revoke_user_authority(
     connection: &mut sqlx::PgConnection,
     user: Uuid,
     cause: UserRevocation,
-    client_ip: Option<&str>,
+    client: &Client,
 ) -> Result<u64, sqlx::Error> {
     let (reason, recorded) = match cause {
         UserRevocation::Password(_) => ("password", activity::Cause::PasswordChange),
@@ -384,7 +385,7 @@ pub(crate) async fn revoke_user_authority(
             }
         };
     if ends_access || ended_live_family {
-        activity::app_access_revoked(connection, user, recorded, None, client_ip).await;
+        activity::app_access_revoked(connection, user, recorded, None, client).await;
     }
     Ok(cancelled)
 }

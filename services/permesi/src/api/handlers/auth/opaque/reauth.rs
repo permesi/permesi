@@ -16,7 +16,7 @@ use crate::api::handlers::{
         state::{AuthState, OpaqueSuite},
         storage::{lookup_login_record, update_session_auth_time},
         types::{OpaqueLoginStartResponse, OpaqueReauthFinishRequest, OpaqueReauthStartRequest},
-        utils::{decode_base64_field, extract_client_ip, hash_session_token},
+        utils::{Client, decode_base64_field, hash_session_token},
         zero_token::{require_zero_token, zero_token_error_response},
     },
 };
@@ -79,10 +79,10 @@ pub async fn opaque_reauth_start(
     };
 
     // Rate-limit before zero-token verification to keep abuse cheap to reject.
-    let client_ip = extract_client_ip(&headers);
+    let client = Client::of(&headers);
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_ip(client_ip.as_deref(), RateLimitAction::Reauthenticate)
+        .check_ip(client.ip(), RateLimitAction::Reauthenticate)
         .await
         .denial_status()
     {
@@ -223,7 +223,7 @@ async fn build_reauth_start_response(
                 subject: &principal.email,
                 policy: auth_state.config().operations(),
                 timeout_ms: auth_state.config().opaque_exchange_timeout_ms(),
-                client_ip: None,
+                client: &Client::default(),
             },
         )
         .await

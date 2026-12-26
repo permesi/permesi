@@ -116,7 +116,7 @@ fn VisibilityTiersSection(
                             <StatusBadge tone=StatusTone::Positive label="Default" />
                         </div>
                         <p class="text-sm text-gray-600 dark:text-gray-300">
-                            "Your password, passkeys, two-factor methods, recovery codes, and active sessions stay private to your account. Your email, display name, and language preference are not public, and language preference is not shared with connected apps; authorized Permesi administrators can view your email and view or update your display name and language. They can also see your recent sign-ins, including IP addresses, which are deleted automatically after a limited time."
+                            "Your password, passkeys, two-factor methods, recovery codes, and active sessions stay private to your account. Your email, display name, and language preference are not public, and language preference is not shared with connected apps; authorized Permesi administrators can view your email and view or update your display name and language. They can also see your recent sign-ins, including IP addresses and countries, which are deleted automatically after a limited time."
                         </p>
                         <p class="text-xs text-gray-500 dark:text-gray-400">{move || sessions_note.get()}</p>
                     </div>

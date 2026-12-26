@@ -775,7 +775,7 @@ async fn replaced_session_does_not_inherit_the_elevation() -> Result<()> {
             &auth,
             crate::api::handlers::auth::activity::Attempt::new(
                 crate::api::handlers::auth::activity::Method::Totp,
-                None,
+                &crate::api::handlers::auth::Client::default(),
             ),
         )
         .await

@@ -27,7 +27,7 @@ use super::{
         lookup_mfa_challenge_session,
     },
     types::SessionResponse,
-    utils::{extract_client_ip, hash_session_token},
+    utils::{Client, hash_session_token},
 };
 
 const SESSION_COOKIE_NAME: &str = "permesi_session";
@@ -121,7 +121,7 @@ pub async fn logout(
 ) -> impl IntoResponse {
     let mut status = StatusCode::NO_CONTENT;
     if let Some(token) = extract_session_token(&headers)
-        && delete_any_session(&pool, &token, extract_client_ip(&headers).as_deref())
+        && delete_any_session(&pool, &token, &Client::of(&headers))
             .await
             .is_err()
     {
@@ -214,11 +214,11 @@ async fn lookup_any_session(
 async fn delete_any_session(
     pool: &PgPool,
     token: &str,
-    client_ip: Option<&str>,
+    client: &Client,
 ) -> Result<(), anyhow::Error> {
     let token_hash = hash_session_token(token);
     match SessionKind::from_token(token) {
-        SessionKind::Full => delete_full_session(pool, &token_hash, client_ip).await,
+        SessionKind::Full => delete_full_session(pool, &token_hash, client).await,
         SessionKind::MfaBootstrap => delete_mfa_bootstrap_session(pool, &token_hash).await,
         SessionKind::MfaChallenge => delete_mfa_challenge_session(pool, &token_hash).await,
     }

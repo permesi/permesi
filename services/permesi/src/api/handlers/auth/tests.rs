@@ -2031,7 +2031,10 @@ async fn login_tracking_preserves_newer_timestamp_and_rolls_back_failed_issuance
         &mut newer,
         user,
         300,
-        super::activity::Attempt::new(super::activity::Method::Password, None),
+        super::activity::Attempt::new(
+            super::activity::Method::Password,
+            &crate::api::handlers::auth::Client::default(),
+        ),
     )
     .await?;
     newer.commit().await?;
@@ -2045,7 +2048,10 @@ async fn login_tracking_preserves_newer_timestamp_and_rolls_back_failed_issuance
         &mut older,
         user,
         300,
-        super::activity::Attempt::new(super::activity::Method::Password, None),
+        super::activity::Attempt::new(
+            super::activity::Method::Password,
+            &crate::api::handlers::auth::Client::default(),
+        ),
     )
     .await?;
     older.commit().await?;
@@ -2064,7 +2070,10 @@ async fn login_tracking_preserves_newer_timestamp_and_rolls_back_failed_issuance
         &mut aborted,
         other,
         300,
-        super::activity::Attempt::new(super::activity::Method::Password, None),
+        super::activity::Attempt::new(
+            super::activity::Method::Password,
+            &crate::api::handlers::auth::Client::default(),
+        ),
     )
     .await?;
     aborted.rollback().await?;

@@ -9,6 +9,7 @@
 use anyhow::{Context, Result, ensure};
 use axum::{
     extract::{ConnectInfo, Request, State},
+    http::HeaderName,
     middleware::Next,
     response::Response,
 };
@@ -26,6 +27,7 @@ pub struct OperationsConfig {
     pub(crate) mfa_limit: i64,
     trusted_proxies: Vec<IpNetwork>,
     trust_unix_proxy: bool,
+    country_header: HeaderName,
 }
 
 impl OperationsConfig {
@@ -47,6 +49,11 @@ impl OperationsConfig {
                 .get_many::<IpNetwork>("auth-trusted-proxy")
                 .map_or_else(Vec::new, |v| v.copied().collect()),
             trust_unix_proxy: matches.get_flag("auth-trust-unix-proxy"),
+            country_header: matches
+                .get_one::<String>("auth-client-country-header")
+                .context("missing client country header")?
+                .parse()
+                .context("invalid client country header")?,
         };
         ensure!(
             [
@@ -73,6 +80,9 @@ impl OperationsConfig {
             mfa_limit: crate::cli::commands::DEFAULT_AUTH_MFA_LIMIT,
             trusted_proxies: Vec::new(),
             trust_unix_proxy: false,
+            country_header: HeaderName::from_static(
+                crate::cli::commands::DEFAULT_CLIENT_COUNTRY_HEADER,
+            ),
         }
     }
 
@@ -187,13 +197,31 @@ pub(crate) async fn verified_peer(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|info| info.0.ip().to_canonical());
     let trusted = config.trusts(peer, request.extensions().get::<UnixPeer>().is_some());
-    sanitize(request.headers_mut(), peer, trusted);
+    sanitize(
+        request.headers_mut(),
+        peer,
+        trusted.then_some(&config.country_header),
+    );
     next.run(request).await
 }
 
-/// Accepts exactly one edge-overwritten address after verifying the transport peer.
-fn sanitize(headers: &mut axum::http::HeaderMap, peer: Option<IpAddr>, trusted: bool) {
-    let forwarded = if trusted && headers.get_all("x-real-ip").iter().count() == 1 {
+/// Internal header with the client's country, installed only by [`verified_peer`].
+pub(crate) const CLIENT_COUNTRY: &str = "x-permesi-client-country";
+
+/// Accepts exactly one edge-overwritten address after verifying the transport peer, and the
+/// same for the country. `trusted` is the country header a trusted peer may send. Two values
+/// mean a proxy appended its own to one the caller sent, so neither counts.
+fn sanitize(
+    headers: &mut axum::http::HeaderMap,
+    peer: Option<IpAddr>,
+    trusted: Option<&HeaderName>,
+) {
+    let country = trusted
+        .filter(|name| headers.get_all(*name).iter().count() == 1)
+        .and_then(|name| headers.get(name))
+        .and_then(|value| value.to_str().ok())
+        .and_then(country_code);
+    let forwarded = if trusted.is_some() && headers.get_all("x-real-ip").iter().count() == 1 {
         headers
             .get("x-real-ip")
             .and_then(|v| v.to_str().ok())
@@ -204,6 +232,7 @@ fn sanitize(headers: &mut axum::http::HeaderMap, peer: Option<IpAddr>, trusted: 
     };
     for name in [
         "x-permesi-client-ip",
+        CLIENT_COUNTRY,
         "cf-connecting-ip",
         "x-forwarded-for",
         "x-real-ip",
@@ -211,8 +240,8 @@ fn sanitize(headers: &mut axum::http::HeaderMap, peer: Option<IpAddr>, trusted: 
     ] {
         headers.remove(name);
     }
-    if !trusted {
-        headers.remove("cf-ipcountry");
+    if let Some(value) = country.and_then(|code| code.parse().ok()) {
+        headers.insert(CLIENT_COUNTRY, value);
     }
     if let Some(ip) = forwarded.or(peer)
         && let Ok(value) = ip.to_string().parse()
@@ -221,16 +250,48 @@ fn sanitize(headers: &mut axum::http::HeaderMap, peer: Option<IpAddr>, trusted: 
     }
 }
 
+/// An ISO 3166-1 alpha-2 code or an edge marker such as `XX` (unknown) or `T1` (Tor), in upper
+/// case. Anything else counts as absent.
+fn country_code(value: &str) -> Option<String> {
+    let value = value.trim();
+    (value.len() == 2 && value.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .then(|| value.to_ascii_uppercase())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Only a trusted proxy names the country, under the configured header and once.
+    #[test]
+    fn country_comes_only_from_the_trusted_proxy() -> Result<()> {
+        let configured = HeaderName::from_static("x-geo");
+        for (trusted, sent, stored) in [
+            (true, vec!["es"], Some("ES")),
+            (true, vec!["T1"], Some("T1")),
+            (true, vec!["ESP"], None),
+            (true, vec!["ES", "FR"], None),
+            (true, vec![], None),
+            (false, vec!["ES"], None),
+        ] {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(CLIENT_COUNTRY, "RU".parse()?);
+            headers.insert("cf-ipcountry", "RU".parse()?);
+            for value in &sent {
+                headers.append("x-geo", value.parse()?);
+            }
+            sanitize(&mut headers, None, trusted.then_some(&configured));
+            let country = headers.get(CLIENT_COUNTRY).and_then(|v| v.to_str().ok());
+            assert_eq!(country, stored, "{trusted} {sent:?}");
+        }
+        Ok(())
+    }
     #[test]
     fn untrusted_headers_cannot_replace_transport_peer() -> Result<()> {
         let mut headers = axum::http::HeaderMap::new();
         for name in ["x-real-ip", "cf-connecting-ip", "x-permesi-client-ip"] {
             headers.insert(name, "198.51.100.1".parse()?);
         }
-        sanitize(&mut headers, Some("192.0.2.1".parse()?), false);
+        sanitize(&mut headers, Some("192.0.2.1".parse()?), None);
         assert_eq!(
             headers
                 .get("x-permesi-client-ip")
@@ -238,7 +299,7 @@ mod tests {
             Some("192.0.2.1")
         );
         assert!(!headers.contains_key("x-real-ip"));
-        sanitize(&mut headers, None, false);
+        sanitize(&mut headers, None, None);
         assert!(!headers.contains_key("x-permesi-client-ip"));
         Ok(())
     }
@@ -252,7 +313,11 @@ mod tests {
         assert!(!config.trusts(None, true));
         let mut headers = axum::http::HeaderMap::new();
         headers.insert("x-real-ip", "2001:db8::1".parse()?);
-        sanitize(&mut headers, Some("192.0.2.1".parse()?), true);
+        sanitize(
+            &mut headers,
+            Some("192.0.2.1".parse()?),
+            Some(&HeaderName::from_static("cf-ipcountry")),
+        );
         assert_eq!(
             headers
                 .get("x-permesi-client-ip")
@@ -261,7 +326,11 @@ mod tests {
         );
         headers.append("x-real-ip", "198.51.100.1".parse()?);
         headers.append("x-real-ip", "198.51.100.2".parse()?);
-        sanitize(&mut headers, Some("192.0.2.1".parse()?), true);
+        sanitize(
+            &mut headers,
+            Some("192.0.2.1".parse()?),
+            Some(&HeaderName::from_static("cf-ipcountry")),
+        );
         assert_eq!(
             headers
                 .get("x-permesi-client-ip")

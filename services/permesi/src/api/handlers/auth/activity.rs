@@ -15,6 +15,7 @@
 //! Known and unknown accounts run the same statement, so recording does not reveal whether an
 //! account exists. Records hold no email address, password, token, code or link.
 
+use super::utils::Client;
 use anyhow::{Context, Result};
 use sqlx::{Connection as _, PgConnection, PgPool};
 use std::time::Duration;
@@ -82,13 +83,12 @@ pub(crate) enum Unsuccessful {
 #[derive(Clone, Copy)]
 pub(crate) struct Attempt<'a> {
     method: Method,
-    client_ip: Option<&'a str>,
+    client: &'a Client,
 }
 
 impl<'a> Attempt<'a> {
-    /// `client_ip` must be the address installed by the trusted transport middleware.
-    pub(crate) const fn new(method: Method, client_ip: Option<&'a str>) -> Self {
-        Self { method, client_ip }
+    pub(crate) const fn new(method: Method, client: &'a Client) -> Self {
+        Self { method, client }
     }
 }
 
@@ -118,13 +118,14 @@ async fn insert_login(
     outcome: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO sign_in_activity (kind,outcome,method,user_id,ip_address)
-         VALUES ('login',$1,$2,$3,$4::inet)",
+        "INSERT INTO sign_in_activity (kind,outcome,method,user_id,ip_address,country)
+         VALUES ('login',$1,$2,$3,$4::inet,$5)",
     )
     .bind(outcome)
     .bind(attempt.method.name())
     .bind(user)
-    .bind(attempt.client_ip)
+    .bind(attempt.client.ip())
+    .bind(attempt.client.country())
     .execute(connection)
     .await?;
     Ok(())
@@ -146,23 +147,26 @@ pub(crate) async fn count_unsuccessful(
     };
     sqlx::query_scalar(
         "INSERT INTO sign_in_activity
-            (kind,outcome,method,user_id,ip_address,bucket_start,bucket_key)
+            (kind,outcome,method,user_id,ip_address,bucket_start,bucket_key,country)
          VALUES ('login',$1,$2,$3,$4::inet,date_trunc('hour',clock_timestamp()),
             CASE WHEN $3::uuid IS NULL
                 THEN 'slot:' || (hashtext(COALESCE($4,'')) & 255)
-                ELSE COALESCE($4,'') END)
+                ELSE COALESCE($4,'') END,$5)
          ON CONFLICT (bucket_start,kind,outcome,method,user_id,bucket_key)
             WHERE bucket_start IS NOT NULL
          DO UPDATE SET attempts=sign_in_activity.attempts+1,
             last_at=GREATEST(sign_in_activity.last_at,clock_timestamp()),
             ip_address=CASE WHEN sign_in_activity.ip_address=EXCLUDED.ip_address
-                THEN sign_in_activity.ip_address END
+                THEN sign_in_activity.ip_address END,
+            country=CASE WHEN sign_in_activity.country=EXCLUDED.country
+                THEN sign_in_activity.country END
          RETURNING id",
     )
     .bind(outcome)
     .bind(attempt.method.name())
     .bind(user)
-    .bind(attempt.client_ip)
+    .bind(attempt.client.ip())
+    .bind(attempt.client.country())
     .fetch_one(connection)
     .await
 }
@@ -241,14 +245,14 @@ pub(crate) async fn app_signed_in(
     application: Application,
     request: Uuid,
     auth_time: jiff_sqlx::Timestamp,
-    client_ip: Option<&str>,
+    client: &Client,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO sign_in_activity
-            (kind,outcome,method,user_id,organization_id,application_id,ip_address)
+            (kind,outcome,method,user_id,organization_id,application_id,ip_address,country)
          SELECT 'app_sign_in','success',
             CASE WHEN $5<created_at THEN 'existing_session' ELSE 'new_session' END,
-            $1,$2,$3,$6::inet
+            $1,$2,$3,$6::inet,$7
          FROM oauth_authorization_requests WHERE id=$4",
     )
     .bind(user)
@@ -256,7 +260,8 @@ pub(crate) async fn app_signed_in(
     .bind(application.id)
     .bind(request)
     .bind(auth_time)
-    .bind(client_ip)
+    .bind(client.ip())
+    .bind(client.country())
     .execute(connection)
     .await
     .and_then(|result| match result.rows_affected() {
@@ -266,18 +271,14 @@ pub(crate) async fn app_signed_in(
 }
 
 /// Records a completed password reset.
-pub(crate) async fn password_reset(
-    connection: &mut PgConnection,
-    user: Uuid,
-    client_ip: Option<&str>,
-) {
+pub(crate) async fn password_reset(connection: &mut PgConnection, user: Uuid, client: &Client) {
     best_effort(
         connection,
         "password_reset",
         "email_link",
         user,
         None,
-        client_ip,
+        client,
     )
     .await;
 }
@@ -288,7 +289,7 @@ pub(crate) async fn sessions_ended(
     user: Uuid,
     cause: Cause,
     ended: u64,
-    client_ip: Option<&str>,
+    client: &Client,
 ) {
     if ended > 0 {
         best_effort(
@@ -297,7 +298,7 @@ pub(crate) async fn sessions_ended(
             cause.name(),
             user,
             None,
-            client_ip,
+            client,
         )
         .await;
     }
@@ -310,10 +311,10 @@ pub(crate) async fn app_access_revoked(
     user: Uuid,
     cause: Cause,
     application: Option<Application>,
-    client_ip: Option<&str>,
+    client: &Client,
 ) {
     let kind = "app_access_revoked";
-    best_effort(connection, kind, cause.name(), user, application, client_ip).await;
+    best_effort(connection, kind, cause.name(), user, application, client).await;
 }
 
 /// Records, for each affected account, that a change to an application's client revoked the
@@ -334,7 +335,15 @@ pub(crate) async fn client_access_revoked(
             }
             let cause = Cause::Organization.name();
             let kind = "app_access_revoked";
-            best_effort_all(connection, kind, cause, batch, Some(application), None).await;
+            best_effort_all(
+                connection,
+                kind,
+                cause,
+                batch,
+                Some(application),
+                &Client::default(),
+            )
+            .await;
         }
     }
 }
@@ -345,9 +354,9 @@ async fn best_effort(
     method: &str,
     user: Uuid,
     application: Option<Application>,
-    client_ip: Option<&str>,
+    client: &Client,
 ) {
-    best_effort_all(connection, kind, method, &[user], application, client_ip).await;
+    best_effort_all(connection, kind, method, &[user], application, client).await;
 }
 
 /// Writes records that must never stop the action they describe: refusing to end a session
@@ -360,17 +369,18 @@ async fn best_effort_all(
     method: &str,
     users: &[Uuid],
     application: Option<Application>,
-    client_ip: Option<&str>,
+    client: &Client,
 ) {
     let recorded = async {
         let mut savepoint = connection.begin().await?;
-        sqlx::query("SELECT record_sign_in_event($1,$2,$3,$4,$5,$6::inet)")
+        sqlx::query("SELECT record_sign_in_event($1,$2,$3,$4,$5,$6::inet,$7)")
             .bind(kind)
             .bind(method)
             .bind(users)
             .bind(application.map(|value| value.organization))
             .bind(application.map(|value| value.id))
-            .bind(client_ip)
+            .bind(client.ip())
+            .bind(client.country())
             .execute(&mut *savepoint)
             .await?;
         savepoint.commit().await
@@ -401,7 +411,7 @@ pub(crate) async fn verify_schema(pool: &PgPool) -> Result<()> {
                 WHERE tgrelid=to_regclass('public.sign_in_activity')
                     AND tgname='protect_sign_in_activity' AND tgenabled IN ('O','A'))
             AND COALESCE(has_function_privilege(to_regprocedure(
-                'public.record_sign_in_event(text,text,uuid[],uuid,uuid,inet)'),'EXECUTE'),FALSE)
+                'public.record_sign_in_event(text,text,uuid[],uuid,uuid,inet,text)'),'EXECUTE'),FALSE)
             AND COALESCE(has_function_privilege(
                 to_regprocedure('public.purge_sign_in_activity(integer,integer)'),'EXECUTE'),FALSE)",
     )

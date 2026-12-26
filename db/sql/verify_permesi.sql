@@ -61,6 +61,7 @@ BEGIN
         OR NOT has_column_privilege('permesi_runtime','sign_in_activity','attempts','UPDATE')
         OR NOT has_column_privilege('permesi_runtime','sign_in_activity','last_at','UPDATE')
         OR NOT has_column_privilege('permesi_runtime','sign_in_activity','ip_address','UPDATE')
+        OR NOT has_column_privilege('permesi_runtime','sign_in_activity','country','UPDATE')
         OR NOT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('sign_in_activity_bucket_idx')
             AND indisvalid AND indisunique AND indnullsnotdistinct AND indpred IS NOT NULL)
         OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='sign_in_activity'::regclass
@@ -69,7 +70,7 @@ BEGIN
         OR has_column_privilege('permesi_runtime','sign_in_activity','outcome','UPDATE')
         OR has_table_privilege('permesi_runtime','sign_in_activity','DELETE')
         OR NOT has_function_privilege('permesi_runtime','purge_sign_in_activity(integer,integer)','EXECUTE')
-        OR NOT has_function_privilege('permesi_runtime','record_sign_in_event(text,text,uuid[],uuid,uuid,inet)','EXECUTE')) THEN
+        OR NOT has_function_privilege('permesi_runtime','record_sign_in_event(text,text,uuid[],uuid,uuid,inet,text)','EXECUTE')) THEN
         RAISE EXCEPTION 'invalid runtime containment audit/operator lock privileges';
     END IF;
 END $$;

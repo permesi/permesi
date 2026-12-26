@@ -7,6 +7,7 @@
 //! Request handles and browser cookies alone authorize nothing; full sessions and
 //! current tenant authority are independently required before consent or code issuance.
 
+use crate::api::handlers::auth::Client;
 use jiff_sqlx::Timestamp;
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 use subtle::ConstantTimeEq;
@@ -36,7 +37,7 @@ pub(crate) struct SessionBinding {
     pub user_id: Uuid,
     pub hash: Vec<u8>,
     /// Trusted client address, only for the activity record.
-    pub client_ip: Option<String>,
+    pub client: Client,
 }
 
 /// Explicit user action; only Allow adds the exact request to saved consent.
@@ -334,7 +335,7 @@ impl AuthorizationService<'_> {
             },
             request.id,
             auth_time,
-            session.client_ip.as_deref(),
+            &session.client,
         )
         .await?;
         complete_request(tx, request.id).await?;

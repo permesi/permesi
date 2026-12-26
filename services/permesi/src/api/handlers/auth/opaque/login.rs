@@ -20,7 +20,7 @@ use crate::api::handlers::{
             insert_mfa_challenge_session_on, lookup_login_record,
         },
         types::{OpaqueLoginFinishRequest, OpaqueLoginStartRequest, OpaqueLoginStartResponse},
-        utils::{decode_base64_field, extract_client_ip, normalize_email, valid_email},
+        utils::{Client, decode_base64_field, normalize_email, valid_email},
         zero_token::{require_zero_token, zero_token_error_response},
     },
 };
@@ -83,10 +83,10 @@ pub async fn opaque_login_start(
     }
 
     // Rate-limit the address before zero-token verification to keep abuse cheap to reject.
-    let client_ip = extract_client_ip(&headers);
+    let client = Client::of(&headers);
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_ip(client_ip.as_deref(), RateLimitAction::Login)
+        .check_ip(client.ip(), RateLimitAction::Login)
         .await
         .denial_status()
     {
@@ -123,18 +123,13 @@ pub async fn opaque_login_start(
     };
 
     // Build a response even for unknown users to keep the flow indistinguishable.
-    let response = match build_login_start_response(
-        &pool,
-        &auth_state,
-        &email,
-        credential_request,
-        client_ip.as_deref(),
-    )
-    .await
-    {
-        Ok(response) => response,
-        Err((status, message)) => return super::super::operations::failure(status, message),
-    };
+    let response =
+        match build_login_start_response(&pool, &auth_state, &email, credential_request, &client)
+            .await
+        {
+            Ok(response) => response,
+            Err((status, message)) => return super::super::operations::failure(status, message),
+        };
 
     (StatusCode::OK, Json(response)).into_response()
 }
@@ -146,7 +141,7 @@ async fn build_login_start_response(
     auth_state: &AuthState,
     email: &str,
     credential_request: CredentialRequest<OpaqueSuite>,
-    client_ip: Option<&str>,
+    client: &Client,
 ) -> Result<OpaqueLoginStartResponse, (StatusCode, String)> {
     let login_record = match lookup_login_record(pool, email).await {
         Ok(record) => record,
@@ -214,7 +209,7 @@ async fn build_login_start_response(
                 subject: email,
                 policy: auth_state.config().operations(),
                 timeout_ms: auth_state.config().opaque_exchange_timeout_ms(),
-                client_ip,
+                client,
             },
         )
         .await
@@ -324,8 +319,8 @@ pub async fn opaque_login_finish(
     match (finish_result, login_state.identity) {
         (Ok(_), Some(identity)) => {
             let user_id = identity.user_id;
-            let client_ip = extract_client_ip(&headers);
-            let attempt = activity::Attempt::new(activity::Method::Password, client_ip.as_deref());
+            let client = Client::of(&headers);
+            let attempt = activity::Attempt::new(activity::Method::Password, &client);
             let mut tx = match lock_identity(
                 &pool,
                 &identity,
@@ -367,7 +362,7 @@ pub async fn opaque_login_finish(
                         user_id,
                         activity::Cause::System,
                         ended,
-                        client_ip.as_deref(),
+                        &client,
                     )
                     .await;
                     match insert_mfa_bootstrap_session_on(

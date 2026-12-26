@@ -354,7 +354,9 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
             AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.auth_rate_limits')
                 AND contype='c' AND pg_get_constraintdef(oid) LIKE '%avatar_upload%')
             AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.email_outbox')
-                AND tgname='email_history' AND tgenabled IN ('O','A'))",
+                AND tgname='email_history' AND tgenabled IN ('O','A'))
+            AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.sign_in_activity')
+                AND attname='country' AND NOT attisdropped)",
     )
     .fetch_one(pool)
     .await?;

@@ -97,14 +97,47 @@ pub(crate) fn extract_client_ip(headers: &axum::http::HeaderMap) -> Option<Strin
         .map(|ip| ip.to_string())
 }
 
-/// Extract a country code from Cloudflare's `CF-IPCountry` header.
-pub(super) fn extract_country_code(headers: &axum::http::HeaderMap) -> Option<String> {
-    headers
-        .get("cf-ipcountry")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| value.len() == 2)
-        .map(str::to_uppercase)
+/// Where a request came from, as the transport-trust middleware established it. Recorded with
+/// sign-in activity; the country never decides anything.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Client {
+    ip: Option<String>,
+    country: Option<String>,
+}
+
+impl Client {
+    #[cfg(test)]
+    pub(crate) fn at(ip: &str) -> Self {
+        Self {
+            ip: Some(ip.to_owned()),
+            country: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_country(mut self, country: &str) -> Self {
+        self.country = Some(country.to_owned());
+        self
+    }
+
+    pub(crate) fn of(headers: &axum::http::HeaderMap) -> Self {
+        Self {
+            ip: extract_client_ip(headers),
+            country: headers
+                .get(super::operations::CLIENT_COUNTRY)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned),
+        }
+    }
+
+    pub(crate) fn ip(&self) -> Option<&str> {
+        self.ip.as_deref()
+    }
+
+    /// The two-character code the trusted proxy sent, if any.
+    pub(crate) fn country(&self) -> Option<&str> {
+        self.country.as_deref()
+    }
 }
 
 #[cfg(test)]
@@ -239,21 +272,5 @@ mod tests {
         headers.insert("x-real-ip", HeaderValue::from_static("2001:db8::1"));
 
         assert_eq!(extract_client_ip(&headers), None);
-    }
-
-    #[test]
-    fn extract_country_code_parses_cloudflare_header() {
-        let mut headers = HeaderMap::new();
-        headers.insert("cf-ipcountry", HeaderValue::from_static("es"));
-        assert_eq!(extract_country_code(&headers), Some("ES".to_string()));
-    }
-
-    #[test]
-    fn extract_country_code_none_when_missing_or_invalid() {
-        let mut headers = HeaderMap::new();
-        assert_eq!(extract_country_code(&headers), None);
-
-        headers.insert("cf-ipcountry", HeaderValue::from_static("UNKNOWN"));
-        assert_eq!(extract_country_code(&headers), None);
     }
 }

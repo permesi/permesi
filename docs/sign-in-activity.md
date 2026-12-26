@@ -1,6 +1,6 @@
 # Sign-in activity
 
-Permesi records who signed in, how, from which address and with what result. The records live in
+Permesi records who signed in, how, from which address and country, and with what result. The records live in
 `sign_in_activity` and are shown in the console.
 
 ## What is recorded
@@ -37,7 +37,7 @@ password attempt on an unknown, suspended or unverified account has no `user_id`
 same response, so the record does not reveal whether an account exists.
 
 An operator's address is not stored on the account they acted on. The address comes from the
-trusted proxy setting described in [authentication operations](authentication-operations.md#transport-trust).
+trusted proxy setting, and the country from a header that proxy sends; without one it stays empty. Both are described in [authentication operations](authentication-operations.md#transport-trust).
 
 ## Who can read it
 
@@ -47,7 +47,7 @@ trusted proxy setting described in [authentication operations](authentication-op
 | Platform operator | Admin → Sign-in Activity | `GET /v1/admin/activity` | Every record on the platform |
 | Organization owner or admin | Organization → Sign-in activity | `GET /v1/orgs/{org_slug}/activity` | Sign-ins to applications the organization owns: account, application, time and whether an existing session was reused |
 
-An organization never sees a person's other sign-ins, failed logins, sessions or IP addresses. It
+An organization never sees a person's other sign-ins, failed logins, sessions, IP addresses or countries. It
 sees the account ID, which its applications receive as `sub`. It sees the email address only while
 that person's approval of the application includes the `email` scope, their account and membership
 are active and the client is enabled. The approval counts even when the application holds no valid
@@ -68,7 +68,7 @@ Hourly counters that dropped to 0 are not shown. A password login in progress ap
 
 Unsuccessful attempts are counted per hour instead of stored one by one. For a known account there
 is one row per hour, method, outcome and address. All unknown accounts share 256 slots per hour,
-method and outcome. If a slot counts more than one address, it stores no address.
+method and outcome. If a slot counts more than one address, it stores no address, and the same goes for the country.
 
 ## When a record cannot be saved
 
@@ -83,7 +83,7 @@ method and outcome. If a slot counts more than one address, it stores no address
 
 ## Retention
 
-Records and their IP addresses are deleted 90 days after they were last updated. Change this with
+Records, with their IP addresses and countries, are deleted 90 days after they were last updated. Change this with
 `--activity-retention-days` / `PERMESI_ACTIVITY_RETENTION_DAYS` (30–365). Every replica checks once
 an hour, so deletion can be up to an hour late, or later if Permesi is not running. Backups keep
 their own copies for as long as the backups exist.

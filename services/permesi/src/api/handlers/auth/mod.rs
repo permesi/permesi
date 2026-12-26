@@ -63,7 +63,7 @@ pub use state::ResetWindow;
 pub use state::{AuthConfig, AuthState, OpaqueState};
 #[cfg(test)]
 pub(crate) use utils::generate_session_token;
-pub(crate) use utils::{extract_client_ip, hash_session_token};
+pub(crate) use utils::{Client, extract_client_ip, hash_session_token};
 
 #[cfg(test)]
 mod tests;

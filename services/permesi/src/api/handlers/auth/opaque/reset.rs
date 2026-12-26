@@ -10,7 +10,7 @@ use super::super::{
     registration::bounded,
     session::clear_session_cookie,
     state::OpaqueSuite,
-    utils::{extract_client_ip, hash_verification_token, normalize_email},
+    utils::{Client, extract_client_ip, hash_verification_token, normalize_email},
     zero_token::require_zero_token,
 };
 use crate::api::handlers::AdmissionVerifier;
@@ -256,15 +256,9 @@ pub(crate) async fn finish(
             .map_err(|_| StatusCode::BAD_REQUEST)?;
     let record = ServerRegistration::finish(upload).serialize();
     let clear = clear_session_cookie(auth.config()).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    if !storage::finish(
-        &pool,
-        &hash,
-        &record,
-        auth.config(),
-        extract_client_ip(&headers).as_deref(),
-    )
-    .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    if !storage::finish(&pool, &hash, &record, auth.config(), &Client::of(&headers))
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
     {
         return Err(StatusCode::BAD_REQUEST);
     }

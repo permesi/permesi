@@ -1,5 +1,6 @@
 //! Mailbox recovery transactions. Request reserves global capacity before resolving an identity.
 //! Finish serializes with other lifecycle writers by locking the user before its verifier.
+use crate::api::handlers::auth::Client;
 use crate::api::{
     email::{
         payload::Purpose,
@@ -78,7 +79,7 @@ pub(super) async fn finish(
     hash: &[u8],
     record: &[u8],
     config: &AuthConfig,
-    client_ip: Option<&str>,
+    client: &Client,
 ) -> Result<bool> {
     let timeout = config.registration().timeout_ms;
     bounded(timeout, async {
@@ -116,10 +117,10 @@ pub(super) async fn finish(
         {
             return Ok(false);
         }
-        let cancelled = rotate_password_and_clear_sessions_on(&mut tx, user, record, client_ip)
+        let cancelled = rotate_password_and_clear_sessions_on(&mut tx, user, record, client)
             .await?
             .context("reset identity unavailable")?;
-        activity::password_reset(&mut tx, user, client_ip).await;
+        activity::password_reset(&mut tx, user, client).await;
         tx.commit().await?;
         config.record_cancelled(Purpose::PasswordReset, cancelled);
         Ok(true)

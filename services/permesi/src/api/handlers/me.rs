@@ -20,7 +20,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::auth::{
-    AuthState, RateLimitAction, activity,
+    AuthState, Client, RateLimitAction, activity,
     authority_guard::{AuthorityGuard, Policy},
     extract_client_ip,
     mfa::{self, MfaState},
@@ -260,14 +260,7 @@ pub async fn revoke_session(
         return StatusCode::BAD_REQUEST.into_response();
     };
 
-    match delete_session(
-        &pool,
-        principal.user_id,
-        session_id,
-        extract_client_ip(&headers).as_deref(),
-    )
-    .await
-    {
+    match delete_session(&pool, principal.user_id, session_id, &Client::of(&headers)).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
         Err(err) => {
@@ -668,7 +661,7 @@ async fn delete_session(
     pool: &PgPool,
     user_id: Uuid,
     session_id: Uuid,
-    client_ip: Option<&str>,
+    client: &Client,
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let query = "DELETE FROM user_sessions WHERE id = $1 AND user_id = $2";
@@ -678,7 +671,7 @@ async fn delete_session(
         .execute(&mut *tx)
         .await?;
     let ended = result.rows_affected();
-    activity::sessions_ended(&mut tx, user_id, activity::Cause::User, ended, client_ip).await;
+    activity::sessions_ended(&mut tx, user_id, activity::Cause::User, ended, client).await;
     tx.commit().await?;
     Ok(ended > 0)
 }

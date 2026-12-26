@@ -151,6 +151,8 @@ fn email_metrics_arg() -> Arg {
 pub(crate) const DEFAULT_OPAQUE_EXCHANGE_TIMEOUT_MS: i64 = 1000;
 
 /// Default fair-share ceiling for each keyed subject in a pending authentication purpose.
+/// Cloudflare's name, as in Genesis. Any proxy that knows the country can set another one.
+pub(crate) const DEFAULT_CLIENT_COUNTRY_HEADER: &str = "cf-ipcountry";
 pub const DEFAULT_AUTH_SUBJECT_LIMIT: i64 = 16;
 pub const DEFAULT_AUTH_LOGIN_LIMIT: i64 = 10000;
 pub const DEFAULT_AUTH_REAUTH_LIMIT: i64 = 1000;
@@ -220,6 +222,20 @@ pub(crate) fn with_operations_args(mut command: clap::Command) -> clap::Command 
                 .action(clap::ArgAction::Append)
                 .value_parser(clap::value_parser!(sqlx::types::ipnetwork::IpNetwork))
                 .help("Explicit trusted proxy CIDRs; edge must overwrite X-Real-IP"),
+        )
+        .arg(
+            clap::Arg::new("auth-client-country-header")
+                .long("auth-client-country-header")
+                .env("PERMESI_COUNTRY_HEADER")
+                .default_value(DEFAULT_CLIENT_COUNTRY_HEADER)
+                .value_parser(|value: &str| {
+                    value
+                        .trim()
+                        .parse::<axum::http::HeaderName>()
+                        .map(|name| name.to_string())
+                        .map_err(|_| "not a valid HTTP header name")
+                })
+                .help("Header a trusted proxy sets to the client's two-character country code"),
         )
         .arg(
             clap::Arg::new("auth-trust-unix-proxy")

@@ -24,7 +24,7 @@ use webauthn_rs::prelude::{Passkey, RegisterPublicKeyCredential};
 use super::{
     AdmissionVerifier,
     auth::{
-        AuthState, RateLimitAction,
+        AuthState, Client, RateLimitAction,
         authority_guard::{AuthorityGuard, FACTOR_RECENT_AUTH_SECONDS},
         extract_client_ip, hash_session_token,
         principal::require_auth,
@@ -693,10 +693,10 @@ async fn enforce_rate_limits(
     auth_state: &AuthState,
     email: &str,
 ) -> Result<(), HandlerError> {
-    let client_ip = extract_client_ip(headers);
+    let client = Client::of(headers);
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_ip(client_ip.as_deref(), RateLimitAction::WebauthnEnrollment)
+        .check_ip(client.ip(), RateLimitAction::WebauthnEnrollment)
         .await
         .denial_status()
     {

@@ -15,8 +15,8 @@ use crate::{
             WebauthnAuthenticateFinishRequest, WebauthnAuthenticateStartResponse,
             WebauthnRegisterFinishRequest, WebauthnRegisterStartResponse,
         },
-        utils::extract_client_ip,
         utils::hash_session_token,
+        utils::{Client, extract_client_ip},
     },
     api::handlers::webauthn_payload_status,
     webauthn::{SecurityKeyRepo, SecurityKeyService, VerifiedKey},
@@ -178,7 +178,7 @@ pub async fn register_finish(
         Err(response) => return *response,
     };
 
-    let client_ip = extract_client_ip(&headers);
+    let client = Client::of(&headers);
 
     match webauthn_service
         .verify_registration(
@@ -212,7 +212,7 @@ pub async fn register_finish(
                 principal.user_id,
                 &key,
                 &label,
-                client_ip.as_deref(),
+                client.ip(),
             )
             .await
             .is_err()
@@ -220,10 +220,7 @@ pub async fn register_finish(
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
             match guard
-                .issue_full(
-                    &auth_state,
-                    Attempt::new(Method::SecurityKey, client_ip.as_deref()),
-                )
+                .issue_full(&auth_state, Attempt::new(Method::SecurityKey, &client))
                 .await
             {
                 Ok(cookie) => (
@@ -413,7 +410,7 @@ pub async fn authenticate_finish(
         .await;
     };
 
-    let client_ip = extract_client_ip(&headers);
+    let client = Client::of(&headers);
 
     match webauthn_service
         .auth_finish(
@@ -436,7 +433,7 @@ pub async fn authenticate_finish(
                 principal.user_id,
                 None,
                 "verify_failure",
-                client_ip.as_deref(),
+                client.ip(),
                 None,
             )
             .await;
@@ -478,8 +475,8 @@ async fn issue_verified_security_key(
         Ok(guard) => guard,
         Err(status) => return status.into_response(),
     };
-    let client_ip = extract_client_ip(headers);
-    let attempt = Attempt::new(Method::SecurityKey, client_ip.as_deref());
+    let client = Client::of(headers);
+    let attempt = Attempt::new(Method::SecurityKey, &client);
 
     let current = sqlx::query_as::<_, (Uuid, Vec<u8>)>(
         "SELECT user_id,public_key FROM security_keys WHERE credential_id=$1 FOR SHARE",

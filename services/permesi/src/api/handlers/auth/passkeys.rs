@@ -23,7 +23,7 @@ use crate::api::handlers::{
             insert_login_session_on, insert_mfa_bootstrap_session_on,
             insert_mfa_challenge_session_on,
         },
-        utils::extract_client_ip,
+        utils::Client,
         zero_token::{require_zero_token, zero_token_error_response},
     },
     webauthn_payload_status,
@@ -93,10 +93,10 @@ pub async fn passkey_login_start(
         return (StatusCode::BAD_REQUEST, "Missing payload".to_string()).into_response();
     };
 
-    let client_ip = extract_client_ip(&headers);
+    let client = Client::of(&headers);
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_ip(client_ip.as_deref(), RateLimitAction::PasskeyLogin)
+        .check_ip(client.ip(), RateLimitAction::PasskeyLogin)
         .await
         .denial_status()
     {
@@ -126,7 +126,7 @@ pub async fn passkey_login_start(
     );
 
     match passkey_service
-        .auth_begin_for_ip(&origin, client_ip.as_deref())
+        .auth_begin_for_ip(&origin, client.ip())
         .await
     {
         Ok((auth_id, challenge)) => (
@@ -186,10 +186,10 @@ pub async fn passkey_login_finish(
         }
     };
 
-    let client_ip = extract_client_ip(&headers);
+    let client = Client::of(&headers);
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_ip(client_ip.as_deref(), RateLimitAction::PasskeyLogin)
+        .check_ip(client.ip(), RateLimitAction::PasskeyLogin)
         .await
         .denial_status()
     {
@@ -240,32 +240,19 @@ pub async fn passkey_login_finish(
         Ok(verified) => verified,
         Err(response) => {
             if response.status() == StatusCode::UNAUTHORIZED {
-                record_refusal(&pool, &auth_state, attributed, client_ip.as_deref()).await;
+                record_refusal(&pool, &auth_state, attributed, &client).await;
             }
             return *response;
         }
     };
 
-    if let Err(response) = update_passkey_after_auth(
-        &mut guard,
-        user_id,
-        &auth_result,
-        &request_id,
-        client_ip.as_deref(),
-    )
-    .await
+    if let Err(response) =
+        update_passkey_after_auth(&mut guard, user_id, &auth_result, &request_id, &client).await
     {
         return *response;
     }
 
-    issue_session_for_user(
-        &auth_state,
-        user_id,
-        &request_id,
-        guard,
-        client_ip.as_deref(),
-    )
-    .await
+    issue_session_for_user(&auth_state, user_id, &request_id, guard, &client).await
 }
 
 /// One pending login ceremony and the limits it is verified under.
@@ -373,9 +360,9 @@ async fn record_refusal(
     pool: &PgPool,
     auth_state: &AuthState,
     user: Option<Uuid>,
-    client_ip: Option<&str>,
+    client: &Client,
 ) {
-    let attempt = Attempt::new(Method::Passkey, client_ip);
+    let attempt = Attempt::new(Method::Passkey, client);
     let recorded = async {
         let timeout = auth_state.config().opaque_exchange_timeout_ms();
         let mut tx = super::operations::begin(pool, timeout).await?;
@@ -442,7 +429,7 @@ async fn update_passkey_after_auth(
     user_id: Uuid,
     auth_result: &AuthenticationResult,
     request_id: &str,
-    client_ip: Option<&str>,
+    client: &Client,
 ) -> Result<(), HandlerError> {
     let credential_id = auth_result.cred_id().as_slice();
     let passkey_row = sqlx::query_as::<_, PasskeyCredential>(
@@ -478,7 +465,7 @@ async fn update_passkey_after_auth(
     // The audit FK locks the credential too: use this connection to avoid waiting
     // on our own FOR UPDATE lock through a second pool connection.
     sqlx::query("INSERT INTO passkey_audit_log (user_id,credential_id,action,ip_address) VALUES ($1,$2,'verify_success',$3::inet)")
-        .bind(user_id).bind(credential_id).bind(client_ip)
+        .bind(user_id).bind(credential_id).bind(client.ip())
         .execute(&mut *connection).await.map_err(|_| Box::new(login_storage_error()))?;
 
     info!(
@@ -496,9 +483,9 @@ async fn create_session_token(
     auth_state: &AuthState,
     user_id: Uuid,
     mfa_state: MfaState,
-    client_ip: Option<&str>,
+    client: &Client,
 ) -> Result<(String, i64), HandlerError> {
-    let attempt = Attempt::new(Method::Passkey, client_ip);
+    let attempt = Attempt::new(Method::Passkey, client);
     if !matches!(mfa_state, MfaState::Disabled) {
         activity::second_factor_required(connection, user_id, attempt)
             .await
@@ -512,14 +499,8 @@ async fn create_session_token(
                 .await
                 .map_err(|_| Box::new(login_storage_error()))?
                 .rows_affected();
-            activity::sessions_ended(
-                connection,
-                user_id,
-                activity::Cause::System,
-                ended,
-                client_ip,
-            )
-            .await;
+            activity::sessions_ended(connection, user_id, activity::Cause::System, ended, client)
+                .await;
             let ttl = auth_state.mfa().bootstrap_session_ttl_seconds();
             (
                 insert_mfa_bootstrap_session_on(connection, user_id, ttl).await,
@@ -556,7 +537,7 @@ async fn issue_session_for_user(
     user_id: Uuid,
     request_id: &str,
     mut guard: Transaction<'_, Postgres>,
-    client_ip: Option<&str>,
+    client: &Client,
 ) -> axum::response::Response {
     let mfa_state =
         match mfa::resolve_login_mfa_state_on(&mut guard, user_id, auth_state.mfa()).await {
@@ -572,7 +553,7 @@ async fn issue_session_for_user(
         };
 
     let (token, ttl_seconds) =
-        match create_session_token(&mut guard, auth_state, user_id, mfa_state, client_ip).await {
+        match create_session_token(&mut guard, auth_state, user_id, mfa_state, client).await {
             Ok(result) => result,
             Err(response) => return *response,
         };

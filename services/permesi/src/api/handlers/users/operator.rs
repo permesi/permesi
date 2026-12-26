@@ -9,6 +9,7 @@
 //! sessions/proofs on a designation change. Admin elevations bind to a revision that
 //! changes on each transition, preventing old elevations from reviving after recovery.
 
+use crate::api::handlers::auth::Client;
 use std::sync::Arc;
 
 use axum::{
@@ -445,8 +446,14 @@ async fn retire_sessions(connection: &mut PgConnection, user: Uuid) -> Result<()
             .await?
             .rows_affected();
         if query.starts_with("DELETE FROM user_sessions ") {
-            activity::sessions_ended(connection, user, activity::Cause::Operator, ended, None)
-                .await;
+            activity::sessions_ended(
+                connection,
+                user,
+                activity::Cause::Operator,
+                ended,
+                &Client::default(),
+            )
+            .await;
         }
     }
     Ok(())

@@ -40,7 +40,7 @@ use super::{
         AdminBootstrapRequest, AdminBootstrapResponse, AdminElevateRequest, AdminElevateResponse,
         AdminInfraResponse, AdminStatusResponse, DatabaseStats, PlatformStats,
     },
-    utils::{extract_client_ip, extract_country_code, hash_session_token},
+    utils::{Client, hash_session_token},
 };
 use crate::openbao::step_up::{LookupSelfError, StepUpClient};
 use openbao_client::OpenBaoTransport;
@@ -370,15 +370,10 @@ pub async fn admin_bootstrap(
             .into_response();
     }
 
-    let client_ip = extract_client_ip(&headers);
-    let country_code = extract_country_code(&headers);
+    let client = Client::of(&headers);
     let attempt_id = match admin_state
         .rate_limiter()
-        .register_attempt(
-            principal.user_id,
-            client_ip.as_deref(),
-            country_code.as_deref(),
-        )
+        .register_attempt(principal.user_id, client.ip(), client.country())
         .await
     {
         Ok(id) => id,
@@ -463,15 +458,10 @@ pub async fn admin_elevate(
         }
     }
 
-    let client_ip = extract_client_ip(&headers);
-    let country_code = extract_country_code(&headers);
+    let client = Client::of(&headers);
     let attempt_id = match admin_state
         .rate_limiter()
-        .register_attempt(
-            principal.user_id,
-            client_ip.as_deref(),
-            country_code.as_deref(),
-        )
+        .register_attempt(principal.user_id, client.ip(), client.country())
         .await
     {
         Ok(id) => id,

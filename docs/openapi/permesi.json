@@ -11028,6 +11028,13 @@
             "format": "int32",
             "description": "Attempts counted together, which is 1 except for unsuccessful logins."
           },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Two-character country code as the edge reported it. Absent when the address is."
+          },
           "created_at": {
             "type": "string"
           },
