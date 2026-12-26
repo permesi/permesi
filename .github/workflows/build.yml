@@ -128,7 +128,12 @@ jobs:
             client_id="$(bash scripts/frontend-client-id PERMESI_CLIENT_ID)"
           else
             domain="permesi.dev"
-            client_id="$(bash scripts/frontend-client-id PERMESI_CLIENT_ID_DEV)"
+            if [[ "${GITHUB_REF}" == "refs/heads/develop" ]]; then
+              client_id="$(bash scripts/frontend-client-id PERMESI_CLIENT_ID_DEV)"
+            else
+              # Test builds: only disposable databases know this ID, so sign-in needs config.js.
+              client_id="00000000-0000-0000-0000-000000000000"
+            fi
           fi
           # The Permesi host is also the OIDC issuer and the OPAQUE server identity.
           api_base="${PERMESI_API_BASE_URL:-https://auth.${domain}}"

@@ -64,9 +64,14 @@ class FrontendClientIdTests(unittest.TestCase):
 
     def test_each_branch_builds_with_the_id_of_its_environment(self):
         self.accepted("build.yml", PROD, "permesi.com", ref="refs/heads/main")
-        for branch in ("develop", "sandbox", "feature"):
-            with self.subTest(branch=branch):
-                self.accepted("build.yml", DEV, "permesi.dev", ref=f"refs/heads/{branch}")
+        self.accepted("build.yml", DEV, "permesi.dev", ref="refs/heads/develop")
+
+    def test_other_branches_use_the_test_id_and_need_no_variables(self):
+        for branch in ("sandbox", "feature", "main-fix", "develop2"):
+            for ids in ({}, {"prod": "", "dev": ""}):
+                with self.subTest(branch=branch, ids=ids):
+                    ref = f"refs/heads/{branch}"
+                    self.accepted("build.yml", ZERO, "permesi.dev", ref=ref, **ids)
 
     def test_a_missing_id_never_falls_back_to_the_other_environment(self):
         self.refused("build.yml", ENV_STEP, ref="refs/heads/main", prod="")

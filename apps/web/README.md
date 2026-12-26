@@ -395,7 +395,7 @@ other scripts that a host injects into the page are therefore blocked.
 - Token host: `PERMESI_TOKEN_BASE_URL=https://genesis.permesi.com`.
 - Client ID: `PERMESI_CLIENT_ID=<uuid>` (required to mint `/token`).
 - These values are compile-time (`option_env!`). Set them before `trunk build`.
-- `PERMESI_CLIENT_ID` is public (embedded in the WASM). Store it as a GitHub Actions **Variable**, not a Secret. Each environment has its own ID, registered only in its own Genesis: `PERMESI_CLIENT_ID` for `permesi.com` (`main` and releases) and `PERMESI_CLIENT_ID_DEV` for `permesi.dev` (all other branches). CI refuses to build without a valid one.
+- `PERMESI_CLIENT_ID` is public (embedded in the WASM). Store it as a GitHub Actions **Variable**, not a Secret. Each environment has its own ID, registered only in its own Genesis: `PERMESI_CLIENT_ID` for `permesi.com` (`main` and releases) and `PERMESI_CLIENT_ID_DEV` for `permesi.dev` (`develop`). CI refuses to build these without a valid one; other branches use the all-zeros test ID.
 - CI defaults: production releases and ordinary `main` builds use `https://genesis.permesi.com`; other CI refs use `https://genesis.permesi.dev`. The GitHub Actions variable `PERMESI_TOKEN_BASE_URL`, if set, overrides both defaults.
 
 ## Styling

@@ -204,9 +204,11 @@ Other CI refs use development settings. The `sandbox` preview is published at
 2. Check the existing GitHub Actions variables before building. Each environment
    has its own public Genesis client ID, registered only in that environment's
    Genesis: `PERMESI_CLIENT_ID` for production (`main` builds and every release)
-   and `PERMESI_CLIENT_ID_DEV` for development (all other branches). A build fails
-   if its ID is missing, not a UUID or all zeros, and a release also fails if both
-   variables hold the same ID. Leave `PERMESI_API_BASE_URL`, `PERMESI_TOKEN_BASE_URL`, and
+   and `PERMESI_CLIENT_ID_DEV` for development (`develop`). Those builds fail if
+   the ID is missing, not a UUID or all zeros, and a release also fails if both
+   variables hold the same ID. All other branches, `sandbox` included, are test
+   builds with the all-zeros ID: no deployed Genesis knows it, so nobody can sign
+   in on their preview. Leave `PERMESI_API_BASE_URL`, `PERMESI_TOKEN_BASE_URL`, and
    `PERMESI_OPAQUE_SERVER_ID` unset to use the workflow defaults. If set, these
    overrides apply to both environments. The frontend's OPAQUE server ID must
    match the backend's configured identity; don't change a live backend's
