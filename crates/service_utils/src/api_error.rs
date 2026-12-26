@@ -33,7 +33,7 @@ use axum::{
     Json, Router,
     body::to_bytes,
     extract::Request,
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
@@ -181,6 +181,16 @@ where
         .fallback(route_not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(middleware::from_fn(normalize_errors))
+        .layer(middleware::map_response(forbid_sniffing))
+}
+
+/// Keeps browsers from guessing another type for an answer, which may echo user input.
+async fn forbid_sniffing(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
 }
 
 /// Rewrite non-JSON error responses into the envelope, keeping status and headers.
@@ -408,6 +418,19 @@ mod tests {
         assert!(responses["400"]["content"].get("text/plain").is_none());
         assert!(responses["200"].get("content").is_none());
         assert!(document["components"]["schemas"]["ErrorBody"].is_object());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn no_answer_may_be_sniffed() -> Result<()> {
+        for path in ["/plain", "/report", "/no-such-route"] {
+            let response = call(get_request(path)?).await?;
+            assert_eq!(
+                response.headers().get(header::X_CONTENT_TYPE_OPTIONS),
+                Some(&HeaderValue::from_static("nosniff")),
+                "{path}"
+            );
+        }
         Ok(())
     }
 

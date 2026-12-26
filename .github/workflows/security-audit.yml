@@ -10,6 +10,7 @@ on:
     paths:
       - '**/Cargo.toml'
       - Cargo.lock
+      - deny.toml
       - .github/workflows/security-audit.yml
   push:
     branches:
@@ -19,6 +20,7 @@ on:
     paths:
       - '**/Cargo.toml'
       - Cargo.lock
+      - deny.toml
       - .github/workflows/security-audit.yml
 
 permissions:
@@ -48,3 +50,12 @@ jobs:
 
       - name: Audit locked dependencies
         run: cargo audit --deny unsound --deny yanked
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: cargo-deny@0.20.2
+          fallback: none
+
+      - name: Check dependency sources and licenses
+        run: cargo deny --locked check bans licenses sources

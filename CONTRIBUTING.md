@@ -142,7 +142,8 @@ tested, and the workflow changes nothing in the repository:
    it in the signed commit. An empty or absent `Unreleased` section gets a
    short entry for the version and OpenAPI update. Push the bump commit to
    `sandbox` and wait for CI on that exact commit.
-2. Verify that `cargo audit --deny unsound --deny yanked` passes.
+2. Verify that `cargo audit --deny unsound --deny yanked` and
+   `cargo deny --locked check bans licenses sources` pass.
 3. Merge `sandbox` into `develop` as a fast-forward and push. `CI OK` is a check
    on the commit, so the CI run that passed on `sandbox` already counts for the
    release guard once `develop` points at the same commit.

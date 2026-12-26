@@ -35,6 +35,7 @@ use super::super::{activity, state::OpaqueSuite};
 const KEY_LABEL: &[u8] = b"permesi/opaque-exchange/encryption-key/v2";
 const SIGNUP_BINDING_LABEL: &[u8] = b"permesi/signup-binding/mac-key/v1";
 const KNOWN_BROWSER_LABEL: &[u8] = b"permesi/known-browser/mac-key/v1";
+const PASSWORD_MARK_LABEL: &[u8] = b"permesi/known-browser/password-mark/v1";
 
 /// Server-derived normalized account and dispatch-validated admission/deadline policy.
 pub(in crate::api::handlers::auth) struct Admission<'a> {
@@ -210,6 +211,14 @@ impl OpaqueState {
             .finalize()
             .into_bytes()
             .into())
+    }
+
+    /// Changes whenever the password does, without telling anything about it or the record.
+    pub(in crate::api::handlers::auth) fn password_mark(&self, record: &[u8]) -> Result<[u8; 16]> {
+        let mut mac = self.cookie_mac(PASSWORD_MARK_LABEL)?;
+        mac.update(record);
+        let tag: [u8; 32] = mac.finalize().into_bytes().into();
+        tag.first_chunk().copied().context("mark length")
     }
 
     /// Whether this server issued `tag`, compared in constant time. It says only that the

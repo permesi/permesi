@@ -6,23 +6,29 @@
 //!
 //! Flow Overview:
 //! 1) Whenever a full session is issued, after any second factor, the browser also gets a
-//!    cookie with a random ID and an expiry, authenticated together with the account's email.
-//!    It holds one such token for each of the last few accounts used in that browser.
-//! 2) A password start checks the cookie before any lookup. A token for the submitted email
-//!    selects the browser's own budget. Anything else (absent, expired, forged, or for another
-//!    account) silently takes the ordinary path, so the answer reveals nothing about either.
+//!    cookie with a random ID, an expiry and a mark of the current password, authenticated
+//!    together with the account's email. It holds one such token for each of the last few
+//!    accounts used in that browser.
+//! 2) A password start checks the cookie. A genuine, live token for the submitted email, made
+//!    under the current password, selects the browser's own budget. Anything else (absent,
+//!    expired, forged, outdated, or for another account) silently takes the ordinary path. The
+//!    database is asked only about a genuine token, so neither answer nor timing tells anybody
+//!    else whether an account exists.
 //! 3) The next sign-in renews the expiry and keeps the ID, and logout leaves the cookie alone.
+//!    Changing the password ends every token made before; only the browser that made the change
+//!    gets a new one. A reset proves the mailbox only and gives none.
 //!
 //! The cookie is no credential: it signs nobody in and skips neither password nor second
 //! factor. A stolen one buys a thief the few guesses per window that a new network gives anyway.
-//! Nothing is stored for it, so all known browsers of an account share a second total: somebody
-//! who once had the password could otherwise collect cookies and multiply their guesses.
+//! Tokens are not stored, so all known browsers of an account share a second total: somebody
+//! who has the password could otherwise collect cookies and multiply their guesses. A browser
+//! whose own budget is used up falls back to the ordinary one, so knowing it never hurts.
 
 use super::{rate_limit::client_subject, state::AuthState, utils::Client};
 use anyhow::{Context, Result};
 use axum::http::{HeaderMap, HeaderValue, header::COOKIE};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 const COOKIE_NAME: &str = "permesi_known";
@@ -30,37 +36,61 @@ const HOST_COOKIE_NAME: &str = "__Host-permesi_known";
 /// Accounts one browser is remembered for; the oldest is forgotten first.
 const MAX_ACCOUNTS: usize = 5;
 const ID_BYTES: usize = 16;
-/// Random ID, expiry in Unix seconds, and the tag over both and the email.
-const TOKEN_BYTES: usize = ID_BYTES + 8 + 32;
+const EXPIRY_END: usize = ID_BYTES + 8;
+const SIGNED_BYTES: usize = EXPIRY_END + 16;
+/// Random ID, expiry in Unix seconds, mark of the password, and the tag over these and the email.
+const TOKEN_BYTES: usize = SIGNED_BYTES + 32;
 
-/// Whose budget a password attempt on an account counts against. Subjects contain a space and
-/// an email never does, so no chosen email can name another client's budget.
-pub(crate) struct Guesser {
+/// What a password attempt on an account counts against. Subjects contain a space and an email
+/// never does, so no chosen email can name another client's budget.
+pub(crate) struct Budget {
     /// This client's own share, also used to count its unfinished sign-ins.
     pub(super) share: String,
     /// Everybody who has to share a total with this client.
     pub(super) total: String,
 }
 
-/// Decides the budget from the verified address and the cookie alone, without a lookup.
-pub(crate) fn guesser(auth: &AuthState, email: &str, client: &Client) -> Guesser {
-    let known = client
-        .known_browser()
-        .and_then(|cookie| tokens(cookie).find_map(|token| recognize(auth, email, &token)));
-    match known {
-        Some(id) => Guesser {
-            share: format!("browser:{} {email}", URL_SAFE_NO_PAD.encode(id)),
-            total: format!("browsers {email}"),
-        },
-        None => Guesser {
-            share: format!("{} {email}", client_subject(client.ip())),
-            total: email.to_owned(),
-        },
+/// The budgets this client may use for `email`, the best one first. A storage failure while
+/// checking the cookie only costs the caller the extra budget.
+pub(crate) async fn budgets(
+    pool: &PgPool,
+    auth: &AuthState,
+    email: &str,
+    client: &Client,
+) -> Vec<Budget> {
+    let ordinary = Budget {
+        share: format!("{} {email}", client_subject(client.ip())),
+        total: email.to_owned(),
+    };
+    let Some(token) = genuine(auth, email, client) else {
+        return vec![ordinary];
+    };
+    let record: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT opaque_registration_record FROM users WHERE email=$1")
+            .bind(email)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+    let current = record.is_some_and(|record| {
+        auth.opaque()
+            .password_mark(&record)
+            .is_ok_and(|mark| token.get(EXPIRY_END..SIGNED_BYTES) == Some(mark.as_slice()))
+    });
+    if !current {
+        return vec![ordinary];
     }
+    let id = URL_SAFE_NO_PAD.encode(token.get(..ID_BYTES).unwrap_or_default());
+    let own = Budget {
+        share: format!("browser:{id} {email}"),
+        total: format!("browsers {email}"),
+    };
+    vec![own, ordinary]
 }
 
 /// Builds the cookie that remembers this browser for `user`. Call only where a full session is
-/// issued, on its transaction, so a half-finished sign-in is never remembered. Send it after
+/// issued or its password is changed, on that transaction, so a half-finished sign-in is never
+/// remembered. Send it after
 /// the session cookie: simple clients read only the first one.
 pub(super) async fn remember(
     connection: &mut PgConnection,
@@ -68,38 +98,36 @@ pub(super) async fn remember(
     client: &Client,
     user: Uuid,
 ) -> Result<HeaderValue> {
-    let email: String = sqlx::query_scalar("SELECT email::text FROM users WHERE id=$1")
-        .bind(user)
-        .fetch_one(connection)
-        .await?;
-    cookie(auth, client, &email)
+    let (email, record): (String, Vec<u8>) =
+        sqlx::query_as("SELECT email::text,opaque_registration_record FROM users WHERE id=$1")
+            .bind(user)
+            .fetch_one(connection)
+            .await?;
+    cookie(auth, client, &email, &record)
 }
 
-fn cookie(auth: &AuthState, client: &Client, email: &str) -> Result<HeaderValue> {
+fn cookie(auth: &AuthState, client: &Client, email: &str, record: &[u8]) -> Result<HeaderValue> {
     let config = auth.config();
     let ttl = config.known_browser_ttl_seconds();
-    let mut id = None;
+    let mark = auth.opaque().password_mark(record)?;
+    let mut id = [0u8; ID_BYTES];
+    getrandom::fill(&mut id).map_err(|_| anyhow::anyhow!("no randomness"))?;
     let mut kept = Vec::new();
     for token in client.known_browser().into_iter().flat_map(tokens) {
-        // Keeping the ID keeps the budget: signing in again never hands out a fresh one.
-        match recognize(auth, email, &token) {
-            Some(known) => id = Some(known),
-            None if live(&token) => kept.push(token),
-            None => {}
+        if !is_genuine(auth, email, &token) {
+            if live(&token) {
+                kept.push(token);
+            }
+        } else if token.get(EXPIRY_END..SIGNED_BYTES) == Some(mark.as_slice()) {
+            // Keeping the ID keeps the budget: signing in again never hands out a fresh one.
+            id.copy_from_slice(token.get(..ID_BYTES).context("token length")?);
         }
     }
-    let id = if let Some(id) = id {
-        id
-    } else {
-        let mut fresh = [0u8; ID_BYTES];
-        getrandom::fill(&mut fresh).map_err(|_| anyhow::anyhow!("no randomness"))?;
-        fresh
-    };
     let expires = jiff::Timestamp::now()
         .as_second()
         .checked_add(ttl)
         .context("known browser lifetime overflow")?;
-    let mut token = [id.as_slice(), &expires.to_be_bytes()].concat();
+    let mut token = [id.as_slice(), &expires.to_be_bytes(), &mark].concat();
     token.extend(auth.opaque().known_browser_tag(&token, email)?);
     kept.push(token);
     let first = kept.len().saturating_sub(MAX_ACCOUNTS);
@@ -146,19 +174,23 @@ fn tokens(cookie: &str) -> impl Iterator<Item = Vec<u8>> {
 
 fn live(token: &[u8]) -> bool {
     token
-        .get(ID_BYTES..ID_BYTES + 8)
+        .get(ID_BYTES..EXPIRY_END)
         .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
         .is_some_and(|bytes| i64::from_be_bytes(bytes) > jiff::Timestamp::now().as_second())
 }
 
-/// The browser's ID if this server issued the token for exactly this email and it is still
-/// live. Compared in constant time.
-fn recognize(auth: &AuthState, email: &str, token: &[u8]) -> Option<[u8; ID_BYTES]> {
-    let (signed, tag) = token.split_at_checked(ID_BYTES + 8)?;
-    let genuine = auth.opaque().is_known_browser_tag(signed, email, tag);
-    (genuine && live(token))
-        .then(|| signed.get(..ID_BYTES)?.try_into().ok())
-        .flatten()
+/// The live token this server issued for exactly this email, if the browser holds one. Whether
+/// the password has changed since is a separate question for the database.
+fn genuine(auth: &AuthState, email: &str, client: &Client) -> Option<Vec<u8>> {
+    tokens(client.known_browser()?).find(|token| is_genuine(auth, email, token))
+}
+
+/// Compared in constant time.
+fn is_genuine(auth: &AuthState, email: &str, token: &[u8]) -> bool {
+    token
+        .split_at_checked(SIGNED_BYTES)
+        .is_some_and(|(signed, tag)| auth.opaque().is_known_browser_tag(signed, email, tag))
+        && live(token)
 }
 
 #[cfg(test)]
@@ -166,84 +198,70 @@ mod tests {
     use super::*;
     use crate::api::handlers::auth::tests::auth_state;
 
+    const RECORD: &[u8] = b"registration record";
+
     fn returning(value: &HeaderValue) -> Result<Client> {
         let pair = value.to_str()?.split(';').next().context("pair")?;
         let mut headers = HeaderMap::new();
         headers.insert(COOKIE, format!("theme=dark; {pair}").parse()?);
-        headers.insert("x-permesi-client-ip", "203.0.113.9".parse()?);
         Ok(Client::of(&headers))
     }
 
-    fn share(auth: &AuthState, email: &str, client: &Client) -> String {
-        guesser(auth, email, client).share
+    fn id(auth: &AuthState, email: &str, client: &Client) -> Option<Vec<u8>> {
+        genuine(auth, email, client).map(|token| token.into_iter().take(ID_BYTES).collect())
     }
 
     #[test]
-    fn a_known_browser_has_its_own_budget_only_for_its_own_accounts() -> Result<()> {
+    fn a_browser_is_known_only_for_its_own_accounts_and_keeps_its_id() -> Result<()> {
         let auth = auth_state();
-        let network = "203.0.113.9/32 b@x.test";
-        let first = returning(&cookie(&auth, &Client::default(), "a@x.test")?)?;
-        assert!(share(&auth, "a@x.test", &first).starts_with("browser:"));
-        let stranger = Client::at("203.0.113.9");
-        assert_eq!(
-            share(&auth, "b@x.test", &first),
-            share(&auth, "b@x.test", &stranger)
-        );
-        assert_ne!(network, share(&auth, "a@x.test", &first));
-        assert_eq!(guesser(&auth, "b@x.test", &first).total, "b@x.test");
-        assert_eq!(
-            guesser(&auth, "a@x.test", &first).total,
-            "browsers a@x.test"
-        );
-
+        let (a, b) = ("a@x.test", "b@x.test");
+        let first = returning(&cookie(&auth, &Client::default(), a, RECORD)?)?;
+        assert!(id(&auth, a, &first).is_some());
+        assert_eq!(id(&auth, b, &first), None);
         // A second account in the same browser keeps the first one, and signing in again
         // keeps the budget instead of handing out a new one.
-        let both = returning(&cookie(&auth, &first, "b@x.test")?)?;
-        let again = returning(&cookie(&auth, &both, "a@x.test")?)?;
-        assert_eq!(
-            share(&auth, "a@x.test", &first),
-            share(&auth, "a@x.test", &again)
-        );
-        assert!(share(&auth, "b@x.test", &again).starts_with("browser:"));
-        // Another browser of the same account has another budget under the same total.
-        let other = returning(&cookie(&auth, &Client::default(), "a@x.test")?)?;
-        assert_ne!(
-            share(&auth, "a@x.test", &first),
-            share(&auth, "a@x.test", &other)
-        );
+        let both = returning(&cookie(&auth, &first, b, RECORD)?)?;
+        let again = returning(&cookie(&auth, &both, a, RECORD)?)?;
+        assert_eq!(id(&auth, a, &first), id(&auth, a, &again));
+        assert_eq!(id(&auth, b, &both), id(&auth, b, &again));
+        // Another browser has another budget, and so has this one after a password change.
+        let other = returning(&cookie(&auth, &Client::default(), a, RECORD)?)?;
+        assert_ne!(id(&auth, a, &first), id(&auth, a, &other));
+        let changed = returning(&cookie(&auth, &again, a, b"new record")?)?;
+        assert_ne!(id(&auth, a, &again), id(&auth, a, &changed));
+        assert!(id(&auth, a, &changed).is_some());
         Ok(())
     }
 
     #[test]
-    fn forged_expired_and_malformed_cookies_count_as_a_stranger() -> Result<()> {
+    fn forged_expired_and_malformed_cookies_are_ignored() -> Result<()> {
         let auth = auth_state();
         let email = "a@x.test";
-        let stranger = share(&auth, email, &Client::at("203.0.113.9"));
-        let expired = {
-            let past = jiff::Timestamp::now().as_second() - 1;
-            let mut token = [[7u8; ID_BYTES].as_slice(), &past.to_be_bytes()].concat();
+        let issue = |expires: i64| -> Result<Vec<u8>> {
+            let mark = [9u8; SIGNED_BYTES - EXPIRY_END];
+            let mut token = [[7u8; ID_BYTES].as_slice(), &expires.to_be_bytes(), &mark].concat();
             token.extend(auth.opaque().known_browser_tag(&token, email)?);
-            token
+            Ok(token)
         };
-        // The same token with a later expiry, but the old tag.
-        let mut extended = expired.clone();
-        if let Some(byte) = extended.get_mut(ID_BYTES + 4) {
-            *byte = 0xff;
+        let now = jiff::Timestamp::now().as_second();
+        let known = |token: &[u8]| -> Result<bool> {
+            let value = format!("{HOST_COOKIE_NAME}={}", URL_SAFE_NO_PAD.encode(token));
+            Ok(genuine(&auth, email, &returning(&value.parse()?)?).is_some())
+        };
+        let valid = issue(now + 60)?;
+        assert!(known(&valid)?);
+        assert!(!known(&issue(now - 1)?)?);
+        // No byte of ID, expiry, password mark or tag can be changed.
+        for index in 0..valid.len() {
+            let mut forged = valid.clone();
+            if let Some(byte) = forged.get_mut(index) {
+                *byte ^= 1;
+            }
+            assert!(!known(&forged)?, "byte {index}");
         }
-        for value in [
-            URL_SAFE_NO_PAD.encode(&expired),
-            URL_SAFE_NO_PAD.encode(&extended),
-            URL_SAFE_NO_PAD.encode([0u8; TOKEN_BYTES]),
-            "A".repeat(4096),
-            ".....".to_owned(),
-            String::new(),
-        ] {
+        for value in ["A".repeat(4096), ".....".to_owned(), String::new()] {
             let header = HeaderValue::from_str(&format!("{HOST_COOKIE_NAME}={value}"))?;
-            assert_eq!(
-                share(&auth, email, &returning(&header)?),
-                stranger,
-                "{value}"
-            );
+            assert!(genuine(&auth, email, &returning(&header)?).is_none());
         }
         Ok(())
     }
@@ -254,17 +272,18 @@ mod tests {
         let mut client = Client::default();
         let mut text = String::new();
         for index in 0..7 {
-            let header = cookie(&auth, &client, &format!("user{index}@x.test"))?;
+            let header = cookie(&auth, &client, &format!("user{index}@x.test"), RECORD)?;
             header.to_str()?.clone_into(&mut text);
             client = returning(&header)?;
         }
         assert!(text.starts_with("__Host-permesi_known="));
         assert!(text.contains("; HttpOnly; SameSite=Lax; ") && text.ends_with("; Secure"));
-        assert!(!share(&auth, "user1@x.test", &client).starts_with("browser:"));
+        assert!(genuine(&auth, "user1@x.test", &client).is_none());
         for index in 2..7 {
-            assert!(share(&auth, &format!("user{index}@x.test"), &client).starts_with("browser:"));
+            assert!(genuine(&auth, &format!("user{index}@x.test"), &client).is_some());
         }
-        assert!(!format!("{client:?}").contains(text.split(['=', ';']).nth(1).context("value")?));
+        let value = text.split(['=', ';']).nth(1).context("value")?;
+        assert!(!format!("{client:?}").contains(value));
         Ok(())
     }
 }

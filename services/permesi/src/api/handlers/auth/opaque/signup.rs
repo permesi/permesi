@@ -10,7 +10,7 @@
 //! `signup_binding`). The mailed link activates the account only together with that
 //! cookie, so a link cannot turn on a password someone else registered for the address.
 
-use super::super::known_browser::guesser;
+use super::super::known_browser::budgets;
 use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
@@ -57,6 +57,7 @@ use tracing::error;
 )]
 pub async fn opaque_signup_start(
     headers: HeaderMap,
+    pool: State<PgPool>,
     auth_state: State<Arc<AuthState>>,
     admission: State<Arc<AdmissionVerifier>>,
     payload: Option<Json<OpaqueSignupStartRequest>>,
@@ -108,11 +109,11 @@ pub async fn opaque_signup_start(
     // each evaluation is worth one password guess against an existing account.
     // Charge it to that account's login budget; the signup budget alone would
     // hand out extra guesses.
-    if let Some(status) = auth_state
+    let budgets = budgets(&pool, &auth_state, &email, &client).await;
+    if let Err(status) = auth_state
         .rate_limiter()
-        .check_password_guess(&guesser(&auth_state, &email, &client))
+        .admit_password_guess(budgets)
         .await
-        .denial_status()
     {
         return (status, "Rate limited".to_string()).into_response();
     }
@@ -310,8 +311,10 @@ mod tests {
 
     #[tokio::test]
     async fn opaque_signup_start_missing_payload() -> Result<()> {
+        let pool = PgPoolOptions::new().connect_lazy("postgres://postgres@localhost/postgres")?;
         let response = opaque_signup_start(
             HeaderMap::new(),
+            State(pool),
             State(auth_state()),
             State(admission_verifier()?),
             None,

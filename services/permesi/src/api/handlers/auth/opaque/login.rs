@@ -7,7 +7,7 @@
 //! selecting a full, bootstrap or challenge session. Browser email fields cannot
 //! replace the bound identity, and storage failures never issue a successful response.
 
-use super::super::known_browser::{guesser, remember};
+use super::super::known_browser::{budgets, remember};
 use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
@@ -99,14 +99,15 @@ pub async fn opaque_login_start(
         let (status, message) = zero_token_error_response(&err);
         return (status, message).into_response();
     }
-    if let Some(status) = auth_state
+    let budgets = budgets(&pool, &auth_state, &email, &client).await;
+    let share = match auth_state
         .rate_limiter()
-        .check_password_guess(&guesser(&auth_state, &email, &client))
+        .admit_password_guess(budgets)
         .await
-        .denial_status()
     {
-        return (status, "Rate limited".to_string()).into_response();
-    }
+        Ok(share) => share,
+        Err(status) => return (status, "Rate limited".to_string()).into_response(),
+    };
 
     // Decode the OPAQUE credential request before touching stored credentials.
     let credential_bytes = match decode_base64_field(&request.credential_request) {
@@ -124,25 +125,31 @@ pub async fn opaque_login_start(
     };
 
     // Build a response even for unknown users to keep the flow indistinguishable.
-    let response =
-        match build_login_start_response(&pool, &auth_state, &email, credential_request, &client)
-            .await
-        {
-            Ok(response) => response,
-            Err((status, message)) => return super::super::operations::failure(status, message),
-        };
+    let response = match build_login_start_response(
+        &pool,
+        &auth_state,
+        &email,
+        credential_request,
+        (&client, &share),
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err((status, message)) => return super::super::operations::failure(status, message),
+    };
 
     (StatusCode::OK, Json(response)).into_response()
 }
 
 /// Hide absent/inactive accounts behind a dummy transcript and persist only sealed server state.
 /// The server-derived identity and credential revision determine all later session authority.
+/// `share` is the budget that paid for the attempt; unfinished sign-ins are counted under it.
 async fn build_login_start_response(
     pool: &PgPool,
     auth_state: &AuthState,
     email: &str,
     credential_request: CredentialRequest<OpaqueSuite>,
-    client: &Client,
+    (client, share): (&Client, &str),
 ) -> Result<OpaqueLoginStartResponse, (StatusCode, String)> {
     let login_record = match lookup_login_record(pool, email).await {
         Ok(record) => record,
@@ -207,7 +214,7 @@ async fn build_login_start_response(
             identity,
             ExchangePurpose::Login,
             super::exchange::Admission {
-                subject: &guesser(auth_state, email, client).share,
+                subject: share,
                 policy: auth_state.config().operations(),
                 timeout_ms: auth_state.config().opaque_exchange_timeout_ms(),
                 client,

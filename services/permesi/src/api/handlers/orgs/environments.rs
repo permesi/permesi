@@ -17,7 +17,7 @@ use tracing::error;
 use super::super::auth::principal::require_auth;
 use super::{
     ENV_SLUG_MAX, ENV_SLUG_MIN, INVALID_NAME, access, name_is_valid,
-    slug::normalize_slug,
+    slug::requested_slug,
     storage::{
         insert_environment,
         pages::{ENVIRONMENTS, Selector},
@@ -73,7 +73,7 @@ pub async fn create_environment(
                 return (StatusCode::BAD_REQUEST, INVALID_NAME).into_response();
             }
 
-            let Some(slug) = normalize_slug(&payload.slug, ENV_SLUG_MIN, ENV_SLUG_MAX) else {
+            let Some(slug) = requested_slug(&payload.slug, ENV_SLUG_MIN, ENV_SLUG_MAX) else {
                 return (StatusCode::BAD_REQUEST, "Invalid environment slug.").into_response();
             };
 

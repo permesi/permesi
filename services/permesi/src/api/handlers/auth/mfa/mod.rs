@@ -699,13 +699,17 @@ pub async fn mfa_recovery(
         }
     };
 
-    let matched_hash = match recovery::find_matching_hash(&request.code, &hashes, pepper).await {
-        Ok(hash) => hash,
-        Err(err) => {
-            warn!(user_id = %principal.user_id, "MFA recovery attempt failed: {err}");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
+    let Ok(place) = recovery::hashing_place().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let matched_hash =
+        match recovery::find_matching_hash(&request.code, &hashes, pepper, place).await {
+            Ok(hash) => hash,
+            Err(err) => {
+                warn!(user_id = %principal.user_id, "MFA recovery attempt failed: {err}");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        };
 
     let Some(matched_hash) = matched_hash else {
         warn!(user_id = %principal.user_id, "MFA recovery code invalid");

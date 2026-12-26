@@ -61,7 +61,8 @@ cannot erase retained refresh lineage or receipts. Administrative user deletion
 continues to work for unreferenced users; dependent records produce a generic HTTP
 409 with no tenant, grant or token identifiers. Deleting a user or
 assigning a global role needs a recent sign-in. A role record in `role_audit_log` stays when the
-account is deleted. A deletion writes who deleted whom to `user_deletion_audit_log`, which keeps IDs only, for one year. This is not a new account-erasure
+account that got or gave the role is deleted, and prevents neither deletion. A deletion writes who deleted whom to `user_deletion_audit_log`, which keeps IDs only, for one year. A profile change made through user management is recorded the same way in
+`user_profile_audit_log`: who changed which field of whom, without the values. This is not a new account-erasure
 workflow. Privileged maintenance removes history under the existing expiry/retention
 policy; live families and their spent predecessors remain protected.
 

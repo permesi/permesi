@@ -17,7 +17,7 @@ use tracing::error;
 use super::super::auth::principal::require_auth;
 use super::{
     INVALID_NAME, ORG_SLUG_MAX, ORG_SLUG_MIN, access, name_is_valid,
-    slug::normalize_slug,
+    slug::{normalize_slug, requested_slug},
     storage::{
         create_org_with_roles, pages::ORGANIZATIONS, resolve_org_context, update_org_record,
     },
@@ -66,7 +66,7 @@ pub async fn create_org(
             }
 
             let base_slug = match payload.slug.as_deref() {
-                Some(slug) => normalize_slug(slug, ORG_SLUG_MIN, ORG_SLUG_MAX),
+                Some(slug) => requested_slug(slug, ORG_SLUG_MIN, ORG_SLUG_MAX),
                 None => normalize_slug(name, ORG_SLUG_MIN, ORG_SLUG_MAX),
             };
 
@@ -204,7 +204,7 @@ pub async fn patch_org(
                 return (StatusCode::BAD_REQUEST, INVALID_NAME).into_response();
             }
             let slug = match payload.slug.as_deref() {
-                Some(value) => normalize_slug(value, ORG_SLUG_MIN, ORG_SLUG_MAX),
+                Some(value) => requested_slug(value, ORG_SLUG_MIN, ORG_SLUG_MAX),
                 None => None,
             };
 

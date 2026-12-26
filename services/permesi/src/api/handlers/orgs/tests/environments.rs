@@ -318,6 +318,9 @@ async fn environment_soft_delete_releases_production_and_slug_without_blocking_s
     };
     let (_, uri) = fixture.project("acme", "core").await?;
     let original = created_json(fixture.environment(&uri, "live", "production").await?).await?;
+    let long = "x".repeat(33);
+    let refused = fixture.environment(&uri, &long, "non_production").await?;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     let duplicate = fixture.environment(&uri, "live", "non_production").await?;
     assert_eq!(duplicate.status(), StatusCode::CONFLICT);
     assert_eq!(

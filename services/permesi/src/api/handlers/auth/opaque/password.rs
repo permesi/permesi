@@ -25,7 +25,7 @@
 //! - **Global Revocation**: All active sessions for the user are revoked upon successful rotation.
 //! - **Zero Token Enforcement**: Every step is gated by a valid admission token.
 
-use super::super::known_browser::guesser;
+use super::super::known_browser::{budgets, remember};
 use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
@@ -113,11 +113,11 @@ pub async fn opaque_password_start(
     // Each start evaluates the account's OPRF key, which is worth one guess at
     // the current password to whoever holds the session cookie. Count it
     // against the same per-account budget as login.
-    if let Some(status) = auth_state
+    let budgets = budgets(&pool, &auth_state, &principal.email, &client).await;
+    if let Err(status) = auth_state
         .rate_limiter()
-        .check_password_guess(&guesser(&auth_state, &principal.email, &client))
+        .admit_password_guess(budgets)
         .await
-        .denial_status()
     {
         return (status, "Rate limited".to_string()).into_response();
     }
@@ -258,6 +258,18 @@ pub async fn opaque_password_finish(
     .await
     {
         Ok(Some(cancelled)) => {
+            // The change ended every remembered browser. This one has just proven the old
+            // password, so it is remembered again and can sign in while strangers guess.
+            let known = remember(
+                guard.connection(),
+                &auth_state,
+                &Client::of(&headers),
+                principal.user_id,
+            )
+            .await;
+            let Ok(known) = known else {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            };
             if guard.commit().await.is_err() {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
@@ -267,6 +279,7 @@ pub async fn opaque_password_finish(
             );
             let mut response_headers = HeaderMap::new();
             response_headers.insert(SET_COOKIE, cookie);
+            response_headers.append(SET_COOKIE, known);
             (StatusCode::NO_CONTENT, response_headers).into_response()
         }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),

@@ -1303,7 +1303,16 @@ async fn mfa_recovery_revokes_all_previous_sessions_and_consumes_its_code() -> R
             .header("x-permesi-client-ip", "203.0.113.5")
             .body(Body::from(json!({"code":code}).to_string()))
     };
-    let response = app.clone().oneshot(request()?).await?;
+    // Checking a code costs as much memory as making a batch, so it waits for a free place.
+    let places = (
+        super::recovery::hashing_place().await?,
+        super::recovery::hashing_place().await?,
+    );
+    let mut answer = std::pin::pin!(app.clone().oneshot(request()?));
+    let early = tokio::time::timeout(Duration::from_secs(2), &mut answer).await;
+    assert!(early.is_err(), "hashed without a place");
+    drop(places);
+    let response = answer.await?;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     let cookie = response
         .headers()

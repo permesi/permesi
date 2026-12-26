@@ -10,6 +10,25 @@ fn attempt() -> Result<Value> {
     Ok(json!({"email":EMAIL,"credential_request":STANDARD.encode(start.message.serialize())}))
 }
 
+/// The name and value of every cookie an answer sets.
+fn cookies(response: &axum::response::Response) -> Result<Vec<String>> {
+    let cookies = response.headers().get_all(SET_COOKIE).iter();
+    cookies
+        .map(|value| {
+            let pair = value.to_str()?.split(';').next().context("pair")?;
+            Ok(pair.to_owned())
+        })
+        .collect()
+}
+
+fn known(cookies: &[String]) -> Result<&str> {
+    cookies
+        .iter()
+        .find(|pair| pair.starts_with("__Host-permesi_known="))
+        .map(String::as_str)
+        .context("the browser is remembered")
+}
+
 impl Fixture {
     /// Signs the owner in and returns the cookies the browser received.
     async fn sign_in(&self) -> Result<Vec<String>> {
@@ -17,17 +36,7 @@ impl Fixture {
         let finish = "/v1/auth/opaque/login/finish";
         let response = self.call(finish, proof.payload()).await?;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
-        let cookies = response.headers().get_all(SET_COOKIE).iter();
-        cookies
-            .map(|value| {
-                Ok(value
-                    .to_str()?
-                    .split(';')
-                    .next()
-                    .context("pair")?
-                    .to_owned())
-            })
-            .collect()
+        cookies(&response)
     }
 
     async fn start(&self, ip: &str, cookie: Option<&str>) -> Result<StatusCode> {
@@ -98,10 +107,7 @@ async fn a_known_browser_signs_in_while_strangers_use_up_the_whole_account_total
     let db = TestDb::new().await?.context("requires PostgreSQL")?;
     let f = Fixture::with_limits(db, [72; 32], LIMITS, false).await?;
     let signed_in = f.sign_in().await?;
-    let known = signed_in
-        .iter()
-        .find(|pair| pair.starts_with("__Host-permesi_known="))
-        .context("a full session remembers the browser")?;
+    let known = known(&signed_in)?;
     sqlx::query("DELETE FROM auth_rate_limits")
         .execute(&f.db.pool)
         .await?;
@@ -113,9 +119,39 @@ async fn a_known_browser_signs_in_while_strangers_use_up_the_whole_account_total
     // Nobody unknown gets in now, not even the owner's own address, but this browser does.
     let new_browser = f.start("198.51.100.7", None).await?;
     assert_eq!(new_browser, StatusCode::TOO_MANY_REQUESTS);
-    // A stolen or shared cookie gives as many guesses as one network, not unlimited ones.
-    assert_eq!(f.allowed("198.51.100.7", Some(known.as_str())).await?, 10);
-    let moved = f.start("198.51.100.8", Some(known.as_str())).await?;
+    let known_browser = f.start("198.51.100.7", Some(known)).await?;
+    assert_eq!(known_browser, StatusCode::OK);
+    // Together with the ordinary budget, which is used up here, it gives as many guesses as one
+    // network and not unlimited ones.
+    assert_eq!(f.allowed("198.51.100.7", Some(known)).await?, 9);
+    let moved = f.start("198.51.100.8", Some(known)).await?;
     assert_eq!(moved, StatusCode::TOO_MANY_REQUESTS);
+    Ok(())
+}
+
+/// Whoever had the old password may hold cookies. They end with it, except in the browser that
+/// changed it, and a used-up browser budget leaves the ordinary one.
+#[tokio::test]
+async fn a_password_change_forgets_browsers_and_a_used_budget_falls_back() -> Result<()> {
+    let db = TestDb::new().await?.context("requires PostgreSQL")?;
+    let f = Fixture::with_limits(db, [74; 32], LIMITS, false).await?;
+    let signed_in = f.sign_in().await?;
+    let before = known(&signed_in)?;
+    let token = f.token().await?;
+    let upload = f.upload(&token, &test_password()).await?;
+    let clear = "DELETE FROM auth_rate_limits; DELETE FROM opaque_exchanges;";
+    let mut connection = f.db.pool.acquire().await?;
+    test_support::sql::execute_script(&mut connection, "clear", clear).await?;
+    assert_eq!(f.allowed("203.0.113.5", Some(before)).await?, 20);
+    let session = super::super::super::storage::insert_session(&f.db.pool, f.user, 600).await?;
+    let finish = "/v1/auth/opaque/password/finish";
+    let record = json!({"registration_record":upload});
+    let changed = post(&f.router, finish, record, &f.zero, Some(&session)).await?;
+    assert_eq!(changed.status(), StatusCode::NO_CONTENT);
+    let changed = cookies(&changed)?;
+    test_support::sql::execute_script(&mut connection, "clear", clear).await?;
+    assert_eq!(f.allowed("203.0.113.5", Some(before)).await?, 10);
+    // Only the browser that made the change is remembered under the new password.
+    assert_eq!(f.allowed("203.0.113.5", Some(known(&changed)?)).await?, 10);
     Ok(())
 }

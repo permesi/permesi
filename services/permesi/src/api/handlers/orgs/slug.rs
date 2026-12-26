@@ -30,6 +30,15 @@ pub(super) fn normalize_slug(input: &str, min: usize, max: usize) -> Option<Stri
     Some(normalized)
 }
 
+/// Normalizes a slug the caller chose. One that is too long is refused rather than cut: the
+/// resource would otherwise answer under an address nobody asked for.
+pub(super) fn requested_slug(input: &str, min: usize, max: usize) -> Option<String> {
+    if input.trim().chars().nth(max).is_some() {
+        return None;
+    }
+    normalize_slug(input, min, max)
+}
+
 /// Builds a slug by appending a numeric `-{suffix}` to an existing base.
 /// Returns `None` if the suffix would exceed `max_len` or leaves no non-empty base segment.
 /// Used to deterministically resolve slug collisions without changing normalization rules.
@@ -45,4 +54,25 @@ pub(super) fn with_suffix(base: &str, suffix: usize, max_len: usize) -> Option<S
         return None;
     }
     Some(format!("{base_part}{suffix}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalize_slug, requested_slug};
+
+    #[test]
+    fn requested_slug_refuses_what_a_derived_one_would_cut() {
+        let long = "a".repeat(64);
+        assert_eq!(requested_slug(&long, 3, 63), None);
+        assert_eq!(
+            normalize_slug(&long, 3, 63).map(|slug| slug.len()),
+            Some(63)
+        );
+        let longest = "a".repeat(63);
+        assert_eq!(requested_slug(&longest, 3, 63), Some(longest));
+        assert_eq!(
+            requested_slug("  My Team ", 3, 63).as_deref(),
+            Some("my-team")
+        );
+    }
 }

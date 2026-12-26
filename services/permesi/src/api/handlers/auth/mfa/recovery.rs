@@ -74,7 +74,8 @@ pub async fn generate_batch(
 }
 
 /// Finds the stored hash a submitted code matches, on the blocking pool for
-/// the same reason as [`generate_batch`]: up to ten Argon2id verifications.
+/// the same reason as [`generate_batch`]: up to ten Argon2id verifications. They need as much
+/// memory as a batch, so they take a place as well.
 ///
 /// # Errors
 /// Returns verification errors, or an error if the blocking task fails.
@@ -82,9 +83,11 @@ pub async fn find_matching_hash(
     code: &str,
     hashes: &[String],
     pepper: &[u8],
+    place: SemaphorePermit<'static>,
 ) -> Result<Option<String>> {
     let (code, hashes, pepper) = (code.to_owned(), hashes.to_vec(), pepper.to_vec());
     tokio::task::spawn_blocking(move || {
+        let _place = place;
         for hash in hashes {
             if verify_recovery_code(&code, &hash, &pepper)? {
                 return Ok(Some(hash));

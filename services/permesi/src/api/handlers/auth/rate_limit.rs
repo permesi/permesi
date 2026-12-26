@@ -11,7 +11,8 @@
 //! who attempted to log in. The key is identical on every replica, so counters
 //! stay shared, and it never leaves process memory.
 
-use super::known_browser::Guesser;
+use super::known_browser::Budget;
+use axum::http::StatusCode;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use sqlx::PgPool;
@@ -225,28 +226,38 @@ impl RateLimiter {
             .await
     }
 
-    /// Count one evaluation of an account's OPRF key, worth one password guess. Every endpoint
-    /// that evaluates it draws on this budget, so they cannot be combined into extra guesses.
+    /// Count one evaluation of an account's OPRF key, worth one password guess, and return the
+    /// share that paid for it. Every endpoint that evaluates the key draws on these budgets, so
+    /// they cannot be combined into extra guesses.
     ///
-    /// Each network and each known browser has its own share, so a stranger who names somebody's account uses up the
-    /// stranger's share and not the owner's. The total bounds guessing from many networks. It is
-    /// charged only after the share allowed the attempt: otherwise one network could spend it.
-    pub(crate) async fn check_password_guess(&self, guesser: &Guesser) -> RateLimitDecision {
-        let share = self
-            .check("ip", &guesser.share, RateLimitAction::Login, |config| {
-                config.account_attempts
-            })
-            .await;
-        if share != RateLimitDecision::Allowed {
-            return share;
+    /// Each network and each known browser has its own share, so a stranger who names somebody's
+    /// account uses up the stranger's share and not the owner's. The total bounds guessing from
+    /// many networks. It is charged only after the share allowed the attempt: otherwise one
+    /// network could spend it.
+    pub(crate) async fn admit_password_guess(
+        &self,
+        budgets: Vec<Budget>,
+    ) -> Result<String, StatusCode> {
+        for budget in budgets {
+            let mut decision = self
+                .check("ip", &budget.share, RateLimitAction::Login, |config| {
+                    config.account_attempts
+                })
+                .await;
+            if decision == RateLimitDecision::Allowed {
+                decision = self
+                    .check("account", &budget.total, RateLimitAction::Login, |config| {
+                        config.account_total
+                    })
+                    .await;
+            }
+            match decision {
+                RateLimitDecision::Allowed => return Ok(budget.share),
+                RateLimitDecision::Limited => {}
+                RateLimitDecision::Unavailable => return Err(StatusCode::SERVICE_UNAVAILABLE),
+            }
         }
-        self.check(
-            "account",
-            &guesser.total,
-            RateLimitAction::Login,
-            |config| config.account_total,
-        )
-        .await
+        Err(StatusCode::TOO_MANY_REQUESTS)
     }
 
     async fn check(

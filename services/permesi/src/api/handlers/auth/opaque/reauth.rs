@@ -7,7 +7,7 @@
 //! and credential checks through the update; browser fields confer no identity or
 //! session authority. Login exchanges cannot be reused for elevation.
 
-use super::super::known_browser::guesser;
+use super::super::known_browser::budgets;
 use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
@@ -93,11 +93,11 @@ pub async fn opaque_reauth_start(
     // one password guess to whoever holds the session cookie. It draws on the
     // same per-account budget as login, signup start and password-change start,
     // so the endpoints cannot be combined into extra guesses.
-    if let Some(status) = auth_state
+    let budgets = budgets(&pool, &auth_state, &principal.email, &client).await;
+    if let Err(status) = auth_state
         .rate_limiter()
-        .check_password_guess(&guesser(&auth_state, &principal.email, &client))
+        .admit_password_guess(budgets)
         .await
-        .denial_status()
     {
         return (status, "Rate limited".to_string()).into_response();
     }

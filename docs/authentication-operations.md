@@ -48,10 +48,11 @@ Somebody with five or more networks can still use up the total. New browsers the
 for the window to end, but browsers that signed in before do not: each full sign-in, including
 the second factor, sets the cookie `__Host-permesi_known`. It holds a random ID, authenticated
 together with the email address, for the last five accounts used in that browser. It survives
-logout and lasts 90 days after the last sign-in (`--auth-known-browser-ttl-seconds`). It is not a
-credential: password and second factor are still required, and a stolen one gives a thief no more
-guesses than one more network. A missing, expired or foreign cookie is ignored without a hint in
-the answer. Passkey sign-in has its own limits and is not affected by any of this.
+logout, lasts 90 days after the last sign-in (`--auth-known-browser-ttl-seconds`) and ends when the
+password changes, except in the browser that changed it. It is not a credential: password and second factor are still required, and a
+stolen one gives a thief no more guesses than one more network. When its budget is used up, the
+browser is treated like any other. A missing, expired or foreign cookie is ignored without a hint
+in the answer. Passkey sign-in has its own limits and is not affected by any of this.
 
 ## Reading request bodies
 

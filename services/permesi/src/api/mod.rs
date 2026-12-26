@@ -352,6 +352,7 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
     let current: bool = sqlx::query_scalar(
         "SELECT COALESCE(has_table_privilege(to_regclass('public.tenant_audit_log'),'INSERT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.user_deletion_audit_log'),'INSERT'),false)
+            AND COALESCE(has_table_privilege(to_regclass('public.user_profile_audit_log'),'INSERT'),false)
             AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.auth_rate_limits')
                 AND contype='c' AND pg_get_constraintdef(oid) LIKE '%avatar_upload%')
             AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.email_outbox')
@@ -1220,6 +1221,13 @@ mod tests {
                     .get("cache-control")
                     .map(axum::http::HeaderValue::as_bytes),
                 Some(b"no-store".as_slice()),
+                "{path}"
+            );
+            assert_eq!(
+                headers
+                    .get("x-content-type-options")
+                    .map(axum::http::HeaderValue::as_bytes),
+                Some(b"nosniff".as_slice()),
                 "{path}"
             );
             assert_eq!(

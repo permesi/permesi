@@ -76,19 +76,23 @@ INSERT INTO roles (name) VALUES ('owner'), ('admin'), ('editor'), ('member') ON 
 CREATE TABLE IF NOT EXISTS user_roles (
     user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     role TEXT NOT NULL REFERENCES roles(name),
-    assigned_by UUID REFERENCES users(id),
+    assigned_by UUID REFERENCES users(id) ON DELETE SET NULL,
     assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE user_roles DROP CONSTRAINT IF EXISTS user_roles_assigned_by_fkey;
+ALTER TABLE user_roles ADD CONSTRAINT user_roles_assigned_by_fkey
+    FOREIGN KEY (assigned_by) REFERENCES users(id) ON DELETE SET NULL;
 
 CREATE TABLE IF NOT EXISTS role_audit_log (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
-    actor_id UUID REFERENCES users(id),
+    actor_id UUID,
     target_id UUID NOT NULL,
     previous_role TEXT,
     new_role TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
--- The record of a role must outlive the account that held it.
+-- The record of a role must outlive both accounts, and must not keep either from being deleted.
+ALTER TABLE role_audit_log DROP CONSTRAINT IF EXISTS role_audit_log_actor_id_fkey;
 ALTER TABLE role_audit_log DROP CONSTRAINT IF EXISTS role_audit_log_target_id_fkey;
 
 CREATE TABLE IF NOT EXISTS platform_operators (
@@ -150,6 +154,17 @@ CREATE TABLE IF NOT EXISTS user_deletion_audit_log (
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX IF NOT EXISTS user_deletion_audit_created_idx ON user_deletion_audit_log(created_at);
+
+-- Who changed which profile field of which account through user management. No values are kept.
+CREATE TABLE IF NOT EXISTS user_profile_audit_log (
+    id UUID PRIMARY KEY DEFAULT uuidv4(),
+    actor_id UUID NOT NULL,
+    target_id UUID NOT NULL,
+    display_name_changed BOOLEAN NOT NULL,
+    locale_changed BOOLEAN NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS user_profile_audit_created_idx ON user_profile_audit_log(created_at);
 
 -- Who changed which organization, project, environment, application, OAuth client, scope or
 -- secret. Plain IDs for the same reason; `target_id` of a secret or redirect change is the client.
@@ -229,12 +244,15 @@ CREATE TABLE IF NOT EXISTS org_member_roles (
     org_id UUID NOT NULL,
     user_id UUID NOT NULL,
     role_name TEXT NOT NULL,
-    assigned_by UUID REFERENCES users(id),
+    assigned_by UUID REFERENCES users(id) ON DELETE SET NULL,
     assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (org_id, user_id, role_name),
     FOREIGN KEY (org_id, user_id) REFERENCES org_memberships(org_id, user_id) ON DELETE CASCADE,
     FOREIGN KEY (org_id, role_name) REFERENCES org_roles(org_id, name) ON DELETE CASCADE
 );
+ALTER TABLE org_member_roles DROP CONSTRAINT IF EXISTS org_member_roles_assigned_by_fkey;
+ALTER TABLE org_member_roles ADD CONSTRAINT org_member_roles_assigned_by_fkey
+    FOREIGN KEY (assigned_by) REFERENCES users(id) ON DELETE SET NULL;
 
 CREATE TABLE IF NOT EXISTS projects (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
@@ -1355,6 +1373,7 @@ BEGIN
     DELETE FROM oauth_client_secrets WHERE LEAST(revoked_at,expires_at) < NOW() - INTERVAL '90 days';
     DELETE FROM username_reservations WHERE reserved_until < NOW();
     DELETE FROM user_deletion_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
+    DELETE FROM user_profile_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
     DELETE FROM role_audit_log r WHERE created_at < NOW() - INTERVAL '1 year'
         AND NOT EXISTS (SELECT FROM users WHERE id=r.target_id);
     DELETE FROM tenant_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
@@ -1993,7 +2012,7 @@ BEGIN
             avatar_storage_deletions
             TO permesi_runtime;
         GRANT INSERT ON TABLE platform_operators,platform_operator_enable_requests,
-            platform_operator_audit_log,role_audit_log,user_lifecycle_audit_log,user_deletion_audit_log,tenant_audit_log,oauth_grant_scopes,
+            platform_operator_audit_log,role_audit_log,user_lifecycle_audit_log,user_deletion_audit_log,user_profile_audit_log,tenant_audit_log,oauth_grant_scopes,
             oauth_client_secrets,oauth_token_issuances,oauth_refresh_families,oauth_refresh_tokens,
             opaque_exchanges,webauthn_exchanges,admin_attempts,totp_audit_log,
             security_key_audit_log,passkey_audit_log,user_image_switch_events,

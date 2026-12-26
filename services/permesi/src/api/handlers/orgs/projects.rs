@@ -15,7 +15,7 @@ use tracing::error;
 use super::super::auth::principal::require_auth;
 use super::{
     INVALID_NAME, PROJECT_SLUG_MAX, PROJECT_SLUG_MIN, access, name_is_valid,
-    slug::normalize_slug,
+    slug::{normalize_slug, requested_slug},
     storage::{
         insert_project,
         pages::{PROJECTS, Selector},
@@ -69,7 +69,7 @@ pub async fn create_project(
             }
 
             let slug = match payload.slug.as_deref() {
-                Some(slug) => normalize_slug(slug, PROJECT_SLUG_MIN, PROJECT_SLUG_MAX),
+                Some(slug) => requested_slug(slug, PROJECT_SLUG_MIN, PROJECT_SLUG_MAX),
                 None => normalize_slug(name, PROJECT_SLUG_MIN, PROJECT_SLUG_MAX),
             };
             let Some(slug) = slug else {

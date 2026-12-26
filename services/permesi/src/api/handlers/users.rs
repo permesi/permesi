@@ -464,8 +464,10 @@ async fn update_user_profile(
     ensure_permission(principal, Permission::Write)?;
     let (update_display_name, display_name) = update.display_name.into_sql();
     let (update_locale, locale) = update.locale.into_sql();
+    // What applications and other people see of the account changes with it, so the record is
+    // part of the same statement. It keeps who changed which field, not the values.
     let query = r#"
-        UPDATE users
+        WITH changed AS (UPDATE users
         SET
             display_name = CASE WHEN $1 THEN $2 ELSE display_name END,
             locale = CASE WHEN $3 THEN $4 ELSE locale END
@@ -477,6 +479,12 @@ async fn update_user_profile(
             locale,
             to_char(created_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
             to_char(updated_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
+        ), recorded AS (
+            INSERT INTO user_profile_audit_log
+                (actor_id, target_id, display_name_changed, locale_changed)
+            SELECT $6, $5, $1, $3 FROM changed
+        )
+        SELECT * FROM changed
     "#;
     let row = sqlx::query(query)
         .bind(update_display_name)
@@ -484,6 +492,7 @@ async fn update_user_profile(
         .bind(update_locale)
         .bind(locale)
         .bind(user_id)
+        .bind(principal.user_id)
         .fetch_optional(pool)
         .await
         .map_err(ServiceError::Database)?;
@@ -739,6 +748,37 @@ mod tests {
         })
     }
 
+    /// Applications show the name to other people, so whoever changed it must be on record.
+    #[tokio::test]
+    async fn profile_change_by_an_administrator_is_recorded() -> Result<()> {
+        let f = stale_admin().await?;
+        let other = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,email,opaque_registration_record,status) VALUES($1,'other@example.test',$2,'active')")
+            .bind(other).bind(vec![1_u8]).execute(&f.admin).await?;
+        for (target, expected) in [
+            (other, StatusCode::OK),
+            (Uuid::new_v4(), StatusCode::NOT_FOUND),
+        ] {
+            let update = serde_json::from_value(serde_json::json!({"display_name":"New name"}))?;
+            let reply = patch_user(
+                f.headers.clone(),
+                Path(target.to_string()),
+                State(f.pool.clone()),
+                Json(update),
+            )
+            .await
+            .into_response();
+            assert_eq!(reply.status(), expected);
+        }
+        let recorded: Vec<(Uuid, Uuid, bool, bool)> = sqlx::query_as(
+            "SELECT actor_id,target_id,display_name_changed,locale_changed FROM user_profile_audit_log",
+        )
+        .fetch_all(&f.admin)
+        .await?;
+        assert_eq!(recorded, [(f.user, other, true, false)]);
+        Ok(())
+    }
+
     /// A role can carry the right to delete, so a stale session must not be able to give it.
     #[tokio::test]
     async fn role_assignment_needs_a_recent_sign_in_and_outlives_the_account() -> Result<()> {
@@ -777,15 +817,71 @@ mod tests {
             .await?;
         let reply = promote().await.into_response();
         assert_eq!(reply.status(), StatusCode::OK);
-        sqlx::query("DELETE FROM users WHERE id=$1")
-            .bind(other)
-            .execute(&admin)
-            .await?;
+        // The one who gave the role goes first: the role itself and its record both stay.
+        for account in [user, other] {
+            sqlx::query("DELETE FROM users WHERE id=$1")
+                .bind(account)
+                .execute(&admin)
+                .await?;
+        }
         let recorded: (Uuid, Uuid) =
             sqlx::query_as("SELECT actor_id,target_id FROM role_audit_log")
                 .fetch_one(&admin)
                 .await?;
         assert_eq!(recorded, (user, other), "the record went with the account");
+        Ok(())
+    }
+
+    /// Whoever gave a member a role in an organization can go; the member keeps the role.
+    #[tokio::test]
+    async fn organization_role_outlives_the_account_that_gave_it() -> Result<()> {
+        let f = stale_admin().await?;
+        let (owner, org) = (Uuid::new_v4(), Uuid::new_v4());
+        for (statement, first, second) in [
+            (
+                "INSERT INTO users(id,email,opaque_registration_record,status) SELECT $1,'owner@example.test','\\x01','active' WHERE $2::uuid IS NOT NULL",
+                owner,
+                org,
+            ),
+            (
+                "INSERT INTO organizations(id,slug,name,created_by) VALUES($2,'acme','Acme',$1)",
+                owner,
+                org,
+            ),
+            (
+                "INSERT INTO org_memberships(user_id,org_id,status) VALUES($1,$2,'active')",
+                owner,
+                org,
+            ),
+            (
+                "WITH role AS (INSERT INTO org_roles(org_id,name) VALUES($1,'helper'))
+                 SELECT $2::uuid",
+                org,
+                owner,
+            ),
+            (
+                "INSERT INTO org_member_roles(org_id,user_id,role_name,assigned_by)
+                 SELECT org_id,user_id,'helper',$1 FROM org_memberships WHERE org_id=$2",
+                f.user,
+                org,
+            ),
+            (
+                "DELETE FROM users WHERE id=$1 AND $2::uuid IS NOT NULL",
+                f.user,
+                org,
+            ),
+        ] {
+            sqlx::query(statement)
+                .bind(first)
+                .bind(second)
+                .execute(&f.admin)
+                .await?;
+        }
+        let kept: Vec<(Uuid, Option<Uuid>)> =
+            sqlx::query_as("SELECT user_id,assigned_by FROM org_member_roles")
+                .fetch_all(&f.admin)
+                .await?;
+        assert_eq!(kept, [(owner, None)]);
         Ok(())
     }
 
