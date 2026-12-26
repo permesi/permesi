@@ -326,12 +326,11 @@ async fn holds_live_access(
     let found = async {
         let mut savepoint = connection.begin().await?;
         sqlx::query(
-            "SELECT set_config('statement_timeout',limit_ms,TRUE),
-                    set_config('lock_timeout',limit_ms,TRUE)
-             FROM (SELECT CASE WHEN ms>0 THEN GREATEST(1,LEAST(150,floor(ms/10))) ELSE 150 END::text
-                    || 'ms' AS limit_ms
-                FROM (SELECT EXTRACT(EPOCH FROM
-                    current_setting('statement_timeout')::interval)*1000 AS ms) t) l",
+            // Also ends a wait for a lock, so no separate lock limit is needed.
+            "SELECT set_config('statement_timeout',
+                CASE WHEN ms>0 THEN GREATEST(1,LEAST(150,floor(ms/10))) ELSE 150 END::text||'ms',TRUE)
+             FROM (SELECT EXTRACT(EPOCH FROM
+                current_setting('statement_timeout')::interval)*1000 AS ms) t",
         )
         .execute(&mut *savepoint)
         .await?;
