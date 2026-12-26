@@ -148,6 +148,15 @@ variable "genesis_dns_sans" {
   }
 }
 
+# AppRole auth for direct logins and for Agents outside Kubernetes. Turning it off on an
+# install that has it removes the mount, and with it every role and login on that mount.
+variable "enable_approle" {
+  description = "Create the approle auth mount with its roles, issuer policies, quotas and role ID outputs."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
 # Kubernetes auth for an OpenBao Agent in a pod. The mount must already exist.
 variable "kubernetes_auth_mount" {
   description = "Path of the existing Kubernetes auth mount, without the auth/ prefix."
@@ -161,10 +170,11 @@ variable "kubernetes_auth_mount" {
     )
     error_message = "Use the mount path alone, such as \"kubernetes\", without auth/ or outer slashes."
   }
-  # AppRole roles live under the same path layout, so this would overwrite them.
+  # AppRole roles live under the same path layout, so this would overwrite them. That also
+  # holds for an approle mount of somebody else, with enable_approle = false.
   validation {
     condition     = !contains(["approle", "cert"], var.kubernetes_auth_mount)
-    error_message = "approle and cert are this module's own mounts, not Kubernetes auth mounts."
+    error_message = "approle and cert are not Kubernetes auth mounts."
   }
 }
 

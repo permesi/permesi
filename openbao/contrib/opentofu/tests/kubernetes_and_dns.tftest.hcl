@@ -49,8 +49,8 @@ run "kubernetes_roles_match_the_agent_approles" {
   assert {
     condition = alltrue([
       for service, roles in {
-        permesi = [vault_kubernetes_auth_backend_role.permesi_agent[0], vault_approle_auth_backend_role.permesi_agent]
-        genesis = [vault_kubernetes_auth_backend_role.genesis_agent[0], vault_approle_auth_backend_role.genesis_agent]
+        permesi = [vault_kubernetes_auth_backend_role.permesi_agent[0], vault_approle_auth_backend_role.permesi_agent[0]]
+        genesis = [vault_kubernetes_auth_backend_role.genesis_agent[0], vault_approle_auth_backend_role.genesis_agent[0]]
         } : (
         roles[0].role_name == roles[1].role_name &&
         toset(roles[0].token_policies) == toset(roles[1].token_policies) &&

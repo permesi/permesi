@@ -24,17 +24,18 @@ resource "vault_policy" "genesis_agent" {
 }
 
 resource "vault_policy" "agent_secret_id_issuer" {
-  for_each = {
-    permesi = vault_approle_auth_backend_role.permesi_agent.role_name
-    genesis = vault_approle_auth_backend_role.genesis_agent.role_name
-  }
+  for_each = var.enable_approle ? {
+    permesi = vault_approle_auth_backend_role.permesi_agent[0].role_name
+    genesis = vault_approle_auth_backend_role.genesis_agent[0].role_name
+  } : {}
   name = "${each.value}-secret-id-issuer"
   policy = templatefile("${path.module}/policies/agent-secret-id-issuer.hcl.tftpl", {
-    path = "auth/${vault_auth_backend.approle.path}/role/${each.value}/secret-id"
+    path = "auth/${vault_auth_backend.approle[0].path}/role/${each.value}/secret-id"
   })
 }
 
 resource "vault_policy" "agent_secret_id_issuer_renew" {
+  count  = var.enable_approle ? 1 : 0
   name   = "agent-secret-id-issuer-renew"
   policy = <<-HCL
     path "auth/token/renew-self" {
@@ -47,6 +48,6 @@ resource "vault_policy" "agent_secret_id_issuer_bootstrap" {
   for_each = vault_approle_auth_backend_role.agent_secret_id_issuer
   name     = "${each.value.role_name}-bootstrap"
   policy = templatefile("${path.module}/policies/agent-secret-id-issuer.hcl.tftpl", {
-    path = "auth/${vault_auth_backend.approle.path}/role/${each.value.role_name}/secret-id"
+    path = "auth/${vault_auth_backend.approle[0].path}/role/${each.value.role_name}/secret-id"
   })
 }

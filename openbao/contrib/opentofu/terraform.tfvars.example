@@ -23,6 +23,9 @@ pki_int_crl_distribution_points_url = "https://openbao.example.invalid/v1/pki-in
 # permesi_dns_sans = ["auth.example.com"]
 # genesis_dns_sans = ["genesis.example.com"]
 
+# Leave out the approle auth mount and all that needs it, for example because it is taken.
+# enable_approle = false
+
 # Kubernetes auth roles for the Agents, on an existing Kubernetes auth mount.
 # permesi_kubernetes_agent = { namespace = "permesi", service_account = "permesi" }
 # genesis_kubernetes_agent = { namespace = "permesi", service_account = "genesis" }

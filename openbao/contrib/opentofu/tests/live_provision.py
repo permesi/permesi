@@ -2,7 +2,8 @@
 what the services rely on: encrypted state without root passwords, AppRole and cert
 auth, dynamic database credentials, Transit, PKI and quotas, the refusals between
 the two services, and that OpenBao's root rotation leaves later applies empty. Then
-turn on the optional Kubernetes Agent roles and custom DNS names on the same install.
+turn on the optional Kubernetes Agent roles and custom DNS names on the same install,
+and at the end turn AppRole off next to an approle mount the module does not own.
 PostgreSQL initializes via the canonical SQL with SCRAM and ephemeral owner
 inputs. OpenTofu uses the same inputs, and diagnostics report only safe fields."""
 import argparse
@@ -454,6 +455,68 @@ def kubernetes_and_dns(bao, image, tofu, env, certs, cert_login, work_root):
     return {svc: values[0] for svc, values in names.items()}
 
 
+def planned_changes(tofu):
+    """Planned actions by resource or output, without no-ops; None when the plan fails."""
+    r = tofu("plan", "-input=false", "-out=switch.tfplan")
+    if r.returncode:
+        return None
+    plan = json.loads(tofu("show", "-json", "switch.tfplan").stdout)
+    actions = {x["address"]: x["change"]["actions"] for x in plan.get("resource_changes", [])}
+    actions.update({f"output.{name}": x["actions"] for name, x in plan.get("output_changes", {}).items()})
+    return {name: action for name, action in actions.items() if action != ["no-op"]}
+
+
+def approle_upgrade(tofu):
+    """An install from before enable_approle has the same resources without an index."""
+    counted = ["vault_auth_backend.approle", "vault_policy.agent_secret_id_issuer_renew", *(
+        f"vault_approle_auth_backend_role.{role}" for role in ("permesi", "genesis", "permesi_agent", "genesis_agent"))]
+    moved = [tofu("state", "mv", f"{address}[0]", address).returncode for address in counted]
+    check("fixture restores the resource addresses of an older install", moved == [0] * len(counted), str(moved))
+    planned = planned_changes(tofu)
+    check("an older install upgrades without any change", planned == {}, str(planned))
+    r = tofu("apply", "-auto-approve", "-input=false")
+    check("the upgrade apply only records the new addresses",
+          r.returncode == 0 and "0 added, 0 changed, 0 destroyed" in r.stdout, f"rc={r.returncode}")
+
+
+def approle_off(bao, tofu, env):
+    """Remove the module's AppRole, then apply next to an approle mount it does not own."""
+    env["TF_VAR_enable_approle"] = "false"
+    r = tofu("apply", "-auto-approve", "-input=false")
+    # The mount, six roles, five issuer policies and two quotas.
+    check("turning AppRole off removes its fourteen resources and nothing else",
+          r.returncode == 0 and "0 added, 0 changed, 14 destroyed" in r.stdout, f"rc={r.returncode}")
+    outputs = json.loads(tofu("output", "-json").stdout)
+    check("no role ID output is left", not [name for name in outputs if name.endswith("role_id")], str(sorted(outputs)))
+    _, policies = bao.call("GET", "sys/policies/acl?list=true")
+    quotas = [bao.call("GET", f"sys/quotas/rate-limit/genesis-{name}")[0]
+              for name in ("approle", "approle-agent", "cert", "kubernetes-agent")]
+    check("issuer policies and the two AppRole quotas are gone, the other login quotas stay",
+          not [name for name in policies["data"]["keys"] if "issuer" in name] and quotas == [404, 404, 200, 200], str(quotas))
+
+    # Another tool's mount at the same path, as on an OpenBao shared with it.
+    foreign = {"token_policies": ["foreign"], "token_ttl": 600}
+    created = [bao.call("POST", "sys/auth/approle", body={"type": "approle", "description": "another tool"})[0],
+               bao.call("POST", "auth/approle/role/foreign", body=foreign)[0]]
+    read = lambda: [bao.call("GET", path)[1].get("data") for path in
+                    ("sys/auth/approle/tune", "auth/approle/role/foreign", "auth/approle/role/foreign/role-id",
+                     "auth/approle/role?list=true")]
+    before = read()
+    planned = planned_changes(tofu)
+    r = tofu("apply", "-auto-approve", "-input=false")
+    check("with AppRole off the module neither changes nor adds to another tool's approle mount",
+          created == [204, 204] and planned == {} and r.returncode == 0 and all(before) and read() == before
+          and before[3]["keys"] == ["foreign"], f"{created} {planned}")
+
+    bao.call("DELETE", "sys/auth/approle")
+    env["TF_VAR_enable_approle"] = "true"
+    r = tofu("apply", "-auto-approve", "-input=false")
+    outputs = json.loads(tofu("output", "-json").stdout)
+    check("turning AppRole on again on the free path restores its resources and role IDs",
+          r.returncode == 0 and "14 added, 0 changed, 0 destroyed" in r.stdout
+          and sum(name.endswith("role_id") for name in outputs) == 4, f"rc={r.returncode}")
+
+
 def start_postgres(image: str) -> dict[str, str]:
     """Start the canonical bootstrap with isolated SCRAM inputs; return only owner inputs."""
     admin, permesi, genesis = (secrets.token_hex(32) for _ in range(3))
@@ -698,7 +761,10 @@ def main():
             check(f"{svc} rotated owner refuses its initial password",
                   psql_login(f"openbao_{svc}", owner_passwords[svc], svc) == "refused")
         names = kubernetes_and_dns(bao, args.openbao_image, tofu, env, certs, cert_login, work_root)
+        # Before the Agent checks: they shorten a role's token lifetime, which a plan would show.
+        approle_upgrade(tofu)
         agent_approle(bao, ca, work_root, outputs, tokens, names)
+        approle_off(bao, tofu, env)
     finally:
         subprocess.run(["podman", "rm", "-f", PG, BAO, REVIEW], capture_output=True)
         subprocess.run(["podman", "network", "rm", NET], capture_output=True)

@@ -54,7 +54,7 @@ Copy this token into the "OpenBao token" field at `/console/admin/claim` to beco
 
 The resources are defined in `openbao/contrib/opentofu/`:
 
-- **AppRole auth**: mounted at `auth/approle`
+- **AppRole auth**: mounted at `auth/approle`, unless the module runs with `enable_approle=false`
   - Direct roles: `permesi`, `genesis`
   - Agent roles: `permesi-agent`, `genesis-agent`, with service and runtime PKI policies
   - Each Agent role has a dedicated AppRole issuer and a response-wrapped bootstrap policy
@@ -172,7 +172,9 @@ Then pass that wrapping token to the service via `*_OPENBAO_WRAPPED_TOKEN`.
   [Agent AppRole](#agent-approle-with-single-use-secretids). It also runs on Kubernetes, for
   clusters whose API server OpenBao cannot reach.
 
-Both give the Agent the same policies and token limits.
+Both give the Agent the same policies and token limits. With Kubernetes auth alone, set
+`enable_approle=false` in the module; see
+[Running without AppRole](contrib/opentofu/README.md#running-without-approle).
 
 ## Agent with Kubernetes auth
 

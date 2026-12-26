@@ -88,8 +88,8 @@ run "agent_approle_roles_and_issuers" {
   assert {
     condition = alltrue([
       for service, role in {
-        permesi = vault_approle_auth_backend_role.permesi_agent
-        genesis = vault_approle_auth_backend_role.genesis_agent
+        permesi = vault_approle_auth_backend_role.permesi_agent[0]
+        genesis = vault_approle_auth_backend_role.genesis_agent[0]
         } : (
         role.role_name == "${service}-agent" &&
         toset(role.token_policies) == toset([service, "${service}-agent"]) &&

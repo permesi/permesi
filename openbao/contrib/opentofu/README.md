@@ -5,7 +5,7 @@ This OpenTofu module provides a production-ready configuration for OpenBao to su
 ## Features
 
 - **AppRole**: Configures direct login roles, runtime PKI Agent roles, and dedicated
-  wrapped-SecretID issuers for both services. See the [Agent AppRole guide](../../README.md#agent-approle-with-single-use-secretids).
+  wrapped-SecretID issuers for both services. On by default; see [Running without AppRole](#running-without-approle). See the [Agent AppRole guide](../../README.md#agent-approle-with-single-use-secretids).
 - **Kubernetes auth (optional)**: Adds an Agent role per service to an existing Kubernetes auth mount. Off by default; see [Kubernetes auth roles for the Agent](#kubernetes-auth-roles-for-the-agent).
 - **Transit**: Sets up the TOTP protection key (`totp`) and admission token signing key (`genesis-signing`).
 - **KV Store**: Generates and stores the persistent OPAQUE seed and MFA recovery pepper under `secret/permesi/config`.
@@ -136,9 +136,23 @@ Each variable adds one role, `permesi-agent` or `genesis-agent`, with the polici
 
 A role accepts one ServiceAccount in one namespace, with one audience. The module refuses wildcards, lists and one ServiceAccount for both services. Give each service its own ServiceAccount, because every pod that runs under it can log in. The default audience `openbao` matches the Helm chart's `openbao.agent.auth.audience`; set the chart's `openbao.agent.auth.role` to the role name.
 
+### Running without AppRole
+
+`enable_approle` (default `true`) creates the `approle` auth mount and everything that needs it: the direct, Agent and issuer roles, the secret-id-issuer policies, the `genesis-approle` and `genesis-approle-agent` quotas and the role ID outputs. Set it to `false` when both services log in another way, such as Kubernetes auth, or when this OpenBao already has an `approle` mount that belongs to something else:
+
+```bash
+export TF_VAR_enable_approle=false
+```
+
+The module then creates none of these and neither reads nor changes an `approle` mount outside its own state. Do not import such a mount into this module: a mount in its state is removed when the switch is off. Without the switch, an apply on such an OpenBao fails because the path is already in use, after it may have created other resources. Keep the variable set for every later apply.
+
+An install from before this variable needs no action. Its first plan lists six resources that "have moved", such as `vault_auth_backend.approle` to `vault_auth_backend.approle[0]`, with nothing to add, change or destroy. The next apply records the new addresses in the state; until then `tofu plan -detailed-exitcode` returns 2. **Setting `false` on an install that uses AppRole removes its mount**, which ends every AppRole login and revokes the tokens issued through it. Move the services to another login first. The development recipes `just openbao-tofu-env` and `just dev-env` need AppRole.
+
 ## Post-Deployment
 
 ### 1. Retrieve Service Credentials
+This step is for AppRole logins; skip it with `enable_approle=false`.
+
 OpenTofu outputs the `RoleID` for both services. To complete the configuration, generate a `SecretID` for each role.
 
 For production, prefer response-wrapped SecretIDs (short-lived wrapping tokens) so you never have to handle the raw SecretID in logs or shells:

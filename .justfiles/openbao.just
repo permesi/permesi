@@ -340,6 +340,10 @@ openbao-tofu-env:
   # Reading the encrypted state needs the Transit data key. A state without the
   # role IDs (a failed first apply) must not become "null" in .envrc.
   vals=$(env -u TF_ENCRYPTION BAO_ADDR="$openbao_addr" BAO_TOKEN="$token" tofu output -json)
+  if ! echo "$vals" | jq -e '.permesi_role_id.value and .genesis_role_id.value' >/dev/null; then
+      echo "❌ The OpenTofu state has no AppRole role IDs. This recipe needs a finished apply with enable_approle = true." >&2
+      exit 1
+  fi
   permesi_role_id=$(echo "$vals" | jq -er '.permesi_role_id.value')
   genesis_role_id=$(echo "$vals" | jq -er '.genesis_role_id.value')
 

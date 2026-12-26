@@ -257,7 +257,7 @@ bao write -f transit/opentofu/keys/permesi-state type=aes256-gcm96
 tofu init -lockfile=readonly
 ```
 
-The apply takes the database target, `database_sslmode` and the two owner passwords from `TF_VAR_*`, which is the lowest-precedence input. A `terraform.tfvars` or `*.auto.tfvars` file, a `-var` or `-var-file` argument, or arguments injected through `TF_CLI_ARGS` and `TF_CLI_ARGS_apply` all outrank it, and a stray one could silently replace the host or move `database_sslmode` away from `verify-full`. The snippet therefore refuses to run if any of those files or variables is present, and it refuses `TF_LOG*` too, because debug logging can capture provider traffic. It reserves every database input for itself: any inherited `TF_VAR_*` is refused, except the nonsecret settings named in the snippet: the `pki_*` inputs, the DNS names and the Kubernetes auth roles. The module's PKI URLs default to `*.example.invalid` placeholders, so for a real deployment export `TF_VAR_pki_root_issuing_certificates_url`, `TF_VAR_pki_root_crl_distribution_points_url`, `TF_VAR_pki_int_issuing_certificates_url` and `TF_VAR_pki_int_crl_distribution_points_url` with your reviewed values (and any other `pki_*` input you need to change) before running it. The DNS names default to the development ones, so also export `TF_VAR_permesi_dns_sans` and `TF_VAR_genesis_dns_sans`, for example `'["auth.example.com"]'`. For Agents on Kubernetes, add the [Kubernetes auth role inputs](openbao/contrib/opentofu/README.md#kubernetes-auth-roles-for-the-agent). This path takes no variable file, because a file would outrank everything the snippet protects. The snippet switches tracing off first and exports the passwords only inside its own subshell. It reads `DB_HOST` and `DB_PORT` from the shell where you ran section 3 and refuses to run if either is unset or empty; it never sets them itself.
+The apply takes the database target, `database_sslmode` and the two owner passwords from `TF_VAR_*`, which is the lowest-precedence input. A `terraform.tfvars` or `*.auto.tfvars` file, a `-var` or `-var-file` argument, or arguments injected through `TF_CLI_ARGS` and `TF_CLI_ARGS_apply` all outrank it, and a stray one could silently replace the host or move `database_sslmode` away from `verify-full`. The snippet therefore refuses to run if any of those files or variables is present, and it refuses `TF_LOG*` too, because debug logging can capture provider traffic. It reserves every database input for itself: any inherited `TF_VAR_*` is refused, except the nonsecret settings named in the snippet: the `pki_*` inputs, the DNS names, the AppRole switch and the Kubernetes auth roles. The module's PKI URLs default to `*.example.invalid` placeholders, so for a real deployment export `TF_VAR_pki_root_issuing_certificates_url`, `TF_VAR_pki_root_crl_distribution_points_url`, `TF_VAR_pki_int_issuing_certificates_url` and `TF_VAR_pki_int_crl_distribution_points_url` with your reviewed values (and any other `pki_*` input you need to change) before running it. The DNS names default to the development ones, so also export `TF_VAR_permesi_dns_sans` and `TF_VAR_genesis_dns_sans`, for example `'["auth.example.com"]'`. For Agents on Kubernetes, add the [Kubernetes auth role inputs](openbao/contrib/opentofu/README.md#kubernetes-auth-roles-for-the-agent). If nothing of Permesi logs in with AppRole, or this OpenBao already has an `approle` mount for something else, export `TF_VAR_enable_approle=false` as described in [Running without AppRole](openbao/contrib/opentofu/README.md#running-without-approle). This path takes no variable file, because a file would outrank everything the snippet protects. The snippet switches tracing off first and exports the passwords only inside its own subshell. It reads `DB_HOST` and `DB_PORT` from the shell where you ran section 3 and refuses to run if either is unset or empty; it never sets them itself.
 
 ```bash
 (
@@ -265,7 +265,7 @@ The apply takes the database target, `database_sslmode` and the two owner passwo
   for v in $(compgen -e); do
     case $v in
       TF_VAR_pki_* | TF_VAR_permesi_dns_sans | TF_VAR_genesis_dns_sans) ;;
-      TF_VAR_kubernetes_auth_mount | TF_VAR_kubernetes_auth_audience) ;;
+      TF_VAR_enable_approle | TF_VAR_kubernetes_auth_mount | TF_VAR_kubernetes_auth_audience) ;;
       TF_VAR_permesi_kubernetes_agent | TF_VAR_genesis_kubernetes_agent) ;;
       TF_CLI_ARGS* | TF_LOG* | TF_VAR_*) echo "unset $v first: it can override the reviewed inputs" >&2; exit 2 ;;
     esac
@@ -296,7 +296,7 @@ The provider lock file is committed, so `-lockfile=readonly` installs exactly th
 Refer to [openbao/README.md](openbao/README.md) for provisioned resources and its [production readiness checklist](openbao/README.md#production-readiness-checklist) (HA failover, auto-unseal, backups/restore drills, and renewal alerts).
 
 ### OpenTofu tests
-`just openbao-tofu-test` checks formatting, validates the module and runs `tofu test` against mocked providers, so the plan-time assertions on PKI, cert auth, DNS names, Kubernetes roles, database TLS, write-only passwords and quota paths need no server. `just openbao-tofu-test-live` provisions throwaway OpenBao and PostgreSQL containers from zero and checks every engine the services use, including the refusals between Permesi and Genesis, that neither service can use the state key, and a re-apply after OpenBao rotates the root passwords.
+`just openbao-tofu-test` checks formatting, validates the module and runs `tofu test` against mocked providers, so the plan-time assertions on PKI, cert auth, DNS names, Kubernetes roles, the AppRole switch, database TLS, write-only passwords and quota paths need no server. `just openbao-tofu-test-live` provisions throwaway OpenBao and PostgreSQL containers from zero and checks every engine the services use, including the refusals between Permesi and Genesis, that neither service can use the state key, a re-apply after OpenBao rotates the root passwords, and an install without AppRole next to another tool's `approle` mount.
 
 ### Cert auth sanity check (CLI)
 
@@ -475,6 +475,7 @@ named here are the ones a hand-made equivalent most easily gets wrong.
 - **AppRole** (`approle.tf`), with roles for direct service login, separate roles for
   Agents with runtime PKI access, and dedicated issuers. Each role has
   `token_no_default_policy=true`, `secret_id_num_uses=1` and `secret_id_ttl=3600`.
+  With `enable_approle=false` the module creates none of this.
 - **Kubernetes auth roles** (`auth_kubernetes.tf`), optional, for Agents in pods. They have
   the policies and token limits of the Agent AppRoles and name one exact ServiceAccount,
   namespace and audience.
@@ -483,7 +484,8 @@ named here are the ones a hand-made equivalent most easily gets wrong.
 - **Rate-limit quotas** (`quotas.tf`): seven `genesis-*` quotas on the Genesis edge
   paths: signing, database credentials, the runtime PKI role its Agent issues from,
   the bootstrap PKI role an operator issues from, and its three login roles. The
-  optional Genesis Kubernetes role adds an eighth, `genesis-kubernetes-agent`. The
+  optional Genesis Kubernetes role adds another, `genesis-kubernetes-agent`, and
+  `enable_approle=false` leaves out the two for AppRole. The
   quotas limit those paths; they grant nothing. Neither Genesis nor its Agent may
   issue bootstrap certificates.
 
