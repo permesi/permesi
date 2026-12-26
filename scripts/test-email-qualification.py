@@ -1104,7 +1104,7 @@ class StageTools(unittest.TestCase):
                 "none",
                 "--entrypoint",
                 "cat",
-                "docker.io/openbao/openbao:2.7.3",
+                "docker.io/openbao/openbao:2.7.4",
                 "/usr/bin/bao",
             ],
         )
@@ -1576,7 +1576,7 @@ class MailpitOwnership(unittest.TestCase):
                 "Env": env_args,
                 "Cmd": None,
             },
-            "ImageName": "docker.io/axllent/mailpit:v1.34.0",
+            "ImageName": "docker.io/axllent/mailpit:v1.35.1",
             "NetworkSettings": {"Networks": {"permesi-net": {}}},
             "Mounts": [],
             "HostConfig": {

@@ -1,6 +1,6 @@
 //! Disposable `RustFS` S3-compatible object storage fixture for integration tests.
 //!
-//! Flow Overview: start an owned `ghcr.io/rustfs/rustfs:1.0.0` container named
+//! Flow Overview: start an owned `ghcr.io/rustfs/rustfs:1.1.0` container named
 //! `permesi-test-rustfs-<uuid>` on an engine-chosen IPv4 loopback port (`127.0.0.1`),
 //! wait (bounded) for `/health/ready` AND a live signed `s3m-core` `ListBuckets` call,
 //! then let tests provision isolated per-test buckets (`permesi-test-<uuid>`) so
@@ -22,9 +22,11 @@ use uuid::Uuid;
 use crate::container::{resolve_host_port, start_with_port_retry, with_loopback_ports};
 
 const IMAGE: &str = "ghcr.io/rustfs/rustfs";
-const TAG: &str = "1.0.0";
+const TAG: &str = "1.1.0";
 pub const API_PORT: u16 = 9000;
-const REGION_NAME: &str = "us-east-1";
+/// Any region but `us-east-1`: `s3m-core` always names the region when it creates a bucket, and
+/// S3 refuses that for `us-east-1`. The container is told the same name.
+const REGION_NAME: &str = "eu-central-1";
 const READY_DEADLINE: Duration = Duration::from_secs(30);
 const READY_POLL: Duration = Duration::from_millis(250);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -220,7 +222,8 @@ fn fixture_request(
     let request = GenericImage::new(IMAGE, TAG)
         .with_container_name(container_name)
         .with_env_var("RUSTFS_ACCESS_KEY", access_key)
-        .with_env_var("RUSTFS_SECRET_KEY", secret_key);
+        .with_env_var("RUSTFS_SECRET_KEY", secret_key)
+        .with_env_var("RUSTFS_REGION", REGION_NAME);
     with_loopback_ports(request, &[API_PORT])
 }
 

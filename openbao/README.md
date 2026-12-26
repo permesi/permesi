@@ -1,6 +1,6 @@
 # OpenBao (dev)
 
-Local dev OpenBao runs as the `permesi-openbao` container (pinned `docker.io/openbao/openbao:2.7.3`, on the `permesi-net` network) and is configured using **OpenTofu** from the host.
+Local dev OpenBao runs as the `permesi-openbao` container (pinned `docker.io/openbao/openbao:2.7.4`, on the `permesi-net` network) and is configured using **OpenTofu** from the host.
 
 - **Dev-only (in-memory)**: `just openbao` runs OpenBao in dev mode and configures it via OpenTofu.
 - **Persistent (recommended)**: `just openbao-persist-ready` runs OpenBao in server mode with `openbao/config.hcl` and configures it via OpenTofu.

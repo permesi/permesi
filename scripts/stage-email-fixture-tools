@@ -5,7 +5,7 @@
 # unconditional `tofu init -lockfile=readonly`. This script prepares both before any case starts:
 #
 #   stage-bao <dir>        take /usr/bin/bao out of the fixture's own OpenBao image and require its
-#                          pinned sha256 (the same bytes as the 2.7.3 release binary)
+#                          pinned sha256 (the same bytes as the 2.7.4 release binary)
 #   stage-providers <dir>  install exactly the providers in the committed lock (the only step that
 #                          may reach a registry), keep them in <dir>/providers, and write a CLI
 #                          config with a filesystem mirror and no direct fallback
@@ -16,8 +16,8 @@
 set -euo pipefail
 umask 077
 
-image=docker.io/openbao/openbao:2.7.3
-bao_sha256=3bc86bbae4adaa1c79bb84670a09d4add3a4a4533d8f7eae95e23127a64a6ff8
+image=docker.io/openbao/openbao:2.7.4
+bao_sha256=5c89a3f9548bcde54f33f2c55b7eb378814d100c63a7ce8f332ba9330f9ec04a
 
 fail() { echo "stage-email-fixture-tools: $*" >&2; exit 1; }
 

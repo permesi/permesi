@@ -74,10 +74,10 @@ cargo test --locked -p genesis -p permesi --test openbao_agent_lease
 
 ## Fixture Runtime Profiling
 
-Integration tests spin up disposable PostgreSQL 19 and OpenBao 2.7.3 containers using `crates/test_support`. To profile fixture startup and teardown phases before tuning concurrency or container setup:
+Integration tests spin up disposable PostgreSQL 19 and OpenBao 2.7.4 containers using `crates/test_support`. To profile fixture startup and teardown phases before tuning concurrency or container setup:
 
 ```sh
-# Run 3 rounds (default) of 4 concurrent PostgreSQL 19 + OpenBao 2.7.3 pairs
+# Run 3 rounds (default) of 4 concurrent PostgreSQL 19 + OpenBao 2.7.4 pairs
 just test-fixture-profile
 
 # Run 1 to 10 rounds

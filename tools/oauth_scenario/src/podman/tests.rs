@@ -17,7 +17,7 @@ fn run_args(engine: &Podman) -> Vec<String> {
         .run_command(
             "ps-run-mailpit",
             Path::new("/tmp/env"),
-            "docker.io/axllent/mailpit:v1.34.0",
+            "docker.io/axllent/mailpit:v1.35.1",
             &[1025],
         )
         .as_std()
@@ -32,7 +32,7 @@ fn native_mailpit_run_argv_ignores_image_volumes() {
     assert!(args.iter().any(|arg| arg == "--image-volume=ignore"));
     assert_eq!(
         args.last().map(String::as_str),
-        Some("docker.io/axllent/mailpit:v1.34.0")
+        Some("docker.io/axllent/mailpit:v1.35.1")
     );
 }
 

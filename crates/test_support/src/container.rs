@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn is_port_race_ignores_other_start_errors() {
-        let err = anyhow!("failed to start a container: image not found: openbao/openbao:2.7.3");
+        let err = anyhow!("failed to start a container: image not found: openbao/openbao:2.7.4");
         assert!(!is_port_race(&err));
     }
 }

@@ -17,7 +17,7 @@ use test_support::mailpit::{self, MailpitCapture};
 use uuid::Uuid;
 
 pub const POSTGRES_IMAGE: &str = "docker.io/library/postgres:19.0";
-pub const OPENBAO_IMAGE: &str = "docker.io/openbao/openbao:2.7.3";
+pub const OPENBAO_IMAGE: &str = "docker.io/openbao/openbao:2.7.4";
 /// Cache lifetime used by every fixture replica during rotation checks.
 pub const JWKS_CACHE_SECONDS: u64 = 2;
 const GENESIS_SQL: &str = include_str!("../../../db/sql/01_genesis.sql");

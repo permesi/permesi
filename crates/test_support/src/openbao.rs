@@ -25,7 +25,7 @@ impl OpenBaoConfig {
     pub fn new() -> Self {
         Self {
             image: "openbao/openbao".to_string(),
-            tag: "2.7.3".to_string(),
+            tag: "2.7.4".to_string(),
             root_token: "root-token".to_string(),
             config_files: Vec::new(),
         }
@@ -781,7 +781,7 @@ mod tests {
     fn openbao_config_defaults_are_expected() {
         let config = OpenBaoConfig::new();
         assert_eq!(config.image, "openbao/openbao");
-        assert_eq!(config.tag, "2.7.3");
+        assert_eq!(config.tag, "2.7.4");
         assert_eq!(config.root_token, "root-token");
     }
 

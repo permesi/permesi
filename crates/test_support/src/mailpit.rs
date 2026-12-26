@@ -25,7 +25,7 @@ use uuid::Uuid;
 use crate::container::{resolve_host_port, start_with_port_retry, with_loopback_ports};
 
 const IMAGE: &str = "docker.io/axllent/mailpit";
-const TAG: &str = "v1.34.0";
+const TAG: &str = "v1.35.1";
 pub const SMTP_PORT: u16 = 1025;
 pub const API_PORT: u16 = 8025;
 /// Capture-only configuration: bounded in-memory inbox, no external side effects.

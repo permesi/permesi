@@ -46,16 +46,16 @@ _knobs_ok := if net !~ '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$' { error("PERMESI_NET 
 # resolve a short name and every developer runs the same versions.
 postgres_major := "19"
 postgres_image := "docker.io/library/postgres:19.0"
-openbao_image := "docker.io/openbao/openbao:2.7.3"
+openbao_image := "docker.io/openbao/openbao:2.7.4"
 jaeger_image := "docker.io/jaegertracing/jaeger:2.19.0"
 haproxy_image := "docker.io/library/haproxy:3.4"
 # Capture-only SMTP sink: the exact stable tag (never latest) and the only MP_* options
 # the container may carry, so the lifecycle can prove a running one is its own. The
 # test_support Mailpit fixture checks that it pins the same image and options.
-mailpit_image := "docker.io/axllent/mailpit:v1.34.0"
+mailpit_image := "docker.io/axllent/mailpit:v1.35.1"
 mailpit_env := "MP_ALLOWED_HOSTS=localhost,127.0.0.1 MP_DISABLE_VERSION_CHECK=true MP_ENABLE_PROMETHEUS=true MP_MAX_AGE=1d MP_MAX_MESSAGES=500 MP_SMTP_DISABLE_RDNS=true"
 # Local S3-compatible object store for avatar binaries (pinned to match test_support/src/rustfs.rs).
-rustfs_image := "ghcr.io/rustfs/rustfs:1.0.0"
+rustfs_image := "ghcr.io/rustfs/rustfs:1.1.0"
 rustfs_volume := "permesi-rustfs-data"
 rustfs_bucket := "permesi-avatars"
 rustfs_access_key := "permesi-dev-s3"
