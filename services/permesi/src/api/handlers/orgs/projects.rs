@@ -14,7 +14,7 @@ use tracing::error;
 
 use super::super::auth::principal::require_auth;
 use super::{
-    PROJECT_SLUG_MAX, PROJECT_SLUG_MIN,
+    INVALID_NAME, PROJECT_SLUG_MAX, PROJECT_SLUG_MIN, name_is_valid,
     slug::normalize_slug,
     storage::{fetch_projects, insert_project, resolve_org_context},
     types::{CreateProjectRequest, ProjectResponse},
@@ -59,6 +59,9 @@ pub async fn create_project(
             let name = payload.name.trim();
             if name.is_empty() {
                 return (StatusCode::BAD_REQUEST, "Project name is required.").into_response();
+            }
+            if !name_is_valid(name) {
+                return (StatusCode::BAD_REQUEST, INVALID_NAME).into_response();
             }
 
             let slug = match payload.slug.as_deref() {

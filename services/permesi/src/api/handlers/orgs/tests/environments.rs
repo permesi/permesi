@@ -423,3 +423,34 @@ async fn environment_production_index_conflict_survives_a_stale_precheck() -> Re
     );
     Ok(())
 }
+
+/// Every tenant name is bounded on creation and rename. Listings return all names, so an
+/// unbounded one made a small request cost as much memory as its author liked.
+#[tokio::test]
+async fn tenant_names_are_bounded_on_every_level() -> Result<()> {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let (_, envs) = f.project("acme", "payments").await?;
+    let created = f.environment(&envs, "dev", "non_production").await?;
+    assert_eq!(created.status(), StatusCode::CREATED);
+
+    let longest = "é".repeat(255);
+    let send = |method, uri, name: String| {
+        let body = json!({"name": name, "slug": "bounded", "tier": "non_production"});
+        request(&f.app, &f.token, method, uri, body)
+    };
+    let projects = "/v1/orgs/acme/projects".to_owned();
+    let apps = format!("{envs}/dev/apps");
+    for uri in ["/v1/orgs", &projects, &envs, &apps] {
+        for refused in [format!("{longest}x"), "line\nbreak".to_owned()] {
+            let response = send("POST", uri, refused).await?;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        }
+        let response = send("POST", uri, longest.clone()).await?;
+        assert_eq!(response.status(), StatusCode::CREATED, "{uri}");
+    }
+    let renamed = send("PATCH", "/v1/orgs/bounded", format!("{longest}x")).await?;
+    assert_eq!(renamed.status(), StatusCode::BAD_REQUEST);
+    Ok(())
+}
