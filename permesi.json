@@ -11,7 +11,7 @@
       "name": "BSD-3-Clause",
       "identifier": "BSD-3-Clause"
     },
-    "version": "0.6.9"
+    "version": "0.6.10"
   },
   "paths": {
     "/.well-known/jwks.json": {
@@ -736,89 +736,6 @@
         "responses": {
           "200": {
             "description": "Process is alive"
-          }
-        }
-      }
-    },
-    "/p/{public_id}/profile.json": {
-      "get": {
-        "tags": [
-          "public-identity"
-        ],
-        "summary": "Serves machine-readable public profile JSON via stable `public_id` (`GET /p/{public_id}/profile.json`).",
-        "operationId": "get_public_profile_json_by_id",
-        "parameters": [
-          {
-            "name": "public_id",
-            "in": "path",
-            "description": "Immutable opaque public profile ID",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Published public profile JSON.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicProfileResponse"
-                }
-              }
-            }
-          },
-          "304": {
-            "description": "Not modified."
-          },
-          "404": {
-            "description": "Profile not found or private.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/p/{public_id}/vcard": {
-      "get": {
-        "tags": [
-          "public-identity"
-        ],
-        "summary": "Serves an RFC 6350 vCard 4.0 via stable `public_id` (`GET /p/{public_id}/vcard`).",
-        "operationId": "get_public_profile_vcard_by_id",
-        "parameters": [
-          {
-            "name": "public_id",
-            "in": "path",
-            "description": "Immutable opaque public profile ID",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Published public profile vCard."
-          },
-          "304": {
-            "description": "Not modified."
-          },
-          "404": {
-            "description": "Profile not found or private.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
           }
         }
       }
@@ -2635,6 +2552,208 @@
         ]
       }
     },
+    "/v1/auth/admin/users/{id}/username": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Reads the state of one account's username. Requires a live operator elevation.",
+        "operationId": "get_username_moderation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Account UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "State of the account's username.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsernameModerationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid account ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account not found, disclosed only to an elevated operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Withdraws an account's username and holds it. Requires a live operator elevation;\noperators cannot act on themselves.",
+        "operationId": "withdraw_username",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Account UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawUsernameRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Withdrawn. Returns the new state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsernameModerationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid account ID or malformed JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account not found, disclosed only to an elevated operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The username or profile changed since it was read, which includes repeating a finished request, or the account is the operator's own. Nothing changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable. The change was not made unless only the commit's acknowledgement was lost.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/auth/logout": {
       "post": {
         "tags": [
@@ -3115,6 +3234,16 @@
               }
             }
           },
+          "409": {
+            "description": "The account has the most security keys it can hold",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "413": {
             "description": "Payload too large",
             "content": {
@@ -3163,6 +3292,16 @@
           },
           "401": {
             "description": "Unauthorized or full session requires recent authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The account has the most security keys it can hold",
             "content": {
               "application/json": {
                 "schema": {
@@ -4592,6 +4731,7 @@
           "public-identity"
         ],
         "summary": "Uploads or replaces the authenticated user's avatar image (PNG, cropped and resized into 4 variants).",
+        "description": "The image is read only after the session, storage and account checks, so an anonymous\ncaller cannot make the server buffer it.",
         "operationId": "upload_my_avatar",
         "requestBody": {
           "content": {
@@ -4649,6 +4789,16 @@
               }
             }
           },
+          "408": {
+            "description": "The image did not arrive within 20 seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "413": {
             "description": "Avatar payload exceeds size limit.",
             "content": {
@@ -4660,7 +4810,7 @@
             }
           },
           "429": {
-            "description": "Avatar processing concurrency limit reached.",
+            "description": "Avatar processing concurrency limit reached, or more than 10 uploads by this account in 10 minutes.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4755,6 +4905,16 @@
           },
           "409": {
             "description": "MFA not enabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many batches for this account or address.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5259,17 +5419,37 @@
         "tags": [
           "me"
         ],
+        "summary": "Lists the signed-in user's own active sessions, one page at a time.",
         "operationId": "list_sessions",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Active sessions for the authenticated user.",
+            "description": "Up to 50 active sessions: the current one, then newest first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/SessionSummary"
-                  }
+                  "$ref": "#/components/schemas/Page_SessionSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -5537,6 +5717,16 @@
               }
             }
           },
+          "409": {
+            "description": "The account has the most passkeys it can hold",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "413": {
             "description": "Payload too large",
             "content": {
@@ -5625,6 +5815,16 @@
               }
             }
           },
+          "409": {
+            "description": "The account has the most passkeys it can hold",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Rate limited",
             "content": {
@@ -5658,18 +5858,37 @@
         "tags": [
           "orgs"
         ],
-        "summary": "Lists organizations the authenticated user is an active member of.\nSoft-deleted orgs are excluded, and membership scoping avoids leaking org existence across tenants.\nThe response uses only public `OrgResponse` fields.",
+        "summary": "Lists organizations the authenticated user is an active member of, one page at a time.\nSoft-deleted orgs are excluded, and membership scoping avoids leaking org existence across tenants.\nThe response uses only public `OrgResponse` fields.",
         "operationId": "list_orgs",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "List organizations.",
+            "description": "Up to 50 organizations, newest first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/OrgResponse"
-                  }
+                  "$ref": "#/components/schemas/Page_OrgResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -6215,7 +6434,7 @@
         "tags": [
           "projects"
         ],
-        "summary": "Lists active (non-deleted) projects for an organization as `ProjectResponse` DTOs.\nOnly active org members can list; non-members receive `404` to avoid tenant leakage.\nThe response returns only project fields, not nested org membership or roles.",
+        "summary": "Lists active projects of an organization, one page at a time.\nRequires an active membership; anything outside it answers `404`.",
         "operationId": "list_projects",
         "parameters": [
           {
@@ -6226,18 +6445,35 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "List projects.",
+            "description": "Up to 50 projects, newest first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ProjectResponse"
-                  }
+                  "$ref": "#/components/schemas/Page_ProjectResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -6367,6 +6603,70 @@
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Reads one active project.\nRequires an active membership; anything outside it answers `404`.",
+        "operationId": "get_project",
+        "parameters": [
+          {
+            "name": "org_slug",
+            "in": "path",
+            "description": "Organization slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_slug",
+            "in": "path",
+            "description": "Project slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Project metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Organization or project not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
       "delete": {
         "tags": [
           "projects"
@@ -6451,7 +6751,7 @@
         "tags": [
           "environments"
         ],
-        "summary": "Lists active (non-deleted) environments for a project as `EnvironmentResponse` DTOs.\nRequires org membership and hides project existence from non-members via `404`.\nThe response returns only environment fields, not project/org membership details.",
+        "summary": "Lists active environments of a project, one page at a time.\nRequires an active membership; anything outside it answers `404`.",
         "operationId": "list_environments",
         "parameters": [
           {
@@ -6471,18 +6771,35 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "List environments.",
+            "description": "Up to 50 environments, newest first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/EnvironmentResponse"
-                  }
+                  "$ref": "#/components/schemas/Page_EnvironmentResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -6621,6 +6938,79 @@
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}": {
+      "get": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "Reads one active environment.\nRequires an active membership; anything outside it answers `404`.",
+        "operationId": "get_environment",
+        "parameters": [
+          {
+            "name": "org_slug",
+            "in": "path",
+            "description": "Organization slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_slug",
+            "in": "path",
+            "description": "Project slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env_slug",
+            "in": "path",
+            "description": "Environment slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Environment metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Organization, project, or environment not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
       "delete": {
         "tags": [
           "environments"
@@ -6714,7 +7104,7 @@
         "tags": [
           "applications"
         ],
-        "summary": "Lists active (non-deleted) applications for an environment as `ApplicationResponse` DTOs.\nReturns `404` when the org/project/env cannot be resolved for the current principal.\nThe response returns only app fields, not environment or org membership data.",
+        "summary": "Lists active applications of an environment, one page at a time.\nRequires an active membership; anything outside it answers `404`.",
         "operationId": "list_applications",
         "parameters": [
           {
@@ -6743,18 +7133,35 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "List applications.",
+            "description": "Up to 50 applications, newest first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ApplicationResponse"
-                  }
+                  "$ref": "#/components/schemas/Page_ApplicationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -6902,6 +7309,88 @@
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}": {
+      "get": {
+        "tags": [
+          "applications"
+        ],
+        "summary": "Reads one active application.\nRequires an active membership; anything outside it answers `404`.",
+        "operationId": "get_application",
+        "parameters": [
+          {
+            "name": "org_slug",
+            "in": "path",
+            "description": "Organization slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_slug",
+            "in": "path",
+            "description": "Project slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env_slug",
+            "in": "path",
+            "description": "Environment slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "Application UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Application metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplicationResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Organization, project, environment, or application not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
       "delete": {
         "tags": [
           "applications"
@@ -7014,7 +7503,7 @@
         "tags": [
           "oauth-clients"
         ],
-        "summary": "Lists non-deleted registrations for an active org member, including disabled clients.",
+        "summary": "Lists non-deleted registrations for an active org member, including disabled clients,\none page at a time.",
         "operationId": "list_clients",
         "parameters": [
           {
@@ -7052,18 +7541,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Operation succeeded.",
+            "description": "Up to 50 clients, newest first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ClientResponse"
-                  }
+                  "$ref": "#/components/schemas/Page_ClientResponse"
                 }
               }
             }
@@ -9464,7 +9960,7 @@
         "tags": [
           "users"
         ],
-        "summary": "Delete a user after session authentication and scope authorization.",
+        "summary": "Delete a user after recent session authentication and scope authorization. It can't be\nundone, so a forgotten or stolen session must not be enough.",
         "operationId": "delete_user",
         "parameters": [
           {
@@ -9491,7 +9987,7 @@
             }
           },
           "401": {
-            "description": "Missing or invalid session cookie.",
+            "description": "Missing or invalid session cookie, or recent authentication required.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9522,6 +10018,16 @@
           },
           "409": {
             "description": "User has dependent records or retained authorization history.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authentication storage unavailable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10154,7 +10660,7 @@
         "tags": [
           "users"
         ],
-        "summary": "Assign a global role after session authentication and scope authorization.",
+        "summary": "Assign a global role after recent session authentication and scope authorization. A role can\ncarry the right to delete users, so it asks for the same proof as a deletion.",
         "operationId": "set_user_role",
         "parameters": [
           {
@@ -10198,7 +10704,7 @@
             }
           },
           "401": {
-            "description": "Missing or invalid session cookie.",
+            "description": "Missing or invalid session cookie, or recent authentication required.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10219,6 +10725,16 @@
           },
           "404": {
             "description": "User not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authentication storage unavailable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10345,86 +10861,18 @@
         ]
       }
     },
-    "/{username}/avatar": {
+    "/{profile}/profile.json": {
       "get": {
         "tags": [
           "public-identity"
         ],
-        "summary": "Universal avatar lookup by username (`GET /{username}/avatar`).",
-        "operationId": "get_avatar_by_username",
-        "parameters": [
-          {
-            "name": "username",
-            "in": "path",
-            "description": "Public username",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "s",
-            "in": "query",
-            "description": "Requested size in pixels (64, 128, 256, 512)",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int32",
-              "minimum": 0
-            }
-          },
-          {
-            "name": "d",
-            "in": "query",
-            "description": "Fallback mode: initials, identicon, or 404",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Published PNG avatar or deterministic SVG fallback."
-          },
-          "304": {
-            "description": "Not modified."
-          },
-          "404": {
-            "description": "No public avatar (only when d=404).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The image or its state cannot be read right now.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/{username}/profile.json": {
-      "get": {
-        "tags": [
-          "public-identity"
-        ],
-        "summary": "Serves machine-readable public profile JSON (`GET /{username}/profile.json`).",
+        "summary": "Serves machine-readable public profile JSON (`GET /{profile}/profile.json`).",
         "operationId": "get_public_profile_json",
         "parameters": [
           {
-            "name": "username",
+            "name": "profile",
             "in": "path",
-            "description": "Public username",
+            "description": "Public ID, or a username that currently points to it",
             "required": true,
             "schema": {
               "type": "string"
@@ -10458,18 +10906,18 @@
         }
       }
     },
-    "/{username}/vcard": {
+    "/{profile}/vcard": {
       "get": {
         "tags": [
           "public-identity"
         ],
-        "summary": "Serves an RFC 6350 vCard 4.0 for a published public profile (`GET /{username}/vcard`).",
+        "summary": "Serves an RFC 6350 vCard 4.0 for a published public profile (`GET /{profile}/vcard`).",
         "operationId": "get_public_profile_vcard",
         "parameters": [
           {
-            "name": "username",
+            "name": "profile",
             "in": "path",
-            "description": "Public username",
+            "description": "Public ID, or a username that currently points to it",
             "required": true,
             "schema": {
               "type": "string"
@@ -10579,6 +11027,13 @@
             "type": "integer",
             "format": "int32",
             "description": "Attempts counted together, which is 1 except for unsuccessful logins."
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Two-character country code as the edge reported it. Absent when the address is."
           },
           "created_at": {
             "type": "string"
@@ -11476,6 +11931,14 @@
           }
         }
       },
+      "HeldFor": {
+        "type": "string",
+        "description": "Who may claim a withdrawn username while it is held.",
+        "enum": [
+          "nobody",
+          "previous_holder"
+        ]
+      },
       "IssuedSecretResponse": {
         "type": "object",
         "description": "Sole plaintext-bearing DTO; returned once by successful create/rotate with no-store.",
@@ -11688,6 +12151,19 @@
           "username_quarantine_days": {
             "type": "integer",
             "format": "int64"
+          },
+          "username_withdrawn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The username an operator last withdrew from this account, and when; absent while it\nhas one."
+          },
+          "username_withdrawn_at": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "visibility": {
             "$ref": "#/components/schemas/PublicProfileVisibility"
@@ -12188,6 +12664,285 @@
           }
         }
       },
+      "Page_ApplicationResponse": {
+        "type": "object",
+        "description": "One page of a tenant collection, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "name",
+                "created_at"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send back as `after` for the next page; absent on the last one."
+          }
+        }
+      },
+      "Page_ClientResponse": {
+        "type": "object",
+        "description": "One page of a tenant collection, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "application_id",
+                "client_id",
+                "name",
+                "client_type",
+                "created_at",
+                "updated_at"
+              ],
+              "properties": {
+                "application_id": {
+                  "type": "string"
+                },
+                "client_id": {
+                  "type": "string",
+                  "description": "Public identifier used in management paths and future protocol requests."
+                },
+                "client_type": {
+                  "$ref": "#/components/schemas/ClientType"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "disabled_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send back as `after` for the next page; absent on the last one."
+          }
+        }
+      },
+      "Page_EnvironmentResponse": {
+        "type": "object",
+        "description": "One page of a tenant collection, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "slug",
+                "name",
+                "tier",
+                "created_at"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "slug": {
+                  "type": "string"
+                },
+                "tier": {
+                  "type": "string",
+                  "description": "Security/operational classification, independent of the environment's name or slug."
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send back as `after` for the next page; absent on the last one."
+          }
+        }
+      },
+      "Page_OrgResponse": {
+        "type": "object",
+        "description": "One page of a tenant collection, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "slug",
+                "name",
+                "created_at"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "slug": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send back as `after` for the next page; absent on the last one."
+          }
+        }
+      },
+      "Page_ProjectResponse": {
+        "type": "object",
+        "description": "One page of a tenant collection, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "slug",
+                "name",
+                "created_at"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "slug": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send back as `after` for the next page; absent on the last one."
+          }
+        }
+      },
+      "Page_SessionSummary": {
+        "type": "object",
+        "description": "One page of a tenant collection, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "created_at",
+                "expires_at",
+                "current"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string"
+                },
+                "current": {
+                  "type": "boolean",
+                  "description": "`true` when this row matches the session cookie authenticating the request."
+                },
+                "expires_at": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "last_seen_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send back as `after` for the next page; absent on the last one."
+          }
+        }
+      },
       "PasskeyCredentialListResponse": {
         "type": "object",
         "required": [
@@ -12460,39 +13215,30 @@
         "type": "object",
         "description": "Resolved public shareable URLs derived from validated server configuration.",
         "required": [
-          "stable_avatar",
-          "stable_profile_json"
+          "stable_profile",
+          "stable_profile_json",
+          "stable_vcard",
+          "stable_avatar"
         ],
         "properties": {
           "profile": {
             "type": [
               "string",
               "null"
-            ]
-          },
-          "profile_json": {
-            "type": [
-              "string",
-              "null"
-            ]
+            ],
+            "description": "Profile page by username, only while one is claimed. The link can later lead to\nanother account; the addresses below never do."
           },
           "stable_avatar": {
+            "type": "string"
+          },
+          "stable_profile": {
             "type": "string"
           },
           "stable_profile_json": {
             "type": "string"
           },
-          "username_avatar": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "vcard": {
-            "type": [
-              "string",
-              "null"
-            ]
+          "stable_vcard": {
+            "type": "string"
           }
         }
       },
@@ -12515,11 +13261,10 @@
       },
       "PublicProfileResponse": {
         "type": "object",
-        "description": "Dedicated public-only profile representation returned by `/{username}/profile.json`\nand `/p/{public_id}/profile.json`. Never embeds internal user records or private fields.",
+        "description": "Dedicated public-only profile representation returned by `/{public_id}/profile.json`\nand by its username alias. Never embeds internal user records or private fields.",
         "required": [
           "version",
           "public_id",
-          "username",
           "profile_url",
           "updated_at"
         ],
@@ -12562,7 +13307,7 @@
           },
           "profile_url": {
             "type": "string",
-            "description": "Shareable profile page on the web origin (`/{username}`)."
+            "description": "Permanent profile page on the web origin (`/{public_id}`)."
           },
           "public_id": {
             "type": "string"
@@ -12571,7 +13316,11 @@
             "type": "string"
           },
           "username": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Alias the account holds now; it can later belong to another account."
           },
           "version": {
             "type": "string"
@@ -13147,12 +13896,6 @@
               "null"
             ]
           },
-          "preferred_username": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "profile": {
             "type": [
               "string",
@@ -13285,6 +14028,74 @@
           }
         }
       },
+      "UsernameModerationResponse": {
+        "type": "object",
+        "description": "State of one account's username.",
+        "properties": {
+          "last_withdrawal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UsernameWithdrawal",
+                "description": "The newest withdrawal from this account."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "profile_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sent back with a withdrawal; absent when the account has no profile."
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UsernameWithdrawal": {
+        "type": "object",
+        "description": "One past withdrawal and what is left of its hold.",
+        "required": [
+          "username",
+          "withdrawn_at",
+          "reason"
+        ],
+        "properties": {
+          "held_for": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HeldFor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "held_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent once the hold ended or the name was claimed again."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "withdrawn_at": {
+            "type": "string"
+          }
+        }
+      },
       "VerifyEmailRequest": {
         "type": "object",
         "required": [
@@ -13357,6 +14168,52 @@
             "type": "string"
           }
         }
+      },
+      "WithdrawUsernameRequest": {
+        "type": "object",
+        "description": "Withdraws the username the operator looked at.",
+        "required": [
+          "username",
+          "profile_version",
+          "reason",
+          "hold_days",
+          "held_for"
+        ],
+        "properties": {
+          "held_for": {
+            "$ref": "#/components/schemas/HeldFor",
+            "description": "Who may claim the name while it is held."
+          },
+          "hold_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Days the name stays held; 0 lets anyone claim it at once.",
+            "maximum": 365,
+            "minimum": 0
+          },
+          "profile_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/WithdrawalReason"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WithdrawalReason": {
+        "type": "string",
+        "description": "Fixed classification kept with a withdrawal; never free text about a person.",
+        "enum": [
+          "impersonation",
+          "trademark",
+          "offensive",
+          "policy",
+          "other"
+        ]
       }
     },
     "securitySchemes": {
@@ -13374,7 +14231,7 @@
       "session_cookie": {
         "type": "apiKey",
         "in": "cookie",
-        "name": "permesi_session",
+        "name": "__Host-permesi_session",
         "description": "Browser session set by sign-in. HttpOnly, so scripts cannot read it."
       }
     }
