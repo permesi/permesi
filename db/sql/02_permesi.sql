@@ -83,11 +83,13 @@ CREATE TABLE IF NOT EXISTS user_roles (
 CREATE TABLE IF NOT EXISTS role_audit_log (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
     actor_id UUID REFERENCES users(id),
-    target_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    target_id UUID NOT NULL,
     previous_role TEXT,
     new_role TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+-- The record of a role must outlive the account that held it.
+ALTER TABLE role_audit_log DROP CONSTRAINT IF EXISTS role_audit_log_target_id_fkey;
 
 CREATE TABLE IF NOT EXISTS platform_operators (
     user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -1156,6 +1158,10 @@ CREATE TABLE IF NOT EXISTS email_outbox_policy (
     retained_cap INTEGER NOT NULL CHECK (retained_cap BETWEEN pending_cap AND 20000)
 );
 
+-- Older versions accepted a cap of one, which leaves no place beside the password-reset reserve.
+UPDATE email_outbox_policy SET pending_cap=GREATEST(pending_cap,2),retained_cap=GREATEST(retained_cap,2)
+WHERE pending_cap<2 OR retained_cap<2;
+
 -- The job can be inserted after slot reservation but must exist at commit.
 CREATE TABLE IF NOT EXISTS email_outbox_slot (
     kind TEXT NOT NULL CHECK (kind IN ('pending','retained')),
@@ -1235,10 +1241,11 @@ CREATE OR REPLACE TRIGGER email_terminal BEFORE UPDATE OF status ON email_outbox
 FOR EACH ROW WHEN (OLD.status='pending' AND NEW.status<>'pending')
 EXECUTE FUNCTION retire_email_job();
 
--- A finished message keeps its retained slot until the weekly purge. Without a limit per
+-- A finished message keeps its retained slot until it is purged. Without a limit per
 -- account, asking for mail to one address again and again would fill the queue for everyone.
 -- Runs when a message finishes, so it also works while no slot is free. Rows that maintenance
--- or another worker holds are skipped, so it never waits.
+-- or another worker holds are skipped, so it never waits; maintain_email_outbox() removes what
+-- messages finishing at the same moment, or an older version, left behind.
 CREATE OR REPLACE FUNCTION trim_email_history()
 RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
@@ -1267,10 +1274,20 @@ BEGIN
            count(*) FILTER (WHERE purpose='password_reset')
     INTO verification,password_reset FROM transitioned;
     WITH purge AS (
-        SELECT id FROM email_outbox WHERE terminal_at<clock_timestamp()-INTERVAL '7 days'
+        -- Anyone can cause verification mail, so it gives its place back after a day. At the
+        -- default limits one address then cannot use up the places signups may take.
+        SELECT id FROM email_outbox WHERE terminal_at<clock_timestamp()-INTERVAL '1 day'
+        AND (purpose='verify_email' OR terminal_at<clock_timestamp()-INTERVAL '7 days')
         ORDER BY terminal_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
     )
     DELETE FROM email_outbox e USING purge WHERE purge.id=e.id;
+    DELETE FROM email_outbox WHERE id IN (
+        SELECT id FROM email_outbox WHERE id IN (
+            SELECT id FROM (
+                SELECT id,row_number() OVER (PARTITION BY user_id ORDER BY terminal_at DESC,id) AS place
+                FROM email_outbox WHERE terminal_at IS NOT NULL
+            ) history WHERE place>4)
+        LIMIT 100 FOR UPDATE SKIP LOCKED);
     RETURN NEXT;
 END $$;
 
@@ -1338,6 +1355,8 @@ BEGIN
     DELETE FROM oauth_client_secrets WHERE LEAST(revoked_at,expires_at) < NOW() - INTERVAL '90 days';
     DELETE FROM username_reservations WHERE reserved_until < NOW();
     DELETE FROM user_deletion_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
+    DELETE FROM role_audit_log r WHERE created_at < NOW() - INTERVAL '1 year'
+        AND NOT EXISTS (SELECT FROM users WHERE id=r.target_id);
     DELETE FROM tenant_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
     -- Anyone can start a signup for any address, so accounts nobody confirmed must not stay
     -- for ever. They never had a session; the address can sign up again afterwards.

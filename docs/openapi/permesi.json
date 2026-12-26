@@ -10660,7 +10660,7 @@
         "tags": [
           "users"
         ],
-        "summary": "Assign a global role after session authentication and scope authorization.",
+        "summary": "Assign a global role after recent session authentication and scope authorization. A role can\ncarry the right to delete users, so it asks for the same proof as a deletion.",
         "operationId": "set_user_role",
         "parameters": [
           {
@@ -10704,7 +10704,7 @@
             }
           },
           "401": {
-            "description": "Missing or invalid session cookie.",
+            "description": "Missing or invalid session cookie, or recent authentication required.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10725,6 +10725,16 @@
           },
           "404": {
             "description": "User not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authentication storage unavailable.",
             "content": {
               "application/json": {
                 "schema": {

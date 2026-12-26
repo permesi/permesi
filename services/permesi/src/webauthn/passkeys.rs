@@ -23,6 +23,7 @@
 //! - Passkey responses are never logged or stored in plaintext.
 
 use super::exchange::{Binding, ExchangeStore, Purpose};
+use crate::api::handlers::auth::client_subject;
 use anyhow::{Context, Result, anyhow};
 use std::{collections::HashMap, time::Duration};
 use url::Url;
@@ -312,7 +313,7 @@ impl PasskeyService {
                     session: None,
                 },
                 &authentication,
-                &format!("anonymous:{}", ip.unwrap_or("unknown")),
+                &format!("anonymous:{}", client_subject(ip)),
             )
             .await?;
 

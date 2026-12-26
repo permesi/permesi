@@ -352,7 +352,9 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
         "SELECT COALESCE(has_table_privilege(to_regclass('public.tenant_audit_log'),'INSERT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.user_deletion_audit_log'),'INSERT'),false)
             AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.auth_rate_limits')
-                AND contype='c' AND pg_get_constraintdef(oid) LIKE '%avatar_upload%')",
+                AND contype='c' AND pg_get_constraintdef(oid) LIKE '%avatar_upload%')
+            AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.email_outbox')
+                AND tgname='email_history' AND tgenabled IN ('O','A'))",
     )
     .fetch_one(pool)
     .await?;

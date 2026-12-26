@@ -147,9 +147,13 @@ The lease must exceed the send deadline plus two database phase budgets
 (`--auth-registration-timeout-ms`) plus one second. The first replica to start fixes
 the two caps in PostgreSQL; a replica configured with different values refuses to
 start, so set them identically everywhere. Each pending or terminal message occupies
-a retained slot until purge, normally seven days after it becomes terminal. At the
-default cap, even a healthy relay can exhaust admission after 20,000 messages in
-that window. One account keeps at most four finished messages: when another one finishes, the oldest goes, so repeated requests for the same address cannot fill the queue. Signup and verification mail may use four fifths of each cap; the last fifth
+a retained slot until purge: one day after it becomes terminal for verification mail,
+seven days for password resets. At the
+default cap, even a healthy relay can exhaust admission after 16,000 signups in a day.
+The default limit of 100 signups per address in ten minutes keeps one address below that. One account keeps at most four finished messages: when
+another one finishes, the oldest goes, so repeated requests for the same address cannot fill the
+queue. Messages that finish at the same moment can briefly leave more; the worker's regular
+maintenance removes them. Signup and verification mail may use four fifths of each cap; the last fifth
 is kept for password resets, which only go to verified accounts, so a flood of signups
 cannot stop people from recovering theirs. Monitor `permesi_email_retained_depth` against
 `permesi_email_retained_capacity` as well as pending depth. The worker flags (poll interval, batch
@@ -251,7 +255,7 @@ recipient, purpose, token, expiry and Message-ID, so a reader of the database al
 cannot recover it. A terminal row (`smtp_accepted`, `smtp_rejected`, `expired` or `cancelled`) loses
 its payload and key id in the statement that records the outcome. PostgreSQL retains
 the recipient address, account ID, Message-ID and outcome until the terminal row is
-purged after seven days. Restrict read access to this personal data. Backups, WAL
+purged: after one day for verification mail, seven days for password resets. Restrict read access to this personal data. Backups, WAL
 and replicas may still hold earlier ciphertext and recipient metadata.
 
 Rotate in two rollouts. First add the reader key to `keys` on every replica while

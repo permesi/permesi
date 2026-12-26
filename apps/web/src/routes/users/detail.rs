@@ -185,6 +185,15 @@ fn render_user_detail(detail: UserDetail, on_success: Callback<()>) -> impl Into
     }
 }
 
+/// The page itself loaded, so a 401 here means the sign-in is too old for this change.
+fn role_error(error: &AppError) -> String {
+    if matches!(error, AppError::Http { status: 401, .. }) {
+        "Sign in again before changing a role.".to_owned()
+    } else {
+        error.to_string()
+    }
+}
+
 /// Edits the platform role with the existing server-authorized action.
 #[component]
 fn RoleManager(user_id: String, current_role: String, on_success: Callback<()>) -> impl IntoView {
@@ -268,7 +277,7 @@ fn RoleManager(user_id: String, current_role: String, on_success: Callback<()>) 
             </div>
 
             <Show when=move || error.get().is_some()>
-                <Alert kind=AlertKind::Error message=error.get().map_or_else(String::new, |err| err.to_string()) />
+                <Alert kind=AlertKind::Error message=error.get().map_or_else(String::new, |err| role_error(&err)) />
             </Show>
 
             <p class="text-xs text-gray-500 dark:text-gray-400">

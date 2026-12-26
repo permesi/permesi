@@ -63,8 +63,8 @@ Versions before this one used the names without the prefix, and the two do not u
 other's cookies. Stop all old replicas before starting new ones, and apply
 `db/sql/02_permesi.sql` in between; a new replica refuses an older schema. Everyone signs in once
 more. A verification link mailed before the change answers `409`: sign up again with the same
-address to get a new one. To end the old sessions as well, delete the rows in `user_sessions`
-before starting the new version.
+address to get a new one. To end the old sessions as well, delete the rows in `user_sessions`,
+`user_mfa_bootstrap_sessions` and `user_mfa_challenge_sessions` while everything is stopped.
 
 Responses are `Cache-Control: no-store` unless the handler chose another policy, and scripts of
 other origins cannot read the `/authorize` pages.

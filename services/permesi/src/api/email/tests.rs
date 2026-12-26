@@ -66,12 +66,62 @@ async fn schema_check_refuses_an_older_database() -> Result<()> {
             "ALTER TABLE user_deletion_audit_log RENAME TO old_name",
             "ALTER TABLE old_name RENAME TO user_deletion_audit_log",
         ),
+        (
+            "ALTER TABLE email_outbox DISABLE TRIGGER email_history",
+            "ALTER TABLE email_outbox ENABLE TRIGGER email_history",
+        ),
     ] {
         sqlx::raw_sql(change).execute(&pool).await?;
         assert!(crate::api::check_schema(&pool).await.is_err(), "{change}");
         sqlx::raw_sql(undo).execute(&pool).await?;
     }
-    crate::api::check_schema(&pool).await
+    crate::api::check_schema(&pool).await?;
+    // Reapplying the schema lifts a cap that older versions accepted and this one refuses.
+    sqlx::query("UPDATE email_outbox_policy SET pending_cap=1,retained_cap=1")
+        .execute(&pool)
+        .await?;
+    let mut connection = pool.acquire().await?;
+    test_support::sql::execute_script(
+        &mut connection,
+        "02_permesi.sql",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../db/sql/02_permesi.sql"
+        )),
+    )
+    .await?;
+    let caps: (i32, i32) =
+        sqlx::query_as("SELECT pending_cap,retained_cap FROM email_outbox_policy")
+            .fetch_one(&mut *connection)
+            .await?;
+    assert_eq!(caps, (2, 2));
+    Ok(())
+}
+
+/// Rows the trigger missed, or an older version left, go with the regular maintenance.
+#[tokio::test]
+async fn maintenance_trims_finished_mail_of_one_account() -> Result<()> {
+    let (_postgres, pool) = database().await?;
+    for n in 0..7 {
+        enqueue_for(&pool, &format!("mail{n}@example.com")).await?;
+    }
+    sqlx::raw_sql(
+        "ALTER TABLE email_outbox DISABLE TRIGGER email_history;
+         UPDATE email_outbox SET status='failed',outcome='smtp_rejected';
+         UPDATE email_outbox SET user_id=(SELECT user_id FROM email_outbox LIMIT 1);",
+    )
+    .execute(&pool)
+    .await?;
+    let held = "SELECT count(*),(SELECT count(*) FROM email_outbox_slot WHERE holder IS NOT NULL)
+                FROM email_outbox";
+    let before: (i64, i64) = sqlx::query_as(held).fetch_one(&pool).await?;
+    assert_eq!(before, (7, 7));
+    sqlx::query("SELECT maintain_email_outbox()")
+        .execute(&pool)
+        .await?;
+    let after: (i64, i64) = sqlx::query_as(held).fetch_one(&pool).await?;
+    assert_eq!(after, (4, 4));
+    Ok(())
 }
 
 /// The test writer uses the production slot/AEAD transaction with independent fixture authority.
@@ -156,18 +206,32 @@ async fn expired_lease_recovers_after_one_hundred_attempts_then_erases_authority
     let r=sqlx::query("SELECT sealed_payload IS NULL AND verification_id IS NULL AND key_id IS NULL AND outcome='smtp_accepted' AS erased,(SELECT count(*) FROM email_outbox_slot WHERE holder IS NOT NULL) AS held FROM email_outbox").fetch_one(&pool).await?;
     assert!(r.get::<bool, _>("erased"));
     assert_eq!(r.get::<i64, _>("held"), 1);
-    sqlx::query("UPDATE email_outbox SET created_at=now()-interval '9 days',terminal_at=now()-interval '8 days'").execute(&pool).await?;
+    sqlx::query("UPDATE email_outbox SET created_at=now()-interval '9 days',terminal_at=now()-interval '25 hours'").execute(&pool).await?;
     sqlx::query("SELECT maintain_email_outbox()")
         .execute(&pool)
         .await?;
+    let held = "SELECT count(*) FROM email_outbox_slot WHERE holder IS NOT NULL";
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM email_outbox_slot WHERE holder IS NOT NULL"
-        )
-        .fetch_one(&pool)
-        .await?,
+        sqlx::query_scalar::<_, i64>(held).fetch_one(&pool).await?,
         0
     );
+    // Password-reset mail keeps its place for a week.
+    enqueue_for(&pool, "reset@example.com").await?;
+    for (age, kept) in [("25 hours", 1), ("8 days", 0)] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "UPDATE email_outbox SET status='failed',outcome='expired' WHERE status='pending';
+             UPDATE email_outbox SET purpose='password_reset',created_at=now()-interval '9 days',
+                 terminal_at=now()-interval '{age}';
+             SELECT maintain_email_outbox()"
+        )))
+        .execute(&pool)
+        .await?;
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(held).fetch_one(&pool).await?,
+            kept,
+            "{age}"
+        );
+    }
     Ok(())
 }
 /// A fully acknowledged queue can still exhaust admission until retained rows are purged.

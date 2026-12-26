@@ -218,35 +218,11 @@ pub async fn delete_user(
     pool: State<PgPool>,
     auth: State<Arc<AuthState>>,
 ) -> impl IntoResponse {
-    let principal = match require_auth(&headers, &pool).await {
-        Ok(principal) => principal,
-        Err(status) => return status.into_response(),
-    };
-
-    let Ok(user_id) = Uuid::parse_str(id.trim()) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-
-    if let Err(err) = ensure_permission(&principal, Permission::Delete) {
-        return err.into_response();
-    }
-    let mut guard = match AuthorityGuard::acquire_for_target(
-        &pool,
-        &headers,
-        principal.user_id,
-        user_id,
-        auth.config().opaque_exchange_timeout_ms(),
-    )
-    .await
-    {
-        Ok(guard) => guard,
-        Err(status) => return status.into_response(),
-    };
-    match holds_permission(guard.connection(), principal.user_id, Permission::Delete).await {
-        Ok(true) => {}
-        Ok(false) => return ServiceError::Forbidden.into_response(),
-        Err(err) => return ServiceError::Database(err).into_response(),
-    }
+    let (principal, user_id, mut guard) =
+        match sensitive_change(&headers, &pool, &auth, &id, Permission::Delete).await {
+            Ok(admitted) => admitted,
+            Err(response) => return response,
+        };
     match delete_user_record(guard.connection(), &principal, user_id).await {
         Ok(true) if guard.commit().await.is_err() => {
             StatusCode::SERVICE_UNAVAILABLE.into_response()
@@ -264,36 +240,67 @@ pub async fn delete_user(
     responses(
         (status = 200, description = "Role updated (admin-only).", body = UserRoleResponse),
         (status = 400, description = "Invalid role."),
-        (status = 401, description = "Missing or invalid session cookie."),
+        (status = 401, description = "Missing or invalid session cookie, or recent authentication required."),
         (status = 403, description = "Forbidden."),
         (status = 404, description = "User not found."),
+        (status = 503, description = "Authentication storage unavailable."),
     ),
     tag = "users"
 )]
-/// Assign a global role after session authentication and scope authorization.
+/// Assign a global role after recent session authentication and scope authorization. A role can
+/// carry the right to delete users, so it asks for the same proof as a deletion.
 pub async fn set_user_role(
     headers: HeaderMap,
     Path(id): Path<String>,
     pool: State<PgPool>,
+    auth: State<Arc<AuthState>>,
     Json(payload): Json<UserRoleRequest>,
 ) -> impl IntoResponse {
-    let principal = match require_auth(&headers, &pool).await {
-        Ok(principal) => principal,
-        Err(status) => return status.into_response(),
-    };
-
-    let Ok(user_id) = Uuid::parse_str(id.trim()) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-
+    let (principal, user_id, mut guard) =
+        match sensitive_change(&headers, &pool, &auth, &id, Permission::AssignRole).await {
+            Ok(admitted) => admitted,
+            Err(response) => return response,
+        };
     let role = normalize_role(&payload.role);
     if role.is_empty() {
         return (StatusCode::BAD_REQUEST, "Role is required.").into_response();
     }
-
-    match assign_user_role(&pool, &principal, user_id, role).await {
+    match assign_user_role(guard.connection(), &principal, user_id, role).await {
+        Ok(_) if guard.commit().await.is_err() => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         Ok(response) => (StatusCode::OK, Json(response)).into_response(),
         Err(err) => err.into_response(),
+    }
+}
+
+/// Admits a change to another account that a forgotten or stolen session must not be able to
+/// make: the caller needs a recent sign-in and must hold `permission` when the change is made.
+/// Returns the caller, the target and the transaction that holds the locks on both.
+async fn sensitive_change(
+    headers: &HeaderMap,
+    pool: &PgPool,
+    auth: &AuthState,
+    target: &str,
+    permission: Permission,
+) -> Result<(Principal, Uuid, AuthorityGuard), Response> {
+    let principal = require_auth(headers, pool)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let target =
+        Uuid::parse_str(target.trim()).map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
+    ensure_permission(&principal, permission).map_err(IntoResponse::into_response)?;
+    let mut guard = AuthorityGuard::acquire_for_target(
+        pool,
+        headers,
+        principal.user_id,
+        target,
+        auth.config().opaque_exchange_timeout_ms(),
+    )
+    .await
+    .map_err(IntoResponse::into_response)?;
+    match holds_permission(guard.connection(), principal.user_id, permission).await {
+        Ok(true) => Ok((principal, target, guard)),
+        Ok(false) => Err(ServiceError::Forbidden.into_response()),
+        Err(err) => Err(ServiceError::Database(err).into_response()),
     }
 }
 
@@ -539,20 +546,16 @@ async fn delete_user_record(
     Ok(true)
 }
 
+/// Stores the role and its audit row. The caller has authorized the change and commits it.
 async fn assign_user_role(
-    pool: &PgPool,
+    connection: &mut sqlx::PgConnection,
     principal: &Principal,
     user_id: Uuid,
     role: String,
 ) -> Result<UserRoleResponse, ServiceError> {
-    ensure_permission(principal, Permission::AssignRole)?;
-    let mut tx = service_utils::database::begin(pool)
-        .await
-        .map_err(ServiceError::Database)?;
-
     let target_exists = sqlx::query("SELECT 1 FROM users WHERE id = $1")
         .bind(user_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *connection)
         .await
         .map_err(ServiceError::Database)?;
     if target_exists.is_none() {
@@ -561,7 +564,7 @@ async fn assign_user_role(
 
     let role_exists = sqlx::query("SELECT 1 FROM roles WHERE name = $1")
         .bind(&role)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *connection)
         .await
         .map_err(ServiceError::Database)?;
     if role_exists.is_none() {
@@ -570,7 +573,7 @@ async fn assign_user_role(
 
     let previous_role = sqlx::query("SELECT role FROM user_roles WHERE user_id = $1")
         .bind(user_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *connection)
         .await
         .map_err(ServiceError::Database)?
         .map(|row| row.get::<String, _>("role"));
@@ -589,7 +592,7 @@ async fn assign_user_role(
     .bind(user_id)
     .bind(&role)
     .bind(principal.user_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut *connection)
     .await
     .map_err(ServiceError::Database)?;
 
@@ -604,12 +607,10 @@ async fn assign_user_role(
         .bind(user_id)
         .bind(previous_role.as_deref())
         .bind(&role)
-        .execute(&mut *tx)
+        .execute(&mut *connection)
         .await
         .map_err(ServiceError::Database)?;
     }
-
-    tx.commit().await.map_err(ServiceError::Database)?;
 
     Ok(UserRoleResponse {
         id: user_id.to_string(),
@@ -625,10 +626,9 @@ fn normalize_role(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ServiceError, UserRoleRequest, UserUpdateRequest, assign_user_role, delete_user,
-        delete_user_record, fetch_user_detail_for_principal, get_user,
-        list_user_summaries_for_principal, list_users, patch_user, set_user_role,
-        update_user_profile,
+        ServiceError, UserRoleRequest, UserUpdateRequest, delete_user, delete_user_record,
+        fetch_user_detail_for_principal, get_user, list_user_summaries_for_principal, list_users,
+        patch_user, set_user_role, update_user_profile,
     };
     use crate::api::{
         AppState,
@@ -674,9 +674,17 @@ mod tests {
             .map_err(Into::into)
     }
 
-    /// Exercises actual PostgreSQL RESTRICT and authorization before the generic HTTP conflict.
-    #[tokio::test]
-    async fn user_delete_restrict_conflict_is_authorized_and_sanitized() -> Result<()> {
+    /// An administrator who signed in an hour ago, seen through the runtime role.
+    struct StaleAdmin {
+        _postgres: test_support::postgres::PostgresContainer,
+        admin: sqlx::PgPool,
+        pool: sqlx::PgPool,
+        user: Uuid,
+        headers: HeaderMap,
+        auth: Arc<super::AuthState>,
+    }
+
+    async fn stale_admin() -> Result<StaleAdmin> {
         use sha2::{Digest as _, Sha256};
         use test_support::{postgres::PostgresContainer, runtime};
 
@@ -693,11 +701,6 @@ mod tests {
         sqlx::query("INSERT INTO users(id,email,opaque_registration_record,status,email_verified_at) VALUES($1,$2,$3,'active',NOW())")
             .bind(user).bind(format!("retention-{user}@example.test")).bind(vec![1_u8]).execute(&admin).await?;
         sqlx::query("INSERT INTO user_roles(user_id,role) VALUES($1,'admin')")
-            .bind(user)
-            .execute(&admin)
-            .await?;
-        sqlx::query("CREATE TABLE public.user_delete_retention_probe(user_id UUID REFERENCES users(id) ON DELETE RESTRICT)").execute(&admin).await?;
-        sqlx::query("INSERT INTO user_delete_retention_probe(user_id) VALUES($1)")
             .bind(user)
             .execute(&admin)
             .await?;
@@ -723,6 +726,85 @@ mod tests {
             format!("__Host-permesi_session={token}").parse()?,
         );
         let auth = AppState::for_tests(pool.clone())?.auth;
+        sqlx::query("UPDATE user_sessions SET created_at=NOW()-INTERVAL '1 hour',auth_time=NOW()-INTERVAL '1 hour'")
+            .execute(&admin)
+            .await?;
+        Ok(StaleAdmin {
+            _postgres: postgres,
+            admin,
+            pool,
+            user,
+            headers,
+            auth,
+        })
+    }
+
+    /// A role can carry the right to delete, so a stale session must not be able to give it.
+    #[tokio::test]
+    async fn role_assignment_needs_a_recent_sign_in_and_outlives_the_account() -> Result<()> {
+        let StaleAdmin {
+            _postgres,
+            admin,
+            pool,
+            user,
+            headers,
+            auth,
+        } = stale_admin().await?;
+        let other = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,email,opaque_registration_record,status) VALUES($1,'other@example.test',$2,'active')")
+            .bind(other).bind(vec![1_u8]).execute(&admin).await?;
+        let promote = || {
+            set_user_role(
+                headers.clone(),
+                Path(other.to_string()),
+                State(pool.clone()),
+                State(Arc::clone(&auth)),
+                Json(UserRoleRequest {
+                    role: "admin".to_owned(),
+                }),
+            )
+        };
+        let roles = "SELECT count(*) FROM user_roles WHERE user_id=$1";
+        let reply = promote().await.into_response();
+        assert_eq!(reply.status(), StatusCode::UNAUTHORIZED, "stale sign-in");
+        let held: i64 = sqlx::query_scalar(roles)
+            .bind(other)
+            .fetch_one(&admin)
+            .await?;
+        assert_eq!(held, 0, "a stale session assigned a role");
+        sqlx::query("UPDATE user_sessions SET auth_time=NOW()")
+            .execute(&admin)
+            .await?;
+        let reply = promote().await.into_response();
+        assert_eq!(reply.status(), StatusCode::OK);
+        sqlx::query("DELETE FROM users WHERE id=$1")
+            .bind(other)
+            .execute(&admin)
+            .await?;
+        let recorded: (Uuid, Uuid) =
+            sqlx::query_as("SELECT actor_id,target_id FROM role_audit_log")
+                .fetch_one(&admin)
+                .await?;
+        assert_eq!(recorded, (user, other), "the record went with the account");
+        Ok(())
+    }
+
+    /// Exercises actual PostgreSQL RESTRICT and authorization before the generic HTTP conflict.
+    #[tokio::test]
+    async fn user_delete_restrict_conflict_is_authorized_and_sanitized() -> Result<()> {
+        let StaleAdmin {
+            _postgres,
+            admin,
+            pool,
+            user,
+            headers,
+            auth,
+        } = stale_admin().await?;
+        sqlx::query("CREATE TABLE public.user_delete_retention_probe(user_id UUID REFERENCES users(id) ON DELETE RESTRICT)").execute(&admin).await?;
+        sqlx::query("INSERT INTO user_delete_retention_probe(user_id) VALUES($1)")
+            .bind(user)
+            .execute(&admin)
+            .await?;
         let delete = |headers: HeaderMap| {
             delete_user(
                 headers,
@@ -731,9 +813,6 @@ mod tests {
                 State(Arc::clone(&auth)),
             )
         };
-        sqlx::query("UPDATE user_sessions SET created_at=NOW()-INTERVAL '1 hour',auth_time=NOW()-INTERVAL '1 hour'")
-            .execute(&admin)
-            .await?;
         let reply = delete(headers.clone()).await.into_response();
         assert_eq!(reply.status(), StatusCode::UNAUTHORIZED, "stale sign-in");
         sqlx::query("UPDATE user_sessions SET auth_time=NOW()")
@@ -990,6 +1069,7 @@ mod tests {
             HeaderMap::new(),
             Path(Uuid::new_v4().to_string()),
             State(lazy_pool()?),
+            State(AppState::for_tests(lazy_pool()?)?.auth),
             Json(UserRoleRequest {
                 role: "admin".to_string(),
             }),
@@ -1018,18 +1098,12 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn assign_user_role_forbids_non_admin() -> Result<()> {
-        let result = assign_user_role(
-            &lazy_pool()?,
-            &non_admin_principal(),
-            Uuid::new_v4(),
-            "admin".to_string(),
-        )
-        .await;
-
-        assert!(matches!(result, Err(ServiceError::Forbidden)));
-        Ok(())
+    #[test]
+    fn ensure_permission_forbids_role_assignment_for_non_admin() {
+        assert!(matches!(
+            super::ensure_permission(&non_admin_principal(), Permission::AssignRole),
+            Err(ServiceError::Forbidden)
+        ));
     }
 
     #[tokio::test]
