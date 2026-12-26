@@ -51,17 +51,16 @@ let publicProfile={
 };
 const buildPublicUrls=(originBase)=>publicProfile.state==='initialized'?({
  profile:publicProfile.username?`${originBase}/${publicProfile.username}`:null,
- profile_json:publicProfile.username?`${originBase}/${publicProfile.username}/profile.json`:null,
- vcard:publicProfile.username?`${originBase}/${publicProfile.username}/vcard`:null,
- username_avatar:publicProfile.username?`${originBase}/${publicProfile.username}/avatar?s=128`:null,
+ stable_profile:`${originBase}/${publicId}`,
+ stable_profile_json:`${originBase}/${publicId}/profile.json`,
+ stable_vcard:`${originBase}/${publicId}/vcard`,
  stable_avatar:`${originBase}/a/${publicId}?s=128`,
- stable_profile_json:`${originBase}/p/${publicId}/profile.json`,
 }):null;
 const buildPublicDto=(originBase)=>({
  version:'1',
  public_id:publicId,
- username:publicProfile.username,
- profile_url:`${originBase}/${publicProfile.username}`,
+ ...(publicProfile.username?{username:publicProfile.username}:{}),
+ profile_url:`${originBase}/${publicId}`,
  display_name:publicProfile.visibility.display_name==='public'?(profileDisplayName??'Fixture User'):null,
  avatar_url:(publicProfile.avatar_public&&publicProfile.visibility.avatar==='public')?`${originBase}/a/${publicId}?s=256`:null,
  headline:publicProfile.visibility.headline==='public'?publicProfile.headline:null,
@@ -183,7 +182,6 @@ const server=http.createServer(async(req,res)=>{
    }
    const nextHandle=input.username?input.username.trim().toLowerCase():null;
    if(nextHandle==='admin')return send(400,'That username is reserved.');
-   if(input.profile_public&&!nextHandle)return send(400,'Claim a public username before enabling your public profile.');
    publicProfile={
     ...publicProfile,
     state:'initialized',
@@ -308,13 +306,9 @@ const server=http.createServer(async(req,res)=>{
  if(p==='/token')return send(200,{token:'fixture-admission'});
  if(/^\/[^/]+\/profile\.json$/.test(p)){
   const handle=decodeURIComponent(p.slice(1,p.length-'/profile.json'.length)).toLowerCase();
-  return (publicProfile.profile_public&&publicProfile.username===handle)?send(200,buildPublicDto(reqOrigin)):send(404,'');
+  return (publicProfile.profile_public&&(handle===publicId||publicProfile.username===handle))?send(200,buildPublicDto(reqOrigin)):send(404,'');
  }
- if(/^\/p\/[^/]+\/profile\.json$/.test(p)){
-  const pid=decodeURIComponent(p.slice(3,p.length-'/profile.json'.length));
-  return (publicProfile.profile_public&&publicProfile.username&&pid===publicId)?send(200,buildPublicDto(reqOrigin)):send(404,'');
- }
- if(/^\/[^/]+\/avatar$/.test(p)||/^\/a\/[^/]+(\/avatar)?$/.test(p)){
+ if(/^\/a\/[^/]+(\/avatar)?$/.test(p)){
   res.writeHead(200,{'Content-Type':'image/svg+xml; charset=utf-8','Cache-Control':'public, max-age=300, stale-while-revalidate=60'});
   return res.end(fallbackAvatarSvg);
  }
@@ -483,11 +477,22 @@ try {
   workspace.writeScreenshot('permesi-public-profile-card-mobile.png',Buffer.from(mshot.data,'base64'));
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  }
+ // The public ID opens the same card, and every address to copy or download uses it.
+ assert(await evaluate(`[...document.querySelectorAll('main footer a')].filter(a=>a.href.includes('/${publicId}/')).length===2`),'JSON and vCard links must use the public ID');
+ await goto(`/${publicId}`);await wait("document.body.innerText.includes('@alice') && document.body.innerText.includes('Open-source identity engineer')");
+ // Without a username the profile stays public under its ID and shows no alias.
+ publicProfile={...publicProfile,username:null};
+ await goto(`/${publicId}`);await wait("document.body.innerText.includes('Open-source identity engineer')");
+ assert(!await evaluate("document.querySelector('main').innerText.includes('@')"),'A profile without a username must not show one');
+ await goto('/alice');await wait("document.body.innerText.includes('Public profile not found')");
+ await goto('/account/public');await wait(`document.body.textContent.includes(location.origin+'/${publicId}') && document.getElementById('toggle-profile-public')?.checked`);
+ assert(!await evaluate("document.body.textContent.includes('Username link')"),'The username link must be absent without a username');
+ publicProfile={...publicProfile,username:'alice'};
  // Nonexistent/private handle renders clean empty state without repeating the brand mark inside the card.
  await goto('/nobody');await wait("document.body.innerText.includes('Public profile not found')");
  assert.equal(await evaluate("document.querySelectorAll('main svg path[d*=\"M13 4.562v16.157\"]').length"),0,'Public profile not-found card must use semantic Lucide icons instead of repeating the brand mark');
  assert(await evaluate("Boolean([...document.querySelectorAll('main a')].find(a=>a.textContent.trim()==='Create account')?.querySelector('svg.lucide'))"),'Public profile not-found Create account CTA must use a semantic Lucide icon');
- for(const unknown of ['/not_a_page','/u/alice']){await goto(unknown);await wait("document.body.innerText.includes('Page not found')");}
+ for(const unknown of ['/not_a_page','/u/alice',`/p/${publicId}`]){await goto(unknown);await wait("document.body.innerText.includes('Page not found')");}
  await goto('/console');await wait("location.pathname==='/console/orgs'");
  // Reset fixture public profile back to uninitialized private state before continuing remaining account tests.
  publicProfile={...publicProfile,state:'uninitialized',public_id:null,username:null,profile_public:false,avatar_public:false,headline:null,bio:null,website_url:null,links:[],profile_version:0};

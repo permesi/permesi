@@ -7,9 +7,12 @@
 //!    `/v1/me/avatar`. Privacy is always the default (`profile_public = false`,
 //!    `avatar_public = false`).
 //! 2. Unauthenticated public consumers read explicitly published data via
-//!    `/{username}/profile.json`, `/{username}/vcard`,
-//!    `/{username}/avatar`, and stable immutable `/p/{public_id}/...` / `/a/{public_id}`
-//!    endpoints without requiring OAuth registration or API keys.
+//!    `/{public_id}/profile.json`, `/{public_id}/vcard` and `/a/{public_id}` without
+//!    requiring OAuth registration or API keys.
+//!
+//! The immutable `public_id` is the address of every profile. A username is an optional
+//! alias that can later belong to someone else, so it resolves the profile documents but
+//! never an image, and generated documents always link to the ID.
 
 pub mod delivery;
 pub(crate) mod moderation;
@@ -100,12 +103,13 @@ pub struct PublicProfileVisibility {
 /// Resolved public shareable URLs derived from validated server configuration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PublicIdentityUrls {
+    /// Profile page by username, only while one is claimed. The link can later lead to
+    /// another account; the addresses below never do.
     pub profile: Option<String>,
-    pub profile_json: Option<String>,
-    pub vcard: Option<String>,
-    pub username_avatar: Option<String>,
-    pub stable_avatar: String,
+    pub stable_profile: String,
     pub stable_profile_json: String,
+    pub stable_vcard: String,
+    pub stable_avatar: String,
 }
 
 /// Lifecycle state of an authenticated user's optional public identity record.
@@ -228,14 +232,16 @@ pub struct AvatarUploadResponse {
     pub profile_version: i64,
 }
 
-/// Dedicated public-only profile representation returned by `/{username}/profile.json`
-/// and `/p/{public_id}/profile.json`. Never embeds internal user records or private fields.
+/// Dedicated public-only profile representation returned by `/{public_id}/profile.json`
+/// and by its username alias. Never embeds internal user records or private fields.
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct PublicProfileResponse {
     pub version: String,
     pub public_id: String,
-    pub username: String,
-    /// Shareable profile page on the web origin (`/{username}`).
+    /// Alias the account holds now; it can later belong to another account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// Permanent profile page on the web origin (`/{public_id}`).
     pub profile_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
@@ -324,11 +330,6 @@ pub async fn update_my_public_profile(
                 Err(err) => db_error_response(&err, "reload public profile"),
             }
         }
-        Ok(UpdateOutcome::UsernameRequired) => (
-            StatusCode::BAD_REQUEST,
-            "Claim a public username before enabling your public profile page.",
-        )
-            .into_response(),
         Ok(UpdateOutcome::UsernameTaken) => (
             StatusCode::CONFLICT,
             "That username is unavailable. Choose another handle.",
@@ -716,7 +717,6 @@ fn validate_update_request(
 
 enum UpdateOutcome {
     Updated,
-    UsernameRequired,
     UsernameTaken,
     VersionConflict,
     RenameCooldown,
@@ -824,10 +824,6 @@ async fn apply_profile_update(
         && expected != current_version
     {
         return Ok(UpdateOutcome::VersionConflict);
-    }
-
-    if update.profile_public && update.username.is_none() {
-        return Ok(UpdateOutcome::UsernameRequired);
     }
 
     let username_changed = current_username != update.username;
@@ -1296,7 +1292,7 @@ fn db_error_response_for_sqlstate(
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
 }
 
-/// Every public address of the owner's profile; those by name only once a name is claimed.
+/// Every public address of the owner's profile; the one by name only once a name is claimed.
 fn owner_urls(
     config: &PublicIdentityConfig,
     public_id: Uuid,
@@ -1304,11 +1300,10 @@ fn owner_urls(
 ) -> PublicIdentityUrls {
     PublicIdentityUrls {
         profile: username.map(|name| config.profile_url(name)),
-        profile_json: username.map(|name| config.profile_json_url(name)),
-        vcard: username.map(|name| config.vcard_url(name)),
-        username_avatar: username.map(|name| config.username_avatar_url(name, DEFAULT_AVATAR_SIZE)),
+        stable_profile: config.profile_url(&public_id.to_string()),
+        stable_profile_json: config.profile_json_url(public_id),
+        stable_vcard: config.vcard_url(public_id),
         stable_avatar: config.stable_avatar_url(public_id, DEFAULT_AVATAR_SIZE),
-        stable_profile_json: format!("{}/p/{public_id}/profile.json", config.public_base_url),
     }
 }
 

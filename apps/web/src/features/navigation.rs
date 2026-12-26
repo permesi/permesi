@@ -76,6 +76,20 @@ pub fn is_profile_handle(segment: &str) -> bool {
         && !segment.contains("--")
 }
 
+/// Reports whether a root path segment is shaped like a public ID (a hyphenated UUID), which
+/// is longer than any username.
+#[must_use]
+pub fn is_public_id(segment: &str) -> bool {
+    segment.len() == 36
+        && segment.bytes().enumerate().all(|(index, b)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
 /// Maps well-known OIDC protocol scopes to plain-English descriptions matching
 /// the claims Permesi actually releases from `/userinfo` and token issuance.
 /// Application-specific scopes return `None` so callers can display the exact token clearly.
@@ -153,10 +167,14 @@ pub fn header_breadcrumbs(path: &str) -> Vec<String> {
     let relative = trimmed.strip_prefix("/console").unwrap_or(trimmed);
 
     if !matches!(trimmed, "/console" | "/forgot-password" | "/reset-password")
-        && let Some(username) = trimmed.strip_prefix('/')
-        && is_profile_handle(username)
+        && let Some(profile) = trimmed.strip_prefix('/')
     {
-        return vec!["Public profile".to_owned(), format!("@{username}")];
+        if is_public_id(profile) {
+            return vec!["Public profile".to_owned()];
+        }
+        if is_profile_handle(profile) {
+            return vec!["Public profile".to_owned(), format!("@{profile}")];
+        }
     }
 
     if let Some(rest) = relative.strip_prefix("/orgs/")
@@ -272,6 +290,17 @@ mod tests {
             header_breadcrumbs("/alice"),
             ["Public profile".to_owned(), "@alice".to_owned()]
         );
+        let id = "3f2b8c1e-5d47-4a90-b6e2-9c81d7f04a55";
+        assert!(is_public_id(id) && !is_profile_handle(id));
+        assert_eq!(header_breadcrumbs(&format!("/{id}")), ["Public profile"]);
+        for other in [
+            "alice",
+            &id.replace('-', ""),
+            &id.replace('3', "g"),
+            &"a".repeat(36),
+        ] {
+            assert!(!is_public_id(other), "{other}");
+        }
         assert_eq!(header_breadcrumbs("/forgot-password"), ["Forgot Password"]);
     }
 

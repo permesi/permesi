@@ -62,7 +62,7 @@ separate account types or mandatory organization creation:
 - **Public & Auth**:
   - `/`: Landing page featuring the canonical open-door `BrandMark` hero lockup, concise tagline,
     and semantic Sign in / Create account links (routes authenticated sessions to `/account`)
-  - `/:username` and `/p/:public_id`: Public identity cards rendering explicitly published attributes
+  - `/:profile` (a public ID or its username alias): Public identity cards rendering explicitly published attributes
     from the API's `profile.json` with shareable URLs and a private/missing empty state.
   - `/health`: Build version (git commit)
   - `/login`, `/signup`, `/verify-email`

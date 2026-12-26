@@ -95,15 +95,18 @@ fn LiveCardPreview(
             {move || {
                 let vis = visibility.get();
                 let handle = username.get().trim().to_ascii_lowercase();
-                let shown_handle = if handle.is_empty() { "your-username".to_owned() } else { handle };
                 let shown_name = if vis.display_name.is_public() {
                     display_name
                         .get_value()
                         .filter(|v| !v.trim().is_empty())
-                        .unwrap_or_else(|| shown_handle.clone())
                 } else {
-                    shown_handle.clone()
+                    None
                 };
+                let shown_name = shown_name
+                    .or_else(|| (!handle.is_empty()).then(|| handle.clone()))
+                    .unwrap_or_else(|| "Permesi profile".to_owned());
+                let initial = if handle.is_empty() { &shown_name } else { &handle };
+                let initial = initial.chars().next().map_or('P', |c| c.to_ascii_uppercase()).to_string();
                 let show_img = vis.avatar.is_public() && avatar_public.get() && has_avatar.get() && avatar_src.get().is_some();
                 let h = headline.get().trim().to_owned();
                 let b = bio.get().trim().to_owned();
@@ -127,7 +130,7 @@ fn LiveCardPreview(
                             } else {
                                 view! {
                                     <div class="flex size-16 shrink-0 items-center justify-center rounded-full bg-slate-900 text-lg font-semibold text-white dark:bg-slate-700">
-                                        {shown_handle.chars().next().map_or('P', |c| c.to_ascii_uppercase()).to_string()}
+                                        {initial}
                                     </div>
                                 }.into_any()
                             }}
@@ -135,9 +138,11 @@ fn LiveCardPreview(
                                 <p class="truncate text-base font-semibold text-gray-900 dark:text-white">
                                     {shown_name}
                                 </p>
-                                <p class="truncate text-sm text-gray-500 dark:text-gray-400">
-                                    {format!("@{shown_handle}")}
-                                </p>
+                                {(!handle.is_empty()).then(|| view! {
+                                    <p class="truncate text-sm text-gray-500 dark:text-gray-400">
+                                        {format!("@{handle}")}
+                                    </p>
+                                })}
                             </div>
                         </div>
 
@@ -182,7 +187,7 @@ fn LiveCardPreview(
 #[component]
 fn ShareableUrlsCard(saved: MePublicProfileResponse) -> impl IntoView {
     let profile_href = saved
-        .username
+        .public_id
         .as_deref()
         .map_or_default(crate::routes::paths::public_profile);
     let profile_is_public = saved.profile_public;
@@ -204,54 +209,45 @@ fn ShareableUrlsCard(saved: MePublicProfileResponse) -> impl IntoView {
                     "Shareable URLs & embed"
                 </h2>
                 <p class="text-xs text-gray-500 dark:text-gray-400">
-                    "Use your stable avatar URL for integrations that should survive username changes. Your internal account ID is never exposed."
+                    "Your public ID never changes. A username is an easy-to-remember alias for it, so websites and apps should store the addresses with the ID. Your internal account ID is never exposed."
                 </p>
             </div>
 
             {match (saved.public_id, saved.urls) {
                 (Some(public_id), Some(urls)) => {
-                    let embed_src = urls
-                        .username_avatar
-                        .as_deref()
-                        .unwrap_or(&urls.stable_avatar);
                     let html_embed = format!(
-                        r#"<img src="{embed_src}" alt="{embed_alt}" width="128" height="128" />"#
+                        r#"<img src="{}" alt="{embed_alt}" width="128" height="128" />"#,
+                        urls.stable_avatar
                     );
                     view! {
                         <dl class="min-w-0">
                             <MetaItem icon=IconName::Identifier label="Public ID">
                                 <CopyValue value=public_id label="public ID" compact=true />
                             </MetaItem>
-                            {urls.profile.map(|url| view! {
-                                <MetaItem icon=IconName::Globe label="Public profile">
-                                    <div class="space-y-1">
-                                        <CopyValue value=url label="public profile URL" compact=true />
-                                        {profile_is_public.then(|| view! {
-                                            <a href=profile_href.clone() class=format!("block text-xs {LINK}")>
-                                                "Open public profile →"
-                                            </a>
-                                        })}
-                                    </div>
-                                </MetaItem>
-                            })}
-                            {urls.username_avatar.map(|url| view! {
-                                <MetaItem icon=IconName::Account label="Avatar URL">
-                                    <CopyValue value=url label="username avatar URL" compact=true />
-                                </MetaItem>
-                            })}
-                            <MetaItem icon=IconName::Account label="Stable avatar URL">
-                                <CopyValue value=urls.stable_avatar label="stable avatar URL" compact=true />
+                            <MetaItem icon=IconName::Globe label="Public profile">
+                                <div class="space-y-1">
+                                    <CopyValue value=urls.stable_profile label="public profile URL" compact=true />
+                                    {profile_is_public.then(|| view! {
+                                        <a href=profile_href class=format!("block text-xs {LINK}")>
+                                            "Open public profile →"
+                                        </a>
+                                    })}
+                                </div>
                             </MetaItem>
-                            {urls.profile_json.map(|url| view! {
-                                <MetaItem icon=IconName::Overview label="Profile JSON">
-                                    <CopyValue value=url label="profile JSON URL" compact=true />
+                            {urls.profile.map(|url| view! {
+                                <MetaItem icon=IconName::Globe label="Username link">
+                                    <CopyValue value=url label="username profile URL" compact=true />
                                 </MetaItem>
                             })}
-                            {urls.vcard.map(|url| view! {
-                                <MetaItem icon=IconName::Identity label="vCard">
-                                    <CopyValue value=url label="vCard URL" compact=true />
-                                </MetaItem>
-                            })}
+                            <MetaItem icon=IconName::Account label="Avatar URL">
+                                <CopyValue value=urls.stable_avatar label="avatar URL" compact=true />
+                            </MetaItem>
+                            <MetaItem icon=IconName::Overview label="Profile JSON">
+                                <CopyValue value=urls.stable_profile_json label="profile JSON URL" compact=true />
+                            </MetaItem>
+                            <MetaItem icon=IconName::Identity label="vCard">
+                                <CopyValue value=urls.stable_vcard label="vCard URL" compact=true />
+                            </MetaItem>
                             {saved.username_changed_at.map(|changed| view! {
                                 <MetaItem icon=IconName::Calendar label="Handle changed">
                                     <DateTime value=changed with_time=true />

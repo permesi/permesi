@@ -452,9 +452,9 @@ fn avatar_storage(matches: &clap::ArgMatches) -> Result<AvatarStorage> {
 /// Revalidates public identity URLs, upload limits, and the optional avatar origin and bucket.
 ///
 /// Defaults `--public-base-url` to the configured OAuth issuer (which serves `/a/*`,
-/// `/{username}/avatar`, `profile.json`, and `vcard` on split static-frontend deployments),
+/// `profile.json`, and `vcard` on split static-frontend deployments),
 /// falling back to the frontend origin when no OAuth issuer is configured. Profile pages
-/// (`/{username}`) always use the frontend origin, the only one that serves them. Operators
+/// (`/{public_id}`) always use the frontend origin, the only one that serves them. Operators
 /// who proxy those paths on the root platform domain pass `--public-base-url` explicitly.
 fn public_identity_config(
     matches: &clap::ArgMatches,
@@ -1323,8 +1323,8 @@ mod tests {
             ]))?;
         let Action::Server(args) = handler(&matches)?;
         assert_eq!(
-            args.public_identity.profile_json_url("alice"),
-            "https://auth.example.com/alice/profile.json"
+            args.public_identity.profile_json_url(uuid::Uuid::nil()),
+            "https://auth.example.com/00000000-0000-0000-0000-000000000000/profile.json"
         );
         assert_eq!(
             args.public_identity.profile_url("alice"),
@@ -1395,16 +1395,12 @@ mod tests {
         };
         let identity = split("https://avatars.example.net")?;
         assert_eq!(
-            identity.username_avatar_url("alice", 128),
-            "https://avatars.example.net/alice/avatar?s=128"
-        );
-        assert_eq!(
             identity.stable_avatar_url(uuid::Uuid::nil(), 128),
             "https://avatars.example.net/a/00000000-0000-0000-0000-000000000000?s=128"
         );
         assert_eq!(
-            identity.profile_json_url("alice"),
-            "https://public.example.com/alice/profile.json"
+            identity.profile_json_url(uuid::Uuid::nil()),
+            "https://public.example.com/00000000-0000-0000-0000-000000000000/profile.json"
         );
         for collision in [
             "https://auth.example.com",

@@ -420,7 +420,7 @@ fn VisibilityControls(
                         "Enable public profile page"
                     </span>
                     <span class="block text-xs text-gray-500 dark:text-gray-400">
-                        "Makes your chosen profile fields reachable at /{username}, profile.json, and vCard. Requires a public username."
+                        "Makes your chosen profile fields reachable at your public ID, profile.json, and vCard, and at your username if you claim one."
                     </span>
                 </span>
             </label>

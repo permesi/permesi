@@ -123,7 +123,6 @@ async fn discovery_contains_required_members_and_only_implemented_capabilities()
             "nonce",
             "at_hash",
             "name",
-            "preferred_username",
             "profile",
             "picture",
             "website",

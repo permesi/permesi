@@ -125,11 +125,10 @@ pub struct PublicProfileVisibility {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct PublicIdentityUrls {
     pub profile: Option<String>,
-    pub profile_json: Option<String>,
-    pub vcard: Option<String>,
-    pub username_avatar: Option<String>,
-    pub stable_avatar: String,
+    pub stable_profile: String,
     pub stable_profile_json: String,
+    pub stable_vcard: String,
+    pub stable_avatar: String,
 }
 
 /// Lifecycle state of an authenticated user's optional public identity record.
@@ -240,12 +239,12 @@ pub struct AvatarUploadResponse {
     pub profile_version: Option<i64>,
 }
 
-/// Machine-readable public profile returned by `/{username}/profile.json` and `/p/{public_id}/profile.json`.
+/// Machine-readable public profile returned by `/{public_id}/profile.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct PublicProfileResponse {
     pub version: String,
     pub public_id: String,
-    pub username: String,
+    pub username: Option<String>,
     pub profile_url: String,
     pub display_name: Option<String>,
     pub avatar_url: Option<String>,

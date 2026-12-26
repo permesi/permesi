@@ -1,4 +1,4 @@
-//! Public identity card view for `/:username` and `/p/:public_id`.
+//! Public identity card view for `/:profile`, a public ID or its username alias.
 //!
 //! Fetches explicitly published public identity attributes from the unauthenticated
 //! `profile.json` endpoint and renders a clean, lightweight, shareable identity card.
@@ -9,22 +9,24 @@ use crate::{
     components::{BRAND_PAGE_TITLE, BRAND_TAGLINE, BrandMark, Icon, IconName, Spinner, icon_size},
     features::{
         me::{client, types::PublicProfileResponse},
-        navigation::is_profile_handle,
+        navigation::{is_profile_handle, is_public_id},
     },
     routes::{NotFoundContent, oauth::common::LINK, paths},
 };
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 
-/// Public identity page reached via `/:username`. A segment that cannot be a username is
-/// an unknown page, so it renders the ordinary 404 without asking the backend.
+/// Public identity page reached via `/:profile`, a public ID or the username that points to it
+/// now. A segment that can be neither is an unknown page, so it renders the ordinary 404
+/// without asking the backend.
 #[component]
-pub fn PublicProfileByUsernamePage() -> impl IntoView {
+pub fn PublicProfilePage() -> impl IntoView {
     let params = use_params_map();
-    let handle = Memo::new(move |_| params.with(|p| p.get("username").unwrap_or_default()));
+    let address = Memo::new(move |_| params.with(|p| p.get("profile").unwrap_or_default()));
     move || {
-        if is_profile_handle(&handle.get()) {
-            view! { <PublicProfileByUsername handle=handle /> }.into_any()
+        let segment = address.get();
+        if is_public_id(&segment) || is_profile_handle(&segment) {
+            view! { <PublicProfileByAddress address=address /> }.into_any()
         } else {
             view! { <NotFoundContent /> }.into_any()
         }
@@ -32,23 +34,11 @@ pub fn PublicProfileByUsernamePage() -> impl IntoView {
 }
 
 #[component]
-fn PublicProfileByUsername(handle: Memo<String>) -> impl IntoView {
+fn PublicProfileByAddress(address: Memo<String>) -> impl IntoView {
     let profile: LocalResource<Result<PublicProfileResponse, AppError>> =
         LocalResource::new(move || {
-            let username = handle.get();
-            async move { client::fetch_public_profile_by_username(&username).await }
-        });
-    view! { <PublicProfileView profile=profile /> }
-}
-
-/// Public identity page reached via immutable `/p/:public_id`.
-#[component]
-pub fn PublicProfileByIdPage() -> impl IntoView {
-    let params = use_params_map();
-    let profile: LocalResource<Result<PublicProfileResponse, AppError>> =
-        LocalResource::new(move || {
-            let id = params.with(|p| p.get("public_id").unwrap_or_default());
-            async move { client::fetch_public_profile_by_id(&id).await }
+            let address = address.get();
+            async move { client::fetch_public_profile(&address).await }
         });
     view! { <PublicProfileView profile=profile /> }
 }
@@ -86,13 +76,24 @@ fn PublicIdentityCard(data: PublicProfileResponse) -> impl IntoView {
     let title_name = data
         .display_name
         .clone()
-        .unwrap_or_else(|| data.username.clone());
-    let json_href = client::public_profile_document_url(&data.username, "profile.json");
-    let vcard_href = client::public_profile_document_url(&data.username, "vcard");
+        .or_else(|| data.username.clone())
+        .unwrap_or_else(|| "Permesi profile".to_owned());
+    let initial = data.username.as_ref().unwrap_or(&title_name);
+    let initial = initial
+        .chars()
+        .next()
+        .map_or('P', |c| c.to_ascii_uppercase())
+        .to_string();
+    let json_href = client::public_profile_document_url(&data.public_id, "profile.json");
+    let vcard_href = client::public_profile_document_url(&data.public_id, "vcard");
 
     // Keep browser tab title aligned with published public identity.
     if let Some(document) = web_sys::window().and_then(|w| w.document()) {
-        document.set_title(&format!("{title_name} (@{}) · Permesi", data.username));
+        let alias = data
+            .username
+            .as_ref()
+            .map_or_else(String::new, |name| format!(" (@{name})"));
+        document.set_title(&format!("{title_name}{alias} · Permesi"));
     }
 
     view! {
@@ -110,7 +111,7 @@ fn PublicIdentityCard(data: PublicProfileResponse) -> impl IntoView {
                     }.into_any(),
                     None => view! {
                         <div class="flex size-22 shrink-0 items-center justify-center rounded-full bg-slate-900 text-2xl font-semibold text-white dark:bg-slate-700">
-                            {data.username.chars().next().map_or('P', |c| c.to_ascii_uppercase()).to_string()}
+                            {initial}
                         </div>
                     }.into_any(),
                 }}
@@ -118,9 +119,11 @@ fn PublicIdentityCard(data: PublicProfileResponse) -> impl IntoView {
                     <h1 class="break-words text-2xl font-semibold text-gray-900 dark:text-white">
                         {title_name}
                     </h1>
-                    <p class="text-sm text-gray-500 dark:text-gray-400">
-                        {format!("@{}", data.username)}
-                    </p>
+                    {data.username.map(|name| view! {
+                        <p class="text-sm text-gray-500 dark:text-gray-400">
+                            {format!("@{name}")}
+                        </p>
+                    })}
                 </div>
             </header>
 

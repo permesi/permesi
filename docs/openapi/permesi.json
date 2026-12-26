@@ -740,89 +740,6 @@
         }
       }
     },
-    "/p/{public_id}/profile.json": {
-      "get": {
-        "tags": [
-          "public-identity"
-        ],
-        "summary": "Serves machine-readable public profile JSON via stable `public_id` (`GET /p/{public_id}/profile.json`).",
-        "operationId": "get_public_profile_json_by_id",
-        "parameters": [
-          {
-            "name": "public_id",
-            "in": "path",
-            "description": "Immutable opaque public profile ID",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Published public profile JSON.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicProfileResponse"
-                }
-              }
-            }
-          },
-          "304": {
-            "description": "Not modified."
-          },
-          "404": {
-            "description": "Profile not found or private.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/p/{public_id}/vcard": {
-      "get": {
-        "tags": [
-          "public-identity"
-        ],
-        "summary": "Serves an RFC 6350 vCard 4.0 via stable `public_id` (`GET /p/{public_id}/vcard`).",
-        "operationId": "get_public_profile_vcard_by_id",
-        "parameters": [
-          {
-            "name": "public_id",
-            "in": "path",
-            "description": "Immutable opaque public profile ID",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Published public profile vCard."
-          },
-          "304": {
-            "description": "Not modified."
-          },
-          "404": {
-            "description": "Profile not found or private.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/ready": {
       "get": {
         "tags": [
@@ -10345,86 +10262,18 @@
         ]
       }
     },
-    "/{username}/avatar": {
+    "/{profile}/profile.json": {
       "get": {
         "tags": [
           "public-identity"
         ],
-        "summary": "Universal avatar lookup by username (`GET /{username}/avatar`).",
-        "operationId": "get_avatar_by_username",
-        "parameters": [
-          {
-            "name": "username",
-            "in": "path",
-            "description": "Public username",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "s",
-            "in": "query",
-            "description": "Requested size in pixels (64, 128, 256, 512)",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int32",
-              "minimum": 0
-            }
-          },
-          {
-            "name": "d",
-            "in": "query",
-            "description": "Fallback mode: initials, identicon, or 404",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Published PNG avatar or deterministic SVG fallback."
-          },
-          "304": {
-            "description": "Not modified."
-          },
-          "404": {
-            "description": "No public avatar (only when d=404).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The image or its state cannot be read right now.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/{username}/profile.json": {
-      "get": {
-        "tags": [
-          "public-identity"
-        ],
-        "summary": "Serves machine-readable public profile JSON (`GET /{username}/profile.json`).",
+        "summary": "Serves machine-readable public profile JSON (`GET /{profile}/profile.json`).",
         "operationId": "get_public_profile_json",
         "parameters": [
           {
-            "name": "username",
+            "name": "profile",
             "in": "path",
-            "description": "Public username",
+            "description": "Public ID, or a username that currently points to it",
             "required": true,
             "schema": {
               "type": "string"
@@ -10458,18 +10307,18 @@
         }
       }
     },
-    "/{username}/vcard": {
+    "/{profile}/vcard": {
       "get": {
         "tags": [
           "public-identity"
         ],
-        "summary": "Serves an RFC 6350 vCard 4.0 for a published public profile (`GET /{username}/vcard`).",
+        "summary": "Serves an RFC 6350 vCard 4.0 for a published public profile (`GET /{profile}/vcard`).",
         "operationId": "get_public_profile_vcard",
         "parameters": [
           {
-            "name": "username",
+            "name": "profile",
             "in": "path",
-            "description": "Public username",
+            "description": "Public ID, or a username that currently points to it",
             "required": true,
             "schema": {
               "type": "string"
@@ -12460,39 +12309,30 @@
         "type": "object",
         "description": "Resolved public shareable URLs derived from validated server configuration.",
         "required": [
-          "stable_avatar",
-          "stable_profile_json"
+          "stable_profile",
+          "stable_profile_json",
+          "stable_vcard",
+          "stable_avatar"
         ],
         "properties": {
           "profile": {
             "type": [
               "string",
               "null"
-            ]
-          },
-          "profile_json": {
-            "type": [
-              "string",
-              "null"
-            ]
+            ],
+            "description": "Profile page by username, only while one is claimed. The link can later lead to\nanother account; the addresses below never do."
           },
           "stable_avatar": {
+            "type": "string"
+          },
+          "stable_profile": {
             "type": "string"
           },
           "stable_profile_json": {
             "type": "string"
           },
-          "username_avatar": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "vcard": {
-            "type": [
-              "string",
-              "null"
-            ]
+          "stable_vcard": {
+            "type": "string"
           }
         }
       },
@@ -12515,11 +12355,10 @@
       },
       "PublicProfileResponse": {
         "type": "object",
-        "description": "Dedicated public-only profile representation returned by `/{username}/profile.json`\nand `/p/{public_id}/profile.json`. Never embeds internal user records or private fields.",
+        "description": "Dedicated public-only profile representation returned by `/{public_id}/profile.json`\nand by its username alias. Never embeds internal user records or private fields.",
         "required": [
           "version",
           "public_id",
-          "username",
           "profile_url",
           "updated_at"
         ],
@@ -12562,7 +12401,7 @@
           },
           "profile_url": {
             "type": "string",
-            "description": "Shareable profile page on the web origin (`/{username}`)."
+            "description": "Permanent profile page on the web origin (`/{public_id}`)."
           },
           "public_id": {
             "type": "string"
@@ -12571,7 +12410,11 @@
             "type": "string"
           },
           "username": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Alias the account holds now; it can later belong to another account."
           },
           "version": {
             "type": "string"
@@ -13142,12 +12985,6 @@
             ]
           },
           "picture": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "preferred_username": {
             "type": [
               "string",
               "null"

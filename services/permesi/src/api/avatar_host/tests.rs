@@ -39,8 +39,8 @@ async fn status(app: &Router, method: Method, host: &str, path: &str) -> Result<
 #[tokio::test]
 async fn avatar_host_serves_only_images_and_main_host_serves_none() -> Result<()> {
     let app = served(Some("https://avatars.example.com"))?;
-    // An unparsable ID or name yields the generated image without a database lookup.
-    for path in ["/a/x", "/a/x/avatar", "/-/avatar"] {
+    // An unparsable ID yields the generated image without a database lookup.
+    for path in ["/a/x", "/a/x/avatar"] {
         for method in [Method::GET, Method::HEAD] {
             assert_eq!(
                 status(&app, method.clone(), AVATARS, path).await?,
@@ -67,10 +67,11 @@ async fn avatar_host_serves_only_images_and_main_host_serves_none() -> Result<()
         "/v1/auth/session",
         "/v1/me",
         "/v1/me/avatar",
+        "/alice/avatar",
         "/alice/profile.json",
         "/alice/vcard",
-        &format!("/p/{ID}/profile.json"),
-        &format!("/p/{ID}/vcard"),
+        &format!("/{ID}/profile.json"),
+        &format!("/{ID}/vcard"),
     ] {
         for method in [
             Method::GET,
@@ -266,7 +267,7 @@ async fn avatar_host_keeps_the_avatar_work_budget() -> Result<()> {
     let permit = budget
         .enter()
         .context("refused requests spent the budget")?;
-    for path in ["/a/x", "/a/x/avatar", "/-/avatar"] {
+    for path in ["/a/x", "/a/x/avatar"] {
         assert_eq!(
             status(&app, Method::GET, AVATARS, path).await?,
             StatusCode::TOO_MANY_REQUESTS,

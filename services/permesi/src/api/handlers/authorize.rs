@@ -81,7 +81,6 @@ fn issuer_metadata(oauth: &OAuthState) -> Response {
                 "nonce",
                 "at_hash",
                 "name",
-                "preferred_username",
                 "profile",
                 "picture",
                 "website",

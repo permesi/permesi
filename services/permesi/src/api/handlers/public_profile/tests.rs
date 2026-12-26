@@ -130,15 +130,10 @@ fn router(pool: PgPool, public_identity: Arc<PublicIdentityConfig>) -> Router {
                 .delete(delete_my_avatar),
         )
         .route(
-            "/{username}/profile.json",
+            "/{profile}/profile.json",
             get(delivery::get_public_profile_json),
         )
-        .route(
-            "/p/{public_id}/profile.json",
-            get(delivery::get_public_profile_json_by_id),
-        )
-        .route("/{username}/vcard", get(delivery::get_public_profile_vcard))
-        .route("/{username}/avatar", get(delivery::get_avatar_by_username))
+        .route("/{profile}/vcard", get(delivery::get_public_profile_vcard))
         .route("/a/{public_id}", get(delivery::get_avatar_by_public_id))
         .route(
             "/a/{public_id}/avatar",
@@ -362,7 +357,12 @@ async fn assert_stored_avatar_stays_on_its_dedicated_host(
     let (avatars, main) = ("avatars.example.com", "auth.example.com");
     for (host, uri, cookie, expected) in [
         (avatars, image.as_str(), None, StatusCode::OK),
-        (avatars, "/alice-dev/avatar?s=128", None, StatusCode::OK),
+        (
+            avatars,
+            "/alice-dev/avatar?s=128",
+            None,
+            StatusCode::NOT_FOUND,
+        ),
         (main, image.as_str(), None, StatusCode::NOT_FOUND),
         (main, "/alice-dev/avatar?s=128", None, StatusCode::NOT_FOUND),
         (main, "/v1/me/avatar", Some(cookie), StatusCode::OK),
@@ -460,6 +460,102 @@ async fn assert_invalid_credentials_preserve_active_avatar(
     Ok(())
 }
 
+async fn get_public_profile(app: &Router, address: &str) -> Result<PublicProfileResponse> {
+    let response = app
+        .clone()
+        .oneshot(Request::get(format!("/{address}/profile.json")).body(Body::empty())?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK, "{address}");
+    Ok(serde_json::from_slice(
+        &to_bytes(response.into_body(), 64 * 1024).await?,
+    )?)
+}
+
+/// A name leads to whoever holds it now. Everything a site may have stored leads to the ID,
+/// so it stays with the first holder after the name moved to somebody else.
+async fn assert_name_follows_its_holder_and_id_does_not(pool: &PgPool) -> Result<()> {
+    let app = router(pool.clone(), Arc::new(PublicIdentityConfig::for_tests()));
+    let (_, first_cookie) =
+        create_active_user_with_session(pool, "first@example.test", "First Holder").await?;
+    let (_, second_cookie) =
+        create_active_user_with_session(pool, "second@example.test", "Second Holder").await?;
+
+    let claim = profile_payload("moving-name", true, false);
+    assert_eq!(
+        put_profile(&app, &first_cookie, &claim).await?,
+        StatusCode::OK
+    );
+    let first = get_public_profile(&app, "moving-name").await?;
+    let first_id = first.public_id.clone();
+    assert_eq!(first.profile_url, format!("https://permesi.dev/{first_id}"));
+    let card = app
+        .clone()
+        .oneshot(Request::get(format!("/{first_id}/vcard")).body(Body::empty())?)
+        .await?;
+    let card = String::from_utf8(to_bytes(card.into_body(), 64 * 1024).await?.to_vec())?;
+    assert!(card.contains(&format!("URL:https://permesi.dev/{first_id}\r\n")));
+    assert!(card.contains("NICKNAME:moving-name\r\n"));
+
+    // Giving up the name keeps the profile public under its ID.
+    let mut nameless = claim.clone();
+    if let Some(fields) = nameless.as_object_mut() {
+        fields.insert("username".to_owned(), serde_json::Value::Null);
+    }
+    assert_eq!(
+        put_profile(&app, &first_cookie, &nameless).await?,
+        StatusCode::OK
+    );
+    assert_eq!(
+        get_status(&app, "/moving-name/profile.json").await?,
+        StatusCode::NOT_FOUND
+    );
+    sqlx::query("UPDATE username_reservations SET reserved_until = NOW() WHERE username = $1")
+        .bind("moving-name")
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        put_profile(&app, &second_cookie, &claim).await?,
+        StatusCode::OK
+    );
+
+    let second = get_public_profile(&app, "moving-name").await?;
+    assert_eq!(second.display_name.as_deref(), Some("Second Holder"));
+    assert_ne!(second.public_id, first_id);
+    let kept = get_public_profile(&app, &first_id).await?;
+    assert_eq!(kept.display_name.as_deref(), Some("First Holder"));
+    assert_eq!(kept.username, None);
+    let card = app
+        .clone()
+        .oneshot(Request::get(format!("/{first_id}/vcard")).body(Body::empty())?)
+        .await?;
+    let card = String::from_utf8(to_bytes(card.into_body(), 64 * 1024).await?.to_vec())?;
+    assert!(!card.contains("NICKNAME"));
+
+    // The removed addresses no longer answer, and a private profile stays hidden by ID too.
+    for gone in [
+        format!("/p/{first_id}/profile.json"),
+        "/moving-name/avatar".to_owned(),
+    ] {
+        assert_eq!(
+            get_status(&app, &gone).await?,
+            StatusCode::NOT_FOUND,
+            "{gone}"
+        );
+    }
+    if let Some(fields) = nameless.as_object_mut() {
+        fields.insert("profile_public".to_owned(), serde_json::json!(false));
+    }
+    assert_eq!(
+        put_profile(&app, &first_cookie, &nameless).await?,
+        StatusCode::OK
+    );
+    assert_eq!(
+        get_status(&app, &format!("/{first_id}/profile.json")).await?,
+        StatusCode::NOT_FOUND
+    );
+    Ok(())
+}
+
 async fn assert_published_privacy_etag_quarantine_and_cooldown(
     pool: &PgPool,
     app: &Router,
@@ -484,7 +580,7 @@ async fn assert_published_privacy_etag_quarantine_and_cooldown(
     assert!(!raw_json.contains("Private bio"));
     assert!(!raw_json.contains(&alice_id.to_string()));
     let dto: PublicProfileResponse = serde_json::from_str(&raw_json)?;
-    assert_eq!(dto.username, "alice-dev");
+    assert_eq!(dto.username.as_deref(), Some("alice-dev"));
     assert_eq!(dto.display_name.as_deref(), Some("Alice Example"));
     assert!(dto.bio.is_none());
     assert!(dto.location.is_none());
@@ -768,11 +864,7 @@ async fn assert_switch_stops_and_restores_images(
             anyhow::Ok(app.oneshot(request).await?)
         }
     };
-    let public = [
-        "/alice-dev/avatar".to_owned(),
-        by_id.clone(),
-        format!("{by_id}/avatar"),
-    ];
+    let public = [by_id.clone(), format!("{by_id}/avatar")];
     for uri in &public {
         let status = fetch(format!("{uri}?s=128")).await?.status();
         assert_eq!(status, StatusCode::NOT_MODIFIED);
@@ -871,7 +963,7 @@ async fn rustfs_full_avatar_lifecycle_privacy_replacement_and_cascade_cleanup() 
     assert_all_variants_served_with_etag(&app, &first.public_id).await?;
     assert_eq!(
         get_status(&app, "/alice-dev/avatar?s=128").await?,
-        StatusCode::OK
+        StatusCode::NOT_FOUND
     );
     assert_eq!(
         get_status(&app, &format!("/a/{}/avatar?s=128", first.public_id)).await?,
@@ -1123,7 +1215,7 @@ async fn assert_gateway_504_preserves_upload_lease_and_budget_isolation(
     // Public avatar delivery is rejected (429) while owner mutation, management, and public profile JSON stay unaffected.
     let pub_av_res = full_router
         .clone()
-        .oneshot(Request::get("/no-s3-handle/avatar?s=64").body(Body::empty())?)
+        .oneshot(Request::get("/a/x?s=64").body(Body::empty())?)
         .await?;
     assert_eq!(pub_av_res.status(), StatusCode::TOO_MANY_REQUESTS);
     let owner_del = full_router
@@ -1328,7 +1420,7 @@ async fn disabled_s3_outage_resilience_lease_fencing_and_schema_verification() -
     );
     let svg_resp = disabled_app
         .clone()
-        .oneshot(Request::get("/no-s3-handle/avatar?s=128").body(Body::empty())?)
+        .oneshot(Request::get(format!("/a/{}?s=128", Uuid::new_v4())).body(Body::empty())?)
         .await?;
     assert_eq!(svg_resp.status(), StatusCode::OK);
     assert_eq!(
@@ -1336,6 +1428,7 @@ async fn disabled_s3_outage_resilience_lease_fencing_and_schema_verification() -
         Some(&HeaderValue::from_static("no-store"))
     );
 
+    assert_name_follows_its_holder_and_id_does_not(&pool).await?;
     assert_s3_outage_backoff_and_isolation(&pool, &cookie).await?;
     assert_gateway_504_preserves_upload_lease_and_budget_isolation(&pool, &cookie).await?;
     assert_upload_lease_fencing(&pool, user_id).await?;

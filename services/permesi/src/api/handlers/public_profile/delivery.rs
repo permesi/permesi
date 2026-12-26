@@ -1,6 +1,7 @@
 //! Public unauthenticated delivery of profiles (JSON, vCard) and universal avatars.
 //!
-//! The profile page itself is `/{username}` in the web application, which reads the JSON.
+//! The profile page itself is `/{public_id}` in the web application, which reads the JSON.
+//! A claimed username is only an alias for that ID; images are served by the ID alone.
 //!
 //! Security & privacy invariants:
 //! - Nonexistent, suspended, and private profiles all return identical `404 Not Found`
@@ -67,16 +68,34 @@ impl AvatarQuery {
     }
 }
 
+/// How a public address names a profile.
+#[derive(Debug, PartialEq, Eq)]
+enum ProfileLookup {
+    PublicId(Uuid),
+    Username(String),
+}
+
+impl ProfileLookup {
+    /// Tells a public ID from a username. Only the hyphenated form of an ID counts: its 36
+    /// characters are more than a username may have, so no name can stand in for an ID.
+    fn parse(raw: &str) -> Option<Self> {
+        if raw.len() == uuid::fmt::Hyphenated::LENGTH {
+            return Uuid::parse_str(raw).ok().map(Self::PublicId);
+        }
+        normalize_lookup_username(raw).map(Self::Username)
+    }
+}
+
 struct PublishedProfile {
     dto: PublicProfileResponse,
     profile_version: i64,
 }
 
-/// Serves machine-readable public profile JSON (`GET /{username}/profile.json`).
+/// Serves machine-readable public profile JSON (`GET /{profile}/profile.json`).
 #[utoipa::path(
     get,
-    path = "/{username}/profile.json",
-    params(("username" = String, Path, description = "Public username")),
+    path = "/{profile}/profile.json",
+    params(("profile" = String, Path, description = "Public ID, or a username that currently points to it")),
     responses(
         (status = 200, description = "Published public profile JSON.", body = PublicProfileResponse),
         (status = 304, description = "Not modified."),
@@ -85,49 +104,22 @@ struct PublishedProfile {
     tag = "public-identity"
 )]
 pub async fn get_public_profile_json(
-    Path(username): Path<String>,
+    Path(profile): Path<String>,
     headers: HeaderMap,
     pool: State<PgPool>,
     config: State<Arc<PublicIdentityConfig>>,
 ) -> Response {
-    let Some(normalized) = normalize_lookup_username(&username) else {
+    let Some(lookup) = ProfileLookup::parse(&profile) else {
         return public_not_found();
     };
-    serve_profile_json(
-        load_published_by_username(&pool, &normalized, &config).await,
-        &headers,
-    )
+    serve_profile_json(load_published(&pool, &lookup, &config).await, &headers)
 }
 
-/// Serves machine-readable public profile JSON via stable `public_id` (`GET /p/{public_id}/profile.json`).
+/// Serves an RFC 6350 vCard 4.0 for a published public profile (`GET /{profile}/vcard`).
 #[utoipa::path(
     get,
-    path = "/p/{public_id}/profile.json",
-    params(("public_id" = String, Path, description = "Immutable opaque public profile ID")),
-    responses(
-        (status = 200, description = "Published public profile JSON.", body = PublicProfileResponse),
-        (status = 304, description = "Not modified."),
-        (status = 404, description = "Profile not found or private."),
-    ),
-    tag = "public-identity"
-)]
-pub async fn get_public_profile_json_by_id(
-    Path(public_id): Path<String>,
-    headers: HeaderMap,
-    pool: State<PgPool>,
-    config: State<Arc<PublicIdentityConfig>>,
-) -> Response {
-    let Ok(id) = Uuid::parse_str(public_id.trim()) else {
-        return public_not_found();
-    };
-    serve_profile_json(load_published_by_id(&pool, id, &config).await, &headers)
-}
-
-/// Serves an RFC 6350 vCard 4.0 for a published public profile (`GET /{username}/vcard`).
-#[utoipa::path(
-    get,
-    path = "/{username}/vcard",
-    params(("username" = String, Path, description = "Public username")),
+    path = "/{profile}/vcard",
+    params(("profile" = String, Path, description = "Public ID, or a username that currently points to it")),
     responses(
         (status = 200, description = "Published public profile vCard."),
         (status = 304, description = "Not modified."),
@@ -136,84 +128,15 @@ pub async fn get_public_profile_json_by_id(
     tag = "public-identity"
 )]
 pub async fn get_public_profile_vcard(
-    Path(username): Path<String>,
+    Path(profile): Path<String>,
     headers: HeaderMap,
     pool: State<PgPool>,
     config: State<Arc<PublicIdentityConfig>>,
 ) -> Response {
-    let Some(normalized) = normalize_lookup_username(&username) else {
+    let Some(lookup) = ProfileLookup::parse(&profile) else {
         return public_not_found();
     };
-    serve_profile_vcard(
-        load_published_by_username(&pool, &normalized, &config).await,
-        &headers,
-    )
-}
-
-/// Serves an RFC 6350 vCard 4.0 via stable `public_id` (`GET /p/{public_id}/vcard`).
-#[utoipa::path(
-    get,
-    path = "/p/{public_id}/vcard",
-    params(("public_id" = String, Path, description = "Immutable opaque public profile ID")),
-    responses(
-        (status = 200, description = "Published public profile vCard."),
-        (status = 304, description = "Not modified."),
-        (status = 404, description = "Profile not found or private."),
-    ),
-    tag = "public-identity"
-)]
-pub async fn get_public_profile_vcard_by_id(
-    Path(public_id): Path<String>,
-    headers: HeaderMap,
-    pool: State<PgPool>,
-    config: State<Arc<PublicIdentityConfig>>,
-) -> Response {
-    let Ok(id) = Uuid::parse_str(public_id.trim()) else {
-        return public_not_found();
-    };
-    serve_profile_vcard(load_published_by_id(&pool, id, &config).await, &headers)
-}
-
-/// Universal avatar lookup by username (`GET /{username}/avatar`).
-#[utoipa::path(
-    get,
-    path = "/{username}/avatar",
-    params(
-        ("username" = String, Path, description = "Public username"),
-        ("s" = Option<u16>, Query, description = "Requested size in pixels (64, 128, 256, 512)"),
-        ("d" = Option<String>, Query, description = "Fallback mode: initials, identicon, or 404"),
-    ),
-    responses(
-        (status = 200, description = "Published PNG avatar or deterministic SVG fallback."),
-        (status = 304, description = "Not modified."),
-        (status = 404, description = "No public avatar (only when d=404)."),
-        (status = 503, description = "The image or its state cannot be read right now."),
-    ),
-    tag = "public-identity"
-)]
-pub async fn get_avatar_by_username(
-    Path(username): Path<String>,
-    Query(query): Query<AvatarQuery>,
-    headers: HeaderMap,
-    pool: State<PgPool>,
-    config: State<Arc<PublicIdentityConfig>>,
-) -> Response {
-    let size = query.quantized_size();
-    let fallback = AvatarFallbackMode::parse(query.d.as_deref());
-    let Some(normalized) = normalize_lookup_username(&username) else {
-        return fallback_avatar_response("permesi", fallback, size, &headers, false);
-    };
-    let lookup = AvatarLookup::Username(normalized.clone());
-    serve_public_avatar(
-        &lookup,
-        &normalized,
-        fallback,
-        size,
-        &headers,
-        &pool,
-        &config,
-    )
-    .await
+    serve_profile_vcard(load_published(&pool, &lookup, &config).await, &headers)
 }
 
 /// Universal avatar lookup by immutable `public_id` (`GET /a/{public_id}`).
@@ -310,7 +233,6 @@ async fn serve_avatar_by_id(
 }
 
 enum AvatarLookup {
-    Username(String),
     PublicId(Uuid),
     /// One exact image of an account; never cached, and gone once it was replaced or removed.
     Version(Uuid, Uuid),
@@ -346,10 +268,9 @@ async fn load_public_avatar_record(
     lookup: &AvatarLookup,
     size: u16,
 ) -> Result<PublicAvatar, sqlx::Error> {
-    let (username, public_id, version) = match lookup {
-        AvatarLookup::Username(username) => (Some(username.as_str()), None, None),
-        AvatarLookup::PublicId(public_id) => (None, Some(*public_id), None),
-        AvatarLookup::Version(public_id, version) => (None, Some(*public_id), Some(*version)),
+    let (public_id, version) = match lookup {
+        AvatarLookup::PublicId(public_id) => (*public_id, None),
+        AvatarLookup::Version(public_id, version) => (*public_id, Some(*version)),
     };
     let row = sqlx::query(
         "SELECT s.images_on, a.storage_key_prefix, a.sha256_etag,
@@ -359,11 +280,10 @@ async fn load_public_avatar_record(
              user_public_profiles p
              JOIN users u ON u.id = p.user_id AND u.status = 'active'
              JOIN user_avatars a ON a.user_id = p.user_id
-         ) ON s.images_on AND p.avatar_public AND (p.username = $1 OR p.public_id = $2)
-              AND ($3::uuid IS NULL OR a.avatar_version = $3)
+         ) ON s.images_on AND p.avatar_public AND p.public_id = $1
+              AND ($2::uuid IS NULL OR a.avatar_version = $2)
          LIMIT 1",
     )
-    .bind(username)
     .bind(public_id)
     .bind(version)
     .fetch_one(pool)
@@ -646,7 +566,7 @@ fn apply_avatar_headers(headers: &mut HeaderMap, content_type: &'static str, eta
     }
 }
 
-const PUBLISHED_PROFILE_BY_USERNAME_SQL: &str = r#"
+const PUBLISHED_PROFILE_SQL: &str = r#"
     SELECT
         p.public_id,
         p.username,
@@ -670,61 +590,24 @@ const PUBLISHED_PROFILE_BY_USERNAME_SQL: &str = r#"
     FROM user_public_profiles p
     JOIN users u ON u.id = p.user_id AND u.status = 'active'
     LEFT JOIN user_avatars a ON a.user_id = p.user_id
-    WHERE p.username = $1
+    WHERE (p.public_id = $1 OR p.username = $2)
       AND p.profile_public = TRUE
-      AND p.username IS NOT NULL
     LIMIT 1
 "#;
 
-const PUBLISHED_PROFILE_BY_ID_SQL: &str = r#"
-    SELECT
-        p.public_id,
-        p.username,
-        p.profile_version,
-        p.avatar_public,
-        u.display_name,
-        p.headline,
-        p.bio,
-        p.location,
-        p.website_url,
-        p.links::text AS links,
-        p.show_display_name,
-        p.show_avatar,
-        p.show_headline,
-        p.show_bio,
-        p.show_location,
-        p.show_website,
-        p.show_links,
-        to_char(p.updated_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at,
-        (a.user_id IS NOT NULL) AS has_avatar
-    FROM user_public_profiles p
-    JOIN users u ON u.id = p.user_id AND u.status = 'active'
-    LEFT JOIN user_avatars a ON a.user_id = p.user_id
-    WHERE p.public_id = $1
-      AND p.profile_public = TRUE
-      AND p.username IS NOT NULL
-    LIMIT 1
-"#;
-
-async fn load_published_by_username(
+/// Loads a published profile. A username only selects the account that holds it now.
+async fn load_published(
     pool: &PgPool,
-    username: &str,
+    lookup: &ProfileLookup,
     config: &PublicIdentityConfig,
 ) -> Result<Option<PublishedProfile>, sqlx::Error> {
-    let row = sqlx::query(PUBLISHED_PROFILE_BY_USERNAME_SQL)
-        .bind(username)
-        .fetch_optional(pool)
-        .await?;
-    Ok(row.map(|r| map_published_profile_row(&r, config)))
-}
-
-async fn load_published_by_id(
-    pool: &PgPool,
-    public_id: Uuid,
-    config: &PublicIdentityConfig,
-) -> Result<Option<PublishedProfile>, sqlx::Error> {
-    let row = sqlx::query(PUBLISHED_PROFILE_BY_ID_SQL)
+    let (public_id, username) = match lookup {
+        ProfileLookup::PublicId(public_id) => (Some(*public_id), None),
+        ProfileLookup::Username(username) => (None, Some(username.as_str())),
+    };
+    let row = sqlx::query(PUBLISHED_PROFILE_SQL)
         .bind(public_id)
+        .bind(username)
         .fetch_optional(pool)
         .await?;
     Ok(row.map(|r| map_published_profile_row(&r, config)))
@@ -735,7 +618,6 @@ fn map_published_profile_row(
     config: &PublicIdentityConfig,
 ) -> PublishedProfile {
     let pub_id: Uuid = row.get("public_id");
-    let handle: String = row.get("username");
     let show_display_name: bool = row.get("show_display_name");
     let show_avatar: bool = row.get("show_avatar");
     let avatar_public: bool = row.get("avatar_public");
@@ -782,8 +664,8 @@ fn map_published_profile_row(
     let dto = PublicProfileResponse {
         version: "1".to_owned(),
         public_id: pub_id.to_string(),
-        profile_url: config.profile_url(&handle),
-        username: handle,
+        profile_url: config.profile_url(&pub_id.to_string()),
+        username: row.get("username"),
         display_name,
         avatar_url,
         headline,
@@ -848,7 +730,8 @@ fn serve_profile_vcard(
         return not_modified_profile(&etag);
     }
     let card = render_vcard(&VCardInput {
-        username: &profile.dto.username,
+        public_id: &profile.dto.public_id,
+        username: profile.dto.username.as_deref(),
         profile_url: &profile.dto.profile_url,
         display_name: profile.dto.display_name.as_deref(),
         headline: profile.dto.headline.as_deref(),
@@ -866,7 +749,11 @@ fn serve_profile_vcard(
     );
     if let Ok(disposition) = HeaderValue::from_str(&format!(
         "inline; filename=\"{}.vcf\"",
-        profile.dto.username
+        profile
+            .dto
+            .username
+            .as_deref()
+            .unwrap_or(&profile.dto.public_id)
     )) {
         h.insert(CONTENT_DISPOSITION, disposition);
     }
@@ -917,6 +804,30 @@ fn if_none_match_hit(headers: &HeaderMap, etag: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_lookup_never_takes_a_username_for_a_public_id() {
+        let id = Uuid::from_u128(0x3f2b_8c1e_5d47_4a90_b6e2_9c81_d7f0_4a55);
+        for raw in [id.to_string(), id.to_string().to_uppercase()] {
+            assert_eq!(
+                ProfileLookup::parse(&raw),
+                Some(ProfileLookup::PublicId(id))
+            );
+        }
+        // The same digits without hyphens are a well-formed username.
+        let bare = id.simple().to_string();
+        assert_eq!(
+            ProfileLookup::parse(&bare),
+            Some(ProfileLookup::Username(bare))
+        );
+        assert_eq!(
+            ProfileLookup::parse("Alice"),
+            Some(ProfileLookup::Username("alice".to_owned()))
+        );
+        for raw in ["", "-", "p", &"a".repeat(36), &format!("{{{id}}}")] {
+            assert_eq!(ProfileLookup::parse(raw), None, "{raw}");
+        }
+    }
 
     #[test]
     fn if_none_match_matches_exact_etag_and_comma_lists() {

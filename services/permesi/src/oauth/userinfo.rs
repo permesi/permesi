@@ -23,8 +23,6 @@ pub(crate) struct UserInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub preferred_username: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picture: Option<String>,
@@ -46,9 +44,11 @@ pub(crate) enum UserInfoError {
 /// Resolves only a live, originally issued OIDC access token under current authority.
 ///
 /// Publishing public profile attributes never expands an application's OAuth scopes:
-/// `preferred_username`, `profile`, `picture`, and `website` are included only when
-/// BOTH the issued access token carries the `profile` scope AND the user explicitly
-/// published the corresponding attribute.
+/// `profile`, `picture`, and `website` are included only when BOTH the issued access
+/// token carries the `profile` scope AND the user explicitly published the corresponding
+/// attribute. The username is never disclosed, neither as `preferred_username` nor inside
+/// `profile`: it can change hands, and an application that recognizes people by it would
+/// let the next holder into the previous one's account.
 pub(crate) async fn resolve(
     pool: &PgPool,
     oauth: &OAuthState,
@@ -90,9 +90,6 @@ pub(crate) async fn resolve(
     let public_id: Option<Uuid> = row
         .try_get("public_id")
         .map_err(|_| UserInfoError::Unavailable)?;
-    let username: Option<String> = row
-        .try_get("public_username")
-        .map_err(|_| UserInfoError::Unavailable)?;
     let profile_public: bool = row
         .try_get("profile_public")
         .map_err(|_| UserInfoError::Unavailable)?;
@@ -115,7 +112,6 @@ pub(crate) async fn resolve(
         profile_scope,
         &PublicClaimSource {
             public_id,
-            username,
             profile_public,
             avatar_public,
             has_avatar,
@@ -131,7 +127,6 @@ pub(crate) async fn resolve(
     Ok(UserInfo {
         sub: claims.sub.to_string(),
         name: if profile_scope { name } else { None },
-        preferred_username: public_claims.preferred_username,
         profile: public_claims.profile,
         picture: public_claims.picture,
         website: public_claims.website,
@@ -142,7 +137,6 @@ pub(crate) async fn resolve(
 
 struct PublicClaimSource {
     public_id: Option<Uuid>,
-    username: Option<String>,
     profile_public: bool,
     avatar_public: bool,
     has_avatar: bool,
@@ -152,7 +146,6 @@ struct PublicClaimSource {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct SelectedPublicClaims {
-    preferred_username: Option<String>,
     profile: Option<String>,
     picture: Option<String>,
     website: Option<String>,
@@ -169,16 +162,10 @@ fn select_public_claims(
     if !profile_scope {
         return SelectedPublicClaims::default();
     }
-    let preferred_username = if source.profile_public {
-        source.username.clone()
-    } else {
-        None
-    };
     let profile = if source.profile_public {
         source
-            .username
-            .as_deref()
-            .map(|handle| public_identity.profile_url(handle))
+            .public_id
+            .map(|id| public_identity.profile_url(&id.to_string()))
     } else {
         None
     };
@@ -199,7 +186,6 @@ fn select_public_claims(
         None
     };
     SelectedPublicClaims {
-        preferred_username,
         profile,
         picture,
         website,
@@ -218,7 +204,7 @@ async fn load_receipt(
                 u.email_verified_at IS NOT NULL AS email_verified,i.scope_names,
                 i.access_jti,c.client_id AS public_client_id,i.application_id,
                 i.organization_id,i.grant_id,i.issued_at,i.access_expires_at,
-                pp.public_id,pp.username AS public_username,
+                pp.public_id,
                 COALESCE(pp.profile_public, FALSE) AS profile_public,
                 COALESCE(pp.avatar_public, FALSE) AS avatar_public,
                 COALESCE(pp.show_website, FALSE) AS show_website,
@@ -313,7 +299,6 @@ mod tests {
         let public_id = Uuid::new_v4();
         let all_public = PublicClaimSource {
             public_id: Some(public_id),
-            username: Some("alice".to_owned()),
             profile_public: true,
             avatar_public: true,
             has_avatar: true,
@@ -327,12 +312,11 @@ mod tests {
             SelectedPublicClaims::default()
         );
 
-        // With `profile` scope and everything published, all four claims resolve.
+        // With `profile` scope and everything published, all three claims resolve.
         assert_eq!(
             select_public_claims(true, &all_public, &cfg),
             SelectedPublicClaims {
-                preferred_username: Some("alice".to_owned()),
-                profile: Some("https://permesi.com/alice".to_owned()),
+                profile: Some(format!("https://permesi.com/{public_id}")),
                 picture: Some(format!("https://auth.permesi.com/a/{public_id}?s=256")),
                 website: Some("https://alice.example".to_owned()),
             }
@@ -346,7 +330,6 @@ mod tests {
         assert_eq!(
             select_public_claims(true, &avatar_only, &cfg),
             SelectedPublicClaims {
-                preferred_username: None,
                 profile: None,
                 picture: Some(format!("https://auth.permesi.com/a/{public_id}?s=256")),
                 website: None,
@@ -363,8 +346,7 @@ mod tests {
         assert_eq!(
             select_public_claims(true, &profile_no_website_or_avatar, &cfg),
             SelectedPublicClaims {
-                preferred_username: Some("alice".to_owned()),
-                profile: Some("https://permesi.com/alice".to_owned()),
+                profile: Some(format!("https://permesi.com/{public_id}")),
                 picture: None,
                 website: None,
             }

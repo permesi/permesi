@@ -108,25 +108,15 @@ pub fn owner_avatar_preview_url(version: Option<&str>) -> String {
 /// Builds the public machine-readable URL of a published profile (`profile.json`, `vcard`).
 /// These live on the API origin, unlike the profile page itself.
 #[must_use]
-pub fn public_profile_document_url(username: &str, document: &str) -> String {
+pub fn public_profile_document_url(public_id: &str, document: &str) -> String {
     let base = crate::app_lib::config::AppConfig::load().api_base_url;
     let base = base.trim_end_matches('/');
-    let encoded = crate::features::oauth::paths::segment(username);
+    let encoded = crate::features::oauth::paths::segment(public_id);
     format!("{base}/{encoded}/{document}")
 }
 
-/// Fetches a published public profile JSON document by username (unauthenticated).
-pub async fn fetch_public_profile_by_username(
-    username: &str,
-) -> Result<PublicProfileResponse, AppError> {
-    let encoded = crate::features::oauth::paths::segment(username);
+/// Fetches a published public profile JSON document by public ID or username (unauthenticated).
+pub async fn fetch_public_profile(profile: &str) -> Result<PublicProfileResponse, AppError> {
+    let encoded = crate::features::oauth::paths::segment(profile);
     get_public_json(&format!("/{encoded}/profile.json")).await
-}
-
-/// Fetches a published public profile JSON document by stable `public_id` (unauthenticated).
-pub async fn fetch_public_profile_by_id(
-    public_id: &str,
-) -> Result<PublicProfileResponse, AppError> {
-    let encoded = crate::features::oauth::paths::segment(public_id);
-    get_public_json(&format!("/p/{encoded}/profile.json")).await
 }

@@ -144,7 +144,6 @@ async fn removed_avatar_stops_everywhere_and_its_files_outlive_the_cleanup_worke
     // Every address answers as if there were no image, also to a browser holding a copy.
     let id = &first.public_id;
     for uri in [
-        "/alice-dev/avatar?s=128&d=404".to_owned(),
         format!("/a/{id}?s=128&d=404"),
         format!("/a/{id}/avatar?s=128&d=404"),
     ] {

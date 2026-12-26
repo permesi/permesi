@@ -163,20 +163,13 @@ fn public_identity_routes() -> OpenApiRouter<AppState> {
                 )),
         )
         .routes(routes!(public_profile::delivery::get_public_profile_json))
-        .routes(routes!(
-            public_profile::delivery::get_public_profile_json_by_id
-        ))
         .routes(routes!(public_profile::delivery::get_public_profile_vcard))
-        .routes(routes!(
-            public_profile::delivery::get_public_profile_vcard_by_id
-        ))
         .routes(routes!(public_profile::delivery::get_my_avatar))
 }
 
 /// Public avatar images, the only routes a dedicated avatar host serves.
 pub(crate) fn public_avatar_routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
-        .routes(routes!(public_profile::delivery::get_avatar_by_username))
         .routes(routes!(public_profile::delivery::get_avatar_by_public_id))
         .routes(routes!(
             public_profile::delivery::get_avatar_by_public_id_alias

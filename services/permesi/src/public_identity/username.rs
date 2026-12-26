@@ -4,7 +4,7 @@
 //! Strict lowercase ASCII (`[a-z0-9-]`, 3–32 chars, no consecutive hyphens) prevents
 //! Unicode homoglyph/confusable spoofing while preserving case-insensitive uniqueness.
 //!
-//! Profiles live at the root of the web origin (`/{username}`), so usernames share a
+//! Usernames are aliases at the root of the web origin (`/{username}`), so usernames share a
 //! namespace with application pages: every top-level page must be in the reserved list,
 //! which a test checks against the web router. Claims also need at least
 //! [`MIN_CLAIMABLE_USERNAME_LEN`] characters. Lookups and the database accept shorter
@@ -546,7 +546,9 @@ pub fn validate_links(raw: Vec<PublicProfileLink>) -> Result<Vec<PublicProfileLi
 /// Explicitly published fields rendered into an RFC 6350 vCard 4.0 document.
 #[derive(Debug, Clone, Copy)]
 pub struct VCardInput<'a> {
-    pub username: &'a str,
+    /// Stands in for a missing display name and username, because `FN` is mandatory.
+    pub public_id: &'a str,
+    pub username: Option<&'a str>,
     pub profile_url: &'a str,
     pub display_name: Option<&'a str>,
     pub headline: Option<&'a str>,
@@ -564,11 +566,18 @@ pub fn render_vcard(input: &VCardInput<'_>) -> String {
         "VERSION:4.0".to_owned(),
         format!(
             "FN:{}",
-            escape_vcard_text(input.display_name.unwrap_or(input.username))
+            escape_vcard_text(
+                input
+                    .display_name
+                    .or(input.username)
+                    .unwrap_or(input.public_id)
+            )
         ),
-        format!("NICKNAME:{}", escape_vcard_text(input.username)),
         format!("URL:{}", escape_vcard_uri(input.profile_url)),
     ];
+    if let Some(username) = input.username {
+        lines.push(format!("NICKNAME:{}", escape_vcard_text(username)));
+    }
     if let Some(title) = input.headline {
         lines.push(format!("TITLE:{}", escape_vcard_text(title)));
     }
@@ -704,7 +713,7 @@ mod tests {
     fn web_top_level_pages_cannot_be_claimed_as_usernames() {
         let source = include_str!("../../../../apps/web/src/routes/mod.rs");
         let segments = web_top_level_segments(source);
-        for expected in ["login", "account", "console", ":username"] {
+        for expected in ["login", "account", "console", ":profile"] {
             assert!(segments.iter().any(|s| s == expected), "{expected}");
         }
         // Forms that would hide a page name from the checks below: optional segments can
@@ -739,7 +748,7 @@ mod tests {
         }
     }
 
-    /// Public data lives at `/{username}/...` on the API host, beside the protocol endpoints.
+    /// Public data lives at `/{profile}/...` on the API host, beside the protocol endpoints.
     #[test]
     fn api_top_level_paths_cannot_be_claimed_as_usernames() -> Result<(), serde_json::Error> {
         for document in [
@@ -813,8 +822,9 @@ mod tests {
     #[test]
     fn vcard_escapes_special_characters_and_strips_crlf_injection() {
         let card = render_vcard(&VCardInput {
-            username: "alice",
-            profile_url: "https://permesi.com/alice",
+            public_id: "00000000-0000-0000-0000-000000000001",
+            username: Some("alice"),
+            profile_url: "https://permesi.com/00000000-0000-0000-0000-000000000001",
             display_name: Some("Alice; Jr, \\ Test"),
             headline: Some("Founder\r\nEMAIL:injected@example.com"),
             bio: Some("Line 1\nLine 2"),

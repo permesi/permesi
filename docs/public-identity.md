@@ -8,7 +8,7 @@ Permesi keeps four capabilities strictly separated so publishing an avatar or pr
 
 | Layer | Authentication | Purpose | Data Exposed |
 | --- | --- | --- | --- |
-| **Public identity & avatars** | None (public HTTP GET) | Portable digital identity card (`/{username}`) and Gravatar-alternative avatar delivery (`/{username}/avatar`, `/a/{public_id}`). | Only attributes the user explicitly enabled for public visibility. Never email, internal user IDs, auth methods, or org memberships. |
+| **Public identity & avatars** | None (public HTTP GET) | Portable digital identity card (`/{public_id}`, or a claimed username) and Gravatar-alternative avatar delivery (`/a/{public_id}`). | Only attributes the user explicitly enabled for public visibility. Never email, internal user IDs, auth methods, or org memberships. |
 | **Sign in with Permesi (OIDC)** | OAuth 2.0 Authorization Code + PKCE (`GET /userinfo`, ID token) | Authenticated sign-in for third-party applications. | Only `sub` plus claims authorized by the user's granted scopes (`profile`, `email`). |
 | **Identity brokering** | External upstream provider linked to a Permesi account | Complementary sign-in convenience (e.g., Google, Apple, GitHub). | Managed under account security; never automatically published to the public profile. |
 | **Organizational IAM** | Authenticated org owner/admin in the Developer Console (`/console`) | Managing organizations, projects, environments, applications, OAuth clients, and API scopes. | Isolated by tenant role; invisible to ordinary personal account workflows. |
@@ -18,10 +18,10 @@ Permesi keeps four capabilities strictly separated so publishing an avatar or pr
 Privacy is always the default:
 
 1. **Private account information** (email address, sessions, MFA methods, linked identities, internal `users.id`) is never exposed on public endpoints.
-2. **Information shared with authorized applications** is controlled strictly by OAuth consent grants (`GET /userinfo`). Publishing an attribute publicly never grants an OAuth client additional scopes: `preferred_username`, `profile`, `picture`, and `website` appear in `/userinfo` only when **both** the issued access token carries the `profile` scope **and** the user explicitly published that attribute.
+2. **Information shared with authorized applications** is controlled strictly by OAuth consent grants (`GET /userinfo`). Publishing an attribute publicly never grants an OAuth client additional scopes: `profile`, `picture`, and `website` appear in `/userinfo` only when **both** the issued access token carries the `profile` scope **and** the user explicitly published that attribute.
 3. **Explicitly published public information** is opt-in through two independent switches:
-   - `profile_public` (default `false`): publishes `/{username}`, `/p/{public_id}`, `profile.json`, and `vcard`. Once enabled, each attribute is governed by its own visibility toggle (in the editor, `display_name` and `avatar` start pre-checked for convenience and can be unchecked before publishing; `headline`, `bio`, `location`, `website`, and `links` default to private).
-   - `avatar_public` (default `false`): publishes the user's uploaded PNG avatar at `/{username}/avatar` and `/a/{public_id}` independently of whether a public profile page is enabled.
+   - `profile_public` (default `false`): publishes the profile page, `profile.json`, and `vcard` at `/{public_id}`, and at `/{username}` while a username is claimed. A username is not required. Once enabled, each attribute is governed by its own visibility toggle (in the editor, `display_name` and `avatar` start pre-checked for convenience and can be unchecked before publishing; `headline`, `bio`, `location`, `website`, and `links` default to private).
+   - `avatar_public` (default `false`): publishes the user's uploaded PNG avatar at `/a/{public_id}` independently of whether a public profile page is enabled.
 
 When `profile_public` is disabled or an account is suspended or absent, public profile API endpoints return an identical `404 Not Found` so private accounts cannot be enumerated. When `avatar_public` is disabled or no avatar is uploaded, avatar endpoints never serve uploaded bytes: they return `404` for `?d=404` or a deterministic SVG generated solely from the requested path identifier.
 
@@ -32,15 +32,6 @@ The examples on this page use `https://avatars.permesicontent.com` for avatars, 
 Any application can embed a public Permesi avatar with a standard `<img>` tag:
 
 ```html
-<!-- By human-readable username -->
-<img
-  src="https://avatars.permesicontent.com/alice/avatar?s=128"
-  alt="Alice Example"
-  width="128"
-  height="128"
-/>
-
-<!-- By immutable opaque public ID (survives username changes) -->
 <img
   src="https://avatars.permesicontent.com/a/11111111-2222-4333-8444-555555555555?s=128&d=initials"
   alt="Alice Example"
@@ -51,8 +42,7 @@ Any application can embed a public Permesi avatar with a standard `<img>` tag:
 
 ### Endpoints
 
-- `GET /{username}/avatar` — Public avatar by username (development: `https://avatars.permesicontent.dev/{username}/avatar`).
-- `GET /a/{public_id}` and `GET /a/{public_id}/avatar` — Public avatar by immutable opaque `public_id`. Recommended for databases and integrations that must survive username renames. `public_id` is generated separately from internal `users.id` and OIDC `sub` (`CHECK (public_id <> user_id)`).
+- `GET /a/{public_id}` and `GET /a/{public_id}/avatar` — Public avatar by immutable opaque `public_id` (development: `https://avatars.permesicontent.dev/a/{public_id}`). There is no address by username, because a username can change hands and an embedded picture would silently become someone else's. `public_id` is generated separately from internal `users.id` and OIDC `sub` (`CHECK (public_id <> user_id)`).
 
 ### Supported Sizes & Quantization
 
@@ -120,14 +110,23 @@ What this does not do:
 
 Every change is recorded in the append-only table `avatar_moderation_events` with the operator, account, time, reason and image hash; the newest row is the current state, and `remove_copy` rows record images taken from other accounts. A request that changes nothing adds no row. The rows, and blocks on exact images, outlive the account they describe. To lift a block after its account was deleted, find it with `SELECT id, target_id FROM avatar_moderation_events WHERE block_image ORDER BY id DESC` and send `unblock_image` to the same path with that `target_id`. Permesi checks at startup that it can read the table, so reapply `db/sql/02_permesi.sql` before upgrading an existing database, and upgrade every replica before relying on a removal: an older one still accepts uploads.
 
+## Public ID and Username
+
+The public ID works like an IP address and a username like a hostname. Every public identity has one random `public_id` that never changes and is never reused. A username is an optional, memorable alias that leads to the profile of whoever holds it now.
+
+- **Store the ID, not the username.** Websites and applications that save a link, a picture address or an account reference should save the one with the ID. After a username changes hands, everything saved by ID still belongs to the same account.
+- **A username opens nothing.** Sign-in uses the account email, and grants, organizations and sessions belong to the internal account ID. A new holder of a username receives none of them.
+- **Sign-in does not disclose the username.** `/userinfo` has no `preferred_username`, and its `profile` claim is the address by public ID. A published profile still shows the username to anyone, for display. Recognize people by `sub` only.
+- **They cannot be confused.** A public ID in its hyphenated form has 36 characters and a username at most 32. Other spellings of an ID, such as one without hyphens, are not accepted.
+
 ## Public Profile Page & Machine-Readable API
 
 When a user enables `profile_public`, Permesi serves:
 
-- `/{username}` — The page to share, on the web origin (`https://permesi.com/alice`). The web application renders it, so the web host answers every path with the application shell and the page itself reports a missing or private profile. The machine-readable URLs below extend the same path. The API host serves them next to protocol endpoints such as `/authorize`, so every top-level API path is a reserved username.
-- `/p/{public_id}` — The same page by immutable ID; it survives username changes.
-- `GET /{username}/profile.json` and `GET /p/{public_id}/profile.json` — Versioned (`"version": "1"`) JSON document with CORS `*`, `Cache-Control: public, max-age=60, must-revalidate`, and weak `ETag` (`304 Not Modified` support).
-- `GET /{username}/vcard` and `GET /p/{public_id}/vcard` — RFC 6350 vCard (`text/vcard; charset=utf-8`) containing only published display name, headline, bio, website, and avatar URL (never private email or phone).
+- `/{public_id}` — The profile page, on the web origin.
+- `/{username}` — The same page by its alias (`https://permesi.com/alice`), while the account holds that username. The web application renders it, so the web host answers every path with the application shell and the page itself reports a missing or private profile. The machine-readable URLs below extend the same path. The API host serves them next to protocol endpoints such as `/authorize`, so every top-level API path is a reserved username.
+- `GET /{public_id}/profile.json` — Also at `/{username}/profile.json`. Versioned (`"version": "1"`) JSON document with CORS `*`, `Cache-Control: public, max-age=60, must-revalidate`, and weak `ETag` (`304 Not Modified` support). `username` is absent when none is claimed, and `profile_url` always uses the ID.
+- `GET /{public_id}/vcard` — Also at `/{username}/vcard`. RFC 6350 vCard (`text/vcard; charset=utf-8`) containing only the username and published display name, headline, bio, website, and avatar URL (never private email or phone).
 
 ### Example: Fetching `profile.json`
 
@@ -140,7 +139,7 @@ curl -sS -H "Accept: application/json" https://permesi.com/alice/profile.json
   "version": "1",
   "public_id": "11111111-2222-4333-8444-555555555555",
   "username": "alice",
-  "profile_url": "https://permesi.com/alice",
+  "profile_url": "https://permesi.com/11111111-2222-4333-8444-555555555555",
   "display_name": "Alice Example",
   "avatar_url": "https://avatars.permesicontent.com/a/11111111-2222-4333-8444-555555555555?s=256",
   "headline": "Software engineer",
@@ -192,7 +191,7 @@ If optional Gravatar-compatible lookup is evaluated in a future release, it must
 
 ## Operations, Domains & Storage Configuration
 
-Permesi never hardcodes production domains into application logic. All public URLs derive from validated CLI/environment configuration (`services/permesi/src/cli/commands/mod.rs` and `dispatch/mod.rs`). When `--public-base-url` is omitted, Permesi defaults to the configured OIDC issuer origin (`--oidc-issuer`, which serves `/a/*` and `/{username}/avatar`, `profile.json`, and `vcard` directly on split static-frontend deployments), falling back to the frontend origin only when no OIDC issuer is set. When an edge router or reverse proxy (such as the local dev HAProxy in `config/haproxy/haproxy.cfg`) forwards `/a/*` and `/(p/)?[^/]+/(avatar|profile.json|vcard)` from the root platform domain to `permesi`, set `--public-base-url` to that root origin. With a [dedicated avatar origin](#dedicated-avatar-origin), only `profile.json` and `vcard` can be forwarded this way, because the avatar paths are served on the avatar host alone:
+Permesi never hardcodes production domains into application logic. All public URLs derive from validated CLI/environment configuration (`services/permesi/src/cli/commands/mod.rs` and `dispatch/mod.rs`). When `--public-base-url` is omitted, Permesi defaults to the configured OIDC issuer origin (`--oidc-issuer`, which serves `/a/*`, `profile.json`, and `vcard` directly on split static-frontend deployments), falling back to the frontend origin only when no OIDC issuer is set. When an edge router or reverse proxy (such as the local dev HAProxy in `config/haproxy/haproxy.cfg`) forwards `/a/*` and `/[^/]+/(profile.json|vcard)` from the root platform domain to `permesi`, set `--public-base-url` to that root origin. With a [dedicated avatar origin](#dedicated-avatar-origin), only `profile.json` and `vcard` can be forwarded this way, because the avatar paths are served on the avatar host alone:
 
 | Environment | Platform / Edge-Proxied Base (`--public-base-url`) | Avatars (`--avatar-base-url`) | OIDC Issuer / API | Genesis |
 | --- | --- | --- | --- | --- |
@@ -207,8 +206,8 @@ Set `--avatar-base-url` / `PERMESI_AVATAR_BASE_URL` (for example `https://avatar
 
 | Requested host | Serves |
 | --- | --- |
-| Avatar origin | `GET` and `HEAD` on `/{username}/avatar`, `/a/{public_id}` and `/a/{public_id}/avatar`; everything else is `404` |
-| Any other host | Every other route, including the owner preview `GET /v1/me/avatar`; the three public avatar routes are `404` |
+| Avatar origin | `GET` and `HEAD` on `/a/{public_id}` and `/a/{public_id}/avatar`; everything else is `404` |
+| Any other host | Every other route, including the owner preview `GET /v1/me/avatar`; both public avatar routes are `404` |
 
 Every generated avatar URL (`profile.json`, vCard, OIDC `picture`, the settings page) then uses this origin, while `profile.json` and vCard URLs stay on `--public-base-url`. Without the setting, one route list serves every host and avatar URLs use `--public-base-url`.
 
