@@ -394,7 +394,9 @@ pub(crate) async fn verify_schema(pool: &PgPool) -> Result<()> {
                 FROM pg_attribute WHERE attrelid=to_regclass('public.sign_in_activity')
                     AND attname IN ('attempts','last_at','ip_address'))
             AND EXISTS (SELECT 1 FROM pg_index
-                WHERE indexrelid=to_regclass('public.sign_in_activity_bucket_idx') AND indisvalid)
+                WHERE indexrelid=to_regclass('public.sign_in_activity_bucket_idx')
+                    AND indrelid=to_regclass('public.sign_in_activity') AND indisvalid
+                    AND indisunique AND indnullsnotdistinct AND indpred IS NOT NULL)
             AND EXISTS (SELECT 1 FROM pg_trigger
                 WHERE tgrelid=to_regclass('public.sign_in_activity')
                     AND tgname='protect_sign_in_activity' AND tgenabled IN ('O','A'))

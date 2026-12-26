@@ -186,7 +186,7 @@ pub async fn get_public_profile_vcard_by_id(
     responses(
         (status = 200, description = "Published PNG avatar or deterministic SVG fallback."),
         (status = 304, description = "Not modified."),
-        (status = 404, description = "No public avatar (only when d=404 or v is given)."),
+        (status = 404, description = "No public avatar (only when d=404)."),
         (status = 503, description = "The image or its state cannot be read right now."),
     ),
     tag = "public-identity"
@@ -281,25 +281,21 @@ async fn serve_avatar_by_id(
 ) -> Response {
     let size = query.quantized_size();
     let fallback = AvatarFallbackMode::parse(query.d.as_deref());
-    let Ok(id) = Uuid::parse_str(raw_id.trim()) else {
-        return fallback_avatar_response("permesi", fallback, size, headers, false);
+    // A link to one exact image shows it or nothing: a placeholder or a later image would
+    // mislead whoever judges this one.
+    let exact = query.v.is_some();
+    let fallback = if exact {
+        AvatarFallbackMode::NotFound
+    } else {
+        fallback
     };
-    let (lookup, fallback) = match query.v.as_deref().map(Uuid::parse_str) {
-        None => (AvatarLookup::PublicId(id), fallback),
-        // A placeholder or a later image would mislead whoever judges this one.
-        Some(Ok(version)) => (
-            AvatarLookup::Version(id, version),
-            AvatarFallbackMode::NotFound,
-        ),
-        Some(Err(_)) => {
-            return fallback_avatar_response(
-                "permesi",
-                AvatarFallbackMode::NotFound,
-                size,
-                headers,
-                true,
-            );
-        }
+    let version = query.v.as_deref().map(Uuid::parse_str).transpose();
+    let (Ok(id), Ok(version)) = (Uuid::parse_str(raw_id.trim()), version) else {
+        return fallback_avatar_response("permesi", fallback, size, headers, exact);
+    };
+    let lookup = match version {
+        Some(version) => AvatarLookup::Version(id, version),
+        None => AvatarLookup::PublicId(id),
     };
     serve_public_avatar(
         &lookup,
@@ -422,10 +418,12 @@ async fn serve_public_avatar(
             return not_modified_avatar(&etag);
         }
 
-        let Some(_permit) = config.acquire_s3_read_permit().await else {
+        let Some(permit) = config.acquire_s3_read_permit().await else {
             return transient_avatar_unavailable();
         };
-        let bytes = match fetch_s3_variant(s3, &record, size).await {
+        let fetched = fetch_s3_variant(s3, &record, size).await;
+        drop(permit);
+        let bytes = match fetched {
             Ok(bytes) => Some(bytes),
             Err(S3AvatarError::MissingObject) => None,
             Err(err) => {
@@ -525,9 +523,6 @@ pub async fn get_my_avatar(
             expected_len: expected_size_column(&row, size),
         }))
     };
-    let Some(_permit) = config.acquire_s3_read_permit().await else {
-        return transient_avatar_unavailable();
-    };
     let mut found = None;
     // An image replaced while it was read gets one more try; a removed one is never sent.
     for _ in 0..2 {
@@ -536,7 +531,12 @@ pub async fn get_my_avatar(
             Ok(None) => return StatusCode::NOT_FOUND.into_response(),
             Err(err) => return super::db_error_response(&err, "load owner avatar preview"),
         };
-        let bytes = match fetch_s3_variant(s3, &record, size).await {
+        let Some(permit) = config.acquire_s3_read_permit().await else {
+            return transient_avatar_unavailable();
+        };
+        let fetched = fetch_s3_variant(s3, &record, size).await;
+        drop(permit);
+        let bytes = match fetched {
             Ok(bytes) => Some(bytes),
             Err(S3AvatarError::MissingObject) => None,
             Err(err) => {

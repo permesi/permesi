@@ -1052,6 +1052,34 @@ async fn password_change_records_ended_access_tokens_once() -> Result<()> {
     Ok(())
 }
 
+/// A lookup that only decides what to record must not hold up or undo a password change.
+#[tokio::test]
+async fn password_change_survives_a_blocked_look_at_issued_tokens() -> Result<()> {
+    use crate::oauth::tokens::{UserRevocation, revoke_user_authority};
+    let t = TokenFixture::new().await?;
+    let replaced = revision(&t).await?;
+    let mut lock = t.f.pool.begin().await?;
+    sqlx::query("LOCK TABLE oauth_token_issuances IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await?;
+    let mut tx = t.f.pool.begin().await?;
+    crate::oauth::locking::deadline(&mut tx, 2000).await?;
+    sqlx::query("UPDATE users SET authorization_revision=uuidv4() WHERE id=$1")
+        .bind(t.f.user)
+        .execute(&mut *tx)
+        .await?;
+    revoke_user_authority(&mut tx, t.f.user, UserRevocation::Password(replaced), None).await?;
+    let timeouts: (String, String) = sqlx::query_as(
+        "SELECT current_setting('statement_timeout'),current_setting('lock_timeout')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    assert_eq!(timeouts, ("2s".to_owned(), "2s".to_owned()));
+    tx.commit().await?;
+    assert_ne!(revision(&t).await?, replaced);
+    Ok(())
+}
+
 /// Changing a password and using a recovery code each end application access with their own
 /// cause and the address of the person who did it.
 #[tokio::test]

@@ -19,7 +19,7 @@ use crate::api::handlers::auth::activity;
 use anyhow::{Context, Result, ensure};
 use clap::ArgMatches;
 use secrecy::ExposeSecret as _;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Connection as _, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
@@ -315,6 +315,45 @@ pub(crate) enum UserRevocation {
     Suspension,
 }
 
+/// Tells whether an application still held a valid access token from before this change. Only the
+/// activity record depends on it, so it takes at most a tenth of the caller's deadline and an
+/// error means "no". Rolling back the savepoint restores the caller's own timeouts.
+async fn holds_live_access(
+    connection: &mut sqlx::PgConnection,
+    user: Uuid,
+    replaced: Uuid,
+) -> bool {
+    let found = async {
+        let mut savepoint = connection.begin().await?;
+        sqlx::query(
+            "SELECT set_config('statement_timeout',limit_ms,TRUE),
+                    set_config('lock_timeout',limit_ms,TRUE)
+             FROM (SELECT CASE WHEN ms>0 THEN GREATEST(1,LEAST(150,floor(ms/10))) ELSE 150 END::text
+                    || 'ms' AS limit_ms
+                FROM (SELECT EXTRACT(EPOCH FROM
+                    current_setting('statement_timeout')::interval)*1000 AS ms) t) l",
+        )
+        .execute(&mut *savepoint)
+        .await?;
+        let live: Result<bool, sqlx::Error> = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM oauth_token_issuances i
+             JOIN oauth_grants g ON g.id=i.grant_id AND g.revoked_at IS NULL
+             WHERE i.user_id=$1 AND i.authorization_revision=$2
+               AND i.access_expires_at>statement_timestamp())",
+        )
+        .bind(user)
+        .bind(replaced)
+        .fetch_one(&mut *savepoint)
+        .await;
+        savepoint.rollback().await?;
+        live
+    };
+    found.await.unwrap_or_else(|_| {
+        tracing::error!("Could not check which application access an account change ended");
+        false
+    })
+}
+
 /// Retires reset capabilities and refresh families on the caller's identity-locked transaction.
 /// Returns the pending reset emails cancelled, which callers count only after commit.
 pub(crate) async fn revoke_user_authority(
@@ -342,16 +381,7 @@ pub(crate) async fn revoke_user_authority(
             .await?,
             // An application without `offline_access` holds an access token and no refresh token.
             UserRevocation::Password(replaced) | UserRevocation::Recovery(replaced) => {
-                sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM oauth_token_issuances i
-                 JOIN oauth_grants g ON g.id=i.grant_id AND g.revoked_at IS NULL
-                 WHERE i.user_id=$1 AND i.authorization_revision=$2
-                   AND i.access_expires_at>clock_timestamp())",
-                )
-                .bind(user)
-                .bind(replaced)
-                .fetch_one(&mut *connection)
-                .await?
+                holds_live_access(connection, user, replaced).await
             }
         };
     if ends_access || revoked.contains(&true) {

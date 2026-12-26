@@ -10391,7 +10391,7 @@
             "description": "Not modified."
           },
           "404": {
-            "description": "No public avatar (only when d=404 or v is given).",
+            "description": "No public avatar (only when d=404).",
             "content": {
               "application/json": {
                 "schema": {

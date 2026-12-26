@@ -91,6 +91,8 @@ async fn assert_link_shows_one_image(
         let link = format!("/a/{}?s=512&v={version}", image.public_id);
         assert_eq!(get_status(app, &link).await?, StatusCode::NOT_FOUND);
     }
+    let malformed = format!("/a/not-an-id?v={}", image.avatar_version);
+    assert_eq!(get_status(app, &malformed).await?, StatusCode::NOT_FOUND);
     Ok(())
 }
 
@@ -227,7 +229,7 @@ async fn removal_during_a_storage_read_is_respected_by_that_response() -> Result
             .respond_with(
                 wiremock::ResponseTemplate::new(200)
                     .set_body_bytes(bytes)
-                    .set_delay(Duration::from_millis(700)),
+                    .set_delay(Duration::from_millis(1500)),
             )
             .mount(&server)
             .await;
@@ -283,9 +285,13 @@ async fn removal_during_a_storage_read_is_respected_by_that_response() -> Result
         app.clone().oneshot(owner),
         async {
             // Both reads have to be under way before the removal commits.
-            while server.received_requests().await.map_or(0, |all| all.len()) < before + 2 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while server.received_requests().await.map_or(0, |all| all.len()) < before + 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .context("the reads never reached storage")?;
             remove(&pool, (operator, alice), &version.to_string(), false).await
         }
     );

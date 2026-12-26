@@ -805,6 +805,9 @@ ALTER TABLE oauth_token_issuances ADD COLUMN IF NOT EXISTS refresh_hash BYTEA;
 ALTER TABLE oauth_token_issuances ADD COLUMN IF NOT EXISTS scope_names TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
 -- Old receipts lack a verified credential epoch and cannot be used for UserInfo.
 ALTER TABLE oauth_token_issuances ADD COLUMN IF NOT EXISTS authorization_revision UUID;
+-- Finds access a password change or recovery ends while it holds the account's lock.
+CREATE INDEX IF NOT EXISTS oauth_token_issuances_user_revision_idx
+    ON oauth_token_issuances(user_id,authorization_revision,access_expires_at);
 CREATE UNIQUE INDEX IF NOT EXISTS oauth_token_issuances_refresh_idx ON oauth_token_issuances(refresh_hash) WHERE refresh_hash IS NOT NULL;
 DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='oauth_token_issuances'::regclass AND conname='oauth_token_issuances_source_check') THEN

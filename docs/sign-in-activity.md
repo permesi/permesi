@@ -98,5 +98,6 @@ clears its attempt. Deleting an account deletes its records, and the runtime rol
 
 Apply `db/sql/02_permesi.sql` before starting the new version, which refuses to start without the
 table. The previous version keeps working with the new schema, but the logins it handles are not
-recorded. To have no gap, stop every old replica before starting the new version. During a rolling update, a password login started by the new version and finished by the
+recorded. To have no gap, stop every old replica before starting the new version.
+Update the backend and the web application together, because the user list changed its format. During a rolling update, a password login started by the new version and finished by the
 old one stays counted as `incomplete`.

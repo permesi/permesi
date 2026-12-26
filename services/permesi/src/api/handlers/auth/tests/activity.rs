@@ -71,7 +71,12 @@ async fn startup_refuses_a_schema_that_cannot_count_or_protect_records() -> Resu
             "ALTER TABLE sign_in_activity DISABLE TRIGGER protect_sign_in_activity",
             "ALTER TABLE sign_in_activity ENABLE TRIGGER protect_sign_in_activity",
         ),
-        ("DROP INDEX sign_in_activity_bucket_idx", "SELECT 1"),
+        (
+            "ALTER INDEX sign_in_activity_bucket_idx RENAME TO kept",
+            "CREATE INDEX sign_in_activity_bucket_idx ON sign_in_activity(bucket_start)",
+        ),
+        // The name alone is not enough: this one cannot count attempts.
+        ("SELECT 1", "DROP INDEX sign_in_activity_bucket_idx"),
     ] {
         sqlx::query(broken).execute(&db.pool).await?;
         assert!(verify_schema(&db.pool).await.is_err(), "{broken}");

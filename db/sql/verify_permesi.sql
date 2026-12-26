@@ -51,7 +51,8 @@ BEGIN
         OR NOT has_column_privilege('permesi_runtime','sign_in_activity','attempts','UPDATE')
         OR NOT has_column_privilege('permesi_runtime','sign_in_activity','last_at','UPDATE')
         OR NOT has_column_privilege('permesi_runtime','sign_in_activity','ip_address','UPDATE')
-        OR to_regclass('sign_in_activity_bucket_idx') IS NULL
+        OR NOT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('sign_in_activity_bucket_idx')
+            AND indisvalid AND indisunique AND indnullsnotdistinct AND indpred IS NOT NULL)
         OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='sign_in_activity'::regclass
             AND tgname='protect_sign_in_activity' AND tgenabled IN ('O','A'))
         OR has_column_privilege('permesi_runtime','sign_in_activity','user_id','UPDATE')
