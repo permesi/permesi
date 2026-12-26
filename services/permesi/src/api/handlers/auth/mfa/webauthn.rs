@@ -561,7 +561,12 @@ pub async fn delete_key(
         Err(status) => return status.into_response(),
     };
 
-    let Ok(credential_id) = hex::decode(credential_id_hex.trim()) else {
+    // WebAuthn credential IDs have at most 1023 bytes.
+    let credential_id_hex = credential_id_hex.trim();
+    if credential_id_hex.len() > 2046 {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let Ok(credential_id) = hex::decode(credential_id_hex) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
 

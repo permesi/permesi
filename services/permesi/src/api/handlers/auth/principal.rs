@@ -66,28 +66,55 @@ impl Principal {
     /// global user roles do not suffice.
     #[must_use]
     pub fn allows(&self, permission: Permission) -> bool {
-        let has = |scope: &str| self.scopes.iter().any(|value| value == scope);
-        has(SCOPE_PLATFORM_ADMIN)
-            || match permission {
-                Permission::Read => {
-                    has(SCOPE_USERS_WRITE)
-                        || has(SCOPE_USERS_DELETE)
-                        || has(SCOPE_USERS_ASSIGN_ROLE)
-                }
-                Permission::ManageStatus
-                | Permission::InspectTenants
-                | Permission::InspectActivity => false,
-                Permission::Write => has(SCOPE_USERS_WRITE),
-                Permission::Delete => has(SCOPE_USERS_DELETE),
-                Permission::AssignRole => has(SCOPE_USERS_ASSIGN_ROLE),
-            }
+        scopes_allow(&self.scopes, permission)
     }
+}
+
+/// Maps server-issued scopes to a permission; everything not listed is denied.
+fn scopes_allow(scopes: &[String], permission: Permission) -> bool {
+    let has = |scope: &str| scopes.iter().any(|value| value == scope);
+    has(SCOPE_PLATFORM_ADMIN)
+        || match permission {
+            Permission::Read => {
+                has(SCOPE_USERS_WRITE) || has(SCOPE_USERS_DELETE) || has(SCOPE_USERS_ASSIGN_ROLE)
+            }
+            Permission::ManageStatus | Permission::InspectTenants | Permission::InspectActivity => {
+                false
+            }
+            Permission::Write => has(SCOPE_USERS_WRITE),
+            Permission::Delete => has(SCOPE_USERS_DELETE),
+            Permission::AssignRole => has(SCOPE_USERS_ASSIGN_ROLE),
+        }
+}
+
+/// Whether the user holds `permission` now. Locks the operator designation and global role it
+/// comes from until the transaction ends, so a change that commits first wins. Only server
+/// records count. The caller must already hold the user lock.
+pub(crate) async fn holds_permission(
+    connection: &mut sqlx::PgConnection,
+    user_id: Uuid,
+    permission: Permission,
+) -> Result<bool, sqlx::Error> {
+    for lock in [
+        "SELECT 1 FROM platform_operators WHERE user_id = $1 FOR SHARE",
+        "SELECT 1 FROM user_roles WHERE user_id = $1 FOR SHARE",
+    ] {
+        sqlx::query(lock)
+            .bind(user_id)
+            .execute(&mut *connection)
+            .await?;
+    }
+    let scopes = resolve_scopes(connection, user_id).await?;
+    Ok(scopes_allow(&scopes, permission))
 }
 
 /// Build server-issued scopes for a user from trusted role/operator records.
 ///
 /// This function never reads client-provided claims. Unknown roles map to no scopes.
-async fn resolve_scopes(pool: &PgPool, user_id: Uuid) -> Result<Vec<String>, sqlx::Error> {
+async fn resolve_scopes(
+    executor: impl sqlx::PgExecutor<'_>,
+    user_id: Uuid,
+) -> Result<Vec<String>, sqlx::Error> {
     let row = sqlx::query(
         r"
         SELECT
@@ -105,7 +132,7 @@ async fn resolve_scopes(pool: &PgPool, user_id: Uuid) -> Result<Vec<String>, sql
         ",
     )
     .bind(user_id)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await?;
 
     let mut scopes = Vec::new();

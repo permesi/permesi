@@ -185,6 +185,31 @@ async fn token_rotation_keeps_warmed_jwks_usable_until_new_key_is_published() ->
     Ok(())
 }
 
+/// A token too long for its readers is refused, and the code survives the refusal.
+#[tokio::test]
+async fn token_exchange_refuses_a_token_no_reader_accepts() -> Result<()> {
+    let mut fixture = TokenFixture::new().await?;
+    let f = &mut fixture.f;
+    let mut oauth = (*f.state.oauth).clone();
+    oauth.config.audience = Some("a".repeat(6200));
+    f.state.oauth = Arc::new(oauth);
+    f.router = router(&f.state);
+    let code = f.issue().await?;
+    let client = f.client.to_string();
+    let (status, body) =
+        exchange(&f.router, &fields(&code, &client, REDIRECT, VERIFIER), None).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid_scope");
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM oauth_authorization_codes WHERE consumed_at IS NOT NULL),
+                (SELECT count(*) FROM oauth_token_issuances)",
+    )
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(counts, (0, 0));
+    Ok(())
+}
+
 /// A slow exchange reserves capacity without consuming the pending code.
 #[tokio::test]
 async fn token_exchange_leaves_capacity_during_slow_signing() -> Result<()> {

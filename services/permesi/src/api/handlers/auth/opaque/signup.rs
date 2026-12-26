@@ -207,6 +207,11 @@ pub async fn opaque_signup_finish(
     {
         return (status, "Rate limited".to_string()).into_response();
     }
+    // As at the start: without admission, nobody else's budget is spent.
+    if let Err(err) = require_zero_token(&headers, &admission).await {
+        let (status, message) = zero_token_error_response(&err);
+        return (status, message).into_response();
+    }
     if let Some(status) = auth_state
         .rate_limiter()
         .check_email(&email, RateLimitAction::Signup)
@@ -214,11 +219,6 @@ pub async fn opaque_signup_finish(
         .denial_status()
     {
         return (status, "Rate limited".to_string()).into_response();
-    }
-
-    if let Err(err) = require_zero_token(&headers, &admission).await {
-        let (status, message) = zero_token_error_response(&err);
-        return (status, message).into_response();
     }
 
     // Decode the OPAQUE registration record before storing the password file.

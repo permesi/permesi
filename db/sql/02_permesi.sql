@@ -1235,6 +1235,22 @@ CREATE OR REPLACE TRIGGER email_terminal BEFORE UPDATE OF status ON email_outbox
 FOR EACH ROW WHEN (OLD.status='pending' AND NEW.status<>'pending')
 EXECUTE FUNCTION retire_email_job();
 
+-- A finished message keeps its retained slot until the weekly purge. Without a limit per
+-- account, asking for mail to one address again and again would fill the queue for everyone.
+-- Runs when a message finishes, so it also works while no slot is free. Rows that maintenance
+-- or another worker holds are skipped, so it never waits.
+CREATE OR REPLACE FUNCTION trim_email_history()
+RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+    DELETE FROM email_outbox WHERE id IN (
+        SELECT id FROM email_outbox WHERE user_id=NEW.user_id AND terminal_at IS NOT NULL
+        ORDER BY terminal_at DESC,id OFFSET 4 FOR UPDATE SKIP LOCKED);
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER email_history AFTER UPDATE OF status ON email_outbox
+FOR EACH ROW WHEN (OLD.status='pending' AND NEW.status<>'pending')
+EXECUTE FUNCTION trim_email_history();
+
 CREATE OR REPLACE FUNCTION maintain_email_outbox()
 RETURNS TABLE(verification bigint,password_reset bigint)
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
@@ -1940,7 +1956,7 @@ BEGIN
         GRANT INSERT, UPDATE(consumed_at) ON password_reset_tokens TO permesi_runtime;
         GRANT INSERT ON email_outbox_policy TO permesi_runtime;
         GRANT DELETE ON email_outbox TO permesi_runtime;
-        REVOKE ALL ON FUNCTION reserve_email_slots(boolean),maintain_email_outbox(),retire_email_job() FROM PUBLIC;
+        REVOKE ALL ON FUNCTION reserve_email_slots(boolean),maintain_email_outbox(),retire_email_job(),trim_email_history() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION reserve_email_slots(boolean),maintain_email_outbox() TO permesi_runtime;
         GRANT INSERT, UPDATE ON TABLE
             users,user_roles,organizations,org_memberships,org_roles,org_member_roles,

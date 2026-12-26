@@ -22,7 +22,7 @@ use uuid::Uuid;
 use super::auth::{
     AuthState,
     authority_guard::AuthorityGuard,
-    principal::{Permission, Principal, require_auth},
+    principal::{Permission, Principal, holds_permission, require_auth},
 };
 
 /// Most accounts one `GET /v1/users` response carries.
@@ -242,6 +242,11 @@ pub async fn delete_user(
         Ok(guard) => guard,
         Err(status) => return status.into_response(),
     };
+    match holds_permission(guard.connection(), principal.user_id, Permission::Delete).await {
+        Ok(true) => {}
+        Ok(false) => return ServiceError::Forbidden.into_response(),
+        Err(err) => return ServiceError::Database(err).into_response(),
+    }
     match delete_user_record(guard.connection(), &principal, user_id).await {
         Ok(true) if guard.commit().await.is_err() => {
             StatusCode::SERVICE_UNAVAILABLE.into_response()
@@ -743,6 +748,17 @@ mod tests {
             .fetch_one(&admin)
             .await?;
         assert!(intact, "Failed deletion must preserve the user");
+        // A role withdrawn after the request was admitted, but before the deletion, wins.
+        let mut downgrade = admin.begin().await?;
+        sqlx::query("UPDATE user_roles SET role='member' WHERE user_id=$1")
+            .bind(user)
+            .execute(&mut *downgrade)
+            .await?;
+        let (reply, ()) = tokio::join!(delete(headers.clone()), async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(downgrade.commit().await.is_ok());
+        });
+        assert_eq!(reply.into_response().status(), StatusCode::FORBIDDEN);
         sqlx::query("DELETE FROM user_roles WHERE user_id=$1")
             .bind(user)
             .execute(&admin)

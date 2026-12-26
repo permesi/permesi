@@ -6,7 +6,7 @@
 //! Every response prevents caching and contains no
 //! redirects, SQL/OpenBao diagnostics, submitted secrets or internal authorization details.
 
-use super::auth::{AuthState, RateLimitAction, RateLimitConfig, extract_client_ip};
+use super::auth::{AuthState, RateLimitAction, RateLimitConfig, client_subject, extract_client_ip};
 use crate::oauth::{
     oidc::OAuthState,
     tokens::{self, TokenError, TokenResponse, request},
@@ -117,7 +117,7 @@ async fn handle_revocation(
             &format!(
                 "token-client/{}/ip/{}",
                 authentication.client_id(),
-                ip.as_deref().unwrap_or("unknown")
+                client_subject(ip.as_deref())
             ),
             RateLimitAction::TokenRevocation,
         )
@@ -171,7 +171,7 @@ async fn handle(
             &format!(
                 "token-client/{}/ip/{}",
                 authentication.client_id(),
-                ip.as_deref().unwrap_or("unknown")
+                client_subject(ip.as_deref())
             ),
             RateLimitAction::TokenExchange,
         )

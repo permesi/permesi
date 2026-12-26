@@ -204,7 +204,7 @@ async fn repeated_requests_for_one_account_leave_room_in_the_mail_queue() -> Res
     )
     .fetch_one(&f.db.pool)
     .await?;
-    assert_eq!(held, 5, "four finished messages and the last one");
+    assert_eq!(held, 4, "only the last four finished messages");
     for purpose in [Purpose::PasswordReset, Purpose::Verification] {
         let mut tx = f.db.pool.begin().await?;
         Slots::reserve(&mut tx, purpose).await?;
@@ -233,6 +233,10 @@ async fn unadmitted_attempts_do_not_spend_the_named_account_budget() -> Result<(
         (
             "/v1/auth/opaque/signup/start",
             json!({"email":EMAIL,"registration_request":"AAAA"}),
+        ),
+        (
+            "/v1/auth/opaque/signup/finish",
+            json!({"email":EMAIL,"registration_record":"AAAA"}),
         ),
         (REQUEST, json!({"email":EMAIL})),
     ] {

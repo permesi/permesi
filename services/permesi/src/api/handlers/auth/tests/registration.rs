@@ -626,3 +626,41 @@ async fn signup_link_activates_only_the_record_its_browser_registered() -> Resul
     );
     Ok(())
 }
+
+/// The cleanup can delete an abandoned account while its address signs up again. The signup
+/// must then create the account instead of answering as if the address were taken.
+#[tokio::test]
+async fn signup_survives_the_deletion_of_the_account_in_its_way() -> Result<()> {
+    let db = TestDb::new()
+        .await?
+        .context("signup race regression requires PostgreSQL")?;
+    let config = auth_config();
+    let email = "again@example.com";
+    insert_user_and_verification(&db.pool, email, b"old", &config).await?;
+    // Like the cleanup: lock first, delete later. The signup waits for the lock in between.
+    let mut cleanup = db.pool.begin().await?;
+    sqlx::query("SELECT 1 FROM users WHERE email=$1 FOR UPDATE")
+        .bind(email)
+        .execute(&mut *cleanup)
+        .await?;
+    let (outcome, committed) = tokio::join!(
+        insert_user_and_verification(&db.pool, email, b"new", &config),
+        async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            sqlx::query("DELETE FROM users WHERE email=$1")
+                .bind(email)
+                .execute(&mut *cleanup)
+                .await?;
+            cleanup.commit().await
+        }
+    );
+    committed?;
+    assert!(matches!(outcome?, SignupOutcome::Pending(_)));
+    let record: Vec<u8> =
+        sqlx::query_scalar("SELECT opaque_registration_record FROM users WHERE email=$1")
+            .bind(email)
+            .fetch_one(&db.pool)
+            .await?;
+    assert_eq!(record, b"new");
+    Ok(())
+}

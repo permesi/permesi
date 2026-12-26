@@ -10,9 +10,6 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Finished messages kept per account for diagnosis; older ones leave before the weekly purge.
-const FINISHED_MAIL_PER_USER: i64 = 4;
-
 #[derive(Clone, Debug)]
 pub(crate) struct MailWriter {
     pub keys: Arc<KeyRing>,
@@ -35,7 +32,6 @@ impl Slots {
         Ok(Self { retained, pending })
     }
     /// Bind the job to the exact persisted verifier and return the inserted job's ID.
-    /// The caller holds the user lock, so one account's history is trimmed by one request at a time.
     pub(crate) async fn enqueue(
         self,
         tx: &mut Transaction<'_, Postgres>,
@@ -61,17 +57,6 @@ impl Slots {
             assigned.rows_affected() == 2,
             "outbox slot assignment failed"
         );
-        // Every message holds a retained slot until it is purged. Without this, asking for
-        // mail to one address again and again would fill the queue for everyone.
-        sqlx::query(
-            "DELETE FROM email_outbox WHERE id IN (
-                SELECT id FROM email_outbox WHERE user_id=$1 AND terminal_at IS NOT NULL
-                ORDER BY terminal_at DESC,id OFFSET $2 FOR UPDATE SKIP LOCKED)",
-        )
-        .bind(cap.user)
-        .bind(FINISHED_MAIL_PER_USER)
-        .execute(&mut **tx)
-        .await?;
         Ok(id)
     }
 }

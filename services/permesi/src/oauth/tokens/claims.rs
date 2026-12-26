@@ -15,7 +15,10 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::{
-    super::{authorization::redemption::RedeemedCode, oidc::OAuthState},
+    super::{
+        authorization::redemption::RedeemedCode,
+        oidc::{MAX_ACCESS_JWT_BYTES, OAuthState},
+    },
     TokenError,
 };
 
@@ -136,6 +139,11 @@ pub(super) async fn issue(
         )
         .await
         .map_err(|_| TokenError::Unavailable)?;
+    // Every reader refuses a longer token. Refusing here rolls back, so the code stays usable
+    // and nobody gets a token that works nowhere. A long issuer or audience can cause this.
+    if access_token.expose_secret().len() > MAX_ACCESS_JWT_BYTES {
+        return Err(TokenError::InvalidScope);
+    }
     let (id_token, id_expires_at) =
         if include_id && code.scopes.iter().any(|s| s.as_str() == "openid") {
             let nonce = code.nonce.as_deref().ok_or(TokenError::InvalidGrant)?;

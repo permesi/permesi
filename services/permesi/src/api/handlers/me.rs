@@ -400,7 +400,11 @@ pub async fn regenerate_recovery_codes(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
 
-    if guard.commit().await.is_err() {
+    if record_factor_change(&mut guard, &headers, principal.user_id, "recovery_codes")
+        .await
+        .is_err()
+        || guard.commit().await.is_err()
+    {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     (
@@ -480,11 +484,32 @@ pub async fn disable_totp(
     if mfa::storage::upsert_mfa_state(guard.connection(), principal.user_id, state, None)
         .await
         .is_err()
+        || record_factor_change(&mut guard, &headers, principal.user_id, "disable")
+            .await
+            .is_err()
         || guard.commit().await.is_err()
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// Adds the change to the account's factor history, in the transaction that makes it.
+async fn record_factor_change(
+    guard: &mut AuthorityGuard,
+    headers: &HeaderMap,
+    user_id: Uuid,
+    action: &'static str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO totp_audit_log (user_id, action, ip_address) VALUES ($1, $2, $3::text::inet)",
+    )
+    .bind(user_id)
+    .bind(action)
+    .bind(extract_client_ip(headers))
+    .execute(guard.connection())
+    .await?;
+    Ok(())
 }
 
 struct MeProfileRow {

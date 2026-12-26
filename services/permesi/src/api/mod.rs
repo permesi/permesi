@@ -345,6 +345,24 @@ fn initialize_mfa(required: bool, pepper: Vec<u8>) -> Result<auth::mfa::MfaConfi
     Ok(mfa_config)
 }
 
+/// Refuses a database that lacks what this version writes to. Otherwise the service would
+/// report ready and then fail every tenant change, user deletion and avatar upload.
+async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
+    let current: bool = sqlx::query_scalar(
+        "SELECT COALESCE(has_table_privilege(to_regclass('public.tenant_audit_log'),'INSERT'),false)
+            AND COALESCE(has_table_privilege(to_regclass('public.user_deletion_audit_log'),'INSERT'),false)
+            AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.auth_rate_limits')
+                AND contype='c' AND pg_get_constraintdef(oid) LIKE '%avatar_upload%')",
+    )
+    .fetch_one(pool)
+    .await?;
+    anyhow::ensure!(
+        current,
+        "the database schema is older than this version: apply db/sql/02_permesi.sql"
+    );
+    Ok(())
+}
+
 /// Validate the mail key ring and capacity policy and share telemetry before starting mail I/O.
 async fn initialize_mail(
     globals: &GlobalArgs,
@@ -357,6 +375,7 @@ async fn initialize_mail(
     let mail_keys = Arc::new(openbao::kv::read_mail_keys(globals, &config.kv.mount).await?);
     config.auth.mail_writer = Some(config.email_delivery.writer(Arc::clone(&mail_keys)));
     config.email_delivery.initialize(pool).await?;
+    check_schema(pool).await?;
     let metrics = Arc::new(email::metrics::EmailMetrics::default());
     config.auth.email_metrics = Some(Arc::clone(&metrics));
     Ok((mail_keys, metrics))
@@ -513,6 +532,26 @@ fn serve_routes(
     request_id::with_request_correlation(app)
 }
 
+/// The OAuth endpoints and the session checks around them. They have their own work budget and
+/// their own places for reading bodies. It authorizes nothing.
+fn is_protocol_route(path: &str) -> bool {
+    matches!(
+        path,
+        "/token"
+            | "/revoke"
+            | "/userinfo"
+            | "/jwks.json"
+            | "/.well-known/jwks.json"
+            | "/.well-known/openid-configuration"
+            | "/.well-known/oauth-authorization-server"
+            | "/v1/auth/session"
+            | "/v1/auth/logout"
+            | "/authorize"
+            | "/authorize/resume"
+            | "/authorize/consent"
+    )
+}
+
 /// Shed work before invoking handlers, acquiring a database connection or signing.
 /// Route selection uses the router's matched path, independent of caller headers.
 async fn limit_public_work(
@@ -527,18 +566,7 @@ async fn limit_public_work(
         .map_or("", |p| p.as_str());
     let budget = match path {
         "/live" | "/ready" | "/health" | "/" => return next.run(request).await,
-        "/token"
-        | "/revoke"
-        | "/userinfo"
-        | "/jwks.json"
-        | "/.well-known/jwks.json"
-        | "/.well-known/openid-configuration"
-        | "/.well-known/oauth-authorization-server"
-        | "/v1/auth/session"
-        | "/v1/auth/logout"
-        | "/authorize"
-        | "/authorize/resume"
-        | "/authorize/consent" => &state.protocol_budget,
+        _ if is_protocol_route(path) => &state.protocol_budget,
         // Separate authenticated owner avatar mutations (/v1/me/avatar) from anonymous
         // public avatar delivery (/a/*) so public reads cannot block owner uploads/deletions,
         // and neither can starve management or public profile budgets.
@@ -785,6 +813,16 @@ mod tests {
     /// Tests that listen for OS signals share the process: a SIGTERM sent by one
     /// reaches every listener, so they must not overlap.
     static OS_SIGNAL_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[test]
+    fn protocol_routes_cover_the_oauth_endpoints_only() {
+        for path in ["/token", "/revoke", "/userinfo", "/authorize/consent"] {
+            assert!(super::is_protocol_route(path), "{path}");
+        }
+        for path in ["/v1/orgs", "/v1/me", "/v1/auth/opaque/login/start", ""] {
+            assert!(!super::is_protocol_route(path), "{path}");
+        }
+    }
 
     /// A worker that does not stop in time is stopped, not left running: once
     /// `stop_worker` returns, it never reaches the work it was waiting to do. Dropping

@@ -88,6 +88,7 @@ impl AuthorizationInput {
         let redirect = self
             .redirect_uri
             .as_deref()
+            .filter(|uri| uri.len() <= 2048)
             .ok_or_else(|| Error::protocol(ProtocolError::InvalidRequest))?;
         let trusted = super::storage::registered_redirect(tx, &context, redirect).await?;
         if !trusted {

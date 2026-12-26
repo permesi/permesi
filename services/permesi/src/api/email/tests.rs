@@ -52,6 +52,28 @@ async fn database() -> Result<(test_support::postgres::PostgresContainer, PgPool
     Ok((postgres, pool))
 }
 
+/// Startup refuses a database without the tables this version writes to.
+#[tokio::test]
+async fn schema_check_refuses_an_older_database() -> Result<()> {
+    let (_postgres, pool) = database().await?;
+    crate::api::check_schema(&pool).await?;
+    for (change, undo) in [
+        (
+            "ALTER TABLE tenant_audit_log RENAME TO old_name",
+            "ALTER TABLE old_name RENAME TO tenant_audit_log",
+        ),
+        (
+            "ALTER TABLE user_deletion_audit_log RENAME TO old_name",
+            "ALTER TABLE old_name RENAME TO user_deletion_audit_log",
+        ),
+    ] {
+        sqlx::raw_sql(change).execute(&pool).await?;
+        assert!(crate::api::check_schema(&pool).await.is_err(), "{change}");
+        sqlx::raw_sql(undo).execute(&pool).await?;
+    }
+    crate::api::check_schema(&pool).await
+}
+
 /// The test writer uses the production slot/AEAD transaction with independent fixture authority.
 async fn enqueue(pool: &PgPool) -> Result<Uuid> {
     enqueue_for(pool, "recipient@example.test").await

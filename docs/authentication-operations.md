@@ -59,6 +59,13 @@ Two rules apply in front of every route, so a new endpoint cannot forget them:
   host of the same domain cannot plant one. The names without the prefix exist only for
   plain-HTTP development and are ignored on HTTPS.
 
+Versions before this one used the names without the prefix, and the two do not understand each
+other's cookies. Stop all old replicas before starting new ones, and apply
+`db/sql/02_permesi.sql` in between; a new replica refuses an older schema. Everyone signs in once
+more. A verification link mailed before the change answers `409`: sign up again with the same
+address to get a new one. To end the old sessions as well, delete the rows in `user_sessions`
+before starting the new version.
+
 Responses are `Cache-Control: no-store` unless the handler chose another policy, and scripts of
 other origins cannot read the `/authorize` pages.
 

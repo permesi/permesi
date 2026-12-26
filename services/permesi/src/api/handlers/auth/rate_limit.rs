@@ -202,12 +202,10 @@ impl RateLimiter {
     /// IP limit. Deployments must still sanitize forwarding headers at the
     /// trusted reverse-proxy boundary.
     pub async fn check_ip(&self, ip: Option<&str>, action: RateLimitAction) -> RateLimitDecision {
-        let network = ip
-            .and_then(|ip| ip.parse().ok())
-            .map(|ip| service_utils::work_limit::client_network(ip).to_string());
-        let subject = network.as_deref().or(ip).unwrap_or("unknown");
-        self.check("ip", subject, action, |config| config.ip_attempts)
-            .await
+        self.check("ip", &client_subject(ip), action, |config| {
+            config.ip_attempts
+        })
+        .await
     }
 
     /// Count a normalized account identifier attempt for an action.
@@ -280,6 +278,15 @@ impl RateLimiter {
     }
 }
 
+/// The name a client address is counted under, alone or as part of a longer subject.
+pub(crate) fn client_subject(ip: Option<&str>) -> String {
+    let ip = ip.unwrap_or("unknown");
+    ip.parse().map_or_else(
+        |_| ip.to_owned(),
+        |address| service_utils::work_limit::client_network(address).to_string(),
+    )
+}
+
 const fn decision_for_attempts(attempts: i64, limit: i64) -> RateLimitDecision {
     if attempts <= limit {
         RateLimitDecision::Allowed
@@ -291,6 +298,14 @@ const fn decision_for_attempts(attempts: i64, limit: i64) -> RateLimitDecision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_subject_counts_an_ipv6_network_as_one_client() {
+        let subject = super::client_subject(Some("2001:db8:0:1::1"));
+        assert_eq!(subject, super::client_subject(Some("2001:db8:0:1:ffff::2")));
+        assert_ne!(subject, super::client_subject(Some("2001:db8:0:2::1")));
+        assert_eq!(super::client_subject(None), "unknown");
+    }
 
     #[tokio::test]
     async fn noop_rate_limiter_allows() {

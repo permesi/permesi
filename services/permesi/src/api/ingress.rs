@@ -67,18 +67,18 @@ impl BodyReaders {
         }
     }
 
-    fn admit(&self, oauth: bool, headers: &HeaderMap) -> Option<Reader<'_>> {
+    fn admit(&self, protocol: bool, headers: &HeaderMap) -> Option<Reader<'_>> {
         let client = headers
             .get("x-permesi-client-ip")
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse().ok())
             .map(client_network);
         let mut active = self.active.lock().ok()?;
-        let place = (oauth, client);
+        let place = (protocol, client);
         let own = active.get(&place).copied().unwrap_or_default();
         let total: usize = active
             .iter()
-            .filter(|((surface, _), _)| *surface == oauth)
+            .filter(|((surface, _), _)| *surface == protocol)
             .map(|(_, count)| count)
             .sum();
         let share = if client.is_none() {
@@ -121,11 +121,12 @@ pub(super) async fn read_body_first(
     next: Next,
 ) -> Response {
     let oauth = matches!(request.uri().path(), "/token" | "/revoke");
-    let avatar = request
+    let route = request
         .extensions()
         .get::<MatchedPath>()
-        .is_some_and(|path| path.as_str() == AVATAR_UPLOAD);
-    if avatar || request.body().is_end_stream() {
+        .map_or("", |path| path.as_str());
+    let protocol = super::is_protocol_route(route);
+    if route == AVATAR_UPLOAD || request.body().is_end_stream() {
         return next.run(request).await;
     }
     let announced = request
@@ -137,10 +138,7 @@ pub(super) async fn read_body_first(
         return refused(oauth, StatusCode::PAYLOAD_TOO_LARGE);
     }
     let (parts, body) = request.into_parts();
-    let Some(reader) = readers.admit(
-        oauth || parts.uri.path().starts_with("/authorize"),
-        &parts.headers,
-    ) else {
+    let Some(reader) = readers.admit(protocol, &parts.headers) else {
         tracing::debug!("request body reader rejected");
         return refused(oauth, StatusCode::TOO_MANY_REQUESTS);
     };

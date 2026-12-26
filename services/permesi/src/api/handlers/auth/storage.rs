@@ -126,8 +126,6 @@ pub(super) async fn insert_user_and_verification(
             crate::api::email::payload::Purpose::Verification,
         )
         .await?;
-        // DO NOTHING keeps the transaction usable when the email is taken, so the
-        // pending-account replacement below runs under the same atomic unit.
         let query = r"
         INSERT INTO users
             (email, opaque_registration_record)
@@ -141,24 +139,32 @@ pub(super) async fn insert_user_and_verification(
             db.operation = "INSERT",
             db.statement = query
         );
-        let created: Option<Uuid> = sqlx::query_scalar(query)
-            .bind(email)
-            .bind(opaque_record)
-            .fetch_optional(&mut *tx)
-            .instrument(span)
-            .await
-            .context("failed to insert user")?;
-
-        let (user_id, cancelled) = if let Some(user_id) = created {
-            (user_id, 0)
-        } else {
-            let Some(replaced) =
-                replace_pending_registration(&mut tx, email, opaque_record).await?
-            else {
+        // DO NOTHING keeps the transaction usable when the email is taken. The account in the
+        // way can be deleted before it is locked, and then the insert is tried again.
+        let mut account = Existing::Gone;
+        for _ in 0..3 {
+            let created: Option<Uuid> = sqlx::query_scalar(query)
+                .bind(email)
+                .bind(opaque_record)
+                .fetch_optional(&mut *tx)
+                .instrument(span.clone())
+                .await
+                .context("failed to insert user")?;
+            account = match created {
+                Some(user_id) => Existing::Pending(user_id, 0),
+                None => replace_pending_registration(&mut tx, email, opaque_record).await?,
+            };
+            if !matches!(account, Existing::Gone) {
+                break;
+            }
+        }
+        let (user_id, cancelled) = match account {
+            Existing::Pending(user_id, cancelled) => (user_id, cancelled),
+            Existing::Taken => {
                 tx.commit().await.context("commit signup conflict")?;
                 return Ok(SignupOutcome::Conflict);
-            };
-            replaced
+            }
+            Existing::Gone => anyhow::bail!("signup account kept disappearing"),
         };
 
         let (_, job_id) =
@@ -179,15 +185,24 @@ pub(super) async fn insert_user_and_verification(
     .await
 }
 
+/// The account that holds an email a signup asked for.
+enum Existing {
+    /// Its registration now belongs to this signup. The count is of queued jobs cancelled, to
+    /// be recorded only after commit.
+    Pending(Uuid, u64),
+    /// Active or disabled, so never touched.
+    Taken,
+    /// Deleted before it could be locked.
+    Gone,
+}
+
 /// Replaces the record of a still-pending account under the user-first lock shared with
 /// activation and resend, and retires every link and queued mail issued for the old record.
-/// Returns `None` when the email belongs to an account that is not pending, otherwise the user
-/// and the number of queued jobs cancelled (to be counted only after commit).
 async fn replace_pending_registration(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     email: &str,
     opaque_record: &[u8],
-) -> Result<Option<(Uuid, u64)>> {
+) -> Result<Existing> {
     let row = sqlx::query(
         "SELECT id, status::text AS status FROM users WHERE email=$1 FOR NO KEY UPDATE",
     )
@@ -196,11 +211,11 @@ async fn replace_pending_registration(
     .await
     .context("failed to lock user for signup")?;
     let Some(row) = row else {
-        return Ok(None);
+        return Ok(Existing::Gone);
     };
     let status: String = row.get("status");
     if status != "pending_verification" {
-        return Ok(None);
+        return Ok(Existing::Taken);
     }
     let user_id: Uuid = row.get("id");
     sqlx::query(
@@ -214,7 +229,7 @@ async fn replace_pending_registration(
     let cancelled = crate::api::email::producer::retire_verification(tx, user_id)
         .await
         .context("failed to retire verification authority")?;
-    Ok(Some((user_id, cancelled)))
+    Ok(Existing::Pending(user_id, cancelled))
 }
 
 /// Queue mail for a new verifier, returning the test-used raw token and the inserted job ID.

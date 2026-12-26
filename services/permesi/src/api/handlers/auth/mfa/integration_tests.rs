@@ -702,6 +702,14 @@ async fn totp_deletion_disables_mfa_when_no_keys() -> Result<()> {
 
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
+    let recorded: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM totp_audit_log WHERE user_id=$1 AND action='disable'",
+    )
+    .bind(user_id)
+    .fetch_one(&ctx.pool)
+    .await?;
+    assert_eq!(recorded, 1);
+
     // 3. Verify MFA IS disabled
     let state = super::storage::load_mfa_state(&ctx.pool, user_id)
         .await?

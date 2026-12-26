@@ -149,8 +149,7 @@ the two caps in PostgreSQL; a replica configured with different values refuses t
 start, so set them identically everywhere. Each pending or terminal message occupies
 a retained slot until purge, normally seven days after it becomes terminal. At the
 default cap, even a healthy relay can exhaust admission after 20,000 messages in
-that window. One account keeps at most four finished messages: a new one removes its older
-history, so repeated requests for the same address cannot fill the queue. Signup and verification mail may use four fifths of each cap; the last fifth
+that window. One account keeps at most four finished messages: when another one finishes, the oldest goes, so repeated requests for the same address cannot fill the queue. Signup and verification mail may use four fifths of each cap; the last fifth
 is kept for password resets, which only go to verified accounts, so a flood of signups
 cannot stop people from recovering theirs. Monitor `permesi_email_retained_depth` against
 `permesi_email_retained_capacity` as well as pending depth. The worker flags (poll interval, batch
