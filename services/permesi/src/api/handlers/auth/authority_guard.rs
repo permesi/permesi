@@ -204,7 +204,8 @@ impl AuthorityGuard {
 
     /// Counts a failed proof against this database-backed challenge; the limit is fixed at issuance.
     /// A terminal failure commits without granting a full session, including across replicas.
-    /// The refused proof is counted in the account's sign-in activity by the same transaction.
+    /// The refused proof is also counted in the account's sign-in activity. If that cannot be
+    /// written, the attempt is still spent: it must never buy another guess.
     pub(crate) async fn record_failed_challenge(
         &mut self,
         attempt: super::activity::Attempt<'_>,
@@ -224,14 +225,7 @@ impl AuthorityGuard {
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let terminal = terminal.ok_or(StatusCode::UNAUTHORIZED)?;
-        super::activity::count_unsuccessful(
-            &mut self.transaction,
-            Some(self.user),
-            attempt,
-            super::activity::Unsuccessful::Failed,
-        )
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        super::activity::refused(&mut self.transaction, self.user, attempt).await;
         Ok(terminal)
     }
 

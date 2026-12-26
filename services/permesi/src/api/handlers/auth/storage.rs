@@ -652,28 +652,28 @@ pub(super) async fn rotate_password_and_clear_sessions_on(
     opaque_record: &[u8],
     client_ip: Option<&str>,
 ) -> Result<Option<u64>> {
-    let query = "UPDATE users SET opaque_registration_record = $1, authorization_revision = uuidv4() WHERE id = $2";
+    let query = "UPDATE users SET opaque_registration_record = $1, authorization_revision = uuidv4() WHERE id = $2 RETURNING OLD.authorization_revision";
     let span = tracing::info_span!(
         "db.query",
         db.system = "postgresql",
         db.operation = "UPDATE",
         db.statement = query
     );
-    let result = sqlx::query(query)
+    let replaced: Option<Uuid> = sqlx::query_scalar(query)
         .bind(opaque_record)
         .bind(user_id)
-        .execute(&mut *connection)
+        .fetch_optional(&mut *connection)
         .instrument(span)
         .await
         .context("failed to update registration record")?;
-    if result.rows_affected() == 0 {
+    let Some(replaced) = replaced else {
         return Ok(None);
-    }
+    };
 
     let cancelled = crate::oauth::tokens::revoke_user_authority(
         &mut *connection,
         user_id,
-        crate::oauth::tokens::UserRevocation::Password,
+        crate::oauth::tokens::UserRevocation::Password(replaced),
         client_ip,
     )
     .await?;

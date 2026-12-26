@@ -295,6 +295,32 @@ async fn factor_enrollment_rejects_stale_full_session_but_keeps_bootstrap_path()
     Ok(())
 }
 
+/// Losing the history must not give a guess back.
+#[tokio::test]
+async fn mfa_challenge_attempt_is_spent_even_when_it_cannot_be_recorded() -> Result<()> {
+    use crate::api::handlers::auth::activity::{Attempt, Method};
+    let db = TestDb::new().await?.context("requires PostgreSQL")?;
+    let user = user(&db.pool).await?;
+    let token = storage::insert_mfa_challenge_session(&db.pool, user, 300).await?;
+    sqlx::query("ALTER TABLE sign_in_activity RENAME TO unavailable")
+        .execute(&db.pool)
+        .await?;
+    let mut guard =
+        AuthorityGuard::acquire(&db.pool, &headers(&token)?, user, Policy::Challenge, 1000)
+            .await
+            .map_err(|_| anyhow!("challenge"))?;
+    let terminal = guard
+        .record_failed_challenge(Attempt::new(Method::Totp, None))
+        .await;
+    assert_eq!(terminal, Ok(false));
+    guard.commit().await?;
+    let spent: i32 = sqlx::query_scalar("SELECT failed_attempts FROM user_mfa_challenge_sessions")
+        .fetch_one(&db.pool)
+        .await?;
+    assert_eq!(spent, 1);
+    Ok(())
+}
+
 /// Independently acquired guards serialize attempts against one durable challenge row.
 #[tokio::test]
 async fn mfa_challenge_failure_limit_is_terminal_across_connections() -> Result<()> {

@@ -167,6 +167,19 @@ pub(crate) async fn count_unsuccessful(
     .await
 }
 
+/// Counts a refused proof on the transaction that spends one of its allowed attempts. The
+/// savepoint keeps a failed count from giving that attempt back.
+pub(crate) async fn refused(connection: &mut PgConnection, user: Uuid, attempt: Attempt<'_>) {
+    let counted = async {
+        let mut savepoint = connection.begin().await?;
+        count_unsuccessful(&mut savepoint, Some(user), attempt, Unsuccessful::Failed).await?;
+        savepoint.commit().await
+    };
+    if counted.await.is_err() {
+        error!("Could not record a refused login");
+    }
+}
+
 /// Clears one started attempt after its password was proven. Readers skip a count of zero.
 /// Call it last before the commit: it holds a row that other starts from the same address
 /// need, and they wait for it while holding the lock that serializes every start.
@@ -313,7 +326,8 @@ pub(crate) async fn client_access_revoked(
     if !users.is_empty() {
         let started = std::time::Instant::now();
         for batch in users.chunks(EVENT_BATCH) {
-            // The revocation itself matters more than a complete history of it.
+            // The revocation itself matters more than a complete history of it. The batch
+            // under way when the time runs out still finishes.
             if started.elapsed() > EVENT_BUDGET {
                 error!("Could not record revoked access for every account in time");
                 break;
@@ -376,9 +390,14 @@ pub(crate) async fn verify_schema(pool: &PgPool) -> Result<()> {
                     AND attname='activity_id' AND NOT attisdropped)
             AND COALESCE(has_table_privilege(to_regclass('public.sign_in_activity'),'SELECT'),FALSE)
             AND COALESCE(has_table_privilege(to_regclass('public.sign_in_activity'),'INSERT'),FALSE)
-            AND COALESCE(has_column_privilege(to_regclass('public.sign_in_activity'),
-                (SELECT attnum FROM pg_attribute WHERE attrelid=to_regclass('public.sign_in_activity')
-                    AND attname='attempts'),'UPDATE'),FALSE)
+            AND (SELECT COUNT(*) FILTER (WHERE has_column_privilege(attrelid,attnum,'UPDATE'))=3
+                FROM pg_attribute WHERE attrelid=to_regclass('public.sign_in_activity')
+                    AND attname IN ('attempts','last_at','ip_address'))
+            AND EXISTS (SELECT 1 FROM pg_index
+                WHERE indexrelid=to_regclass('public.sign_in_activity_bucket_idx') AND indisvalid)
+            AND EXISTS (SELECT 1 FROM pg_trigger
+                WHERE tgrelid=to_regclass('public.sign_in_activity')
+                    AND tgname='protect_sign_in_activity' AND tgenabled IN ('O','A'))
             AND COALESCE(has_function_privilege(to_regprocedure(
                 'public.record_sign_in_event(text,text,uuid[],uuid,uuid,inet)'),'EXECUTE'),FALSE)
             AND COALESCE(has_function_privilege(

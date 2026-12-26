@@ -787,18 +787,20 @@ pub async fn mfa_recovery(
             .into_response();
     }
 
-    if sqlx::query("UPDATE users SET authorization_revision=uuidv4() WHERE id=$1")
-        .bind(principal.user_id)
-        .execute(guard.connection())
-        .await
-        .is_err()
-    {
+    let Ok(replaced) = sqlx::query_scalar::<_, Uuid>(
+        "UPDATE users SET authorization_revision=uuidv4() WHERE id=$1
+         RETURNING OLD.authorization_revision",
+    )
+    .bind(principal.user_id)
+    .fetch_one(guard.connection())
+    .await
+    else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
+    };
     let Ok(cancelled) = crate::oauth::tokens::revoke_user_authority(
         guard.connection(),
         principal.user_id,
-        crate::oauth::tokens::UserRevocation::Recovery,
+        crate::oauth::tokens::UserRevocation::Recovery(replaced),
         client_ip.as_deref(),
     )
     .await

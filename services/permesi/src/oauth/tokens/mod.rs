@@ -305,9 +305,13 @@ pub(crate) async fn revoke_refresh(
 }
 
 /// User lifecycle transitions that revoke every existing refresh family.
+///
+/// `Password` and `Recovery` carry the authorization revision they replaced, which tells the
+/// access tokens this change ends from those an earlier change already ended.
+#[derive(Clone, Copy)]
 pub(crate) enum UserRevocation {
-    Password,
-    Recovery,
+    Password(Uuid),
+    Recovery(Uuid),
     Suspension,
 }
 
@@ -320,22 +324,37 @@ pub(crate) async fn revoke_user_authority(
     client_ip: Option<&str>,
 ) -> Result<u64, sqlx::Error> {
     let (reason, recorded) = match cause {
-        UserRevocation::Password => ("password", activity::Cause::PasswordChange),
-        UserRevocation::Recovery => ("recovery", activity::Cause::RecoveryCode),
+        UserRevocation::Password(_) => ("password", activity::Cause::PasswordChange),
+        UserRevocation::Recovery(_) => ("recovery", activity::Cause::RecoveryCode),
         UserRevocation::Suspension => ("suspension", activity::Cause::Operator),
     };
     let cancelled = crate::api::email::producer::retire_reset(connection, user).await?;
-    let revoked = sqlx::query("UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE user_id=$1 AND revoked_at IS NULL")
-        .bind(user).bind(reason).execute(&mut *connection).await?.rows_affected();
-    // Suspension also ends saved consent, which exists without any refresh token.
-    let ends_consent = matches!(cause, UserRevocation::Suspension)
-        && sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM oauth_grants WHERE user_id=$1 AND revoked_at IS NULL)",
-        )
-        .bind(user)
-        .fetch_one(&mut *connection)
-        .await?;
-    if revoked > 0 || ends_consent {
+    let revoked: Vec<bool> = sqlx::query_scalar("UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE user_id=$1 AND revoked_at IS NULL RETURNING expires_at>clock_timestamp()")
+        .bind(user).bind(reason).fetch_all(&mut *connection).await?;
+    let ends_access =
+        match cause {
+            // Suspension also ends saved consent, which exists without any token.
+            UserRevocation::Suspension => sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM oauth_grants WHERE user_id=$1 AND revoked_at IS NULL)",
+            )
+            .bind(user)
+            .fetch_one(&mut *connection)
+            .await?,
+            // An application without `offline_access` holds an access token and no refresh token.
+            UserRevocation::Password(replaced) | UserRevocation::Recovery(replaced) => {
+                sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM oauth_token_issuances i
+                 JOIN oauth_grants g ON g.id=i.grant_id AND g.revoked_at IS NULL
+                 WHERE i.user_id=$1 AND i.authorization_revision=$2
+                   AND i.access_expires_at>clock_timestamp())",
+                )
+                .bind(user)
+                .bind(replaced)
+                .fetch_one(&mut *connection)
+                .await?
+            }
+        };
+    if ends_access || revoked.contains(&true) {
         activity::app_access_revoked(connection, user, recorded, None, client_ip).await;
     }
     Ok(cancelled)

@@ -189,6 +189,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "v",
+            "in": "query",
+            "description": "Only this exact image version: any other answers 404, and the answer is never cached.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -199,7 +208,7 @@
             "description": "Not modified."
           },
           "404": {
-            "description": "No public avatar (only when d=404).",
+            "description": "No public avatar (only when d=404 or v is given).",
             "content": {
               "application/json": {
                 "schema": {
@@ -257,6 +266,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "v",
+            "in": "query",
+            "description": "Only this exact image version: any other answers 404, and the answer is never cached.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -267,7 +285,7 @@
             "description": "Not modified."
           },
           "404": {
-            "description": "No public avatar (only when d=404).",
+            "description": "No public avatar (only when d=404 or v is given).",
             "content": {
               "application/json": {
                 "schema": {
@@ -10373,7 +10391,7 @@
             "description": "Not modified."
           },
           "404": {
-            "description": "No public avatar (only when d=404).",
+            "description": "No public avatar (only when d=404 or v is given).",
             "content": {
               "application/json": {
                 "schema": {

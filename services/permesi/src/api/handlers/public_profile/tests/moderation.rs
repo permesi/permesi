@@ -74,6 +74,26 @@ async fn assert_refused(app: &Router, cookie: &str, png: Vec<u8>, code: &str) ->
     Ok(())
 }
 
+/// The operator's link shows its image or nothing: no other version, placeholder or cached copy.
+async fn assert_link_shows_one_image(
+    app: &Router,
+    link: &str,
+    image: &AvatarUploadResponse,
+    other: &AvatarUploadResponse,
+) -> Result<()> {
+    let request = Request::get(link).body(Body::empty())?;
+    let shown = app.clone().oneshot(request).await?;
+    assert_eq!(
+        shown.headers().get(header::CACHE_CONTROL),
+        Some(&HeaderValue::from_static("no-store"))
+    );
+    for version in [&other.avatar_version, "not-a-version"] {
+        let link = format!("/a/{}?s=512&v={version}", image.public_id);
+        assert_eq!(get_status(app, &link).await?, StatusCode::NOT_FOUND);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn removed_avatar_stops_everywhere_and_its_files_outlive_the_cleanup_worker() -> Result<()> {
     let (_postgres, pool) = database().await?;
@@ -113,6 +133,8 @@ async fn removed_avatar_stops_everywhere_and_its_files_outlive_the_cleanup_worke
         .context("expected an avatar address")?;
     let seen = format!("/a/{address}&d=404");
     assert_eq!(get_status(&app, &seen).await?, StatusCode::OK);
+
+    assert_link_shows_one_image(&app, &seen, &first, &copy).await?;
 
     remove(&pool, (operator, alice), &first.avatar_version, false).await?;
     assert_eq!(get_status(&app, &seen).await?, StatusCode::NOT_FOUND);
@@ -184,6 +206,97 @@ async fn removed_avatar_stops_everywhere_and_its_files_outlive_the_cleanup_worke
     upload(&app, &bob_cookie, other).await?;
 
     rustfs.remove().await?;
+    Ok(())
+}
+
+/// An image removed while its file is being read is not sent, to the public or to its owner.
+#[tokio::test]
+async fn removal_during_a_storage_read_is_respected_by_that_response() -> Result<()> {
+    use wiremock::matchers::{method, path_regex};
+    let (_postgres, pool) = database().await?;
+    let (operator, _) =
+        create_active_user_with_session(&pool, "operator@example.test", "Operator").await?;
+    let (alice, cookie) =
+        create_active_user_with_session(&pool, "alice@example.test", "Alice").await?;
+    let image = process_uploaded_png(&sample_png_bytes(96, 96, 200)?, 2 * 1024 * 1024)
+        .map_err(|err| anyhow::anyhow!(err.message()))?;
+    let server = wiremock::MockServer::start().await;
+    for (size, bytes) in image.variants() {
+        wiremock::Mock::given(method("GET"))
+            .and(path_regex(format!("/{size}[.]png$")))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_bytes(bytes)
+                    .set_delay(Duration::from_millis(700)),
+            )
+            .mount(&server)
+            .await;
+    }
+    let config = Arc::new(build_s3_config(
+        "https://permesi.dev",
+        &S3Config {
+            endpoint: server.uri(),
+            bucket: "permesi-avatars".to_owned(),
+            region: "us-east-1".to_owned(),
+            access_key_id: SecretString::from("fixture-id".to_owned()),
+            secret_access_key: SecretString::from("fixture-key".to_owned()),
+            force_path_style: true,
+            timeout: Duration::from_secs(10),
+        },
+    )?);
+    let app = router(pool.clone(), config);
+    let saved = put_profile(&app, &cookie, &profile_payload("alice-dev", true, false)).await?;
+    assert_eq!(saved, StatusCode::OK);
+    let [small, shown, preview, large] = image.variants().map(|(_, bytes)| bytes.len());
+    let version = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO user_avatars(user_id,avatar_version,storage_key_prefix,sha256_etag,
+            byte_size_64,byte_size_128,byte_size_256,byte_size_512)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(alice)
+    .bind(version)
+    .bind(format!("avatars/{}/{version}", Uuid::new_v4()))
+    .bind(&image.sha256_etag)
+    .bind(i32::try_from(small)?)
+    .bind(i32::try_from(shown)?)
+    .bind(i32::try_from(preview)?)
+    .bind(i32::try_from(large)?)
+    .execute(&pool)
+    .await?;
+    let public_id: Uuid = sqlx::query_scalar(
+        "UPDATE user_public_profiles SET avatar_public=TRUE WHERE user_id=$1 RETURNING public_id",
+    )
+    .bind(alice)
+    .fetch_one(&pool)
+    .await?;
+    let public = format!("/a/{public_id}?s=128&d=404");
+    assert_eq!(get_status(&app, &public).await?, StatusCode::OK);
+
+    let owner = Request::get("/v1/me/avatar")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())?;
+    let before = server.received_requests().await.context("requests")?.len();
+    let (shared, preview, removed) = tokio::join!(
+        app.clone()
+            .oneshot(Request::get(&public).body(Body::empty())?),
+        app.clone().oneshot(owner),
+        async {
+            // Both reads have to be under way before the removal commits.
+            while server.received_requests().await.map_or(0, |all| all.len()) < before + 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            remove(&pool, (operator, alice), &version.to_string(), false).await
+        }
+    );
+    removed?;
+    let shared = shared?;
+    assert_eq!(shared.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        shared.headers().get(header::CACHE_CONTROL),
+        Some(&HeaderValue::from_static("no-store"))
+    );
+    assert_eq!(preview?.status(), StatusCode::NOT_FOUND);
     Ok(())
 }
 

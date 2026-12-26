@@ -47,6 +47,8 @@ pub struct AvatarQuery {
     pub s: Option<String>,
     /// Fallback mode when no public avatar exists: `initials` (default), `identicon`, or `404`.
     pub d: Option<String>,
+    /// Exact image an operator was shown (`/a/{public_id}` only). Any other answers `404`.
+    pub v: Option<String>,
 }
 
 impl AvatarQuery {
@@ -184,7 +186,7 @@ pub async fn get_public_profile_vcard_by_id(
     responses(
         (status = 200, description = "Published PNG avatar or deterministic SVG fallback."),
         (status = 304, description = "Not modified."),
-        (status = 404, description = "No public avatar (only when d=404)."),
+        (status = 404, description = "No public avatar (only when d=404 or v is given)."),
         (status = 503, description = "The image or its state cannot be read right now."),
     ),
     tag = "public-identity"
@@ -222,11 +224,12 @@ pub async fn get_avatar_by_username(
         ("public_id" = String, Path, description = "Immutable opaque public ID"),
         ("s" = Option<u16>, Query, description = "Requested size in pixels (64, 128, 256, 512)"),
         ("d" = Option<String>, Query, description = "Fallback mode: initials, identicon, or 404"),
+        ("v" = Option<String>, Query, description = "Only this exact image version: any other answers 404, and the answer is never cached."),
     ),
     responses(
         (status = 200, description = "Published PNG avatar or deterministic SVG fallback."),
         (status = 304, description = "Not modified."),
-        (status = 404, description = "No public avatar (only when d=404)."),
+        (status = 404, description = "No public avatar (only when d=404 or v is given)."),
         (status = 503, description = "The image or its state cannot be read right now."),
     ),
     tag = "public-identity"
@@ -249,11 +252,12 @@ pub async fn get_avatar_by_public_id(
         ("public_id" = String, Path, description = "Immutable opaque public ID"),
         ("s" = Option<u16>, Query, description = "Requested size in pixels (64, 128, 256, 512)"),
         ("d" = Option<String>, Query, description = "Fallback mode: initials, identicon, or 404"),
+        ("v" = Option<String>, Query, description = "Only this exact image version: any other answers 404, and the answer is never cached."),
     ),
     responses(
         (status = 200, description = "Published PNG avatar or deterministic SVG fallback."),
         (status = 304, description = "Not modified."),
-        (status = 404, description = "No public avatar (only when d=404)."),
+        (status = 404, description = "No public avatar (only when d=404 or v is given)."),
         (status = 503, description = "The image or its state cannot be read right now."),
     ),
     tag = "public-identity"
@@ -280,7 +284,23 @@ async fn serve_avatar_by_id(
     let Ok(id) = Uuid::parse_str(raw_id.trim()) else {
         return fallback_avatar_response("permesi", fallback, size, headers, false);
     };
-    let lookup = AvatarLookup::PublicId(id);
+    let (lookup, fallback) = match query.v.as_deref().map(Uuid::parse_str) {
+        None => (AvatarLookup::PublicId(id), fallback),
+        // A placeholder or a later image would mislead whoever judges this one.
+        Some(Ok(version)) => (
+            AvatarLookup::Version(id, version),
+            AvatarFallbackMode::NotFound,
+        ),
+        Some(Err(_)) => {
+            return fallback_avatar_response(
+                "permesi",
+                AvatarFallbackMode::NotFound,
+                size,
+                headers,
+                true,
+            );
+        }
+    };
     serve_public_avatar(
         &lookup,
         &id.to_string(),
@@ -296,6 +316,8 @@ async fn serve_avatar_by_id(
 enum AvatarLookup {
     Username(String),
     PublicId(Uuid),
+    /// One exact image of an account; never cached, and gone once it was replaced or removed.
+    Version(Uuid, Uuid),
 }
 
 struct AvatarRecord {
@@ -328,9 +350,10 @@ async fn load_public_avatar_record(
     lookup: &AvatarLookup,
     size: u16,
 ) -> Result<PublicAvatar, sqlx::Error> {
-    let (username, public_id) = match lookup {
-        AvatarLookup::Username(username) => (Some(username.as_str()), None),
-        AvatarLookup::PublicId(public_id) => (None, Some(*public_id)),
+    let (username, public_id, version) = match lookup {
+        AvatarLookup::Username(username) => (Some(username.as_str()), None, None),
+        AvatarLookup::PublicId(public_id) => (None, Some(*public_id), None),
+        AvatarLookup::Version(public_id, version) => (None, Some(*public_id), Some(*version)),
     };
     let row = sqlx::query(
         "SELECT s.images_on, a.storage_key_prefix, a.sha256_etag,
@@ -341,10 +364,12 @@ async fn load_public_avatar_record(
              JOIN users u ON u.id = p.user_id AND u.status = 'active'
              JOIN user_avatars a ON a.user_id = p.user_id
          ) ON s.images_on AND p.avatar_public AND (p.username = $1 OR p.public_id = $2)
+              AND ($3::uuid IS NULL OR a.avatar_version = $3)
          LIMIT 1",
     )
     .bind(username)
     .bind(public_id)
+    .bind(version)
     .fetch_one(pool)
     .await?;
     if !row.get::<bool, _>("images_on") {
@@ -374,70 +399,64 @@ async fn serve_public_avatar(
         return fallback_avatar_response(seed, fallback, size, headers, true);
     };
 
-    let record = match load_public_avatar_record(pool, lookup, size).await {
-        Ok(PublicAvatar::Published(record)) => record,
-        Ok(PublicAvatar::Missing) => {
-            return fallback_avatar_response(seed, fallback, size, headers, false);
+    let exact = matches!(lookup, AvatarLookup::Version(..));
+    // An image replaced while it was read gets one more try.
+    for retried in [false, true] {
+        let record = match load_public_avatar_record(pool, lookup, size).await {
+            Ok(PublicAvatar::Published(record)) => record,
+            Ok(PublicAvatar::Missing) => {
+                return fallback_avatar_response(seed, fallback, size, headers, retried || exact);
+            }
+            // A cached fallback would outlive turning images on again.
+            Ok(PublicAvatar::SwitchedOff) => {
+                return fallback_avatar_response(seed, fallback, size, headers, true);
+            }
+            Err(err) => {
+                error!("Failed to lookup public avatar metadata: {err}");
+                return transient_avatar_unavailable();
+            }
+        };
+
+        let etag = format!("\"a-{}-{size}\"", record.sha256_etag);
+        if !exact && if_none_match_hit(headers, &etag) {
+            return not_modified_avatar(&etag);
         }
-        // A cached fallback would outlive turning images on again.
-        Ok(PublicAvatar::SwitchedOff) => {
-            return fallback_avatar_response(seed, fallback, size, headers, true);
-        }
-        Err(err) => {
-            error!("Failed to lookup public avatar metadata: {err}");
+
+        let Some(_permit) = config.acquire_s3_read_permit().await else {
             return transient_avatar_unavailable();
-        }
-    };
-
-    let etag = format!("\"a-{}-{size}\"", record.sha256_etag);
-    if if_none_match_hit(headers, &etag) {
-        return not_modified_avatar(&etag);
-    }
-
-    let Some(_permit) = config.acquire_s3_read_permit().await else {
-        return transient_avatar_unavailable();
-    };
-
-    match fetch_s3_variant(s3, &record, size).await {
-        Ok(bytes) => {
-            let mut response = (StatusCode::OK, bytes).into_response();
-            apply_avatar_headers(response.headers_mut(), "image/png", &etag);
-            response
-        }
-        Err(S3AvatarError::MissingObject) => {
-            // Re-read metadata once in case this GET raced an avatar replacement or deletion.
-            match load_public_avatar_record(pool, lookup, size).await {
-                Ok(PublicAvatar::Published(fresh))
-                    if fresh.storage_key_prefix != record.storage_key_prefix =>
-                {
-                    let fresh_etag = format!("\"a-{}-{size}\"", fresh.sha256_etag);
-                    match fetch_s3_variant(s3, &fresh, size).await {
-                        Ok(bytes) => {
-                            let mut response = (StatusCode::OK, bytes).into_response();
-                            apply_avatar_headers(response.headers_mut(), "image/png", &fresh_etag);
-                            response
-                        }
-                        Err(S3AvatarError::MissingObject) => {
-                            fallback_avatar_response(seed, fallback, size, headers, true)
-                        }
-                        Err(err) => {
-                            error!(error = %err, "Failed to fetch refreshed public avatar from S3");
-                            transient_avatar_unavailable()
-                        }
-                    }
+        };
+        let bytes = match fetch_s3_variant(s3, &record, size).await {
+            Ok(bytes) => Some(bytes),
+            Err(S3AvatarError::MissingObject) => None,
+            Err(err) => {
+                error!(error = %err, "Failed to fetch public avatar from S3");
+                return transient_avatar_unavailable();
+            }
+        };
+        // Reading takes time in which the image may have been removed: decide again before
+        // sending it, and never let a cache store one that is already gone.
+        match load_public_avatar_record(pool, lookup, size).await {
+            Ok(PublicAvatar::Published(current))
+                if current.storage_key_prefix == record.storage_key_prefix =>
+            {
+                let Some(bytes) = bytes else { break };
+                let mut response = (StatusCode::OK, bytes).into_response();
+                apply_avatar_headers(response.headers_mut(), "image/png", &etag);
+                if exact {
+                    response
+                        .headers_mut()
+                        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
                 }
-                Ok(_) => fallback_avatar_response(seed, fallback, size, headers, true),
-                Err(err) => {
-                    error!("Failed to re-read public avatar metadata: {err}");
-                    transient_avatar_unavailable()
-                }
+                return response;
+            }
+            Ok(_) => {}
+            Err(err) => {
+                error!("Failed to re-read public avatar metadata: {err}");
+                return transient_avatar_unavailable();
             }
         }
-        Err(err) => {
-            error!(error = %err, "Failed to fetch public avatar from S3");
-            transient_avatar_unavailable()
-        }
     }
+    fallback_avatar_response(seed, fallback, size, headers, true)
 }
 
 async fn fetch_s3_variant(
@@ -490,60 +509,52 @@ pub async fn get_my_avatar(
     }
     let size: u16 = 256;
     let load_owner = || async {
-        sqlx::query(
+        let row = sqlx::query(
             "SELECT storage_key_prefix, sha256_etag,
                     byte_size_64, byte_size_128, byte_size_256, byte_size_512
              FROM user_avatars
-             WHERE user_id = $1
+             WHERE user_id = $1 AND user_images_enabled()
              LIMIT 1",
         )
         .bind(principal.user_id)
         .fetch_optional(&*pool)
-        .await
-    };
-    let row = match load_owner().await {
-        Ok(Some(row)) => row,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(err) => return super::db_error_response(&err, "load owner avatar preview"),
-    };
-    let record = AvatarRecord {
-        storage_key_prefix: row.get("storage_key_prefix"),
-        sha256_etag: row.get("sha256_etag"),
-        expected_len: expected_size_column(&row, size),
+        .await?;
+        Ok::<_, sqlx::Error>(row.map(|row| AvatarRecord {
+            storage_key_prefix: row.get("storage_key_prefix"),
+            sha256_etag: row.get("sha256_etag"),
+            expected_len: expected_size_column(&row, size),
+        }))
     };
     let Some(_permit) = config.acquire_s3_read_permit().await else {
         return transient_avatar_unavailable();
     };
-    let bytes = match fetch_s3_variant(s3, &record, size).await {
-        Ok(bytes) => bytes,
-        Err(S3AvatarError::MissingObject) => match load_owner().await {
-            Ok(Some(fresh_row)) => {
-                let fresh = AvatarRecord {
-                    storage_key_prefix: fresh_row.get("storage_key_prefix"),
-                    sha256_etag: fresh_row.get("sha256_etag"),
-                    expected_len: expected_size_column(&fresh_row, size),
-                };
-                if fresh.storage_key_prefix == record.storage_key_prefix {
-                    return StatusCode::NOT_FOUND.into_response();
-                }
-                match fetch_s3_variant(s3, &fresh, size).await {
-                    Ok(bytes) => bytes,
-                    Err(S3AvatarError::MissingObject) => {
-                        return StatusCode::NOT_FOUND.into_response();
-                    }
-                    Err(err) => {
-                        error!(error = %err, "Failed to read refreshed owner avatar from S3");
-                        return transient_avatar_unavailable();
-                    }
-                }
-            }
+    let mut found = None;
+    // An image replaced while it was read gets one more try; a removed one is never sent.
+    for _ in 0..2 {
+        let record = match load_owner().await {
+            Ok(Some(record)) => record,
             Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+            Err(err) => return super::db_error_response(&err, "load owner avatar preview"),
+        };
+        let bytes = match fetch_s3_variant(s3, &record, size).await {
+            Ok(bytes) => Some(bytes),
+            Err(S3AvatarError::MissingObject) => None,
+            Err(err) => {
+                error!(error = %err, "Failed to read owner avatar from S3");
+                return transient_avatar_unavailable();
+            }
+        };
+        match load_owner().await {
+            Ok(Some(current)) if current.storage_key_prefix == record.storage_key_prefix => {
+                found = bytes;
+                break;
+            }
+            Ok(_) => {}
             Err(err) => return super::db_error_response(&err, "reload owner avatar preview"),
-        },
-        Err(err) => {
-            error!(error = %err, "Failed to read owner avatar from S3");
-            return transient_avatar_unavailable();
         }
+    }
+    let Some(bytes) = found else {
+        return StatusCode::NOT_FOUND.into_response();
     };
     let mut response = (StatusCode::OK, bytes).into_response();
     let h = response.headers_mut();

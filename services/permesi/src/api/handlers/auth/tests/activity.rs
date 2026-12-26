@@ -63,6 +63,49 @@ async fn count(pool: &PgPool, user: Option<Uuid>, ip: Option<&str>) -> Result<()
 }
 
 #[tokio::test]
+async fn startup_refuses_a_schema_that_cannot_count_or_protect_records() -> Result<()> {
+    let db = TestDb::new().await?.context("requires PostgreSQL")?;
+    verify_schema(&db.pool).await?;
+    for (broken, repair) in [
+        (
+            "ALTER TABLE sign_in_activity DISABLE TRIGGER protect_sign_in_activity",
+            "ALTER TABLE sign_in_activity ENABLE TRIGGER protect_sign_in_activity",
+        ),
+        ("DROP INDEX sign_in_activity_bucket_idx", "SELECT 1"),
+    ] {
+        sqlx::query(broken).execute(&db.pool).await?;
+        assert!(verify_schema(&db.pool).await.is_err(), "{broken}");
+        sqlx::query(repair).execute(&db.pool).await?;
+    }
+    Ok(())
+}
+
+/// Records must leave most of a short deadline to the action they describe.
+#[tokio::test]
+async fn blocked_records_use_only_a_small_part_of_a_short_deadline() -> Result<()> {
+    let db = TestDb::new().await?.context("requires PostgreSQL")?;
+    let user = insert_active_user(&db.pool, "deadline@example.test").await?;
+    let mut lock = db.pool.begin().await?;
+    sqlx::query("LOCK TABLE sign_in_activity IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await?;
+    let mut tx = super::super::operations::begin(&db.pool, 300).await?;
+    let started = std::time::Instant::now();
+    for _ in 0..3 {
+        super::super::activity::password_reset(&mut tx, user, None).await;
+    }
+    let waited = started.elapsed();
+    assert!(waited < std::time::Duration::from_millis(300), "{waited:?}");
+    // The caller's own deadline applies again.
+    let timeout: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+        .fetch_one(&mut *tx)
+        .await?;
+    assert_eq!(timeout, "300ms");
+    tx.commit().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn login_without_a_stored_record_is_not_issued() -> Result<()> {
     let db = TestDb::new().await?.context("requires PostgreSQL")?;
     let user = insert_active_user(&db.pool, "no-record@example.test").await?;
@@ -282,6 +325,7 @@ async fn application_role_cannot_rewrite_or_hide_recent_records() -> Result<()> 
     }
     for denied in [
         "UPDATE sign_in_activity SET last_at=now()-interval '400 days'",
+        "UPDATE sign_in_activity SET last_at=now()+interval '1 day'",
         "UPDATE sign_in_activity SET ip_address='198.51.100.1'",
         "UPDATE sign_in_activity SET attempts=0",
     ] {

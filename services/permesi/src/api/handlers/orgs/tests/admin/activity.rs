@@ -441,6 +441,21 @@ async fn activity_pages_neither_repeat_nor_skip_while_records_change() -> Result
 }
 
 #[tokio::test]
+async fn activity_cursor_survives_its_record_being_cleared() -> Result<()> {
+    let f = Fixture::new().await?;
+    let older = record(&f, Some(f.ordinary), None, "success", 2).await?;
+    let anchor = record(&f, Some(f.ordinary), None, "incomplete", 1).await?;
+    // The password behind the last shown attempt turned out to be right.
+    sqlx::query("UPDATE sign_in_activity SET attempts=0 WHERE id=$1::uuid")
+        .bind(&anchor)
+        .execute(&f.db.pool)
+        .await?;
+    let next = format!("{MINE}?after={anchor}");
+    assert_eq!(read(&f, &f.ordinary_token, &next).await?.0, [older]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn activity_responses_are_never_cached() -> Result<()> {
     let f = Fixture::new().await?;
     let own = format!("/v1/orgs/{}/activity", f.own.slug);

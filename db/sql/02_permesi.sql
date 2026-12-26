@@ -1719,7 +1719,7 @@ BEGIN
     IF OLD.bucket_start IS NULL
         OR abs(NEW.attempts - OLD.attempts) > 1
         OR (NEW.attempts < OLD.attempts AND OLD.outcome <> 'incomplete')
-        OR NEW.last_at < OLD.last_at
+        OR NEW.last_at < OLD.last_at OR NEW.last_at > GREATEST(OLD.last_at, clock_timestamp())
         OR (NEW.ip_address IS NOT NULL AND NEW.ip_address IS DISTINCT FROM OLD.ip_address) THEN
         RAISE EXCEPTION 'sign-in activity cannot be rewritten' USING ERRCODE = 'check_violation';
     END IF;
@@ -1730,21 +1730,30 @@ CREATE OR REPLACE TRIGGER protect_sign_in_activity
     BEFORE UPDATE ON sign_in_activity
     FOR EACH ROW EXECUTE FUNCTION protect_sign_in_activity();
 
--- Records an event that must not hold up the action it describes: it waits only briefly for
--- any lock, and the caller's own timeouts apply again when it returns.
+-- Records an event that must not hold up the action it describes: it waits for a lock at most
+-- a tenth of the caller's statement timeout, and never longer than 150 ms. The caller's own
+-- timeouts apply again when it returns.
 CREATE OR REPLACE FUNCTION record_sign_in_event(
     event_kind TEXT, event_method TEXT, accounts UUID[],
     organization UUID, application UUID, address INET
 )
 RETURNS void
-LANGUAGE sql
+LANGUAGE plpgsql
 SET search_path = public, pg_temp
 SET lock_timeout = '150ms'
 AS $$
+DECLARE
+    deadline_ms NUMERIC := EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval) * 1000;
+BEGIN
+    IF deadline_ms > 0 THEN
+        PERFORM set_config('lock_timeout',
+            GREATEST(1, LEAST(150, floor(deadline_ms / 10)))::text || 'ms', TRUE);
+    END IF;
     INSERT INTO sign_in_activity
         (kind,outcome,method,user_id,organization_id,application_id,ip_address)
     SELECT event_kind,'success',event_method,account,organization,application,address
     FROM unnest(accounts) AS account;
+END;
 $$;
 
 -- The only way the runtime role can delete activity: expired rows, in bounded batches, and
@@ -1757,16 +1766,19 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
     removed BIGINT;
+    cutoff TIMESTAMPTZ;
 BEGIN
     IF retention_days IS NULL OR retention_days NOT BETWEEN 30 AND 365
         OR batch IS NULL OR batch NOT BETWEEN 1 AND 10000 THEN
         RAISE EXCEPTION 'invalid sign-in activity retention';
     END IF;
+    -- One fixed time, so that the index finds the few expired rows among all recent ones.
+    cutoff := clock_timestamp() - make_interval(days => retention_days);
     DELETE FROM sign_in_activity WHERE id IN (
         SELECT id FROM sign_in_activity
-        WHERE last_at < clock_timestamp() - make_interval(days => retention_days)
+        WHERE last_at < cutoff
             -- The runtime role can update last_at but never created_at.
-            AND created_at < clock_timestamp() - make_interval(days => retention_days)
+            AND created_at < cutoff
         ORDER BY created_at LIMIT batch FOR UPDATE SKIP LOCKED
     );
     GET DIAGNOSTICS removed = ROW_COUNT;

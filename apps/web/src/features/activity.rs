@@ -154,7 +154,7 @@ impl Entry {
         };
         match self.outcome.as_str() {
             "success" => format!("Signed in with {}", article(method)),
-            "second_factor_required" => format!("Correct {method}, second step not finished yet"),
+            "second_factor_required" => format!("Correct {method}, second step needed to sign in"),
             "failed" => format!("Refused {method}"),
             _ => format!("Sign-in with {} started but not completed", article(method)),
         }

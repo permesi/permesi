@@ -1008,6 +1008,50 @@ async fn refresh_and_password_rotation_serialize_user_before_family_authority() 
     Ok(())
 }
 
+async fn revision(t: &TokenFixture) -> Result<Uuid> {
+    Ok(
+        sqlx::query_scalar("SELECT authorization_revision FROM users WHERE id=$1")
+            .bind(t.f.user)
+            .fetch_one(&t.f.pool)
+            .await?,
+    )
+}
+
+/// An application without `offline_access` holds only an access token. Ending that is recorded
+/// once, by the change that ended it, and not again while the dead token is still unexpired.
+#[tokio::test]
+async fn password_change_records_ended_access_tokens_once() -> Result<()> {
+    use crate::oauth::tokens::{UserRevocation, revoke_user_authority};
+    let t = TokenFixture::new().await?;
+    issue(&t).await?;
+    // Leave the access token alone, as if no refresh token had been asked for.
+    sqlx::query(
+        "UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason='client'",
+    )
+    .execute(&t.f.pool)
+    .await?;
+    for _ in 0..2 {
+        let mut tx = t.f.pool.begin().await?;
+        let replaced = sqlx::query_scalar(
+            "UPDATE users SET authorization_revision=uuidv4() WHERE id=$1
+             RETURNING OLD.authorization_revision",
+        )
+        .bind(t.f.user)
+        .fetch_one(&mut *tx)
+        .await?;
+        revoke_user_authority(&mut tx, t.f.user, UserRevocation::Password(replaced), None).await?;
+        tx.commit().await?;
+    }
+    let recorded = crate::api::handlers::auth::activity::fixtures::recorded(
+        &t.f.pool,
+        t.f.user,
+        "app_access_revoked",
+    )
+    .await?;
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    Ok(())
+}
+
 /// Changing a password and using a recovery code each end application access with their own
 /// cause and the address of the person who did it.
 #[tokio::test]
@@ -1016,6 +1060,7 @@ async fn refresh_revocation_by_password_and_recovery_records_cause_and_address()
     let t = TokenFixture::new().await?;
     for cause in [UserRevocation::Password, UserRevocation::Recovery] {
         issue(&t).await?;
+        let cause = cause(revision(&t).await?);
         let mut tx = t.f.pool.begin().await?;
         let address = Some("203.0.113.5");
         revoke_user_authority(&mut tx, t.f.user, cause, address).await?;

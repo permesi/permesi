@@ -196,8 +196,9 @@ pub async fn list_platform_activity(
 }
 
 /// Email as an organization may see it: only while the person allows this application the
-/// `email` scope, under the conditions `/userinfo` sets for the application itself: active
-/// account and membership, live client and application. Signing in alone does not share it.
+/// `email` scope, with an active account and membership and a live client and application.
+/// The approval decides, whether or not the application holds a valid token right now.
+/// Signing in alone does not share it.
 const SHARED_EMAIL: &str = "CASE WHEN EXISTS(
         SELECT 1 FROM oauth_grants g
         JOIN oauth_clients c ON c.id=g.client_id
@@ -237,6 +238,8 @@ pub(super) async fn page(
         ),
         scope,
     );
+    // Attempts that were cleared are not activity.
+    sql.push(" AND s.attempts>0");
     if let Some(account) = query.account {
         sql.push(" AND s.user_id=").push_bind(account);
     }
@@ -279,7 +282,7 @@ pub(super) async fn page(
     Ok(Json(ActivityPage { items, next_cursor }))
 }
 
-/// Starts every read with its authorization scope. Attempts that were cleared are not activity.
+/// Starts every read with its authorization scope.
 fn select(columns: &str, scope: Scope) -> QueryBuilder<Postgres> {
     let mut sql = QueryBuilder::new(columns);
     sql.push(
@@ -287,7 +290,7 @@ fn select(columns: &str, scope: Scope) -> QueryBuilder<Postgres> {
           LEFT JOIN users u ON u.id=s.user_id
           LEFT JOIN applications a ON a.id=s.application_id
           LEFT JOIN organizations o ON o.id=s.organization_id
-          WHERE s.attempts>0",
+          WHERE TRUE",
     );
     match scope {
         Scope::Account(user) => {
@@ -302,7 +305,8 @@ fn select(columns: &str, scope: Scope) -> QueryBuilder<Postgres> {
     sql
 }
 
-/// Resolves a cursor inside the same scope, so it reveals nothing about other records.
+/// Resolves a cursor inside the same scope, so it reveals nothing about other records. A record
+/// whose attempts were cleared since still marks its place.
 async fn position(
     pool: &PgPool,
     scope: Scope,

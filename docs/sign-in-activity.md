@@ -8,10 +8,10 @@ Permesi records who signed in, how, from which address and with what result. The
 | Kind | When | Methods |
 | --- | --- | --- |
 | `login` | A login succeeded, was refused, or was started and never completed | `password`, `passkey`, `totp`, `security_key`, `recovery_code` |
-| `app_sign_in` | An application received an authorization code; includes its application and organization | `existing_session`, or `new_session` when the login was made for this request |
+| `app_sign_in` | An application received an authorization code; includes its application and organization | `existing_session`, or `new_session` when the login happened after this request began, in this tab or another |
 | `password_reset` | A reset link was used to set a new password | `email_link` |
 | `session_ended` | One action ended one or more sessions | `user`, `operator`, `password_change`, `recovery_code`, `system` |
-| `app_access_revoked` | An application's saved access or refresh tokens were revoked. One action is one record for each affected account | `user`, `operator`, `organization` (its client was disabled, deleted or given other redirects or scopes), `application`, `password_change`, `recovery_code`, `system` |
+| `app_access_revoked` | An application's saved access, or tokens that were still valid, were revoked. One action is one record for each affected account | `user`, `operator`, `organization` (its client was disabled, deleted or given other redirects or scopes), `application`, `password_change`, `recovery_code`, `system` |
 
 A `login` has one of four outcomes:
 
@@ -49,8 +49,9 @@ trusted proxy setting described in [authentication operations](authentication-op
 
 An organization never sees a person's other sign-ins, failed logins, sessions or IP addresses. It
 sees the account ID, which its applications receive as `sub`. It sees the email address only while
-that person's approval of the application includes the `email` scope and the application could still
-read it: account and membership active, client enabled. Otherwise it sees only the ID.
+that person's approval of the application includes the `email` scope, their account and membership
+are active and the client is enabled. The approval counts even when the application holds no valid
+token at that moment. Otherwise the organization sees only the ID.
 Other members and outsiders get the same 404 as for an organization they cannot open. Being a
 platform operator gives no access to the organization page without membership.
 
@@ -75,8 +76,10 @@ method and outcome. If a slot counts more than one address, it stores no address
 - A refused login stays refused.
 - A password reset, a logout and any revocation still go through, and an error is logged. Keeping
   a session open because its history is unavailable would be worse than losing the record. Such a
-  record waits at most 150 ms for a database lock. When a change to an application's client revokes
-  the access of many accounts, recording stops after one second and the rest are not recorded.
+  record waits for a database lock at most a tenth of the request's database deadline, and never
+  more than 150 ms. When a change to an application's client revokes the access of many accounts,
+  no further batch of 500 is recorded after one second.
+- A refused second factor still uses up one of the allowed attempts.
 
 ## Retention
 
@@ -95,5 +98,5 @@ clears its attempt. Deleting an account deletes its records, and the runtime rol
 
 Apply `db/sql/02_permesi.sql` before starting the new version, which refuses to start without the
 table. The previous version keeps working with the new schema, but the logins it handles are not
-recorded. During a rolling update, a password login started by the new version and finished by the
+recorded. To have no gap, stop every old replica before starting the new version. During a rolling update, a password login started by the new version and finished by the
 old one stays counted as `incomplete`.

@@ -341,7 +341,9 @@ async fn verify_passkey_assertion<'a>(
     .await
     .map_err(|_| Box::new(login_storage_error()))?;
     let Some(passkey_row) = row else {
-        return Err(Box::new(StatusCode::UNAUTHORIZED.into_response()));
+        return Err(Box::new(
+            (StatusCode::UNAUTHORIZED, "Unauthorized".to_string()).into_response(),
+        ));
     };
     *attributed = Some(user_id);
     let passkey = match decode_stored_passkey(user_id, request_id, &passkey_row.passkey_data) {
@@ -358,7 +360,9 @@ async fn verify_passkey_assertion<'a>(
         })?;
 
     if status.as_deref() != Some("active") {
-        return Err(Box::new(StatusCode::UNAUTHORIZED.into_response()));
+        return Err(Box::new(
+            (StatusCode::UNAUTHORIZED, "Unauthorized".to_string()).into_response(),
+        ));
     }
     Ok((user_id, auth_result, guard))
 }

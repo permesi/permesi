@@ -136,7 +136,7 @@ fn VisibilityTiersSection(
                             <StatusBadge tone=StatusTone::Neutral label="By approval" />
                         </div>
                         <p class="text-sm text-gray-600 dark:text-gray-300">
-                            "When you approve an app via Sign in with Permesi, it receives only what you allow—such as your account ID (sub), display name, or email address. The organization that owns an app can see when you signed in to it. Revoking access stops future refreshes, though it does not erase data an app already stored."
+                            "When you approve an app via Sign in with Permesi, it receives only what you allow—such as your account ID (sub), display name, or email address. Owners and admins of the organization that owns an app can see when you signed in to it, with your account ID, and your email address while you let that app see it. Revoking access stops future refreshes, though it does not erase data an app already stored."
                         </p>
                         <p class="text-xs text-gray-500 dark:text-gray-400">{move || apps_note.get()}</p>
                     </div>
