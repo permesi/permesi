@@ -282,10 +282,11 @@ impl OpaqueState {
         ))?)
     }
 
-    /// Prune expired rows and serialize the global capacity check with insertion.
+    /// Prune expired rows and serialize the global capacity check with insertion. A full table
+    /// makes room by dropping its oldest exchange of the same purpose.
     /// A login start is counted in sign-in activity by the same transaction, with one statement
     /// for known and unknown accounts.
-    /// Returns `None` only for capacity exhaustion; storage/crypto failures are errors.
+    /// Returns `None` only when the subject holds too many exchanges already; storage/crypto failures are errors.
     pub(in crate::api::handlers::auth) async fn store_login_state(
         &self,
         pool: &PgPool,
@@ -323,10 +324,24 @@ impl OpaqueState {
             .bind(purpose.name()).bind(subject.as_slice())
             .fetch_one(&mut *tx)
             .await?;
-        if count >= maximum.min(flow_limit) || subject_count >= admission.policy.subject_limit {
+        if subject_count >= admission.policy.subject_limit {
             tx.commit().await?;
             observation.outcome = "capacity";
             return Ok(None);
+        }
+        // Strangers can fill the table, so a full one drops its oldest exchange instead of
+        // refusing everybody: people finish in seconds, long before their row is the oldest.
+        let surplus = count + 1 - maximum.min(flow_limit);
+        if surplus > 0 {
+            sqlx::query(
+                "DELETE FROM opaque_exchanges WHERE id_hash IN (
+                     SELECT id_hash FROM opaque_exchanges WHERE purpose=$1
+                     ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED)",
+            )
+            .bind(purpose.name())
+            .bind(surplus)
+            .execute(&mut *tx)
+            .await?;
         }
         let activity_id = match purpose {
             ExchangePurpose::Login => Some(
@@ -378,7 +393,7 @@ impl OpaqueState {
         sqlx::query("INSERT INTO opaque_exchanges (id_hash,purpose,user_id,credential_hash,session_hash,sealed_state,created_at,expires_at,subject_tag,activity_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
             .bind(row.id_hash).bind(row.purpose).bind(row.user_id).bind(row.credential_hash).bind(row.session_hash).bind(row.sealed_state).bind(row.created_at).bind(row.expires_at).bind(row.subject_tag).bind(row.activity_id).execute(&mut *tx).await?;
         tx.commit().await?;
-        observation.outcome = "success";
+        observation.outcome = if surplus > 0 { "displaced" } else { "success" };
         Ok(Some(id))
     }
 

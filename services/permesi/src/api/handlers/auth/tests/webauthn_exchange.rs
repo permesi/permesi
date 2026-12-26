@@ -35,6 +35,8 @@ async fn webauthn_outcome_tracing_excludes_protocol_state_and_subjects() -> Resu
     let Some(db) = TestDb::new().await? else {
         return Ok(());
     };
+    let mut policy = super::super::operations::OperationsConfig::defaults();
+    policy.subject_limit = 1;
     let store = ExchangeStore::new(
         db.pool.clone(),
         &[1; 32],
@@ -42,7 +44,8 @@ async fn webauthn_outcome_tracing_excludes_protocol_state_and_subjects() -> Resu
         300,
         1,
         1000,
-    )?;
+    )?
+    .with_policy(policy);
     let output = Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = TraceSink(output.clone());
     let json_sink = sink.clone();
@@ -170,13 +173,13 @@ async fn webauthn_pending_quotas_are_fair_shared_and_flow_separated() -> Result<
             .and_then(|e| e.downcast_ref::<crate::webauthn::exchange::ExchangeError>()),
         Some(crate::webauthn::exchange::ExchangeError::Capacity)
     ));
-    b.put_for_subject(binding(), &json!({}), "anonymous:192.0.2.2")
+    let second = b
+        .put_for_subject(binding(), &json!({}), "anonymous:192.0.2.2")
         .await?;
-    assert!(
-        a.put_for_subject(binding(), &json!({}), "anonymous:192.0.2.3")
-            .await
-            .is_err()
-    );
+    // Both places are taken: the oldest ceremony gives way, not the new one.
+    a.put_for_subject(binding(), &json!({}), "anonymous:192.0.2.3")
+        .await?;
+    assert!(a.take::<Value>(id, binding()).await.is_err());
     let user = insert_test_user(&db.pool).await?;
     b.put(
         Binding {
@@ -188,7 +191,7 @@ async fn webauthn_pending_quotas_are_fair_shared_and_flow_separated() -> Result<
         &json!({}),
     )
     .await?;
-    a.take::<Value>(id, binding()).await?;
+    b.take::<Value>(second, binding()).await?;
     b.put_for_subject(binding(), &json!({}), "anonymous:192.0.2.1")
         .await?;
     let tags: Vec<Vec<u8>> = sqlx::query_scalar("SELECT subject_tag FROM webauthn_exchanges")
@@ -671,8 +674,9 @@ async fn webauthn_store_expiry_capacity_and_concurrent_consumption_are_global() 
         user: None,
         session: None,
     };
-    let id = a.put(bind(), &json!({"challenge":"private"})).await?;
-    assert!(b.put(bind(), &json!({})).await.is_err());
+    let displaced = a.put(bind(), &json!({})).await?;
+    let id = b.put(bind(), &json!({"challenge":"private"})).await?;
+    assert!(a.take::<Value>(displaced, bind()).await.is_err());
     let (first, second) = tokio::join!(a.take::<Value>(id, bind()), b.take::<Value>(id, bind()));
     assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
     let id = b.put(bind(), &json!({})).await?;

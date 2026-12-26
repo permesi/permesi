@@ -137,7 +137,8 @@ impl ExchangeStore {
         self
     }
 
-    /// Inserts sealed state under a hashed reference, with shared per-purpose capacity.
+    /// Inserts sealed state under a hashed reference. The shared per-purpose capacity drops the
+    /// oldest ceremony when full; only a subject with too many of its own is refused.
     pub(crate) async fn put<T: Serialize>(&self, binding: Binding<'_>, state: &T) -> Result<Uuid> {
         let subject = binding.user.map_or_else(
             || "anonymous:unknown".to_owned(),
@@ -184,9 +185,22 @@ impl ExchangeStore {
                 .bind(subject_tag.as_slice())
                 .fetch_one(&mut *tx)
                 .await?;
-        if count >= self.capacity.min(flow_limit) || subject_count >= self.policy.subject_limit {
+        if subject_count >= self.policy.subject_limit {
             observation.outcome = "capacity";
             return Err(ExchangeError::Capacity.into());
+        }
+        // As for passwords: a full table drops its oldest ceremony instead of refusing everybody.
+        let surplus = count + 1 - self.capacity.min(flow_limit);
+        if surplus > 0 {
+            sqlx::query(
+                "DELETE FROM webauthn_exchanges WHERE id_hash IN (
+                     SELECT id_hash FROM webauthn_exchanges WHERE purpose=$1
+                     ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED)",
+            )
+            .bind(binding.purpose.name())
+            .bind(surplus)
+            .execute(&mut *tx)
+            .await?;
         }
         let id = Uuid::new_v4();
         let hash = Sha256::digest(id.as_bytes()).to_vec();
@@ -225,7 +239,7 @@ impl ExchangeStore {
         sqlx::query("INSERT INTO webauthn_exchanges (id_hash,purpose,origin,rp_id,user_id,session_hash,sealed_state,created_at,expires_at,subject_tag) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
             .bind(hash).bind(binding.purpose.name()).bind(binding.origin).bind(&self.rp_id).bind(binding.user).bind(binding.session).bind(sealed).bind(created).bind(expires).bind(subject_tag.as_slice()).execute(&mut *tx).await?;
         tx.commit().await?;
-        observation.outcome = "success";
+        observation.outcome = if surplus > 0 { "displaced" } else { "success" };
         Ok(id)
     }
 

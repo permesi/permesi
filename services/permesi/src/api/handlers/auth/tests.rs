@@ -1270,46 +1270,6 @@ async fn me_sessions_marks_current_and_isolates_revocation() -> Result<()> {
 }
 
 #[tokio::test]
-async fn opaque_login_start_rejects_when_pending_state_capacity_is_full() -> Result<()> {
-    let Some(db) = TestDb::new().await? else {
-        return Ok(());
-    };
-
-    let (admission, signing_key, kid) = test_admission_context()?;
-    let zero_token = issue_zero_token(&signing_key, &kid)?;
-    let app = opaque_router(auth_state_with_pending_limit(1), admission, db.pool.clone());
-    let email = "pending-capacity@example.com";
-    let password = test_password();
-    let password = password.as_slice();
-
-    for (seed, expected) in [
-        ([41u8; 32], StatusCode::OK),
-        ([42u8; 32], StatusCode::TOO_MANY_REQUESTS),
-    ] {
-        let mut rng = ChaCha20Rng::from_seed(seed);
-        let login_start = ClientLogin::<OpaqueSuite>::start(&mut rng, password)?;
-        let payload = json!({
-            "email": email,
-            "credential_request": STANDARD.encode(login_start.message.serialize())
-        });
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1/auth/opaque/login/start")
-                    .header(CONTENT_TYPE, "application/json")
-                    .header("X-Permesi-Zero-Token", &zero_token)
-                    .body(Body::from(payload.to_string()))?,
-            )
-            .await?;
-        assert_eq!(response.status(), expected);
-    }
-
-    Ok(())
-}
-
-#[tokio::test]
 async fn opaque_signup_login_flow_success() -> Result<()> {
     let Some(db) = TestDb::new().await? else {
         return Ok(());

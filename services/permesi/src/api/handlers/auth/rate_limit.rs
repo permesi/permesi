@@ -209,14 +209,27 @@ impl RateLimiter {
     }
 
     /// Count an IP attempt for an action and return whether it may proceed.
-    /// An IPv6 `/64` counts as one client, because its owner can use every address in it.
+    /// An IPv6 `/64` counts as one client, because its owner can use every address in it. The
+    /// `/48` around it gets ten times as much: one customer can hold all its 65,536 networks.
     ///
     /// A missing client IP shares a sentinel bucket rather than bypassing the
     /// IP limit. Deployments must still sanitize forwarding headers at the
     /// trusted reverse-proxy boundary.
     pub async fn check_ip(&self, ip: Option<&str>, action: RateLimitAction) -> RateLimitDecision {
-        self.check("ip", &client_subject(ip), action, |config| {
-            config.ip_attempts
+        let own = self
+            .check("ip", &client_subject(ip), action, |config| {
+                config.ip_attempts
+            })
+            .await;
+        let ipv6 = ip
+            .and_then(|ip| ip.parse::<IpAddr>().ok())
+            .is_some_and(|address| address.to_canonical().is_ipv6());
+        if own != RateLimitDecision::Allowed || !ipv6 {
+            return own;
+        }
+        let site = format!("site:{}", subject(ip, client_site));
+        self.check("ip", &site, action, |config| {
+            config.ip_attempts.saturating_mul(10)
         })
         .await
     }

@@ -1280,7 +1280,7 @@ async fn opaque_exchange_rejects_ciphertext_and_expiry_tampering() -> Result<()>
     Ok(())
 }
 
-/// Shared bounded capacity replaces the old per-process cache limit and safely reclaims expiry.
+/// Concurrent starts on two replicas both succeed and still leave no more than the shared ceiling.
 #[tokio::test]
 async fn opaque_state_enforces_pending_login_capacity_across_replicas() -> Result<()> {
     let Some(f) = Fixture::new(Duration::from_secs(1), 1).await? else {
@@ -1305,18 +1305,58 @@ async fn opaque_state_enforces_pending_login_capacity_across_replicas() -> Resul
             None
         )
     );
-    let mut statuses = [a?.status(), b?.status()];
-    statuses.sort();
-    assert_eq!(statuses, [StatusCode::OK, StatusCode::TOO_MANY_REQUESTS]);
+    assert_eq!([a?.status(), b?.status()], [StatusCode::OK; 2]);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM opaque_exchanges")
             .fetch_one(&f.db.pool)
             .await?,
         1
     );
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    let next = ClientLogin::<OpaqueSuite>::start(&mut rng, b"unknown password")?;
-    assert_eq!(post(&f.b,"/v1/auth/opaque/login/start",json!({"email":"absent@example.com","credential_request":STANDARD.encode(next.message.serialize())}),&f.zero,None).await?.status(),StatusCode::OK);
+    Ok(())
+}
+
+/// Strangers who start sign-ins and never finish them keep nobody out: with every place
+/// taken, a real sign-in starts, and it finishes while more strangers arrive.
+#[tokio::test]
+async fn opaque_login_succeeds_while_strangers_fill_the_pending_states() -> Result<()> {
+    let f = Fixture::new(Duration::from_secs(300), 4)
+        .await?
+        .context("PostgreSQL is required")?;
+    let strangers = async |names: std::ops::Range<u8>| {
+        for n in names {
+            let email = format!("stranger-{n}@example.com");
+            proof_start(&f.b, &email, &f.zero).await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    strangers(0..6).await?;
+    let real = f.proof(None).await?;
+    strangers(6..9).await?;
+    let response = post(
+        &f.a,
+        "/v1/auth/opaque/login/finish",
+        real.payload(),
+        &f.zero,
+        None,
+    )
+    .await?;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM opaque_exchanges")
+        .fetch_one(&f.db.pool)
+        .await?;
+    assert_eq!(pending, 3);
+    Ok(())
+}
+
+/// Starts a password sign-in that nobody finishes.
+async fn proof_start(router: &Router, email: &str, admission: &str) -> Result<()> {
+    let mut rng = rand::rngs::StdRng::try_from_rng(&mut rand::rngs::SysRng)?;
+    let client = ClientLogin::<OpaqueSuite>::start(&mut rng, b"never finished")?;
+    let payload =
+        json!({"email":email,"credential_request":STANDARD.encode(client.message.serialize())});
+    let path = "/v1/auth/opaque/login/start";
+    let response = post(router, path, payload, admission, None).await?;
+    assert_eq!(response.status(), StatusCode::OK, "{email}");
     Ok(())
 }
 
@@ -1366,7 +1406,10 @@ async fn opaque_pending_subject_quotas_preserve_other_accounts_and_reauthenticat
         (&a, "absent@example.com", StatusCode::OK),
         (&b, "absent@example.com", StatusCode::TOO_MANY_REQUESTS),
         (&b, "another@example.com", StatusCode::OK),
-        (&a, "third@example.com", StatusCode::TOO_MANY_REQUESTS),
+        // Both places are taken: the oldest unfinished sign-in gives way, not the new one.
+        (&a, "third@example.com", StatusCode::OK),
+        (&b, "another@example.com", StatusCode::TOO_MANY_REQUESTS),
+        (&a, "absent@example.com", StatusCode::OK),
     ] {
         let client = ClientLogin::<OpaqueSuite>::start(
             &mut rand::rngs::StdRng::try_from_rng(&mut rand::rngs::SysRng)?,
@@ -1472,8 +1515,7 @@ async fn opaque_capacity_reservation_serializes_check_and_insert_across_replicas
         );
     }
     ready?;
-    statuses.sort();
-    assert_eq!(statuses, [StatusCode::OK, StatusCode::TOO_MANY_REQUESTS]);
+    assert_eq!(statuses, [StatusCode::OK; 2]);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM opaque_exchanges")
             .fetch_one(&f.db.pool)

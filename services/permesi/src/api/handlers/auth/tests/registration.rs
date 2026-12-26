@@ -930,6 +930,30 @@ async fn signup_mail_of_one_network_is_limited_per_day() -> Result<()> {
     Ok(())
 }
 
+/// Someone with a whole `/48` can't dodge the limit with a new `/64` for every request.
+#[tokio::test]
+async fn ip_limit_holds_against_a_whole_ipv6_site() -> Result<()> {
+    use super::super::rate_limit::{RateLimitDecision, SubjectKey};
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let limiter = RateLimiter::postgres(
+        db.pool.clone(),
+        RateLimitConfig::new(600, 2, 10),
+        SubjectKey::derive(&[0; 32])?,
+    );
+    let check = async |ip: String| limiter.check_ip(Some(&ip), RateLimitAction::Login).await;
+    for network in 0..20 {
+        let decision = check(format!("2001:db8:0:{network:x}::1")).await;
+        assert_eq!(decision, RateLimitDecision::Allowed, "network {network}");
+    }
+    let fresh = check("2001:db8:0:ffff::1".into()).await;
+    assert_eq!(fresh, RateLimitDecision::Limited);
+    for other in ["2001:db8:1::1", "192.0.2.1", "::ffff:192.0.2.1"] {
+        assert_eq!(check(other.into()).await, RateLimitDecision::Allowed);
+    }
+    assert_eq!(check("192.0.2.1".into()).await, RateLimitDecision::Limited);
+    Ok(())
+}
+
 /// Three replicas hit by parallel requests grant one shared limit exactly once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn limits_hold_when_three_replicas_race() -> Result<()> {

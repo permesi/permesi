@@ -735,7 +735,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn authentication_start_enforces_pending_state_capacity() -> Result<()> {
+    async fn authentication_start_succeeds_when_pending_states_are_full() -> Result<()> {
         let Some((_postgres, service, _user_id, _session_hash)) =
             durable_service(test_config()?, 1).await?
         else {
@@ -743,7 +743,7 @@ mod tests {
         };
         let (_auth_id, _challenge) = service.auth_begin("https://example.com").await?;
 
-        assert!(service.auth_begin("https://example.com").await.is_err());
+        assert!(service.auth_begin("https://example.com").await.is_ok());
         Ok(())
     }
 

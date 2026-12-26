@@ -15,6 +15,13 @@ Configure `--auth-pending-login-limit`, `--auth-pending-reauth-limit`,
 `--auth-pending-subject-limit`; corresponding `PERMESI_AUTH_PENDING_*` variables
 use the same clap validation. Limits must be 1–1,000,000. Replicas should share policy.
 
+A subject over its own limit gets 429. A full flow refuses nobody: the oldest unfinished
+exchange of that purpose is dropped to make room, because anybody can start sign-ins and leave
+them, and refusing new ones would then lock everybody out. People finish within seconds, so an
+attacker would have to push the whole limit through in that time. A dropped sign-in has to be
+started again. The event outcome `displaced` shows that it happens; when it keeps appearing,
+look for abuse and consider a higher limit.
+
 OPAQUE login subjects are the account identifier together with the client's network or known
 browser, also for unknown accounts; reauthentication subjects are the account;
 bound WebAuthn ceremonies use server-resolved users. Anonymous passkey starts use
@@ -43,6 +50,10 @@ already refused costs the total nothing. The total bounds guessing from many net
 day with the defaults, and as many again for people who hold a known browser. Unset, the total
 is five times the share of one network; it may not be set below that share. Unfinished sign-ins (`--auth-pending-subject-limit`) are counted
 per network or known browser as well.
+
+Attempts of any kind also count for the client address: `--auth-rate-limit-ip-attempts` for an
+IPv4 address or an IPv6 `/64`, and ten times that for an IPv6 `/48` as a whole, which a single
+customer can hold.
 
 Somebody with five or more networks can still use up the total. New browsers then have to wait
 for the window to end, but browsers that signed in before do not: each full sign-in, including
@@ -151,7 +162,7 @@ never decides whether somebody may sign in, because a VPN can choose it and peop
 
 ## Outcomes and deadlines
 
-Pending capacity rejection returns 429 with `Retry-After`; authentication storage
+A subject with too many pending exchanges gets 429 with `Retry-After`; authentication storage
 or throttling dependency failure returns generic 503. Invalid, expired, consumed,
 mismatched and rejected proofs retain 400/401 behavior. SQL details and submitted
 authentication values never enter responses. Verification resend remains opaque
