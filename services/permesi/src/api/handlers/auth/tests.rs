@@ -587,7 +587,7 @@ async fn resend_verification_respects_cooldown() -> Result<()> {
     Ok(())
 }
 
-fn auth_state() -> Arc<AuthState> {
+pub(super) fn auth_state() -> Arc<AuthState> {
     auth_state_with_pending_limit(10_000)
 }
 

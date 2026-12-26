@@ -407,9 +407,9 @@ pub async fn totp_enroll_finish(
     }
 
     match guard.issue_full(&auth_state, attempt).await {
-        Ok(cookie) => (
+        Ok(cookies) => (
             StatusCode::OK,
-            [(axum::http::header::SET_COOKIE, cookie)],
+            cookies,
             Json(crate::api::handlers::me::RecoveryCodesResponse { codes: batch.codes }),
         )
             .into_response(),
@@ -525,11 +525,7 @@ pub async fn totp_verify(
         .issue_full(&auth_state, Attempt::new(Method::Totp, &client))
         .await
     {
-        Ok(cookie) => (
-            StatusCode::NO_CONTENT,
-            [(axum::http::header::SET_COOKIE, cookie)],
-        )
-            .into_response(),
+        Ok(cookies) => (StatusCode::NO_CONTENT, cookies).into_response(),
         Err(status) => status.into_response(),
     }
 }

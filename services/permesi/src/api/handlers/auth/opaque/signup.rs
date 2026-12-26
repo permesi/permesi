@@ -10,6 +10,7 @@
 //! `signup_binding`). The mailed link activates the account only together with that
 //! cookie, so a link cannot turn on a password someone else registered for the address.
 
+use super::super::known_browser::guesser;
 use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
@@ -109,7 +110,7 @@ pub async fn opaque_signup_start(
     // hand out extra guesses.
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_password_guess(&email, &client)
+        .check_password_guess(&guesser(&auth_state, &email, &client))
         .await
         .denial_status()
     {

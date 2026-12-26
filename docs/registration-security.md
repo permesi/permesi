@@ -51,7 +51,8 @@ infer exceptions from environment names or debug builds.
 
 The existing PostgreSQL IP/account request budgets still apply: defaults are 100
 requests per IP/action and 10 per account/action per 600 seconds. Signup start and
-finish both count. Configure these through `--auth-rate-limit-*`; trusted transport
+finish both count, and signup start also counts as a
+[password attempt](authentication-operations.md#password-attempts-on-one-account). Configure these through `--auth-rate-limit-*`; trusted transport
 handling is described in [authentication operations](authentication-operations.md).
 These controls constrain request volume, not the number of distinct people, and do
 not guarantee availability against distributed automation. CAPTCHA integration and

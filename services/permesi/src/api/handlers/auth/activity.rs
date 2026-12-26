@@ -90,6 +90,10 @@ impl<'a> Attempt<'a> {
     pub(crate) const fn new(method: Method, client: &'a Client) -> Self {
         Self { method, client }
     }
+
+    pub(super) const fn client(self) -> &'a Client {
+        self.client
+    }
 }
 
 /// Records a completed login. Call only on the transaction that issues the session.

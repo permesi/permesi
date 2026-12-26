@@ -524,11 +524,12 @@ Each service reads its own copy of these, prefixed with `PERMESI_` or `GENESIS_`
 
 Permesi enforces authentication limits in PostgreSQL across replicas. The
 defaults use a 600-second window, 100 attempts per IP/action, 10 attempts per
-account/action, and cluster-wide per-purpose pending-state ceilings (10,000 login,
+account/action (for passwords: 10 per account and network, 50 per account in total), and cluster-wide per-purpose pending-state ceilings (10,000 login,
 1,000 reauthentication, 1,000 per registration purpose, and 1,000 MFA, with 16
 pending rows per subject/purpose). Override them with
 `PERMESI_AUTH_RATE_LIMIT_WINDOW_SECONDS`, `PERMESI_AUTH_RATE_LIMIT_IP_ATTEMPTS`,
-`PERMESI_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS`, `PERMESI_AUTH_MAX_PENDING_STATES`,
+`PERMESI_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS`, `PERMESI_AUTH_RATE_LIMIT_ACCOUNT_TOTAL`,
+`PERMESI_AUTH_MAX_PENDING_STATES`,
 and `PERMESI_AUTH_PENDING_*`. Forwarded client-IP headers are trusted only when
 explicitly configured via `PERMESI_AUTH_TRUSTED_PROXIES` (or
 `PERMESI_AUTH_TRUST_UNIX_PROXY` for a restricted same-host Unix edge); see

@@ -15,7 +15,8 @@ Configure `--auth-pending-login-limit`, `--auth-pending-reauth-limit`,
 `--auth-pending-subject-limit`; corresponding `PERMESI_AUTH_PENDING_*` variables
 use the same clap validation. Limits must be 1–1,000,000. Replicas should share policy.
 
-OPAQUE subjects are normalized account identifiers, including unknown accounts;
+OPAQUE login subjects are the account identifier together with the client's network or known
+browser, also for unknown accounts; reauthentication subjects are the account;
 bound WebAuthn ceremonies use server-resolved users. Anonymous passkey starts use
 the verified transport address, or a shared unknown subject when unavailable.
 Subjects are stored only as domain-separated HMAC-SHA256 tags under an OpenBao-derived
@@ -23,6 +24,34 @@ key, not raw accounts/IPs or enumerable plain hashes. The tag is authenticated
 with sealed state. One subject cannot occupy an entire flow; existing shared IP/
 account request limits also apply. Shared NATs may need a higher explicit budget.
 Bounded admission does not guarantee availability under distributed abuse.
+
+## Password attempts on one account
+
+Login, signup start, reauthentication and password change each reveal as much as one password
+guess, so all four count against the same limits per `--auth-rate-limit-window-seconds`
+(default 600):
+
+| Who | Limit | Setting |
+| --- | --- | --- |
+| One network (an IPv4 address or IPv6 `/64`) on one account | 10 | `--auth-rate-limit-account-attempts` |
+| All networks together on one account | 50 | `--auth-rate-limit-account-total` |
+| One known browser on its account | 10 | `--auth-rate-limit-account-attempts` |
+| All known browsers of one account together | 50 | `--auth-rate-limit-account-total` |
+
+A stranger who knows an address therefore uses up only their own share, and an attempt that is
+already refused costs the total nothing. The total bounds guessing from many networks to 7,200 a
+day with the defaults, and as many again for people who hold a known browser. Unset, the total
+is five times the share of one network; it may not be set below that share. Unfinished sign-ins (`--auth-pending-subject-limit`) are counted
+per network or known browser as well.
+
+Somebody with five or more networks can still use up the total. New browsers then have to wait
+for the window to end, but browsers that signed in before do not: each full sign-in, including
+the second factor, sets the cookie `__Host-permesi_known`. It holds a random ID, authenticated
+together with the email address, for the last five accounts used in that browser. It survives
+logout and lasts 90 days after the last sign-in (`--auth-known-browser-ttl-seconds`). It is not a
+credential: password and second factor are still required, and a stolen one gives a thief no more
+guesses than one more network. A missing, expired or foreign cookie is ignored without a hint in
+the answer. Passkey sign-in has its own limits and is not affected by any of this.
 
 ## Reading request bodies
 
@@ -54,8 +83,8 @@ Two rules apply in front of every route, so a new endpoint cannot forget them:
 - A `POST`, `PUT`, `PATCH` or `DELETE` under `/v1/` is refused with `403` when its `Origin` is not
   the console (`--frontend-base-url`) or listed in `--cors-allowed-origins`, or when a browser
   marks it as coming from another site. Programs that send neither header are not affected.
-- On HTTPS the session and signup cookies are named `__Host-permesi_session` and
-  `__Host-permesi_signup`. Browsers accept such a name only from the host itself, so another
+- On HTTPS the session, signup and known-browser cookies are named `__Host-permesi_session`,
+  `__Host-permesi_signup` and `__Host-permesi_known`. Browsers accept such a name only from the host itself, so another
   host of the same domain cannot plant one. The names without the prefix exist only for
   plain-HTTP development and are ignored on HTTPS.
 

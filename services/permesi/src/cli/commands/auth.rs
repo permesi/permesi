@@ -9,6 +9,7 @@ pub const ARG_CORS_ALLOWED_ORIGINS: &str = "cors-allowed-origins";
 pub const ARG_EMAIL_TOKEN_TTL: &str = "email-token-ttl-seconds";
 pub const ARG_EMAIL_RESEND_COOLDOWN: &str = "email-resend-cooldown-seconds";
 pub const ARG_SESSION_TTL: &str = "session-ttl-seconds";
+pub const ARG_KNOWN_BROWSER_TTL: &str = "auth-known-browser-ttl-seconds";
 
 pub const ARG_EMAIL_OUTBOX_POLL: &str = "email-outbox-poll-seconds";
 pub const ARG_EMAIL_OUTBOX_BATCH: &str = "email-outbox-batch-size";
@@ -24,6 +25,8 @@ pub const ARG_AUTH_RATE_LIMIT_WINDOW: &str = "auth-rate-limit-window-seconds";
 pub const ARG_AUTH_RATE_LIMIT_IP_ATTEMPTS: &str = "auth-rate-limit-ip-attempts";
 pub const ARG_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS: &str = "auth-rate-limit-account-attempts";
 pub const ARG_AUTH_RATE_LIMIT_ACCOUNT_TOTAL: &str = "auth-rate-limit-account-total";
+/// Without an explicit total, this many networks can each use their full share of an account.
+pub const NETWORKS_PER_ACCOUNT: i64 = 5;
 
 pub const ARG_PLATFORM_ADMIN_TTL: &str = "platform-admin-ttl-seconds";
 /// Accepted operator elevation lifetimes: at least a second, at most 13 hours.
@@ -115,7 +118,8 @@ pub struct RateLimitOptions {
     pub window_seconds: i64,
     pub ip_attempts: i64,
     pub account_attempts: i64,
-    pub account_total: i64,
+    /// Unset means [`NETWORKS_PER_ACCOUNT`] times `account_attempts`.
+    pub account_total: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -131,6 +135,7 @@ pub struct Options {
     pub email_token_ttl_seconds: i64,
     pub email_resend_cooldown_seconds: i64,
     pub session_ttl_seconds: i64,
+    pub known_browser_ttl_seconds: i64,
     pub email_outbox: EmailOutboxOptions,
     pub opaque: OpaqueOptions,
     pub max_pending_states: u64,
@@ -185,6 +190,10 @@ impl Options {
                 .get_one::<i64>(ARG_SESSION_TTL)
                 .copied()
                 .unwrap_or(604_800),
+            known_browser_ttl_seconds: matches
+                .get_one::<i64>(ARG_KNOWN_BROWSER_TTL)
+                .copied()
+                .unwrap_or(7_776_000),
             email_outbox: EmailOutboxOptions {
                 poll_seconds: matches
                     .get_one::<u64>(ARG_EMAIL_OUTBOX_POLL)
@@ -236,8 +245,7 @@ impl Options {
                     .unwrap_or(10),
                 account_total: matches
                     .get_one::<i64>(ARG_AUTH_RATE_LIMIT_ACCOUNT_TOTAL)
-                    .copied()
-                    .unwrap_or(50),
+                    .copied(),
             },
             admin: AdminOptions {
                 ttl_seconds: matches
@@ -319,6 +327,14 @@ fn with_auth_email_args(command: Command) -> Command {
                 .env("PERMESI_SESSION_TTL_SECONDS")
                 .default_value("604800")
                 .value_parser(clap::value_parser!(i64)),
+        )
+        .arg(
+            Arg::new(ARG_KNOWN_BROWSER_TTL)
+                .long(ARG_KNOWN_BROWSER_TTL)
+                .help("Seconds a browser that signed in keeps its own password attempts for that account (at most 400 days, the longest browsers store a cookie)")
+                .env("PERMESI_AUTH_KNOWN_BROWSER_TTL_SECONDS")
+                .default_value("7776000")
+                .value_parser(clap::value_parser!(i64).range(1..=34_560_000)),
         )
 }
 
@@ -422,9 +438,8 @@ fn with_auth_rate_limit_args(command: Command) -> Command {
         .arg(
             Arg::new(ARG_AUTH_RATE_LIMIT_ACCOUNT_TOTAL)
                 .long(ARG_AUTH_RATE_LIMIT_ACCOUNT_TOTAL)
-                .help("Maximum password attempts per account and window from all networks together; not below the limit for one network")
+                .help("Maximum password attempts per account and window from all networks together [default: five times the limit for one network]")
                 .env("PERMESI_AUTH_RATE_LIMIT_ACCOUNT_TOTAL")
-                .default_value("50")
                 .value_parser(clap::value_parser!(i64).range(1..)),
         )
 }

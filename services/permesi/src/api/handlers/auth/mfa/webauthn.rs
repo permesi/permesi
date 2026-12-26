@@ -223,11 +223,7 @@ pub async fn register_finish(
                 .issue_full(&auth_state, Attempt::new(Method::SecurityKey, &client))
                 .await
             {
-                Ok(cookie) => (
-                    StatusCode::NO_CONTENT,
-                    [(axum::http::header::SET_COOKIE, cookie)],
-                )
-                    .into_response(),
+                Ok(cookies) => (StatusCode::NO_CONTENT, cookies).into_response(),
                 Err(status) => status.into_response(),
             }
         }
@@ -496,11 +492,7 @@ async fn issue_verified_security_key(
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
     match guard.issue_full(auth_state, attempt).await {
-        Ok(cookie) => (
-            StatusCode::NO_CONTENT,
-            [(axum::http::header::SET_COOKIE, cookie)],
-        )
-            .into_response(),
+        Ok(cookies) => (StatusCode::NO_CONTENT, cookies).into_response(),
         Err(status) => status.into_response(),
     }
 }

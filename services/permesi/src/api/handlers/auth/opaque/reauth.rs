@@ -7,6 +7,7 @@
 //! and credential checks through the update; browser fields confer no identity or
 //! session authority. Login exchanges cannot be reused for elevation.
 
+use super::super::known_browser::guesser;
 use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
@@ -94,7 +95,7 @@ pub async fn opaque_reauth_start(
     // so the endpoints cannot be combined into extra guesses.
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_password_guess(&principal.email, &client)
+        .check_password_guess(&guesser(&auth_state, &principal.email, &client))
         .await
         .denial_status()
     {

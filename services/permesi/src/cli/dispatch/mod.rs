@@ -511,27 +511,29 @@ fn public_identity_config(
     Ok(std::sync::Arc::new(config))
 }
 
-/// The account total also may not be lower than one network's share, which could then never be
-/// used up and would let that network block the account for everybody.
-fn validate_rate_limits(auth_opts: &auth::Options) -> Result<auth::RateLimitOptions> {
-    let limits = auth_opts.rate_limit.clone();
-    for (name, value) in [
-        (auth::ARG_AUTH_RATE_LIMIT_WINDOW, limits.window_seconds),
-        (auth::ARG_AUTH_RATE_LIMIT_IP_ATTEMPTS, limits.ip_attempts),
-        (
-            auth::ARG_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS,
-            limits.account_attempts,
-        ),
-    ] {
-        require_positive(name, value)?;
-    }
+/// Returns the window, the limits per address and per account, and the account total. The total
+/// may not be lower than one network's share, or that network could block the account for all.
+fn validate_rate_limits(auth_opts: &auth::Options) -> Result<(i64, i64, i64, i64)> {
+    let limits = &auth_opts.rate_limit;
+    let attempts = require_positive(
+        auth::ARG_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS,
+        limits.account_attempts,
+    )?;
+    let total = limits
+        .account_total
+        .unwrap_or_else(|| attempts.saturating_mul(auth::NETWORKS_PER_ACCOUNT));
     anyhow::ensure!(
-        limits.account_total >= limits.account_attempts,
+        total >= attempts,
         "--{} must not be lower than --{}",
         auth::ARG_AUTH_RATE_LIMIT_ACCOUNT_TOTAL,
         auth::ARG_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS
     );
-    Ok(limits)
+    Ok((
+        require_positive(auth::ARG_AUTH_RATE_LIMIT_WINDOW, limits.window_seconds)?,
+        require_positive(auth::ARG_AUTH_RATE_LIMIT_IP_ATTEMPTS, limits.ip_attempts)?,
+        attempts,
+        total,
+    ))
 }
 
 /// Map validated CLI matches to a server action.
@@ -562,7 +564,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
     let auth_opts = auth::Options::parse(matches)?;
     validate_opaque_limits(&auth_opts)?;
     let auth_max_pending_states = pending_state_limit(auth_opts.max_pending_states)?;
-    let rate_limit = validate_rate_limits(&auth_opts)?;
+    let (window, ip_attempts, account_attempts, account_total) = validate_rate_limits(&auth_opts)?;
     let passkeys = passkey_config(matches, &auth_opts)?;
     let mfa_challenge_max_attempts = mfa_challenge_limit(matches)?;
     let tls_opts = tls::Options::parse(matches)?;
@@ -613,6 +615,10 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         email_resend_cooldown_seconds: auth_opts.email_resend_cooldown_seconds,
         password_reset: password_reset_policy(matches)?,
         session_ttl_seconds: auth_opts.session_ttl_seconds,
+        known_browser_ttl_seconds: require_positive(
+            auth::ARG_KNOWN_BROWSER_TTL,
+            auth_opts.known_browser_ttl_seconds,
+        )?,
         email_outbox_poll_seconds: auth_opts.email_outbox.poll_seconds,
         email_outbox_batch_size: auth_opts.email_outbox.batch_size,
         email_outbox_backoff_base_seconds: auth_opts.email_outbox.backoff_base_seconds,
@@ -628,10 +634,10 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         auth_operations: crate::api::handlers::auth::operations::OperationsConfig::from_matches(
             matches,
         )?,
-        auth_rate_limit_window_seconds: rate_limit.window_seconds,
-        auth_rate_limit_ip_attempts: rate_limit.ip_attempts,
-        auth_rate_limit_account_attempts: rate_limit.account_attempts,
-        auth_rate_limit_account_total: rate_limit.account_total,
+        auth_rate_limit_window_seconds: window,
+        auth_rate_limit_ip_attempts: ip_attempts,
+        auth_rate_limit_account_attempts: account_attempts,
+        auth_rate_limit_account_total: account_total,
         platform_admin_ttl_seconds: admin_ttl(auth_opts.admin.ttl_seconds)?,
         platform_recent_auth_seconds: auth_opts.admin.recent_auth_seconds,
         openbao_kv_mount,
@@ -659,6 +665,38 @@ fn smtp_fixture_command() -> clap::Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An installation that raised the limit of one network before the total existed must still
+    /// start, and a total below that limit must not.
+    #[test]
+    fn account_total_follows_the_network_limit_unless_set() -> Result<()> {
+        let started = |options: &[&str]| -> Result<(i64, i64)> {
+            let base = [
+                "permesi",
+                "--dsn",
+                "postgres://localhost/app",
+                "--socket-path",
+                "/tmp/permesi-dispatch-only.sock",
+                "--openbao-url",
+                "/tmp/permesi-dispatch-only-agent.sock",
+            ];
+            let matches = smtp_fixture_command()
+                .mut_args(|arg| arg.env(None::<&str>))
+                .try_get_matches_from(base.iter().chain(options).copied())?;
+            let Action::Server(args) = handler(&matches)?;
+            Ok((
+                args.auth_rate_limit_account_attempts,
+                args.auth_rate_limit_account_total,
+            ))
+        };
+        let attempts = "--auth-rate-limit-account-attempts";
+        let total = "--auth-rate-limit-account-total";
+        assert_eq!(started(&[])?, (10, 50));
+        assert_eq!(started(&[attempts, "1000"])?, (1000, 5000));
+        assert_eq!(started(&[attempts, "20", total, "20"])?, (20, 20));
+        assert!(started(&[attempts, "20", total, "19"]).is_err());
+        Ok(())
+    }
 
     #[test]
     fn email_metrics_dispatch_is_opt_in_and_loopback_only() -> Result<()> {

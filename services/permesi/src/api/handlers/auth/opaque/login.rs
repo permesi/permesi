@@ -7,6 +7,7 @@
 //! selecting a full, bootstrap or challenge session. Browser email fields cannot
 //! replace the bound identity, and storage failures never issue a successful response.
 
+use super::super::known_browser::{guesser, remember};
 use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
@@ -100,7 +101,7 @@ pub async fn opaque_login_start(
     }
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_password_guess(&email, &client)
+        .check_password_guess(&guesser(&auth_state, &email, &client))
         .await
         .denial_status()
     {
@@ -206,7 +207,7 @@ async fn build_login_start_response(
             identity,
             ExchangePurpose::Login,
             super::exchange::Admission {
-                subject: &super::super::rate_limit::guess_subject(email, client),
+                subject: &guesser(auth_state, email, client).share,
                 policy: auth_state.config().operations(),
                 timeout_ms: auth_state.config().opaque_exchange_timeout_ms(),
                 client,
@@ -433,6 +434,16 @@ pub async fn opaque_login_finish(
                 return (StatusCode::SERVICE_UNAVAILABLE, "Login failed".to_string())
                     .into_response();
             }
+            let known = if matches!(mfa_state, MfaState::Disabled) {
+                let Ok(cookie) = remember(&mut tx, &auth_state, &client, user_id).await else {
+                    error!("Failed to remember the browser");
+                    return (StatusCode::SERVICE_UNAVAILABLE, "Login failed".to_string())
+                        .into_response();
+                };
+                Some(cookie)
+            } else {
+                None
+            };
             if tx.commit().await.is_err() {
                 error!("OPAQUE login session transaction commit failed");
                 return (StatusCode::SERVICE_UNAVAILABLE, "Login failed".to_string())
@@ -443,6 +454,9 @@ pub async fn opaque_login_finish(
                 Ok(cookie) => {
                     // Attach the cookie so the browser can present it on future requests.
                     response_headers.insert(SET_COOKIE, cookie);
+                    if let Some(known) = known {
+                        response_headers.append(SET_COOKIE, known);
+                    }
                     (StatusCode::NO_CONTENT, response_headers).into_response()
                 }
                 Err(err) => {

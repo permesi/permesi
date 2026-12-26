@@ -34,6 +34,7 @@ use super::super::{activity, state::OpaqueSuite};
 
 const KEY_LABEL: &[u8] = b"permesi/opaque-exchange/encryption-key/v2";
 const SIGNUP_BINDING_LABEL: &[u8] = b"permesi/signup-binding/mac-key/v1";
+const KNOWN_BROWSER_LABEL: &[u8] = b"permesi/known-browser/mac-key/v1";
 
 /// Server-derived normalized account and dispatch-validated admission/deadline policy.
 pub(in crate::api::handlers::auth) struct Admission<'a> {
@@ -191,16 +192,54 @@ impl OpaqueState {
         user: Uuid,
         record: &[u8],
     ) -> Result<[u8; 32]> {
-        let mut derive =
-            <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(self.storage_seed.expose_secret())
-                .map_err(|_| anyhow!("signup binding key derivation failed"))?;
-        derive.update(SIGNUP_BINDING_LABEL);
-        let key = Zeroizing::new(<[u8; 32]>::from(derive.finalize().into_bytes()));
-        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key.as_ref())
-            .map_err(|_| anyhow!("signup binding key initialization failed"))?;
+        let mut mac = self.cookie_mac(SIGNUP_BINDING_LABEL)?;
         mac.update(user.as_bytes());
         mac.update(record);
         Ok(mac.finalize().into_bytes().into())
+    }
+
+    /// Tag of a known-browser token: `signed` has a fixed length, so the email that follows it
+    /// cannot be shifted into it. Under its own key, it authenticates nothing else.
+    pub(in crate::api::handlers::auth) fn known_browser_tag(
+        &self,
+        signed: &[u8],
+        email: &str,
+    ) -> Result<[u8; 32]> {
+        Ok(self
+            .known_browser_mac(signed, email)?
+            .finalize()
+            .into_bytes()
+            .into())
+    }
+
+    /// Whether this server issued `tag`, compared in constant time. It says only that the
+    /// browser signed in before and authorizes nothing.
+    pub(in crate::api::handlers::auth) fn is_known_browser_tag(
+        &self,
+        signed: &[u8],
+        email: &str,
+        tag: &[u8],
+    ) -> bool {
+        self.known_browser_mac(signed, email)
+            .is_ok_and(|mac| mac.verify_slice(tag).is_ok())
+    }
+
+    fn known_browser_mac(&self, signed: &[u8], email: &str) -> Result<Hmac<Sha256>> {
+        let mut mac = self.cookie_mac(KNOWN_BROWSER_LABEL)?;
+        mac.update(signed);
+        mac.update(email.as_bytes());
+        Ok(mac)
+    }
+
+    /// A MAC under a key for one purpose, derived from the seed all replicas share.
+    fn cookie_mac(&self, label: &[u8]) -> Result<Hmac<Sha256>> {
+        let mut derive =
+            <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(self.storage_seed.expose_secret())
+                .map_err(|_| anyhow!("cookie key derivation failed"))?;
+        derive.update(label);
+        let key = Zeroizing::new(<[u8; 32]>::from(derive.finalize().into_bytes()));
+        <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key.as_ref())
+            .map_err(|_| anyhow!("cookie key initialization failed"))
     }
 
     /// Bind the complete database snapshot and configured protocol identity into AEAD.

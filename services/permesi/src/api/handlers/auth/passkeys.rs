@@ -12,6 +12,7 @@
 //!   when consumption preceded suspension and identity validation follows recovery.
 //! - Passkey data and raw `WebAuthn` payloads are never logged.
 
+use super::known_browser::remember;
 use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
@@ -558,6 +559,14 @@ async fn issue_session_for_user(
             Err(response) => return *response,
         };
 
+    let known = if matches!(mfa_state, MfaState::Disabled) {
+        match remember(&mut guard, auth_state, client, user_id).await {
+            Ok(cookie) => Some(cookie),
+            Err(_) => return login_storage_error(),
+        }
+    } else {
+        None
+    };
     if guard.commit().await.is_err() {
         return login_storage_error();
     }
@@ -566,6 +575,9 @@ async fn issue_session_for_user(
     match session_cookie_with_ttl(auth_state, &token, ttl_seconds) {
         Ok(cookie) => {
             response_headers.insert(SET_COOKIE, cookie);
+            if let Some(known) = known {
+                response_headers.append(SET_COOKIE, known);
+            }
             (StatusCode::NO_CONTENT, response_headers).into_response()
         }
         Err(err) => {

@@ -257,12 +257,13 @@ impl AuthorityGuard {
 impl AuthorityGuard {
     /// Issues full authority only after the caller verified the factor; consumes the original session.
     /// Completing a login records `attempt` in the same transaction; renewing a full session is
-    /// not a login and records nothing.
+    /// not a login and records nothing. Returns the session cookie and the one that lets the
+    /// server recognize this browser later.
     pub(crate) async fn issue_full(
         mut self,
         auth: &super::AuthState,
         attempt: super::activity::Attempt<'_>,
-    ) -> Result<axum::http::HeaderValue, StatusCode> {
+    ) -> Result<HeaderMap, StatusCode> {
         let ttl = auth.config().session_ttl_seconds();
         let user = self.user;
         let token = if matches!(self.kind, SessionKind::Full) {
@@ -283,9 +284,14 @@ impl AuthorityGuard {
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let cookie = super::session::session_cookie_with_ttl(auth, &token, ttl)
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let mut cookies = HeaderMap::from_iter([(axum::http::header::SET_COOKIE, cookie)]);
+        let known = super::known_browser::remember(self.connection(), auth, attempt.client(), user)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        cookies.append(axum::http::header::SET_COOKIE, known);
         self.commit()
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        Ok(cookie)
+        Ok(cookies)
     }
 }

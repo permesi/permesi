@@ -6,6 +6,7 @@ use super::{
 };
 use crate::api::handlers::auth::{ResetWindow, session_kind::SessionKind};
 use serde_json::Value;
+mod lockout;
 mod protected;
 mod rejection;
 mod retirement;
@@ -31,6 +32,15 @@ impl Fixture {
 
     /// The request-work oracle supplies a single database session so its counters are attributable.
     async fn from_db(db: TestDb, seed: [u8; 32]) -> Result<Self> {
+        Self::with_limits(db, seed, RateLimitConfig::new(600, 100, 50), true).await
+    }
+
+    async fn with_limits(
+        db: TestDb,
+        seed: [u8; 32],
+        limits: RateLimitConfig,
+        mfa_required: bool,
+    ) -> Result<Self> {
         let mut config = auth_config();
         let mut registration = super::super::registration::Policy::development();
         registration.timeout_ms = 10_000;
@@ -44,10 +54,10 @@ impl Fixture {
             OpaqueState::from_seed(seed, "auth.permesi.dev".into(), Duration::from_mins(5), 100),
             Arc::new(RateLimiter::postgres(
                 db.pool.clone(),
-                RateLimitConfig::new(600, 100, 50),
+                limits,
                 super::super::rate_limit::SubjectKey::derive(&seed)?,
             )),
-            MfaConfig::new().with_required(true),
+            MfaConfig::new().with_required(mfa_required),
         );
         let (admission, signer, kid) = test_admission_context()?;
         let zero = issue_zero_token(&signer, &kid)?;

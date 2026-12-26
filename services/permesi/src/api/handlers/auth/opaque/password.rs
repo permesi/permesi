@@ -25,6 +25,7 @@
 //! - **Global Revocation**: All active sessions for the user are revoked upon successful rotation.
 //! - **Zero Token Enforcement**: Every step is gated by a valid admission token.
 
+use super::super::known_browser::guesser;
 use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
@@ -114,7 +115,7 @@ pub async fn opaque_password_start(
     // against the same per-account budget as login.
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_password_guess(&principal.email, &client)
+        .check_password_guess(&guesser(&auth_state, &principal.email, &client))
         .await
         .denial_status()
     {

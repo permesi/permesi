@@ -19,6 +19,7 @@ const DEFAULT_RESEND_COOLDOWN_SECONDS: i64 = 60;
 const DEFAULT_OPAQUE_LOGIN_TTL_SECONDS: u64 = 5 * 60;
 const DEFAULT_AUTH_MAX_PENDING_STATES: usize = 10_000;
 const DEFAULT_SESSION_TTL_SECONDS: i64 = 12 * 60 * 60;
+const DEFAULT_KNOWN_BROWSER_TTL_SECONDS: i64 = 90 * 24 * 60 * 60;
 const DEFAULT_OPAQUE_SERVER_ID: &str = "auth.permesi.dev";
 const DEFAULT_RATE_LIMIT_WINDOW_SECONDS: i64 = 10 * 60;
 const DEFAULT_RATE_LIMIT_IP_ATTEMPTS: i64 = 100;
@@ -39,6 +40,7 @@ pub struct AuthConfig {
     email_token_ttl_seconds: i64,
     resend_cooldown_seconds: i64,
     session_ttl_seconds: i64,
+    known_browser_ttl_seconds: i64,
     opaque_kv_mount: String,
     opaque_server_id: String,
     opaque_login_ttl_seconds: u64,
@@ -98,6 +100,7 @@ impl AuthConfig {
             email_token_ttl_seconds: DEFAULT_TOKEN_TTL_SECONDS,
             resend_cooldown_seconds: DEFAULT_RESEND_COOLDOWN_SECONDS,
             session_ttl_seconds: DEFAULT_SESSION_TTL_SECONDS,
+            known_browser_ttl_seconds: DEFAULT_KNOWN_BROWSER_TTL_SECONDS,
             opaque_kv_mount: "secret/permesi".to_string(),
             opaque_server_id: DEFAULT_OPAQUE_SERVER_ID.to_string(),
             opaque_login_ttl_seconds: DEFAULT_OPAQUE_LOGIN_TTL_SECONDS,
@@ -192,6 +195,18 @@ impl AuthConfig {
     pub fn with_session_ttl_seconds(mut self, seconds: i64) -> Self {
         self.session_ttl_seconds = seconds;
         self
+    }
+
+    /// How long a browser that signed in keeps its own password attempts.
+    #[must_use]
+    pub fn with_known_browser_ttl_seconds(mut self, seconds: i64) -> Self {
+        self.known_browser_ttl_seconds = seconds;
+        self
+    }
+
+    #[must_use]
+    pub fn known_browser_ttl_seconds(&self) -> i64 {
+        self.known_browser_ttl_seconds
     }
 
     #[must_use]

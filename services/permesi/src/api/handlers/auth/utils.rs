@@ -103,6 +103,7 @@ pub(crate) fn extract_client_ip(headers: &axum::http::HeaderMap) -> Option<Strin
 pub(crate) struct Client {
     ip: Option<String>,
     country: Option<String>,
+    known_browser: Option<secrecy::SecretString>,
 }
 
 impl Client {
@@ -110,7 +111,7 @@ impl Client {
     pub(crate) fn at(ip: &str) -> Self {
         Self {
             ip: Some(ip.to_owned()),
-            country: None,
+            ..Self::default()
         }
     }
 
@@ -127,7 +128,15 @@ impl Client {
                 .get(super::operations::CLIENT_COUNTRY)
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned),
+            known_browser: super::known_browser::presented(headers).map(Into::into),
         }
+    }
+
+    /// The unverified cookie of a browser that signed in before; see `known_browser`.
+    pub(super) fn known_browser(&self) -> Option<&str> {
+        self.known_browser
+            .as_ref()
+            .map(secrecy::ExposeSecret::expose_secret)
     }
 
     pub(crate) fn ip(&self) -> Option<&str> {

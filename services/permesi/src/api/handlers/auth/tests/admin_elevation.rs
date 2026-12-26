@@ -781,6 +781,8 @@ async fn replaced_session_does_not_inherit_the_elevation() -> Result<()> {
         .await
         .map_err(|status| anyhow!("issue: {status}"))?;
     let replacement = issued
+        .get(axum::http::header::SET_COOKIE)
+        .context("session cookie")?
         .to_str()?
         .split(';')
         .next()

@@ -49,13 +49,19 @@ pub async fn opaque_signup_finish(
 }
 
 /// Starts OPAQUE login and returns the server response.
-/// Requires a zero-token header and must never log the credential request.
+/// Requires a zero-token header and must never log the credential request. Cookies go along so
+/// the server recognizes a browser that signed in before and counts its attempts separately.
 pub async fn opaque_login_start(
     request: &OpaqueLoginStartRequest,
     zero_token: &str,
 ) -> Result<OpaqueLoginStartResponse, AppError> {
     let headers = vec![("X-Permesi-Zero-Token".to_string(), zero_token.to_string())];
-    post_json_with_headers_response("/v1/auth/opaque/login/start", request, &headers).await
+    post_json_with_headers_with_credentials_response(
+        "/v1/auth/opaque/login/start",
+        request,
+        &headers,
+    )
+    .await
 }
 
 /// Finishes OPAQUE login and allows the server to set session cookies.

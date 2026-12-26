@@ -26,7 +26,7 @@ use service_utils::api_error::ApiError;
 use std::sync::Arc;
 
 /// Names issued only on plain-HTTP development setups, where `__Host-` cookies can't exist.
-const UNPREFIXED: [&str; 2] = ["permesi_session", "permesi_signup"];
+const UNPREFIXED: [&str; 3] = ["permesi_session", "permesi_signup", "permesi_known"];
 
 pub(super) struct Boundary {
     trusted: Vec<String>,
