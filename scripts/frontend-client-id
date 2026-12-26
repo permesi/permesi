@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Print the Genesis client ID that a web build is compiled with, or fail.
+#
+#   frontend-client-id VARIABLE [OTHER]
+#
+# Reads the ID from the environment variable VARIABLE. It must be a UUID and not the all-zeros
+# ID, which only disposable test databases know. OTHER names a variable whose ID must differ,
+# so a release cannot ship the ID of another environment. The IDs are public.
+set -euo pipefail
+
+name="${1:?variable name}"
+other="${2:-}"
+fail() { echo "::error::$*" >&2; exit 1; }
+
+id="${!name:-}"
+[[ -n "${id}" ]] || fail "The GitHub Actions variable ${name} is not set."
+id="${id,,}"
+[[ "${id}" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || fail "${name} is not a UUID."
+[[ "${id}" != 00000000-0000-0000-0000-000000000000 ]] || fail "${name} is the all-zeros test ID."
+if [[ -n "${other}" ]]; then
+  different="${!other:-}"
+  [[ "${id}" != "${different,,}" ]] || fail "${name} and ${other} hold the same ID; each environment needs its own."
+fi
+printf '%s\n' "${id}"

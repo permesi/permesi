@@ -201,9 +201,12 @@ Other CI refs use development settings. The `sandbox` preview is published at
    (`PERMESI_CORS_ALLOWED_ORIGINS`). On each backend, verify its issuer settings,
    OIDC redirect registrations, passkey RP ID and allowed origins before cutover.
    An existing passkey registered under the old RP ID does not move to a new RP ID.
-2. Check the existing GitHub Actions variables before building. Both workflows
-   use `PERMESI_CLIENT_ID`; make sure that ID is configured in both Genesis
-   deployments. Leave `PERMESI_API_BASE_URL`, `PERMESI_TOKEN_BASE_URL`, and
+2. Check the existing GitHub Actions variables before building. Each environment
+   has its own public Genesis client ID, registered only in that environment's
+   Genesis: `PERMESI_CLIENT_ID` for production (`main` builds and every release)
+   and `PERMESI_CLIENT_ID_DEV` for development (all other branches). A build fails
+   if its ID is missing, not a UUID or all zeros, and a release also fails if both
+   variables hold the same ID. Leave `PERMESI_API_BASE_URL`, `PERMESI_TOKEN_BASE_URL`, and
    `PERMESI_OPAQUE_SERVER_ID` unset to use the workflow defaults. If set, these
    overrides apply to both environments. The frontend's OPAQUE server ID must
    match the backend's configured identity; don't change a live backend's

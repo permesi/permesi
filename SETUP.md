@@ -171,7 +171,7 @@ RETURNING uuid;
 SQL
 ```
 
-Run the insert once per frontend. Set `PERMESI_CLIENT_ID` to the returned UUID
+Run the insert once per frontend and environment; environments don't share an ID. Set `PERMESI_CLIENT_ID` to the returned UUID
 when building the frontend and reuse it for later builds. The disposable local
 stack configures its own test client.
 

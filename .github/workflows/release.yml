@@ -113,6 +113,15 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "Releasing ${version} from ${GITHUB_SHA} (CI OK passed)."
 
+      # The release runs on develop but publishes the production console.
+      - name: Check the production client ID
+        shell: bash
+        env:
+          PERMESI_CLIENT_ID: ${{ vars.PERMESI_CLIENT_ID }}
+          PERMESI_CLIENT_ID_DEV: ${{ vars.PERMESI_CLIENT_ID_DEV }}
+        run: |
+          bash scripts/frontend-client-id PERMESI_CLIENT_ID PERMESI_CLIENT_ID_DEV
+
       # The chart bump is built from permesi-helm's main. Sandbox CI recorded which chart
       # revision these images were qualified with; refuse to release until main has it.
       - name: Check the qualified chart revision is on permesi-helm main
@@ -275,6 +284,7 @@ jobs:
         shell: bash
         env:
           PERMESI_CLIENT_ID: ${{ vars.PERMESI_CLIENT_ID }}
+          PERMESI_CLIENT_ID_DEV: ${{ vars.PERMESI_CLIENT_ID_DEV }}
           PERMESI_API_BASE_URL: ${{ vars.PERMESI_API_BASE_URL }}
           PERMESI_TOKEN_BASE_URL: ${{ vars.PERMESI_TOKEN_BASE_URL }}
           PERMESI_OPAQUE_SERVER_ID: ${{ vars.PERMESI_OPAQUE_SERVER_ID }}
@@ -284,7 +294,7 @@ jobs:
           api_base="${PERMESI_API_BASE_URL:-https://auth.${domain}}"
           token_base="${PERMESI_TOKEN_BASE_URL:-https://genesis.${domain}}"
           opaque_id="${PERMESI_OPAQUE_SERVER_ID:-auth.${domain}}"
-          client_id="${PERMESI_CLIENT_ID:-00000000-0000-0000-0000-000000000000}"
+          client_id="$(bash scripts/frontend-client-id PERMESI_CLIENT_ID PERMESI_CLIENT_ID_DEV)"
           {
             echo "PERMESI_API_BASE_URL=${api_base}"
             echo "PERMESI_TOKEN_BASE_URL=${token_base}"

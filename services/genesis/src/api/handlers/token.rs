@@ -14,8 +14,14 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use service_utils::database::safe_error_summary;
 use sqlx::{PgPool, Row, postgres::PgDatabaseError};
-use std::{future::Future, net::IpAddr, pin::Pin, sync::Arc};
-use tracing::{Instrument, debug, error, info_span, instrument};
+use std::{
+    future::Future,
+    net::IpAddr,
+    pin::Pin,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+use tracing::{Instrument, debug, error, info_span, instrument, warn};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -117,8 +123,7 @@ pub async fn token(
     // get client id from the payload
     let client_id = fetch_client_id(&pool, &shutdown, client_uuid).await?;
     let client_id = client_id.ok_or_else(|| {
-        debug!("Unknown client UUID: {}", client_uuid);
-        (StatusCode::BAD_REQUEST, "Invalid Client ID".to_string())
+        refuse_unknown_client(&UNKNOWN_CLIENT_WARNINGS, client_uuid, metadata.ip_address)
     })?;
 
     debug!("Client ID: {}", client_id);
@@ -128,6 +133,65 @@ pub async fn token(
     let mut response_headers = HeaderMap::new();
     response_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok((StatusCode::OK, response_headers, Json(token)))
+}
+
+/// Anyone can send unknown IDs, so they must not be able to fill the log.
+static UNKNOWN_CLIENT_WARNINGS: WarningLimit = WarningLimit::new(10, Duration::from_secs(60));
+
+/// Allows a number of warnings per window and counts the ones it held back.
+struct WarningLimit {
+    allowed: u32,
+    window: Duration,
+    state: Mutex<WarningWindow>,
+}
+
+struct WarningWindow {
+    started: Option<Instant>,
+    seen: u32,
+}
+
+impl WarningLimit {
+    const fn new(allowed: u32, window: Duration) -> Self {
+        Self {
+            allowed,
+            window,
+            state: Mutex::new(WarningWindow {
+                started: None,
+                seen: 0,
+            }),
+        }
+    }
+
+    /// Returns how many warnings the previous window held back if this one may be logged.
+    fn admit(&self, now: Instant) -> Option<u32> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let current = state
+            .started
+            .is_some_and(|started| now.saturating_duration_since(started) < self.window);
+        let held_back = if current {
+            0
+        } else {
+            state.started = Some(now);
+            std::mem::take(&mut state.seen).saturating_sub(self.allowed)
+        };
+        state.seen = state.seen.saturating_add(1);
+        (state.seen <= self.allowed).then_some(held_back)
+    }
+}
+
+/// Refuses an ID that is not registered, or is reserved. A console built for another environment
+/// ends here on every sign-in, so operators get to see it. Only the parsed ID and the client
+/// address are logged, never the text the caller sent.
+fn refuse_unknown_client(
+    limit: &WarningLimit,
+    client_uuid: Uuid,
+    client_address: Option<IpAddr>,
+) -> (StatusCode, String) {
+    if let Some(held_back) = limit.admit(Instant::now()) {
+        let client_address = client_address.map(tracing::field::display);
+        warn!(client_id = %client_uuid, client_address, held_back, "Unknown client ID refused");
+    }
+    (StatusCode::BAD_REQUEST, "Invalid Client ID".to_string())
 }
 
 fn parse_client_args(
@@ -341,7 +405,6 @@ mod tests {
     use axum::http::HeaderValue;
     use axum::http::Uri;
     use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-    use std::time::Duration;
 
     #[test]
     fn token_serializes_without_expires() -> Result<(), serde_json::Error> {
@@ -351,6 +414,75 @@ mod tests {
         let value = serde_json::to_value(token)?;
         assert_eq!(value, serde_json::json!({ "token": "test-token" }));
         Ok(())
+    }
+
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if let Ok(mut buffer) = self.0.lock() {
+                buffer.extend_from_slice(bytes);
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn unknown_client_is_warned_about_a_limited_number_of_times() -> Result<()> {
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish();
+        let limit = WarningLimit::new(3, Duration::from_secs(60));
+        let (unknown, address) = (Uuid::new_v4(), IpAddr::from([203, 0, 113, 10]));
+        tracing::subscriber::with_default(subscriber, || {
+            for _ in 0..50 {
+                let refused = refuse_unknown_client(&limit, unknown, Some(address));
+                assert_eq!(
+                    refused,
+                    (StatusCode::BAD_REQUEST, "Invalid Client ID".to_owned())
+                );
+            }
+        });
+        let bytes = captured
+            .0
+            .lock()
+            .map_or_else(|_| Vec::new(), |buffer| buffer.clone());
+        let lines = String::from_utf8(bytes)?;
+        assert_eq!(lines.lines().count(), 3, "{lines}");
+        for line in lines.lines() {
+            let entry: serde_json::Value = serde_json::from_str(line)?;
+            assert_eq!(entry.get("level"), Some(&serde_json::json!("WARN")));
+            assert_eq!(
+                entry.get("fields"),
+                Some(&serde_json::json!({
+                    "message": "Unknown client ID refused",
+                    "client_id": unknown.to_string(),
+                    "client_address": address.to_string(),
+                    "held_back": 0,
+                }))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn warning_limit_reports_what_it_held_back_in_the_next_window() {
+        let limit = WarningLimit::new(2, Duration::from_secs(60));
+        let start = Instant::now();
+        let admitted: Vec<_> = (0..5).map(|_| limit.admit(start)).collect();
+        assert_eq!(admitted, [Some(0), Some(0), None, None, None]);
+        assert_eq!(limit.admit(start + Duration::from_secs(59)), None);
+        assert_eq!(limit.admit(start + Duration::from_secs(60)), Some(4));
+        assert_eq!(limit.admit(start + Duration::from_secs(61)), Some(0));
     }
 
     #[test]
