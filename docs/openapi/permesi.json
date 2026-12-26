@@ -4731,6 +4731,7 @@
           "public-identity"
         ],
         "summary": "Uploads or replaces the authenticated user's avatar image (PNG, cropped and resized into 4 variants).",
+        "description": "The image is read only after the session, storage and account checks, so an anonymous\ncaller cannot make the server buffer it.",
         "operationId": "upload_my_avatar",
         "requestBody": {
           "content": {

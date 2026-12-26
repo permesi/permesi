@@ -36,7 +36,7 @@ use crate::{
 use axum::{
     Json,
     body::Bytes,
-    extract::{Query, State},
+    extract::{FromRequest, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header::CACHE_CONTROL},
     response::{IntoResponse, Response},
 };
@@ -432,13 +432,15 @@ pub async fn check_username_available(
     ),
     tag = "public-identity"
 )]
+///
+/// The image is read only after the session, storage and account checks, so an anonymous
+/// caller cannot make the server buffer it.
 pub async fn upload_my_avatar(
-    headers: HeaderMap,
     pool: State<PgPool>,
     config: State<Arc<PublicIdentityConfig>>,
-    body: Bytes,
+    request: Request,
 ) -> impl IntoResponse {
-    let principal = match require_auth(&headers, &pool).await {
+    let principal = match require_auth(request.headers(), &pool).await {
         Ok(principal) => principal,
         Err(status) => return status.into_response(),
     };
@@ -460,7 +462,7 @@ pub async fn upload_my_avatar(
         return refusal;
     }
 
-    let processed = match decode_uploaded_avatar(body, config.avatar_max_upload_bytes).await {
+    let processed = match decode_uploaded_avatar(request, config.avatar_max_upload_bytes).await {
         Ok(avatar) => avatar,
         Err(response) => return response,
     };
@@ -569,9 +571,12 @@ async fn refuse_stopped_upload(pool: &PgPool, user_id: Uuid) -> Option<Response>
 }
 
 async fn decode_uploaded_avatar(
-    body: Bytes,
+    request: Request,
     max_bytes: usize,
 ) -> Result<crate::public_identity::avatar::ProcessedAvatar, Response> {
+    let body = Bytes::from_request(request, &())
+        .await
+        .map_err(IntoResponse::into_response)?;
     if body.len() > max_bytes {
         return Err((
             StatusCode::PAYLOAD_TOO_LARGE,

@@ -24,6 +24,24 @@ with sealed state. One subject cannot occupy an entire flow; existing shared IP/
 account request limits also apply. Shared NATs may need a higher explicit budget.
 Bounded admission does not guarantee availability under distributed abuse.
 
+## Reading request bodies
+
+A work slot stands for database or signing work, so a request gets one only after its whole
+body has arrived. The body of a `POST`, `PUT` or `PATCH` must arrive within
+`--header-read-timeout-seconds` (default 10) or the answer is `408`; more than 256 KiB is
+`413`. One process reads at most 128 bodies at a time and at most 16 for one client address;
+beyond that the answer is `429` with `Retry-After`. Requests without a body do not wait here.
+Avatar uploads are larger and have their own work slots: the session is checked first, and
+only then is the image read.
+
+The client address is the verified one described below. Behind a proxy that is not listed as
+trusted, all clients share the proxy's address and therefore its 16 places. On a Unix socket
+without a trusted address header only the total applies.
+
+This does not replace connection limits. An attacker with many addresses can still occupy all
+128 places for 10 seconds at a time, so the proxy or load balancer in front has to limit
+connections and slow requests as well.
+
 ## Transport trust
 
 TCP listeners supply their real peer address. The router removes incoming

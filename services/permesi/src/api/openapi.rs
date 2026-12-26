@@ -27,7 +27,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
 /// Largest request body a route reads unless it sets its own limit. The biggest ordinary
 /// request is a full redirect allow-list (100 entries of 2,048 bytes); Axum's own default of 2 MiB would let every small
 /// JSON endpoint, signup and login included, buffer and parse that much per request.
-const MAX_JSON_BODY_BYTES: usize = 256 * 1024;
+pub(super) const MAX_JSON_BODY_BYTES: usize = 256 * 1024;
 
 /// Build the router that also drives the `OpenAPI` document.
 ///

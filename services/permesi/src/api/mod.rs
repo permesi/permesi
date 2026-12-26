@@ -53,6 +53,7 @@ pub(crate) mod email_metrics;
 pub(crate) mod handlers;
 // OpenAPI router wiring and route registration live in openapi.rs.
 mod avatar_host;
+mod ingress;
 mod openapi;
 mod state;
 pub mod tenant;
@@ -456,14 +457,23 @@ fn serve_routes(
     cors: Option<CorsLayer>,
 ) -> Router {
     // The request deadline sits inside the envelope, so its `503` is a JSON error too.
-    let bounded = http
-        .bound_requests(routes.route_layer(axum::middleware::from_fn_with_state(
+    // Bodies are complete before a work slot is taken; the later route layer runs first.
+    let readers = std::sync::Arc::new(ingress::BodyReaders::new(
+        openapi::MAX_JSON_BODY_BYTES,
+        http.header_read_timeout(),
+    ));
+    let routes = routes
+        .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             limit_public_work,
-        )))
-        .layer(axum::middleware::from_fn(
-            handlers::token::deadline_response,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            readers,
+            ingress::read_body_first,
         ));
+    let bounded = http.bound_requests(routes).layer(axum::middleware::from_fn(
+        handlers::token::deadline_response,
+    ));
     let mut routes = with_response_policy(bounded);
     // Error responses get the JSON envelope inside CORS, so browsers can read them.
     if let Some(cors) = cors {

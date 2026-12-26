@@ -61,6 +61,7 @@ hyper = "1"
 hyper-util = "0.1"
 hyperlocal = "0.9"
 http = "1"
+http-body = "1"
 http-body-util = "0.1"
 bytes = "1"
 sqlx = { version = "0.9", default-features = false, features = [
