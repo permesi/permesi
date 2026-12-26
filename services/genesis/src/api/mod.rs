@@ -116,7 +116,6 @@ pub async fn new(
     let app = build_router(
         AppState {
             public_budget: Arc::new(service_utils::work_limit::Budget::new(public_limits)),
-            mint_share: Arc::new(service_utils::work_limit::ClientShare::new(public_limits)),
             key_budget: Arc::new(service_utils::work_limit::Budget::new(public_limits)),
             observation,
             admission,
@@ -184,14 +183,9 @@ async fn limit_public_work(
         "/paserk.json" => &state.key_budget,
         _ => return next.run(request).await,
     };
-    let permit = if path == "/token" {
-        let peer = peer::Peer::of(request.extensions());
-        let client = state.metadata.client_address(peer, request.headers());
-        state.mint_share.enter(client, budget)
-    } else {
-        budget.enter()
-    };
-    let Some(_permit) = permit else {
+    let peer = peer::Peer::of(request.extensions());
+    let client = state.metadata.client_address(peer, request.headers());
+    let Some(_permit) = budget.enter_for(client) else {
         tracing::debug!(route = path, "public work rejected");
         return (
             [("Cache-Control", "no-store"), ("Retry-After", "1")],
@@ -564,6 +558,65 @@ mod tests {
             "expected socket file to be removed on shutdown"
         );
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    /// Neither minting nor key delivery can be used up from one address, and a forwarded
+    /// address from a peer that is no trusted proxy brings no fresh share.
+    #[tokio::test]
+    async fn served_router_keeps_both_routes_for_other_clients_during_a_flood() -> Result<()> {
+        use service_utils::work_limit::{Budget, Limits};
+        use std::{net::SocketAddr, sync::Arc};
+        let budget = || Ok::<_, anyhow::Error>(Arc::new(Budget::new(Limits::new(16, 16, 16)?)));
+        let (shutdown, _signals) = mpsc::unbounded_channel();
+        let state = super::AppState {
+            public_budget: budget()?,
+            key_budget: budget()?,
+            observation: service_utils::health::Observation::default(),
+            admission: Arc::new(super::admission::tests::test_signer()?),
+            metadata: Arc::new(super::peer::RequestMetadataPolicy::new(
+                "x-forwarded-for",
+                "x-country",
+                Vec::new(),
+                false,
+            )?),
+            shutdown,
+            pool: sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://localhost/genesis")?,
+        };
+        let http = service_utils::http_limits::HttpLimits::new(
+            Duration::from_mins(1),
+            Duration::from_secs(10),
+            DRAIN,
+        )?;
+        let app =
+            super::build_router(state, http).into_make_service_with_connect_info::<SocketAddr>();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let client = |address: [u8; 4]| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .local_address(std::net::IpAddr::from(address))
+                .build()
+        };
+        let (flood, other) = (client([127, 0, 0, 1])?, client([127, 0, 0, 2])?);
+        // Without a client ID, minting stops before the database; both count all the same.
+        for path in ["/token", "/paserk.json"] {
+            let mut refused = 0;
+            for claimed in 0..40 {
+                let response = flood
+                    .get(format!("{base}{path}"))
+                    .header("x-forwarded-for", format!("198.51.100.{claimed}"))
+                    .send()
+                    .await?;
+                refused += usize::from(response.status() == 429);
+            }
+            assert!(refused > 20, "{path}: only {refused} of 40 refused");
+            let response = other.get(format!("{base}{path}")).send().await?;
+            assert_ne!(response.status(), 429, "{path}: one client used it up");
+        }
+        server.abort();
         Ok(())
     }
 }

@@ -365,13 +365,13 @@ fn build_paserk_snapshot(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
     use std::collections::BTreeMap;
 
-    fn test_signer() -> Result<AdmissionSigner> {
+    pub(crate) fn test_signer() -> Result<AdmissionSigner> {
         let target = crate::openbao::OpenBaoTarget::parse("http://openbao.test")?;
         let openbao_transport =
             crate::openbao::OpenBaoTransport::from_target("test-agent", target)?;

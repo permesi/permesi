@@ -16,6 +16,24 @@ pub(super) fn normalize_email(email: &str) -> String {
     email.trim().to_lowercase()
 }
 
+/// The mailbox a normalized address delivers to, as far as its spelling tells: without a `+tag`,
+/// and without the dots that Gmail ignores. Only budgets use it, so spelling an address
+/// differently buys no extra mail. Accounts and login identifiers keep the exact address.
+pub(super) fn mailbox(email_normalized: &str) -> String {
+    let Some((local, domain)) = email_normalized.rsplit_once('@') else {
+        return email_normalized.to_owned();
+    };
+    let base = match local.split_once('+') {
+        Some((base, _)) if !base.is_empty() => base,
+        _ => local,
+    };
+    if matches!(domain, "gmail.com" | "googlemail.com") {
+        format!("{}@gmail.com", base.replace('.', ""))
+    } else {
+        format!("{base}@{domain}")
+    }
+}
+
 /// Longest accepted address, equal to the check on `users.email`.
 const MAX_EMAIL_CHARS: usize = 255;
 
@@ -281,5 +299,20 @@ mod tests {
         headers.insert("x-real-ip", HeaderValue::from_static("2001:db8::1"));
 
         assert_eq!(extract_client_ip(&headers), None);
+    }
+
+    #[test]
+    fn mailbox_ignores_spelling_that_reaches_the_same_inbox() {
+        for (address, expected) in [
+            ("alice+shop@example.com", "alice@example.com"),
+            ("alice+a+b@example.com", "alice@example.com"),
+            ("a.li.ce+x@gmail.com", "alice@gmail.com"),
+            ("alice@googlemail.com", "alice@gmail.com"),
+            ("a.lice@example.com", "a.lice@example.com"),
+            ("+tag@example.com", "+tag@example.com"),
+            ("no-at-sign", "no-at-sign"),
+        ] {
+            assert_eq!(super::mailbox(address), expected);
+        }
     }
 }

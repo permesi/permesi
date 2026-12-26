@@ -125,8 +125,73 @@ fn local_capture_requires_a_literal_loopback_exact_sandbox_and_explicit_opt_in()
     }
     for host in ["127.0.0.1", "::1"] {
         let cfg = parse(host, "true", "example.test");
-        assert!(cfg.is_ok_and(|c| c.permits_recipient("a@example.test")
-            && !c.permits_recipient("a@sub.example.test")
-            && !c.permits_recipient("a@permesi.dev")));
+        assert!(cfg.is_ok_and(|c| {
+            c.permits_recipient(payload::Purpose::PasswordReset, "a@example.test")
+                && !c.permits_recipient(payload::Purpose::PasswordReset, "a@sub.example.test")
+                && !c.permits_recipient(payload::Purpose::PasswordReset, "a@permesi.dev")
+        }));
     }
+}
+
+/// Mail queued while registration was open does not leave after it was closed or restricted,
+/// because the link in it could not be used; a password reset is no registration.
+#[tokio::test]
+async fn queued_confirmation_follows_the_registration_policy_of_the_worker() -> Result<()> {
+    let (_db, pool) = database().await?;
+    let worker = |policy: &[&str]| -> Result<DeliveryConfig> {
+        let mut args = vec![
+            "test",
+            "--smtp-host",
+            "127.0.0.1",
+            "--smtp-port",
+            "1",
+            "--smtp-from",
+            "sender@permesi.test",
+            "--smtp-tls",
+            "none",
+            "--smtp-allow-local-plaintext",
+            "true",
+            "--signup-development-domain",
+            "example.test,permesi.test",
+        ];
+        args.extend(policy);
+        let matches = crate::cli::commands::with_registration_args(clap::Command::new("test"))
+            .mut_args(|a| a.env(None::<&str>))
+            .try_get_matches_from(args)?;
+        DeliveryConfig::from_matches(&matches)
+    };
+    let restricted = |domain| {
+        [
+            "--signup-mode",
+            "restricted",
+            "--signup-allowed-domain",
+            domain,
+        ]
+    };
+    for (policy, expected) in [
+        (
+            &["--signup-mode", "closed"][..],
+            storage::Preflight::RetiredCancelled,
+        ),
+        (
+            &restricted("permesi.test"),
+            storage::Preflight::RetiredCancelled,
+        ),
+        (&restricted("example.test"), storage::Preflight::Ready),
+        (&[], storage::Preflight::Ready),
+    ] {
+        enqueue(&pool).await?;
+        let worker = worker(policy)?;
+        let claim = storage::claim(&pool, &worker).await?.context("claim")?;
+        assert_eq!(
+            storage::preflight(&pool, &worker, &claim).await?,
+            expected,
+            "{policy:?}"
+        );
+        assert!(worker.permits_recipient(payload::Purpose::PasswordReset, "a@example.test"));
+        sqlx::raw_sql("DELETE FROM email_outbox; DELETE FROM users")
+            .execute(&pool)
+            .await?;
+    }
+    Ok(())
 }

@@ -22,7 +22,9 @@ use crate::api::handlers::{
             OpaqueSignupFinishRequest, OpaqueSignupFinishResponse, OpaqueSignupStartRequest,
             OpaqueSignupStartResponse,
         },
-        utils::{Client, decode_base64_field, extract_client_ip, normalize_email, valid_email},
+        utils::{
+            Client, decode_base64_field, extract_client_ip, mailbox, normalize_email, valid_email,
+        },
         zero_token::{require_zero_token, zero_token_error_response},
     },
 };
@@ -98,7 +100,7 @@ pub async fn opaque_signup_start(
     }
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_email(&email, RateLimitAction::Signup)
+        .check_email(&mailbox(&email), RateLimitAction::Signup)
         .await
         .denial_status()
     {
@@ -181,9 +183,8 @@ pub async fn opaque_signup_finish(
     admission: State<Arc<AdmissionVerifier>>,
     payload: Option<Json<OpaqueSignupFinishRequest>>,
 ) -> impl IntoResponse {
-    let request: OpaqueSignupFinishRequest = match payload {
-        Some(Json(payload)) => payload,
-        None => return (StatusCode::BAD_REQUEST, "Missing payload".to_string()).into_response(),
+    let Some(Json(request)) = payload else {
+        return (StatusCode::BAD_REQUEST, "Missing payload".to_string()).into_response();
     };
 
     let email = normalize_email(&request.email);
@@ -216,31 +217,30 @@ pub async fn opaque_signup_finish(
     }
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_email(&email, RateLimitAction::Signup)
+        .check_email(&mailbox(&email), RateLimitAction::Signup)
         .await
         .denial_status()
     {
         return (status, "Rate limited".to_string()).into_response();
     }
 
-    // Decode the OPAQUE registration record before storing the password file.
-    let record_bytes = match decode_base64_field(&request.registration_record) {
-        Ok(bytes) => bytes,
-        Err(err) => return (StatusCode::BAD_REQUEST, err).into_response(),
+    let opaque_record = match password_file(&request.registration_record) {
+        Ok(record) => record,
+        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
     };
 
-    let Ok(registration_upload) = RegistrationUpload::<OpaqueSuite>::deserialize(&record_bytes)
-    else {
-        return (
-            StatusCode::BAD_REQUEST,
-            "Invalid registration record".to_string(),
+    if let Some(status) = auth_state
+        .rate_limiter()
+        .admit_signup_mail(
+            client_ip.as_deref(),
+            &mailbox(&email),
+            auth_state.config().registration().mail_quota,
         )
-            .into_response();
-    };
-
-    // The password file is derived server-side; the raw password never leaves the client.
-    let password_file = ServerRegistration::finish(registration_upload);
-    let opaque_record = password_file.serialize().to_vec();
+        .await
+        .denial_status()
+    {
+        return (status, "Rate limited".to_string()).into_response();
+    }
 
     // This inserts the user, stores the registration record, and queues a
     // verification token (stored hashed, emailed as a link).
@@ -253,15 +253,13 @@ pub async fn opaque_signup_finish(
     let message = "If the account can be created, you'll receive a verification email.".to_string();
     match outcome {
         Ok(outcome @ (SignupOutcome::Pending(_) | SignupOutcome::Conflict)) => {
-            let binding = match outcome {
-                SignupOutcome::Pending(user_id) => auth_state
-                    .opaque()
-                    .signup_binding(user_id, &opaque_record)
-                    .ok(),
-                _ => signup_binding::decoy().ok(),
-            };
-            let cookie = binding
-                .and_then(|binding| signup_binding::cookie(auth_state.config(), &binding).ok());
+            let opaque = auth_state.opaque();
+            let cookie = match outcome {
+                SignupOutcome::Pending(user_id) => opaque.signup_binding(user_id, &opaque_record),
+                _ => opaque.signup_decoy(&email, &opaque_record),
+            }
+            .ok()
+            .and_then(|binding| signup_binding::cookie(auth_state.config(), &binding).ok());
             let Some(cookie) = cookie else {
                 error!("Signup binding unavailable");
                 return (
@@ -295,6 +293,15 @@ pub async fn opaque_signup_finish(
                 .into_response()
         }
     }
+}
+
+/// Derives the stored password file from an uploaded registration record. The raw password
+/// never leaves the client; an unreadable record is the client's error.
+fn password_file(registration_record: &str) -> Result<Vec<u8>, String> {
+    let record = decode_base64_field(registration_record)?;
+    let upload = RegistrationUpload::<OpaqueSuite>::deserialize(&record)
+        .map_err(|_| "Invalid registration record".to_string())?;
+    Ok(ServerRegistration::finish(upload).serialize().to_vec())
 }
 
 #[cfg(test)]

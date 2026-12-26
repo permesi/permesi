@@ -4490,6 +4490,16 @@
               }
             }
           },
+          "403": {
+            "description": "Registration not available",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Live link opened outside the browser that signed up",
             "content": {

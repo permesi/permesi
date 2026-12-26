@@ -11,12 +11,13 @@
 //! who attempted to log in. The key is identical on every replica, so counters
 //! stay shared, and it never leaves process memory.
 
-use super::known_browser::Budget;
+use super::{known_browser::Budget, registration::MailQuota};
 use axum::http::StatusCode;
 use hmac::{Hmac, KeyInit, Mac};
+use service_utils::work_limit::{client_network, client_site};
 use sha2::Sha256;
 use sqlx::PgPool;
-use std::fmt;
+use std::{fmt, net::IpAddr};
 use tracing::error;
 
 #[derive(Clone, Copy, Debug)]
@@ -260,6 +261,33 @@ impl RateLimiter {
         Err(StatusCode::TOO_MANY_REQUESTS)
     }
 
+    /// Count one verification mail against the day's quota of the client's network and of the
+    /// mailbox. Without it a few networks could fill the outbox and stop everybody's signup, or
+    /// bury one mailbox. It is charged before the account is looked up, so the answer says
+    /// nothing about the address. An IPv6 client counts by its `/48`: over a day, somebody who
+    /// has one could otherwise use every `/64` in it.
+    pub(super) async fn admit_signup_mail(
+        &self,
+        client: Option<&str>,
+        mailbox: &str,
+        quota: MailQuota,
+    ) -> RateLimitDecision {
+        let network = format!("signup-mail:{}", subject(client, client_site));
+        let mailbox = format!("signup-mail:{mailbox}");
+        let daily = self.configured(RateLimitConfig::new(86_400, quota.network, quota.mailbox));
+        match daily
+            .check("ip", &network, RateLimitAction::Signup, |config| {
+                config.ip_attempts
+            })
+            .await
+        {
+            RateLimitDecision::Allowed => {
+                daily.check_email(&mailbox, RateLimitAction::Signup).await
+            }
+            refused => refused,
+        }
+    }
+
     async fn check(
         &self,
         dimension: &'static str,
@@ -326,11 +354,13 @@ impl RateLimiter {
 
 /// The name a client address is counted under, alone or as part of a longer subject.
 pub(crate) fn client_subject(ip: Option<&str>) -> String {
+    subject(ip, client_network)
+}
+
+fn subject(ip: Option<&str>, group: fn(IpAddr) -> IpAddr) -> String {
     let ip = ip.unwrap_or("unknown");
-    ip.parse().map_or_else(
-        |_| ip.to_owned(),
-        |address| service_utils::work_limit::client_network(address).to_string(),
-    )
+    ip.parse()
+        .map_or_else(|_| ip.to_owned(), |address| group(address).to_string())
 }
 
 const fn decision_for_attempts(attempts: i64, limit: i64) -> RateLimitDecision {

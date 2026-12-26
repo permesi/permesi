@@ -27,7 +27,9 @@ use super::storage::{
     lookup_email_by_token_hash,
 };
 use super::types::{ResendVerificationRequest, VerifyEmailRequest};
-use super::utils::{extract_client_ip, hash_verification_token, normalize_email, valid_email};
+use super::utils::{
+    extract_client_ip, hash_verification_token, mailbox, normalize_email, valid_email,
+};
 use super::zero_token::{require_zero_token, zero_token_error_response};
 
 /// Verify the email link by consuming the hashed token and activating the user.
@@ -43,6 +45,7 @@ use super::zero_token::{require_zero_token, zero_token_error_response};
     responses(
         (status = 204, description = "Email verified"),
         (status = 400, description = "Invalid/expired token", body = String),
+        (status = 403, description = "Registration not available", body = String),
         (status = 409, description = "Live link opened outside the browser that signed up", body = String),
         (status = 429, description = "Rate limited", body = String),
         (status = 503, description = "Verification storage unavailable", body = String)
@@ -88,10 +91,11 @@ pub async fn verify_email(
     let result =
         super::registration::bounded(auth_state.config().registration().timeout_ms, async {
             // Rate-limit before checking out a transaction: one-connection pools must progress.
-            if let Some(email) = lookup_email_by_token_hash(&pool, &token_hash).await?
+            let email = lookup_email_by_token_hash(&pool, &token_hash).await?;
+            if let Some(email) = &email
                 && let Some(status) = auth_state
                     .rate_limiter()
-                    .check_email(&email, RateLimitAction::VerifyEmail)
+                    .check_email(email, RateLimitAction::VerifyEmail)
                     .await
                     .denial_status()
             {
@@ -113,6 +117,12 @@ pub async fn verify_email(
                 // Not an error state to persist: the link stays usable in the right browser.
                 VerificationOutcome::UnboundBrowser => return Ok(StatusCode::CONFLICT),
             };
+            // Closing or restricting registration also covers accounts still waiting for
+            // confirmation. Only the holder of a live link in the right browser learns it, and
+            // without the commit the link works again after reopening.
+            if !email.is_some_and(|email| auth_state.config().registration().permits(&email)) {
+                return Ok(StatusCode::FORBIDDEN);
+            }
             tx.commit().await?;
             auth_state
                 .config()
@@ -131,6 +141,9 @@ pub async fn verify_email(
             signup_binding::UNBOUND_BROWSER_MESSAGE,
         )
             .into_response(),
+        Ok(StatusCode::FORBIDDEN) => {
+            (StatusCode::FORBIDDEN, "Registration not available").into_response()
+        }
         Ok(status) => (status, "Verification unavailable").into_response(),
         Err(_) => {
             error!("Email verification storage unavailable");
@@ -194,7 +207,25 @@ pub async fn resend_verification(
     }
     if let Some(status) = auth_state
         .rate_limiter()
-        .check_email(&email, RateLimitAction::ResendVerification)
+        .check_email(&mailbox(&email), RateLimitAction::ResendVerification)
+        .await
+        .denial_status()
+    {
+        return if status == StatusCode::SERVICE_UNAVAILABLE {
+            status
+        } else {
+            StatusCode::NO_CONTENT
+        }
+        .into_response();
+    }
+
+    if let Some(status) = auth_state
+        .rate_limiter()
+        .admit_signup_mail(
+            client_ip.as_deref(),
+            &mailbox(&email),
+            auth_state.config().registration().mail_quota,
+        )
         .await
         .denial_status()
     {

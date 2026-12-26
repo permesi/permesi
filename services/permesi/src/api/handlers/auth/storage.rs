@@ -103,9 +103,12 @@ pub(super) async fn lookup_login_record(pool: &PgPool, email: &str) -> Result<Op
 ///
 /// A signup for an email whose account is still unverified replaces that account's
 /// registration record, retires its outstanding links and queued mail, and issues a fresh
-/// link. Nobody has proven control of the mailbox yet, so the earlier record carries no
-/// authority, and keeping it would let whoever registered first choose the password the
-/// mailbox owner later activates. An account that left the pending state is never touched.
+/// link. If the last mail already left within the resend cooldown, its link stays live instead
+/// and no new mail is queued; it then activates only in the browser of the latest signup. A
+/// mail still queued is bound to the old record, so it is cancelled and queued anew. Nobody
+/// has proven control of the mailbox yet, so the earlier record carries no authority, and
+/// keeping it would let whoever registered first choose the password the mailbox owner later
+/// activates. An account that left the pending state is never touched.
 pub(super) async fn insert_user_and_verification(
     pool: &PgPool,
     email: &str,
@@ -151,9 +154,11 @@ pub(super) async fn insert_user_and_verification(
                 .instrument(span.clone())
                 .await
                 .context("failed to insert user")?;
-            account = match created {
-                Some(user_id) => Existing::Pending(user_id, 0),
-                None => replace_pending_registration(&mut tx, email, opaque_record).await?,
+            account = if let Some(user_id) = created {
+                Existing::Pending(user_id, 0)
+            } else {
+                let cooldown = config.resend_cooldown_seconds();
+                replace_pending_registration(&mut tx, email, opaque_record, cooldown).await?
             };
             if !matches!(account, Existing::Gone) {
                 break;
@@ -161,6 +166,10 @@ pub(super) async fn insert_user_and_verification(
         }
         let (user_id, cancelled) = match account {
             Existing::Pending(user_id, cancelled) => (user_id, cancelled),
+            Existing::Mailed(user_id) => {
+                tx.commit().await.context("commit repeated signup")?;
+                return Ok(SignupOutcome::Pending(user_id));
+            }
             Existing::Taken => {
                 tx.commit().await.context("commit signup conflict")?;
                 return Ok(SignupOutcome::Conflict);
@@ -191,6 +200,8 @@ enum Existing {
     /// Its registration now belongs to this signup. The count is of queued jobs cancelled, to
     /// be recorded only after commit.
     Pending(Uuid, u64),
+    /// As `Pending`, but a mail that left moments ago still carries a live link.
+    Mailed(Uuid),
     /// Active or disabled, so never touched.
     Taken,
     /// Deleted before it could be locked.
@@ -203,6 +214,7 @@ async fn replace_pending_registration(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     email: &str,
     opaque_record: &[u8],
+    cooldown_seconds: i64,
 ) -> Result<Existing> {
     let row = sqlx::query(
         "SELECT id, status::text AS status FROM users WHERE email=$1 FOR NO KEY UPDATE",
@@ -227,6 +239,22 @@ async fn replace_pending_registration(
     .execute(&mut **tx)
     .await
     .context("failed to replace pending registration record")?;
+    // Only a link that really left counts: one whose mail was refused or cancelled reached nobody.
+    let mailed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM email_verification_tokens t WHERE user_id=$1 AND consumed_at IS NULL
+         AND expires_at>clock_timestamp()
+         AND created_at>clock_timestamp()-$2*INTERVAL '1 second'
+         AND EXISTS(SELECT FROM email_outbox m WHERE m.user_id=t.user_id AND m.purpose='verify_email'
+                    AND m.status='sent' AND m.created_at>=t.created_at))",
+    )
+    .bind(user_id)
+    .bind(cooldown_seconds)
+    .fetch_one(&mut **tx)
+    .await
+    .context("failed to check signup cooldown")?;
+    if mailed {
+        return Ok(Existing::Mailed(user_id));
+    }
     let cancelled = crate::api::email::producer::retire_verification(tx, user_id)
         .await
         .context("failed to retire verification authority")?;
@@ -899,7 +927,8 @@ pub(super) async fn enqueue_resend_verification(
         let mut tx = super::operations::begin(pool, config.registration().timeout_ms)
             .await
             .context("begin resend transaction")?;
-        if config.registration().delivery_domain(email).is_none() {
+        // A pending account is a registration that has not finished, so the signup policy applies.
+        if !config.registration().permits(email) {
             return Ok(ResendOutcome::Noop);
         }
         let slots = crate::api::email::producer::Slots::reserve(

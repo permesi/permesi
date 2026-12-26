@@ -650,6 +650,10 @@ fn opaque_router(
             post(super::verification::verify_email),
         )
         .route(
+            "/v1/auth/resend-verification",
+            post(super::verification::resend_verification),
+        )
+        .route(
             "/v1/auth/opaque/reauth/start",
             post(super::opaque::reauth::opaque_reauth_start),
         )

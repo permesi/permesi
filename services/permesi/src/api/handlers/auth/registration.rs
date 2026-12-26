@@ -21,6 +21,14 @@ pub struct Policy {
     allowed: Vec<String>,
     development: Vec<String>,
     pub(crate) timeout_ms: i64,
+    pub(super) mail_quota: MailQuota,
+}
+
+/// Verification mails per day that one client network may cause and one mailbox may get.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct MailQuota {
+    pub(super) network: i64,
+    pub(super) mailbox: i64,
 }
 
 impl Default for Policy {
@@ -30,6 +38,10 @@ impl Default for Policy {
             allowed: Vec::new(),
             development: Vec::new(),
             timeout_ms: crate::cli::commands::DEFAULT_REGISTRATION_TIMEOUT_MS,
+            mail_quota: MailQuota {
+                network: crate::cli::commands::DEFAULT_SIGNUP_MAILS_PER_NETWORK,
+                mailbox: crate::cli::commands::DEFAULT_SIGNUP_MAILS_PER_MAILBOX,
+            },
         }
     }
 }
@@ -72,15 +84,26 @@ impl Policy {
             (1..=10000).contains(&timeout_ms),
             "invalid registration deadline"
         );
+        let quota = |name| -> Result<i64> {
+            let value = *matches.get_one::<i64>(name).context("missing mail quota")?;
+            ensure!((1..=1_000_000).contains(&value), "invalid mail quota");
+            Ok(value)
+        };
+        let mail_quota = MailQuota {
+            network: quota("signup-mails-per-network-day")?,
+            mailbox: quota("signup-mails-per-mailbox-day")?,
+        };
         Ok(Self {
             mode,
             allowed,
             development,
             timeout_ms,
+            mail_quota,
         })
     }
 
-    /// Authorizes only new registration, never authentication, membership or delegated scopes.
+    /// Authorizes only new registration, including the confirmation of one that is still pending;
+    /// never authentication, membership or delegated scopes.
     pub(crate) fn permits(&self, email: &str) -> bool {
         self.mode != Mode::Closed
             && self
@@ -118,6 +141,15 @@ impl Policy {
                 "test.example".into(),
             ],
             ..Self::default()
+        }
+    }
+
+    /// The same policy after an operator closed registration.
+    #[cfg(test)]
+    pub(crate) fn closed(self) -> Self {
+        Self {
+            mode: Mode::Closed,
+            ..self
         }
     }
 }

@@ -34,6 +34,7 @@ use super::super::{activity, state::OpaqueSuite};
 
 const KEY_LABEL: &[u8] = b"permesi/opaque-exchange/encryption-key/v2";
 const SIGNUP_BINDING_LABEL: &[u8] = b"permesi/signup-binding/mac-key/v1";
+const SIGNUP_DECOY_LABEL: &[u8] = b"permesi/signup-decoy/mac-key/v1";
 const KNOWN_BROWSER_LABEL: &[u8] = b"permesi/known-browser/mac-key/v1";
 const PASSWORD_MARK_LABEL: &[u8] = b"permesi/known-browser/password-mark/v1";
 
@@ -196,6 +197,20 @@ impl OpaqueState {
         let mut mac = self.cookie_mac(SIGNUP_BINDING_LABEL)?;
         mac.update(user.as_bytes());
         mac.update(record);
+        Ok(mac.finalize().into_bytes().into())
+    }
+
+    /// Value shaped like a binding, for a signup that leaves no pending record. Like a binding
+    /// it is the same for the same upload; a random one would tell a visitor who signs up twice
+    /// that the address is taken. Its own key keeps it from ever matching a binding.
+    pub(in crate::api::handlers::auth) fn signup_decoy(
+        &self,
+        email: &str,
+        record: &[u8],
+    ) -> Result<[u8; 32]> {
+        let mut mac = self.cookie_mac(SIGNUP_DECOY_LABEL)?;
+        mac.update(&Sha256::digest(record));
+        mac.update(email.as_bytes());
         Ok(mac.finalize().into_bytes().into())
     }
 

@@ -559,7 +559,8 @@ fn is_protocol_route(path: &str) -> bool {
 }
 
 /// Shed work before invoking handlers, acquiring a database connection or signing.
-/// Route selection uses the router's matched path, independent of caller headers.
+/// Route selection uses the router's matched path, independent of caller headers. One client
+/// network gets only its share of a budget, so a flood from it leaves the others working.
 async fn limit_public_work(
     axum::extract::State(state): axum::extract::State<AppState>,
     request: axum::extract::Request,
@@ -598,7 +599,7 @@ async fn limit_public_work(
         _ if path.starts_with("/{profile}/") => &state.public_identity_budget,
         _ => &state.public_budget,
     };
-    let Some(_permit) = budget.enter() else {
+    let Some(_permit) = budget.enter_for(ingress::client_address(request.headers())) else {
         tracing::debug!(route = path, "public work rejected");
         if matches!(path, "/token" | "/revoke") {
             return handlers::token::limited_response();

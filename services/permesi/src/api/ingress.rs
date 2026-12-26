@@ -22,7 +22,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use http_body::Body as _;
-use service_utils::{api_error::ApiError, work_limit::client_network};
+use service_utils::{api_error::ApiError, work_limit::client_site};
 use std::{
     collections::HashMap,
     net::IpAddr,
@@ -58,6 +58,14 @@ struct Reader<'a> {
     place: Place,
 }
 
+/// The address `verified_peer` established; nothing the caller sent ends up here.
+pub(super) fn client_address(headers: &HeaderMap) -> Option<IpAddr> {
+    headers
+        .get("x-permesi-client-ip")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+}
+
 impl BodyReaders {
     pub(super) fn new(limit: usize, deadline: Duration) -> Self {
         Self {
@@ -68,11 +76,7 @@ impl BodyReaders {
     }
 
     fn admit(&self, protocol: bool, headers: &HeaderMap) -> Option<Reader<'_>> {
-        let client = headers
-            .get("x-permesi-client-ip")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse().ok())
-            .map(client_network);
+        let client = client_address(headers).map(client_site);
         let mut active = self.active.lock().ok()?;
         let place = (protocol, client);
         let own = active.get(&place).copied().unwrap_or_default();

@@ -14,7 +14,7 @@ Permesi is an identity and access management (IAM) and OpenID Connect (OIDC) pro
 - **Responsibilities:** Validates client identifiers, captures edge request metadata (IP, country, user agent), persists minted token IDs (`jti`) in range-partitioned PostgreSQL tables for short-term auditability, and issues short-lived **Admission Tokens** (also referred to as **Zero Tokens** on auth POST routes).
 - **Cryptography:** Signs PASETO `v4.public` (Ed25519) tokens via OpenBao Transit (`transit/genesis/sign/genesis-signing`). Private signing keys never leave OpenBao.
 - **Key publication:** Exposes its public keyset as PASERK at `GET /paserk.json`.
-- **Edge abuse controls:** Genesis applies per-process rate, burst, and in-flight limits. Use network-edge filtering for additional protection. Per-IP and per-client limits and proof-of-work remain on the [Genesis roadmap](../services/genesis/README.md#roadmap).
+- **Edge abuse controls:** Genesis applies per-process rate, burst, and in-flight limits, and one client network gets only an eighth of that rate. Use network-edge filtering for additional protection. Per-client-ID limits and proof-of-work remain on the [Genesis roadmap](../services/genesis/README.md#roadmap).
 
 ### 2. `permesi` (Core IAM & OIDC Authority)
 
@@ -60,7 +60,8 @@ handlers retain their own database, session, client and token checks. Both APIs
 are public entry points. Network placement of Genesis grants no identity authority.
 
 Genesis inserts its receipt before signing. Both services enforce local rate,
-burst and in-flight ceilings before handler work. Permesi reserves an independent
+burst and in-flight ceilings before handler work, and bound each client network to an
+eighth of the rate first. Permesi reserves an independent
 budget for session inspection, logout, OIDC discovery, authorization, token,
 revocation and UserInfo requests. The shared SQL abuse controls still apply.
 Health probes read background observations. A core replica with healthy SQL and

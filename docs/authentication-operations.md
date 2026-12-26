@@ -62,8 +62,8 @@ answer is `408`; more than 256 KiB is `413`. One process reads at most 128 bodie
 and at most 16 for one client, counted separately for the OAuth endpoints and for the rest of
 the API, so a flood on one side leaves the other working; beyond that the answer is `429` with `Retry-After`. `/token`
 and `/revoke` say the same in the OAuth error format. Requests without a body do not wait
-here. A client is one IPv4 address or one IPv6 `/64`, because an IPv6 customer normally owns
-a whole `/64`.
+here. A client is one IPv4 address or one IPv6 `/48` here, because one customer can own that
+many addresses.
 
 Avatar uploads are larger and have their own work slots: the session is checked first, and
 only then is the image read, within 20 seconds. One account may start 10 uploads in 10
@@ -102,6 +102,19 @@ other origins cannot read the `/authorize` pages.
 Admission is checked before an attempt counts against the account it names. A caller without a
 valid admission token therefore cannot use up someone else's sign-in, signup or reset attempts.
 Per-address limits count an IPv6 `/64` as one client; sign-in history keeps the full address.
+
+## Work budgets
+
+Each process admits a fixed number of requests per second, with separate budgets for the public
+API and the OAuth endpoints: 128 per second and a burst of 128 each
+(`--public-requests-per-second`, `--public-burst`, `--protocol-requests-per-second`,
+`--protocol-burst`), with at most 8 in progress. One client, meaning one IPv4 address or one
+IPv6 `/64`, gets an eighth of the rate and a quarter of the burst, and an IPv6 `/48` as a whole
+gets half. What a client is refused with `429` costs the others nothing, so one flooding client
+can't stop everybody's sign-in. Many clients together still can, which is why a public
+deployment also needs rate limiting in front of the service. The client address is the
+[verified one](#transport-trust): behind a proxy that is not listed as trusted, all visitors
+together are one client and get an eighth.
 
 ## Transport trust
 

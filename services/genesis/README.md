@@ -53,7 +53,7 @@ Implemented routes (see `services/genesis/src/api/mod.rs` and `services/genesis/
 | `GET` | `/health` | Returns coarse status and build commit from cached SQL and signing observations |
 | `OPTIONS` | `/health` | Health preflight |
 
-`/token` and `/paserk.json` each have their own budget (`--public-requests-per-second`, `--public-burst`, `--public-max-in-flight`), so minting can't block key delivery. One client, meaning one IPv4 address or one IPv6 `/64`, may use at most a quarter of the minting rate per minute; more gets `429`. Behind a proxy that isn't configured as trusted, all callers share the proxy's address and therefore that quarter. When the cached keys expire, one request refreshes them from OpenBao; if that fails, the previous keys are served for 5 seconds before the next try.
+`/token` and `/paserk.json` each have their own budget (`--public-requests-per-second`, `--public-burst`, `--public-max-in-flight`), so minting can't block key delivery. One client, meaning one IPv4 address or one IPv6 `/64`, may use at most an eighth of the rate, with a burst of a quarter of `--public-burst`; more gets `429` before it touches the shared budget, so a single flooding client can't exhaust it. An IPv6 `/48` as a whole gets at most half. Each process counts on its own. Behind a proxy that isn't configured as trusted, all callers share the proxy's address and therefore that eighth. When the cached keys expire, one request refreshes them from OpenBao; if that fails, the previous keys are served for 5 seconds before the next try.
 
 Every response carries an `x-request-id` header holding a ULID issued by the server for that request. The same ID is recorded on the request's `http.request` trace span, so a failing response can be matched to its log lines. A client-supplied `x-request-id` is never adopted as the correlation ID; it is only logged as `client_request_id`, and only when it is at most 128 visible ASCII characters.
 
@@ -348,7 +348,7 @@ either not implemented yet in this service or need hardening:
 Current production posture expects abuse filtering at the network edge (for example, Cloudflare WAF),
 with service-native controls tracked below.
 
-- Add per-IP and per-`client_id` limits alongside the current per-process request ceilings
+- Add per-`client_id` limits alongside the current per-process and per-network request ceilings
 - Add PoW (proof-of-work) challenge flow for abuse prevention
 - Improve issuance semantics (explicit allow/deny for unknown `client_id`, avoid silent fallbacks)
 - Optional internal-only token introspection/revocation tooling (auth + rate limits)

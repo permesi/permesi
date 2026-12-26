@@ -18,9 +18,16 @@ needed to reproduce the IAM abuse cases.
 `--signup-mode` (`PERMESI_SIGNUP_MODE`) defaults to `public`. `restricted` requires
 one or more `--signup-allowed-domain` values (`PERMESI_SIGNUP_ALLOWED_DOMAINS`,
 comma-separated); matching is exact and does not include subdomains implicitly.
-`closed` denies new registrations while existing accounts retain their login flow.
+`closed` denies new registrations while existing accounts retain their login flow. The
+policy also covers signups that are not confirmed yet: closing or restricting registration
+stops their activation and resends with the same generic answers, and cancels confirmation
+mail that is still queued. Password resets are not affected. A link that was already mailed
+works again if registration reopens before it expires; after a cancelled mail the person has to
+ask for a new one.
 Allow-list settings outside restricted mode fail startup rather than being ignored.
 All replicas must use the same policy.
+When you close or restrict registration, stop or replace every running replica: one that still
+runs with the old policy, or with a version before 0.6.11, can go on sending queued mail.
 
 Reserved/example namespaces are rejected by default, including `example.com`,
 `example.net`, `example.org`, `.example`, `.test`, `.invalid`, `.localhost` and
@@ -54,6 +61,20 @@ requests per IP/action and 10 per account/action per 600 seconds. Signup start a
 finish both count, and signup start also counts as a
 [password attempt](authentication-operations.md#password-attempts-on-one-account). Configure these through `--auth-rate-limit-*`; trusted transport
 handling is described in [authentication operations](authentication-operations.md).
+
+Two daily ceilings bound the mail that signups and resends can cause. One client network may
+cause 500 per day (`--signup-mails-per-network-day`, `PERMESI_SIGNUP_MAILS_PER_NETWORK_DAY`)
+counted by `/48` for IPv6, and one mailbox may get 20 (`--signup-mails-per-mailbox-day`,
+`PERMESI_SIGNUP_MAILS_PER_MAILBOX_DAY`). A day starts with the first request counted. Requests
+count before the account is looked up, whether or not they lead to a mail; otherwise the answer
+would show which addresses are registered. Over a limit, signup answers 429, and a resend answers
+204 as always and sends nothing. For counting only, a mailbox is the
+address without its `+tag` and, at Gmail, without dots, so variants of one address share a
+budget while each can still register. A repeated signup within the resend cooldown keeps the
+link that was already mailed and sends nothing new. Behind a proxy that is not configured as
+[trusted](authentication-operations.md#transport-trust), every visitor counts as one network,
+so configure that before opening registration.
+
 These controls constrain request volume, not the number of distinct people, and do
 not guarantee availability against distributed automation. CAPTCHA integration and
 signup analytics remain separate roadmap items.
@@ -72,7 +93,8 @@ verified accounts; it does not authorize a pending signup. Two rules protect act
 
 A signup for an address whose account is still pending replaces that account's
 registration record, retires its outstanding links and queued verification mail,
-and issues a fresh link. An unverified record carries no authority, so squatting on
+and issues a fresh link. Within the resend cooldown a link that was already mailed stays
+live instead, and activates only in the browser of the latest signup. An unverified record carries no authority, so squatting on
 an address does not block its owner. Accounts that are active or disabled are never
 touched, and the response stays the same generic 201 in every case.
 
@@ -83,8 +105,8 @@ constant time under the user lock. A link opened in any other browser answers 40
 consumes nothing and stays usable in the right one. The cookie activates nothing
 without the mailed link, stops matching as soon as the record is replaced, expires
 with the link and is cleared on activation. An address that cannot be registered
-gets a random cookie of the same shape, so the response does not reveal that the
-address is taken. Nothing is stored for the binding; every replica derives it from
+gets a cookie of the same shape, derived under another key and just as stable when the
+same upload is repeated, so the response does not reveal that the address is taken. Nothing is stored for the binding; every replica derives it from
 the shared OPAQUE seed.
 
 The consequence for users is that the verification link must be opened in the

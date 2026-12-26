@@ -10,8 +10,8 @@
 //!
 //! Flow Overview:
 //! 1) Signup finish stores or replaces the pending record and sets the cookie. An email
-//!    that cannot be registered gets a random decoy of the same shape, so the response
-//!    does not reveal whether the address already has an account.
+//!    that cannot be registered gets a decoy of the same shape, just as stable when the
+//!    same upload is repeated, so the response does not reveal whether the address already has an account.
 //! 2) Verify-email reads the cookie and passes it to the storage check, which compares it
 //!    in constant time under the user lock.
 //! 3) A successful activation clears the cookie.
@@ -73,13 +73,6 @@ pub(super) fn clear_cookie(config: &AuthConfig) -> Result<HeaderValue, InvalidHe
     HeaderValue::from_str(&cookie)
 }
 
-/// Random value shaped like a binding, for signups that leave no pending record.
-pub(super) fn decoy() -> Result<[u8; 32], getrandom::Error> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes)?;
-    Ok(bytes)
-}
-
 /// Reads the binding the browser presents; anything that is not 32 decoded bytes is absent.
 pub(super) fn presented(headers: &HeaderMap) -> Option<Vec<u8>> {
     let header = headers.get(COOKIE)?.to_str().ok()?;
@@ -93,7 +86,7 @@ pub(super) fn presented(headers: &HeaderMap) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{clear_cookie, cookie, decoy, presented};
+    use super::{clear_cookie, cookie, presented};
     use crate::api::handlers::auth::state::AuthConfig;
     use anyhow::Result;
     use axum::http::{HeaderMap, HeaderValue, header::COOKIE};
@@ -131,12 +124,6 @@ mod tests {
             headers.insert(COOKIE, HeaderValue::from_str(value)?);
             assert!(presented(&headers).is_none(), "{value}");
         }
-        Ok(())
-    }
-
-    #[test]
-    fn decoys_differ() -> Result<()> {
-        assert_ne!(decoy()?, decoy()?);
         Ok(())
     }
 }

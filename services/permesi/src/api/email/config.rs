@@ -158,8 +158,19 @@ impl DeliveryConfig {
             domain: self.smtp.from.email.domain().to_owned(),
         }
     }
-    pub(super) fn permits_recipient(&self, address: &str) -> bool {
-        self.policy.delivery_domain(address).is_some()
+    /// Whether mail may still go to this recipient. Confirmation mail also needs registration to
+    /// be open for the address now, not only when it was queued; a password reset does not.
+    pub(super) fn permits_recipient(
+        &self,
+        purpose: super::payload::Purpose,
+        address: &str,
+    ) -> bool {
+        match purpose {
+            super::payload::Purpose::Verification => self.policy.permits(address),
+            super::payload::Purpose::PasswordReset => {
+                self.policy.delivery_domain(address).is_some()
+            }
+        }
     }
     /// Require an explicit transport and bounded deadlines. Only literal loopback in a
     /// restricted sandbox can use plaintext; chain and hostname checks cannot be disabled.

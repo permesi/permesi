@@ -122,7 +122,7 @@ pub(super) async fn preflight(pool: &PgPool, d: &DeliveryConfig, c: &Claim) -> R
       let row=sqlx::query("SELECT EXISTS(SELECT FROM email_live_capability v WHERE v.id=e.id) AS live, deliver_by<=clock_timestamp() OR EXISTS(SELECT FROM email_verification_tokens t WHERE t.id=e.verification_id AND t.expires_at<=clock_timestamp()) OR EXISTS(SELECT FROM password_reset_tokens t WHERE t.id=e.reset_id AND t.expires_at<=clock_timestamp()) AS expired,claim_expires_at>clock_timestamp()+$3*INTERVAL '1 millisecond' AS budget FROM email_outbox e WHERE e.id=$1 AND e.status='pending' AND e.claim_id=$2 AND e.claim_expires_at>clock_timestamp() AND e.purpose=$12 AND COALESCE(e.verification_id,e.reset_id)=$4 AND e.user_id=$5 AND e.user_revision=$6 AND e.to_email::text=$7 AND e.message_id=$8 AND (extract(epoch FROM e.deliver_by)*1000000)::bigint=$9 AND e.key_id=$10 AND e.sealed_payload=$11 FOR UPDATE").bind(c.identity.id).bind(c.lease).bind(budget_ms).bind(c.identity.verifier).bind(c.identity.user).bind(c.identity.revision).bind(&c.identity.recipient).bind(&c.identity.message_id).bind(c.identity.deadline_us).bind(&c.kid).bind(&c.sealed).bind(c.identity.purpose.name()).fetch_optional(&mut *tx).await?;
       let outcome = match row {
           None => Preflight::NotReady,
-          Some(row) if row.try_get::<bool, _>("live")? && d.permits_recipient(&c.identity.recipient) => {
+          Some(row) if row.try_get::<bool, _>("live")? && d.permits_recipient(c.identity.purpose, &c.identity.recipient) => {
               if row.try_get("budget")? { Preflight::Ready } else { Preflight::NotReady }
           }
           Some(row) => {

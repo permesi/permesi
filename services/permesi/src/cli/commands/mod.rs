@@ -8,6 +8,8 @@ pub mod tls;
 
 /// Whole-operation persistence deadline for signup, verification and resend.
 pub(crate) const DEFAULT_REGISTRATION_TIMEOUT_MS: i64 = 1000;
+pub(crate) const DEFAULT_SIGNUP_MAILS_PER_NETWORK: i64 = 500;
+pub(crate) const DEFAULT_SIGNUP_MAILS_PER_MAILBOX: i64 = 20;
 
 /// Configure the explicit reset opt-in and its bounded lifetime and cooldown.
 fn with_password_reset_args(command: Command) -> Command {
@@ -35,6 +37,34 @@ fn with_password_reset_args(command: Command) -> Command {
                 .default_value("60")
                 .value_parser(clap::value_parser!(i64).range(1..=600)),
         )
+}
+
+/// Daily ceilings for the mail that signups and resends may cause.
+fn with_signup_mail_args(mut command: Command) -> Command {
+    for (name, env, default, help) in [
+        (
+            "signup-mails-per-network-day",
+            "PERMESI_SIGNUP_MAILS_PER_NETWORK_DAY",
+            "500",
+            "Signups and resends one client network may cause per day",
+        ),
+        (
+            "signup-mails-per-mailbox-day",
+            "PERMESI_SIGNUP_MAILS_PER_MAILBOX_DAY",
+            "20",
+            "Signups and resends accepted for one mailbox per day",
+        ),
+    ] {
+        command = command.arg(
+            Arg::new(name)
+                .long(name)
+                .env(env)
+                .help(help)
+                .default_value(default)
+                .value_parser(clap::value_parser!(i64).range(1..=1_000_000)),
+        );
+    }
+    command
 }
 
 /// Defines signup admission and explicit outbox/SMTP delivery without runtime environment reads.
@@ -70,7 +100,7 @@ pub(crate) fn with_registration_args(mut command: clap::Command) -> clap::Comman
     ] {
         command = command.arg(Arg::new(name).long(name).env(env).hide_env_values(true));
     }
-    with_password_reset_args(command)
+    with_password_reset_args(with_signup_mail_args(command))
         .arg(email_metrics_arg())
         .arg(
             Arg::new("smtp-allow-local-plaintext")
@@ -409,16 +439,16 @@ fn work_limit_args(mut command: Command) -> Command {
         (
             "public-requests-per-second",
             "PERMESI_PUBLIC_REQUESTS_PER_SECOND",
-            "32",
+            "128",
         ),
-        ("public-burst", "PERMESI_PUBLIC_BURST", "32"),
+        ("public-burst", "PERMESI_PUBLIC_BURST", "128"),
         ("public-max-in-flight", "PERMESI_PUBLIC_MAX_IN_FLIGHT", "8"),
         (
             "protocol-requests-per-second",
             "PERMESI_PROTOCOL_REQUESTS_PER_SECOND",
-            "32",
+            "128",
         ),
-        ("protocol-burst", "PERMESI_PROTOCOL_BURST", "32"),
+        ("protocol-burst", "PERMESI_PROTOCOL_BURST", "128"),
         (
             "protocol-max-in-flight",
             "PERMESI_PROTOCOL_MAX_IN_FLIGHT",

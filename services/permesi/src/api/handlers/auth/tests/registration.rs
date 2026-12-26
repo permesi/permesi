@@ -528,7 +528,14 @@ async fn signup_link_activates_only_the_record_its_browser_registered() -> Resul
     let db = TestDb::new().await?.context("PostgreSQL is required")?;
     let (admission, key, kid) = test_admission_context()?;
     let zero = || issue_zero_token(&key, &kid);
-    let app = opaque_router(auth_state(), admission, db.pool.clone());
+    // Without a cooldown every signup replaces the link; the cooldown has its own test below.
+    let state = Arc::new(AuthState::new(
+        auth_config().with_resend_cooldown_seconds(0),
+        binding_state(),
+        Arc::new(RateLimiter::noop()),
+        MfaConfig::new(),
+    ));
+    let app = opaque_router(state, admission, db.pool.clone());
     let email = "owner@example.com";
     let record = || {
         sqlx::query_as::<_, (Uuid, Vec<u8>, String)>(
@@ -662,5 +669,342 @@ async fn signup_survives_the_deletion_of_the_account_in_its_way() -> Result<()> 
             .fetch_one(&db.pool)
             .await?;
     assert_eq!(record, b"new");
+    Ok(())
+}
+
+/// Router over the real limiter; `closed` is the policy after an operator closed registration.
+fn limited_router(pool: &PgPool, closed: bool) -> Result<(Router, String)> {
+    let policy = super::super::registration::Policy::development();
+    let config = auth_config().with_registration(if closed { policy.closed() } else { policy });
+    let state = Arc::new(AuthState::new(
+        config,
+        binding_state(),
+        Arc::new(RateLimiter::postgres(
+            pool.clone(),
+            RateLimitConfig::new(600, 100, 10),
+            super::super::rate_limit::SubjectKey::derive(&[0; 32])?,
+        )),
+        MfaConfig::new(),
+    ));
+    let (admission, signer, kid) = test_admission_context()?;
+    let zero = issue_zero_token(&signer, &kid)?;
+    Ok((opaque_router(state, admission, pool.clone()), zero))
+}
+
+async fn finish_signup(
+    app: &Router,
+    zero: &str,
+    email: &str,
+    ip: &str,
+) -> Result<axum::response::Response> {
+    let body = json!({"email":email,"registration_record":STANDARD.encode(opaque_test_record()?)});
+    let request = Request::post("/v1/auth/opaque/signup/finish")
+        .header(CONTENT_TYPE, "application/json")
+        .header("x-permesi-client-ip", ip)
+        .header("X-Permesi-Zero-Token", zero)
+        .body(Body::from(body.to_string()))?;
+    Ok(app.clone().oneshot(request).await?)
+}
+
+fn binding_cookie(response: &axum::response::Response) -> Result<String> {
+    response
+        .headers()
+        .get(axum::http::header::SET_COOKIE)
+        .and_then(|value| value.to_str().ok()?.split(';').next())
+        .map(str::to_owned)
+        .context("signup binding")
+}
+
+/// Closing registration also ends the signups that were waiting for confirmation.
+#[tokio::test]
+async fn closed_registration_activates_and_mails_nobody() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let email = "waiting@example.com";
+    let (open, zero) = limited_router(&db.pool, false)?;
+    let signup = finish_signup(&open, &zero, email, "192.0.2.1").await?;
+    assert_eq!(signup.status(), StatusCode::CREATED);
+    let cookie = binding_cookie(&signup)?;
+    let token = crate::api::email::fixtures::captured_token(&db.pool, email).await?;
+
+    let (closed, zero) = limited_router(&db.pool, true)?;
+    let refused = open_verification_link(&closed, &token, &zero, Some(&cookie)).await?;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let elsewhere = open_verification_link(&closed, &token, &zero, None).await?;
+    assert_eq!(elsewhere.status(), StatusCode::CONFLICT);
+    sqlx::query("UPDATE email_verification_tokens SET created_at=created_at-INTERVAL '1 hour'")
+        .execute(&db.pool)
+        .await?;
+    let config =
+        auth_config().with_registration(super::super::registration::Policy::development().closed());
+    let resent = enqueue_resend_verification(&db.pool, email, &config).await?;
+    assert!(matches!(resent, ResendOutcome::Noop));
+    let state: (String, i64) = sqlx::query_as(
+        "SELECT (SELECT status::text FROM users),(SELECT count(*) FROM email_outbox)",
+    )
+    .fetch_one(&db.pool)
+    .await?;
+    assert_eq!(state, ("pending_verification".to_owned(), 1));
+
+    // Reopening gives the same link back to the person who signed up.
+    let (open, zero) = limited_router(&db.pool, false)?;
+    let accepted = open_verification_link(&open, &token, &zero, Some(&cookie)).await?;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+    // A used link is as unknown as an invented one, also while registration is closed.
+    let (closed, zero) = limited_router(&db.pool, true)?;
+    let used = open_verification_link(&closed, &token, &zero, Some(&cookie)).await?;
+    assert_eq!(used.status(), StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+/// Signing up twice with the same upload looks the same whether or not the address is taken.
+#[tokio::test]
+async fn signup_repeated_with_one_upload_hides_a_taken_address() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let (app, zero) = limited_router(&db.pool, false)?;
+    let mut cookies = std::collections::HashSet::new();
+    for (email, status) in [
+        ("active@example.com", Some("active")),
+        ("disabled@example.com", Some("disabled")),
+        ("pending@example.com", Some("pending_verification")),
+        ("new@example.com", None),
+    ] {
+        if let Some(status) = status {
+            sqlx::query(
+                "INSERT INTO users(email,opaque_registration_record,status,email_verified_at)
+                 VALUES($1,'old'::bytea,$2::user_status,now())",
+            )
+            .bind(email)
+            .bind(status)
+            .execute(&db.pool)
+            .await?;
+        }
+        let first = finish_signup(&app, &zero, email, "192.0.2.1").await?;
+        let second = finish_signup(&app, &zero, email, "192.0.2.2").await?;
+        assert_eq!(first.status(), second.status(), "{email}");
+        let first = binding_cookie(&first)?;
+        assert_eq!(first, binding_cookie(&second)?, "{email}");
+        assert!(cookies.insert(first), "{email} shares a cookie");
+    }
+    Ok(())
+}
+
+/// Repeating a signup is no way around the pause between two mails to one address. The link
+/// already sent belongs to the latest signup, in the browser that made it.
+#[tokio::test]
+async fn signup_repeated_for_one_address_sends_one_mail_per_cooldown() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let (app, zero) = limited_router(&db.pool, false)?;
+    let email = "victim@example.com";
+    let mails = || {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT count(*) FILTER (WHERE status='pending'),count(*) FILTER (WHERE status='sent')
+             FROM email_outbox",
+        )
+        .fetch_one(&db.pool)
+    };
+    // While nothing has left, a repeated signup takes the place of the queued mail.
+    run_opaque_signup(&app, email, b"attacker password", &zero, [50; 32]).await?;
+    let first = run_opaque_signup(&app, email, b"attacker password", &zero, [51; 32]).await?;
+    assert_eq!(mails().await?, (1, 0));
+    let token = latest_verification_token(&db.pool, email).await?;
+    run_opaque_signup(&app, email, b"another password", &zero, [52; 32]).await?;
+    let latest = run_opaque_signup(&app, email, b"owner password", &zero, [53; 32]).await?;
+    assert_eq!(mails().await?, (0, 1));
+    let refused = open_verification_link(&app, &token, &zero, Some(&first)).await?;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let accepted = open_verification_link(&app, &token, &zero, Some(&latest)).await?;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+    Ok(())
+}
+
+/// A mail that was cancelled or refused reached nobody, so signing up again sends a new one.
+#[tokio::test]
+async fn signup_repeated_after_an_unsent_mail_queues_another() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let (app, zero) = limited_router(&db.pool, false)?;
+    for (email, outcome) in [
+        ("cancelled@example.com", "cancelled"),
+        ("refused@example.com", "smtp_rejected"),
+    ] {
+        finish_signup(&app, &zero, email, "192.0.2.1").await?;
+        sqlx::query("UPDATE email_outbox SET status='failed',outcome=$2 WHERE to_email=$1")
+            .bind(email)
+            .bind(outcome)
+            .execute(&db.pool)
+            .await?;
+        let again = finish_signup(&app, &zero, email, "192.0.2.1").await?;
+        let token = latest_verification_token(&db.pool, email).await?;
+        let cookie = binding_cookie(&again)?;
+        let accepted = open_verification_link(&app, &token, &zero, Some(&cookie)).await?;
+        assert_eq!(accepted.status(), StatusCode::NO_CONTENT, "{outcome}");
+    }
+    Ok(())
+}
+
+/// Tagged spellings reach the same mailbox, so they share its day, also through resends and
+/// however slowly the requests come.
+#[tokio::test]
+async fn signup_variants_of_one_mailbox_share_a_budget() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let (app, zero) = limited_router(&db.pool, false)?;
+    let pass = async |interval: &str| {
+        // The ten-minute limits and the pause between two mails run out, the day does not.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "UPDATE auth_rate_limits SET expires_at=expires_at-INTERVAL '{interval}';
+             UPDATE email_verification_tokens SET created_at=created_at-INTERVAL '{interval}'"
+        )))
+        .execute(&db.pool)
+        .await
+    };
+    let mails =
+        || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM email_outbox").fetch_one(&db.pool);
+    for n in 0..18 {
+        let ip = format!("192.0.2.{n}");
+        let signup = finish_signup(&app, &zero, &format!("Victim+{n}@example.com"), &ip).await?;
+        assert_eq!(signup.status(), StatusCode::CREATED);
+        pass("15 minutes").await?;
+    }
+    assert_eq!(mails().await?, 18);
+    for n in 0..5 {
+        let request = Request::post("/v1/auth/resend-verification")
+            .header(CONTENT_TYPE, "application/json")
+            .header("x-permesi-client-ip", format!("192.0.2.{}", 100 + n))
+            .header("X-Permesi-Zero-Token", &zero)
+            .body(Body::from(
+                json!({"email":format!("victim+{}@example.com", 17 - n)}).to_string(),
+            ))?;
+        let resend = app.clone().oneshot(request).await?;
+        assert_eq!(resend.status(), StatusCode::NO_CONTENT);
+    }
+    assert_eq!(mails().await?, 20);
+    let signup = finish_signup(&app, &zero, "victim+new@example.com", "192.0.2.150").await?;
+    assert_eq!(signup.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(mails().await?, 20);
+    let other = finish_signup(&app, &zero, "neighbour@example.com", "192.0.2.200").await?;
+    assert_eq!(other.status(), StatusCode::CREATED);
+    Ok(())
+}
+
+/// One network can't fill the day's outbox, whatever addresses it names and however slowly.
+#[tokio::test]
+async fn signup_mail_of_one_network_is_limited_per_day() -> Result<()> {
+    use super::super::rate_limit::{RateLimitDecision, SubjectKey};
+    use super::super::registration::MailQuota;
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let limiter = RateLimiter::postgres(
+        db.pool.clone(),
+        RateLimitConfig::new(600, 100, 10),
+        SubjectKey::derive(&[0; 32])?,
+    );
+    let quota = MailQuota {
+        network: 5,
+        mailbox: 3,
+    };
+    let admit = |ip: &'static str, mailbox: String| {
+        let limiter = &limiter;
+        async move { limiter.admit_signup_mail(Some(ip), &mailbox, quota).await }
+    };
+    for n in 0..5 {
+        let decision = admit("2001:db8::1", format!("new-{n}@example.com")).await;
+        assert_eq!(decision, RateLimitDecision::Allowed);
+        // The ordinary ten-minute window passes; the day's quota must not reset with it.
+        sqlx::query("UPDATE auth_rate_limits SET expires_at=expires_at-INTERVAL '1 hour'")
+            .execute(&db.pool)
+            .await?;
+    }
+    // Neither another address nor another /64 of the same customer brings a fresh quota.
+    for ip in ["2001:db8::ffff", "2001:db8:0:1::1"] {
+        let same_customer = admit(ip, "new-6@example.com".into()).await;
+        assert_eq!(same_customer, RateLimitDecision::Limited);
+    }
+    let other = admit("192.0.2.1", "new-6@example.com".into()).await;
+    assert_eq!(other, RateLimitDecision::Allowed);
+    // One mailbox has its own limit, from whatever network the requests come.
+    for (ip, expected) in [
+        ("192.0.2.2", RateLimitDecision::Allowed),
+        ("192.0.2.3", RateLimitDecision::Allowed),
+        ("192.0.2.4", RateLimitDecision::Limited),
+    ] {
+        assert_eq!(admit(ip, "new-6@example.com".into()).await, expected);
+    }
+    Ok(())
+}
+
+/// Three replicas hit by parallel requests grant one shared limit exactly once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn limits_hold_when_three_replicas_race() -> Result<()> {
+    use super::super::rate_limit::{RateLimitDecision, SubjectKey};
+    use super::super::registration::MailQuota;
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let mut requests = tokio::task::JoinSet::new();
+    for _ in 0..3 {
+        let limiter = Arc::new(RateLimiter::postgres(
+            db.pool.clone(),
+            RateLimitConfig::new(600, 7, 10),
+            SubjectKey::derive(&[0; 32])?,
+        ));
+        for n in 0..30 {
+            let limiter = limiter.clone();
+            let mailbox = format!("racer-{n}@example.com");
+            requests.spawn(async move {
+                let ip = Some("192.0.2.9");
+                let quota = MailQuota {
+                    network: 5,
+                    mailbox: 100,
+                };
+                (
+                    limiter.check_ip(ip, RateLimitAction::Login).await,
+                    limiter.admit_signup_mail(ip, &mailbox, quota).await,
+                )
+            });
+        }
+    }
+    let (mut logins, mut mails) = (0, 0);
+    while let Some(answers) = requests.join_next().await {
+        let (login, mail) = answers?;
+        logins += usize::from(login == RateLimitDecision::Allowed);
+        mails += usize::from(mail == RateLimitDecision::Allowed);
+    }
+    assert_eq!((logins, mails), (7, 5));
+    Ok(())
+}
+
+/// Whatever a visitor sends to signup and verification stays out of every log line and span.
+#[tokio::test]
+async fn signup_and_verification_log_nothing_the_visitor_sent() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let (app, zero) = limited_router(&db.pool, false)?;
+    // The capture repeats its operation, so each round needs its own address.
+    let rounds = std::sync::atomic::AtomicU8::new(0);
+    let links = std::sync::Mutex::new(Vec::new());
+    let visit = async || {
+        let round = rounds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let email = format!("sentinel-address-{round}@example.com");
+        let cookie =
+            run_opaque_signup(&app, &email, b"sentinel-password", &zero, [round; 32]).await?;
+        let link = latest_verification_token(&db.pool, &email).await?;
+        open_verification_link(&app, "sentinel-link", &zero, Some(&cookie)).await?;
+        open_verification_link(&app, &link, "sentinel-admission", Some(&cookie)).await?;
+        let accepted = open_verification_link(&app, &link, &zero, Some(&cookie)).await?;
+        anyhow::ensure!(accepted.status() == StatusCode::NO_CONTENT);
+        finish_signup(&app, &zero, "sentinel not an address", "192.0.2.1").await?;
+        links
+            .lock()
+            .map_err(|_| anyhow::anyhow!("poisoned"))?
+            .push(link);
+        Ok::<_, anyhow::Error>(())
+    };
+    let logs = test_support::logs::capture_until("email job enqueued", || async {
+        let _ = visit().await;
+    })
+    .await?;
+    let mut secrets = links
+        .into_inner()
+        .map_err(|_| anyhow::anyhow!("poisoned"))?;
+    assert!(secrets.len() >= 2, "a round failed before its end");
+    secrets.extend([zero, "sentinel".to_owned()]);
+    for secret in secrets {
+        assert!(!logs.contains(&secret), "a log line contains visitor input");
+    }
     Ok(())
 }

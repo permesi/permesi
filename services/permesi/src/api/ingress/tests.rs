@@ -210,3 +210,51 @@ async fn served_router_counts_body_readers_by_the_real_peer() -> Result<()> {
     assert_ne!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     Ok(())
 }
+
+/// A flood from one client must leave sign-in and every other surface to the rest, whatever
+/// address it claims in its own headers.
+#[tokio::test]
+async fn served_router_keeps_work_for_other_clients_during_a_flood() -> Result<()> {
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/permesi")?;
+    let state = crate::api::AppState::for_tests(pool)?;
+    let app = crate::api::build_router(&state, crate::api::test_http_limits()?)?;
+    let send = |method: &str, path: &str, peer: &str, claimed: usize| {
+        let peer: std::net::SocketAddr = peer.parse()?;
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(
+                "x-permesi-client-ip",
+                format!("198.51.100.{}", claimed % 250),
+            )
+            .header("x-real-ip", format!("198.51.100.{}", claimed % 250))
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))?;
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
+        Ok::<_, anyhow::Error>(app.clone().oneshot(request))
+    };
+    for (method, path) in [
+        ("POST", "/v1/auth/opaque/login/start"),
+        ("GET", "/v1/auth/session"),
+        ("GET", "/v1/orgs"),
+        ("GET", "/alice/profile.json"),
+        ("GET", "/a/00000000-0000-0000-0000-000000000001"),
+        ("PUT", "/v1/me/avatar"),
+    ] {
+        let mut refused = 0;
+        for claimed in 0..400 {
+            let response = send(method, path, "192.0.2.1:4000", claimed)?.await?;
+            refused += usize::from(response.status() == StatusCode::TOO_MANY_REQUESTS);
+        }
+        assert!(refused > 0, "{path}: one client was never limited");
+        let other = send(method, path, "192.0.2.2:4000", 0)?.await?;
+        assert_ne!(
+            other.status(),
+            StatusCode::TOO_MANY_REQUESTS,
+            "{path}: one client used up the work of all"
+        );
+    }
+    Ok(())
+}
