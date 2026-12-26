@@ -953,7 +953,7 @@ class Exec(unittest.TestCase):
 
 STAGE = ROOT / "scripts/stage-email-fixture-tools"
 LOCK = ROOT / "openbao/contrib/opentofu/.terraform.lock.hcl"
-BAO_PIN = "3bc86bbae4adaa1c79bb84670a09d4add3a4a4533d8f7eae95e23127a64a6ff8"
+BAO_PIN = "5c89a3f9548bcde54f33f2c55b7eb378814d100c63a7ce8f332ba9330f9ec04a"
 LOCKED = ("registry.opentofu.org/hashicorp/random/3.9.1/linux_amd64",
           "registry.opentofu.org/hashicorp/vault/5.6.0/linux_amd64")
 FAKE_DOCKER = """#!/usr/bin/env bash
