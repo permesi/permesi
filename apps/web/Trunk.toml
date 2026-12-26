@@ -7,6 +7,11 @@ stage = "pre_build"
 command = "npm"
 command_arguments = ["run", "css:build"]
 
+[[hooks]]
+stage = "post_build"
+command = "node"
+command_arguments = ["csp.mjs"]
+
 [tools]
 # Match the wasm-bindgen CLI to the crate version in Cargo.lock.
 wasm_bindgen = "0.2.131"

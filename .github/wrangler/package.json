@@ -1,0 +1,8 @@
+{
+  "name": "permesi-pages-deploy",
+  "private": true,
+  "description": "Pins the tool that receives the Cloudflare token, with all its dependencies.",
+  "dependencies": {
+    "wrangler": "4.177.0"
+  }
+}

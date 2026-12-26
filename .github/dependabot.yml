@@ -34,6 +34,16 @@ updates:
           - "*"
     open-pull-requests-limit: 3
 
+  # The tool that receives the Cloudflare token when the console is deployed.
+  - package-ecosystem: "npm"
+    directory: "/.github/wrangler"
+    target-branch: "sandbox"
+    schedule:
+      interval: "weekly"
+    allow:
+      - dependency-name: "wrangler"
+    open-pull-requests-limit: 1
+
   # Base images are pinned by digest; Dependabot rewrites tag and digest together.
   - package-ecosystem: "docker"
     directories:

@@ -383,7 +383,12 @@ The container image (`apps/web/Dockerfile`) serves the built assets with nginx u
 long-lived immutable caching headers. The `security-headers.conf` snippet sets
 `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and `Permissions-Policy` on every response; it is
 included at server level and re-included in every location that declares its own cache headers, because nginx drops
-inherited `add_header` directives from a location that declares any of its own.
+inherited `add_header` directives from a location that declares any of its own. Static hosts such as Cloudflare Pages
+read the same headers from `public/_headers`; change both together.
+
+Release builds also carry a `Content-Security-Policy` in the page, written by the `csp.mjs` Trunk hook. It allows
+scripts only from the same host plus the one inline script that starts the application, named by its hash. Analytics or
+other scripts that a host injects into the page are therefore blocked.
 
 ## Admission token configuration
 

@@ -80,6 +80,11 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: 'Deploy: Checkout'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
       - name: 'Deploy: Download Signed Dist Artifact'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -110,10 +115,16 @@ jobs:
           echo "DEPLOY_BRANCH=${branch}" >> "$GITHUB_ENV"
           echo "Deploying to Cloudflare Pages branch: ${branch}"
 
+      # Locked, and installed before the step that has the token.
+      - name: 'Deploy: Install Wrangler'
+        working-directory: .github/wrangler
+        run: npm ci --ignore-scripts
+
       - name: 'Deploy: Cloudflare Pages'
         working-directory: apps/web
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         shell: bash
-        run: npx wrangler pages deploy dist --project-name permesi --branch "$DEPLOY_BRANCH"
+        run: >-
+          "${GITHUB_WORKSPACE}/.github/wrangler/node_modules/.bin/wrangler" pages deploy dist --project-name permesi --branch "$DEPLOY_BRANCH"
