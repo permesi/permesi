@@ -249,6 +249,7 @@ where
                             <label for="project-name" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">"Project Name"</label>
                             <input
                                 id="project-name"
+                                maxlength="255"
                                 type="text"
                                 required
                                 autofocus
