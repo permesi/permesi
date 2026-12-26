@@ -5,19 +5,23 @@
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
 };
 use sqlx::PgPool;
 use tracing::error;
 
 use super::super::auth::principal::require_auth;
 use super::{
-    INVALID_NAME, PROJECT_SLUG_MAX, PROJECT_SLUG_MIN, name_is_valid,
+    INVALID_NAME, PROJECT_SLUG_MAX, PROJECT_SLUG_MIN, access, name_is_valid,
     slug::normalize_slug,
-    storage::{fetch_projects, insert_project, resolve_org_context},
-    types::{CreateProjectRequest, ProjectResponse},
+    storage::{
+        insert_project,
+        pages::{PROJECTS, Selector},
+        resolve_org_context,
+    },
+    types::{CreateProjectRequest, Page, PageQuery, ProjectResponse},
 };
 
 #[utoipa::path(
@@ -105,42 +109,60 @@ pub async fn create_project(
 #[utoipa::path(
     get,
     path = "/v1/orgs/{org_slug}/projects",
-    params(("org_slug" = String, Path, description = "Organization slug")),
+    params(
+        ("org_slug" = String, Path, description = "Organization slug"),
+        ("after" = Option<String>, Query, format = "uuid", description = "`next_cursor` of the previous page.")
+    ),
     responses(
-        (status = 200, description = "List projects.", body = [ProjectResponse]),
+        (status = 200, description = "Up to 50 projects, newest first.", body = Page<ProjectResponse>),
+        (status = 400, description = "Invalid cursor."),
         (status = 401, description = "Missing or invalid session cookie."),
         (status = 404, description = "Organization not found."),
     ),
     tag = "projects"
 )]
-/// Lists active (non-deleted) projects for an organization as `ProjectResponse` DTOs.
-/// Only active org members can list; non-members receive `404` to avoid tenant leakage.
-/// The response returns only project fields, not nested org membership or roles.
+/// Lists active projects of an organization, one page at a time.
+/// Requires an active membership; anything outside it answers `404`.
 pub async fn list_projects(
     Path(org_slug): Path<String>,
     headers: HeaderMap,
+    Query(query): Query<PageQuery>,
     pool: State<PgPool>,
-) -> impl IntoResponse {
-    let principal = match require_auth(&headers, &pool).await {
-        Ok(principal) => principal,
-        Err(status) => return status.into_response(),
-    };
+) -> Response {
+    match access::organization(&pool, &headers, &org_slug).await {
+        Ok(parent) => access::page(PROJECTS.page(&pool, parent, query.after).await),
+        Err(status) => status.into_response(),
+    }
+}
 
-    let context = match resolve_org_context(&pool, principal.user_id, &org_slug).await {
-        Ok(Some(context)) => context,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(err) => {
-            error!("Failed to resolve org for list projects: {err}");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
-
-    match fetch_projects(&pool, context.id()).await {
-        Ok(rows) => (StatusCode::OK, Json(rows)).into_response(),
-        Err(err) => {
-            error!("Failed to list projects: {err}");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
+#[utoipa::path(
+    get,
+    path = "/v1/orgs/{org_slug}/projects/{project_slug}",
+    params(
+        ("org_slug" = String, Path, description = "Organization slug"),
+        ("project_slug" = String, Path, description = "Project slug")
+    ),
+    responses(
+        (status = 200, description = "Project metadata.", body = ProjectResponse),
+        (status = 401, description = "Missing or invalid session cookie."),
+        (status = 404, description = "Organization or project not found."),
+    ),
+    tag = "projects"
+)]
+/// Reads one active project.
+/// Requires an active membership; anything outside it answers `404`.
+pub async fn get_project(
+    Path((org_slug, project_slug)): Path<(String, String)>,
+    headers: HeaderMap,
+    pool: State<PgPool>,
+) -> Response {
+    match access::organization(&pool, &headers, &org_slug).await {
+        Ok(parent) => access::item(
+            PROJECTS
+                .find(&pool, parent, Selector::Slug(&project_slug))
+                .await,
+        ),
+        Err(status) => status.into_response(),
     }
 }
 

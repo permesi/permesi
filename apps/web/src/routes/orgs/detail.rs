@@ -1,14 +1,14 @@
 //! Organization detail route. Shows projects and allows management of the tenant.
-//! Header metadata is resolved from the existing membership-scoped organization list;
+//! Header metadata comes from the membership-scoped organization endpoint, projects one page at a time;
 //! linked project cards omit interactive identifiers and use readable creation dates.
 
 use super::deletion::{DeleteResource, DeleteTarget};
 
 use crate::{
-    app_lib::AppError,
+    app_lib::{AppError, Page},
     components::{
         Alert, AlertKind, Breadcrumb, BreadcrumbItem, Button, CopyValue, DateTime, EmptyValue,
-        EntityHeader, Icon, IconName, MetaItem, Spinner, icon_size, ui::Dialog,
+        EntityHeader, Icon, IconName, MetaItem, PageCursor, Pager, Spinner, icon_size, ui::Dialog,
     },
     features::orgs::{
         client,
@@ -31,14 +31,12 @@ pub fn OrgDetailPage() -> impl IntoView {
     let params = use_params::<OrgParams>();
     let organization = LocalResource::new(move || {
         let slug = params.get().ok().and_then(|p| p.slug).unwrap_or_default();
-        async move {
-            client::list_orgs()
-                .await
-                .map(|items| items.into_iter().find(|org| org.slug == slug))
-        }
+        async move { client::get_org(&slug).await }
     });
 
+    let cursor = PageCursor::new();
     let projects = LocalResource::new(move || {
+        let after = cursor.after();
         let slug = params.get().ok().and_then(|p| p.slug).unwrap_or_default();
         async move {
             if slug.is_empty() {
@@ -46,8 +44,13 @@ pub fn OrgDetailPage() -> impl IntoView {
                     "Organization slug is required".to_string(),
                 ));
             }
-            client::list_projects(&slug).await
+            client::list_projects(&slug, after.as_deref()).await
         }
+    });
+
+    let restart = Callback::new(move |()| {
+        cursor.restart();
+        projects.refetch();
     });
 
     view! {
@@ -58,11 +61,11 @@ pub fn OrgDetailPage() -> impl IntoView {
                     BreadcrumbItem::current(slug),
                 ] />
             })}
-            <OrganizationHeader organization=organization projects=projects />
+            <OrganizationHeader organization=organization restart=restart />
 
             <Suspense fallback=move || view! { <Spinner /> }>
                 {move || match projects.get() {
-                    Some(Ok(list)) if list.is_empty() => {
+                    Some(Ok(page)) if cursor.nothing_listed(&page) => {
                         view! {
                             <div class="text-center py-12 bg-white dark:bg-gray-800 rounded-lg border border-dashed border-gray-300 dark:border-gray-700">
                                 <Icon name=IconName::Projects size=icon_size::EMPTY class="text-gray-400 dark:text-gray-500" />
@@ -71,7 +74,8 @@ pub fn OrgDetailPage() -> impl IntoView {
                             </div>
                         }.into_any()
                     }
-                    Some(Ok(list)) => {
+                    Some(Ok(page)) => {
+                        let Page { items: list, next_cursor } = page;
                         view! {
                             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                                 <For
@@ -95,6 +99,7 @@ pub fn OrgDetailPage() -> impl IntoView {
                                     }
                                 />
                             </div>
+                            <Pager cursor next=next_cursor />
                         }.into_any()
                     }
                     Some(Err(err)) => {
@@ -105,8 +110,8 @@ pub fn OrgDetailPage() -> impl IntoView {
             </Suspense>
             {move || params.get().ok().and_then(|p| p.slug).map(|slug| {
 
-                view! { <DeleteResource refresh=Callback::new(move |()| projects.refetch()) target=DeleteTarget::Organization(slug.clone()) confirmation_name=slug blocked=Signal::derive(move || match projects.get() {
-                    Some(Ok(items)) if items.is_empty() => None,
+                view! { <DeleteResource refresh=restart target=DeleteTarget::Organization(slug.clone()) confirmation_name=slug blocked=Signal::derive(move || match projects.get() {
+                    Some(Ok(page)) if cursor.nothing_listed(&page) => None,
                     Some(Ok(_)) => Some("Delete all projects before deleting this organization.".to_owned()),
                     Some(Err(_)) => Some("Unable to verify active children. Reload this page before deleting.".to_owned()),
                     None => Some("Checking active children…".to_owned()),
@@ -119,15 +124,15 @@ pub fn OrgDetailPage() -> impl IntoView {
 /// Shows membership-scoped organization metadata and existing project actions.
 #[component]
 fn OrganizationHeader(
-    organization: LocalResource<Result<Option<OrgResponse>, AppError>>,
-    projects: LocalResource<Result<Vec<ProjectResponse>, AppError>>,
+    organization: LocalResource<Result<OrgResponse, AppError>>,
+    restart: Callback<()>,
 ) -> impl IntoView {
     let params = use_params::<OrgParams>();
     view! {
         <div class="flex flex-wrap items-start justify-between gap-4">
             <div class="min-w-0 w-full space-y-1 sm:w-auto sm:flex-1">
                 <h1 class="break-words text-2xl font-semibold text-gray-900 dark:text-white">
-                    {move || organization.get().and_then(Result::ok).flatten().map_or_else(
+                    {move || organization.get().and_then(Result::ok).map_or_else(
                         || params.get().ok().and_then(|p| p.slug).unwrap_or_else(|| "Organization".to_owned()),
                         |org| org.name,
                     )}
@@ -138,7 +143,7 @@ fn OrganizationHeader(
                 <div class="min-h-24 pt-2" role="group" aria-label="Organization metadata">
                     <Suspense fallback=move || view! { <Spinner /> }>
                         {move || match organization.get() {
-                            Some(Ok(Some(org))) => view! {
+                            Some(Ok(org)) => view! {
                                 <dl>
                                     <MetaItem icon=IconName::Tag label="Slug" mono=true>{org.slug}</MetaItem>
                                     <MetaItem icon=IconName::Identifier label="Organization ID">
@@ -147,7 +152,7 @@ fn OrganizationHeader(
                                     <MetaItem icon=IconName::Calendar label="Created"><DateTime value=org.created_at /></MetaItem>
                                 </dl>
                             }.into_any(),
-                            Some(Err(_) | Ok(None)) => view! { <EmptyValue text="Unavailable" /> }.into_any(),
+                            Some(Err(_)) => view! { <EmptyValue text="Unavailable" /> }.into_any(),
                             None => ().into_any(),
                         }}
                     </Suspense>
@@ -162,13 +167,13 @@ fn OrganizationHeader(
                         <Icon name=IconName::Clock size=icon_size::INLINE />"Sign-in activity"
                     </A>
                 })}
-                <button type="button" on:click=move |_| { projects.refetch(); organization.refetch(); }
+                <button type="button" on:click=move |_| { restart.run(()); organization.refetch(); }
                     class="inline-flex cursor-pointer items-center gap-1.5 rounded px-2 py-2 text-sm text-gray-500 hover:bg-gray-100 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white">
                     <Icon name=IconName::Refresh size=icon_size::INLINE />"Refresh"
                 </button>
                 <CreateProjectModal
                     org_slug=move || params.get().ok().and_then(|p| p.slug).unwrap_or_default()
-                    on_success=Callback::new(move |_| projects.refetch())
+                    on_success=Callback::new(move |_| restart.run(()))
                 />
             </div>
         </div>

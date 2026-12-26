@@ -4,7 +4,7 @@
 //! error decoder. Credential plaintext is returned only by explicit issuance calls.
 
 use super::{
-    paths::ApplicationPaths,
+    paths::{ApplicationPaths, page_path},
     types::{
         ClientResponse, ClientScopesRequest, CreateClientRequest, CreateScopeRequest,
         PatchClientRequest, PatchScopeRequest, RedirectsRequest, ScopeResponse,
@@ -12,13 +12,16 @@ use super::{
 };
 use crate::app_lib::api::{patch_json_with_credentials, put_json_with_credentials};
 use crate::app_lib::{
-    AppError, delete_json_with_headers_with_credentials, get_json_with_credentials,
+    AppError, Page, delete_json_with_headers_with_credentials, get_json_with_credentials,
     post_json_with_headers_with_credentials_response,
 };
 
-/// Lists client registrations in the selected application.
-pub async fn list_clients(context: &ApplicationPaths) -> Result<Vec<ClientResponse>, AppError> {
-    get_json_with_credentials(&context.clients_api()).await
+/// Fetches one page of the client registrations in the selected application.
+pub async fn list_clients(
+    context: &ApplicationPaths,
+    after: Option<&str>,
+) -> Result<Page<ClientResponse>, AppError> {
+    get_json_with_credentials(&page_path(&context.clients_api(), after)).await
 }
 
 /// Creates a registration only; credentials are not issued by this API.

@@ -48,7 +48,7 @@ use openbao_client::OpenBaoTransport;
 const DEFAULT_ADMIN_TTL_SECONDS: i64 = 12 * 60 * 60; // 12 hours
 const DEFAULT_RECENT_AUTH_SECONDS: i64 = 3600; // 1 hour
 const DEFAULT_OPENBAO_POLICY: &str = "permesi-operators";
-const MAX_BODY_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = 8 * 1024;
 
 #[derive(Clone)]
 pub struct AdminConfig {

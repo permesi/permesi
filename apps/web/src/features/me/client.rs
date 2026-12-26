@@ -2,7 +2,7 @@
 
 use crate::{
     app_lib::{
-        AppError,
+        AppError, Page,
         api::{
             get_public_json, patch_json_with_credentials, put_bytes_with_credentials,
             put_json_with_credentials,
@@ -26,9 +26,10 @@ pub async fn update_me(request: &MeUpdateRequest) -> Result<MeProfile, AppError>
     patch_json_with_credentials("/v1/me", request).await
 }
 
-/// List active sessions belonging to the authenticated user.
-pub async fn list_sessions() -> Result<Vec<SessionSummary>, AppError> {
-    get_json_with_credentials("/v1/me/sessions").await
+/// Fetches one page of the authenticated user's active sessions, the current one first.
+pub async fn list_sessions(after: Option<&str>) -> Result<Page<SessionSummary>, AppError> {
+    let path = crate::features::oauth::paths::page_path("/v1/me/sessions", after);
+    get_json_with_credentials(&path).await
 }
 
 /// Revoke one active session owned by the authenticated user.

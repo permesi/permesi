@@ -2,17 +2,18 @@
 //!
 //! The session-backed list supplies tier-selection hints only. Creation order is
 //! unrestricted; org management authorization and the production limit remain server-side.
-//! Project metadata comes from the existing organization-scoped collection. Environment
+//! Project metadata comes from the project endpoint. Environments arrive one page at a time, so
+//! the tier hint covers the page shown; the server refuses a second production tier. Environment
 //! cards use neutral tier labels: classification is not a health or warning state.
 
 use super::deletion::{DeleteResource, DeleteTarget};
 use crate::features::oauth::paths::EnvironmentPaths;
 
 use crate::{
-    app_lib::AppError,
+    app_lib::{AppError, Page},
     components::{
         Alert, AlertKind, Breadcrumb, BreadcrumbItem, Button, CopyValue, DateTime, EmptyValue,
-        EntityHeader, Icon, IconName, MetaItem, Spinner, icon_size, ui::Dialog,
+        EntityHeader, Icon, IconName, MetaItem, PageCursor, Pager, Spinner, icon_size, ui::Dialog,
     },
     features::orgs::{
         client,
@@ -41,17 +42,15 @@ pub fn ProjectDetailPage() -> impl IntoView {
         let project_slug = p.and_then(|p| p.project_slug).unwrap_or_default();
         async move {
             if org_slug.is_empty() || project_slug.is_empty() {
-                return Ok(None);
+                return Err(AppError::Config("Missing route parameters".to_string()));
             }
-            client::list_projects(&org_slug).await.map(|items| {
-                items
-                    .into_iter()
-                    .find(|project| project.slug == project_slug)
-            })
+            client::get_project(&org_slug, &project_slug).await
         }
     });
 
+    let cursor = PageCursor::new();
     let envs = LocalResource::new(move || {
+        let after = cursor.after();
         let p = params.get().ok();
         let org_slug = p.as_ref().and_then(|p| p.slug.clone()).unwrap_or_default();
         let project_slug = p
@@ -63,8 +62,13 @@ pub fn ProjectDetailPage() -> impl IntoView {
             if org_slug.is_empty() || project_slug.is_empty() {
                 return Err(AppError::Config("Missing route parameters".to_string()));
             }
-            client::list_environments(&org_slug, &project_slug).await
+            client::list_environments(&org_slug, &project_slug, after.as_deref()).await
         }
+    });
+
+    let restart = Callback::new(move |()| {
+        cursor.restart();
+        envs.refetch();
     });
 
     view! {
@@ -76,11 +80,11 @@ pub fn ProjectDetailPage() -> impl IntoView {
                     BreadcrumbItem::current(project),
                 ] />
             })}
-            <ProjectHeader project=project envs=envs />
+            <ProjectHeader project=project envs=envs restart=restart />
 
             <Suspense fallback=move || view! { <Spinner /> }>
                 {move || match envs.get() {
-                    Some(Ok(list)) if list.is_empty() => {
+                    Some(Ok(page)) if cursor.nothing_listed(&page) => {
                         view! {
                             <div class="text-center py-12 bg-white dark:bg-gray-800 rounded-lg border border-dashed border-gray-300 dark:border-gray-700">
                                 <Icon name=IconName::Environments size=icon_size::EMPTY class="text-gray-400 dark:text-gray-500" />
@@ -89,35 +93,23 @@ pub fn ProjectDetailPage() -> impl IntoView {
                             </div>
                         }.into_any()
                     }
-                    Some(Ok(list)) => {
+                    Some(Ok(page)) => {
+                        let Page { items: list, next_cursor } = page;
                         view! {
                             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
                                 <For
                                     each=move || list.clone()
                                     key=|env| env.id.clone()
-                                    children=move |env| {
-                                        let tier = if env.tier == "production" {
-                                            "Production"
-                                        } else {
-                                            "Non-Production"
-                                        };
-                                        view! {
-                                            <A href=EnvironmentPaths {
-                                                org: params.get().ok().and_then(|p| p.slug).unwrap_or_default(),
-                                                project: params.get().ok().and_then(|p| p.project_slug).unwrap_or_default(),
-                                                environment: env.slug.clone(),
-                                            }.console() attr:class="block min-w-0 cursor-pointer p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 hover:border-gray-400 dark:hover:border-gray-500 focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors">
-                                                <EntityHeader icon=IconName::Environments navigable=true>{env.name}</EntityHeader>
-                                                <dl class="mt-3">
-                                                    <MetaItem icon=IconName::Tag label="Slug" mono=true>{env.slug}</MetaItem>
-                                                    <MetaItem icon=IconName::Environments label="Tier">{tier}</MetaItem>
-                                                    <MetaItem icon=IconName::Calendar label="Created"><DateTime value=env.created_at /></MetaItem>
-                                                </dl>
-                                            </A>
-                                        }
+                                    children=move |env| view! {
+                                        <EnvironmentCard
+                                            env=env
+                                            org=params.get().ok().and_then(|p| p.slug).unwrap_or_default()
+                                            project=params.get().ok().and_then(|p| p.project_slug).unwrap_or_default()
+                                        />
                                     }
                                 />
                             </div>
+                            <Pager cursor next=next_cursor />
                         }.into_any()
                     }
                     Some(Err(err)) => {
@@ -128,8 +120,8 @@ pub fn ProjectDetailPage() -> impl IntoView {
             </Suspense>
             {move || params.get().ok().and_then(|p| p.project_slug).map(|slug| {
                 let org = params.get().ok().and_then(|p| p.slug).unwrap_or_default();
-                view! { <DeleteResource refresh=Callback::new(move |()| envs.refetch()) target=DeleteTarget::Project(org, slug.clone()) confirmation_name=slug blocked=Signal::derive(move || match envs.get() {
-                    Some(Ok(items)) if items.is_empty() => None,
+                view! { <DeleteResource refresh=restart target=DeleteTarget::Project(org, slug.clone()) confirmation_name=slug blocked=Signal::derive(move || match envs.get() {
+                    Some(Ok(page)) if cursor.nothing_listed(&page) => None,
                     Some(Ok(_)) => Some("Delete all environments before deleting this project.".to_owned()),
                     Some(Err(_)) => Some("Unable to verify active children. Reload this page before deleting.".to_owned()),
                     None => Some("Checking active children…".to_owned()),
@@ -139,18 +131,45 @@ pub fn ProjectDetailPage() -> impl IntoView {
     }
 }
 
+/// Links to one environment with its neutral tier label.
+#[component]
+fn EnvironmentCard(env: EnvironmentResponse, org: String, project: String) -> impl IntoView {
+    let tier = if env.tier == "production" {
+        "Production"
+    } else {
+        "Non-Production"
+    };
+    let href = EnvironmentPaths {
+        org,
+        project,
+        environment: env.slug.clone(),
+    }
+    .console();
+    view! {
+        <A href attr:class="block min-w-0 cursor-pointer p-5 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 hover:border-gray-400 dark:hover:border-gray-500 focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors">
+            <EntityHeader icon=IconName::Environments navigable=true>{env.name}</EntityHeader>
+            <dl class="mt-3">
+                <MetaItem icon=IconName::Tag label="Slug" mono=true>{env.slug}</MetaItem>
+                <MetaItem icon=IconName::Environments label="Tier">{tier}</MetaItem>
+                <MetaItem icon=IconName::Calendar label="Created"><DateTime value=env.created_at /></MetaItem>
+            </dl>
+        </A>
+    }
+}
+
 /// Shows project metadata and environment actions without inferring tier authority.
 #[component]
 fn ProjectHeader(
-    project: LocalResource<Result<Option<ProjectResponse>, AppError>>,
-    envs: LocalResource<Result<Vec<EnvironmentResponse>, AppError>>,
+    project: LocalResource<Result<ProjectResponse, AppError>>,
+    envs: LocalResource<Result<Page<EnvironmentResponse>, AppError>>,
+    restart: Callback<()>,
 ) -> impl IntoView {
     let params = use_params::<ProjectParams>();
     view! {
         <div class="flex flex-wrap items-start justify-between gap-4">
             <div class="min-w-0 w-full space-y-1 sm:w-auto sm:flex-1">
                 <h1 class="break-words text-2xl font-semibold text-gray-900 dark:text-white">
-                    {move || project.get().and_then(Result::ok).flatten().map_or_else(
+                    {move || project.get().and_then(Result::ok).map_or_else(
                         || params.get().ok().and_then(|p| p.project_slug).unwrap_or_else(|| "Project".to_owned()),
                         |project| project.name,
                     )}
@@ -161,7 +180,7 @@ fn ProjectHeader(
                 <div class="min-h-24 pt-2" role="group" aria-label="Project metadata">
                     <Suspense fallback=move || view! { <Spinner /> }>
                         {move || match project.get() {
-                            Some(Ok(Some(project))) => view! {
+                            Some(Ok(project)) => view! {
                                 <dl>
                                     <MetaItem icon=IconName::Tag label="Slug" mono=true>{project.slug}</MetaItem>
                                     <MetaItem icon=IconName::Identifier label="Project ID">
@@ -170,22 +189,22 @@ fn ProjectHeader(
                                     <MetaItem icon=IconName::Calendar label="Created"><DateTime value=project.created_at /></MetaItem>
                                 </dl>
                             }.into_any(),
-                            Some(Err(_) | Ok(None)) => view! { <EmptyValue text="Unavailable" /> }.into_any(),
+                            Some(Err(_)) => view! { <EmptyValue text="Unavailable" /> }.into_any(),
                             None => ().into_any(),
                         }}
                     </Suspense>
                 </div>
             </div>
             <div class="flex flex-wrap items-center gap-3">
-                <button type="button" on:click=move |_| { envs.refetch(); project.refetch(); }
+                <button type="button" on:click=move |_| { restart.run(()); project.refetch(); }
                     class="inline-flex cursor-pointer items-center gap-1.5 rounded px-2 py-2 text-sm text-gray-500 hover:bg-gray-100 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white">
                     <Icon name=IconName::Refresh size=icon_size::INLINE />"Refresh"
                 </button>
                 <CreateEnvModal
                     org_slug=move || params.get().ok().and_then(|p| p.slug).unwrap_or_default()
                     project_slug=move || params.get().ok().and_then(|p| p.project_slug).unwrap_or_default()
-                    production_exists=Signal::derive(move || envs.get().is_some_and(|result| result.is_ok_and(|list| production_tier_present(&list))))
-                    on_success=Callback::new(move |_| envs.refetch())
+                    production_exists=Signal::derive(move || envs.get().is_some_and(|result| result.is_ok_and(|page| production_tier_present(&page.items))))
+                    on_success=Callback::new(move |_| restart.run(()))
                 />
             </div>
         </div>

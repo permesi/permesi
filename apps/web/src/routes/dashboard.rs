@@ -6,7 +6,7 @@
 //! crowding ordinary account workflows or requiring organizations.
 
 use crate::{
-    app_lib::AppError,
+    app_lib::{AppError, Page},
     components::{EntityHeader, Icon, IconName, StatusBadge, StatusTone, icon_size},
     features::{
         auth::state::use_auth,
@@ -38,9 +38,9 @@ pub fn DashboardPage() -> impl IntoView {
             auth.reconcile_if_unauthorized(&result);
             result
         });
-    let sessions: LocalResource<Result<Vec<SessionSummary>, AppError>> =
+    let sessions: LocalResource<Result<Page<SessionSummary>, AppError>> =
         LocalResource::new(move || async move {
-            let result = client::list_sessions().await;
+            let result = client::list_sessions(None).await;
             auth.reconcile_if_unauthorized(&result);
             result
         });
@@ -144,7 +144,7 @@ fn PersonalInfoCard(profile: LocalResource<Result<MeProfile, AppError>>) -> impl
 #[component]
 fn SecuritySummaryCard(
     profile: LocalResource<Result<MeProfile, AppError>>,
-    sessions: LocalResource<Result<Vec<SessionSummary>, AppError>>,
+    sessions: LocalResource<Result<Page<SessionSummary>, AppError>>,
 ) -> impl IntoView {
     view! {
         <A href=paths::ACCOUNT_SECURITY attr:class=CARD_LINK>
@@ -163,11 +163,11 @@ fn SecuritySummaryCard(
                 </div>
                 <p class="mt-2 text-sm text-gray-600 dark:text-gray-300">
                     {move || match sessions.get() {
-                        Some(Ok(list)) if list.len() == 1 => {
+                        Some(Ok(list)) if list.items.len() == 1 => {
                             "1 active session. Manage your password, passkeys, and sign-in methods.".to_owned()
                         }
-                        Some(Ok(list)) if !list.is_empty() => {
-                            format!("{} active sessions. Manage your password, passkeys, and sign-in methods.", list.len())
+                        Some(Ok(list)) if !list.items.is_empty() => {
+                            format!("{} active sessions. Manage your password, passkeys, and sign-in methods.", list.count_label())
                         }
                         _ => "Manage your password, passkeys, two-factor authentication, and active sessions.".to_owned(),
                     }}

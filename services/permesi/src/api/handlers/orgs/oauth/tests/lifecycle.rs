@@ -20,7 +20,7 @@ async fn call(f: &Fixture, method: &str, path: &str, token: &str) -> Result<(Sta
 async fn assert_empty(f: &Fixture, path: &str) -> Result<()> {
     let (status, rows) = call(f, "GET", path, &f.token).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(rows, json!([]));
+    assert_eq!(rows, json!({"items": [], "next_cursor": null}));
     Ok(())
 }
 

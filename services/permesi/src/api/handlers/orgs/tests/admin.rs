@@ -178,7 +178,14 @@ async fn operator_inspects_foreign_hierarchy_without_changing_tenant_authority()
             .await?;
     assert!(enabled);
     let (_, ordinary) = request(&f.router, &f.ordinary_token, "GET", "/v1/orgs", None).await?;
-    assert_eq!(ordinary.as_array().context("ordinary owner list")?.len(), 1);
+    assert_eq!(
+        ordinary
+            .get("items")
+            .and_then(Value::as_array)
+            .context("ordinary owner list")?
+            .len(),
+        1
+    );
     let owner: Uuid = sqlx::query_scalar("SELECT created_by FROM organizations WHERE id=$1")
         .bind(f.foreign.org)
         .fetch_one(&f.db.pool)
@@ -205,7 +212,10 @@ async fn operator_inspects_foreign_hierarchy_without_changing_tenant_authority()
     }
     let (status, own) = request(&f.router, &f.token, "GET", "/v1/orgs", None).await?;
     assert_eq!(status, StatusCode::OK);
-    let own = own.as_array().context("ordinary organization list")?;
+    let own = own
+        .get("items")
+        .and_then(Value::as_array)
+        .context("ordinary organization list")?;
     assert_eq!(own.len(), 1);
     assert_eq!(
         own.first().context("owned organization")?["id"],

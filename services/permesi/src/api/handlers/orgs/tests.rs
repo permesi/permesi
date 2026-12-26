@@ -142,6 +142,16 @@ pub(super) async fn insert_member_role(
 
 /// Builds an `axum::Router` with the org/project/env/app routes mounted for end-to-end tests.
 /// It exercises the same auth and `404`-on-unauthorized behavior as production handlers.
+/// Reads the rows of a one-page listing.
+pub(super) fn page_items(body: &[u8]) -> Result<Vec<serde_json::Value>> {
+    let page: serde_json::Value = serde_json::from_slice(body)?;
+    Ok(page
+        .get("items")
+        .and_then(serde_json::Value::as_array)
+        .context("page items")?
+        .clone())
+}
+
 fn app_router(pool: PgPool) -> Router {
     #[derive(Clone, axum::extract::FromRef)]
     struct TestState {
@@ -662,7 +672,7 @@ async fn soft_deleted_org_is_hidden_by_default() -> Result<()> {
         .await?;
     assert_eq!(list_response.status(), StatusCode::OK);
     let body = to_bytes(list_response.into_body(), usize::MAX).await?;
-    let list: Vec<serde_json::Value> = serde_json::from_slice(&body)?;
+    let list = page_items(&body)?;
     assert!(list.iter().all(|item| {
         item.get("slug").and_then(|value| value.as_str()) != Some(org_slug.as_str())
     }));
@@ -756,7 +766,7 @@ async fn soft_deleted_project_is_hidden_even_with_envs() -> Result<()> {
         .await?;
     assert_eq!(list_response.status(), StatusCode::OK);
     let body = to_bytes(list_response.into_body(), usize::MAX).await?;
-    let list: Vec<serde_json::Value> = serde_json::from_slice(&body)?;
+    let list = page_items(&body)?;
     assert_eq!(list, Vec::<serde_json::Value>::new());
 
     let env_list_response = app
@@ -882,7 +892,7 @@ async fn soft_deleted_environment_is_hidden_even_with_apps() -> Result<()> {
         .await?;
     assert_eq!(env_list_response.status(), StatusCode::OK);
     let body = to_bytes(env_list_response.into_body(), usize::MAX).await?;
-    let list: Vec<serde_json::Value> = serde_json::from_slice(&body)?;
+    let list = page_items(&body)?;
     assert_eq!(list, Vec::<serde_json::Value>::new());
 
     let app_list_response = app
@@ -1017,7 +1027,7 @@ async fn soft_deleted_app_is_hidden_by_default() -> Result<()> {
         .await?;
     assert_eq!(app_list_response.status(), StatusCode::OK);
     let body = to_bytes(app_list_response.into_body(), usize::MAX).await?;
-    let list: Vec<serde_json::Value> = serde_json::from_slice(&body)?;
+    let list = page_items(&body)?;
     assert_eq!(list, Vec::<serde_json::Value>::new());
 
     Ok(())

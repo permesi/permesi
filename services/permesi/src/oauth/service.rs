@@ -19,6 +19,12 @@ use super::{
 use crate::api::handlers::auth::activity;
 use crate::api::tenant::{can_manage, lock_roles};
 
+const CLIENT_PAGE_SIZE: usize = 50;
+
+/// Most scopes an application may define itself. The registry is read whole, by the console's
+/// scope picker for example, so it is capped instead of paged.
+const MAX_APPLICATION_SCOPES: i64 = 100;
+
 /// Trusted application boundary resolved from session membership and active ancestry.
 pub(crate) struct ApplicationContext {
     pub(super) application_id: Uuid,
@@ -109,13 +115,34 @@ async fn lock_application(
     }
 }
 
-/// Lists registrations including disabled clients, excluding soft-deleted rows.
+/// Lists up to [`CLIENT_PAGE_SIZE`] registrations, newest first, including disabled clients
+/// and excluding soft-deleted rows. `after` is a public client ID and counts only inside this
+/// application; the second value is the one to continue from.
 pub(crate) async fn list_clients(
     pool: &PgPool,
     context: &ApplicationContext,
-) -> Result<Vec<Client>, Error> {
-    Ok(sqlx::query_as("SELECT * FROM oauth_clients WHERE application_id = $1 AND deleted_at IS NULL ORDER BY created_at, id")
-        .bind(context.application_id).fetch_all(pool).await?)
+    after: Option<Uuid>,
+) -> Result<(Vec<Client>, Option<Uuid>), Error> {
+    let anchor: Option<(jiff_sqlx::Timestamp, Uuid)> = match after {
+        None => None,
+        Some(after) => Some(
+            sqlx::query_as("SELECT created_at, id FROM oauth_clients WHERE application_id = $1 AND client_id = $2 AND deleted_at IS NULL")
+                .bind(context.application_id).bind(after).fetch_optional(pool).await?
+                .ok_or(ValidationError("Invalid cursor."))?,
+        ),
+    };
+    let (created, id) = anchor.unzip();
+    let mut clients: Vec<Client> = sqlx::query_as("SELECT * FROM oauth_clients WHERE application_id = $1 AND deleted_at IS NULL AND ($3::uuid IS NULL OR (created_at, id) < ($2, $3)) ORDER BY created_at DESC, id DESC LIMIT $4")
+        .bind(context.application_id).bind(created).bind(id)
+        .bind(i64::try_from(CLIENT_PAGE_SIZE + 1).unwrap_or(i64::MAX))
+        .fetch_all(pool).await?;
+    let more = clients.len() > CLIENT_PAGE_SIZE;
+    clients.truncate(CLIENT_PAGE_SIZE);
+    let next = clients
+        .last()
+        .filter(|_| more)
+        .map(|client| client.client_id);
+    Ok((clients, next))
 }
 
 /// Resolves a public identifier exclusively within the authenticated application.
@@ -400,6 +427,7 @@ fn validate_description(value: &str) -> Result<(), ValidationError> {
 }
 
 /// Creates application API authority; reserved protocol/internal names cannot be defined.
+/// The application lock is shared, so simultaneous requests may pass the cap by a few.
 pub(crate) async fn create_scope(
     pool: &PgPool,
     context: &ApplicationContext,
@@ -410,6 +438,15 @@ pub(crate) async fn create_scope(
     validate_description(&description)?;
     let mut tx = service_utils::database::begin(pool).await?;
     lock_application(&mut tx, context).await?;
+    let defined: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM oauth_scopes WHERE application_id = $1 AND kind = 'application'",
+    )
+    .bind(context.application_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if defined >= MAX_APPLICATION_SCOPES {
+        return Err(ValidationError("An application can define at most 100 scopes.").into());
+    }
     let scope = sqlx::query_as("INSERT INTO oauth_scopes (application_id, name, description, kind) VALUES ($1, $2, $3, 'application') RETURNING *")
         .bind(context.application_id).bind(name.as_str()).bind(description).fetch_one(&mut *tx).await?;
     tx.commit().await?;

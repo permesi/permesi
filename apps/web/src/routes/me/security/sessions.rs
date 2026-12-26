@@ -5,10 +5,10 @@
 //! local auth state with the server instead of showing a stale view.
 
 use crate::{
-    app_lib::AppError,
+    app_lib::{AppError, Page},
     components::{
-        Alert, AlertKind, DateTime, EmptyValue, Icon, IconName, MetaItem, Spinner, StatusBadge,
-        StatusTone, icon_size, ui::Dialog,
+        Alert, AlertKind, DateTime, EmptyValue, Icon, IconName, MetaItem, PageCursor, Pager,
+        Spinner, StatusBadge, StatusTone, icon_size, ui::Dialog,
     },
     features::{
         auth::state::use_auth,
@@ -23,11 +23,15 @@ use leptos::prelude::*;
 pub(super) fn SessionsSection() -> impl IntoView {
     let auth = use_auth();
     let notice = RwSignal::new(String::new());
-    let sessions: LocalResource<Result<Vec<SessionSummary>, AppError>> =
-        LocalResource::new(move || async move {
-            let result = client::list_sessions().await;
-            auth.reconcile_if_unauthorized(&result);
-            result
+    let cursor = PageCursor::new();
+    let sessions: LocalResource<Result<Page<SessionSummary>, AppError>> =
+        LocalResource::new(move || {
+            let after = cursor.after();
+            async move {
+                let result = client::list_sessions(after.as_deref()).await;
+                auth.reconcile_if_unauthorized(&result);
+                result
+            }
         });
 
     view! {
@@ -45,6 +49,7 @@ pub(super) fn SessionsSection() -> impl IntoView {
                     type="button"
                     on:click=move |_| {
                         notice.set(String::new());
+                        cursor.restart();
                         sessions.refetch();
                     }
                     class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-800"
@@ -63,14 +68,14 @@ pub(super) fn SessionsSection() -> impl IntoView {
                 </div>
                 <Suspense fallback=move || view! { <Spinner /> }>
                     {move || match sessions.get() {
-                        Some(Ok(list)) if list.is_empty() => view! {
+                        Some(Ok(page)) if cursor.nothing_listed(&page) => view! {
                             <p class="text-sm text-gray-500 dark:text-gray-400">
                                 "No active sessions found."
                             </p>
                         }.into_any(),
-                        Some(Ok(list)) => view! {
+                        Some(Ok(page)) => view! {
                             <ul class="divide-y divide-gray-200 dark:divide-gray-700">
-                                {list
+                                {page.items
                                     .into_iter()
                                     .enumerate()
                                     .map(|(index, session)| view! {
@@ -83,6 +88,7 @@ pub(super) fn SessionsSection() -> impl IntoView {
                                     })
                                     .collect_view()}
                             </ul>
+                            <Pager cursor next=page.next_cursor />
                         }.into_any(),
                         Some(Err(err)) => {
                             let msg = err.friendly_message(
@@ -94,7 +100,7 @@ pub(super) fn SessionsSection() -> impl IntoView {
                                     <button
                                         type="button"
                                         class="cursor-pointer rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-700"
-                                        on:click=move |_| sessions.refetch()
+                                        on:click=move |_| { cursor.restart(); sessions.refetch(); }
                                     >
                                         "Try again"
                                     </button>
@@ -114,7 +120,7 @@ pub(super) fn SessionsSection() -> impl IntoView {
 fn SessionRow(
     index: usize,
     session: SessionSummary,
-    sessions: LocalResource<Result<Vec<SessionSummary>, AppError>>,
+    sessions: LocalResource<Result<Page<SessionSummary>, AppError>>,
     notice: RwSignal<String>,
 ) -> impl IntoView {
     let auth = use_auth();

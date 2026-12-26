@@ -109,7 +109,7 @@ try {
  assert.equal(await evaluate(`document.querySelectorAll('section[aria-label="Read-only platform inspection"] img').length`),0,'Metadata must remain text rather than interpreted HTML');
  assert(!await evaluate("window.__inspectionXss===true"),'Untrusted metadata must not execute before navigation');
  const ordinary=await fetch(api+'/v1/orgs',{headers:{Cookie:`permesi_session=${session}`}});
- assert.equal(ordinary.status,200);assert.deepEqual((await ordinary.json()).map(value=>value.slug),['operator-owned']);
+ assert.equal(ordinary.status,200);assert.deepEqual((await ordinary.json()).items.map(value=>value.slug),['operator-owned']);
  const foreign=await fetch(api+'/v1/orgs/foreign-owned/projects',{headers:{Cookie:`permesi_session=${session}`}});
  assert.equal(foreign.status,404,'Inspection must not grant ordinary tenant access');
  await clickLink('/console/orgs');await wait(text('operator-owned'));assert(!await evaluate(text('foreign-owned')));

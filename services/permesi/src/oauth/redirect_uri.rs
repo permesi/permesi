@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use url::Url;
 
-use super::{ValidationError, client::ClientType};
+use super::{MAX_CLIENT_ENTRIES, ValidationError, client::ClientType};
 
 /// A validated redirect whose original bytes are retained, including path/query encoding.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -95,11 +95,15 @@ impl RedirectUri {
         self.0 == requested
     }
 
-    /// Validates a replacement allow-list and rejects duplicate original strings.
+    /// Validates a replacement allow-list and rejects duplicate original strings. Bounded
+    /// because every entry is written separately while the client is locked.
     pub(crate) fn validate_list(
         values: Vec<String>,
         client_type: ClientType,
     ) -> Result<Vec<Self>, ValidationError> {
+        if values.len() > MAX_CLIENT_ENTRIES {
+            return Err(ValidationError("At most 100 redirect URIs are allowed."));
+        }
         let mut unique = HashSet::new();
         let mut result = Vec::new();
         for value in values {

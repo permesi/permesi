@@ -5,6 +5,15 @@
 
 use std::fmt::Write;
 
+/// Adds the position of a page to a collection path; the first page needs none.
+#[must_use]
+pub fn page_path(path: &str, after: Option<&str>) -> String {
+    after.map_or_else(
+        || path.to_owned(),
+        |after| format!("{path}?after={}", segment(after)),
+    )
+}
+
 /// Selected organization/project/environment ancestry; no client-supplied policy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnvironmentPaths {
@@ -36,7 +45,7 @@ impl EnvironmentPaths {
         format!("{}/projects/{}", self.org_console(), segment(&self.project))
     }
 
-    /// Returns the application's collection API; detail GET does not exist.
+    /// Returns the application collection API.
     #[must_use]
     pub fn applications_api(&self) -> String {
         format!("{}/apps", self.api())

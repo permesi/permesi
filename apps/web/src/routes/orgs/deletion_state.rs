@@ -160,8 +160,8 @@ impl DeletionState {
         let target = self.target.get_value();
         let caps = client::capabilities(target.org_slug()).await?;
         let children = if target.organization() {
-            let projects = client::list_projects(target.org_slug()).await?;
-            (!projects.is_empty())
+            let projects = client::list_projects(target.org_slug(), None).await?;
+            (!projects.items.is_empty())
                 .then(|| "Delete all projects before deleting this organization.".to_owned())
         } else {
             None

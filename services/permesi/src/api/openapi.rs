@@ -24,6 +24,11 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     openapi
 }
 
+/// Largest request body a route reads unless it sets its own limit. The biggest ordinary
+/// request is a full redirect allow-list (100 entries of 2,048 bytes); Axum's own default of 2 MiB would let every small
+/// JSON endpoint, signup and login included, buffer and parse that much per request.
+const MAX_JSON_BODY_BYTES: usize = 256 * 1024;
+
 /// Build the router that also drives the `OpenAPI` document.
 ///
 /// Add new endpoints here via `.routes(routes!(...))` so they are both served
@@ -67,8 +72,12 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
         .routes(routes!(auth::session::logout))
         .routes(routes!(auth::admin::admin_status))
         .routes(routes!(auth::admin::admin_infra))
-        .routes(routes!(auth::admin::admin_bootstrap))
-        .routes(routes!(auth::admin::admin_elevate))
+        .merge(
+            OpenApiRouter::new()
+                .routes(routes!(auth::admin::admin_bootstrap))
+                .routes(routes!(auth::admin::admin_elevate))
+                .layer(DefaultBodyLimit::max(auth::admin::MAX_BODY_BYTES)),
+        )
         .routes(routes!(
             auth::admin_user_images::get_user_images,
             auth::admin_user_images::set_user_images
@@ -125,7 +134,8 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
     router.get_openapi_mut().tags = Some(openapi_tags());
     register_access_token_scheme(&mut router);
     document_session_cookie(router.get_openapi_mut());
-    router
+    // Outermost, so routes that need more (avatar uploads) or less still set their own.
+    router.layer(DefaultBodyLimit::max(MAX_JSON_BODY_BYTES))
 }
 
 fn openapi_tags() -> Vec<Tag> {
@@ -399,10 +409,13 @@ fn tenant_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(orgs::organizations::patch_org))
         .routes(routes!(orgs::projects::create_project))
         .routes(routes!(orgs::projects::list_projects))
+        .routes(routes!(orgs::projects::get_project))
         .routes(routes!(orgs::environments::create_environment))
         .routes(routes!(orgs::environments::list_environments))
+        .routes(routes!(orgs::environments::get_environment))
         .routes(routes!(orgs::applications::create_application))
         .routes(routes!(orgs::applications::list_applications))
+        .routes(routes!(orgs::applications::get_application))
         .routes(routes!(orgs::organizations::delete_org))
         .routes(routes!(orgs::projects::delete_project))
         .routes(routes!(orgs::environments::delete_environment))

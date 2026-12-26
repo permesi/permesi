@@ -49,3 +49,18 @@ pub(crate) use api::{
     post_json_with_headers_with_credentials, post_json_with_headers_with_credentials_response,
 };
 pub(crate) use errors::AppError;
+
+/// One page of a listing; `next_cursor` goes back as `after` and is absent on the last page.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub(crate) struct Page<T> {
+    pub(crate) items: Vec<T>,
+    pub(crate) next_cursor: Option<String>,
+}
+
+impl<T> Page<T> {
+    /// Number of rows for a summary; a plus sign says that more pages follow.
+    pub(crate) fn count_label(&self) -> String {
+        let more = if self.next_cursor.is_some() { "+" } else { "" };
+        format!("{}{more}", self.items.len())
+    }
+}

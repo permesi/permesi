@@ -264,6 +264,38 @@ CREATE UNIQUE INDEX IF NOT EXISTS applications_environment_name_active_idx
     ON applications (environment_id, name)
     WHERE deleted_at IS NULL;
 
+-- Listings page through these in creation order, newest first.
+CREATE INDEX IF NOT EXISTS projects_org_created_idx
+    ON projects (org_id, created_at DESC, id DESC) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS environments_project_created_idx
+    ON environments (project_id, created_at DESC, id DESC) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS applications_environment_created_idx
+    ON applications (environment_id, created_at DESC, id DESC) WHERE deleted_at IS NULL;
+
+-- The API accepts names of up to 255 characters without controls, but older rows may hold
+-- anything. A NOT VALID check would still refuse every later update of such a row, its
+-- deletion included, so these names are shortened first. The ID fragment keeps names that
+-- must be unique apart from each other.
+DO $$
+DECLARE
+    tenant_table TEXT;
+BEGIN
+    FOREACH tenant_table IN ARRAY ARRAY['organizations','projects','environments','applications'] LOOP
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_constraint
+            WHERE conrelid = pg_catalog.format('public.%I', tenant_table)::regclass
+              AND conname = tenant_table || '_name_bounds_check'
+        ) THEN
+            EXECUTE pg_catalog.format(
+                'UPDATE public.%I SET name = btrim(left(regexp_replace(name, ''[[:cntrl:]]+'', '' '', ''g''), 240)) || '' '' || left(id::text, 8)
+                 WHERE char_length(name) > 255 OR name ~ ''[[:cntrl:]]''', tenant_table);
+            EXECUTE pg_catalog.format(
+                'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (char_length(name) <= 255 AND name !~ ''[[:cntrl:]]'')',
+                tenant_table, tenant_table || '_name_bounds_check');
+        END IF;
+    END LOOP;
+END $$;
+
 -- OAuth registration foundation. Applications remain logical tenant resources.
 -- Public client identifiers are independent UUIDs, unique forever (including deleted rows).
 CREATE TABLE IF NOT EXISTS oauth_clients (
@@ -284,6 +316,8 @@ CREATE TABLE IF NOT EXISTS oauth_clients (
 CREATE UNIQUE INDEX IF NOT EXISTS oauth_clients_application_name_active_idx
     ON oauth_clients (application_id, name) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS oauth_clients_application_idx ON oauth_clients (application_id);
+CREATE INDEX IF NOT EXISTS oauth_clients_application_created_idx
+    ON oauth_clients (application_id, created_at DESC, id DESC) WHERE deleted_at IS NULL;
 
 -- Confidential credentials contain high-entropy material; only salted Argon2id PHC
 -- hashes persist. Client row locks serialize creation, overlap rotation and revocation.
@@ -938,6 +972,8 @@ CREATE TABLE IF NOT EXISTS user_sessions (
 );
 
 CREATE INDEX IF NOT EXISTS user_sessions_user_id_idx ON user_sessions (user_id);
+CREATE INDEX IF NOT EXISTS user_sessions_user_created_idx
+    ON user_sessions (user_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS user_sessions_expires_at_idx ON user_sessions (expires_at);
 
 -- Operator step-up for the infrastructure status route: at most one grant per full

@@ -13,6 +13,7 @@ use tracing::error;
 use uuid::Uuid;
 
 mod lifecycle;
+pub(super) mod pages;
 pub(super) use lifecycle::{Deletion, delete_resource};
 
 use super::{
@@ -250,36 +251,6 @@ async fn insert_default_org_roles(
     Ok(())
 }
 
-/// Fetches organizations where `user_id` has an active membership, excluding soft-deleted rows.
-/// Returns `OrgResponse` DTOs only (no roles or membership metadata).
-pub(super) async fn fetch_orgs_for_user(
-    pool: &PgPool,
-    user_id: Uuid,
-) -> Result<Vec<OrgResponse>, sqlx::Error> {
-    // Default to active-only orgs.
-    let query = r#"
-        SELECT
-            o.id::text AS id,
-            o.slug,
-            o.name,
-            to_char(o.created_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
-        FROM organizations o
-        JOIN org_memberships m ON m.org_id = o.id
-        WHERE m.user_id = $1 AND m.status = 'active' AND o.deleted_at IS NULL
-        ORDER BY o.created_at DESC
-    "#;
-    let rows = sqlx::query(query).bind(user_id).fetch_all(pool).await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| OrgResponse {
-            id: row.get("id"),
-            slug: row.get("slug"),
-            name: row.get("name"),
-            created_at: row.get("created_at"),
-        })
-        .collect())
-}
-
 /// Resolves an org by slug for `user_id` and returns role-bearing `OrgContext` when membership is active.
 /// Returns `None` for non-members, inactive memberships, or soft-deleted orgs to support `404`.
 pub(super) async fn resolve_org_context(
@@ -459,35 +430,6 @@ pub(super) async fn insert_project(
     }
 }
 
-/// Lists active (non-deleted) projects for an org as `ProjectResponse` DTOs.
-/// It returns only id/slug/name/timestamps, not environments or org membership data.
-pub(super) async fn fetch_projects(
-    pool: &PgPool,
-    org_id: Uuid,
-) -> Result<Vec<ProjectResponse>, sqlx::Error> {
-    // Default to active-only projects.
-    let query = r#"
-        SELECT
-            id::text AS id,
-            slug,
-            name,
-            to_char(created_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
-        FROM projects
-        WHERE org_id = $1 AND deleted_at IS NULL
-        ORDER BY created_at DESC
-    "#;
-    let rows = sqlx::query(query).bind(org_id).fetch_all(pool).await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| ProjectResponse {
-            id: row.get("id"),
-            slug: row.get("slug"),
-            name: row.get("name"),
-            created_at: row.get("created_at"),
-        })
-        .collect())
-}
-
 /// Resolves a project's id by slug under an org, returning `None` when missing or soft-deleted.
 /// It is used as a scoping guard so downstream queries cannot cross tenant boundaries.
 pub(super) async fn resolve_project(
@@ -592,37 +534,6 @@ pub(super) async fn insert_environment(
     }
 }
 
-/// Lists active (non-deleted) environments for a project as `EnvironmentResponse` DTOs.
-/// Returns only environment fields; callers decide what additional joins are safe/needed.
-pub(super) async fn fetch_environments(
-    pool: &PgPool,
-    project_id: Uuid,
-) -> Result<Vec<EnvironmentResponse>, sqlx::Error> {
-    // Default to active-only envs.
-    let query = r#"
-        SELECT
-            id::text AS id,
-            slug,
-            name,
-            tier::text AS tier,
-            to_char(created_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
-        FROM environments
-        WHERE project_id = $1 AND deleted_at IS NULL
-        ORDER BY created_at DESC
-    "#;
-    let rows = sqlx::query(query).bind(project_id).fetch_all(pool).await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| EnvironmentResponse {
-            id: row.get("id"),
-            slug: row.get("slug"),
-            name: row.get("name"),
-            tier: row.get("tier"),
-            created_at: row.get("created_at"),
-        })
-        .collect())
-}
-
 /// Resolves an environment id by slug under a project, returning `None` when missing or soft-deleted.
 /// Use this to scope application queries and preserve the project boundary.
 pub(super) async fn resolve_environment(
@@ -697,36 +608,6 @@ pub(super) async fn insert_application(
             }
         }
     }
-}
-
-/// Lists active (non-deleted) applications for an environment as `ApplicationResponse` DTOs.
-/// Returns only id/name/timestamps, not environment or org context.
-pub(super) async fn fetch_applications(
-    pool: &PgPool,
-    environment_id: Uuid,
-) -> Result<Vec<ApplicationResponse>, sqlx::Error> {
-    // Default to active-only apps.
-    let query = r#"
-        SELECT
-            id::text AS id,
-            name,
-            to_char(created_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
-        FROM applications
-        WHERE environment_id = $1 AND deleted_at IS NULL
-        ORDER BY created_at DESC
-    "#;
-    let rows = sqlx::query(query)
-        .bind(environment_id)
-        .fetch_all(pool)
-        .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| ApplicationResponse {
-            id: row.get("id"),
-            name: row.get("name"),
-            created_at: row.get("created_at"),
-        })
-        .collect())
 }
 
 /// Returns `true` when `err` is a database unique-violation (SQLSTATE `23505`).

@@ -27,6 +27,9 @@ pub(crate) mod service;
 pub mod tokens;
 pub(crate) mod userinfo;
 
+/// Most redirect URIs, and most scopes, one client may have.
+pub(crate) const MAX_CLIENT_ENTRIES: usize = 100;
+
 /// Configuration validation failure with a stable message and no submitted values.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("{0}")]

@@ -14,7 +14,7 @@ use sqlx::{Row, postgres::PgRow};
 use std::collections::HashSet;
 use uuid::Uuid;
 
-use super::ValidationError;
+use super::{MAX_CLIENT_ENTRIES, ValidationError};
 
 pub(crate) const PROTOCOL_SCOPES: [&str; 6] = [
     "openid",
@@ -63,7 +63,11 @@ impl OAuthScope {
     }
 
     /// Validates a scope allow-list, rejecting duplicates instead of silently deduplicating.
+    /// Bounded because every entry is written separately while the client is locked.
     pub(crate) fn validate_list(values: Vec<String>) -> Result<Vec<Self>, ValidationError> {
+        if values.len() > MAX_CLIENT_ENTRIES {
+            return Err(ValidationError("At most 100 OAuth scopes are allowed."));
+        }
         let mut unique = HashSet::new();
         let mut result = Vec::new();
         for value in values {

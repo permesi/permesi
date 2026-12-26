@@ -3,10 +3,10 @@
 //! creation dates; identifiers remain on detail pages to avoid nested controls.
 
 use crate::{
-    app_lib::AppError,
+    app_lib::{AppError, Page},
     components::{
-        Alert, AlertKind, Button, DateTime, EntityHeader, Icon, IconName, MetaItem, Spinner,
-        icon_size, ui::Dialog,
+        Alert, AlertKind, Button, DateTime, EntityHeader, Icon, IconName, MetaItem, PageCursor,
+        Pager, Spinner, icon_size, ui::Dialog,
     },
     features::orgs::{
         client,
@@ -20,7 +20,15 @@ use leptos_router::components::A;
 /// Renders the organizations list view.
 #[component]
 pub fn OrgsListPage() -> impl IntoView {
-    let orgs = LocalResource::new(move || async move { client::list_orgs().await });
+    let cursor = PageCursor::new();
+    let orgs = LocalResource::new(move || {
+        let after = cursor.after();
+        async move { client::list_orgs(after.as_deref()).await }
+    });
+    let restart = move || {
+        cursor.restart();
+        orgs.refetch();
+    };
 
     view! {
         <div class="space-y-6">
@@ -39,19 +47,19 @@ pub fn OrgsListPage() -> impl IntoView {
                 <div class="flex flex-wrap items-center gap-3">
                     <button
                         type="button"
-                        on:click=move |_| orgs.refetch()
+                        on:click=move |_| restart()
                         class="inline-flex cursor-pointer items-center gap-1.5 rounded px-2 py-2 text-sm text-gray-500 hover:bg-gray-100 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white"
                     >
                         <Icon name=IconName::Refresh size=icon_size::INLINE />
                         "Refresh"
                     </button>
-                    <CreateOrgModal on_success=Callback::new(move |_| orgs.refetch()) />
+                    <CreateOrgModal on_success=Callback::new(move |_| restart()) />
                 </div>
             </div>
 
             <Suspense fallback=move || view! { <Spinner /> }>
                 {move || match orgs.get() {
-                    Some(Ok(list)) if list.is_empty() => {
+                    Some(Ok(page)) if cursor.nothing_listed(&page) => {
                         view! {
                             <div class="text-center py-12 bg-white dark:bg-gray-800 rounded-lg border border-dashed border-gray-300 dark:border-gray-700">
                                 <Icon name=IconName::Organizations size=icon_size::EMPTY class="text-gray-400 dark:text-gray-500" />
@@ -60,7 +68,8 @@ pub fn OrgsListPage() -> impl IntoView {
                             </div>
                         }.into_any()
                     }
-                    Some(Ok(list)) => {
+                    Some(Ok(page)) => {
+                        let Page { items: list, next_cursor } = page;
                         view! {
                             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                                 <For
@@ -85,6 +94,7 @@ pub fn OrgsListPage() -> impl IntoView {
                                     }
                                 />
                             </div>
+                            <Pager cursor next=next_cursor />
                         }.into_any()
                     }
                     Some(Err(err)) => {

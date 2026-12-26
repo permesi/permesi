@@ -647,6 +647,12 @@ impl CipherSuite for Suite {
     type Ksf = argon2::Argon2<'static>;
 }
 
+/// One page of a management listing. Every fixture stays far below one page.
+#[derive(Deserialize)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+}
+
 #[derive(Deserialize, Clone)]
 pub struct Resource {
     pub id: Uuid,

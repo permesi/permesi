@@ -1,16 +1,22 @@
 //! Client wrappers for organization-related API endpoints.
 
 use crate::app_lib::{
-    AppError, get_json_with_credentials, post_json_with_headers_with_credentials_response,
+    AppError, Page, get_json_with_credentials, post_json_with_headers_with_credentials_response,
 };
+use crate::features::oauth::paths::{ApplicationPaths, EnvironmentPaths, page_path, segment};
 use crate::features::orgs::types::{
     ApplicationResponse, CreateApplicationRequest, CreateEnvironmentRequest, CreateOrgRequest,
     CreateProjectRequest, EnvironmentResponse, OrgCapabilities, OrgResponse, ProjectResponse,
 };
 
-/// Fetches all organizations the current user belongs to.
-pub async fn list_orgs() -> Result<Vec<OrgResponse>, AppError> {
-    get_json_with_credentials("/v1/orgs").await
+/// Fetches one page of the organizations the current user belongs to.
+pub async fn list_orgs(after: Option<&str>) -> Result<Page<OrgResponse>, AppError> {
+    get_json_with_credentials(&page_path("/v1/orgs", after)).await
+}
+
+/// Loads one organization the current user belongs to.
+pub async fn get_org(org_slug: &str) -> Result<OrgResponse, AppError> {
+    get_json_with_credentials(&format!("/v1/orgs/{}", segment(org_slug))).await
 }
 
 /// Creates a new organization and assigns the creator as the owner.
@@ -18,9 +24,22 @@ pub async fn create_org(request: &CreateOrgRequest) -> Result<OrgResponse, AppEr
     post_json_with_headers_with_credentials_response("/v1/orgs", request, &[]).await
 }
 
-/// Lists all projects within a specific organization.
-pub async fn list_projects(org_slug: &str) -> Result<Vec<ProjectResponse>, AppError> {
-    let path = format!("/v1/orgs/{org_slug}/projects");
+/// Fetches one page of an organization's projects.
+pub async fn list_projects(
+    org_slug: &str,
+    after: Option<&str>,
+) -> Result<Page<ProjectResponse>, AppError> {
+    let path = format!("/v1/orgs/{}/projects", segment(org_slug));
+    get_json_with_credentials(&page_path(&path, after)).await
+}
+
+/// Loads one project of an organization.
+pub async fn get_project(org_slug: &str, project_slug: &str) -> Result<ProjectResponse, AppError> {
+    let path = format!(
+        "/v1/orgs/{}/projects/{}",
+        segment(org_slug),
+        segment(project_slug)
+    );
     get_json_with_credentials(&path).await
 }
 
@@ -33,13 +52,23 @@ pub async fn create_project(
     post_json_with_headers_with_credentials_response(&path, request, &[]).await
 }
 
-/// Lists all environments for a project.
+/// Fetches one page of a project's environments.
 pub async fn list_environments(
     org_slug: &str,
     project_slug: &str,
-) -> Result<Vec<EnvironmentResponse>, AppError> {
-    let path = format!("/v1/orgs/{org_slug}/projects/{project_slug}/envs");
-    get_json_with_credentials(&path).await
+    after: Option<&str>,
+) -> Result<Page<EnvironmentResponse>, AppError> {
+    let path = format!(
+        "/v1/orgs/{}/projects/{}/envs",
+        segment(org_slug),
+        segment(project_slug)
+    );
+    get_json_with_credentials(&page_path(&path, after)).await
+}
+
+/// Loads one environment by its full ancestry.
+pub async fn get_environment(context: &EnvironmentPaths) -> Result<EnvironmentResponse, AppError> {
+    get_json_with_credentials(&context.api()).await
 }
 
 /// Creates a new environment (e.g. Production, Staging) for a project.
@@ -63,19 +92,22 @@ pub async fn create_application(
     post_json_with_headers_with_credentials_response(&path, request, &[]).await
 }
 
-/// Lists applications through the existing collection API; no detail GET is assumed.
+/// Fetches one page of an environment's applications.
 pub async fn list_applications(
-    context: &crate::features::oauth::paths::EnvironmentPaths,
-) -> Result<Vec<ApplicationResponse>, AppError> {
-    get_json_with_credentials(&context.applications_api()).await
+    context: &EnvironmentPaths,
+    after: Option<&str>,
+) -> Result<Page<ApplicationResponse>, AppError> {
+    get_json_with_credentials(&page_path(&context.applications_api(), after)).await
+}
+
+/// Loads one application by its full ancestry.
+pub async fn get_application(context: &ApplicationPaths) -> Result<ApplicationResponse, AppError> {
+    get_json_with_credentials(&context.api()).await
 }
 
 /// Soft-deletes an empty organization; the backend requires recent owner authentication.
 pub async fn delete_organization(org_slug: &str, expected_id: &str) -> Result<(), AppError> {
-    let path = format!(
-        "/v1/orgs/{}",
-        crate::features::oauth::paths::segment(org_slug)
-    );
+    let path = format!("/v1/orgs/{}", segment(org_slug));
     crate::app_lib::delete_json_with_headers_with_credentials(
         &path,
         &[(
@@ -88,10 +120,7 @@ pub async fn delete_organization(org_slug: &str, expected_id: &str) -> Result<()
 
 /// Loads uncached, current full-session role eligibility without raw roles or platform scopes.
 pub async fn capabilities(org_slug: &str) -> Result<OrgCapabilities, AppError> {
-    let path = format!(
-        "/v1/orgs/{}/capabilities",
-        crate::features::oauth::paths::segment(org_slug)
-    );
+    let path = format!("/v1/orgs/{}/capabilities", segment(org_slug));
     get_json_with_credentials(&path).await
 }
 
@@ -99,22 +128,18 @@ pub async fn capabilities(org_slug: &str) -> Result<OrgCapabilities, AppError> {
 pub async fn delete_project(org_slug: &str, project_slug: &str) -> Result<(), AppError> {
     let path = format!(
         "/v1/orgs/{}/projects/{}",
-        crate::features::oauth::paths::segment(org_slug),
-        crate::features::oauth::paths::segment(project_slug)
+        segment(org_slug),
+        segment(project_slug)
     );
     crate::app_lib::delete_json_with_headers_with_credentials(&path, &[]).await
 }
 
 /// Soft-deletes an empty environment under the selected complete ancestry.
-pub async fn delete_environment(
-    context: &crate::features::oauth::paths::EnvironmentPaths,
-) -> Result<(), AppError> {
+pub async fn delete_environment(context: &EnvironmentPaths) -> Result<(), AppError> {
     crate::app_lib::delete_json_with_headers_with_credentials(&context.api(), &[]).await
 }
 
 /// Soft-deletes an application after its OAuth clients have been explicitly deleted.
-pub async fn delete_application(
-    context: &crate::features::oauth::paths::ApplicationPaths,
-) -> Result<(), AppError> {
+pub async fn delete_application(context: &ApplicationPaths) -> Result<(), AppError> {
     crate::app_lib::delete_json_with_headers_with_credentials(&context.api(), &[]).await
 }

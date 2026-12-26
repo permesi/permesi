@@ -7,7 +7,7 @@
 
 use crate::{
     browser::Browser,
-    client::{Actor, Api, Fixture, Resource, text_field},
+    client::{Actor, Api, Fixture, Page, Resource, text_field},
     error::{Failure, Result, Safe, check},
     gateway::Gateway,
     services::Services,

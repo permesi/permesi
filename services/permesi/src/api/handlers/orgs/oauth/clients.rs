@@ -9,6 +9,7 @@
 //! After coordination, bulk mutations use the database's prior statement-timeout policy.
 
 use super::{
+    super::types::{Page, PageQuery},
     resolve_application,
     types::{
         ApplicationPath, ClientPath, ClientResponse, ClientScopesRequest, CreateClientRequest,
@@ -18,7 +19,7 @@ use super::{
 use crate::oauth::{client::ClientConfiguration, oidc::OAuthState, service};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -77,33 +78,34 @@ pub(crate) async fn create_client(
         ("org_slug" = String, Path, description = "org slug"),
         ("project_slug" = String, Path, description = "project slug"),
         ("env_slug" = String, Path, description = "env slug"),
-        ("app_id" = String, Path, description = "UUID")
+        ("app_id" = String, Path, description = "UUID"),
+        ("after" = Option<String>, Query, format = "uuid", description = "`next_cursor` of the previous page.")
     ),
     responses(
-        (status = 200, description = "Operation succeeded.", body = [ClientResponse]),
+        (status = 200, description = "Up to 50 clients, newest first.", body = Page<ClientResponse>),
         (status = 400, description = "Invalid input or OAuth configuration."),
         (status = 401, description = "Missing or invalid full session."),
         (status = 404, description = "Resource inaccessible or absent."),
         (status = 500, description = "Persistence failure.")
     ), tag = "oauth-clients"
 )]
-/// Lists non-deleted registrations for an active org member, including disabled clients.
+/// Lists non-deleted registrations for an active org member, including disabled clients,
+/// one page at a time.
 pub(crate) async fn list_clients(
     Path(path): Path<ApplicationPath>,
     headers: HeaderMap,
+    Query(query): Query<PageQuery>,
     State(pool): State<PgPool>,
 ) -> Response {
     let context = match resolve_application(&pool, &headers, &path, false).await {
         Ok(context) => context,
         Err(status) => return status.into_response(),
     };
-    match service::list_clients(&pool, &context).await {
-        Ok(clients) => Json(
-            clients
-                .into_iter()
-                .map(ClientResponse::from)
-                .collect::<Vec<_>>(),
-        )
+    match service::list_clients(&pool, &context, query.after).await {
+        Ok((clients, next)) => Json(Page {
+            items: clients.into_iter().map(ClientResponse::from).collect(),
+            next_cursor: next.map(|id| id.to_string()),
+        })
         .into_response(),
         Err(error) => error.into_response(),
     }

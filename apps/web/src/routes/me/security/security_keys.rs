@@ -155,6 +155,7 @@ fn add_key_form(state: AddKeyForm) -> impl IntoView {
                                                             </label>
                                                             <input
                                                                 id="key_label"
+                                                                maxlength="255"
                                                                 type="text"
                                                                 placeholder="e.g. Blue YubiKey"
                                                                 class="bg-white border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white"

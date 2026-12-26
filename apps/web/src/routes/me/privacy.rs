@@ -5,7 +5,7 @@
 //! no non-functional switches or fabricated backend actions are rendered.
 
 use crate::{
-    app_lib::AppError,
+    app_lib::{AppError, Page},
     components::{Icon, IconName, StatusBadge, StatusTone, icon_size},
     features::{
         auth::state::use_auth,
@@ -29,9 +29,9 @@ pub fn DataPrivacyPage() -> impl IntoView {
             auth.reconcile_if_unauthorized(&result);
             result
         });
-    let sessions: LocalResource<Result<Vec<SessionSummary>, AppError>> =
+    let sessions: LocalResource<Result<Page<SessionSummary>, AppError>> =
         LocalResource::new(move || async move {
-            let result = client::list_sessions().await;
+            let result = client::list_sessions(None).await;
             auth.reconcile_if_unauthorized(&result);
             result
         });
@@ -79,12 +79,12 @@ pub fn DataPrivacyPage() -> impl IntoView {
 #[component]
 fn VisibilityTiersSection(
     grants: LocalResource<Result<SavedGrantPage, AppError>>,
-    sessions: LocalResource<Result<Vec<SessionSummary>, AppError>>,
+    sessions: LocalResource<Result<Page<SessionSummary>, AppError>>,
     public_profile: LocalResource<Result<MePublicProfileResponse, AppError>>,
 ) -> impl IntoView {
     let sessions_note = Signal::derive(move || match sessions.get() {
-        Some(Ok(list)) if list.len() == 1 => "1 active sign-in session.".to_owned(),
-        Some(Ok(list)) => format!("{} active sign-in sessions.", list.len()),
+        Some(Ok(list)) if list.items.len() == 1 => "1 active sign-in session.".to_owned(),
+        Some(Ok(list)) => format!("{} active sign-in sessions.", list.count_label()),
         _ => "Active sessions can be reviewed and signed out anytime.".to_owned(),
     });
     let apps_note = Signal::derive(move || match grants.get() {

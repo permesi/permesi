@@ -26,6 +26,49 @@ resolution and OAuth management filter deleted ancestors; authorization, pending
 consent and transactional code redemption reject inactive ancestry and revoked clients.
 Outstanding authorization codes do not regain validity if a name or slug is reused.
 
+## Listings and size limits
+
+Nothing limits how many organizations, projects, environments, applications or OAuth clients
+an account creates, so no request may cost more as they grow. Each of these listings, and
+`GET /v1/me/sessions`, returns at most 50 rows, newest first:
+
+```json
+{"items": [], "next_cursor": null}
+```
+
+Send `next_cursor` back as `?after=` for the next page; it is `null` on the last one. The
+cursor is the ID of the last row (the public `client_id` for clients) and counts only inside
+the same collection: an ID that is unknown, deleted or belongs to another tenant answers the
+same `400`. When a row disappears while someone is paging, start again without `after`. The
+session listing puts the requesting session first.
+
+A project, environment or application also has its own `GET`, with the path that its `DELETE`
+uses, so finding one never means reading a listing. It answers `404` to anyone who is not an
+active member.
+
+Lists that must be read whole have a fixed size instead:
+
+| Limit | Value |
+| --- | --- |
+| Name of an organization, project, environment, application, OAuth client or security key | 255 characters without control characters |
+| Redirect URIs of one client, scopes of one client, scopes an application defines | 100 each |
+| Passkeys and security keys of one account | 20 each |
+| Email address | 255 characters |
+| Request body, unless a route sets its own limit | 256 KiB |
+| Operator bootstrap and elevation body | 8 KiB |
+
+Existing entries above a count limit keep working; only adding more is refused. Replacing a
+client's redirect URIs or scopes sends the whole list, so a longer old list has to be cut to
+100 then.
+
+Applying `02_permesi.sql` shortens tenant names from before the limit: control characters
+become spaces, the text is cut to 240 characters and the first eight characters of the row's
+ID are added to keep names apart. The database then refuses longer names itself. IDs and
+slugs do not change.
+
+Before this change the listings returned a plain array of every row. Clients of the API have
+to read `items` and follow `next_cursor`; deploy the backend and the console together.
+
 ## API and authorization
 
 | DELETE endpoint | Required empty child set | Organization role |

@@ -74,7 +74,7 @@ impl Fixture {
         let response = request(&self.app, &self.token, "GET", uri, Value::Null).await?;
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), usize::MAX).await?;
-        Ok(serde_json::from_slice(&body)?)
+        page_items(&body)
     }
 }
 
@@ -424,8 +424,8 @@ async fn environment_production_index_conflict_survives_a_stale_precheck() -> Re
     Ok(())
 }
 
-/// Every tenant name is bounded on creation and rename. Listings return all names, so an
-/// unbounded one made a small request cost as much memory as its author liked.
+/// Every tenant name is bounded on creation and rename. Listings return up to 50 names, so
+/// an unbounded one made a small request cost as much memory as its author liked.
 #[tokio::test]
 async fn tenant_names_are_bounded_on_every_level() -> Result<()> {
     let Some(f) = Fixture::new().await? else {

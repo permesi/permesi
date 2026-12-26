@@ -9,8 +9,8 @@ use super::common::{
 };
 use crate::{
     components::{
-        Alert, AlertKind, Button, DateTime, EntityHeader, Icon, IconName, MetaItem, StatusBadge,
-        StatusTone, icon_size, ui::Dialog,
+        Alert, AlertKind, Button, DateTime, EntityHeader, Icon, IconName, MetaItem, PageCursor,
+        Pager, StatusBadge, StatusTone, icon_size, ui::Dialog,
     },
     features::oauth::{
         client,
@@ -30,18 +30,20 @@ pub fn ClientsPage() -> impl IntoView {
     };
     let paths = context.paths;
     let fetch_path = paths.clone();
+    let cursor = PageCursor::new();
     let clients = LocalResource::new(move || {
         let path = fetch_path.clone();
-        async move { client::list_clients(&path).await }
+        let after = cursor.after();
+        async move { client::list_clients(&path, after.as_deref()).await }
     });
     view! { <div class="space-y-6">
         <OAuthNav paths=paths.clone() />
-        <div class="flex flex-wrap items-center justify-between gap-4"><h2 class="text-xl font-semibold">"OAuth Clients"</h2><div class="flex flex-wrap items-center gap-3"><button type="button" class=SECONDARY on:click=move |_| clients.refetch()><Icon name=IconName::Refresh size=icon_size::INLINE class="text-gray-400 dark:text-gray-500" />"Refresh"</button><CreateClientDialog paths=paths.clone() /></div></div>
+        <div class="flex flex-wrap items-center justify-between gap-4"><h2 class="text-xl font-semibold">"OAuth Clients"</h2><div class="flex flex-wrap items-center gap-3"><button type="button" class=SECONDARY on:click=move |_| { cursor.restart(); clients.refetch(); }><Icon name=IconName::Refresh size=icon_size::INLINE class="text-gray-400 dark:text-gray-500" />"Refresh"</button><CreateClientDialog paths=paths.clone() /></div></div>
         <p class="text-sm text-gray-500 dark:text-gray-400">"Organization owners and admins can manage clients. Client IDs are public identifiers; client types are fixed at creation."</p>
         <Suspense fallback=|| view! { <Loading message="Loading OAuth clients…" /> }>
             {move || match clients.get() {
-                Some(Ok(items)) if items.is_empty() => view! { <EmptyState title=NO_CLIENTS message="Create a client to configure an integration for this application." /> }.into_any(),
-                Some(Ok(items)) => view! { <div class="space-y-3">{items.into_iter().map(|item| {
+                Some(Ok(page)) if cursor.nothing_listed(&page) => view! { <EmptyState title=NO_CLIENTS message="Create a client to configure an integration for this application." /> }.into_any(),
+                Some(Ok(page)) => view! { <div class="space-y-3">{page.items.into_iter().map(|item| {
                     let status = item.status();
                     let status_tone = if item.disabled_at.is_some() {
                         StatusTone::Danger
@@ -58,7 +60,7 @@ pub fn ClientsPage() -> impl IntoView {
                             <MetaItem icon=IconName::Calendar label="Created"><DateTime value=item.created_at /></MetaItem>
                         </dl>
                     </A>
-                }}).collect_view()}</div> }.into_any(),
+                }}).collect_view()}</div><Pager cursor next=page.next_cursor /> }.into_any(),
                 Some(Err(err)) => view! { <Alert kind=AlertKind::Error message=error_message(&err) /> }.into_any(),
                 None => view! { <Loading message="Loading OAuth clients…" /> }.into_any(),
             }}

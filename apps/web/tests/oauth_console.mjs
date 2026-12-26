@@ -73,6 +73,7 @@ const buildPublicDto=(originBase)=>({
 });
 const fallbackAvatarSvg='<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="64" fill="#0f172a"/><text x="64" y="76" text-anchor="middle" fill="#ffffff" font-size="48" font-family="sans-serif">N</text></svg>';
 let sessionIsOperator=false;let infraStatus=200;const infraAuthorization=[];
+let manyOrganizations=false;
 let unavailableMetadataPath=null, unavailableMetadataStatus=503;
 let lastLogin=time, loginTrackingComplete=true;
 let savedGrants=[{id:grantId,client_id:clientId,client_name:'Jobs reader',application_name:'Jobs application',organization_slug:'crono',organization_name:'Crono',scopes:['openid','profile','jobs:read','runs:read'],created_at:time}];
@@ -127,7 +128,7 @@ const server=http.createServer(async(req,res)=>{
    return send(200,{id:profileId,email:'ui@example.test',display_name:profileDisplayName,locale:profileLocale,created_at:time,updated_at:time,roles:[],scopes:[],mfa_enabled:true,totp_enabled:true});
   }
   if(p==='/v1/me/activity')return send(200,{items:[{id:profileId,kind:'login',outcome:'failed',method:'password',attempts:3,created_at:time,last_at:time,ip_address:'203.0.113.9'}],next_cursor:null});
-  if(p==='/v1/me/sessions'&&req.method==='GET')return send(200,activeSessions);
+  if(p==='/v1/me/sessions'&&req.method==='GET')return send(200,{items:activeSessions,next_cursor:null});
   if(p.startsWith('/v1/me/sessions/')&&req.method==='DELETE'){
    const sid=p.slice('/v1/me/sessions/'.length);
    if(return404NextSessionRevoke){return404NextSessionRevoke=false;activeSessions=activeSessions.filter(s=>s.id!==sid);return send(404,'');}
@@ -238,10 +239,21 @@ const server=http.createServer(async(req,res)=>{
    return send(204);
   }
   if(p==='/v1/orgs/crono/capabilities'){if(delayCapabilities)await new Promise(resolve=>setTimeout(resolve,650));if(failCapabilities)return send(503,{error:{code:'unavailable',message:'Capability lookup unavailable.'}});return send(organizationActive?200:404,organizationActive?{organization_id:orgId,can_manage_resources:['owner','admin'].includes(memberRole),can_delete_organization:memberRole==='owner'}:undefined);}
-  if(p==='/v1/orgs')return send(200,organizationActive?[{id:orgId,slug:'crono',name:'Crono',created_at:time}]:[]);
-  if(p==='/v1/orgs/crono/projects')return send(200,projectActive?[{id:'project',slug:'jobs',name:'Jobs',created_at:time}]:[]);
+  const page=items=>({items,next_cursor:null});
+  const organization={id:orgId,slug:'crono',name:'Crono',created_at:time},project={id:'project',slug:'jobs',name:'Jobs',created_at:time};
+  if(p==='/v1/orgs'&&req.method==='GET'&&manyOrganizations){
+   const after=url.searchParams.get('after');
+   if(after)return after==='org-49'?send(200,page([organization])):send(400,'Invalid cursor.');
+   return send(200,{items:Array.from({length:50},(_,index)=>({id:`org-${index}`,slug:`org-${index}`,name:`Organization ${index}`,created_at:time})),next_cursor:'org-49'});
+  }
+  if(p==='/v1/orgs')return send(200,page(organizationActive?[organization]:[]));
+  if(p==='/v1/orgs/crono'&&req.method==='GET')return organizationActive?send(200,organization):send(404,'');
+  if(p==='/v1/orgs/crono/projects')return send(200,page(projectActive?[project]:[]));
+  if(p==='/v1/orgs/crono/projects/jobs'&&req.method==='GET')return projectActive?send(200,project):send(404,'');
+  if(/^\/v1\/orgs\/crono\/projects\/jobs\/envs\/[^/]+$/.test(p)&&req.method==='GET'){const found=environments.find(value=>value.slug===p.split('/').at(-1));return found?send(200,found):send(404,'');}
+  if(p===route.replace('/console','/v1')&&req.method==='GET')return applicationActive?send(200,{id:app,name:'Crono',created_at:time}):send(404,'');
   if(p==='/v1/orgs/crono/projects/jobs/envs') {
-   if(req.method==='GET')return send(200,environments);
+   if(req.method==='GET')return send(200,page(environments));
    assert.equal(req.method,'POST');
    assert.deepEqual(Object.keys(input).sort(),['name','slug','tier']);
    assert(['production','non_production'].includes(input.tier));
@@ -249,7 +261,7 @@ const server=http.createServer(async(req,res)=>{
    if(environments.some(value=>value.slug===input.slug))return send(409,'Environment slug already exists.');
    const value={id:`env-${input.slug}`,...input,created_at:time};environments.push(value);return send(201,value);
   }
-  if(/^\/v1\/orgs\/crono\/projects\/jobs\/envs\/[^/]+\/apps$/.test(p))return send(200,p.includes('/production/')&&applicationActive?[{id:app,name:'Crono',created_at:time}]:[]);
+  if(/^\/v1\/orgs\/crono\/projects\/jobs\/envs\/[^/]+\/apps$/.test(p))return send(200,page(p.includes('/production/')&&applicationActive?[{id:app,name:'Crono',created_at:time}]:[]));
   if(req.method==='DELETE' && [route.replace('/console','/v1'),'/v1/orgs/crono','/v1/orgs/crono/projects/jobs'].includes(p) || req.method==='DELETE' && /^\/v1\/orgs\/crono\/projects\/jobs\/envs\/[^/]+$/.test(p)) {
    if(denyNextResourceDelete){denyNextResourceDelete=false;await new Promise(resolve=>setTimeout(resolve,1000));return send(409,'Active children appeared. Reload the resource before deleting.');}
    assert.equal(input,null,'Resource deletion must not accept recursive options');
@@ -259,7 +271,7 @@ const server=http.createServer(async(req,res)=>{
    const slug=p.split('/').at(-1);if(slug==='production'&&applicationActive)return send(409,'Environment contains active applications.');environments=environments.filter(value=>value.slug!==slug);return send(204);
   }
   if(p===`${base}/clients`) {
-   if(req.method==='GET')return send(200,clients);
+   if(req.method==='GET')return send(200,page(clients));
    assert.deepEqual(Object.keys(input).sort(),['client_type','name']);
    const value={id:'internal-row-id',application_id:app,client_id:clientId,name:input.name,client_type:input.client_type,created_at:time,updated_at:time,disabled_at:null};clients=[value];return send(201,value);
   }
@@ -550,9 +562,9 @@ try {
  await click('Developer console');await wait("location.pathname==='/console/orgs' && document.body.innerText.includes('Personal account')");
  assert(await evaluate("document.querySelector('aside a[href=\"/account\"]')!==null"),'Developer Console sidebar must offer a one-click return to Personal account');
  for(const [pathname,endpoint,label] of [
-  ['/console/orgs/crono','/v1/orgs','Organization metadata'],
-  ['/console/orgs/crono/projects/jobs','/v1/orgs/crono/projects','Project metadata'],
-  ['/console/orgs/crono/projects/jobs/envs/production','/v1/orgs/crono/projects/jobs/envs','Environment metadata'],
+  ['/console/orgs/crono','/v1/orgs/crono','Organization metadata'],
+  ['/console/orgs/crono/projects/jobs','/v1/orgs/crono/projects/jobs','Project metadata'],
+  ['/console/orgs/crono/projects/jobs/envs/production','/v1/orgs/crono/projects/jobs/envs/production','Environment metadata'],
  ]) {
   for(const status of [503,200]) {
    unavailableMetadataPath=endpoint;unavailableMetadataStatus=status;
@@ -562,7 +574,14 @@ try {
   }
  }
  unavailableMetadataPath=null;
+ manyOrganizations=true;
+ await goto('/console/orgs');await wait("document.body.innerText.includes('Organization 49')");
+ assert(!await evaluate("document.body.innerText.includes('Crono')"),'The first page must not contain the row of the second one');
+ await click('Next');await wait("document.body.innerText.includes('Crono')&&!document.body.innerText.includes('Organization 49')");
+ await click('Previous');await wait("document.body.innerText.includes('Organization 49')");
+ manyOrganizations=false;
  await goto('/console/orgs');await wait("document.body.innerText.includes('Crono')");
+ assert(!await evaluate("[...document.querySelectorAll('button')].some(e=>e.textContent==='Next')"),'A listing that fits on one page must not offer another');
  await goto('/console/me/connected-apps');await wait("document.body.innerText.includes('Jobs reader') && document.body.innerText.includes('runs:read')");
  assert(await evaluate("document.body.innerText.includes('Every approved connection receives your account ID (sub) in issued tokens.') && document.body.innerText.includes('Your display name, if set (locale is not shared)')"),'Connected apps must display baseline sub disclosure and accurate visible scope descriptions');
  assert(await evaluate("[...document.querySelectorAll('dt')].some(e=>e.textContent==='Organization' && !e.classList.contains('sr-only')) && document.body.innerText.includes('Crono (crono)')"));

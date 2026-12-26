@@ -8,7 +8,7 @@ pub mod grants;
 use crate::api::timestamp::rfc3339;
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
@@ -26,8 +26,10 @@ use super::auth::{
     mfa::{self, MfaState},
     principal::require_auth,
 };
+use super::orgs::types::{Page, PageQuery};
 
 const RECOVERY_RECENT_AUTH_SECONDS: i64 = super::auth::authority_guard::FACTOR_RECENT_AUTH_SECONDS;
+const SESSION_PAGE_SIZE: usize = 50;
 const MAX_DISPLAY_NAME_CHARS: usize = 120;
 const MAX_LOCALE_LEN: usize = 32;
 
@@ -167,20 +169,28 @@ pub async fn patch_me(
 #[utoipa::path(
     get,
     path = "/v1/me/sessions",
+    params(("after" = Option<String>, Query, format = "uuid", description = "`next_cursor` of the previous page.")),
     responses(
-        (status = 200, description = "Active sessions for the authenticated user.", body = [SessionSummary]),
+        (status = 200, description = "Up to 50 active sessions: the current one, then newest first.", body = Page<SessionSummary>),
+        (status = 400, description = "Invalid cursor."),
         (status = 401, description = "Missing or invalid session cookie."),
     ),
     tag = "me"
 )]
-pub async fn list_sessions(headers: HeaderMap, pool: State<PgPool>) -> impl IntoResponse {
+/// Lists the signed-in user's own active sessions, one page at a time.
+pub async fn list_sessions(
+    headers: HeaderMap,
+    Query(query): Query<PageQuery>,
+    pool: State<PgPool>,
+) -> impl IntoResponse {
     let principal = match require_auth(&headers, &pool).await {
         Ok(principal) => principal,
         Err(status) => return status.into_response(),
     };
 
-    match fetch_sessions(&pool, principal.user_id, principal.session_id).await {
-        Ok(rows) => (StatusCode::OK, Json(rows)).into_response(),
+    match fetch_sessions(&pool, principal.user_id, principal.session_id, query.after).await {
+        Ok(Some(page)) => (StatusCode::OK, Json(page)).into_response(),
+        Ok(None) => (StatusCode::BAD_REQUEST, "Invalid cursor.").into_response(),
         Err(err) => {
             error!("Failed to list sessions: {err}");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -545,32 +555,56 @@ async fn update_profile(
     }))
 }
 
+/// Reads one page of the user's active sessions, newest first. The requesting session leads
+/// the first page wherever it sorts, so it can always be recognized. `None` means `after` is
+/// not one of this user's active sessions.
 async fn fetch_sessions(
     pool: &PgPool,
     user_id: Uuid,
     current_session_id: Uuid,
-) -> Result<Vec<SessionSummary>, sqlx::Error> {
+    after: Option<Uuid>,
+) -> Result<Option<Page<SessionSummary>>, sqlx::Error> {
+    let anchor: Option<jiff_sqlx::Timestamp> = match after {
+        None => None,
+        Some(after) => {
+            let created = sqlx::query_scalar(
+                "SELECT created_at FROM user_sessions WHERE id = $1 AND user_id = $2 AND expires_at > NOW()",
+            )
+            .bind(after)
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+            if created.is_none() {
+                return Ok(None);
+            }
+            created
+        }
+    };
     let query = r#"
         SELECT
             id::text AS id,
             to_char(created_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
-            CASE
-                WHEN last_seen_at IS NULL THEN NULL
-                ELSE to_char(last_seen_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
-            END AS last_seen_at,
+            to_char(last_seen_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last_seen_at,
             to_char(expires_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS expires_at,
             (id = $2) AS current
-        FROM user_sessions
+        FROM user_sessions s
         WHERE user_id = $1 AND expires_at > NOW()
-        ORDER BY (id = $2) DESC, created_at DESC
+          AND CASE WHEN $4::uuid IS NULL THEN TRUE
+              ELSE id <> $2 AND (s.created_at, s.id) < ($3, $4) END
+        ORDER BY (id = $2) DESC, s.created_at DESC, s.id DESC
+        LIMIT $5
     "#;
     let rows = sqlx::query(query)
         .bind(user_id)
         .bind(current_session_id)
+        .bind(anchor)
+        .bind(after)
+        .bind(i64::try_from(SESSION_PAGE_SIZE + 1).unwrap_or(i64::MAX))
         .fetch_all(pool)
         .await?;
-    Ok(rows
-        .into_iter()
+    let items = rows
+        .iter()
+        .take(SESSION_PAGE_SIZE)
         .map(|row| SessionSummary {
             id: row.get("id"),
             created_at: row.get("created_at"),
@@ -578,7 +612,12 @@ async fn fetch_sessions(
             expires_at: row.get("expires_at"),
             current: row.get("current"),
         })
-        .collect())
+        .collect::<Vec<_>>();
+    let next_cursor = items
+        .last()
+        .filter(|_| rows.len() > SESSION_PAGE_SIZE)
+        .map(|item| item.id.clone());
+    Ok(Some(Page { items, next_cursor }))
 }
 
 async fn delete_session(

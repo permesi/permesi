@@ -44,6 +44,7 @@ type HandlerError = Box<axum::response::Response>;
         (status = 503, description = "Authentication storage unavailable"),
         (status = 429, description = "Authentication capacity or rate limit exceeded"),
         (status = 200, description = "Registration challenge generated", body = WebauthnRegisterStartResponse),
+        (status = 409, description = "The account has the most security keys it can hold"),
         (status = 401, description = "Unauthorized or full session requires recent authentication")
     ),
     tag = "auth"
@@ -70,7 +71,7 @@ pub async fn register_start(
         return status.into_response();
     }
 
-    let guard = match AuthorityGuard::acquire(
+    let mut guard = match AuthorityGuard::acquire(
         &pool,
         &headers,
         principal.user_id,
@@ -82,6 +83,10 @@ pub async fn register_start(
         Ok(guard) => guard,
         Err(status) => return status.into_response(),
     };
+    // Refused before the authenticator creates a credential that could not be saved.
+    if let Err(response) = refuse_when_full(guard.connection(), principal.user_id).await {
+        return response;
+    }
     if guard.commit().await.is_err() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -127,6 +132,7 @@ pub async fn register_start(
     responses(
         (status = 503, description = "Authentication storage unavailable"),
         (status = 204, description = "Security key registered successfully"),
+        (status = 409, description = "The account has the most security keys it can hold"),
         (status = 400, description = "Invalid registration response"),
         (status = 401, description = "Unauthorized or full session requires recent authentication"),
         (status = 413, description = "Payload too large")
@@ -158,6 +164,9 @@ pub async fn register_finish(
 
     let Ok(reg_id) = Uuid::parse_str(&request.reg_id) else {
         return (StatusCode::BAD_REQUEST, "Invalid registration ID").into_response();
+    };
+    let Ok(label) = crate::oauth::client::validate_name(&request.label) else {
+        return (StatusCode::BAD_REQUEST, "Invalid security key name").into_response();
     };
 
     let Some(session_token) = extract_session_token(&headers) else {
@@ -195,11 +204,14 @@ pub async fn register_finish(
                 Err(status) => return status.into_response(),
             };
 
+            if let Err(response) = refuse_when_full(guard.connection(), principal.user_id).await {
+                return response;
+            }
             if persist_registered_key(
                 guard.connection(),
                 principal.user_id,
                 &key,
-                &request.label,
+                &label,
                 client_ip.as_deref(),
             )
             .await
@@ -226,6 +238,22 @@ pub async fn register_finish(
             error!("Failed to finish WebAuthn registration");
             crate::webauthn::exchange::error_response(&err)
         }
+    }
+}
+
+/// Answers `409` once the account holds the most security keys it may.
+async fn refuse_when_full(
+    connection: &mut sqlx::PgConnection,
+    user: Uuid,
+) -> Result<(), axum::response::Response> {
+    match SecurityKeyRepo::is_full(connection, user).await {
+        Ok(false) => Ok(()),
+        Ok(true) => Err((
+            StatusCode::CONFLICT,
+            "Your account has the most security keys it can hold. Remove one first.",
+        )
+            .into_response()),
+        Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE.into_response()),
     }
 }
 

@@ -4,8 +4,8 @@
 use crate::error::Safe;
 
 use super::{
-    Context, Fixture, Method, Request, Resource, Result, StatusCode, begin, callback, check, issue,
-    json, redeem, snapshot,
+    Context, Fixture, Method, Page, Request, Resource, Result, StatusCode, begin, callback, check,
+    issue, json, redeem, snapshot,
 };
 
 /// Persists consent on A, stops A, and completes that unchanged authorization on B.
@@ -114,12 +114,12 @@ pub(super) async fn deletion(context: &mut Context<'_>, fixture: &Fixture) -> Re
             StatusCode::NOT_FOUND,
         )
         .await?;
-    let orgs: Vec<Resource> = context
+    let orgs: Page<Resource> = context
         .api
         .json(Method::GET, "/v1/orgs", None, StatusCode::OK)
         .await?;
     check(
-        !orgs.iter().any(|org| org.id == fixture.org.id),
+        !orgs.items.iter().any(|org| org.id == fixture.org.id),
         "Deleted tenant remains in active organization list.",
     )?;
     Ok(())

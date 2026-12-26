@@ -92,6 +92,7 @@ pub struct PasskeyCredentialListResponse {
         (status = 503, description = "Authentication storage unavailable"),
         (status = 429, description = "Authentication capacity or rate limit exceeded"),
         (status = 200, description = "Passkey registration options", body = PasskeyRegisterOptionsResponse),
+        (status = 409, description = "The account has the most passkeys it can hold"),
         (status = 400, description = "Invalid request"),
         (status = 401, description = "Unauthorized or recent authentication required"),
         (status = 429, description = "Rate limited")
@@ -153,6 +154,11 @@ pub async fn register_options(
     };
     let session_hash = hash_session_token(&session_token);
 
+    // Refused before the authenticator creates a credential that could not be saved.
+    if let Err(response) = refuse_when_full(&*pool, principal.user_id).await {
+        return *response;
+    }
+
     let display_name = match fetch_display_name(&pool, principal.user_id).await {
         Ok(name) => name.unwrap_or_else(|| principal.email.clone()),
         Err(err) => {
@@ -206,6 +212,7 @@ pub async fn register_options(
         (status = 503, description = "Authentication storage unavailable"),
         (status = 429, description = "Authentication capacity or rate limit exceeded"),
         (status = 200, description = "Passkey registration finished", body = PasskeyRegisterFinishResponse),
+        (status = 409, description = "The account has the most passkeys it can hold"),
         (status = 400, description = "Invalid registration response"),
         (status = 401, description = "Unauthorized or recent authentication required"),
         (status = 413, description = "Payload too large"),
@@ -606,6 +613,7 @@ async fn persist_passkey(
     request_id: &str,
     ip: Option<&str>,
 ) -> Result<(), HandlerError> {
+    refuse_when_full(&mut *connection, user_id).await?;
     let data = serialize_passkey(passkey)
         .map_err(|_| Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response()))?;
     let result = sqlx::query("INSERT INTO passkeys (credential_id,user_id,passkey_data) VALUES ($1,$2,$3) ON CONFLICT (credential_id) DO NOTHING")
@@ -622,6 +630,24 @@ async fn persist_passkey(
     sqlx::query("INSERT INTO passkey_audit_log (user_id,credential_id,action,ip_address) VALUES ($1,$2,'register',$3::inet)")
         .bind(user_id).bind(passkey.cred_id().as_slice()).bind(ip).execute(&mut *connection).await.map_err(|_|Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response()))?;
     Ok(())
+}
+
+/// Answers `409` once the account holds the most passkeys it may.
+async fn refuse_when_full<'a>(
+    executor: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+    user_id: Uuid,
+) -> Result<(), HandlerError> {
+    match PasskeyRepo::is_full(executor, user_id).await {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(Box::new(
+            (
+                StatusCode::CONFLICT,
+                "Your account has the most passkeys it can hold. Remove one first.",
+            )
+                .into_response(),
+        )),
+        Err(_) => Err(Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response())),
+    }
 }
 
 fn decode_credential_id(encoded: &str) -> Result<Vec<u8>, HandlerError> {

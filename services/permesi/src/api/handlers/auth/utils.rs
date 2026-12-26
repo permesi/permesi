@@ -16,14 +16,19 @@ pub(super) fn normalize_email(email: &str) -> String {
     email.trim().to_lowercase()
 }
 
-/// Basic email format check on already-normalized input.
+/// Longest accepted address, equal to the check on `users.email`.
+const MAX_EMAIL_CHARS: usize = 255;
+
+/// Basic email format check on already-normalized input, bounded before anything is hashed,
+/// matched or looked up with it.
 pub(super) fn valid_email(email_normalized: &str) -> bool {
     // Compiled once: this runs on every signup, login and resend request.
     static PATTERN: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new(r"^[^@\s]+@[^@\s]+\.[^@\s]+$").ok());
-    PATTERN
-        .as_ref()
-        .is_some_and(|regex| regex.is_match(email_normalized))
+    email_normalized.chars().count() <= MAX_EMAIL_CHARS
+        && PATTERN
+            .as_ref()
+            .is_some_and(|regex| regex.is_match(email_normalized))
 }
 
 /// Create a new verification token for email links.
@@ -114,6 +119,14 @@ mod tests {
     fn valid_email_accepts_basic_format() {
         assert!(valid_email("a@example.com"));
         assert!(valid_email("name.surname@example.co"));
+    }
+
+    #[test]
+    fn valid_email_accepts_only_what_the_database_can_store() {
+        let domain = "@example.com";
+        let longest = format!("{}{domain}", "a".repeat(MAX_EMAIL_CHARS - domain.len()));
+        assert!(valid_email(&longest));
+        assert!(!valid_email(&format!("a{longest}")));
     }
 
     #[test]

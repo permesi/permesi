@@ -6,21 +6,23 @@
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
 };
 use sqlx::PgPool;
 use tracing::error;
+use uuid::Uuid;
 
 use super::super::auth::principal::require_auth;
 use super::{
-    INVALID_NAME, name_is_valid,
+    INVALID_NAME, access, name_is_valid,
     storage::{
-        fetch_applications, insert_application, resolve_environment, resolve_org_context,
-        resolve_project,
+        insert_application,
+        pages::{APPLICATIONS, Selector},
+        resolve_environment, resolve_org_context, resolve_project,
     },
-    types::{ApplicationResponse, CreateApplicationRequest},
+    types::{ApplicationResponse, CreateApplicationRequest, Page, PageQuery},
 };
 
 #[utoipa::path(
@@ -115,61 +117,57 @@ pub async fn create_application(
     params(
         ("org_slug" = String, Path, description = "Organization slug"),
         ("project_slug" = String, Path, description = "Project slug"),
-        ("env_slug" = String, Path, description = "Environment slug")
+        ("env_slug" = String, Path, description = "Environment slug"),
+        ("after" = Option<String>, Query, format = "uuid", description = "`next_cursor` of the previous page.")
     ),
     responses(
-        (status = 200, description = "List applications.", body = [ApplicationResponse]),
+        (status = 200, description = "Up to 50 applications, newest first.", body = Page<ApplicationResponse>),
+        (status = 400, description = "Invalid cursor."),
         (status = 401, description = "Missing or invalid session cookie."),
         (status = 404, description = "Organization, project, or environment not found."),
     ),
     tag = "applications"
 )]
-/// Lists active (non-deleted) applications for an environment as `ApplicationResponse` DTOs.
-/// Returns `404` when the org/project/env cannot be resolved for the current principal.
-/// The response returns only app fields, not environment or org membership data.
+/// Lists active applications of an environment, one page at a time.
+/// Requires an active membership; anything outside it answers `404`.
 pub async fn list_applications(
     Path((org_slug, project_slug, env_slug)): Path<(String, String, String)>,
     headers: HeaderMap,
+    Query(query): Query<PageQuery>,
     pool: State<PgPool>,
-) -> impl IntoResponse {
-    let principal = match require_auth(&headers, &pool).await {
-        Ok(principal) => principal,
-        Err(status) => return status.into_response(),
-    };
+) -> Response {
+    match access::environment(&pool, &headers, (&org_slug, &project_slug, &env_slug)).await {
+        Ok(parent) => access::page(APPLICATIONS.page(&pool, parent, query.after).await),
+        Err(status) => status.into_response(),
+    }
+}
 
-    let context = match resolve_org_context(&pool, principal.user_id, &org_slug).await {
-        Ok(Some(context)) => context,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(err) => {
-            error!("Failed to resolve org for apps list: {err}");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
-
-    let project = match resolve_project(&pool, context.id(), &project_slug).await {
-        Ok(Some(project)) => project,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(err) => {
-            error!("Failed to resolve project for apps list: {err}");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
-
-    let env = match resolve_environment(&pool, project.id(), &env_slug).await {
-        Ok(Some(env)) => env,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(err) => {
-            error!("Failed to resolve environment for apps list: {err}");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
-
-    match fetch_applications(&pool, env.id()).await {
-        Ok(rows) => (StatusCode::OK, Json(rows)).into_response(),
-        Err(err) => {
-            error!("Failed to list applications: {err}");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
+#[utoipa::path(
+    get,
+    path = "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}",
+    params(
+        ("org_slug" = String, Path, description = "Organization slug"),
+        ("project_slug" = String, Path, description = "Project slug"),
+        ("env_slug" = String, Path, description = "Environment slug"),
+        ("app_id" = String, Path, description = "Application UUID")
+    ),
+    responses(
+        (status = 200, description = "Application metadata.", body = ApplicationResponse),
+        (status = 401, description = "Missing or invalid session cookie."),
+        (status = 404, description = "Organization, project, environment, or application not found."),
+    ),
+    tag = "applications"
+)]
+/// Reads one active application.
+/// Requires an active membership; anything outside it answers `404`.
+pub async fn get_application(
+    Path((org_slug, project_slug, env_slug, app_id)): Path<(String, String, String, Uuid)>,
+    headers: HeaderMap,
+    pool: State<PgPool>,
+) -> Response {
+    match access::environment(&pool, &headers, (&org_slug, &project_slug, &env_slug)).await {
+        Ok(parent) => access::item(APPLICATIONS.find(&pool, parent, Selector::Id(app_id)).await),
+        Err(status) => status.into_response(),
     }
 }
 

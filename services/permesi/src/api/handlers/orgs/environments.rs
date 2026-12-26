@@ -7,19 +7,23 @@
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
 };
 use sqlx::PgPool;
 use tracing::error;
 
 use super::super::auth::principal::require_auth;
 use super::{
-    ENV_SLUG_MAX, ENV_SLUG_MIN, INVALID_NAME, name_is_valid,
+    ENV_SLUG_MAX, ENV_SLUG_MIN, INVALID_NAME, access, name_is_valid,
     slug::normalize_slug,
-    storage::{fetch_environments, insert_environment, resolve_org_context, resolve_project},
-    types::{CreateEnvironmentRequest, EnvironmentResponse},
+    storage::{
+        insert_environment,
+        pages::{ENVIRONMENTS, Selector},
+        resolve_org_context, resolve_project,
+    },
+    types::{CreateEnvironmentRequest, EnvironmentResponse, Page, PageQuery},
 };
 
 #[utoipa::path(
@@ -118,52 +122,60 @@ pub async fn create_environment(
     path = "/v1/orgs/{org_slug}/projects/{project_slug}/envs",
     params(
         ("org_slug" = String, Path, description = "Organization slug"),
-        ("project_slug" = String, Path, description = "Project slug")
+        ("project_slug" = String, Path, description = "Project slug"),
+        ("after" = Option<String>, Query, format = "uuid", description = "`next_cursor` of the previous page.")
     ),
     responses(
-        (status = 200, description = "List environments.", body = [EnvironmentResponse]),
+        (status = 200, description = "Up to 50 environments, newest first.", body = Page<EnvironmentResponse>),
+        (status = 400, description = "Invalid cursor."),
         (status = 401, description = "Missing or invalid session cookie."),
         (status = 404, description = "Organization or project not found."),
     ),
     tag = "environments"
 )]
-/// Lists active (non-deleted) environments for a project as `EnvironmentResponse` DTOs.
-/// Requires org membership and hides project existence from non-members via `404`.
-/// The response returns only environment fields, not project/org membership details.
+/// Lists active environments of a project, one page at a time.
+/// Requires an active membership; anything outside it answers `404`.
 pub async fn list_environments(
     Path((org_slug, project_slug)): Path<(String, String)>,
     headers: HeaderMap,
+    Query(query): Query<PageQuery>,
     pool: State<PgPool>,
-) -> impl IntoResponse {
-    let principal = match require_auth(&headers, &pool).await {
-        Ok(principal) => principal,
-        Err(status) => return status.into_response(),
-    };
+) -> Response {
+    match access::project(&pool, &headers, &org_slug, &project_slug).await {
+        Ok(parent) => access::page(ENVIRONMENTS.page(&pool, parent, query.after).await),
+        Err(status) => status.into_response(),
+    }
+}
 
-    let context = match resolve_org_context(&pool, principal.user_id, &org_slug).await {
-        Ok(Some(context)) => context,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(err) => {
-            error!("Failed to resolve org for env list: {err}");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
-
-    let project = match resolve_project(&pool, context.id(), &project_slug).await {
-        Ok(Some(project)) => project,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(err) => {
-            error!("Failed to resolve project for env list: {err}");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
-
-    match fetch_environments(&pool, project.id()).await {
-        Ok(rows) => (StatusCode::OK, Json(rows)).into_response(),
-        Err(err) => {
-            error!("Failed to list environments: {err}");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
+#[utoipa::path(
+    get,
+    path = "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}",
+    params(
+        ("org_slug" = String, Path, description = "Organization slug"),
+        ("project_slug" = String, Path, description = "Project slug"),
+        ("env_slug" = String, Path, description = "Environment slug")
+    ),
+    responses(
+        (status = 200, description = "Environment metadata.", body = EnvironmentResponse),
+        (status = 401, description = "Missing or invalid session cookie."),
+        (status = 404, description = "Organization, project, or environment not found."),
+    ),
+    tag = "environments"
+)]
+/// Reads one active environment.
+/// Requires an active membership; anything outside it answers `404`.
+pub async fn get_environment(
+    Path((org_slug, project_slug, env_slug)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    pool: State<PgPool>,
+) -> Response {
+    match access::project(&pool, &headers, &org_slug, &project_slug).await {
+        Ok(parent) => access::item(
+            ENVIRONMENTS
+                .find(&pool, parent, Selector::Slug(&env_slug))
+                .await,
+        ),
+        Err(status) => status.into_response(),
     }
 }
 

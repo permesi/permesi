@@ -205,7 +205,13 @@ async fn inspection_preserves_inactive_membership_and_ordinary_anti_enumeration(
     let before = f.snapshot().await?;
     let (status, body) = request(&f.router, &f.token, "GET", "/v1/orgs", None).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body.as_array().context("ordinary page")?.len(), 0);
+    assert_eq!(
+        body.get("items")
+            .and_then(Value::as_array)
+            .context("ordinary page")?
+            .len(),
+        0
+    );
     let own = format!("/v1/orgs/{}", f.own.slug);
     assert_eq!(
         request(&f.router, &f.token, "GET", &own, None).await?.0,

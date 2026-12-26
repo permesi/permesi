@@ -6,6 +6,19 @@ use uuid::Uuid;
 pub struct SecurityKeyRepo;
 
 impl SecurityKeyRepo {
+    /// Whether the account holds as many security keys as it may. Decisive only in a
+    /// transaction that locked the user, as the session guards do.
+    pub(crate) async fn is_full<'a>(
+        executor: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+        user_id: Uuid,
+    ) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar("SELECT count(*) >= $2 FROM security_keys WHERE user_id = $1")
+            .bind(user_id)
+            .bind(super::MAX_CREDENTIALS)
+            .fetch_one(executor)
+            .await
+    }
+
     /// Saves a new security key.
     ///
     /// # Errors

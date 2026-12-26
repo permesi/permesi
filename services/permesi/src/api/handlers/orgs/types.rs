@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use uuid::Uuid;
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateOrgRequest {
@@ -36,6 +37,20 @@ pub struct CreateEnvironmentRequest {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateApplicationRequest {
     pub name: String,
+}
+
+/// One page of a tenant collection, newest first.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    /// Send back as `after` for the next page; absent on the last one.
+    pub next_cursor: Option<String>,
+}
+
+/// Position in a tenant collection.
+#[derive(Debug, Deserialize)]
+pub struct PageQuery {
+    pub(crate) after: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

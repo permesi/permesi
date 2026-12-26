@@ -1163,6 +1163,55 @@ async fn webauthn_finish_body_cap_applies_after_session_checks() -> Result<()> {
     Ok(())
 }
 
+/// Every key and passkey is loaded for a ceremony, so their number and labels are limited.
+#[tokio::test]
+async fn webauthn_enrollment_refuses_long_labels_and_full_accounts() -> Result<()> {
+    use crate::api::{handlers::auth::storage, state::AppState};
+    use crate::webauthn::{MAX_CREDENTIALS, PasskeyRepo, SecurityKeyRepo};
+    let Some(db) = TestDb::new().await? else {
+        return Ok(());
+    };
+    let user = insert_test_user(&db.pool).await?;
+    let session = storage::insert_session(&db.pool, user, 300).await?;
+    let app = crate::api::build_router(
+        &AppState::for_tests(db.pool.clone())?,
+        crate::api::test_http_limits()?,
+    )?;
+    let post = async |path: &str, body: serde_json::Value| -> Result<StatusCode> {
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("Origin", ORIGIN)
+            .header(CONTENT_TYPE, "application/json")
+            .header(COOKIE, format!("permesi_session={session}"))
+            .body(Body::from(body.to_string()))?;
+        Ok(app.clone().oneshot(request).await?.status())
+    };
+    let finish = "/v1/auth/mfa/webauthn/register/finish";
+    let labelled =
+        |label: String| json!({"reg_id": Uuid::new_v4(), "label": label, "response": {}});
+    assert_eq!(
+        post(finish, labelled("a".repeat(256))).await?,
+        StatusCode::BAD_REQUEST
+    );
+
+    let start = "/v1/auth/mfa/webauthn/register/start";
+    assert_ne!(post(start, json!({})).await?, StatusCode::CONFLICT);
+    for n in 0..MAX_CREDENTIALS {
+        assert!(!SecurityKeyRepo::is_full(&db.pool, user).await?);
+        assert!(!PasskeyRepo::is_full(&db.pool, user).await?);
+        let id = Sha256::digest(n.to_be_bytes()).to_vec();
+        SecurityKeyRepo::create_key(&db.pool, user, &id, b"{}", "key", 0).await?;
+        PasskeyRepo::create_passkey(&db.pool, user, &id, b"{}", None).await?;
+    }
+    assert!(PasskeyRepo::is_full(&db.pool, user).await?);
+    assert_eq!(post(start, json!({})).await?, StatusCode::CONFLICT);
+    let removed = Sha256::digest(0_i64.to_be_bytes());
+    SecurityKeyRepo::delete_key(&db.pool, user, &removed).await?;
+    assert_ne!(post(start, json!({})).await?, StatusCode::CONFLICT);
+    Ok(())
+}
+
 /// Enrollment and challenge elevation replace exact limited cookies on a different replica.
 #[tokio::test]
 #[allow(clippy::too_many_lines)]

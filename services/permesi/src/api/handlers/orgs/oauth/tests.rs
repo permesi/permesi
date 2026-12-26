@@ -800,7 +800,7 @@ async fn oauth_lifecycle_revokes_authority_and_never_serializes_credentials() ->
     );
     assert_eq!(
         f.call("GET", "/clients", &f.token, None).await?.1,
-        json!([])
+        json!({"items": [], "next_cursor": null})
     );
     Ok(())
 }
@@ -1244,6 +1244,7 @@ async fn oauth_management_json_rejections_match_documented_status_codes() -> Res
 }
 
 mod authority;
+mod bounds;
 mod capabilities;
 mod credentials;
 mod lifecycle;

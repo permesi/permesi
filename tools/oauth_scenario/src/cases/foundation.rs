@@ -4,7 +4,7 @@
 use crate::error::Safe;
 
 use super::{
-    Api, Context, Fixture, Method, Resource, Result, StatusCode, Uuid, Value, check, json,
+    Api, Context, Fixture, Method, Page, Resource, Result, StatusCode, Uuid, Value, check, json,
     text_field,
 };
 
@@ -17,15 +17,15 @@ pub(super) async fn foundation(context: &mut Context<'_>, fixture: &Fixture) -> 
             >= i64::try_from(context.services.replica_count()).safe("Invalid replica count.")?,
         "Every configured replica requires an independent runtime database identity.",
     )?;
-    let orgs: Vec<Resource> = context
+    let orgs: Page<Resource> = context
         .api
         .json(Method::GET, "/v1/orgs", None, StatusCode::OK)
         .await?;
     check(
-        orgs.iter().any(|org| org.id == fixture.org.id),
+        orgs.items.iter().any(|org| org.id == fixture.org.id),
         "Created organization missing from active list.",
     )?;
-    let projects: Vec<Resource> = context
+    let projects: Page<Resource> = context
         .api
         .json(
             Method::GET,
@@ -35,12 +35,12 @@ pub(super) async fn foundation(context: &mut Context<'_>, fixture: &Fixture) -> 
         )
         .await?;
     check(
-        projects.iter().any(|project| {
+        projects.items.iter().any(|project| {
             project.id == fixture.project.id && project.name == fixture.project.name
         }),
         "Project identity/name did not round-trip.",
     )?;
-    let envs: Vec<Resource> = context
+    let envs: Page<Resource> = context
         .api
         .json(
             Method::GET,
@@ -50,12 +50,12 @@ pub(super) async fn foundation(context: &mut Context<'_>, fixture: &Fixture) -> 
         )
         .await?;
     check(
-        envs.len() == fixture.environments.len(),
+        envs.items.len() == fixture.environments.len(),
         "Environment manifest did not round-trip.",
     )?;
     for (expected, _, _) in &fixture.environments {
         check(
-            envs.iter().any(|actual| {
+            envs.items.iter().any(|actual| {
                 actual.id == expected.id
                     && actual.slug == expected.slug
                     && actual.name == expected.name

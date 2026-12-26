@@ -131,7 +131,7 @@ Client paths use the public `client_id`; scope paths use registry UUIDs.
 
 | Method | Suffix | Behavior |
 | --- | --- | --- |
-| POST, GET | `/clients` | Create or list client registrations |
+| POST, GET | `/clients` | Create a client registration or list them, [50 at a time](resource-lifecycle.md#listings-and-size-limits) |
 | GET, PATCH, DELETE | `/clients/{client_id}` | Inspect, update name/disabled state, or soft-delete |
 | GET, PUT | `/clients/{client_id}/redirect-uris` | Inspect or atomically replace exact redirects |
 | GET, PUT | `/clients/{client_id}/scopes` | Inspect or atomically replace delegated scope names |
@@ -160,7 +160,8 @@ HTTP with canonical `127.0.0.1` or `[::1]` authorities. It rejects fragments,
 wildcards, userinfo, whitespace/control characters, backslashes, non-ASCII URIs,
 malformed percent escapes, parser-repaired authorities, relative URIs, other HTTP
 hosts, and private-use schemes. URIs are capped at 2048 bytes and duplicate original
-strings are rejected. Percent-encoded literal characters are not wildcard patterns.
+strings are rejected. A client can have 100 of them, and 100 scopes; an application can
+define 100 scopes. Percent-encoded literal characters are not wildcard patterns.
 There is no prefix, host-only, case-folded, decoded, or normalized URI comparison.
 
 Loopback ports currently match exactly, too. Native-client application metadata,

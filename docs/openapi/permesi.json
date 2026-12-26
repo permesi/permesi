@@ -3234,6 +3234,16 @@
               }
             }
           },
+          "409": {
+            "description": "The account has the most security keys it can hold",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "413": {
             "description": "Payload too large",
             "content": {
@@ -3282,6 +3292,16 @@
           },
           "401": {
             "description": "Unauthorized or full session requires recent authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The account has the most security keys it can hold",
             "content": {
               "application/json": {
                 "schema": {
@@ -5378,17 +5398,37 @@
         "tags": [
           "me"
         ],
+        "summary": "Lists the signed-in user's own active sessions, one page at a time.",
         "operationId": "list_sessions",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Active sessions for the authenticated user.",
+            "description": "Up to 50 active sessions: the current one, then newest first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/SessionSummary"
-                  }
+                  "$ref": "#/components/schemas/Page_SessionSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -5656,6 +5696,16 @@
               }
             }
           },
+          "409": {
+            "description": "The account has the most passkeys it can hold",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "413": {
             "description": "Payload too large",
             "content": {
@@ -5744,6 +5794,16 @@
               }
             }
           },
+          "409": {
+            "description": "The account has the most passkeys it can hold",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Rate limited",
             "content": {
@@ -5777,18 +5837,37 @@
         "tags": [
           "orgs"
         ],
-        "summary": "Lists organizations the authenticated user is an active member of.\nSoft-deleted orgs are excluded, and membership scoping avoids leaking org existence across tenants.\nThe response uses only public `OrgResponse` fields.",
+        "summary": "Lists organizations the authenticated user is an active member of, one page at a time.\nSoft-deleted orgs are excluded, and membership scoping avoids leaking org existence across tenants.\nThe response uses only public `OrgResponse` fields.",
         "operationId": "list_orgs",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "List organizations.",
+            "description": "Up to 50 organizations, newest first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/OrgResponse"
-                  }
+                  "$ref": "#/components/schemas/Page_OrgResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -6334,7 +6413,7 @@
         "tags": [
           "projects"
         ],
-        "summary": "Lists active (non-deleted) projects for an organization as `ProjectResponse` DTOs.\nOnly active org members can list; non-members receive `404` to avoid tenant leakage.\nThe response returns only project fields, not nested org membership or roles.",
+        "summary": "Lists active projects of an organization, one page at a time.\nRequires an active membership; anything outside it answers `404`.",
         "operationId": "list_projects",
         "parameters": [
           {
@@ -6345,18 +6424,35 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "List projects.",
+            "description": "Up to 50 projects, newest first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ProjectResponse"
-                  }
+                  "$ref": "#/components/schemas/Page_ProjectResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -6486,6 +6582,70 @@
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Reads one active project.\nRequires an active membership; anything outside it answers `404`.",
+        "operationId": "get_project",
+        "parameters": [
+          {
+            "name": "org_slug",
+            "in": "path",
+            "description": "Organization slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_slug",
+            "in": "path",
+            "description": "Project slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Project metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Organization or project not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
       "delete": {
         "tags": [
           "projects"
@@ -6570,7 +6730,7 @@
         "tags": [
           "environments"
         ],
-        "summary": "Lists active (non-deleted) environments for a project as `EnvironmentResponse` DTOs.\nRequires org membership and hides project existence from non-members via `404`.\nThe response returns only environment fields, not project/org membership details.",
+        "summary": "Lists active environments of a project, one page at a time.\nRequires an active membership; anything outside it answers `404`.",
         "operationId": "list_environments",
         "parameters": [
           {
@@ -6590,18 +6750,35 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "List environments.",
+            "description": "Up to 50 environments, newest first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/EnvironmentResponse"
-                  }
+                  "$ref": "#/components/schemas/Page_EnvironmentResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -6740,6 +6917,79 @@
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}": {
+      "get": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "Reads one active environment.\nRequires an active membership; anything outside it answers `404`.",
+        "operationId": "get_environment",
+        "parameters": [
+          {
+            "name": "org_slug",
+            "in": "path",
+            "description": "Organization slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_slug",
+            "in": "path",
+            "description": "Project slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env_slug",
+            "in": "path",
+            "description": "Environment slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Environment metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Organization, project, or environment not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
       "delete": {
         "tags": [
           "environments"
@@ -6833,7 +7083,7 @@
         "tags": [
           "applications"
         ],
-        "summary": "Lists active (non-deleted) applications for an environment as `ApplicationResponse` DTOs.\nReturns `404` when the org/project/env cannot be resolved for the current principal.\nThe response returns only app fields, not environment or org membership data.",
+        "summary": "Lists active applications of an environment, one page at a time.\nRequires an active membership; anything outside it answers `404`.",
         "operationId": "list_applications",
         "parameters": [
           {
@@ -6862,18 +7112,35 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "List applications.",
+            "description": "Up to 50 applications, newest first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ApplicationResponse"
-                  }
+                  "$ref": "#/components/schemas/Page_ApplicationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -7021,6 +7288,88 @@
       }
     },
     "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}": {
+      "get": {
+        "tags": [
+          "applications"
+        ],
+        "summary": "Reads one active application.\nRequires an active membership; anything outside it answers `404`.",
+        "operationId": "get_application",
+        "parameters": [
+          {
+            "name": "org_slug",
+            "in": "path",
+            "description": "Organization slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_slug",
+            "in": "path",
+            "description": "Project slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env_slug",
+            "in": "path",
+            "description": "Environment slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "Application UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Application metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplicationResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Organization, project, environment, or application not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
       "delete": {
         "tags": [
           "applications"
@@ -7133,7 +7482,7 @@
         "tags": [
           "oauth-clients"
         ],
-        "summary": "Lists non-deleted registrations for an active org member, including disabled clients.",
+        "summary": "Lists non-deleted registrations for an active org member, including disabled clients,\none page at a time.",
         "operationId": "list_clients",
         "parameters": [
           {
@@ -7171,18 +7520,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Operation succeeded.",
+            "description": "Up to 50 clients, newest first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ClientResponse"
-                  }
+                  "$ref": "#/components/schemas/Page_ClientResponse"
                 }
               }
             }
@@ -12257,6 +12613,285 @@
           },
           "slug": {
             "type": "string"
+          }
+        }
+      },
+      "Page_ApplicationResponse": {
+        "type": "object",
+        "description": "One page of a tenant collection, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "name",
+                "created_at"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send back as `after` for the next page; absent on the last one."
+          }
+        }
+      },
+      "Page_ClientResponse": {
+        "type": "object",
+        "description": "One page of a tenant collection, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "application_id",
+                "client_id",
+                "name",
+                "client_type",
+                "created_at",
+                "updated_at"
+              ],
+              "properties": {
+                "application_id": {
+                  "type": "string"
+                },
+                "client_id": {
+                  "type": "string",
+                  "description": "Public identifier used in management paths and future protocol requests."
+                },
+                "client_type": {
+                  "$ref": "#/components/schemas/ClientType"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "disabled_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send back as `after` for the next page; absent on the last one."
+          }
+        }
+      },
+      "Page_EnvironmentResponse": {
+        "type": "object",
+        "description": "One page of a tenant collection, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "slug",
+                "name",
+                "tier",
+                "created_at"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "slug": {
+                  "type": "string"
+                },
+                "tier": {
+                  "type": "string",
+                  "description": "Security/operational classification, independent of the environment's name or slug."
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send back as `after` for the next page; absent on the last one."
+          }
+        }
+      },
+      "Page_OrgResponse": {
+        "type": "object",
+        "description": "One page of a tenant collection, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "slug",
+                "name",
+                "created_at"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "slug": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send back as `after` for the next page; absent on the last one."
+          }
+        }
+      },
+      "Page_ProjectResponse": {
+        "type": "object",
+        "description": "One page of a tenant collection, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "slug",
+                "name",
+                "created_at"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "slug": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send back as `after` for the next page; absent on the last one."
+          }
+        }
+      },
+      "Page_SessionSummary": {
+        "type": "object",
+        "description": "One page of a tenant collection, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "created_at",
+                "expires_at",
+                "current"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string"
+                },
+                "current": {
+                  "type": "boolean",
+                  "description": "`true` when this row matches the session cookie authenticating the request."
+                },
+                "expires_at": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "last_seen_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send back as `after` for the next page; absent on the last one."
           }
         }
       },

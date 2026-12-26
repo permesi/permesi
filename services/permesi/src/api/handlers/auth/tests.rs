@@ -877,6 +877,76 @@ fn app_router(auth_state: Arc<AuthState>, pool: PgPool) -> Router {
         })
 }
 
+/// The requesting session is the oldest here, yet it leads the first page and appears once.
+#[tokio::test]
+async fn session_listing_is_paged_with_the_current_session_first() -> Result<()> {
+    let Some(db) = TestDb::new().await? else {
+        return Ok(());
+    };
+    let user = insert_active_user(&db.pool, "many-sessions@example.com").await?;
+    let token = insert_session(&db.pool, user).await?;
+    let other = insert_active_user(&db.pool, "other-sessions@example.com").await?;
+    sqlx::query("UPDATE user_sessions SET created_at = NOW() - INTERVAL '1 minute'")
+        .execute(&db.pool)
+        .await?;
+    sqlx::query("INSERT INTO user_sessions (user_id, session_hash, created_at, expires_at) SELECT $1, sha256(convert_to('s'||n,'UTF8')), NOW(), NOW() + INTERVAL '1 hour' FROM generate_series(1,60) n")
+        .bind(user)
+        .execute(&db.pool)
+        .await?;
+    insert_session(&db.pool, other).await?;
+    let foreign: Uuid = sqlx::query_scalar("SELECT id FROM user_sessions WHERE user_id = $1")
+        .bind(other)
+        .fetch_one(&db.pool)
+        .await?;
+    let app = app_router(auth_state(), db.pool.clone());
+    let get = async |after: Option<String>| -> Result<(StatusCode, serde_json::Value)> {
+        let query = after.map_or_else(String::new, |after| format!("?after={after}"));
+        let request = Request::builder()
+            .uri(format!("/v1/me/sessions{query}"))
+            .header(COOKIE, format!("permesi_session={token}"))
+            .body(Body::empty())?;
+        let response = app.clone().oneshot(request).await?;
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or_default()))
+    };
+    let (_, first) = get(None).await?;
+    let cursor = first
+        .get("next_cursor")
+        .and_then(serde_json::Value::as_str)
+        .context("cursor")?
+        .to_owned();
+    let (_, second) = get(Some(cursor)).await?;
+    assert!(
+        second
+            .get("next_cursor")
+            .is_some_and(serde_json::Value::is_null)
+    );
+    let pages = [&first, &second].map(|page| {
+        page.get("items")
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    });
+    assert_eq!(pages.each_ref().map(Vec::len), [50, 11]);
+    assert_eq!(first.pointer("/items/0/current"), Some(&json!(true)));
+    let rows = pages.concat();
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.get("current") == Some(&json!(true)))
+            .count(),
+        1
+    );
+    let ids: std::collections::BTreeSet<_> = rows
+        .iter()
+        .filter_map(|row| row.get("id")?.as_str())
+        .collect();
+    assert_eq!(ids.len(), 61);
+    let (status, _) = get(Some(foreign.to_string())).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
 #[tokio::test]
 async fn me_requires_auth() -> Result<()> {
     let Some(db) = TestDb::new().await? else {
@@ -1107,7 +1177,11 @@ async fn me_sessions_marks_current_and_isolates_revocation() -> Result<()> {
         .await?;
     assert_eq!(list_response.status(), StatusCode::OK);
     let body = to_bytes(list_response.into_body(), usize::MAX).await?;
-    let sessions: Vec<serde_json::Value> = serde_json::from_slice(&body)?;
+    let page: serde_json::Value = serde_json::from_slice(&body)?;
+    let sessions = page
+        .get("items")
+        .and_then(serde_json::Value::as_array)
+        .context("session page")?;
     assert_eq!(sessions.len(), 2);
     assert_eq!(
         sessions.first().and_then(|value| value.get("current")),

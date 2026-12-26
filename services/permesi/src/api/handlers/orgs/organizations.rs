@@ -6,9 +6,9 @@
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
 };
 use service_utils::api_error::ApiError;
 use sqlx::PgPool;
@@ -16,10 +16,12 @@ use tracing::error;
 
 use super::super::auth::principal::require_auth;
 use super::{
-    INVALID_NAME, ORG_SLUG_MAX, ORG_SLUG_MIN, name_is_valid,
+    INVALID_NAME, ORG_SLUG_MAX, ORG_SLUG_MIN, access, name_is_valid,
     slug::normalize_slug,
-    storage::{create_org_with_roles, fetch_orgs_for_user, resolve_org_context, update_org_record},
-    types::{CreateOrgRequest, OrgResponse, UpdateOrgRequest},
+    storage::{
+        create_org_with_roles, pages::ORGANIZATIONS, resolve_org_context, update_org_record,
+    },
+    types::{CreateOrgRequest, OrgResponse, Page, PageQuery, UpdateOrgRequest},
 };
 
 #[utoipa::path(
@@ -84,28 +86,31 @@ pub async fn create_org(
 #[utoipa::path(
     get,
     path = "/v1/orgs",
+    params(("after" = Option<String>, Query, format = "uuid", description = "`next_cursor` of the previous page.")),
     responses(
-        (status = 200, description = "List organizations.", body = [OrgResponse]),
+        (status = 200, description = "Up to 50 organizations, newest first.", body = Page<OrgResponse>),
+        (status = 400, description = "Invalid cursor."),
         (status = 401, description = "Missing or invalid session cookie."),
     ),
     tag = "orgs"
 )]
-/// Lists organizations the authenticated user is an active member of.
+/// Lists organizations the authenticated user is an active member of, one page at a time.
 /// Soft-deleted orgs are excluded, and membership scoping avoids leaking org existence across tenants.
 /// The response uses only public `OrgResponse` fields.
-pub async fn list_orgs(headers: HeaderMap, pool: State<PgPool>) -> impl IntoResponse {
+pub async fn list_orgs(
+    headers: HeaderMap,
+    Query(query): Query<PageQuery>,
+    pool: State<PgPool>,
+) -> Response {
     let principal = match require_auth(&headers, &pool).await {
         Ok(principal) => principal,
         Err(status) => return status.into_response(),
     };
-
-    match fetch_orgs_for_user(&pool, principal.user_id).await {
-        Ok(rows) => (StatusCode::OK, Json(rows)).into_response(),
-        Err(err) => {
-            error!("Failed to list orgs: {err}");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
-    }
+    access::page(
+        ORGANIZATIONS
+            .page(&pool, principal.user_id, query.after)
+            .await,
+    )
 }
 
 #[utoipa::path(

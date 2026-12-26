@@ -33,9 +33,9 @@ pub fn OAuthOverviewPage() -> impl IntoView {
     let summary = LocalResource::new(move || {
         let path = fetch_path.clone();
         async move {
-            let clients = client::list_clients(&path).await?;
+            let clients = client::list_clients(&path, None).await?;
             let scopes = client::list_scopes(&path).await?;
-            Ok::<_, crate::app_lib::AppError>((clients.len(), scopes.len()))
+            Ok::<_, crate::app_lib::AppError>((clients.count_label(), scopes.len()))
         }
     });
     view! { <div class="space-y-6">

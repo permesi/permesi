@@ -19,6 +19,7 @@
 //! 3) Enforce org-scoped roles for write operations.
 //! 4) Perform scoped CRUD for projects, environments, and applications.
 
+mod access;
 pub(crate) mod activity;
 pub(crate) mod admin;
 pub(crate) mod applications;
@@ -29,7 +30,7 @@ pub(crate) mod organizations;
 pub(crate) mod projects;
 mod slug;
 mod storage;
-mod types;
+pub(super) mod types;
 
 const ORG_SLUG_MIN: usize = 3;
 const ORG_SLUG_MAX: usize = 63;
@@ -41,7 +42,7 @@ const ENV_SLUG_MAX: usize = 32;
 /// Answer for a tenant name that [`name_is_valid`] refuses.
 const INVALID_NAME: &str = "Name must contain at most 255 characters without controls.";
 
-/// Applies the bounds of OAuth client names. Listings return every name of a tenant, so an
+/// Applies the bounds of OAuth client names. Listings return many names at once, so an
 /// unbounded one would let a single account make a small request cost any amount of memory.
 fn name_is_valid(name: &str) -> bool {
     crate::oauth::client::validate_name(name).is_ok()
