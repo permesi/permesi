@@ -160,6 +160,49 @@ async fn oauth_sensitive_writes_recheck_the_session_after_their_locks() -> Resul
     Ok(())
 }
 
+/// The sign-in can also grow too old after the first check, while the write waits for a scope.
+#[tokio::test]
+async fn oauth_client_creation_rechecks_the_session_before_commit() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    f.client("registers-the-scopes").await?;
+    let session: Uuid = sqlx::query_scalar(
+        "UPDATE user_sessions SET created_at=statement_timestamp()-interval '598 seconds',
+             auth_time=statement_timestamp()-interval '598 seconds' WHERE user_id=$1 RETURNING id",
+    )
+    .bind(f.owner)
+    .fetch_one(&f.db.pool)
+    .await?;
+    let context =
+        ApplicationContext::resolved(f.application, f.owner).requiring_recent_session(session);
+    let config = crate::oauth::client::ClientConfiguration::new(
+        "late",
+        crate::oauth::client::ClientType::Public,
+        vec!["https://attacker.example/callback".to_owned()],
+        vec!["openid".to_owned()],
+    )?;
+    let mut lock = f.db.pool.begin().await?;
+    sqlx::query("LOCK TABLE oauth_client_redirect_uris IN SHARE MODE")
+        .execute(&mut *lock)
+        .await?;
+    let (created, released) = tokio::join!(
+        crate::oauth::service::create_client(&f.db.pool, &context, config),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+            lock.rollback().await
+        }
+    );
+    released?;
+    assert!(matches!(
+        created,
+        Err(crate::oauth::service::Error::StaleSession)
+    ));
+    let planted: i64 = sqlx::query_scalar("SELECT count(*) FROM oauth_clients WHERE name='late'")
+        .fetch_one(&f.db.pool)
+        .await?;
+    assert_eq!(planted, 0);
+    Ok(())
+}
+
 #[tokio::test]
 async fn oauth_credentials_are_hash_only_one_time_and_cross_replica_verifiable() -> Result<()> {
     let Some(f) = Fixture::new().await? else {

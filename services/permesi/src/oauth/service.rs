@@ -145,6 +145,10 @@ pub(crate) async fn create_client(
         client.id,
     )
     .await?;
+    // The writes above can have waited for other locks since the first check.
+    if !context.recent_session_holds(&mut tx).await? {
+        return Err(Error::StaleSession);
+    }
     tx.commit().await?;
     Ok(client)
 }
@@ -349,6 +353,10 @@ pub(crate) async fn replace_redirects(
         client.id,
     )
     .await?;
+    // The writes above can have waited for other locks since the first check.
+    if !context.recent_session_holds(&mut tx).await? {
+        return Err(Error::StaleSession);
+    }
     tx.commit().await?;
     Ok(redirects
         .iter()
