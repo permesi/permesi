@@ -28,6 +28,7 @@ use std::sync::Arc;
 /// Maps failures to generic responses; SQLSTATE is the only database diagnostic logged.
 fn failure(error: CredentialError) -> Response {
     let status = match error {
+        CredentialError::StaleSession => return secured(super::reauthentication_required()),
         CredentialError::NotFound => StatusCode::NOT_FOUND,
         CredentialError::Invalid => StatusCode::BAD_REQUEST,
         CredentialError::Conflict => StatusCode::CONFLICT,

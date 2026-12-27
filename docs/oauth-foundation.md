@@ -141,9 +141,10 @@ Client paths use the public `client_id`; scope paths use registry UUIDs.
 Client creation accepts `name`, `client_type`, and optional `redirect_uris`/`scopes`
 arrays (default empty). PATCH accepts `name` and/or `disabled`; classification is
 immutable. PUT payloads contain `redirect_uris` or `scopes`; an empty array removes
-that allow-list. Replacing the redirects also needs a sign-in within the last ten minutes,
+that allow-list. Replacing the redirects, or creating a client with some, also needs a sign-in within the last ten minutes,
 because a stolen session could otherwise send login codes elsewhere; without one the answer is
-401 `reauthentication_required` and nothing changes. The console asks for the password and
+401 `reauthentication_required` and nothing changes. The session is checked again inside the
+write, so one that ends or grows too old while the request waits changes nothing either. The console asks for the password and
 keeps the edited list. Scope creation accepts `name` and optional `description`; only the
 description may be patched. Unknown request fields are rejected. Responses expose
 reviewed registration/registry fields, never credential hashes or internal permissions.

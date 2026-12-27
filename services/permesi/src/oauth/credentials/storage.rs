@@ -54,6 +54,9 @@ pub(super) async fn management_client(
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(CredentialError::NotFound)?;
+        if !context.recent_session_holds(tx).await? {
+            return Err(CredentialError::StaleSession);
+        }
     }
     if row.try_get::<&str, _>("client_type")? != "confidential"
         || (active

@@ -16,7 +16,7 @@ use super::{
     redirect_uri::RedirectUri,
     scope::{ApplicationScope, OAuthScope, PROTOCOL_SCOPES, ScopeRecord},
 };
-use crate::api::handlers::auth::activity;
+use crate::api::handlers::auth::{activity, authority_guard::FACTOR_RECENT_AUTH_SECONDS};
 use crate::api::tenant::{can_manage, lock_roles, record_change};
 
 const CLIENT_PAGE_SIZE: usize = 50;
@@ -29,6 +29,7 @@ const MAX_APPLICATION_SCOPES: i64 = 100;
 pub(crate) struct ApplicationContext {
     pub(super) application_id: Uuid,
     pub(crate) user_id: Uuid,
+    recent_session: Option<Uuid>,
 }
 
 impl ApplicationContext {
@@ -38,13 +39,55 @@ impl ApplicationContext {
         Self {
             application_id,
             user_id,
+            recent_session: None,
         }
+    }
+
+    /// Lets this context write only while the full session `id` lives and its sign-in is recent.
+    pub(crate) fn requiring_recent_session(self, id: Uuid) -> Self {
+        Self {
+            recent_session: Some(id),
+            ..self
+        }
+    }
+
+    /// Rechecks a required session in the writing transaction. Call it after every lock wait and
+    /// after locking the user: the request saw the session earlier, and since then it can have
+    /// ended or grown too old. The row stays locked, so signing out waits for the commit.
+    pub(super) async fn recent_session_holds(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<bool, sqlx::Error> {
+        let Some(session) = self.recent_session else {
+            return Ok(true);
+        };
+        let live: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM user_sessions WHERE id=$1 AND user_id=$2 FOR SHARE")
+                .bind(session)
+                .bind(self.user_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+        if live.is_none() {
+            return Ok(false);
+        }
+        let recent: Option<bool> = sqlx::query_scalar(
+            "SELECT expires_at>clock_timestamp()
+                 AND auth_time>=clock_timestamp()-$2*INTERVAL '1 second'
+             FROM user_sessions WHERE id=$1",
+        )
+        .bind(session)
+        .bind(FACTOR_RECENT_AUTH_SECONDS)
+        .fetch_optional(&mut **tx)
+        .await?;
+        Ok(recent == Some(true))
     }
 }
 
 #[derive(Debug)]
 pub(crate) enum Error {
     NotFound,
+    /// The session that asked has ended, or its sign-in is no longer recent.
+    StaleSession,
     Invalid(ValidationError),
     Conflict,
     Unavailable,
@@ -116,11 +159,13 @@ async fn lock_application(
     let org: Uuid = sqlx::query_scalar("SELECT o.id FROM applications a JOIN environments e ON e.id=a.environment_id JOIN projects p ON p.id=e.project_id JOIN organizations o ON o.id=p.org_id WHERE a.id=$1 AND a.deleted_at IS NULL AND e.deleted_at IS NULL AND p.deleted_at IS NULL AND o.deleted_at IS NULL FOR SHARE OF a,e,p,o")
         .bind(context.application_id).fetch_optional(&mut **tx).await?
         .ok_or(Error::NotFound)?;
-    if can_manage(&lock_roles(tx, org, context.user_id).await?) {
-        Ok(())
-    } else {
-        Err(Error::NotFound)
+    if !can_manage(&lock_roles(tx, org, context.user_id).await?) {
+        return Err(Error::NotFound);
     }
+    if !context.recent_session_holds(tx).await? {
+        return Err(Error::StaleSession);
+    }
+    Ok(())
 }
 
 /// Lists up to [`CLIENT_PAGE_SIZE`] registrations, newest first, including disabled clients

@@ -38,7 +38,7 @@ use std::sync::Arc;
     responses(
         (status = 201, description = "Operation succeeded.", body = ClientResponse),
         (status = 400, description = "Invalid input or OAuth configuration."),
-        (status = 401, description = "Missing or invalid full session."),
+        (status = 401, description = "Missing or invalid full session, or `reauthentication_required`: redirects were given and the sign-in is too old."),
         (status = 404, description = "Resource inaccessible or absent."),
         (status = 415, description = "JSON content type required."),
         (status = 422, description = "JSON payload deserialization failed."),
@@ -47,15 +47,23 @@ use std::sync::Arc;
     ), tag = "oauth-clients"
 )]
 /// Creates a client and validated allow-lists atomically; only org owners/admins may write.
+/// Giving redirects needs a recent sign-in, as replacing them does.
 pub(crate) async fn create_client(
     Path(path): Path<ApplicationPath>,
     headers: HeaderMap,
     State(pool): State<PgPool>,
     Json(payload): Json<CreateClientRequest>,
 ) -> Response {
-    let context = match resolve_application(&pool, &headers, &path, true).await {
+    let context = if payload.redirect_uris.is_empty() {
+        resolve_application(&pool, &headers, &path, true)
+            .await
+            .map_err(IntoResponse::into_response)
+    } else {
+        resolve_sensitive_change(&pool, &headers, &path).await
+    };
+    let context = match context {
         Ok(context) => context,
-        Err(status) => return status.into_response(),
+        Err(refused) => return refused,
     };
     let config = match ClientConfiguration::new(
         &payload.name,

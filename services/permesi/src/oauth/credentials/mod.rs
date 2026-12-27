@@ -86,6 +86,8 @@ impl CredentialConfig {
 pub enum CredentialError {
     #[error("Credential resource inaccessible.")]
     NotFound,
+    #[error("Recent authentication required.")]
+    StaleSession,
     #[error("Credential operation is not permitted for this client.")]
     Invalid,
     #[error("Credential state changed or rotation overlap is still active.")]

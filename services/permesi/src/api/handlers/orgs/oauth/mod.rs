@@ -5,7 +5,7 @@
 //! mutations, resolve active project/environment/application, then call the OAuth
 //! service with that trusted context. Inaccessible resources return 404. Global
 //! Principal capabilities never bypass org membership or become delegated scopes.
-//! Replacing redirects and issuing or rotating secrets also need a recent sign-in.
+//! Setting redirects and issuing or rotating secrets also need a recent sign-in.
 //! Registration DTOs exclude credentials/grants. Separate credential issuance reveals
 //! freshly generated plaintext once; reads return metadata only.
 
@@ -33,6 +33,7 @@ impl IntoResponse for Error {
     fn into_response(self) -> Response {
         match self {
             Self::NotFound => StatusCode::NOT_FOUND.into_response(),
+            Self::StaleSession => reauthentication_required(),
             Self::Invalid(error) => (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
             Self::Conflict => {
                 (StatusCode::CONFLICT, "OAuth configuration already exists.").into_response()
@@ -41,6 +42,16 @@ impl IntoResponse for Error {
             Self::Database(error) => persistence_status(&error).into_response(),
         }
     }
+}
+
+/// Tells an authorized manager to prove the password again; nothing was changed.
+fn reauthentication_required() -> Response {
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "reauthentication_required",
+        "Recent authentication required. Verify your password before changing this client.",
+    )
+    .into_response()
 }
 
 /// Logs only a database error code and returns 500, excluding SQL details and values.
@@ -63,38 +74,34 @@ async fn resolve_application(
 ) -> Result<ApplicationContext, StatusCode> {
     resolve_session(pool, headers, path, write)
         .await
-        .map(|(context, _)| context)
+        .map(|(context, ..)| context)
 }
 
 /// Resolves the application for a change that decides who receives login codes or holds the
 /// client's credentials: the caller must also have signed in recently, so a stolen or unattended
-/// session is not enough. Only an authorized manager learns that the sign-in is too old.
+/// session is not enough. Only an authorized manager learns that the sign-in is too old. The
+/// returned context makes the write check the session again, after its locks.
 async fn resolve_sensitive_change(
     pool: &PgPool,
     headers: &HeaderMap,
     path: &ApplicationPath,
 ) -> Result<ApplicationContext, Response> {
-    let (context, recent) = resolve_session(pool, headers, path, true)
+    let (context, session, recent) = resolve_session(pool, headers, path, true)
         .await
         .map_err(IntoResponse::into_response)?;
     if !recent {
-        return Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "reauthentication_required",
-            "Recent authentication required. Verify your password before changing this client.",
-        )
-        .into_response());
+        return Err(reauthentication_required());
     }
-    Ok(context)
+    Ok(context.requiring_recent_session(session))
 }
 
-/// As `resolve_application`, and tells whether the session's sign-in is recent.
+/// As `resolve_application`, with the session's ID and whether its sign-in is recent.
 async fn resolve_session(
     pool: &PgPool,
     headers: &HeaderMap,
     path: &ApplicationPath,
     write: bool,
-) -> Result<(ApplicationContext, bool), StatusCode> {
+) -> Result<(ApplicationContext, uuid::Uuid, bool), StatusCode> {
     let principal = require_auth(headers, pool).await?;
     let org = resolve_org_context(pool, principal.user_id, &path.org_slug)
         .await
@@ -122,6 +129,7 @@ async fn resolve_session(
     .ok_or(StatusCode::NOT_FOUND)?;
     Ok((
         ApplicationContext::resolved(application_id, principal.user_id),
+        principal.session_id,
         recent_auth_ok(&principal),
     ))
 }

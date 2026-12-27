@@ -7625,7 +7625,7 @@
         "tags": [
           "oauth-clients"
         ],
-        "summary": "Creates a client and validated allow-lists atomically; only org owners/admins may write.",
+        "summary": "Creates a client and validated allow-lists atomically; only org owners/admins may write.\nGiving redirects needs a recent sign-in, as replacing them does.",
         "operationId": "create_client",
         "parameters": [
           {
@@ -7697,7 +7697,7 @@
             }
           },
           "401": {
-            "description": "Missing or invalid full session.",
+            "description": "Missing or invalid full session, or `reauthentication_required`: redirects were given and the sign-in is too old.",
             "content": {
               "application/json": {
                 "schema": {

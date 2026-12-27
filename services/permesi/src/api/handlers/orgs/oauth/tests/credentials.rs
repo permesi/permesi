@@ -86,6 +86,18 @@ async fn oauth_redirects_and_secrets_need_a_recent_sign_in() -> Result<()> {
     assert_eq!(stored, json!(["https://example.com/callback"]));
     let (_, listed) = f.call("GET", &secrets, &f.token, None).await?;
     assert_eq!(listed.as_array().map(Vec::len), Some(1));
+    // A new client may be prepared, but not with a place to send login codes to.
+    for (uris, expected) in [
+        (
+            json!(["https://attacker.example/callback"]),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (json!([]), StatusCode::CREATED),
+    ] {
+        let body = json!({"name":"planted","client_type":"public","redirect_uris":uris});
+        let (status, _) = f.call("POST", "/clients", &f.token, Some(body)).await?;
+        assert_eq!(status, expected);
+    }
     let path = format!("{secrets}/{current}");
     let (status, _) = f.call("DELETE", &path, &f.token, None).await?;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -98,6 +110,53 @@ async fn oauth_redirects_and_secrets_need_a_recent_sign_in() -> Result<()> {
     assert_eq!(status, StatusCode::OK);
     let (status, _) = f.call("POST", &secrets, &f.token, Some(json!({}))).await?;
     assert_eq!(status, StatusCode::CREATED);
+    Ok(())
+}
+
+/// A session that ends or grows too old while the write waits must not finish the change.
+#[tokio::test]
+async fn oauth_sensitive_writes_recheck_the_session_after_their_locks() -> Result<()> {
+    const OLD: &str = "UPDATE user_sessions SET created_at=now()-interval '11 minutes',auth_time=now()-interval '11 minutes'";
+    const ENDED: &str = "DELETE FROM user_sessions";
+    for change in [OLD, ENDED] {
+        let f = Fixture::new().await?.context("PostgreSQL is required")?;
+        let client = id(&f.client("waiting").await?, "client_id")?;
+        let session: Uuid = sqlx::query_scalar("SELECT id FROM user_sessions WHERE user_id=$1")
+            .bind(f.owner)
+            .fetch_one(&f.db.pool)
+            .await?;
+        let context =
+            ApplicationContext::resolved(f.application, f.owner).requiring_recent_session(session);
+
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let mut service = CredentialService::new(CredentialConfig::for_tests());
+        service.after_preflight = Some(barrier.clone());
+        let (issued, changed) =
+            tokio::join!(service.issue(&f.db.pool, &context, client, None), async {
+                barrier.wait().await;
+                let changed = sqlx::query(change).execute(&f.db.pool).await;
+                barrier.wait().await;
+                changed
+            });
+        changed?;
+        assert!(matches!(issued, Err(CredentialError::StaleSession)));
+
+        let uris = vec!["https://attacker.example/callback".to_owned()];
+        let replaced =
+            crate::oauth::service::replace_redirects(&f.db.pool, &context, client, 1000, uris)
+                .await;
+        assert!(matches!(
+            replaced,
+            Err(crate::oauth::service::Error::StaleSession)
+        ));
+        let state: (i64, Vec<String>) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM oauth_client_secrets),
+                    (SELECT array_agg(redirect_uri) FROM oauth_client_redirect_uris)",
+        )
+        .fetch_one(&f.db.pool)
+        .await?;
+        assert_eq!(state, (0, vec!["https://example.com/callback".to_owned()]));
+    }
     Ok(())
 }
 
