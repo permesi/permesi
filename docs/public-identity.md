@@ -64,7 +64,9 @@ Versions before 0.6.12 stored PNG files. `user_avatars.content_type` says which 
 To upgrade:
 
 1. Apply `db/sql/02_permesi.sql` **before** starting the new version. It allows both formats and leaves stored avatars as they are; the running version keeps working. The new version refuses to start without it.
-2. Replace all replicas. Until the last old one is gone, it cannot show avatars uploaded through a new one, and replacing such an avatar through it leaves the four `.webp` files behind in the bucket. If an operator removes such an avatar through it, the files are deleted at once instead of being kept for the retention period. To avoid all of this, turn user images off in the console before the first new replica starts, and on again when the last old one has stopped. The same applies after going back to an earlier version.
+2. Replace all replicas. Until the last old one is gone, it cannot show avatars uploaded through a new one, and replacing such an avatar through it leaves the four `.webp` files behind in the bucket. If an operator removes such an avatar through it, the files are deleted at once instead of being kept for the retention period. To avoid all of this, turn user images off in the console before the first new replica starts, check that they show as off, and turn them on again when the last old one has stopped.
+
+Going back to an earlier version has the same effects once WebP avatars exist. Turning user images off then hides pictures and stops uploads, but an operator can still remove one, and its files are deleted at once. Don't remove avatars as an operator until the new version runs again.
 
 ### Fallback Behavior (`?d=`)
 
