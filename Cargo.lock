@@ -4399,6 +4399,7 @@ dependencies = [
  "jiff 1.1.1",
  "jiff-sqlx",
  "lettre",
+ "miniz_oxide 0.9.1",
  "opaque-ke",
  "openbao_client",
  "opentelemetry",

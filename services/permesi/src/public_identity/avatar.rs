@@ -218,7 +218,7 @@ pub fn process_uploaded_png(
     let rgba_128 = resize(&rgba_256, 128, 128, FilterType::Lanczos3);
     let rgba_64 = resize(&rgba_128, 64, 64, FilterType::Lanczos3);
 
-    let sha256_etag = hex::encode(Sha256::digest(encode_clean_rgba_png(&rgba_512)?));
+    let sha256_etag = hex::encode(Sha256::digest(fingerprint_png(&rgba_512)?));
     Ok(ProcessedAvatar {
         webp_64: encode_webp(&rgba_64)?,
         webp_128: encode_webp(&rgba_128)?,
@@ -251,11 +251,63 @@ fn encode_webp(img: &image::RgbaImage) -> Result<Vec<u8>, AvatarProcessError> {
     Ok(encoded.to_vec())
 }
 
-/// Encodes raw pixels as PNG for the fingerprint. Any change here, to the resizing before it or
-/// in the `png` crate that alters the output lets blocked images back in; the fingerprint test
-/// catches that.
+/// Encodes raw pixels as the PNG whose hash is the fingerprint of a picture. Any change here or to
+/// the resizing before it that alters the output lets blocked images back in; the fingerprint
+/// test catches that.
+///
+/// The `png` crate compresses with whatever library the whole dependency graph selects, so an
+/// unrelated crate can change its output. Compressing its pixel data again with one fixed library
+/// keeps the fingerprint independent of that.
+fn fingerprint_png(img: &image::RgbaImage) -> Result<Vec<u8>, AvatarProcessError> {
+    const LEVEL: u8 = 6;
+    let original = encode_clean_rgba_png(img)?;
+    let compressed = image_data(&original).ok_or(AvatarProcessError::EncodeFailed)?;
+    let pixels = miniz_oxide::inflate::decompress_to_vec_zlib(compressed)
+        .map_err(|_| AvatarProcessError::EncodeFailed)?;
+    let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&pixels, LEVEL);
+
+    let mut output = Vec::new();
+    let mut encoder = png::Encoder::new(&mut output, img.width(), img.height());
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_color(clean_color(img));
+    let mut writer = encoder
+        .write_header()
+        .map_err(|_| AvatarProcessError::EncodeFailed)?;
+    writer
+        .write_chunk(png::chunk::IDAT, &compressed)
+        .map_err(|_| AvatarProcessError::EncodeFailed)?;
+    drop(writer);
+    Ok(output)
+}
+
+/// The compressed pixels of a PNG written by [`encode_clean_rgba_png`], which has one such chunk.
+fn image_data(png: &[u8]) -> Option<&[u8]> {
+    const SIGNATURE: usize = 8;
+    let mut rest = png.get(SIGNATURE..)?;
+    loop {
+        let (length, after) = rest.split_first_chunk::<4>()?;
+        let length = usize::try_from(u32::from_be_bytes(*length)).ok()?;
+        let (kind, after) = after.split_first_chunk::<4>()?;
+        let (data, after) = after.split_at_checked(length)?;
+        if kind == b"IDAT" {
+            return Some(data);
+        }
+        // Skips the checksum.
+        rest = after.get(4..)?;
+    }
+}
+
+/// Leaves out transparency that a picture does not use.
+fn clean_color(img: &image::RgbaImage) -> png::ColorType {
+    if img.pixels().all(|px| px.0[3] == 255) {
+        png::ColorType::Rgb
+    } else {
+        png::ColorType::Rgba
+    }
+}
+
 fn encode_clean_rgba_png(img: &image::RgbaImage) -> Result<Vec<u8>, AvatarProcessError> {
-    let opaque = img.pixels().all(|px| px.0[3] == 255);
+    let opaque = clean_color(img) == png::ColorType::Rgb;
     let mut output = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut output, img.width(), img.height());

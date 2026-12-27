@@ -140,6 +140,7 @@ hmac = { workspace = true }
 service_utils = { workspace = true }
 webp = { version = "0.3.1", default-features = false }
 pgp = { version = "0.23.1", default-features = false }
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 
 [dev-dependencies]
 reqwest = { workspace = true }
