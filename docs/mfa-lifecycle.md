@@ -91,3 +91,23 @@ Missing dependencies return 503 without spending an attempt. This counter does n
 replace the independent account/IP budgets. Deploy the schema before this version and
 finish replacing old replicas before relying on terminal lockout: old binaries do not
 read the new counter columns.
+
+## Lock after many wrong authenticator codes
+
+An authenticator code has six digits, so somebody who knows the password could guess it with enough
+attempts. The limits above start again with every sign-in or window. Wrong codes are therefore also
+counted on the authenticator itself, over all sign-ins, until a right one is entered:
+
+| Wrong codes in a row | Codes are refused for |
+| --- | --- |
+| 10 | 1 hour |
+| 20 | 4 hours |
+| 30, and every 10 after that | 24 hours |
+
+While locked, the answer is `429` with `Retry-After` even for the right code, and the console shows
+the countdown. Attempts during a lock don't count and don't extend it. A guesser gets about ten
+codes a day.
+
+Only somebody who has the password can cause this lock. The owner can still sign in with a security
+key or a recovery code, and should change the password. Setting up a new authenticator starts
+without a lock. Replicas older than this version neither count nor lock.

@@ -166,7 +166,8 @@ impl TotpRepo {
     ) -> Result<bool> {
         let step = i64::try_from(step).context("TOTP time step out of range")?;
         let updated = sqlx::query(
-            "UPDATE totp_credentials SET last_step = $2, last_used_at = NOW()
+            "UPDATE totp_credentials
+             SET last_step = $2, last_used_at = NOW(), failures = 0, locked_until = NULL
              WHERE credential_id = $1 AND (last_step IS NULL OR last_step < $2)",
         )
         .bind(credential_id)
@@ -175,6 +176,50 @@ impl TotpRepo {
         .await
         .context("Failed to record TOTP step")?;
         Ok(updated.rows_affected() == 1)
+    }
+
+    /// Seconds until the user's authenticator codes are accepted again, if they are locked.
+    ///
+    /// # Errors
+    /// Returns an error if database query fails.
+    pub async fn locked_for<'a>(
+        executor: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+        user_id: Uuid,
+    ) -> Result<Option<i64>> {
+        sqlx::query_scalar(
+            "SELECT ceil(extract(epoch FROM max(locked_until) - clock_timestamp()))::bigint
+             FROM totp_credentials
+             WHERE user_id = $1 AND confirmed_at IS NOT NULL AND locked_until > clock_timestamp()",
+        )
+        .bind(user_id)
+        .fetch_one(executor)
+        .await
+        .context("Failed to read the TOTP lock")
+    }
+
+    /// Counts a wrong code. Every tenth in a row locks the credential: for an hour, then for
+    /// four hours, then for a day each time. A six-digit code can be guessed by somebody who has
+    /// the password and enough attempts, and the limits per window alone give them more every
+    /// day; the lock leaves about ten a day.
+    ///
+    /// # Errors
+    /// Returns an error if database update fails.
+    pub async fn record_failure<'a>(
+        executor: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+        credential_id: Uuid,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE totp_credentials SET failures = failures + 1,
+                 locked_until = CASE WHEN (failures + 1) % 10 = 0 THEN clock_timestamp()
+                     + CASE failures + 1 WHEN 10 THEN 1 WHEN 20 THEN 4 ELSE 24 END
+                     * INTERVAL '1 hour' ELSE locked_until END
+             WHERE credential_id = $1",
+        )
+        .bind(credential_id)
+        .execute(executor)
+        .await
+        .context("Failed to count a wrong TOTP code")?;
+        Ok(())
     }
 
     /// Hard deletes all TOTP credentials for a user.

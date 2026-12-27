@@ -41,8 +41,22 @@ impl TotpService {
         Ok(result)
     }
 
+    /// Seconds until codes of this user are accepted again after too many wrong ones.
+    ///
+    /// # Errors
+    /// Returns storage errors; the caller must then refuse the code.
+    pub async fn locked_for(
+        &self,
+        connection: &mut PgConnection,
+        user_id: Uuid,
+    ) -> Result<Option<i64>> {
+        TotpRepo::locked_for(connection, user_id).await
+    }
+
     /// Verifies/mutates the factor on the caller's current-session guarded connection.
-    /// No nested pool acquisition occurs; failure rolls back protected state.
+    /// No nested pool acquisition occurs; failure rolls back protected state. A wrong code is
+    /// counted, so the caller has to commit either way. The caller refuses while
+    /// [`Self::locked_for`] says so.
     ///
     /// # Errors
     /// Returns factor, encryption-key or storage errors without publishing authority.
@@ -259,6 +273,7 @@ impl TotpService {
             .await?;
             Ok(true)
         } else {
+            TotpRepo::record_failure(&mut *connection, cred.credential_id).await?;
             TotpRepo::log_audit(
                 &mut *connection,
                 user_id,

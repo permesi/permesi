@@ -424,7 +424,7 @@ pub async fn totp_enroll_finish(
     request_body = MfaTotpVerifyRequest,
     responses(
         (status = 503, description = "Authentication storage unavailable"),
-        (status = 429, description = "Shared limit or terminal MFA challenge exhaustion (mfa_challenge_exhausted)"),
+        (status = 429, description = "Shared limit, codes locked after too many wrong ones, or terminal MFA challenge exhaustion (mfa_challenge_exhausted)"),
         (status = 204, description = "Verification successful"),
         (status = 400, description = "Invalid code"),
         (status = 401, description = "Unauthorized")
@@ -495,6 +495,19 @@ pub async fn totp_verify(
     // Note: We don't use record.totp_secret anymore.
 
     let client = Client::of(&headers);
+
+    // The guard holds the user's row, so no other attempt can slip in between.
+    match totp_service
+        .locked_for(guard.connection(), principal.user_id)
+        .await
+    {
+        Ok(None) => {}
+        Ok(Some(seconds)) => return super::rate_limit::Refusal::limited(seconds).into_response(),
+        Err(err) => {
+            error!("Error reading the TOTP lock: {err}");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
 
     match totp_service
         .verify_on(

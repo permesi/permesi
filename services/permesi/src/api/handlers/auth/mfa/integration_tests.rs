@@ -1354,3 +1354,63 @@ async fn mfa_recovery_revokes_all_previous_sessions_and_consumes_its_code() -> R
     );
     Ok(())
 }
+
+/// Guessing goes on over many sign-ins, so the count belongs to the authenticator.
+#[tokio::test]
+async fn totp_codes_are_locked_for_longer_after_many_wrong_ones() -> Result<()> {
+    let Some(ctx) = TestContext::new().await? else {
+        return Ok(());
+    };
+    let email = "totp-lock@example.com";
+    let user = insert_active_user(&ctx.pool, email).await?;
+    let (secret, _, credential) = ctx.totp_service.enroll_begin(user, email, None).await?;
+    crate::totp::repo::TotpRepo::confirm_credential(&ctx.pool, user, credential).await?;
+    super::storage::upsert_mfa_state(&ctx.pool, user, MfaState::Enabled, None).await?;
+    let router = app_router(auth_state(), ctx.pool.clone(), ctx.totp_service.clone());
+    // A new sign-in for every code, as somebody with the password would do.
+    let attempt = async |code: &str| -> Result<(StatusCode, Option<i64>)> {
+        let challenge =
+            crate::api::handlers::auth::storage::insert_mfa_challenge_session(&ctx.pool, user, 300)
+                .await?;
+        let request = challenge_request(
+            &challenge,
+            "/v1/auth/mfa/totp/verify",
+            json!({"code": code}).to_string(),
+        )?;
+        let response = router.clone().oneshot(request).await?;
+        let wait = response
+            .headers()
+            .get(axum::http::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()?.parse().ok());
+        Ok((response.status(), wait))
+    };
+    let end_lock = async || -> Result<()> {
+        sqlx::query("UPDATE totp_credentials SET locked_until=clock_timestamp()")
+            .execute(&ctx.pool)
+            .await?;
+        Ok(())
+    };
+    for hours in [1, 4, 24, 24] {
+        for _ in 0..10 {
+            assert_eq!(attempt("wrong").await?, (StatusCode::BAD_REQUEST, None));
+        }
+        // Even the right code is refused, and trying does not make the wait longer.
+        let right = current_totp(&secret, email)?;
+        for _ in 0..2 {
+            let (status, wait) = attempt(&right).await?;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+            let wait = wait.context("no waiting time")?;
+            assert!((hours * 3600 - 60..=hours * 3600).contains(&wait), "{wait}");
+        }
+        end_lock().await?;
+    }
+    // The right code starts the count again.
+    let (status, _) = attempt(&current_totp(&secret, email)?).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    for _ in 0..10 {
+        assert_eq!(attempt("wrong").await?.0, StatusCode::BAD_REQUEST);
+    }
+    let (_, wait) = attempt("wrong").await?;
+    assert!(wait.is_some_and(|wait| wait <= 3600), "{wait:?}");
+    Ok(())
+}

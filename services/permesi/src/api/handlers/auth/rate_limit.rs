@@ -135,7 +135,7 @@ impl Refusal {
         raisable: false,
     };
 
-    const fn limited(seconds: i64) -> Self {
+    pub(super) const fn limited(seconds: i64) -> Self {
         Self {
             status: StatusCode::TOO_MANY_REQUESTS,
             retry_after: Some(seconds),

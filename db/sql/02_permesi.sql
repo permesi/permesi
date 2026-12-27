@@ -1600,6 +1600,11 @@ CREATE TABLE IF NOT EXISTS totp_credentials (
 ALTER TABLE totp_credentials
     ADD COLUMN IF NOT EXISTS last_step BIGINT CHECK (last_step >= 0);
 
+-- Wrong codes since the last right one, over all sign-ins, and until when no code is accepted.
+ALTER TABLE totp_credentials
+    ADD COLUMN IF NOT EXISTS failures INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
+    ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
+
 CREATE INDEX IF NOT EXISTS idx_totp_credentials_user ON totp_credentials (user_id);
 
 -- One active confirmed credential per user
