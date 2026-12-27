@@ -216,6 +216,9 @@ async fn served_router_counts_body_readers_by_the_real_peer() -> Result<()> {
 #[tokio::test]
 async fn served_router_keeps_work_for_other_clients_during_a_flood() -> Result<()> {
     let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/permesi")?;
+    // Closed, so that every query fails at once. Waiting for a database that isn't there would
+    // slow the flood down until it stays under the limit.
+    pool.close().await;
     let state = crate::api::AppState::for_tests(pool)?;
     let app = crate::api::build_router(&state, crate::api::test_http_limits()?)?;
     let send = |method: &str, path: &str, peer: &str, claimed: usize| {
