@@ -94,7 +94,8 @@ A browser that signed in to the account before (see below) can still sign in to 
 network, within its own budget. Somebody abusing a shared address can't keep it out.
 
 Apply the SQL before starting a version with these blocks, and give all replicas the same limits.
-Until the last old replica stops, blocks it decides last one window.
+Until the last old replica stops, blocks it decides last one window, are not listed for the operators,
+and ignore raised limits. Raise limits only after that.
 
 ### Blocked networks and raised limits
 
@@ -107,24 +108,26 @@ the client sent under that name, as for the country.
 Somebody behind a blocked network can press "Request a higher limit" under the countdown and add a
 note of up to 200 characters. This changes no limit. A network has one request in 30 days, even
 after an operator dismissed it, and only a network that is blocked at that moment is accepted. The
-answer doesn't say whether it was. Notes come from unknown visitors: don't trust what they claim.
+answer doesn't say whether it was. The console shows the newest 200 open requests; dismiss some to see
+older ones. Notes come from unknown visitors: don't trust what they claim.
 
 An elevated operator can then:
 
 1. Unblock one action of a network. Its history of blocks starts again.
-2. Raise the limit 2, 5 or 10 times for 1 to 365 days, with a reason. The target is an address, a
+2. Raise the limit 2, 5 or 10 times (the API takes any whole number from 2 to 10) for 1 to 365 days,
+   with a reason. Don't write addresses in the reason: it stays in the history. The target is an address, a
    range up to an IPv4 `/16` or IPv6 `/32`, or a provider such as `AS64500`. This also unblocks what
    it covers and closes its requests. If several raised limits match, the highest counts.
 3. End a raised limit before its date, or dismiss a request.
 
-A raised limit multiplies the attempts per network for the actions in the table above. It never
-means unlimited, and it leaves everything else alone: password guesses on an account, mails per
+A raised limit multiplies the attempts per network for the actions named above the table. Changing a
+password starts with the same check as a password sign-in, so it is included. It never means unlimited, and it leaves everything else alone: password guesses on an account, mails per
 day, second factors and the OAuth endpoints. An IPv6 `/64` that is raised still shares the limit of
 its `/48`. Raise a provider with care, since it covers all its customers.
 
 Each change is recorded in `network_limit_events` with the operator. Cleanup deletes blocked
 networks and requests after 30 days, and removes the address from that history 30 days after the
-change or after the raised limit was due to end. Raised limits keep their address until they end.
+change or after the raised limit ended. Raised limits keep their address until they end.
 Counters still hold keyed tags only.
 
 Somebody with five or more networks can still use up the total. New browsers then have to wait
@@ -135,7 +138,7 @@ logout, lasts 90 days after the last sign-in (`--auth-known-browser-ttl-seconds`
 password changes, except in the browser that changed it. It is not a credential: password and second factor are still required, and a
 stolen one gives a thief no more guesses than one more network. When its budget is used up, the
 browser is treated like any other. A missing, expired or foreign cookie is ignored without a hint
-in the answer. Passkey sign-in has its own limits and is not affected by any of this.
+in the answer. Passkey sign-in has its own limits and doesn't use this cookie or the password guesses.
 
 ## Reading request bodies
 

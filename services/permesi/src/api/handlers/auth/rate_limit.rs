@@ -561,7 +561,8 @@ impl RateLimiter {
         } else {
             0
         };
-        let counted: Result<Option<(bool, i64, i16)>, _> = sqlx::query_as(COUNT_ATTEMPT)
+        // One statement counts and lists the block, so there is never one without the other.
+        let counted: Result<(bool, i64), _> = sqlx::query_as(COUNT_ATTEMPT)
             .bind(dimension)
             .bind(subject_hash.as_slice())
             .bind(action.as_str())
@@ -570,57 +571,42 @@ impl RateLimiter {
             .bind(longest)
             .bind(network.map(|(network, _)| network))
             .bind(network.and_then(|(_, client)| client.asn()))
-            .fetch_optional(pool)
+            .bind(network.and_then(|(_, client)| client.country()))
+            .fetch_one(pool)
             .await;
-        let decision = match counted {
-            Ok(Some((true, ..))) => Ok(RateLimitDecision::Allowed),
-            Ok(Some((false, seconds, strikes))) => {
-                // Only the attempt that went over the limit comes here, so one block is one write.
-                if let Some((network, client)) = network {
-                    network_limits::record(pool, network, action, client, strikes, seconds).await;
-                }
-                Ok(RateLimitDecision::Limited(seconds))
+        match counted {
+            Ok((true, _)) => RateLimitDecision::Allowed,
+            Ok((false, seconds)) => RateLimitDecision::Limited(seconds),
+            Err(_) => {
+                error!(
+                    dimension,
+                    action = action.as_str(),
+                    "authentication rate-limit check failed closed"
+                );
+                RateLimitDecision::Unavailable
             }
-            // The subject was already over the limit, so nothing was written.
-            Ok(None) => sqlx::query_scalar(
-                "SELECT ceil(extract(epoch FROM expires_at-clock_timestamp()))::bigint
-                 FROM auth_rate_limits WHERE dimension=$1 AND subject_hash=$2 AND action=$3
-                 -- Not the window of somebody who came after the block ended.
-                 AND attempts > $4 AND expires_at > clock_timestamp()",
-            )
-            .bind(dimension)
-            .bind(subject_hash.as_slice())
-            .bind(action.as_str())
-            .bind(limit)
-            .fetch_optional(pool)
-            .await
-            .map(|seconds| RateLimitDecision::Limited(seconds.unwrap_or(1))),
-            Err(error) => Err(error),
-        };
-        decision.unwrap_or_else(|_| {
-            error!(
-                dimension,
-                action = action.as_str(),
-                "authentication rate-limit check failed closed"
-            );
-            RateLimitDecision::Unavailable
-        })
+        }
     }
 }
 
-/// Counts one attempt and returns the count with the seconds left. The attempt that goes over the
-/// limit decides how long the block lasts; `blocked_until` remembers it for a day. No row comes
-/// back while the subject is over the limit, and none is written then.
+/// Counts one attempt and returns whether it is allowed, with the seconds left. The attempt that
+/// goes over the limit decides how long the block lasts; `blocked_until` remembers it for a day
+/// and the network is listed for the operators. While the subject stays over the limit nothing is
+/// written.
 ///
 /// `$7` and `$8` are the network and provider an operator may have raised the limit for. It is
 /// looked up here so that every replica counts against the same number from the next attempt on.
+/// When a raised limit ends, a count can already be past the normal one: the next attempt is then
+/// the one that goes over.
 const COUNT_ATTEMPT: &str = r"
     WITH allowed AS (
-        SELECT $5::bigint * COALESCE((
+        -- The product must fit: ten times the largest number here does.
+        SELECT LEAST($5::bigint, 900000000000000000) * COALESCE((
             SELECT max(factor) FROM network_limits
-            WHERE expires_at > clock_timestamp() AND (network >>= $7::inet OR asn = $8::bigint)
+            WHERE $7::inet IS NOT NULL AND expires_at > clock_timestamp()
+                AND (network >>= $7::inet OR asn = $8::bigint)
         ), 1) AS most
-    )
+    ), counted AS (
     INSERT INTO auth_rate_limits AS r (dimension, subject_hash, action, attempts, expires_at)
     VALUES ($1, $2, $3, 1, clock_timestamp() + ($4 * INTERVAL '1 second'))
     ON CONFLICT (dimension, subject_hash, action) DO UPDATE
@@ -632,7 +618,7 @@ const COUNT_ATTEMPT: &str = r"
             CASE WHEN step.blocks THEN step.until ELSE r.blocked_until END
         FROM (SELECT
             r.expires_at <= clock_timestamp() AS ended,
-            r.expires_at > clock_timestamp() AND $6 > 0 AND r.attempts = (SELECT most FROM allowed) AS crosses,
+            r.expires_at > clock_timestamp() AND $6 > 0 AND r.attempts >= (SELECT most FROM allowed) AS crosses,
             CASE WHEN r.blocked_until > clock_timestamp() - INTERVAL '1 day'
                 THEN LEAST(r.strikes + 1, 5) ELSE 1 END AS strike
         ) counted,
@@ -643,8 +629,26 @@ const COUNT_ATTEMPT: &str = r"
         ) step
     )
     WHERE r.expires_at <= clock_timestamp() OR r.attempts <= (SELECT most FROM allowed)
-    RETURNING attempts <= (SELECT most FROM allowed),
-        ceil(extract(epoch FROM expires_at - clock_timestamp()))::bigint, strikes
+        OR ($6 > 0 AND r.blocked_until IS DISTINCT FROM r.expires_at)
+    RETURNING attempts <= (SELECT most FROM allowed) AS passes, expires_at, strikes
+    ), listed AS (
+        INSERT INTO network_blocks AS b (network, action, country, asn, times, blocked_until)
+        SELECT $7::inet, $3, $9, $8::bigint, GREATEST(strikes, 1), expires_at
+        FROM counted WHERE $7::inet IS NOT NULL AND NOT passes
+        ON CONFLICT (network, action) DO UPDATE SET
+            country = COALESCE(EXCLUDED.country, b.country), asn = COALESCE(EXCLUDED.asn, b.asn),
+            times = EXCLUDED.times, blocked_at = EXCLUDED.blocked_at,
+            blocked_until = EXCLUDED.blocked_until
+    )
+    SELECT passes, ceil(extract(epoch FROM expires_at - clock_timestamp()))::bigint FROM counted
+    UNION ALL
+    -- Already over the limit, so nothing was counted. A window that somebody opened since the
+    -- block ended is not the one that refused this attempt.
+    SELECT FALSE, COALESCE((
+        SELECT ceil(extract(epoch FROM expires_at - clock_timestamp()))::bigint
+        FROM auth_rate_limits WHERE dimension = $1 AND subject_hash = $2 AND action = $3
+            AND attempts > (SELECT most FROM allowed) AND expires_at > clock_timestamp()
+    ), 1) WHERE NOT EXISTS (SELECT FROM counted)
 ";
 
 /// The name a client address is counted under, alone or as part of a longer subject.

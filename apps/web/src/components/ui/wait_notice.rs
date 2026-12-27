@@ -99,7 +99,7 @@ fn HigherLimitRequest() -> impl IntoView {
             </Show>
             <p aria-live="polite">
                 {move || match send.value().get() {
-                    Some(Ok(())) => "Request sent. An operator will look at it.",
+                    Some(Ok(())) => "Request received. An operator can see it while your network is blocked.",
                     Some(Err(_)) => "The request could not be sent. Try again.",
                     None => "",
                 }}

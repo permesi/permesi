@@ -240,6 +240,11 @@ async fn apply(
     request: NetworkLimitChange,
 ) -> Result<(), StatusCode> {
     let failed = |err: sqlx::Error| unavailable("change a network limit", &err);
+    // One change at a time, so that two operators raising the same limit don't collide.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('permesi:network-limits:v1',0))")
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
     let listed = |text: &str| {
         let network: IpNetwork = text.parse().ok()?;
         (whole_network(network) == Some(network)).then_some(network)

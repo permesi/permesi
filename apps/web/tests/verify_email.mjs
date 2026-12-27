@@ -344,7 +344,7 @@ try {
       await page.reach('the note', "document.querySelector('.wait-notice textarea')");
       await type('.wait-notice textarea', ' An office ');
       await page.pressWithPointer((await page.buttons('Send request'))[0]);
-      await page.reach('the confirmation', "document.querySelector('.wait-notice').textContent.includes('Request sent')");
+      await page.reach('the confirmation', "document.querySelector('.wait-notice').textContent.includes('Request received')");
       assert.deepEqual(fixture.requests, [[{note: 'An office'}, true]]);
       assert.deepEqual(await page.buttons('Send request'), []);
     }

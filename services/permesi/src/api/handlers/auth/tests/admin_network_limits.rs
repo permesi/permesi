@@ -369,20 +369,6 @@ async fn only_a_blocked_network_is_marked_as_raisable() -> Result<()> {
     assert!(!marked(&known, RateLimitAction::TokenExchange).await);
     assert!(!marked(&Client::default(), RateLimitAction::Login).await);
     assert_eq!(count(pool, "network_blocks").await?, 1);
-
-    // Losing the list costs operators the entry, never the visitor's correct answer.
-    sqlx::query("DROP TABLE network_blocks")
-        .execute(pool)
-        .await?;
-    let next = Client::at("192.0.2.11");
-    assert_eq!(allowed(&limiter, &next, RateLimitAction::Login).await, 2);
-    assert_eq!(
-        limiter
-            .check_client(&next, RateLimitAction::Login)
-            .await
-            .map(|r| r.into_response().status()),
-        Some(StatusCode::TOO_MANY_REQUESTS)
-    );
     Ok(())
 }
 
@@ -405,6 +391,30 @@ async fn cleanup_forgets_readable_networks_after_30_days() -> Result<()> {
             sqlx::query(statement).bind(network).bind(age).bind(actor).execute(pool).await?;
         }
     }
+    // Raised for a year, but removed 31 days ago: the address goes 30 days after the removal.
+    for (change, age, ends) in [("raise", 40, Some(300)), ("remove", 31, None)] {
+        sqlx::query(
+            "INSERT INTO network_limit_events(network,created_at,actor_id,change,ends_at)
+             VALUES('192.0.2.3',now()-$1*interval '1 day',$2,$3,now()+$4*interval '1 day')",
+        )
+        .bind(age)
+        .bind(actor)
+        .bind(change)
+        .bind(ends)
+        .execute(pool)
+        .await?;
+    }
+    // A change that an operator is making holds an old request; cleanup must not wait for it.
+    let mut held = pool.begin().await?;
+    sqlx::query("UPDATE network_limit_requests SET closed_at=now() WHERE network='192.0.2.1'")
+        .execute(&mut *held)
+        .await?;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        sqlx::query("SELECT cleanup_expired_tokens()").execute(pool),
+    )
+    .await??;
+    held.commit().await?;
     sqlx::query("SELECT cleanup_expired_tokens()")
         .execute(pool)
         .await?;
@@ -427,8 +437,115 @@ async fn cleanup_forgets_readable_networks_after_30_days() -> Result<()> {
             ("unblock".to_owned(), None),
             ("raise".to_owned(), None),
             ("unblock".to_owned(), kept.clone()),
-            ("raise".to_owned(), kept)
+            ("raise".to_owned(), kept),
+            ("raise".to_owned(), None),
+            ("remove".to_owned(), None),
         ]
     );
+    Ok(())
+}
+
+/// A count past the normal limit when a raised one ends is a block like any other: listed, so
+/// that the people behind it can ask and an operator can lift it.
+#[tokio::test]
+async fn a_block_after_a_raised_limit_ended_is_listed() -> Result<()> {
+    let f = Fixture::new().await?;
+    f.openbao_token(3600, Duration::ZERO).await;
+    let pool = &f.db.pool;
+    let router = f.limited_replica(limiter(pool)?)?;
+    let (_, cookie) = operator(pool).await?;
+    elevate(&router, &cookie).await?;
+    let office = Client::at("192.0.2.10");
+    let raise =
+        json!({"change":"raise","target":"192.0.2.10","factor":5,"days":7,"reason":"Office"});
+    assert_eq!(
+        change(&router, Some(&cookie), raise).await?.0,
+        StatusCode::OK
+    );
+    for _ in 0..6 {
+        let refused = limiter(pool)?
+            .check_client(&office, RateLimitAction::Login)
+            .await;
+        assert!(refused.is_none());
+    }
+    let remove = json!({"change":"remove","target":"192.0.2.10"});
+    assert_eq!(
+        change(&router, Some(&cookie), remove).await?.0,
+        StatusCode::OK
+    );
+    assert_eq!(count(pool, "network_blocks").await?, 0);
+
+    let attempts = "SELECT attempts FROM auth_rate_limits WHERE action='login'";
+    for _ in 0..3 {
+        let refused = limiter(pool)?
+            .check_client(&office, RateLimitAction::Login)
+            .await;
+        assert!(refused.is_some());
+        let (times, running): (i16, bool) =
+            sqlx::query_as("SELECT times, blocked_until > now() FROM network_blocks")
+                .fetch_one(pool)
+                .await?;
+        assert_eq!((times, running), (1, true));
+        // Only the first of them was written.
+        let counted: i64 = sqlx::query_scalar(attempts).fetch_one(pool).await?;
+        assert_eq!(counted, 7);
+    }
+    let unblock = json!({"change":"unblock","network":"192.0.2.10","action":"login"});
+    assert_eq!(
+        change(&router, Some(&cookie), unblock).await?.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        allowed(&limiter(pool)?, &office, RateLimitAction::Login).await,
+        2
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_huge_configured_limit_can_be_raised() -> Result<()> {
+    let f = Fixture::new().await?;
+    let pool = &f.db.pool;
+    let (actor, _) = operator(pool).await?;
+    sqlx::query(
+        "INSERT INTO network_limits(network,factor,reason,created_by,expires_at)
+         VALUES('192.0.2.0/24',10,'Office',$1,now()+INTERVAL '1 day')",
+    )
+    .bind(actor)
+    .execute(pool)
+    .await?;
+    let limiter = RateLimiter::postgres(
+        pool.clone(),
+        RateLimitConfig::new(600, i64::MAX, 2).with_longest_block(14_400),
+        SubjectKey::derive(&[1; 32])?,
+    );
+    let refused = limiter
+        .check_client(&Client::at("192.0.2.10"), RateLimitAction::Login)
+        .await;
+    assert!(refused.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn operators_raising_the_same_limit_at_once_do_not_collide() -> Result<()> {
+    let f = Fixture::new().await?;
+    f.openbao_token(3600, Duration::ZERO).await;
+    let pool = &f.db.pool;
+    let router = f.limited_replica(limiter(pool)?)?;
+    let (_, first) = operator(pool).await?;
+    let (_, second) = operator(pool).await?;
+    elevate(&router, &first).await?;
+    elevate(&router, &second).await?;
+    let raise =
+        json!({"change":"raise","target":"192.0.2.10","factor":5,"days":7,"reason":"Office"});
+    for round in 1..=10 {
+        let (one, other) = tokio::join!(
+            change(&router, Some(&first), raise.clone()),
+            change(&router, Some(&second), raise.clone()),
+        );
+        assert_eq!((one?.0, other?.0), (StatusCode::OK, StatusCode::OK));
+        assert_eq!(count(pool, "network_limits").await?, 1);
+        assert_eq!(count(pool, "network_limit_events").await?, round * 2);
+    }
     Ok(())
 }

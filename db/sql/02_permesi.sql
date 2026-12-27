@@ -1383,8 +1383,11 @@ CREATE TABLE IF NOT EXISTS network_limits (
     CHECK (num_nonnulls(network, asn) = 1)
 );
 
+-- Every sign-up and sign-in looks here for the caller's network.
+CREATE INDEX IF NOT EXISTS network_limits_network_idx ON network_limits USING gist (network inet_ops);
+
 -- Append-only history of what operators did here. Cleanup clears the network 30 days after the
--- event, or after the raised limit was due to end; the rest stays.
+-- event, or after the raised limit ended; the rest stays.
 CREATE TABLE IF NOT EXISTS network_limit_events (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     actor_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
@@ -1432,11 +1435,22 @@ BEGIN
         AND (blocked_until IS NULL OR blocked_until < NOW() - INTERVAL '1 day');
     -- Readable addresses are kept for 30 days, except a raised limit, which has its own end.
     DELETE FROM network_blocks WHERE GREATEST(blocked_at, blocked_until) < NOW() - INTERVAL '30 days'
-        OR blocked_at < (SELECT blocked_at FROM network_blocks ORDER BY blocked_at DESC OFFSET 100000 LIMIT 1);
-    DELETE FROM network_limit_requests WHERE created_at < NOW() - INTERVAL '30 days';
-    DELETE FROM network_limits WHERE expires_at < NOW();
-    UPDATE network_limit_events SET network = NULL
-        WHERE network IS NOT NULL AND GREATEST(created_at, ends_at) < NOW() - INTERVAL '30 days';
+        -- A block that is still running stays, so that it can be lifted.
+        OR (blocked_until < NOW() AND blocked_at < (SELECT blocked_at FROM network_blocks
+            ORDER BY blocked_at DESC OFFSET 100000 LIMIT 1));
+    -- An operator's change may hold these rows; the next run gets them without waiting now.
+    DELETE FROM network_limit_requests WHERE network IN (
+        SELECT network FROM network_limit_requests
+        WHERE created_at < NOW() - INTERVAL '30 days' FOR UPDATE SKIP LOCKED);
+    DELETE FROM network_limits WHERE id IN (
+        SELECT id FROM network_limits WHERE expires_at < NOW() FOR UPDATE SKIP LOCKED);
+    -- A raised limit may have been removed or replaced before the end it was given.
+    UPDATE network_limit_events e SET network = NULL
+        WHERE network IS NOT NULL AND created_at < NOW() - INTERVAL '30 days'
+        AND (COALESCE(ends_at < NOW() - INTERVAL '30 days', TRUE) OR EXISTS (
+            SELECT FROM network_limit_events later
+            WHERE later.network = e.network AND later.id > e.id AND later.change IN ('raise','remove')
+                AND later.created_at < NOW() - INTERVAL '30 days'));
     DELETE FROM oauth_refresh_families WHERE expires_at < NOW() - INTERVAL '7 days';
     DELETE FROM oauth_token_issuances WHERE access_expires_at < NOW() - INTERVAL '7 days'
         AND (id_expires_at IS NULL OR id_expires_at < NOW() - INTERVAL '7 days');

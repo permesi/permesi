@@ -16,7 +16,6 @@
 //! logged.
 
 use super::{
-    rate_limit::RateLimitAction,
     utils::Client,
     zero_token::{require_zero_token, zero_token_error_response},
 };
@@ -86,37 +85,6 @@ pub(super) fn one_line(text: &str) -> Option<String> {
     let short: String = words.chars().take(MAX_TEXT_CHARS).collect();
     let short = short.trim_end();
     (!short.is_empty()).then(|| short.to_owned())
-}
-
-/// Lists a network that just went over its limit. The refusal stands whether or not this works,
-/// so a failure is only logged.
-pub(super) async fn record(
-    pool: &PgPool,
-    network: IpNetwork,
-    action: RateLimitAction,
-    client: &Client,
-    times: i16,
-    seconds: i64,
-) {
-    let stored = sqlx::query(
-        "INSERT INTO network_blocks AS b (network, action, country, asn, times, blocked_until)
-         VALUES ($1, $2, $3, $4, GREATEST($5, 1), clock_timestamp() + $6 * INTERVAL '1 second')
-         ON CONFLICT (network, action) DO UPDATE SET
-            country = COALESCE(EXCLUDED.country, b.country), asn = COALESCE(EXCLUDED.asn, b.asn),
-            times = EXCLUDED.times, blocked_at = EXCLUDED.blocked_at,
-            blocked_until = EXCLUDED.blocked_until",
-    )
-    .bind(network)
-    .bind(action.as_str())
-    .bind(client.country())
-    .bind(client.asn())
-    .bind(times)
-    .bind(seconds)
-    .execute(pool)
-    .await;
-    if stored.is_err() {
-        error!(action = action.as_str(), "Failed to list a blocked network");
-    }
 }
 
 /// Asks the operators to raise the limit of the caller's network. Requires an admission token
