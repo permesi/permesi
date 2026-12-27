@@ -3,7 +3,7 @@
 //! All S3 request signing (AWS Signature Version 4), connection pooling, and HTTP
 //! actions (`PutObjectReader`, `GetObject`, `DeleteObject`) are delegated to
 //! `s3m-core`. Permesi adds strict endpoint/bucket validation, ambient credential
-//! conflict detection, per-operation deadlines, PNG integrity checks, and
+//! conflict detection, per-operation deadlines, format checks, and
 //! operation-specific error classification so `NoSuchBucket` or codeless `404`
 //! responses are never mistaken for absent objects.
 
@@ -20,14 +20,15 @@ use sha2::{Digest as _, Sha256};
 use std::{io::Cursor, net::IpAddr, time::Duration};
 use url::Url;
 
-use super::{avatar::MAX_VARIANT_PNG_BYTES, is_loopback_host};
+use super::{
+    avatar::{AvatarFormat, MAX_VARIANT_BYTES},
+    is_loopback_host,
+};
 
 /// Default per-request S3 timeout in seconds.
 pub const DEFAULT_S3_TIMEOUT_SECONDS: u64 = 10;
 /// Maximum GET timeout so a slow S3 read never stalls public or owner avatar reads.
 const MAX_GET_TIMEOUT: Duration = Duration::from_secs(5);
-/// Standard 8-byte PNG signature.
-const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
 
 /// Validated settings for an S3-compatible avatar object store.
 #[derive(Clone)]
@@ -87,7 +88,7 @@ pub enum S3AvatarError {
     /// A transport failure occurred before a definitive HTTP response was received.
     #[error("avatar object storage transport failure")]
     Transport,
-    /// Downloaded bytes failed size or PNG integrity validation.
+    /// Downloaded bytes failed size or format validation.
     #[error("stored avatar object failed integrity check")]
     InvalidObject,
     /// A transient/ambiguous HTTP response (e.g. `408`, `429`, `5xx` gateway error)
@@ -214,7 +215,7 @@ impl S3AvatarClient {
     /// Returns a sanitized [`S3AvatarError`] when the bucket refuses the request or is unreachable.
     pub async fn check_access(&self) -> std::result::Result<(), S3AvatarError> {
         let key = format!("avatars/{}/{}/64.png", uuid::Uuid::nil(), uuid::Uuid::nil());
-        match self.get_png(&key, None).await {
+        match self.get_image(&key, AvatarFormat::Png, None).await {
             Ok(_) | Err(S3AvatarError::MissingObject) => Ok(()),
             Err(err) => Err(err),
         }
@@ -226,12 +227,12 @@ impl S3AvatarClient {
         self.request_timeout
     }
 
-    /// Uploads a pre-rendered PNG avatar variant using `s3m-core`'s `PutObjectReader`
+    /// Uploads a pre-rendered avatar variant using `s3m-core`'s `PutObjectReader`
     /// with `x-amz-content-sha256` verification and conditional `If-None-Match: *`.
     ///
     /// # Errors
     /// Returns [`S3AvatarError`] on timeout, transport failure, precondition conflict, or API error.
-    pub async fn put_png(
+    pub async fn put_image(
         &self,
         key: &str,
         body: Vec<u8>,
@@ -253,14 +254,15 @@ impl S3AvatarClient {
         }
     }
 
-    /// Fetches a stored PNG avatar variant using `s3m-core`'s `GetObject`, enforcing
-    /// total read deadline, size cap, PNG magic signature, and expected byte length.
+    /// Fetches a stored avatar variant using `s3m-core`'s `GetObject`, enforcing
+    /// total read deadline, size cap, file signature, and expected byte length.
     ///
     /// # Errors
     /// Returns [`S3AvatarError::MissingObject`] only for explicit `NoSuchKey` answers.
-    pub async fn get_png(
+    pub async fn get_image(
         &self,
         key: &str,
+        format: AvatarFormat,
         expected_len: Option<usize>,
     ) -> std::result::Result<Vec<u8>, S3AvatarError> {
         validate_object_key(key)?;
@@ -272,21 +274,21 @@ impl S3AvatarClient {
                 .map_err(|err| classify_get_error(&err))?;
 
             if let Some(declared) = resp.content_length()
-                && usize::try_from(declared).is_ok_and(|n| n > MAX_VARIANT_PNG_BYTES)
+                && usize::try_from(declared).is_ok_and(|n| n > MAX_VARIANT_BYTES)
             {
                 return Err(S3AvatarError::InvalidObject);
             }
             let cap = expected_len
-                .unwrap_or(MAX_VARIANT_PNG_BYTES)
-                .min(MAX_VARIANT_PNG_BYTES);
+                .unwrap_or(MAX_VARIANT_BYTES)
+                .min(MAX_VARIANT_BYTES);
             let mut body = Vec::with_capacity(cap.min(64 * 1024));
             while let Some(chunk) = resp.chunk().await.map_err(|_| S3AvatarError::Transport)? {
-                if body.len().saturating_add(chunk.len()) > MAX_VARIANT_PNG_BYTES {
+                if body.len().saturating_add(chunk.len()) > MAX_VARIANT_BYTES {
                     return Err(S3AvatarError::InvalidObject);
                 }
                 body.extend_from_slice(&chunk);
             }
-            if body.len() < PNG_MAGIC.len() || !body.starts_with(&PNG_MAGIC) {
+            if !format.matches(&body) {
                 return Err(S3AvatarError::InvalidObject);
             }
             if let Some(expected) = expected_len
@@ -733,10 +735,10 @@ mod tests {
             ],
             || S3AvatarClient::new(&test_config(&server.uri(), "permesi-avatars", true)),
         )?;
-        let key = "avatars/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/128.png";
-        let mut png = PNG_MAGIC.to_vec();
-        png.extend_from_slice(&[0_u8; 32]);
-        let expected_sha = hex::encode(Sha256::digest(&png));
+        let key = "avatars/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/128.webp";
+        let mut file = b"RIFF\x24\0\0\0WEBP".to_vec();
+        file.extend_from_slice(&[0_u8; 32]);
+        let expected_sha = hex::encode(Sha256::digest(&file));
 
         Mock::given(method("PUT"))
             .and(path(format!("/permesi-avatars/{key}")))
@@ -747,30 +749,34 @@ mod tests {
             .mount(&server)
             .await;
 
-        client.put_png(key, png.clone()).await?;
+        client.put_image(key, file.clone()).await?;
 
         Mock::given(method("GET"))
             .and(path(format!("/permesi-avatars/{key}")))
             .and(header_exists("authorization"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(png.clone()))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(file.clone()))
             .mount(&server)
             .await;
 
-        let downloaded = client.get_png(key, Some(png.len())).await?;
-        assert_eq!(downloaded, png);
+        let downloaded = client
+            .get_image(key, AvatarFormat::WebP, Some(file.len()))
+            .await?;
+        assert_eq!(downloaded, file);
 
-        // Corrupt non-PNG payload or length mismatch must be rejected with InvalidObject.
-        let corrupt_key = "avatars/11111111-1111-4111-8111-111111111111/55555555-5555-4555-8555-555555555555/128.png";
+        // A file of another format or length mismatch must be rejected with InvalidObject.
+        let corrupt_key = "avatars/11111111-1111-4111-8111-111111111111/55555555-5555-4555-8555-555555555555/128.webp";
         Mock::given(method("GET"))
             .and(path(format!("/permesi-avatars/{corrupt_key}")))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"not-a-png-payload".to_vec()))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nold".to_vec()),
+            )
             .mount(&server)
             .await;
         let corrupt_err = client
-            .get_png(corrupt_key, None)
+            .get_image(corrupt_key, AvatarFormat::WebP, None)
             .await
             .err()
-            .ok_or_else(|| anyhow!("corrupt non-PNG payload must fail"))?;
+            .ok_or_else(|| anyhow!("a file of another format must fail"))?;
         assert!(matches!(corrupt_err, S3AvatarError::InvalidObject));
 
         // Versioned delete marker must be rejected rather than treated as permanent deletion.

@@ -17,7 +17,7 @@
 
 use crate::public_identity::{
     AVATAR_CLEANUP_BATCH_LIMIT, AvatarLifecycleTiming, AvatarStore, PublicIdentityConfig,
-    avatar::{AVATAR_SIZES, ProcessedAvatar},
+    avatar::{AVATAR_SIZES, AvatarFormat, ProcessedAvatar},
     s3::{S3AvatarClient, S3AvatarError},
 };
 use sqlx::{PgPool, Row};
@@ -38,7 +38,7 @@ const MAX_TICK_DRAIN_DURATION: Duration = Duration::from_secs(30);
 /// Background worker tick interval.
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Errors produced while staging or uploading the four PNG variants to S3.
+/// Errors produced while staging or uploading the four variants to S3.
 #[derive(Debug)]
 pub(super) enum UploadVariantsError {
     Database(sqlx::Error),
@@ -63,13 +63,8 @@ pub(super) enum PersistAvatarError {
 
 /// Builds the four versioned S3 object keys for a prefix.
 #[must_use]
-pub(super) fn variant_keys(prefix: &str) -> [String; 4] {
-    [
-        format!("{prefix}/64.png"),
-        format!("{prefix}/128.png"),
-        format!("{prefix}/256.png"),
-        format!("{prefix}/512.png"),
-    ]
+pub(super) fn variant_keys(prefix: &str, format: AvatarFormat) -> [String; 4] {
+    AVATAR_SIZES.map(|size| format!("{prefix}/{size}.{}", format.extension()))
 }
 
 /// Atomically stages all four variant keys under `upload_id` and uploads them within
@@ -88,8 +83,8 @@ pub(super) async fn stage_and_upload_variants(
 
     let upload_all = async {
         for (size, data) in processed.variants() {
-            let key = format!("{key_prefix}/{size}.png");
-            s3.put_png(&key, data.to_vec()).await?;
+            let key = format!("{key_prefix}/{size}.{}", AvatarFormat::WebP.extension());
+            s3.put_image(&key, data.to_vec()).await?;
         }
         Ok::<(), S3AvatarError>(())
     };
@@ -127,7 +122,7 @@ async fn stage_upload_keys(
     lease: Duration,
 ) -> Result<(), sqlx::Error> {
     let lease_secs = duration_secs_f64(lease);
-    let keys = variant_keys(prefix);
+    let keys = variant_keys(prefix, AvatarFormat::WebP);
     let mut tx = pool.begin().await?;
     for key in &keys {
         sqlx::query(
@@ -148,7 +143,7 @@ async fn stage_upload_keys(
 }
 
 async fn release_staged_upload_for_cleanup(pool: &PgPool, upload_id: Uuid, prefix: &str) {
-    let keys = variant_keys(prefix);
+    let keys = variant_keys(prefix, AvatarFormat::WebP);
     if let Err(err) = sqlx::query(
         "UPDATE avatar_storage_deletions
          SET claim_id = NULL, claim_expires_at = NULL, next_attempt_at = NOW()
@@ -199,8 +194,8 @@ pub(super) async fn persist_avatar_metadata(
     .await
     .map_err(PersistAvatarError::Database)?;
 
-    let previous_prefix: Option<String> = sqlx::query_scalar(
-        "SELECT storage_key_prefix FROM user_avatars WHERE user_id = $1 FOR UPDATE",
+    let previous: Option<(String, String)> = sqlx::query_as(
+        "SELECT storage_key_prefix, content_type FROM user_avatars WHERE user_id = $1 FOR UPDATE",
     )
     .bind(user_id)
     .fetch_optional(&mut *tx)
@@ -208,7 +203,7 @@ pub(super) async fn persist_avatar_metadata(
     .map_err(PersistAvatarError::Database)?;
 
     // Fencing check: all four staged rows must still be owned by this upload_id and unexpired.
-    let new_keys = variant_keys(key_prefix);
+    let new_keys = variant_keys(key_prefix, AvatarFormat::WebP);
     let unclaimed: Vec<String> = sqlx::query_scalar(
         "DELETE FROM avatar_storage_deletions
          WHERE object_key = ANY($1)
@@ -225,16 +220,16 @@ pub(super) async fn persist_avatar_metadata(
         return Err(PersistAvatarError::LeaseLost);
     }
 
-    let b64 = i32::try_from(processed.png_64.len()).unwrap_or(i32::MAX);
-    let b128 = i32::try_from(processed.png_128.len()).unwrap_or(i32::MAX);
-    let b256 = i32::try_from(processed.png_256.len()).unwrap_or(i32::MAX);
-    let b512 = i32::try_from(processed.png_512.len()).unwrap_or(i32::MAX);
+    let b64 = i32::try_from(processed.webp_64.len()).unwrap_or(i32::MAX);
+    let b128 = i32::try_from(processed.webp_128.len()).unwrap_or(i32::MAX);
+    let b256 = i32::try_from(processed.webp_256.len()).unwrap_or(i32::MAX);
+    let b512 = i32::try_from(processed.webp_512.len()).unwrap_or(i32::MAX);
 
     sqlx::query(
         "INSERT INTO user_avatars (
             user_id, avatar_version, storage_key_prefix, content_type, width, height,
             byte_size_64, byte_size_128, byte_size_256, byte_size_512, sha256_etag
-        ) VALUES ($1, $2, $3, 'image/png', 512, 512, $4, $5, $6, $7, $8)
+        ) VALUES ($1, $2, $3, 'image/webp', 512, 512, $4, $5, $6, $7, $8)
         ON CONFLICT (user_id) DO UPDATE SET
             avatar_version = EXCLUDED.avatar_version,
             storage_key_prefix = EXCLUDED.storage_key_prefix,
@@ -269,12 +264,17 @@ pub(super) async fn persist_avatar_metadata(
 
     // Queue replaced avatar keys for asynchronous worker deletion after a brief grace window
     // so in-flight GET readers finishing against the previous prefix do not race cleanup.
-    if let Some(old_prefix) = previous_prefix
+    if let Some((old_prefix, content_type)) = previous
         && old_prefix != key_prefix
     {
-        enqueue_replaced_avatar_keys(&mut tx, &old_prefix, timing.replacement_grace)
-            .await
-            .map_err(PersistAvatarError::Database)?;
+        enqueue_replaced_avatar_keys(
+            &mut tx,
+            &old_prefix,
+            AvatarFormat::from_content_type(&content_type),
+            timing.replacement_grace,
+        )
+        .await
+        .map_err(PersistAvatarError::Database)?;
     }
 
     tx.commit().await.map_err(PersistAvatarError::Database)?;
@@ -313,10 +313,11 @@ async fn ensure_upload_permitted(
 async fn enqueue_replaced_avatar_keys(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     old_prefix: &str,
+    format: AvatarFormat,
     grace: Duration,
 ) -> Result<(), sqlx::Error> {
     let grace_secs = duration_secs_f64(grace);
-    for key in variant_keys(old_prefix) {
+    for key in variant_keys(old_prefix, format) {
         sqlx::query(
             "INSERT INTO avatar_storage_deletions (
                 object_key, storage_key_prefix, next_attempt_at, claim_id, claim_expires_at

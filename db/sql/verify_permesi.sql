@@ -990,6 +990,11 @@ BEGIN
         IF (SELECT count(*) FROM avatar_storage_deletions WHERE storage_key_prefix = v_prefix AND claim_id IS NULL) <> 4 THEN
             RAISE EXCEPTION 'deleting an avatar must queue all four variant keys for cleanup';
         END IF;
+        IF (SELECT array_agg(object_key ORDER BY object_key) FROM avatar_storage_deletions WHERE storage_key_prefix = v_prefix)
+            IS DISTINCT FROM (SELECT array_agg(v_prefix || '/' || size || '.png' ORDER BY v_prefix || '/' || size || '.png') FROM unnest(ARRAY[64,128,256,512]) AS size) THEN
+            RAISE EXCEPTION 'a PNG avatar of an earlier version must queue its .png files';
+        END IF;
+        INSERT INTO avatar_storage_deletions(object_key,storage_key_prefix) VALUES (v_prefix||'/64.webp',v_prefix);
     END;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='permesi_runtime') AND (
         NOT has_table_privilege('permesi_runtime','user_public_profiles','INSERT')

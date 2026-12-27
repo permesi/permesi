@@ -21,7 +21,7 @@ Privacy is always the default:
 2. **Information shared with authorized applications** is controlled strictly by OAuth consent grants (`GET /userinfo`). Publishing an attribute publicly never grants an OAuth client additional scopes: `profile`, `picture`, and `website` appear in `/userinfo` only when **both** the issued access token carries the `profile` scope **and** the user explicitly published that attribute.
 3. **Explicitly published public information** is opt-in through two independent switches:
    - `profile_public` (default `false`): publishes the profile page, `profile.json`, and `vcard` at `/{public_id}`, and at `/{username}` while a username is claimed. A username is not required. Once enabled, each attribute is governed by its own visibility toggle (in the editor, `display_name` and `avatar` start pre-checked for convenience and can be unchecked before publishing; `headline`, `bio`, `location`, `website`, and `links` default to private).
-   - `avatar_public` (default `false`): publishes the user's uploaded PNG avatar at `/a/{public_id}` independently of whether a public profile page is enabled.
+   - `avatar_public` (default `false`): publishes the user's uploaded avatar at `/a/{public_id}` independently of whether a public profile page is enabled.
 
 When `profile_public` is disabled or an account is suspended or absent, public profile API endpoints return an identical `404 Not Found` so private accounts cannot be enumerated. When `avatar_public` is disabled or no avatar is uploaded, avatar endpoints never serve uploaded bytes: they return `404` for `?d=404` or a deterministic SVG generated solely from the requested path identifier.
 
@@ -46,7 +46,7 @@ Any application can embed a public Permesi avatar with a standard `<img>` tag:
 
 ### Supported Sizes & Quantization
 
-To prevent cache fragmentation and on-demand CPU exhaustion, Permesi pre-renders and serves exactly four square PNG variants on upload:
+To prevent cache fragmentation and on-demand CPU exhaustion, Permesi pre-renders exactly four square WebP variants on upload and serves only those:
 
 | Requested `?s=` | Served Size |
 | --- | --- |
@@ -55,7 +55,16 @@ To prevent cache fragmentation and on-demand CPU exhaustion, Permesi pre-renders
 | `129..=256` | `256 × 256` |
 | `>= 257` | `512 × 512` |
 
-Uploaded avatars are validated against strict byte (`--avatar-max-upload-bytes`, default 2 MiB, max 5 MiB) and pixel-dimension (`<= 2048 × 2048`, `<= 20 MiB` decoded RGBA) limits inside a bounded concurrency semaphore to block decompression bombs and memory exhaustion, center-cropped to a square, resized with Lanczos3, and re-encoded into clean RGB/RGBA PNGs (up to 1.5 MiB per variant) that strip all EXIF and ancillary metadata chunks. Public profile and avatar delivery also runs under its own isolated rate/concurrency budget so embedded avatar traffic can never starve interactive login or signup.
+Uploaded avatars are validated against strict byte (`--avatar-max-upload-bytes`, default 2 MiB, max 5 MiB) and pixel-dimension (`<= 2048 × 2048`, `<= 20 MiB` decoded RGBA) limits inside a bounded concurrency semaphore to block decompression bombs and memory exhaustion, center-cropped to a square, resized with Lanczos3, and encoded as lossy WebP (quality 80, transparency kept, up to 1.5 MiB per variant) without EXIF or any other metadata. The browser uploads a cropped PNG and the server makes the WebP files, because not every browser can. There is one format for everyone and no `Accept` negotiation. Public profile and avatar delivery also runs under its own isolated rate/concurrency budget so embedded avatar traffic can never starve interactive login or signup.
+
+### Avatars stored as PNG by earlier versions
+
+Versions before 0.6.12 stored PNG files. `user_avatars.content_type` says which format an avatar has, and Permesi uses it for the object keys and the `Content-Type`. Old avatars keep working under the same URL, are not converted, and their `.png` files are deleted when the owner replaces or removes them.
+
+To upgrade:
+
+1. Apply `db/sql/02_permesi.sql` **before** starting the new version. It allows both formats and leaves stored avatars as they are; the running version keeps working. The new version refuses to start without it.
+2. Replace all replicas. Until the last old one is gone, it cannot show avatars uploaded through a new one, and replacing such an avatar through it leaves the four `.webp` files behind in the bucket. The same applies after going back to an earlier version.
 
 ### Fallback Behavior (`?d=`)
 
@@ -78,7 +87,7 @@ An elevated platform operator can stop every user image at once with the **User 
 
 While the switch is off, every replica applies this from the next request that reaches Permesi:
 
-- The public avatar routes answer as if no image existed: the default picture, or `404` with `d=404`, both marked `no-store`. A conditional request for a cached PNG is not answered with `304`.
+- The public avatar routes answer as if no image existed: the default picture, or `404` with `d=404`, both marked `no-store`. A conditional request for a cached image is not answered with `304`.
 - The owner preview and uploads answer `503` with the code `user_images_disabled`. An upload already in progress cannot commit once the change has succeeded.
 - `GET /v1/me/public-profile` reports `user_images: "off"`, and the settings page hides the upload control. Removing an avatar still works.
 
@@ -102,7 +111,7 @@ When one image is the problem, an elevated platform operator opens the account u
 
 What this does not do:
 
-- It recognizes only identical images. The comparison is the SHA-256 of the PNG that Permesi stores, so a cropped, recompressed or edited copy counts as a different image.
+- It recognizes only identical images. The comparison is a fingerprint: the SHA-256 of the 512px variant encoded as PNG, computed on every upload although WebP is what gets stored. Earlier versions stored that PNG, so images they blocked stay blocked. A cropped, recompressed or edited copy counts as a different image.
 - It does not follow a person to a new account.
 - It cannot recall copies outside Permesi. Compliant caches drop theirs within 6 minutes; purge a shared cache to remove them sooner.
 
@@ -146,7 +155,7 @@ When a user enables `profile_public`, Permesi serves:
 - `/{public_id}` — The profile page, on the web origin.
 - `/{username}` — The same page by its alias (`https://permesi.com/alice`), while the account holds that username. The web application renders it, so the web host answers every path with the application shell and the page itself reports a missing or private profile. The machine-readable URLs below extend the same path. The API host serves them next to protocol endpoints such as `/authorize`, so every top-level API path is a reserved username.
 - `GET /{public_id}/profile.json` — Also at `/{username}/profile.json`. Versioned (`"version": "1"`) JSON document with CORS `*`, `Cache-Control: public, max-age=60, must-revalidate`, and weak `ETag` (`304 Not Modified` support). `username` is absent when none is claimed, and `profile_url` always uses the ID.
-- `GET /{public_id}/vcard` — Also at `/{username}/vcard`. RFC 6350 vCard (`text/vcard; charset=utf-8`) containing only the username and published display name, headline, bio, website, and avatar URL (never private email or phone).
+- `GET /{public_id}/vcard` — Also at `/{username}/vcard`. RFC 6350 vCard (`text/vcard; charset=utf-8`) containing only the username and published display name, headline, bio, and website (never private email or phone). It has no photo: contact apps are not known to accept WebP there.
 
 ### Example: Fetching `profile.json`
 
@@ -262,7 +271,7 @@ Public identity and universal avatar metadata live in `db/sql/02_permesi.sql` (`
 
 ### S3-Only Object Storage (`s3m-core` & RustFS)
 
-All avatar image binaries (`64.png`, `128.png`, `256.png`, `512.png`) are stored exclusively in S3-compatible object storage using [`s3m-core`](https://docs.rs/s3m-core) (`default-features = false`, OpenSSL-free `rustls` + `aws-lc-rs`, strict HTTP status validation, redirects disabled):
+All avatar image binaries (`64.webp`, `128.webp`, `256.webp`, `512.webp`) are stored exclusively in S3-compatible object storage using [`s3m-core`](https://docs.rs/s3m-core) (`default-features = false`, OpenSSL-free `rustls` + `aws-lc-rs`, strict HTTP status validation, redirects disabled):
 
 - **Configuration flags / environment variables:**
   - `--avatar-s3-endpoint` / `PERMESI_AVATAR_S3_ENDPOINT` (HTTPS required; plain `http://` permitted only on loopback with `--avatar-s3-force-path-style=true`)
@@ -320,8 +329,8 @@ Cloudflare R2 uses the endpoint `https://<account-id>.r2.cloudflarestorage.com`,
 
 PostgreSQL and S3 do not share a distributed transaction, so Permesi coordinates lifecycle transitions with claim-fenced staging and an asynchronous background cleanup worker:
 
-1. **Staged upload lease:** Before any S3 `PUT`, `PUT /v1/me/avatar` atomically inserts all four versioned keys (`avatars/{public_id}/{avatar_version}/{64,128,256,512}.png`) into `avatar_storage_deletions` owned by a unique `claim_id = upload_id` with a 5-minute `claim_expires_at` lease.
-2. **Upload & atomic metadata switch:** All four PNG variants are uploaded via `PutObjectReader` (`x-amz-content-sha256` + `If-None-Match: *`) within one overall deadline. The commit transaction locks `users -> user_public_profiles -> user_avatars`, atomically deletes the four staged rows **only if all four still hold `claim_id = upload_id` and `claim_expires_at > NOW()`**, switches `user_avatars`, bumps `profile_version`, and enqueues replaced avatar keys with a brief grace window so concurrent readers finish cleanly.
+1. **Staged upload lease:** Before any S3 `PUT`, `PUT /v1/me/avatar` atomically inserts all four versioned keys (`avatars/{public_id}/{avatar_version}/{64,128,256,512}.webp`) into `avatar_storage_deletions` owned by a unique `claim_id = upload_id` with a 5-minute `claim_expires_at` lease.
+2. **Upload & atomic metadata switch:** All four variants are uploaded via `PutObjectReader` (`x-amz-content-sha256` + `If-None-Match: *`) within one overall deadline. The commit transaction locks `users -> user_public_profiles -> user_avatars`, atomically deletes the four staged rows **only if all four still hold `claim_id = upload_id` and `claim_expires_at > NOW()`**, switches `user_avatars`, bumps `profile_version`, and enqueues replaced avatar keys with a brief grace window so concurrent readers finish cleanly.
 3. **Failure & crash recovery:**
    - Definitive upload failures release staged rows for immediate cleanup; ambiguous timeouts/transport errors leave the 5-minute lease intact so a late PUT cannot land after an early delete.
    - If the upload lease expires and a worker reclaims it before commit, the ownership check aborts the commit so reclaimed objects never become active.

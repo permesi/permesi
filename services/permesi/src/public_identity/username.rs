@@ -555,10 +555,11 @@ pub struct VCardInput<'a> {
     pub bio: Option<&'a str>,
     pub location: Option<&'a str>,
     pub website: Option<&'a str>,
-    pub avatar_url: Option<&'a str>,
 }
 
 /// Renders an RFC 6350 vCard 4.0 document exclusively from explicitly published public fields.
+///
+/// It has no `PHOTO`: avatars are `WebP`, which contact apps are not known to accept.
 #[must_use]
 pub fn render_vcard(input: &VCardInput<'_>) -> String {
     let mut lines = vec![
@@ -589,12 +590,6 @@ pub fn render_vcard(input: &VCardInput<'_>) -> String {
     }
     if let Some(site) = input.website {
         lines.push(format!("URL;TYPE=work:{}", escape_vcard_uri(site)));
-    }
-    if let Some(photo) = input.avatar_url {
-        lines.push(format!(
-            "PHOTO;MEDIATYPE=image/png:{}",
-            escape_vcard_uri(photo)
-        ));
     }
     lines.push("END:VCARD".to_owned());
     lines.join("\r\n") + "\r\n"
@@ -830,7 +825,6 @@ mod tests {
             bio: Some("Line 1\nLine 2"),
             location: None,
             website: Some("https://alice.example"),
-            avatar_url: Some("https://permesi.com/a/00000000-0000-0000-0000-000000000001?s=256"),
         });
         assert!(card.contains("FN:Alice\\; Jr\\, \\\\ Test\r\n"));
         assert!(card.contains("TITLE:Founder\\nEMAIL:injected@example.com\r\n"));

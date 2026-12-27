@@ -1759,7 +1759,7 @@ CREATE TABLE IF NOT EXISTS user_avatars (
     storage_key_prefix TEXT NOT NULL UNIQUE CHECK (
         storage_key_prefix ~ '^avatars/[0-9a-f-]{36}/[0-9a-f-]{36}$'
     ),
-    content_type TEXT NOT NULL DEFAULT 'image/png' CHECK (content_type = 'image/png'),
+    content_type TEXT NOT NULL DEFAULT 'image/webp' CHECK (content_type IN ('image/webp', 'image/png')),
     width SMALLINT NOT NULL DEFAULT 512 CHECK (width = 512),
     height SMALLINT NOT NULL DEFAULT 512 CHECK (height = 512),
     byte_size_64 INTEGER NOT NULL CHECK (byte_size_64 > 0),
@@ -1770,6 +1770,13 @@ CREATE TABLE IF NOT EXISTS user_avatars (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- New avatars are WebP; those stored as PNG by earlier versions stay until they are replaced.
+-- The previous version names its type on every write, so it keeps working after this.
+ALTER TABLE user_avatars ALTER COLUMN content_type SET DEFAULT 'image/webp';
+ALTER TABLE user_avatars DROP CONSTRAINT IF EXISTS user_avatars_content_type_check;
+ALTER TABLE user_avatars ADD CONSTRAINT user_avatars_content_type_check
+    CHECK (content_type IN ('image/webp', 'image/png'));
 
 -- Finds the copies of an image an operator blocks for everyone.
 CREATE INDEX IF NOT EXISTS idx_user_avatars_sha256 ON user_avatars (sha256_etag);
@@ -1783,7 +1790,7 @@ CREATE TRIGGER update_user_avatars_updated_at
 -- replacement, explicit deletion, or account cascade.
 CREATE TABLE IF NOT EXISTS avatar_storage_deletions (
     object_key TEXT PRIMARY KEY CHECK (
-        object_key ~ '^avatars/[0-9a-f-]{36}/[0-9a-f-]{36}/(64|128|256|512)\.png$'
+        object_key ~ '^avatars/[0-9a-f-]{36}/[0-9a-f-]{36}/(64|128|256|512)\.(webp|png)$'
     ),
     storage_key_prefix TEXT NOT NULL CHECK (
         storage_key_prefix ~ '^avatars/[0-9a-f-]{36}/[0-9a-f-]{36}$'
@@ -1793,6 +1800,11 @@ CREATE TABLE IF NOT EXISTS avatar_storage_deletions (
     claim_id UUID,
     claim_expires_at TIMESTAMPTZ,
     attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0)
+);
+
+ALTER TABLE avatar_storage_deletions DROP CONSTRAINT IF EXISTS avatar_storage_deletions_object_key_check;
+ALTER TABLE avatar_storage_deletions ADD CONSTRAINT avatar_storage_deletions_object_key_check CHECK (
+    object_key ~ '^avatars/[0-9a-f-]{36}/[0-9a-f-]{36}/(64|128|256|512)\.(webp|png)$'
 );
 
 CREATE INDEX IF NOT EXISTS idx_avatar_storage_deletions_due
@@ -1807,11 +1819,10 @@ BEGIN
     INSERT INTO avatar_storage_deletions (
         object_key, storage_key_prefix, next_attempt_at, claim_id, claim_expires_at
     )
-    VALUES
-        (OLD.storage_key_prefix || '/64.png', OLD.storage_key_prefix, NOW(), NULL, NULL),
-        (OLD.storage_key_prefix || '/128.png', OLD.storage_key_prefix, NOW(), NULL, NULL),
-        (OLD.storage_key_prefix || '/256.png', OLD.storage_key_prefix, NOW(), NULL, NULL),
-        (OLD.storage_key_prefix || '/512.png', OLD.storage_key_prefix, NOW(), NULL, NULL)
+    SELECT OLD.storage_key_prefix || '/' || size
+            || CASE OLD.content_type WHEN 'image/png' THEN '.png' ELSE '.webp' END,
+        OLD.storage_key_prefix, NOW(), NULL, NULL
+    FROM unnest(ARRAY[64, 128, 256, 512]) AS size
     ON CONFLICT (object_key) DO UPDATE SET
         next_attempt_at = LEAST(avatar_storage_deletions.next_attempt_at, NOW()),
         claim_id = NULL,

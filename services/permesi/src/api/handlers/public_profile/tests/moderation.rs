@@ -1,11 +1,11 @@
 //! An operator's removal of one image, end to end against PostgreSQL and `RustFS`.
 
 use super::{super::moderation as rules, *};
-use crate::public_identity::avatar::{ProcessedAvatar, process_uploaded_png};
+use crate::public_identity::avatar::{AvatarFormat, ProcessedAvatar, process_uploaded_png};
 use rules::{Removal, RemovalOutcome, RemovalReason};
 
 /// Commits one removal the way the operator route does.
-async fn remove(
+pub(super) async fn remove(
     pool: &PgPool,
     (actor, target): (Uuid, Uuid),
     version: &str,
@@ -224,7 +224,7 @@ async fn removal_during_a_storage_read_is_respected_by_that_response() -> Result
     let server = wiremock::MockServer::start().await;
     for (size, bytes) in image.variants() {
         wiremock::Mock::given(method("GET"))
-            .and(path_regex(format!("/{size}[.]png$")))
+            .and(path_regex(format!("/{size}[.]webp$")))
             .respond_with(
                 wiremock::ResponseTemplate::new(200)
                     .set_body_bytes(bytes)
@@ -324,7 +324,7 @@ async fn avatar_removal_keeps_files_for_the_configured_days() -> Result<()> {
     let (_postgres, pool) = database().await?;
     let mut tx = pool.begin().await?;
     let prefix = format!("avatars/{}/{}", Uuid::new_v4(), Uuid::new_v4());
-    rules::keep_files(&mut tx, &prefix, 7).await?;
+    rules::keep_files(&mut tx, &prefix, AvatarFormat::WebP, 7).await?;
     let days: Vec<f64> = sqlx::query_scalar(
         "SELECT (EXTRACT(EPOCH FROM next_attempt_at-NOW())/86400)::float8 FROM avatar_storage_deletions",
     )

@@ -46,7 +46,7 @@ pub struct AvatarLifecycleTiming {
     pub retry_base_backoff: std::time::Duration,
     /// Maximum backoff interval for repeatedly failing deletion rows.
     pub retry_max_backoff: std::time::Duration,
-    /// Overall deadline across uploading all four PNG variants during a single PUT.
+    /// Overall deadline across uploading all four variants during a single PUT.
     pub upload_deadline: std::time::Duration,
 }
 
@@ -399,7 +399,7 @@ impl PublicIdentityConfig {
 pub enum AvatarStore {
     /// Object storage is not configured; avatar uploads return 503 and public endpoints serve SVG fallbacks.
     Disabled,
-    /// Stores bounded PNG variants in an S3-compatible object store (`RustFS`, AWS S3, R2, etc.).
+    /// Stores bounded image variants in an S3-compatible object store (`RustFS`, AWS S3, R2, etc.).
     S3(Box<s3::S3AvatarClient>),
 }
 

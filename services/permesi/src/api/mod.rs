@@ -362,6 +362,8 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
                 AND attname='country' AND NOT attisdropped)
             AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.auth_rate_limits')
                 AND attname='blocked_until' AND NOT attisdropped)
+            AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.user_avatars')
+                AND contype='c' AND pg_get_constraintdef(oid) LIKE '%image/webp%')
             AND COALESCE(has_table_privilege(to_regclass('public.network_limits'),'SELECT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.network_blocks'),'INSERT'),false)",
     )

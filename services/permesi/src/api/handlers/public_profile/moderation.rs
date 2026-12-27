@@ -17,6 +17,7 @@
 //! same lock shared while they read this state, so none can commit past a removal.
 
 use super::storage::variant_keys;
+use crate::public_identity::avatar::AvatarFormat;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgExecutor, Row};
 use utoipa::ToSchema;
@@ -135,24 +136,25 @@ pub(crate) async fn remove(
         accounts.extend(copies);
     }
     // An owner may have deleted a copy while this waited, so only deleted rows count.
-    let removed: Vec<(Uuid, String)> = sqlx::query_as(
+    let removed: Vec<(Uuid, String, String)> = sqlx::query_as(
         "DELETE FROM user_avatars WHERE user_id = ANY($1) AND sha256_etag = $2
-         RETURNING user_id, storage_key_prefix",
+         RETURNING user_id, storage_key_prefix, content_type",
     )
     .bind(&accounts)
     .bind(&sha256)
     .fetch_all(&mut *tx)
     .await?;
-    for (account, prefix) in &removed {
+    for (account, prefix, content_type) in &removed {
         let action = if *account == removal.target {
             "remove"
         } else {
             "remove_copy"
         };
         record(tx, removal, *account, action, Some((&sha256, prefix))).await?;
-        keep_files(tx, prefix, removal.retention_days).await?;
+        let format = AvatarFormat::from_content_type(content_type);
+        keep_files(tx, prefix, format, removal.retention_days).await?;
     }
-    let owners: Vec<Uuid> = removed.into_iter().map(|(account, _)| account).collect();
+    let owners: Vec<Uuid> = removed.into_iter().map(|(account, ..)| account).collect();
     // As when owners delete their image: a later one is published only by their choice.
     sqlx::query(
         "UPDATE user_public_profiles
@@ -350,6 +352,7 @@ async fn record(
 pub(super) async fn keep_files(
     tx: &mut PgConnection,
     prefix: &str,
+    format: AvatarFormat,
     days: i64,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
@@ -358,7 +361,7 @@ pub(super) async fn keep_files(
          ON CONFLICT (object_key) DO UPDATE
          SET next_attempt_at = EXCLUDED.next_attempt_at, claim_id = NULL, claim_expires_at = NULL",
     )
-    .bind(&variant_keys(prefix)[..])
+    .bind(&variant_keys(prefix, format)[..])
     .bind(prefix)
     .bind(days)
     .execute(tx)

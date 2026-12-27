@@ -6,10 +6,11 @@
 //! a real `RustFS` S3 container, claim-fenced upload/cleanup recovery, active-object
 //! protection, and core IAM/profile availability when object storage is disabled or down.
 
+mod legacy_png;
 mod moderation;
 
 use super::*;
-use crate::public_identity::{AvatarLifecycleTiming, s3::S3Config};
+use crate::public_identity::{AvatarLifecycleTiming, avatar::AvatarFormat, s3::S3Config};
 use anyhow::{Context, Result};
 use axum::{
     Router,
@@ -337,7 +338,7 @@ async fn assert_all_variants_exist(
     expected_present: bool,
 ) -> Result<()> {
     for size in [64_u16, 128, 256, 512] {
-        let key = format!("{prefix}/{size}.png");
+        let key = format!("{prefix}/{size}.webp");
         assert_eq!(
             rustfs.object_exists(bucket, &key).await?,
             expected_present,
@@ -392,7 +393,7 @@ async fn assert_stored_avatar_stays_on_its_dedicated_host(
         if expected == StatusCode::OK {
             assert_eq!(
                 response.headers().get(header::CONTENT_TYPE),
-                Some(&HeaderValue::from_static("image/png"))
+                Some(&HeaderValue::from_static("image/webp"))
             );
         }
     }
@@ -408,7 +409,7 @@ async fn assert_all_variants_served_with_etag(app: &Router, public_id: &str) -> 
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(
             resp.headers().get(header::CONTENT_TYPE),
-            Some(&HeaderValue::from_static("image/png"))
+            Some(&HeaderValue::from_static("image/webp"))
         );
         let etag = resp
             .headers()
@@ -416,8 +417,10 @@ async fn assert_all_variants_served_with_etag(app: &Router, public_id: &str) -> 
             .context("missing avatar ETag")?
             .to_str()?
             .to_owned();
-        let png_bytes = to_bytes(resp.into_body(), 2 * 1024 * 1024).await?;
-        let decoded = image::load_from_memory_with_format(&png_bytes, image::ImageFormat::Png)?;
+        let bytes = to_bytes(resp.into_body(), 2 * 1024 * 1024).await?;
+        let decoded = webp::Decoder::new(&bytes)
+            .decode()
+            .context("expected a WebP file")?;
         assert_eq!(decoded.width(), u32::from(size));
         assert_eq!(decoded.height(), u32::from(size));
 
@@ -667,7 +670,7 @@ async fn assert_active_protection_and_explicit_delete(
     let cancel = CancellationToken::new();
 
     // Active-avatar protection: queued active keys must be skipped by the cleanup worker.
-    let active_key = format!("{second_prefix}/128.png");
+    let active_key = format!("{second_prefix}/128.webp");
     sqlx::query(
         "INSERT INTO avatar_storage_deletions (object_key, storage_key_prefix, next_attempt_at)
          VALUES ($1, $2, NOW() - INTERVAL '1 minute')",
@@ -862,9 +865,9 @@ async fn assert_switch_stops_and_restores_images(
     let (operator, _) =
         create_active_user_with_session(pool, "operator@example.test", "Operator").await?;
     let by_id = format!("/a/{}", stored.public_id);
-    let png_etag = format!("\"a-{}-128\"", stored.sha256_etag);
+    let image_etag = format!("\"a-{}-128-webp\"", stored.sha256_etag);
     let fetch = |uri: String| {
-        let (app, etag) = (app.clone(), png_etag.clone());
+        let (app, etag) = (app.clone(), image_etag.clone());
         async move {
             let request = Request::get(uri)
                 .header(header::IF_NONE_MATCH, etag)
@@ -881,7 +884,7 @@ async fn assert_switch_stops_and_restores_images(
 
     switch_images(pool, operator, false).await?;
     for uri in &public {
-        // A cached PNG must not be confirmed as current: its validator gets a new body.
+        // A cached image must not be confirmed as current: its validator gets a new body.
         let response = fetch(format!("{uri}?s=128")).await?;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
@@ -949,7 +952,7 @@ async fn assert_switch_stops_and_restores_images(
 }
 
 /// Real PostgreSQL + `RustFS` end-to-end lifecycle:
-/// upload, fetch all 4 resized PNG variants, ETag/304, invalid-credential isolation,
+/// upload, fetch all 4 resized variants, ETag/304, invalid-credential isolation,
 /// replacement + worker S3 cleanup, active protection, explicit deletion,
 /// account cascade cleanup, and concurrent writes.
 #[tokio::test]
@@ -1101,7 +1104,7 @@ async fn assert_s3_outage_backoff_and_isolation(pool: &PgPool, cookie: &str) -> 
     // Queue a failed deletion row and verify exponential backoff increments attempts and preserves row,
     // and that a cancelled token stops draining immediately without touching the queue.
     let poison_prefix = format!("avatars/{}/{}", Uuid::new_v4(), Uuid::new_v4());
-    let poison_key = format!("{poison_prefix}/64.png");
+    let poison_key = format!("{poison_prefix}/64.webp");
     sqlx::query(
         "INSERT INTO avatar_storage_deletions (object_key, storage_key_prefix, next_attempt_at)
          VALUES ($1, $2, NOW() - INTERVAL '1 minute')",
@@ -1188,7 +1191,7 @@ async fn assert_gateway_504_preserves_upload_lease_and_budget_isolation(
         .context("unexpected mocked PUT path")?;
     let (gw_prefix, _) = trimmed
         .rsplit_once('/')
-        .context("expected prefix/variant.png path")?;
+        .context("expected prefix/variant.webp path")?;
     let leased_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM avatar_storage_deletions
          WHERE storage_key_prefix = $1
@@ -1264,7 +1267,7 @@ async fn assert_upload_lease_fencing(pool: &PgPool, user_id: Uuid) -> Result<()>
     let fenced_prefix = format!("avatars/{public_id}/{fake_version}");
     // Upload lease fencing: expired lease (even with matching upload_id) MUST refuse to
     // publish and leave `user_avatars` completely unchanged.
-    for key in storage::variant_keys(&fenced_prefix) {
+    for key in storage::variant_keys(&fenced_prefix, AvatarFormat::WebP) {
         sqlx::query(
             "INSERT INTO avatar_storage_deletions (
                 object_key, storage_key_prefix, next_attempt_at, claim_id, claim_expires_at

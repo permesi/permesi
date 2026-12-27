@@ -231,6 +231,7 @@ pub struct UsernameAvailabilityResponse {
 pub struct AvatarUploadResponse {
     pub public_id: String,
     pub avatar_version: String,
+    /// Fingerprint of the picture, not of a stored file: SHA-256 of its 512px PNG form.
     pub sha256_etag: String,
     pub stable_avatar_url: String,
     pub avatar_public: bool,
@@ -417,7 +418,7 @@ pub async fn check_username_available(
     }
 }
 
-/// Uploads or replaces the authenticated user's avatar image (PNG, cropped and resized into 4 variants).
+/// Uploads or replaces the authenticated user's avatar image (PNG upload, cropped and stored as 4 WebP sizes).
 #[utoipa::path(
     put,
     path = "/v1/me/avatar",

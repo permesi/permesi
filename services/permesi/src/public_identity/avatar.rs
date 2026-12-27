@@ -3,8 +3,12 @@
 //!
 //! Uploaded PNG images are validated by magic bytes and strict dimension/memory limits
 //! before pixel decoding, center-cropped to a square, resized into four fixed variants
-//! (`64`, `128`, `256`, `512` px), and re-encoded as fresh RGBA PNGs with zero ancillary
-//! metadata chunks (EXIF, XMP, ICC, text chunks are all dropped).
+//! (`64`, `128`, `256`, `512` px), and encoded as fresh lossy `WebP` files, which are several
+//! times smaller than PNG and keep transparency. Only pixels are passed on, so EXIF, XMP, ICC
+//! and text chunks are all dropped. The server encodes because not every browser can.
+//!
+//! Avatars stored by earlier versions are PNG and stay that way until their owner replaces
+//! them; [`AvatarFormat`] says which one a stored avatar is.
 
 use image::{
     DynamicImage, ImageFormat, ImageReader, Limits,
@@ -21,10 +25,59 @@ pub const DEFAULT_AVATAR_SIZE: u16 = 128;
 const MAX_INPUT_DIMENSION: u32 = 2048;
 /// Maximum memory allocation allowed during image decode (20 MiB; covers 2048×2048 RGBA).
 const MAX_DECODE_ALLOC_BYTES: u64 = 20 * 1024 * 1024;
-/// Maximum stored size per pre-rendered PNG variant (1.5 MiB, matching DB constraint).
-pub(crate) const MAX_VARIANT_PNG_BYTES: usize = 1_572_864;
+/// Maximum stored size per pre-rendered variant (1.5 MiB).
+pub(crate) const MAX_VARIANT_BYTES: usize = 1_572_864;
 /// Standard 8-byte PNG file signature.
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+/// Quality of the stored variants, chosen by comparing a face and a logo with sharp text.
+const WEBP_QUALITY: f32 = 80.0;
+
+/// File format of a stored avatar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AvatarFormat {
+    /// What versions before `WebP` stored; still served and deleted, never written.
+    Png,
+    WebP,
+}
+
+impl AvatarFormat {
+    /// Reads `user_avatars.content_type`, which only holds the two known values.
+    #[must_use]
+    pub fn from_content_type(content_type: &str) -> Self {
+        if content_type == Self::Png.content_type() {
+            Self::Png
+        } else {
+            Self::WebP
+        }
+    }
+
+    #[must_use]
+    pub const fn content_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::WebP => "image/webp",
+        }
+    }
+
+    /// Ending of the object keys.
+    #[must_use]
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::WebP => "webp",
+        }
+    }
+
+    /// Whether `bytes` start like a file of this format.
+    #[must_use]
+    pub fn matches(self, bytes: &[u8]) -> bool {
+        match self {
+            Self::Png => bytes.starts_with(&PNG_SIGNATURE),
+            Self::WebP => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+        }
+    }
+}
 
 /// Fallback behavior requested via `?d=initials|identicon|404` when no public avatar exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,13 +142,15 @@ impl AvatarProcessError {
     }
 }
 
-/// Pre-rendered, metadata-stripped PNG variants ready for atomic storage.
+/// Pre-rendered, metadata-stripped `WebP` variants ready for atomic storage.
 pub struct ProcessedAvatar {
-    pub png_64: Vec<u8>,
-    pub png_128: Vec<u8>,
-    pub png_256: Vec<u8>,
-    pub png_512: Vec<u8>,
-    /// Lowercase 64-char SHA-256 hex digest of the canonical 512px PNG variant.
+    pub webp_64: Vec<u8>,
+    pub webp_128: Vec<u8>,
+    pub webp_256: Vec<u8>,
+    pub webp_512: Vec<u8>,
+    /// Fingerprint of the picture: the SHA-256 hex digest of the 512px variant encoded as PNG,
+    /// which was the stored file before `WebP`. Operators block images by it, so it stays the
+    /// same for the same picture and a block from before still works.
     pub sha256_etag: String,
 }
 
@@ -104,15 +159,15 @@ impl ProcessedAvatar {
     #[must_use]
     pub fn variants(&self) -> [(u16, &[u8]); 4] {
         [
-            (64, &self.png_64),
-            (128, &self.png_128),
-            (256, &self.png_256),
-            (512, &self.png_512),
+            (64, &self.webp_64),
+            (128, &self.webp_128),
+            (256, &self.webp_256),
+            (512, &self.webp_512),
         ]
     }
 }
 
-/// Validates, center-crops, resizes, and re-encodes a PNG upload into four clean variants.
+/// Validates, center-crops, resizes, and encodes a PNG upload as four clean `WebP` variants.
 ///
 /// Must be called on a blocking thread pool (`tokio::task::spawn_blocking`).
 ///
@@ -163,17 +218,12 @@ pub fn process_uploaded_png(
     let rgba_128 = resize(&rgba_256, 128, 128, FilterType::Lanczos3);
     let rgba_64 = resize(&rgba_128, 64, 64, FilterType::Lanczos3);
 
-    let png_512 = encode_clean_rgba_png(&rgba_512)?;
-    let png_256 = encode_clean_rgba_png(&rgba_256)?;
-    let png_128 = encode_clean_rgba_png(&rgba_128)?;
-    let png_64 = encode_clean_rgba_png(&rgba_64)?;
-
-    let sha256_etag = hex::encode(Sha256::digest(&png_512));
+    let sha256_etag = hex::encode(Sha256::digest(encode_clean_rgba_png(&rgba_512)?));
     Ok(ProcessedAvatar {
-        png_64,
-        png_128,
-        png_256,
-        png_512,
+        webp_64: encode_webp(&rgba_64)?,
+        webp_128: encode_webp(&rgba_128)?,
+        webp_256: encode_webp(&rgba_256)?,
+        webp_512: encode_webp(&rgba_512)?,
         sha256_etag,
     })
 }
@@ -190,9 +240,20 @@ fn center_crop_square(image: &DynamicImage) -> image::RgbaImage {
     crop_imm(&rgba, x, y, side, side).to_image()
 }
 
-/// Encodes raw pixels using `png::Encoder` with zero ancillary chunks,
-/// guaranteeing removal of all EXIF, XMP, ICC, and text metadata.
-/// Fully opaque images are encoded as 24-bit RGB to keep file sizes compact.
+/// Encodes raw pixels as lossy `WebP` with lossless transparency and no metadata.
+fn encode_webp(img: &image::RgbaImage) -> Result<Vec<u8>, AvatarProcessError> {
+    let encoded = webp::Encoder::from_rgba(img.as_raw(), img.width(), img.height())
+        .encode_simple(false, WEBP_QUALITY)
+        .map_err(|_| AvatarProcessError::EncodeFailed)?;
+    if encoded.len() > MAX_VARIANT_BYTES {
+        return Err(AvatarProcessError::EncodeFailed);
+    }
+    Ok(encoded.to_vec())
+}
+
+/// Encodes raw pixels as PNG for the fingerprint. Any change here, to the resizing before it or
+/// in the `png` crate that alters the output lets blocked images back in; the fingerprint test
+/// catches that.
 fn encode_clean_rgba_png(img: &image::RgbaImage) -> Result<Vec<u8>, AvatarProcessError> {
     let opaque = img.pixels().all(|px| px.0[3] == 255);
     let mut output = Vec::new();
@@ -226,9 +287,6 @@ fn encode_clean_rgba_png(img: &image::RgbaImage) -> Result<Vec<u8>, AvatarProces
                 .write_image_data(img.as_raw())
                 .map_err(|_| AvatarProcessError::EncodeFailed)?;
         }
-    }
-    if output.len() > MAX_VARIANT_PNG_BYTES {
-        return Err(AvatarProcessError::EncodeFailed);
     }
     Ok(output)
 }
@@ -354,9 +412,103 @@ mod tests {
                     .any(|w| w == b"SECRET-EXIF-MARKER"),
                 "metadata must be stripped from variant {expected_size}"
             );
-            let reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
-            let (w, h) = reader.into_dimensions().map_err(|e| e.to_string())?;
-            assert_eq!((w, h), (u32::from(expected_size), u32::from(expected_size)));
+            let decoded = decode(bytes)?;
+            let size = u32::from(expected_size);
+            assert_eq!((decoded.width(), decoded.height()), (size, size));
+        }
+        Ok(())
+    }
+
+    fn decode(bytes: &[u8]) -> Result<webp::WebPImage, String> {
+        assert!(AvatarFormat::WebP.matches(bytes) && !AvatarFormat::Png.matches(bytes));
+        // Lossy pixels, optionally with transparency: no other chunk may be present.
+        for chunk in [&b"EXIF"[..], b"XMP ", b"ICCP", b"VP8L"] {
+            assert!(!bytes.windows(4).any(|part| part == chunk));
+        }
+        let image = webp::Decoder::new(bytes).decode();
+        image.ok_or_else(|| "not a WebP file".to_owned())
+    }
+
+    #[test]
+    fn webp_variants_keep_transparency_and_colors() -> Result<(), String> {
+        for transparent in [false, true] {
+            let avatar = process_uploaded_png(&picture(transparent)?, 2 * 1024 * 1024)
+                .map_err(|err| err.message())?;
+            for (size, bytes) in avatar.variants() {
+                let image = decode(bytes)?;
+                assert_eq!(image.is_alpha(), transparent, "{size}");
+                let channels = if transparent { 4 } else { 3 };
+                let side = usize::from(size);
+                let pixel = |x: usize, y: usize| {
+                    let start = (y * side + x) * channels;
+                    image.get(start..start + channels).map(<[u8]>::to_vec)
+                };
+                let (middle, corner) = (pixel(side / 2, side / 2), pixel(1, 1));
+                if transparent {
+                    assert_eq!(middle.and_then(|p| p.last().copied()), Some(0));
+                    assert_eq!(corner.clone().and_then(|p| p.last().copied()), Some(255));
+                }
+                // The first square is (60, 0, 0) at its corner.
+                let corner = corner.ok_or("no corner")?;
+                for (value, expected) in corner.iter().zip([60_u8, 0, 0]) {
+                    assert!(value.abs_diff(expected) <= 16, "{size}: {corner:?}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn webp_encode_failure_is_an_error() {
+        let empty = image::RgbaImage::new(0, 0);
+        assert_eq!(encode_webp(&empty), Err(AvatarProcessError::EncodeFailed));
+    }
+
+    /// A picture with smooth colors and hard edges; `transparent` cuts a hole into it.
+    fn picture(transparent: bool) -> Result<Vec<u8>, String> {
+        let channel = |value: u32| u8::try_from(value % 256).unwrap_or(0);
+        let pixels: Vec<u8> = (0..300_u32)
+            .flat_map(|y| (0..300_u32).map(move |x| (x, y)))
+            .flat_map(|(x, y)| {
+                let hole = transparent && (100..200).contains(&x) && (100..200).contains(&y);
+                let edge = if (x / 30 + y / 30) % 2 == 0 { 60 } else { 0 };
+                [
+                    channel(x * 2 / 3 + edge),
+                    channel(y * 2 / 3),
+                    channel((x + y) / 3),
+                    if hole { 0 } else { 255 },
+                ]
+            })
+            .collect();
+        let mut buf = Vec::new();
+        let mut encoder = png::Encoder::new(&mut buf, 300, 300);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+        writer
+            .write_image_data(&pixels)
+            .map_err(|e| e.to_string())?;
+        drop(writer);
+        Ok(buf)
+    }
+
+    /// Operators block images by this value, so it must never change for the same picture:
+    /// these were computed when avatars were still stored as PNG.
+    #[test]
+    fn fingerprint_of_a_picture_never_changes() -> Result<(), String> {
+        for (transparent, expected) in [
+            (
+                false,
+                "536acd0650903c245bd87799d8db30408ff9bf3bf3adf7d332e3a015fcdccf16",
+            ),
+            (
+                true,
+                "d07e2fc5633c5b83e3dae5fbe7535c855a2a59be89f9553c41bec62886cba93c",
+            ),
+        ] {
+            let avatar = process_uploaded_png(&picture(transparent)?, 2 * 1024 * 1024)
+                .map_err(|err| err.message())?;
+            assert_eq!(avatar.sha256_etag, expected, "changed for {transparent}");
         }
         Ok(())
     }
@@ -399,7 +551,7 @@ mod tests {
                 .map_err(|e| e.to_string())?;
         }
         let processed = process_uploaded_png(&raw, 2 * 1024 * 1024).map_err(|err| err.message())?;
-        assert!(processed.png_512.len() <= MAX_VARIANT_PNG_BYTES);
+        assert!(processed.webp_512.len() <= MAX_VARIANT_BYTES);
 
         // A 2049×1 PNG exceeds MAX_INPUT_DIMENSION (2048) and must be rejected before decoding.
         let mut wide = Vec::new();

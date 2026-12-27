@@ -202,7 +202,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Published PNG avatar or deterministic SVG fallback."
+            "description": "Published avatar (`image/webp`, or `image/png` if uploaded before WebP) or deterministic SVG fallback."
           },
           "304": {
             "description": "Not modified."
@@ -279,7 +279,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Published PNG avatar or deterministic SVG fallback."
+            "description": "Published avatar (`image/webp`, or `image/png` if uploaded before WebP) or deterministic SVG fallback."
           },
           "304": {
             "description": "Not modified."
@@ -4947,7 +4947,7 @@
         "operationId": "get_my_avatar",
         "responses": {
           "200": {
-            "description": "Owner's uploaded PNG avatar (256px)."
+            "description": "Owner's uploaded avatar (256px; `image/webp`, or `image/png` if uploaded before WebP)."
           },
           "401": {
             "description": "Missing or invalid session cookie.",
@@ -4990,7 +4990,7 @@
         "tags": [
           "public-identity"
         ],
-        "summary": "Uploads or replaces the authenticated user's avatar image (PNG, cropped and resized into 4 variants).",
+        "summary": "Uploads or replaces the authenticated user's avatar image (PNG upload, cropped and stored as 4 WebP sizes).",
         "description": "The image is read only after the session, storage and account checks, so an anonymous\ncaller cannot make the server buffer it.",
         "operationId": "upload_my_avatar",
         "requestBody": {
@@ -11717,7 +11717,8 @@
             "type": "string"
           },
           "sha256_etag": {
-            "type": "string"
+            "type": "string",
+            "description": "Fingerprint of the picture, not of a stored file: SHA-256 of its 512px PNG form."
           },
           "stable_avatar_url": {
             "type": "string"
