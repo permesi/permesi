@@ -174,6 +174,57 @@ async fn refresh_public_rotation_preserves_family_scope_and_revokes_on_reuse() -
     Ok(())
 }
 
+/// A second redemption means two parties hold the code, so what the first one got must end. The
+/// code alone, or with a wrong proof, must not be enough to end somebody's access.
+#[tokio::test]
+async fn refresh_family_ends_when_its_code_is_redeemed_twice() -> Result<()> {
+    let t = TokenFixture::new().await?;
+    let page =
+        t.f.start(&[
+            ("scope", Some("openid offline_access jobs:read".into())),
+            ("nonce", Some("offline-nonce".into())),
+            ("prompt", Some("consent".into())),
+        ])
+        .await?;
+    let reply = t.f.decide(&page, "allow", "").await?;
+    let code = parameter(reply.location.as_deref().context("redirect")?, "code")?;
+    let client = t.f.client.to_string();
+    let (status, first) = exchange(
+        &t.f.router,
+        &fields(&code, &client, REDIRECT, VERIFIER),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let token = first["refresh_token"].as_str().context("refresh")?;
+    let replica = runtime_router(&t.f).await?;
+    let other_verifier = "x".repeat(VERIFIER.len());
+    for (redirect, verifier) in [
+        (REDIRECT, other_verifier.as_str()),
+        ("https://other.example/callback", VERIFIER),
+    ] {
+        let (status, body) =
+            exchange(&replica, &fields(&code, &client, redirect, verifier), None).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body, json!({"error":"invalid_grant"}));
+    }
+    let (status, next) = refresh(&replica, t.f.client, token, None).await?;
+    assert_eq!(status, StatusCode::OK, "a stranger ended the access");
+    let (status, body) =
+        exchange(&replica, &fields(&code, &client, REDIRECT, VERIFIER), None).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, json!({"error":"invalid_grant"}));
+    let next = next["refresh_token"].as_str().context("successor")?;
+    let (status, _) = refresh(&t.f.router, t.f.client, next, None).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let reasons: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT revocation_reason FROM oauth_refresh_families")
+            .fetch_all(&t.f.pool)
+            .await?;
+    assert_eq!(reasons, vec![Some("reuse".to_owned())]);
+    Ok(())
+}
+
 /// Self-service consent revocation blocks future refresh on another replica.
 #[tokio::test]
 async fn refresh_rejects_user_revoked_grant_across_replicas() -> Result<()> {

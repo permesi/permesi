@@ -5,7 +5,8 @@
 //! S256 code, signs access/optional ID tokens through OpenBao, records hashes only,
 //! and commits once before exposing tokens. Failures before commit roll back the
 //! code and receipt. An interrupted commit can leave a consumed code without a response;
-//! retries still cannot issue twice. Authentication proofs cannot escape into a different transaction.
+//! retries still cannot issue twice. A second redemption with the code's own redirect and
+//! verifier revokes the refresh family of the first. Authentication proofs cannot escape into a different transaction.
 //! The same client proof can revoke only its own hash-matched refresh lineage under
 //! client, user and family locks. JWTs carry delegated tenant authority; they never
 //! authenticate Permesi sessions or become immediately retractable through `/revoke`.
@@ -257,7 +258,15 @@ pub(crate) async fn exchange(
     let mut guard = AuthenticatedExchange::authenticate(pool, oauth, auth).await?;
     let issued = match request {
         TokenRequest::Code(request) => {
-            let code = guard.redeem(oauth, &request).await?;
+            let code = match guard.redeem(oauth, &request).await {
+                Err(TokenError::InvalidGrant) => {
+                    if refresh::revoke_reused_code(&mut guard.tx, guard.client, &request).await? {
+                        guard.tx.commit().await?;
+                    }
+                    return Err(TokenError::InvalidGrant);
+                }
+                redeemed => redeemed?,
+            };
             let mut issued = claims::issue(oauth, &signing_key, &mut guard.tx, &code, true).await?;
             if code.scopes.iter().any(|s| s.as_str() == "offline_access") {
                 issued.response.refresh_token =

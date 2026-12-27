@@ -25,7 +25,7 @@ use super::{
 use crate::api::handlers::auth::activity;
 use crate::oauth::{
     authorization::{
-        crypto::SecretValue,
+        crypto::{CodeVerifier, PkceChallenge, SecretValue},
         redemption::RedeemedCode,
         storage::{current_scopes, grant_covers, lock_client},
     },
@@ -59,6 +59,56 @@ pub(super) async fn create(
         .bind(code.hash()).bind(oauth.config.tokens.refresh_absolute_ttl).bind(oauth.config.tokens.refresh_idle_ttl)
         .fetch_one(&mut **tx).await?;
     insert_token(tx, oauth, family, None).await
+}
+
+/// Revokes the family a consumed code created, because a second redemption means that two parties
+/// hold the code. The caller must have authenticated `client` and must commit when this returns
+/// true, although the request itself fails.
+///
+/// The redirect and the PKCE verifier must match too: a code alone can leak through a browser
+/// history or a log, and must not let a stranger end somebody's access. Locks follow the order of
+/// `rotate`: client, user, family.
+pub(super) async fn revoke_reused_code(
+    tx: &mut Transaction<'_, Postgres>,
+    client: Uuid,
+    request: &CodeRequest,
+) -> Result<bool, TokenError> {
+    let (Ok(code), Ok(verifier)) = (
+        SecretValue::parse(request.code.expose_secret()),
+        CodeVerifier::parse(request.verifier.expose_secret()),
+    ) else {
+        return Ok(false);
+    };
+    let context = lock_client(tx, client).await.map_err(|error| {
+        if error.database {
+            TokenError::Unavailable
+        } else {
+            TokenError::InvalidClient
+        }
+    })?;
+    let issued: Option<(Uuid, Uuid, String, String)> = sqlx::query_as(
+        "SELECT f.id,f.user_id,c.code_challenge,c.code_challenge_method
+         FROM oauth_authorization_codes c JOIN oauth_refresh_families f ON f.source_code_hash=c.code_hash
+         WHERE c.code_hash=$1 AND c.client_id=$2 AND c.redirect_uri=$3
+           AND c.consumed_at IS NOT NULL AND f.revoked_at IS NULL",
+    )
+    .bind(code.hash())
+    .bind(context.id)
+    .bind(&request.redirect_uri)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((family, user, challenge, method)) = issued else {
+        return Ok(false);
+    };
+    if !PkceChallenge::parse(&challenge, &method).is_ok_and(|value| value.matches(&verifier)) {
+        return Ok(false);
+    }
+    sqlx::query("SELECT 1 FROM users WHERE id=$1 FOR SHARE")
+        .bind(user)
+        .execute(&mut **tx)
+        .await?;
+    revoke(tx, family, "reuse").await?;
+    Ok(true)
 }
 
 /// Stores only a token hash, with idle expiry capped by the immutable absolute family limit.

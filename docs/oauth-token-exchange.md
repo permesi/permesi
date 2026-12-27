@@ -35,7 +35,11 @@ guard prevents detaching or substituting authentication proofs.
 Only committed tokens enter the response. Signing, deadline or receipt failures before
 commit roll back consumption. A disconnected or timed-out COMMIT can have succeeded
 without returning a response; retry then fails as `invalid_grant` and the client must
-start a new authorization. Codes and unique issuance receipts prevent a second winner,
+start a new authorization. Redeeming a consumed code again, by the same authenticated client
+with the matching redirect and PKCE verifier, revokes the refresh token family that the first
+redemption created and commits that before answering `invalid_grant`: two parties hold the code.
+Without both matches nothing is revoked, so a leaked code alone cannot end somebody's access.
+Access tokens already issued stay valid until they expire. Codes and unique issuance receipts prevent a second winner,
 including concurrent exchanges on different processes. PostgreSQL stores SHA-256 code
 and token hashes, receipt JTI/context and bounded timestamps, never bearer plaintext.
 The runtime role can read/insert receipts but cannot update/delete/truncate them.
