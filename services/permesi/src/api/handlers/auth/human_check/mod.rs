@@ -37,6 +37,7 @@ use std::{
     sync::{PoisonError, RwLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use tracing::error;
 use utoipa::ToSchema;
@@ -94,6 +95,10 @@ impl Mode {
     /// Appends the event that sets this mode. Authorizes nothing: the caller must have verified
     /// the operator's elevation on this same transaction.
     pub(super) async fn store(self, tx: &mut PgConnection, actor: Uuid) -> Result<(), sqlx::Error> {
+        // Two operators at once: the second sees what the first chose.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('permesi:human-check:v1',0))")
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
             "INSERT INTO human_check_events (actor_id, mode) SELECT $1, $2
              WHERE (SELECT mode FROM human_check_events ORDER BY id DESC LIMIT 1) IS DISTINCT FROM $2",
@@ -166,6 +171,8 @@ pub(crate) struct Settings {
     secret: Option<SecretString>,
     timeout: Duration,
     automatic_after: i64,
+    /// How many tokens one replica verifies at the same time.
+    at_once: usize,
 }
 
 impl Settings {
@@ -199,7 +206,12 @@ impl Settings {
             (0..=10_000).contains(&automatic_after),
             "invalid --turnstile-automatic-after"
         );
+        // Signing in shares the public work slots, so a slow provider may hold only half of them.
+        let slots = *matches
+            .get_one::<u32>("public-max-in-flight")
+            .context("missing --public-max-in-flight")?;
         Ok(Some(Self {
+            at_once: usize::try_from(slots / 2)?.max(1),
             site_key: site_key.to_owned(),
             secret: None,
             timeout: Duration::from_secs(seconds),
@@ -228,6 +240,7 @@ pub(crate) struct HumanCheck {
     provider: Provider,
     site_key: String,
     automatic_after: i64,
+    places: Semaphore,
     mode: RwLock<Mode>,
 }
 
@@ -254,6 +267,7 @@ impl HumanCheck {
             )?),
             site_key: settings.site_key.clone(),
             automatic_after: settings.automatic_after,
+            places: Semaphore::new(settings.at_once),
             mode: RwLock::default(),
         })
     }
@@ -266,6 +280,7 @@ impl HumanCheck {
             secret: Some("test-secret".to_owned().into()),
             timeout: Duration::from_millis(500),
             automatic_after,
+            at_once: 2,
         };
         let mut check = Self::new(&settings, &["https://permesi.dev".to_owned()])?;
         let Provider::Turnstile(turnstile) = &mut check.provider;
@@ -296,7 +311,12 @@ impl HumanCheck {
         Ok(())
     }
 
+    /// Asks the provider, or refuses at once while too many others wait for it.
     async fn verify(&self, token: &str, purpose: Purpose) -> Result<(), Refused> {
+        let _place = self
+            .places
+            .try_acquire()
+            .map_err(|_| Refused::Unavailable)?;
         match &self.provider {
             Provider::Turnstile(turnstile) => turnstile.verify(token, purpose.action()).await,
         }

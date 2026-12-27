@@ -1,7 +1,9 @@
 -- Permesi schema verification (transactional smoke test).
--- Rolls back all changes so it is safe to run against dev DBs.
+-- Rolls back all changes so it is safe to run against dev DBs. With the psql variable
+-- `verify_inside` it runs inside the caller's transaction and leaves that open.
 
 BEGIN;
+SAVEPOINT verification;
 
 -- Containment must survive status recovery and keep operator audit append-only at runtime.
 DO $$
@@ -1026,4 +1028,8 @@ BEGIN
     END IF;
 END $$;
 
+ROLLBACK TO SAVEPOINT verification;
+\if :{?verify_inside}
+\else
 ROLLBACK;
+\endif

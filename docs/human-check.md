@@ -57,6 +57,10 @@ server's environment, and then only for the site key. Never put the secret key t
 A server with a site key refuses to start when it cannot read the secret, so a half-finished setup
 does not go unnoticed. A wrong secret shows only at the first check, as `challenge_unavailable`.
 
+While replicas restart one after the other, some have the key and some do not. A signup, resend or
+reset that meets both fails and works when repeated; signing in is not affected. The same happens
+while you change the keys. To avoid it, stop the old replicas before the new ones start.
+
 **Check that it works:** as an operator open Admin Overview. The Human check card says "Not set up"
 until the site key arrives. Choose Always, sign up in a private window, and pass the check. Then
 choose the mode you want to keep.
@@ -72,7 +76,10 @@ about five seconds.
 - **Off**: nobody is asked.
 - **Automatic**, the default once configured: only a client network that already sent more than
   `PERMESI_TURNSTILE_AUTOMATIC_AFTER` of these requests in the current rate-limit window is asked. A
-  signup counts as two. What others do never makes a network be asked.
+  signup counts as two. A network is one IPv4 address, or an IPv6 `/64` and, at ten times the
+  number, the `/48` around it. Other networks never cause it. Visitors without a known address, as
+  behind a proxy that is not [configured as trusted](authentication-operations.md#transport-trust),
+  count as one network.
 - **Always**: everybody is asked. Use it while fake signups come from many networks.
 
 | Option | Environment | Default | Range |
@@ -92,14 +99,18 @@ Set the same values on every replica.
 3. The server verifies the token with Cloudflare. It accepts it only when it was issued for the same
    form, on a host of `--frontend-base-url` or another allowed web origin. A token works once.
 4. For signup, the server returns a ticket for that address, valid for ten minutes. It refuses to
-   finish a signup without one.
+   finish a signup without one. The ticket can be sent again in that time; the rate and mail limits
+   apply to every use. A stricter mode applies to signups that start after it.
 
 A refused token answers 403 `challenge_failed`, and the page offers a new check. If Cloudflare gives
 no usable answer in time, the answer is 503 `challenge_unavailable`. Visitors who must be asked cannot
-continue during such an outage; choose Off to let everybody through. Signing in is never affected.
+continue during such an outage; choose Off to let everybody through. Signing in is never affected:
+requests that wait for Cloudflare may use only half of `--public-max-in-flight`, the rest get the same
+503 at once.
 
 Permesi does not send the visitor's address to Cloudflare. A visitor who is asked does load the widget
-from there, so mention it in your privacy notice.
+from there, so mention it in your privacy notice. The widget's script then runs in the page that holds
+the signup form until the page is reloaded, so using this feature means trusting Cloudflare with it.
 
 ## Local development
 

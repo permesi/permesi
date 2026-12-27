@@ -203,8 +203,8 @@ One supported way exists: an offline upgrade from one release to the next, with 
    password if you rotated it; the owner needs a login for this step.
 5. Start the new version, together with its web application, and turn user images on again.
 
-The schema and its revision are committed together. If the command fails before that, the old
-schema is unchanged: start the old version again, or fix the cause and repeat. The message says
+The schema and its revision are committed together, after the result was checked. If the command
+fails, the old schema is unchanged: start the old version again, or fix the cause and repeat. The message says
 which:
 
 | Message | What to do |
@@ -215,7 +215,7 @@ which:
 | `Run the upgrade as the role that owns the Permesi tables` | connect as `openbao_permesi` |
 | `canceling statement due to lock timeout` | something else uses the tables, such as a backup; repeat afterwards |
 
-If the check after the commit fails, or the new version doesn't work, stop Permesi, restore the
+If the new version doesn't work, stop Permesi, restore the
 backup into an empty database and start the old version. Whatever was written after the upgrade is
 lost then. Installing an older version without restoring is not supported.
 

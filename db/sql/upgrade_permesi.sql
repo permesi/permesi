@@ -6,8 +6,8 @@
 --       -f db/sql/upgrade_permesi.sql
 --
 -- It accepts the schema of the previous release and the current one, and refuses anything
--- else before it changes something. Schema and revision are committed together; a failure
--- before that leaves the old schema in place. Running it again, or twice at once, is safe.
+-- else before it changes something. Schema and revision are committed together, after the
+-- result was checked; a failure leaves the old schema in place. Running it again, or twice at once, is safe.
 
 \set ON_ERROR_STOP on
 \set ECHO none
@@ -15,10 +15,10 @@ SET search_path = public, pg_temp;
 SET client_min_messages = warning;
 
 BEGIN;
--- The bootstrap takes the same lock.
-SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('permesi-schema-bootstrap')::bigint) \g /dev/null
 -- Something else that still uses the tables must not keep this waiting for ever.
 SET LOCAL lock_timeout = '10s';
+-- The bootstrap takes the same lock.
+SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('permesi-schema-bootstrap')::bigint) \g /dev/null
 DO $$
 DECLARE
     -- The revision that 02_permesi.sql in this directory brings.
@@ -72,8 +72,10 @@ BEGIN
     END IF;
 END $$;
 \ir 02_permesi.sql
-COMMIT;
 
--- Checks the result in a transaction of its own that is rolled back.
+-- Checks the result and undoes what the checks wrote. It says BEGIN again, which only warns.
+SET LOCAL client_min_messages = error;
+\set verify_inside 1
 \ir verify_permesi.sql
+COMMIT;
 \echo The Permesi database is up to date.

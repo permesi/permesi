@@ -82,6 +82,9 @@ fn SignupForm() -> impl IntoView {
     });
 
     let submit = move |challenge_token: Option<String>| {
+        if signup_action.pending().get_untracked() {
+            return;
+        }
         set_error.set(None);
         set_success.set(false);
 

@@ -21,9 +21,12 @@ const NOT_LOADED: &str =
 const NOT_FINISHED: &str = "The check did not finish. It tries again by itself. If it keeps failing, reload the page or use another network.";
 
 thread_local! {
-    /// The one load of the provider's script. A failed one is forgotten so that it can be tried again.
+    /// The one load of the provider's script. A useless one is forgotten so that it can be tried again.
     static LOADED: RefCell<Option<Promise>> = const { RefCell::new(None) };
 }
+
+/// How long the browser may take to load the provider's script.
+const LOAD_TIMEOUT_MS: i32 = 15_000;
 
 /// Shows the provider's widget and hands over its token. `action` names the form and must be the
 /// one the server expects there. `refused` says that the server did not accept the last token.
@@ -108,16 +111,20 @@ impl Widget {
         on_token: Callback<String>,
         problem: RwSignal<Option<&'static str>>,
     ) -> Result<Self, AppError> {
-        let failed = |_| AppError::Config(NOT_LOADED.to_owned());
+        let failed = |_| {
+            LOADED.set(None);
+            AppError::Config(NOT_LOADED.to_owned())
+        };
         let settings = client::auth_settings()
             .await?
             .human_check
             .filter(|check| check.provider == "turnstile")
             .ok_or_else(|| failed(JsValue::NULL))?;
         let loading = LOADED.with_borrow_mut(|loaded| loaded.get_or_insert_with(load).clone());
-        if let Err(error) = JsFuture::from(loading).await {
-            LOADED.set(None);
-            return Err(failed(error));
+        JsFuture::from(loading).await.map_err(failed)?;
+        // The visitor may have left meanwhile.
+        if !place.is_connected() {
+            return Err(failed(JsValue::NULL));
         }
         let api = js_sys::global();
         let api = Reflect::get(&api, &"turnstile".into()).map_err(failed)?;
@@ -164,7 +171,8 @@ fn method(object: &JsValue, name: &str) -> Result<Function, JsValue> {
     Reflect::get(object, &name.into())?.dyn_into()
 }
 
-/// Adds the provider's script to the page and settles when the browser has run or refused it.
+/// Adds the provider's script to the page and settles when the browser has run or refused it, or
+/// takes too long.
 fn load() -> Promise {
     Promise::new(&mut |resolve, reject| {
         let added = document().create_element("script").and_then(|script| {
@@ -174,7 +182,8 @@ fn load() -> Promise {
             document()
                 .head()
                 .ok_or(JsValue::NULL)?
-                .append_child(&script)
+                .append_child(&script)?;
+            window().set_timeout_with_callback_and_timeout_and_arguments_0(&reject, LOAD_TIMEOUT_MS)
         });
         if let Err(error) = added {
             let _ = reject.call1(&JsValue::NULL, &error);

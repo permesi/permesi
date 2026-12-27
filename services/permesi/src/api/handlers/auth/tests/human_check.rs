@@ -145,6 +145,41 @@ fn rejected(code: &str) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({"success": false, "error-codes": [code]}))
 }
 
+/// Provider answers that must never let anybody through, by the token that causes them.
+fn unacceptable_answers() -> [(&'static str, ResponseTemplate); 12] {
+    [
+        ("invalid", rejected("invalid-input-response")),
+        ("used", rejected("timeout-or-duplicate")),
+        ("other-site", solved("evil.example", "signup")),
+        ("test-key", solved("example.com", "")),
+        ("other-form", solved("permesi.dev", "login")),
+        (
+            "slow",
+            solved("permesi.dev", "signup").set_delay(Duration::from_secs(2)),
+        ),
+        ("broken", ResponseTemplate::new(500).set_body_string("oops")),
+        (
+            "refused",
+            ResponseTemplate::new(403).set_body_json(
+                json!({"success": true, "hostname": "permesi.dev", "action": "signup"}),
+            ),
+        ),
+        (
+            "endless",
+            ResponseTemplate::new(200).set_body_json(json!({
+                "success": true, "hostname": "permesi.dev", "action": "signup",
+                "padding": "x".repeat(20_000),
+            })),
+        ),
+        ("internal", rejected("internal-error")),
+        ("bad-secret", rejected("invalid-input-secret")),
+        (
+            "silent",
+            ResponseTemplate::new(200).set_body_json(json!({"success": false})),
+        ),
+    ]
+}
+
 fn needed(status: u16, code: &str) -> (u16, String) {
     (status, code.to_owned())
 }
@@ -186,24 +221,7 @@ async fn human_check_accepts_only_a_fresh_token_for_this_site_and_form() -> Resu
         .await?;
     let before = c.mails().await?;
 
-    for (token, response) in [
-        ("invalid", rejected("invalid-input-response")),
-        ("used", rejected("timeout-or-duplicate")),
-        ("other-site", solved("evil.example", "signup")),
-        ("test-key", solved("example.com", "")),
-        ("other-form", solved("permesi.dev", "login")),
-        (
-            "slow",
-            solved("permesi.dev", "signup").set_delay(Duration::from_secs(2)),
-        ),
-        ("broken", ResponseTemplate::new(500).set_body_string("oops")),
-        ("internal", rejected("internal-error")),
-        ("bad-secret", rejected("invalid-input-secret")),
-        (
-            "silent",
-            ResponseTemplate::new(200).set_body_json(json!({"success": false})),
-        ),
-    ] {
+    for (token, response) in unacceptable_answers() {
         c.answers(token, response).await;
     }
     for path in [START, RESEND, RESET] {
@@ -236,7 +254,15 @@ async fn human_check_accepts_only_a_fresh_token_for_this_site_and_form() -> Resu
                 "{path} {token}"
             );
         }
-        for token in ["slow", "broken", "internal", "bad-secret", "silent"] {
+        for token in [
+            "slow",
+            "broken",
+            "refused",
+            "endless",
+            "internal",
+            "bad-secret",
+            "silent",
+        ] {
             let body = with(body.clone(), "challenge_token", token);
             assert_eq!(
                 c.outcome(path, "192.0.2.3", &body).await?,
@@ -264,6 +290,29 @@ async fn human_check_accepts_only_a_fresh_token_for_this_site_and_form() -> Resu
         assert_eq!(c.outcome(path, "192.0.2.4", &body).await?.0, expected);
     }
     assert_eq!(c.mails().await?, before + 1, "the reset mail");
+    Ok(())
+}
+
+/// Requests that wait for the provider hold work slots that signing in needs too.
+#[tokio::test]
+async fn human_check_waits_for_a_slow_provider_in_few_places_only() -> Result<()> {
+    let c = Checked::new(Some(Mode::Always), 0).await?;
+    c.answers(
+        "slow",
+        solved("permesi.dev", "resend").set_delay(Duration::from_secs(2)),
+    )
+    .await;
+    let body = with(
+        request(RESEND, "new@example.com")?,
+        "challenge_token",
+        "slow",
+    );
+    let call = || c.outcome(RESEND, "192.0.2.1", &body);
+    let (a, b, c1, d) = tokio::try_join!(call(), call(), call(), call())?;
+    for outcome in [a, b, c1, d] {
+        assert_eq!(outcome, needed(503, "challenge_unavailable"));
+    }
+    assert_eq!(c.provider_requests().await, 2);
     Ok(())
 }
 

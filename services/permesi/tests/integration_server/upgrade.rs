@@ -252,6 +252,27 @@ async fn refusals_change_nothing(
     refused(postgres, "lock timeout").await?;
     held.rollback().await?;
 
+    // Only the check of the finished schema notices this.
+    let index: String =
+        sqlx::query_scalar("SELECT pg_get_indexdef('sign_in_activity_bucket_idx'::regclass)")
+            .fetch_one(&mut *admin)
+            .await?;
+    for drifted in [
+        index
+            .replace("UNIQUE ", "")
+            .replace(" NULLS NOT DISTINCT", ""),
+        index,
+    ] {
+        if drifted.contains("UNIQUE") {
+            refused(postgres, "invalid runtime containment").await?;
+        }
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP INDEX sign_in_activity_bucket_idx; {drifted}"
+        )))
+        .execute(&mut *admin)
+        .await?;
+    }
+
     let after: Vec<String> = sqlx::query_scalar(DEFINITIONS)
         .fetch_all(&mut *admin)
         .await

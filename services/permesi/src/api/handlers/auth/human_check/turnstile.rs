@@ -6,7 +6,7 @@
 //! is refused. The visitor's address is not sent along.
 
 use super::Refused;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, ensure};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use std::time::Duration;
@@ -15,6 +15,8 @@ use tracing::{error, warn};
 const SITEVERIFY: &str = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 /// The longest token Turnstile documents.
 const MAX_TOKEN_BYTES: usize = 2048;
+/// Far more than any answer; what is longer did not come from the provider.
+const MAX_ANSWER_BYTES: usize = 16 * 1024;
 /// Answers that blame the token. Every other error is about this server or the provider.
 const TOKEN_ERRORS: [&str; 3] = [
     "missing-input-response",
@@ -70,8 +72,7 @@ impl Turnstile {
             return Err(Refused::Failed);
         }
         let answer = self.ask(token).await.map_err(|error| {
-            // Without the URL and body the error says only what went wrong.
-            warn!("Turnstile gave no answer: {}", error.without_url());
+            warn!("Turnstile gave no usable answer: {error}");
             Refused::Unavailable
         })?;
         if !answer.success {
@@ -97,16 +98,33 @@ impl Turnstile {
         Ok(())
     }
 
-    async fn ask(&self, token: &str) -> reqwest::Result<Answer> {
-        self.client
+    /// Only a successful status with a short, complete answer counts. The error holds neither the
+    /// URL nor the body.
+    async fn ask(&self, token: &str) -> Result<Answer> {
+        let mut response = self
+            .client
             .post(&self.url)
             .json(&serde_json::json!({
                 "secret": self.secret.expose_secret(),
                 "response": token,
             }))
             .send()
-            .await?
-            .json()
             .await
+            .map_err(reqwest::Error::without_url)?;
+        ensure!(
+            response.status().is_success(),
+            "HTTP {}",
+            response.status().as_u16()
+        );
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(reqwest::Error::without_url)?
+        {
+            body.extend_from_slice(&chunk);
+            ensure!(body.len() <= MAX_ANSWER_BYTES, "the answer is too long");
+        }
+        serde_json::from_slice(&body).map_err(|_| anyhow!("the answer is malformed"))
     }
 }

@@ -305,6 +305,9 @@ fn ResendVerification() -> impl IntoView {
     });
 
     let resend = move |token: Option<String>| {
+        if resend_action.pending().get_untracked() {
+            return;
+        }
         let email_value = resend_email.get_untracked().trim().to_string();
         if email_value.is_empty() {
             set_resend_status.set(ResendStatus::Error(
