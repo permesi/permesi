@@ -263,8 +263,11 @@ async fn reset_producer_links_committed_jobs_to_the_issued_request_id() -> Resul
     }
 
     let age_resets = || {
-        sqlx::query("UPDATE password_reset_tokens SET created_at=created_at-interval '1 day'")
-            .execute(pool)
+        sqlx::query(
+            "UPDATE password_reset_tokens SET created_at=created_at-interval '1 day',
+                 expires_at=expires_at-interval '1 day'",
+        )
+        .execute(pool)
     };
     age_resets().await?;
     let (response, events) = observe(reset_request(&app, &admission, EMAIL)).await?;

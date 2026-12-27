@@ -18,6 +18,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 /// Queue at most one current token. All eligible and ineligible requests use the same capacity gate.
+/// Anyone can ask for anybody's address, so a request never replaces a link that was mailed, or is
+/// about to be, and still works: otherwise strangers could keep an owner from using theirs.
 pub(super) async fn request(
     pool: &PgPool,
     email: &str,
@@ -38,8 +40,14 @@ pub(super) async fn request(
         let mut enqueued = None;
         if let Some((user, recipient, revision)) = account
             && config.registration().delivery_domain(&recipient).is_some()
-            && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM password_reset_tokens WHERE user_id=$1 AND created_at>clock_timestamp()-$2*INTERVAL '1 second')")
-                .bind(user).bind(window.cooldown).fetch_one(&mut *tx).await?
+            && !sqlx::query_scalar::<_,bool>(
+                "SELECT EXISTS(SELECT FROM password_reset_tokens t WHERE t.user_id=$1
+                 AND (t.created_at>clock_timestamp()-$2*INTERVAL '1 second'
+                      OR (t.consumed_at IS NULL AND t.user_revision=$3 AND t.expires_at>clock_timestamp()
+                          AND EXISTS(SELECT FROM email_outbox m WHERE m.user_id=t.user_id
+                              AND m.purpose='password_reset' AND m.deliver_by=t.expires_at
+                              AND m.status IN ('pending','sent')))))")
+                .bind(user).bind(window.cooldown).bind(revision).fetch_one(&mut *tx).await?
         {
             let retired = retire_reset(&mut tx,user).await?;
             let token = generate_verification_token()?;

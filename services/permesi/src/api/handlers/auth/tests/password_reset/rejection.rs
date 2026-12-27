@@ -173,6 +173,49 @@ async fn denied_admission_preserves_the_reset_link() -> Result<()> {
     Ok(())
 }
 
+/// Strangers can ask for any address again and again. That must not end the link its owner has.
+#[tokio::test]
+async fn later_requests_leave_a_mailed_reset_link_working() -> Result<()> {
+    let f = Fixture::new([35; 32]).await?;
+    let token = f.token().await?;
+    let upload = f.upload(&token, &test_password()).await?;
+    let past_cooldown = "UPDATE password_reset_tokens SET created_at=now()-interval '2 minutes'";
+    sqlx::query(past_cooldown).execute(&f.db.pool).await?;
+    let before = protected::snapshot(&f).await?;
+    empty(
+        f.call_from(REQUEST, json!({"email":EMAIL})).await?,
+        StatusCode::NO_CONTENT,
+    )
+    .await?;
+    anyhow::ensure!(protected::snapshot(&f).await? == before, "link replaced");
+    let finish = json!({"token":token,"registration_record":upload});
+    assert_eq!(
+        f.call(FINISH, finish).await?.status(),
+        StatusCode::NO_CONTENT
+    );
+
+    // A used link, and one whose mail was refused, make room for a new one.
+    let jobs = async || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM email_outbox WHERE purpose='password_reset'",
+        )
+        .fetch_one(&f.db.pool)
+        .await
+    };
+    for expected in [2, 3] {
+        sqlx::query(past_cooldown).execute(&f.db.pool).await?;
+        let asked = f.call(REQUEST, json!({"email":EMAIL})).await?;
+        empty(asked, StatusCode::NO_CONTENT).await?;
+        assert_eq!(jobs().await?, expected);
+        sqlx::query(
+            "UPDATE email_outbox SET status='failed',outcome='smtp_rejected' WHERE status='pending'",
+        )
+        .execute(&f.db.pool)
+        .await?;
+    }
+    Ok(())
+}
+
 /// Each accepted request sends mail that would hold a place in the queue for a week. One
 /// address, asked for again and again, must not use up everyone's places.
 #[tokio::test]
@@ -184,9 +227,7 @@ async fn repeated_requests_for_one_account_leave_room_in_the_mail_queue() -> Res
         .await?;
     for sent in [false, true] {
         for _ in 0..10 {
-            sqlx::query("UPDATE password_reset_tokens SET created_at=now()-interval '2 minutes'")
-                .execute(&f.db.pool)
-                .await?;
+            f.expire_links().await?;
             empty(
                 f.call(REQUEST, json!({"email":EMAIL})).await?,
                 StatusCode::NO_CONTENT,
@@ -305,9 +346,7 @@ async fn rejected_and_rolled_back_resets_preserve_established_and_pending_state(
     protected::seed(&f).await?;
     proof(&f.router, EMAIL, &f.old, &f.zero, None).await?;
     let stale = token;
-    sqlx::query("UPDATE password_reset_tokens SET created_at=now()-interval '2 minutes'")
-        .execute(&f.db.pool)
-        .await?;
+    f.expire_links().await?;
     let token = f.token().await?;
     let mut rng = ChaCha20Rng::from_seed([43; 32]);
     let msg = STANDARD.encode(

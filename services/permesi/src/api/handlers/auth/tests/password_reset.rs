@@ -80,6 +80,16 @@ impl Fixture {
             old,
         })
     }
+    /// Lets the links issued so far run out, so that the next request sends a new one.
+    async fn expire_links(&self) -> Result<()> {
+        sqlx::query(
+            "UPDATE password_reset_tokens SET created_at=now()-interval '20 minutes',
+                 expires_at=now()-interval '5 minutes'",
+        )
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
     async fn call(&self, path: &str, payload: Value) -> Result<axum::response::Response> {
         post(&self.router, path, payload, &self.zero, None).await
     }

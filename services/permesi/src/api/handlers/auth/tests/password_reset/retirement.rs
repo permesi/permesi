@@ -87,12 +87,7 @@ async fn authenticated_rotation_cancels_only_the_targets_pending_reset() -> Resu
         .fetch_one(&f.db.pool)
     };
     let unchanged = verification().await?;
-    sqlx::query(
-        "UPDATE password_reset_tokens SET created_at=now()-interval '2 minutes' WHERE user_id=$1",
-    )
-    .bind(f.user)
-    .execute(&f.db.pool)
-    .await?;
+    f.expire_links().await?;
     for email in [EMAIL, "other@example.test"] {
         rejection::empty(
             f.call(REQUEST, json!({"email":email})).await?,

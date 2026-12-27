@@ -19,7 +19,7 @@ use leptos::{ev::SubmitEvent, prelude::*};
 use leptos_router::components::A;
 
 /// Shown for every accepted request, so it never confirms that an account exists.
-const ACKNOWLEDGEMENT: &str = "If that email belongs to an account, a reset link is on the way.";
+const ACKNOWLEDGEMENT: &str = "If that email belongs to an account, a reset link is on the way. If you already asked, use the link from the earlier email.";
 /// Shown when the request did not reach the API or the API could not take it.
 const REQUEST_FAILED: &str = "The request could not be sent. Try again in a moment.";
 

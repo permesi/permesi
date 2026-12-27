@@ -379,7 +379,8 @@ External mail provider deliverability, DNS authentication records (SPF/DKIM/DMAR
 Password reset is off by default. To enable it, set `PERMESI_PASSWORD_RESET_ENABLED=true`.
 The TTL (`PERMESI_PASSWORD_RESET_TTL_SECONDS`) defaults to 900 seconds and accepts 60–3600.
 The cooldown (`PERMESI_PASSWORD_RESET_COOLDOWN_SECONDS`) defaults to 60 seconds and must be
-1–600 and shorter than the TTL. Set the same policy on every replica.
+1–600 and shorter than the TTL; it spaces out new links after one was used or could not be
+delivered. Set the same policy on every replica.
 
 `GET /v1/auth/settings` is public and tells the console whether reset is offered. It
 describes the deployment and never an account. With reset off, the sign-in page has no
@@ -391,8 +392,10 @@ so the console offers the form as before.
 The three POSTs under `/v1/auth/opaque/password-reset/` require Genesis admission.
 `request` accepts an email; an empty 204 does not confirm account existence or delivery.
 Only an active verified account receives a link, addressed to its stored mailbox.
-The fragment carries a single-use capability, not an account identifier. A later request
-after cooldown replaces the old capability. Reset start has its own limit per account, so
+The fragment carries a single-use capability, not an account identifier. While a mailed link still
+works, further requests change nothing and send nothing, because anyone can ask for any address
+and could otherwise keep replacing the owner's link. A new link is sent once the earlier one was
+used, expired or could not be delivered. Reset start has its own limit per account, so
 someone else's sign-in attempts cannot make the mailed link useless; over it the answer is 429. Missing or rejected admission on an enabled reset endpoint returns
 403 before the server checks the mailed token. The browser keeps the link in memory for
 a retry with fresh admission within its original lifetime. `start` takes the token and OPAQUE
