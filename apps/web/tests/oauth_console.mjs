@@ -10,6 +10,7 @@ import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {createBrowserWorkspace,devToolsListUrl} from './browser_files.mjs';
 import {checkSecuritySettings} from './security_settings.mjs';
+import {checkPasskeyRegistration, checkPasskeySignIn, passkeyReply} from './passkeys.mjs';
 const webRoot = path.resolve(import.meta.dirname, '..');
 const root = process.env.PERMESI_WEB_TEST_DIST
   ? path.resolve(process.env.PERMESI_WEB_TEST_DIST)
@@ -115,6 +116,7 @@ const server=http.createServer(async(req,res)=>{
  if(p.startsWith('/v1/')) {
   requests.push({method:req.method,path:p,input});
   if(mutationForbidden && req.method!=='GET')return send(404,'');
+  const passkey=passkeyReply(p,input,()=>{sessionKind='full';});if(passkey)return send(...passkey);
   if(p==='/v1/auth/mfa/totp/verify'&&req.method==='POST'){if(lockTotpCodes){res.setHeader('Retry-After','86400');return send(429,'Rate limited');}if(exhaustMfaChallenge)return send(429,{error:{code:'mfa_challenge_exhausted',message:'MFA challenge exhausted. Sign in again.'}});assert.equal(input.code,'123456');sessionKind='full';return send(200,null);}
   if(p==='/v1/auth/mfa/recovery'&&req.method==='POST'){assert.equal(input.code,'TEST-RECOVERY');sessionKind='mfa_bootstrap';return send(200,null);}
   if(p==='/v1/auth/mfa/totp/enroll/start'){return send(200,{secret:'JBSWY3DPEHPK3PXP',qr_code_url:'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E',credential_id:'test-enrollment'});}
@@ -657,6 +659,8 @@ try {
  await click('Revoke access');await wait("document.body.innerText.includes('No saved application access on this page.') && document.body.innerText.includes('Revoked saved access for Jobs reader.')");
  assert.equal(savedGrants.length,0);
  await checkSecuritySettings({goto,wait,click,fill,evaluate,call,requests});
+ await checkPasskeyRegistration({goto,wait,click,fill,evaluate});
+ sessionKind='none';await checkPasskeySignIn({goto,wait,click,evaluate,requests});sessionKind='full';
  await goto('/console/orgs');await wait("document.body.innerText.includes('Crono')");
  assert.equal(await evaluate('window.PERMESI_CONFIG.token_base_url'),origin,'Admission requests must stay on the owned fixture origin');
  await evaluate("[...document.querySelectorAll('a')].find(e=>e.href.endsWith('/console/orgs/crono')).click()");await wait("document.body.innerText.includes('Jobs')");

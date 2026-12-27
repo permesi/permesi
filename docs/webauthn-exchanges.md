@@ -28,12 +28,16 @@ claims about storage. Registration proof, RP, origin, session binding and single
 checks remain enforced by the library and exchange store. Existing credential rows
 are preserved. Users with an older nonresident test credential must sign in with
 password/MFA and enroll a new discoverable passkey; hardware-key MFA is unchanged.
+A security key without FIDO2, such as a YubiKey 4, cannot store a passkey but works as
+a second factor. Browsers report it like a cancelled window, so the console mentions
+this possibility after a failed passkey registration and links to Security keys.
 
 Finish atomically deletes and commits the pending row before checking its bindings
 and cryptographic proof. One concurrent request can obtain the state; invalid proofs,
 changed origins/sessions, altered ciphertext/metadata and replay cannot reuse it.
 Expired rows fail closed. The reference and plaintext library state are never logged
 or stored in plaintext. Shared storage failure does not fall back to process memory.
+The sign-in page therefore asks for a new challenge on every click and keeps none.
 
 Passkey login holds current user/credential locks through credential updates and
 full or limited MFA-session issuance, committing authority and its audit together.
@@ -68,6 +72,20 @@ Apply `db/sql/02_permesi.sql` and its runtime grants before rolling out. In-flig
 ceremonies from the previous memory-backed implementation must restart. Rotating the
 OpenBao seed or changing origin/RP policy invalidates outstanding ceremonies; permanent
 credential records are unaffected. Mixed old/new replicas require draining old starts.
+
+## Tested browsers
+
+Tested by hand on 2026-12-27 with Permesi 0.6.11. The browser window opens although the
+page first fetches a challenge between the click and the window.
+
+| Browser | Authenticator | Result |
+|---|---|---|
+| Safari on iPhone (`Version/27.2`) | saved passkey | sign-in works on the first tap |
+| Brave on iPhone (WebKit, `Version/27.2.1`) | saved passkey | sign-in works on the first tap |
+| Firefox 162 on Linux | 1Password extension | sign-in works on the first click |
+| Firefox 162 on Linux | YubiKey 4 | works as second factor after the password |
+
+Firefox's own passkey window with a FIDO2 key has not been tested.
 
 ## Regression checks
 

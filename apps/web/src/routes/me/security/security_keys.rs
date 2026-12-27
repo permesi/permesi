@@ -17,6 +17,9 @@ use crate::{
 };
 use leptos::{ev::SubmitEvent, prelude::*};
 
+/// Anchor of the section, for links from elsewhere on the security page.
+pub(super) const SECURITY_KEYS_ID: &str = "security-keys";
+
 /// Manages hardware MFA keys with per-mutation reauthentication and local feedback.
 #[component]
 pub(super) fn SecurityKeysSection() -> impl IntoView {
@@ -83,7 +86,7 @@ pub(super) fn SecurityKeysSection() -> impl IntoView {
 
     view! {
                                         // Security Keys Row
-                                        <div class=Theme::ROW>
+                                        <div id=SECURITY_KEYS_ID class=Theme::ROW>
                                             <div class="flex items-center justify-between">
                                                 <div class="flex items-center space-x-3">
                                                     <Icon name=IconName::SecurityKey size=icon_size::CARD class=Theme::ICON />

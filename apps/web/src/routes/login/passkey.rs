@@ -1,8 +1,8 @@
 //! Passkey sign-in preparation, browser mediation and server session hydration.
 //!
-//! Flow Overview: Prepared options start browser mediation within the click;
-//! the existing first-click fallback fetches options asynchronously before mediation.
-//! Both paths submit proof and navigate according to the server session kind.
+//! Flow Overview: Every click fetches fresh options, starts browser mediation, submits
+//! the proof and navigates according to the server session kind. Options are never kept
+//! for a later click: the server accepts each challenge once, also when it refuses it.
 
 use super::LoginResult;
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
         webauthn,
     },
 };
-use js_sys::{Date, Reflect};
+use js_sys::Reflect;
 use leptos::{prelude::*, task::spawn_local};
 use leptos_router::hooks::use_navigate;
 use wasm_bindgen::JsValue;
@@ -29,14 +29,6 @@ fn webauthn_supported() -> bool {
     Reflect::has(window.as_ref(), &JsValue::from_str("PublicKeyCredential"))
         .ok()
         .unwrap_or(false)
-}
-
-/// Reads the issued browser timeout without altering the server challenge.
-fn challenge_timeout_ms(challenge: &serde_json::Value) -> Option<f64> {
-    let pk_options = challenge.get("publicKey").unwrap_or(challenge);
-    pk_options
-        .get("timeout")
-        .and_then(serde_json::Value::as_f64)
 }
 
 /// What the page says about the current passkey attempt.
@@ -58,8 +50,6 @@ pub(super) fn PasskeySignIn(
     let (passkey_feedback, set_passkey_feedback) = signal::<Option<Feedback>>(None);
     let (passkey_pending, set_passkey_pending) = signal(false);
     let (passkey_prepare_pending, set_passkey_prepare_pending) = signal(false);
-    let (passkey_options, set_passkey_options) = signal::<Option<PasskeyLoginStartResponse>>(None);
-    let (passkey_prepared_at, set_passkey_prepared_at) = signal::<Option<f64>>(None);
     let busy = move || {
         passkey_pending.get()
             || passkey_prepare_pending.get()
@@ -78,7 +68,7 @@ pub(super) fn PasskeySignIn(
                                         disabled=move || {
                                             busy()
                                         }
-                                        on:click=move |_| start_login(PasskeyLogin { passkey_supported, passkey_pending, set_passkey_pending, passkey_prepare_pending, set_passkey_prepare_pending, passkey_options, set_passkey_options, passkey_prepared_at, set_passkey_prepared_at, set_passkey_feedback }, auth, navigate.clone())
+                                        on:click=move |_| start_login(PasskeyLogin { passkey_supported, passkey_pending, set_passkey_pending, passkey_prepare_pending, set_passkey_prepare_pending, set_passkey_feedback }, auth, navigate.clone())
                                     >
                                         <span class="flex items-center justify-center space-x-2">
                                             {move || if passkey_pending.get() { view! { <Spinner /> }.into_any() } else { view! { <span>"Use passkey"</span> }.into_any() }}
@@ -118,8 +108,6 @@ fn start_passkey_prepare_and_auth<N>(
     navigate: N,
     set_passkey_prepare_pending: WriteSignal<bool>,
     set_passkey_feedback: WriteSignal<Option<Feedback>>,
-    set_passkey_options: WriteSignal<Option<PasskeyLoginStartResponse>>,
-    set_passkey_prepared_at: WriteSignal<Option<f64>>,
     set_passkey_pending: WriteSignal<bool>,
 ) where
     N: Fn(&str, leptos_router::NavigateOptions) + Clone + 'static,
@@ -134,8 +122,6 @@ fn start_passkey_prepare_and_auth<N>(
 
         match result {
             Ok(options) => {
-                set_passkey_prepared_at.set(Some(Date::now()));
-                set_passkey_options.set(Some(options.clone()));
                 start_passkey_auth(
                     auth,
                     navigate,
@@ -209,14 +195,10 @@ struct PasskeyLogin {
     set_passkey_pending: WriteSignal<bool>,
     passkey_prepare_pending: ReadSignal<bool>,
     set_passkey_prepare_pending: WriteSignal<bool>,
-    passkey_options: ReadSignal<Option<PasskeyLoginStartResponse>>,
-    set_passkey_options: WriteSignal<Option<PasskeyLoginStartResponse>>,
-    passkey_prepared_at: ReadSignal<Option<f64>>,
-    set_passkey_prepared_at: WriteSignal<Option<f64>>,
     set_passkey_feedback: WriteSignal<Option<Feedback>>,
 }
 
-/// Starts browser mediation synchronously within the user gesture, retaining timeout checks.
+/// Starts one sign-in attempt with its own challenge unless one is already running.
 fn start_login<N>(state: PasskeyLogin, auth: crate::features::auth::state::AuthContext, navigate: N)
 where
     N: Fn(&str, leptos_router::NavigateOptions) + Clone + 'static,
@@ -227,10 +209,6 @@ where
         set_passkey_pending,
         passkey_prepare_pending,
         set_passkey_prepare_pending,
-        passkey_options,
-        set_passkey_options,
-        passkey_prepared_at,
-        set_passkey_prepared_at,
         set_passkey_feedback,
     } = state;
 
@@ -244,52 +222,11 @@ where
     if passkey_pending.get_untracked() || passkey_prepare_pending.get_untracked() {
         return;
     }
-    let prepared = passkey_options.get_untracked();
-    if prepared.is_none() {
-        set_passkey_feedback.set(Some(Feedback::Note("Preparing passkey login...")));
-        start_passkey_prepare_and_auth(
-            auth,
-            navigate.clone(),
-            set_passkey_prepare_pending,
-            set_passkey_feedback,
-            set_passkey_options,
-            set_passkey_prepared_at,
-            set_passkey_pending,
-        );
-        return;
-    }
-    let Some(options) = prepared else {
-        return;
-    };
-    if let (Some(prepared_at), Some(timeout_ms)) = (
-        passkey_prepared_at.get_untracked(),
-        challenge_timeout_ms(&options.challenge),
-    ) {
-        let elapsed = Date::now() - prepared_at;
-        if elapsed.is_finite() && elapsed > timeout_ms {
-            set_passkey_options.set(None);
-            set_passkey_prepared_at.set(None);
-            set_passkey_feedback.set(Some(Feedback::Note(
-                "Passkey request expired. Preparing a new one...",
-            )));
-            start_passkey_prepare_and_auth(
-                auth,
-                navigate.clone(),
-                set_passkey_prepare_pending,
-                set_passkey_feedback,
-                set_passkey_options,
-                set_passkey_prepared_at,
-                set_passkey_pending,
-            );
-            return;
-        }
-    }
-    set_passkey_options.set(None);
-    set_passkey_prepared_at.set(None);
-    start_passkey_auth(
+    set_passkey_feedback.set(Some(Feedback::Note("Preparing passkey login...")));
+    start_passkey_prepare_and_auth(
         auth,
-        navigate.clone(),
-        options,
+        navigate,
+        set_passkey_prepare_pending,
         set_passkey_feedback,
         set_passkey_pending,
     );

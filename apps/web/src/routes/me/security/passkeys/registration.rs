@@ -4,7 +4,7 @@
 //! Flow Overview: Prepare options, begin browser mediation inside a click, then
 //! complete and submit its proof asynchronously. Failed proof never stores a credential.
 
-use super::webauthn_supported;
+use super::{super::security_keys::SECURITY_KEYS_ID, webauthn_supported};
 use crate::{
     app_lib::{AppError, theme::Theme},
     components::{Alert, AlertKind, Icon, IconName, Spinner, icon_size},
@@ -18,6 +18,7 @@ use crate::{
             },
         },
     },
+    routes::paths,
 };
 use js_sys::Date;
 use leptos::{prelude::*, task::spawn_local};
@@ -109,10 +110,34 @@ pub(super) fn CreatePasskeyControl(
             {move || {
                 feedback
                     .get()
-                    .map(|(kind, message)| view! { <div class="px-6 py-2"><Alert kind=kind message=message /></div> })
+                    .map(|(kind, message)| {
+                        let hint = webauthn::may_lack_passkey_storage(&message);
+                        view! {
+                            <div class="px-6 py-2 space-y-2">
+                                <Alert kind=kind message=message />
+                                {hint.then(older_key_hint)}
+                            </div>
+                        }
+                    })
             }}
             {move || create_pending.get().then_some(view! { <div class="px-6 py-2"><Spinner /></div> })}
 
+    }
+}
+
+/// Points owners of a key without passkey storage to its use as a second factor.
+fn older_key_hint() -> impl IntoView {
+    view! {
+        <p class="text-xs text-gray-500 dark:text-gray-400">
+            "Some older security keys can't store passkeys. You can add yours under "
+            <a
+                href=format!("{}#{SECURITY_KEYS_ID}", paths::ACCOUNT_SECURITY)
+                class="cursor-pointer font-medium underline underline-offset-2 hover:text-gray-900 dark:hover:text-white"
+            >
+                "Security keys"
+            </a>
+            " as a second factor."
+        </p>
     }
 }
 
@@ -278,7 +303,7 @@ async fn complete_registration(
     } = state;
 
     let result: Result<_, AppError> = async {
-        let response = webauthn::finish_register_key(promise).await?;
+        let response = webauthn::finish_register_passkey(promise).await?;
 
         let zero_token = token::fetch_zero_token().await?;
         client::register_finish(
@@ -306,10 +331,13 @@ async fn complete_registration(
             passkeys.refetch();
         }
         Err(err) => {
-            set_feedback.set(Some((
-                AlertKind::Error,
-                super::super::factor_mutation_error(&err),
-            )));
+            let message = match err {
+                AppError::Config(message) if webauthn::may_lack_passkey_storage(&message) => {
+                    message
+                }
+                err => super::super::factor_mutation_error(&err),
+            };
+            set_feedback.set(Some((AlertKind::Error, message)));
         }
     }
     set_create_pending.set(false);

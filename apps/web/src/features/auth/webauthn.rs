@@ -67,17 +67,52 @@ pub fn begin_register_key(challenge: &Value) -> Result<js_sys::Promise, AppError
 
 /// Finish `WebAuthn` registration after the browser prompt resolves.
 pub async fn finish_register_key(promise: js_sys::Promise) -> Result<Value, AppError> {
+    let result = JsFuture::from(promise)
+        .await
+        .map_err(|e| registration_error(&e))?;
+    registration_response(result)
+}
+
+/// Finish passkey registration after the browser prompt resolves.
+///
+/// Differs from [`finish_register_key`] only when the browser says that the device cannot
+/// store a passkey.
+pub async fn finish_register_passkey(promise: js_sys::Promise) -> Result<Value, AppError> {
     let result = JsFuture::from(promise).await.map_err(|e| {
-        let err_str = format!("{e:?}");
-        if err_str.contains("InvalidStateError") {
-            AppError::Config("This security key is already registered.".to_string())
-        } else if err_str.contains("NotAllowedError") {
-            AppError::Config("Operation timed out or was cancelled.".to_string())
+        if format!("{e:?}").contains("ConstraintError") {
+            AppError::Config(PASSKEY_NOT_STORED.to_string())
         } else {
-            AppError::Config(format!("Hardware key registration failed: {e:?}"))
+            registration_error(&e)
         }
     })?;
+    registration_response(result)
+}
 
+/// Whether a failed passkey registration may be due to a key that cannot store one.
+///
+/// Browsers report a cancelled, a timed out and an unsupported registration alike, so
+/// this only decides whether to mention the possibility.
+pub fn may_lack_passkey_storage(message: &str) -> bool {
+    matches!(message, PASSKEY_NOT_STORED | CEREMONY_NOT_ALLOWED)
+}
+
+const PASSKEY_NOT_STORED: &str = "This device can't store a passkey.";
+const CEREMONY_NOT_ALLOWED: &str = "Operation timed out or was cancelled.";
+
+/// Explains why the browser refused to register a key.
+fn registration_error(error: &JsValue) -> AppError {
+    let err_str = format!("{error:?}");
+    if err_str.contains("InvalidStateError") {
+        AppError::Config("This security key is already registered.".to_string())
+    } else if err_str.contains("NotAllowedError") {
+        AppError::Config(CEREMONY_NOT_ALLOWED.to_string())
+    } else {
+        AppError::Config(format!("Hardware key registration failed: {error:?}"))
+    }
+}
+
+/// Encodes the browser's new credential for the server.
+fn registration_response(result: JsValue) -> Result<Value, AppError> {
     let credential = coerce_public_key_credential(result)?;
 
     let raw_id = encode_arraybuffer_to_base64(&credential.raw_id());
