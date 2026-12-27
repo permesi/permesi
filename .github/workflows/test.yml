@@ -226,6 +226,12 @@ jobs:
         if: matrix.group == 'permesi'
         run: python3 scripts/email-qualification.py prepare --github-env
 
+      - name: Fetch the previous release
+        if: matrix.group == 'permesi'
+        run: |
+          release="$(sed -n 's/^const PREVIOUS_RELEASE: &str = "\(.*\)";$/\1/p' services/permesi/tests/integration_server/upgrade.rs)"
+          git fetch --depth 1 origin "refs/tags/${release:?}:refs/tags/${release}"
+
       - name: Build all-feature test executables
         run: cargo test --locked ${{ matrix.packages }} --all-features --no-run --timings
 
