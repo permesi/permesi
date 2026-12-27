@@ -55,7 +55,7 @@ To prevent cache fragmentation and on-demand CPU exhaustion, Permesi pre-renders
 | `129..=256` | `256 × 256` |
 | `>= 257` | `512 × 512` |
 
-Uploaded avatars are validated against strict byte (`--avatar-max-upload-bytes`, default 2 MiB, max 5 MiB) and pixel-dimension (`<= 2048 × 2048`, `<= 20 MiB` decoded RGBA) limits inside a bounded concurrency semaphore to block decompression bombs and memory exhaustion, center-cropped to a square, resized with Lanczos3, and encoded as lossy WebP (quality 80, transparency kept, up to 1.5 MiB per variant) without EXIF or any other metadata. The browser uploads a cropped PNG and the server makes the WebP files, because not every browser can. There is one format for everyone and no `Accept` negotiation. Public profile and avatar delivery also runs under its own isolated rate/concurrency budget so embedded avatar traffic can never starve interactive login or signup.
+Uploaded avatars are validated against strict byte (`--avatar-max-upload-bytes`, default 2 MiB, max 5 MiB) and pixel-dimension (`<= 2048 × 2048`, `<= 20 MiB` decoded RGBA) limits inside a bounded concurrency semaphore to limit what decompression bombs and floods of uploads can use (at most 4 images at a time per process; the encoder itself only ever sees 512 × 512 pixels), center-cropped to a square, resized with Lanczos3, and encoded as lossy WebP (quality 80, transparency kept, up to 1.5 MiB per variant) without EXIF or any other metadata. The browser uploads a cropped PNG and the server makes the WebP files, because not every browser can. There is one format for everyone and no `Accept` negotiation. Public profile and avatar delivery also runs under its own isolated rate/concurrency budget so embedded avatar traffic can never starve interactive login or signup.
 
 ### Avatars stored as PNG by earlier versions
 
@@ -64,7 +64,7 @@ Versions before 0.6.12 stored PNG files. `user_avatars.content_type` says which 
 To upgrade:
 
 1. Apply `db/sql/02_permesi.sql` **before** starting the new version. It allows both formats and leaves stored avatars as they are; the running version keeps working. The new version refuses to start without it.
-2. Replace all replicas. Until the last old one is gone, it cannot show avatars uploaded through a new one, and replacing such an avatar through it leaves the four `.webp` files behind in the bucket. The same applies after going back to an earlier version.
+2. Replace all replicas. Until the last old one is gone, it cannot show avatars uploaded through a new one, and replacing such an avatar through it leaves the four `.webp` files behind in the bucket. If an operator removes such an avatar through it, the files are deleted at once instead of being kept for the retention period. To avoid all of this, turn user images off in the console before the first new replica starts, and on again when the last old one has stopped. The same applies after going back to an earlier version.
 
 ### Fallback Behavior (`?d=`)
 

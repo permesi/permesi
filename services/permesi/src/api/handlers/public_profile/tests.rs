@@ -424,6 +424,15 @@ async fn assert_all_variants_served_with_etag(app: &Router, public_id: &str) -> 
         assert_eq!(decoded.width(), u32::from(size));
         assert_eq!(decoded.height(), u32::from(size));
 
+        // A cached PNG of the same picture has the same fingerprint but is another file.
+        let png_etag = etag.replace("-webp", "");
+        assert_ne!(png_etag, etag);
+        let png_cached = Request::get(format!("/a/{public_id}?s={size}"))
+            .header(header::IF_NONE_MATCH, png_etag)
+            .body(Body::empty())?;
+        let changed = app.clone().oneshot(png_cached).await?;
+        assert_eq!(changed.status(), StatusCode::OK);
+
         let not_mod = app
             .clone()
             .oneshot(

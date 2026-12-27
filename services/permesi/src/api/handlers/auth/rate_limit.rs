@@ -395,7 +395,8 @@ impl RateLimiter {
     }
 
     /// Ends the current block of one listed network for one action, as part of the operator's
-    /// transaction, and forgets how often it was blocked before.
+    /// transaction, and forgets how often it was blocked before. Call it before touching
+    /// `network_blocks`: an attempt that goes over the limit locks the two in that order.
     pub(super) async fn forget_blocks(
         &self,
         tx: &mut sqlx::PgConnection,
@@ -562,7 +563,7 @@ impl RateLimiter {
             0
         };
         // One statement counts and lists the block, so there is never one without the other.
-        let counted: Result<(bool, i64), _> = sqlx::query_as(COUNT_ATTEMPT)
+        let counted: Result<Option<(bool, i64)>, _> = sqlx::query_as(COUNT_ATTEMPT)
             .bind(dimension)
             .bind(subject_hash.as_slice())
             .bind(action.as_str())
@@ -572,27 +573,54 @@ impl RateLimiter {
             .bind(network.map(|(network, _)| network))
             .bind(network.and_then(|(_, client)| client.asn()))
             .bind(network.and_then(|(_, client)| client.country()))
-            .fetch_one(pool)
+            .fetch_optional(pool)
             .await;
-        match counted {
-            Ok((true, _)) => RateLimitDecision::Allowed,
-            Ok((false, seconds)) => RateLimitDecision::Limited(seconds),
-            Err(_) => {
-                error!(
-                    dimension,
-                    action = action.as_str(),
-                    "authentication rate-limit check failed closed"
-                );
-                RateLimitDecision::Unavailable
-            }
-        }
+        let decision = match counted {
+            Ok(Some((true, _))) => Ok(RateLimitDecision::Allowed),
+            Ok(Some((false, seconds))) => Ok(RateLimitDecision::Limited(seconds)),
+            // Already over the limit, so nothing was counted. A new statement also sees a block
+            // that was decided while this attempt waited for it.
+            Ok(None) => sqlx::query_scalar(TIME_LEFT)
+                .bind(dimension)
+                .bind(subject_hash.as_slice())
+                .bind(action.as_str())
+                .bind(limit)
+                .bind(network.map(|(network, _)| network))
+                .bind(network.and_then(|(_, client)| client.asn()))
+                .fetch_optional(pool)
+                .await
+                .map(|seconds| RateLimitDecision::Limited(seconds.unwrap_or(1))),
+            Err(error) => Err(error),
+        };
+        decision.unwrap_or_else(|_| {
+            error!(
+                dimension,
+                action = action.as_str(),
+                "authentication rate-limit check failed closed"
+            );
+            RateLimitDecision::Unavailable
+        })
     }
 }
 
+/// The seconds until a refused subject may try again. A window that somebody opened since the
+/// block ended is not the one that refused the attempt, so it finds no row.
+const TIME_LEFT: &str = r"
+    SELECT ceil(extract(epoch FROM r.expires_at - clock_timestamp()))::bigint
+    FROM auth_rate_limits r
+    WHERE r.dimension = $1 AND r.subject_hash = $2 AND r.action = $3
+        AND r.expires_at > clock_timestamp()
+        AND r.attempts > LEAST($4::bigint, 900000000000000000) * COALESCE((
+            SELECT max(factor) FROM network_limits
+            WHERE $5::inet IS NOT NULL AND expires_at > clock_timestamp()
+                AND (network >>= $5::inet OR asn = $6::bigint)
+        ), 1)
+";
+
 /// Counts one attempt and returns whether it is allowed, with the seconds left. The attempt that
 /// goes over the limit decides how long the block lasts; `blocked_until` remembers it for a day
-/// and the network is listed for the operators. While the subject stays over the limit nothing is
-/// written.
+/// and the network is listed for the operators, always in this order: the counter, then the
+/// list. While the subject stays over the limit nothing is written and no row comes back.
 ///
 /// `$7` and `$8` are the network and provider an operator may have raised the limit for. It is
 /// looked up here so that every replica counts against the same number from the next attempt on.
@@ -641,14 +669,6 @@ const COUNT_ATTEMPT: &str = r"
             blocked_until = EXCLUDED.blocked_until
     )
     SELECT passes, ceil(extract(epoch FROM expires_at - clock_timestamp()))::bigint FROM counted
-    UNION ALL
-    -- Already over the limit, so nothing was counted. A window that somebody opened since the
-    -- block ended is not the one that refused this attempt.
-    SELECT FALSE, COALESCE((
-        SELECT ceil(extract(epoch FROM expires_at - clock_timestamp()))::bigint
-        FROM auth_rate_limits WHERE dimension = $1 AND subject_hash = $2 AND action = $3
-            AND attempts > (SELECT most FROM allowed) AND expires_at > clock_timestamp()
-    ), 1) WHERE NOT EXISTS (SELECT FROM counted)
 ";
 
 /// The name a client address is counted under, alone or as part of a longer subject.

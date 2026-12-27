@@ -2,7 +2,7 @@
 //! raised limit does and does not reach.
 
 use super::{
-    admin_elevation::{Fixture, elevate, logout, operator, send, user},
+    admin_elevation::{Fixture, elevate, logout, operator, send, user, waits_for},
     *,
 };
 use crate::api::handlers::auth::{
@@ -547,5 +547,86 @@ async fn operators_raising_the_same_limit_at_once_do_not_collide() -> Result<()>
         assert_eq!(count(pool, "network_limits").await?, 1);
         assert_eq!(count(pool, "network_limit_events").await?, round * 2);
     }
+    Ok(())
+}
+
+/// Runs `work` while another transaction holds the login counter, as an attempt that goes over
+/// the limit does. That one then blocks the network for a minute, first in the counter and next
+/// in the list, and commits.
+async fn while_a_block_is_decided<T>(pool: &PgPool, work: impl Future<Output = T>) -> Result<T> {
+    let mut crossing = pool.begin().await?;
+    let pid: i32 = sqlx::query_scalar(
+        "WITH held AS (SELECT FROM auth_rate_limits WHERE action='login' FOR UPDATE)
+         SELECT pg_backend_pid() FROM held",
+    )
+    .fetch_one(&mut *crossing)
+    .await?;
+    let block = async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !waits_for(pool, pid).await? {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            anyhow::Ok(())
+        })
+        .await
+        .context("nothing waited for the counter")??;
+        for statement in [
+            "UPDATE auth_rate_limits SET attempts=3, expires_at=now()+INTERVAL '1 minute',
+                blocked_until=now()+INTERVAL '1 minute' WHERE action='login'",
+            "UPDATE network_blocks SET times=2, blocked_until=now()+INTERVAL '1 minute'",
+        ] {
+            sqlx::query(statement).execute(&mut *crossing).await?;
+        }
+        crossing.commit().await?;
+        anyhow::Ok(())
+    };
+    let (done, blocked) = tokio::join!(work, block);
+    blocked?;
+    Ok(done)
+}
+
+#[tokio::test]
+async fn lifting_a_block_does_not_deadlock_with_a_new_one() -> Result<()> {
+    let f = Fixture::new().await?;
+    f.openbao_token(3600, Duration::ZERO).await;
+    let pool = &f.db.pool;
+    let router = f.limited_replica(limiter(pool)?)?;
+    let (_, cookie) = operator(pool).await?;
+    elevate(&router, &cookie).await?;
+    let office = Client::at("192.0.2.10");
+    for request in [
+        json!({"change":"unblock","network":"192.0.2.10","action":"login"}),
+        json!({"change":"raise","target":"192.0.2.10","factor":5,"days":7,"reason":"Office"}),
+    ] {
+        allowed(&limiter(pool)?, &office, RateLimitAction::Login).await;
+        let changed =
+            while_a_block_is_decided(pool, change(&router, Some(&cookie), request)).await?;
+        assert_eq!(changed?.0, StatusCode::OK);
+        let free = allowed(&limiter(pool)?, &office, RateLimitAction::Login).await;
+        assert!(free >= 2, "still blocked");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_attempt_that_waited_for_a_block_learns_how_long_it_lasts() -> Result<()> {
+    let f = Fixture::new().await?;
+    let pool = &f.db.pool;
+    let limiter = limiter(pool)?;
+    let office = Client::at("192.0.2.10");
+    for _ in 0..2 {
+        let refused = limiter.check_client(&office, RateLimitAction::Login).await;
+        assert!(refused.is_none());
+    }
+    let attempt = limiter.check_client(&office, RateLimitAction::Login);
+    let refusal = while_a_block_is_decided(pool, attempt).await?;
+    let response = refusal.context("must be refused")?.into_response();
+    let wait: i64 = response
+        .headers()
+        .get(axum::http::header::RETRY_AFTER)
+        .context("no Retry-After")?
+        .to_str()?
+        .parse()?;
+    assert!((50..=60).contains(&wait), "{wait}");
     Ok(())
 }

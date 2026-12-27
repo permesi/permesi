@@ -278,6 +278,10 @@ async fn apply(
         }
         NetworkLimitChange::Unblock { network, action } => {
             let network = listed(&network).ok_or(INVALID)?;
+            auth.rate_limiter()
+                .forget_blocks(tx, &[(network, action.clone())])
+                .await
+                .map_err(failed)?;
             let unblocked = sqlx::query(
                 "UPDATE network_blocks SET blocked_until=clock_timestamp()
                  WHERE network=$1 AND action=$2 AND blocked_until > clock_timestamp()",
@@ -288,10 +292,6 @@ async fn apply(
             .await
             .map_err(failed)?
             .rows_affected();
-            auth.rate_limiter()
-                .forget_blocks(tx, &[(network, action.clone())])
-                .await
-                .map_err(failed)?;
             let event = Event {
                 change: "unblock",
                 target: Target::Network(network),
@@ -361,16 +361,27 @@ async fn raise(
     .bind(days)
     .execute(&mut *tx)
     .await?;
-    let ended: Vec<(IpNetwork, String)> = sqlx::query_as(
-        "UPDATE network_blocks SET blocked_until=clock_timestamp()
-         WHERE (network <<= $1 OR asn = $2) AND blocked_until > clock_timestamp()
-         RETURNING network, action",
+    let blocks: Vec<(IpNetwork, String)> = sqlx::query_as(
+        "SELECT network, action FROM network_blocks
+         WHERE (network <<= $1 OR asn = $2) AND blocked_until > clock_timestamp()",
     )
     .bind(network)
     .bind(asn)
     .fetch_all(&mut *tx)
     .await?;
-    auth.rate_limiter().forget_blocks(tx, &ended).await?;
+    auth.rate_limiter().forget_blocks(tx, &blocks).await?;
+    // Only those: a block decided since then keeps its counter, so it has to stay listed.
+    let (networks, actions): (Vec<IpNetwork>, Vec<String>) = blocks.into_iter().unzip();
+    sqlx::query(
+        "UPDATE network_blocks b SET blocked_until=clock_timestamp()
+         FROM unnest($1::inet[],$2::text[]) AS ended(network, action)
+         WHERE b.network=ended.network AND b.action=ended.action
+           AND b.blocked_until > clock_timestamp()",
+    )
+    .bind(networks)
+    .bind(actions)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "UPDATE network_limit_requests SET closed_at=clock_timestamp()
          WHERE (network <<= $1 OR asn = $2) AND closed_at IS NULL",
