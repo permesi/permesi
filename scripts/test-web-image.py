@@ -80,7 +80,15 @@ def request(source, target, path, headers=None, method="GET", body=None):
     command += ["--data", body] if body else []
     for name, value in (headers or {}).items():
         command += ["-H", f"{name}: {value}"]
-    head, _, body = tool(*command, f"http://{target}:8080{path}").stdout.replace("\r\n", "\n").partition("\n\n")
+    # Podman's DNS can be away for a moment while a container joins. That concerns this client only.
+    for attempt in range(5):
+        done = tool(*command, f"http://{target}:8080{path}", check=False)
+        if done.returncode != 6:
+            break
+        time.sleep(attempt)
+    if done.returncode:
+        raise RuntimeError(f"{method} {target}{path}: {done.stderr.strip()}")
+    head, _, body = done.stdout.replace("\r\n", "\n").partition("\n\n")
     first, *rest = head.split("\n")
     return int(first.split()[1]), [tuple(line.split(": ", 1)) for line in rest if ": " in line], body
 
@@ -224,7 +232,8 @@ def main():
             status, headers, _ = request("visitor", "web", "/alice.keys")
             assert status == 502, status
             check_security_headers(headers)
-            start("api", base, *mount, "-v", f"{directory}/api.conf:/etc/nginx/conf.d/default.conf:ro,z")
+            # Both names from the start: reconnecting it can stop an older Podman's DNS from answering.
+            start("api", base, *mount, "--network-alias", "other", "-v", f"{directory}/api.conf:/etc/nginx/conf.d/default.conf:ro,z")
             for _ in range(80):
                 if request("visitor", "web", "/alice.keys")[0] == 200:
                     break
@@ -233,8 +242,6 @@ def main():
             check_application("visitor", "web", APP)
 
             start("public-cas", image, *settings[:2])
-            tool("network", "disconnect", RUN, f"{RUN}-api")
-            tool("network", "connect", "--alias", "api", "--alias", "other", RUN, f"{RUN}-api")
             start("other-name", image, *mount, "-e", "PERMESI_WEB_API_URL=https://other:8443", *settings[2:])
             for name in ("public-cas", "other-name"):
                 ready(name)
