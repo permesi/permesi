@@ -321,6 +321,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y zsh
           cargo install just --locked --version 1.60.0
+      - name: Test the web image
+        run: just web-test-image
       - uses: ./.github/actions/ensure-browser-runtime
       - name: Run console and real PostgreSQL browser tests
         run: just web-test-browser-built

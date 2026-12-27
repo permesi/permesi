@@ -27,7 +27,7 @@ When `profile_public` is disabled or an account is suspended or absent, public p
 
 ## Universal Avatar Service
 
-The examples on this page use `https://avatars.permesicontent.com` for avatars, the [dedicated avatar origin](#dedicated-avatar-origin) that no other host duplicates, and `https://permesi.com` for `profile.json` and vCard URLs. The latter needs an edge proxy that forwards those paths to the API (see [domains](#operations-domains--storage-configuration)). Without one, a static web host answers them with the application shell, so use the API host (`https://auth.permesi.com`) instead. A deployment without a dedicated avatar origin serves avatars next to `profile.json`.
+The examples on this page use `https://avatars.permesicontent.com` for avatars, the [dedicated avatar origin](#dedicated-avatar-origin) that no other host duplicates, and `https://permesi.com` for `profile.json` and vCard URLs. The latter needs the web image or an edge proxy to forward those paths to the API (see [profile files on the web domain](#profile-files-on-the-web-domain)). Otherwise a static web host answers them with the application shell, so use the API host (`https://auth.permesi.com`) instead. A deployment without a dedicated avatar origin serves avatars next to `profile.json`.
 
 Any application can embed a public Permesi avatar with a standard `<img>` tag:
 
@@ -215,7 +215,7 @@ Permesi does not check that people own the keys they publish, and never uses the
 
 Adding a key or turning a switch on needs a sign-in from the last few minutes, because servers may trust the list; otherwise the API answers `401 reauthentication_required` and the page asks for the password. Removing and hiding always work with a valid session, and caches forget the old answer within a minute. `public_key_audit_log` keeps every change with its IP address for one year.
 
-The web host answers unknown paths with the application, so `https://permesi.com/alice.keys` works only when the proxy in front forwards these paths to the API, see [Operations](#operations-domains--storage-configuration). They always work on the API host.
+The web host answers unknown paths with the application, so `https://permesi.com/alice.keys` works only when the web image or the proxy in front forwards these paths to the API, see [profile files on the web domain](#profile-files-on-the-web-domain). They always work on the API host.
 
 ## Username Safeguards & Changes
 
@@ -247,7 +247,7 @@ If optional Gravatar-compatible lookup is evaluated in a future release, it must
 
 ## Operations, Domains & Storage Configuration
 
-Permesi never hardcodes production domains into application logic. All public URLs derive from validated CLI/environment configuration (`services/permesi/src/cli/commands/mod.rs` and `dispatch/mod.rs`). When `--public-base-url` is omitted, Permesi defaults to the configured OIDC issuer origin (`--oidc-issuer`, which serves `/a/*`, `profile.json`, `vcard`, `.keys`, and `.gpg` directly on split static-frontend deployments), falling back to the frontend origin only when no OIDC issuer is set. When an edge router or reverse proxy (such as the local dev HAProxy in `config/haproxy/haproxy.cfg`) forwards `/a/*`, `/[^/]+/(profile.json|vcard)` and `/[^/]+\.(keys|gpg)` from the root platform domain to `permesi`, set `--public-base-url` to that root origin. With a [dedicated avatar origin](#dedicated-avatar-origin), only `profile.json`, `vcard`, `.keys` and `.gpg` can be forwarded this way, because the avatar paths are served on the avatar host alone:
+Permesi never hardcodes production domains into application logic. All public URLs derive from validated CLI/environment configuration (`services/permesi/src/cli/commands/mod.rs` and `dispatch/mod.rs`). When `--public-base-url` is omitted, Permesi defaults to the configured OIDC issuer origin (`--oidc-issuer`, which serves `/a/*`, `profile.json`, `vcard`, `.keys`, and `.gpg` directly on split static-frontend deployments), falling back to the frontend origin only when no OIDC issuer is set. When the web image ([profile files on the web domain](#profile-files-on-the-web-domain)), an edge router or a reverse proxy (such as the local dev HAProxy in `config/haproxy/haproxy.cfg`) forwards `/a/*`, `/[^/]+/(profile.json|vcard)` and `/[^/]+\.(keys|gpg)` from the root platform domain to `permesi`, set `--public-base-url` to that root origin. With a [dedicated avatar origin](#dedicated-avatar-origin), only `profile.json`, `vcard`, `.keys` and `.gpg` can be forwarded this way, because the avatar paths are served on the avatar host alone:
 
 | Environment | Platform / Edge-Proxied Base (`--public-base-url`) | Avatars (`--avatar-base-url`) | OIDC Issuer / API | Genesis |
 | --- | --- | --- | --- | --- |
@@ -255,6 +255,28 @@ Permesi never hardcodes production domains into application logic. All public UR
 | **Development** | `https://permesi.dev` | `https://avatars.permesicontent.dev` | `https://auth.permesi.dev` | `https://genesis.permesi.dev` |
 
 Keep production and development databases, OpenBao keys, and avatar object storage completely isolated.
+
+### Profile Files on the Web Domain
+
+The web image can answer `/{profile}.keys`, `/{profile}.gpg`, `/{profile}/profile.json` and `/{profile}/vcard` itself by asking the API. The same image works for every domain, because the API address is read when the container starts:
+
+| Variable of the web container | Meaning |
+| --- | --- |
+| `PERMESI_WEB_API_URL` | Address of the API as `https://host` or `https://host:port`. Without it nothing is forwarded and these paths return the application. |
+| `PERMESI_WEB_API_CA_FILE` | PEM file with the CAs the API certificate must come from. Default: the public CAs in the image. Set it when the API uses a private CA. |
+| `PERMESI_WEB_TRUSTED_PROXIES` | Comma-separated CIDRs of the proxies in front of the web container, which may name the visitor in `X-Real-IP`. Default: none. |
+
+1. Choose an address where the web container reaches the API directly, normally an internal one. Through a public address behind a CDN, the API would see the web container as the visitor. The name must be complete, such as `permesi.default.svc.cluster.local`, because nginx ignores DNS search domains, and the API certificate must contain it.
+2. Set `PERMESI_WEB_TRUSTED_PROXIES` to the proxy in front of the web container. That proxy must overwrite `X-Real-IP` with the visitor's address. From anybody else the header is ignored and the address of the connection counts.
+3. Add the address of the web container to `PERMESI_AUTH_TRUSTED_PROXIES` of the API. Without steps 2 and 3 the files are served, but bans of a network do not apply to them, or a ban of one visitor could stop everybody.
+4. Check it: `curl -i https://permesi.example.com/<public id>.keys` must return `text/plain`, and an unknown profile must return `404`.
+5. Only then set `PERMESI_PUBLIC_BASE_URL` of the API to the web origin. Before that, the links that Permesi hands out would lead to the application.
+
+The container does not start when a value is invalid or the rule cannot be written, because these addresses would then quietly return the application with status `200`. It writes the rule to `/tmp`, which must be writable; the rest of the file system can stay read-only. If the API cannot be reached or its certificate is not accepted, only these addresses fail, with a `5xx`.
+
+The API receives the visitor's address, `Accept`, `If-None-Match` and `User-Agent`, and nothing else that the visitor sent: no cookies, no `Authorization`, no country or forwarding headers. Avatars are not forwarded, because uploaded images belong on [their own origin](#dedicated-avatar-origin).
+
+Cloudflare Pages and other static hosts do not run this image. There, or if you prefer it, let the proxy in front send the four paths straight to the API, as `config/haproxy/haproxy.cfg` does.
 
 ### Dedicated Avatar Origin
 

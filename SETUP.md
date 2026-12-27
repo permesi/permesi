@@ -618,6 +618,11 @@ The frontend is a static bundle that runs entirely in the browser. You can deplo
     - Set `api_base_url` and `token_base_url` to your public endpoints.
 4.  **Serve**: Configure your web server to serve the directory. Ensure it handles Single Page Application (SPA) routing by redirecting unknown paths to `index.html`.
 
+To serve public keys, `profile.json` and vCard on the web domain, for example
+`https://permesi.example.com/<public id>.keys`, set `PERMESI_WEB_API_URL` on the web container. See
+[profile files on the web domain](docs/public-identity.md#profile-files-on-the-web-domain) for the
+other settings and the order of the steps.
+
 ### Mail links and the front door
 
 `PERMESI_FRONTEND_BASE_URL` does two separate jobs. Its origin part is the trusted frontend origin for CORS and the OAuth and WebAuthn checks. The optional path after it is only the public mail base that Permesi puts in front of `/verify-email` and `/reset-password` when it composes a link. Adding a prefix to mail links never changes the OAuth origin.

@@ -79,6 +79,11 @@ web-clean: web-node-setup
     exit 1
   fi
 
+[doc("Build the web image from apps/web/dist and check what it forwards to the API")]
+web-test-image:
+  podman build -f apps/web/Dockerfile -t localhost/permesi-web-test .
+  python3 -B scripts/test-web-image.py localhost/permesi-web-test
+
 web-check:
   cargo check -p permesi_web
 

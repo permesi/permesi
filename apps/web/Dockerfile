@@ -2,6 +2,7 @@ FROM docker.io/nginx/nginx-unprivileged:stable-alpine@sha256:b21a4fb0c5ab736b3f6
 
 COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY apps/web/security-headers.conf /etc/nginx/snippets/security-headers.conf
+COPY --chmod=755 apps/web/profile-proxy.sh /docker-entrypoint.d/40-profile-proxy.sh
 COPY apps/web/dist/ /usr/share/nginx/html/
 
 EXPOSE 8080

@@ -386,6 +386,11 @@ included at server level and re-included in every location that declares its own
 inherited `add_header` directives from a location that declares any of its own. Static hosts such as Cloudflare Pages
 read the same headers from `public/_headers`; change both together.
 
+The image can also serve public keys, `profile.json` and vCard on the web domain by asking the API. Set
+`PERMESI_WEB_API_URL` on the container; `profile-proxy.sh` turns it into an nginx rule at startup. See
+[profile files on the web domain](../../docs/public-identity.md#profile-files-on-the-web-domain). After changing the
+image, run `just web-test-image`.
+
 Release builds also carry a `Content-Security-Policy` in the page, written by the `csp.mjs` Trunk hook. It allows
 scripts only from the same host, the one inline script that starts the application, named by its hash, and
 `https://challenges.cloudflare.com`, which is also the only host that may be framed. The console loads that script only
