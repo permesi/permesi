@@ -141,7 +141,10 @@ Client paths use the public `client_id`; scope paths use registry UUIDs.
 Client creation accepts `name`, `client_type`, and optional `redirect_uris`/`scopes`
 arrays (default empty). PATCH accepts `name` and/or `disabled`; classification is
 immutable. PUT payloads contain `redirect_uris` or `scopes`; an empty array removes
-that allow-list. Scope creation accepts `name` and optional `description`; only the
+that allow-list. Replacing the redirects also needs a sign-in within the last ten minutes,
+because a stolen session could otherwise send login codes elsewhere; without one the answer is
+401 `reauthentication_required` and nothing changes. The console asks for the password and
+keeps the edited list. Scope creation accepts `name` and optional `description`; only the
 description may be patched. Unknown request fields are rejected. Responses expose
 reviewed registration/registry fields, never credential hashes or internal permissions.
 Configuration errors and JSON parsing errors return 400. Payload deserialization
@@ -517,7 +520,9 @@ soft-revokes an owned credential at transaction commit and returns 204, includin
 revocation. Wrong tenant/client IDs return 404. All credential responses use `no-store`.
 
 Reads require the existing full session and active organization membership; writes
-require owner/admin. The service rechecks active user/membership, organization roles
+require owner/admin. Creating and rotating also need a sign-in within the last ten minutes,
+otherwise the answer is 401 `reauthentication_required`; revoking does not, so an emergency
+revocation never waits for a password. The service rechecks active user/membership, organization roles
 and complete client ancestry inside its transaction. Platform permissions provide no
 bypass. Public clients cannot receive credentials; disabled clients cannot create or
 rotate, but owned records remain revocable. Existing disable/delete operations revoke

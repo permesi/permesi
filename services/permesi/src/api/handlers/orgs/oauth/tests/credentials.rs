@@ -33,6 +33,74 @@ fn raw(value: &Value) -> Result<&str> {
         .context("missing one-time secret")
 }
 
+/// A stolen or unattended session must not redirect login codes or create a client secret. What
+/// only takes access away stays possible, and strangers learn nothing about the sign-in.
+#[tokio::test]
+async fn oauth_redirects_and_secrets_need_a_recent_sign_in() -> Result<()> {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let public = id(&f.client("sensitive").await?, "client_id")?;
+    let (redirects, secrets) = (
+        format!("/clients/{public}/redirect-uris"),
+        format!("/clients/{public}/secrets"),
+    );
+    let (status, issued) = f.call("POST", &secrets, &f.token, Some(json!({}))).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let current = id(field(&issued, "credential")?, "id")?;
+    let stranger = insert_active_user(&f.db.pool, "stranger-recent@example.com").await?;
+    let foreign = insert_session(&f.db.pool, stranger).await?;
+    let age = |seconds: i64| {
+        sqlx::query(
+            "UPDATE user_sessions SET auth_time=statement_timestamp()-$1*INTERVAL '1 second',
+                created_at=statement_timestamp()-$1*INTERVAL '1 second'",
+        )
+        .bind(seconds)
+        .execute(&f.db.pool)
+    };
+    age(11 * 60).await?;
+    let changes = [
+        (
+            "PUT",
+            redirects.clone(),
+            json!({"redirect_uris":["https://attacker.example/callback"]}),
+        ),
+        ("POST", secrets.clone(), json!({})),
+        (
+            "POST",
+            format!("{secrets}/rotate"),
+            json!({"current_secret_id":current}),
+        ),
+    ];
+    for (method, path, body) in &changes {
+        let (status, answer) = f.call(method, path, &f.token, Some(body.clone())).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        assert_eq!(
+            answer.pointer("/error/code").and_then(Value::as_str),
+            Some("reauthentication_required")
+        );
+        let (status, _) = f.call(method, path, &foreign, Some(body.clone())).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+    }
+    let (_, stored) = f.call("GET", &redirects, &f.token, None).await?;
+    assert_eq!(stored, json!(["https://example.com/callback"]));
+    let (_, listed) = f.call("GET", &secrets, &f.token, None).await?;
+    assert_eq!(listed.as_array().map(Vec::len), Some(1));
+    let path = format!("{secrets}/{current}");
+    let (status, _) = f.call("DELETE", &path, &f.token, None).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    age(9 * 60).await?;
+    let replacement = json!({"redirect_uris":["https://example.com/next"]});
+    let (status, _) = f
+        .call("PUT", &redirects, &f.token, Some(replacement))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = f.call("POST", &secrets, &f.token, Some(json!({}))).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    Ok(())
+}
+
 #[tokio::test]
 async fn oauth_credentials_are_hash_only_one_time_and_cross_replica_verifiable() -> Result<()> {
     let Some(f) = Fixture::new().await? else {

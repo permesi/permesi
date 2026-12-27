@@ -5,7 +5,10 @@
 //! results contain no secret. Dismissal/navigation clears disclosure. Failed issuance
 //! refreshes metadata and offers recovery without an automatic mutation retry.
 
-use super::common::{CARD, DESTRUCTIVE, FormError, SECONDARY, error_message};
+use super::{
+    common::{CARD, DESTRUCTIVE, FormError, SECONDARY, error_message},
+    reauth::{ReauthenticateDialog, needs_reauthentication},
+};
 use crate::{
     app_lib::AppError,
     components::{Button, CopyValue, DateTime, Icon, IconName, MetaItem, icon_size, ui::Dialog},
@@ -36,13 +39,21 @@ pub(super) fn CredentialSection(
     let open = RwSignal::new(false);
     let secret = RwSignal::new(None::<IssuedSecret>);
     let error = RwSignal::new(String::new());
+    let reauth = RwSignal::new(false);
     // None creates; Some(current ID) rotates. Plaintext never enters an Action result.
     let expected = RwSignal::new(None::<String>);
+    let state = IssueState {
+        open,
+        secret,
+        error,
+        reauth,
+        refresh,
+    };
     let issue = Action::new_local(move |current: &Option<String>| {
         let paths = paths.get_value();
         let id = client_id.get_value();
         let current = current.clone();
-        async move { issue_once(paths, id, current, secret, error, refresh).await }
+        async move { issue_once(&paths, &id, current, state).await }
     });
     let revoke_open = RwSignal::new(false);
     let revoke_id = RwSignal::new(String::new());
@@ -108,6 +119,7 @@ pub(super) fn CredentialSection(
             <button type="button" class=SECONDARY disabled=busy on:click=move |_| refresh.update(|version| *version += 1)><Icon name=IconName::Refresh size=icon_size::INLINE class="text-gray-400 dark:text-gray-500" />"Refresh Secret Metadata"</button>
         </div>
         <IssueSecretDialog open=open secret=secret error=error expected=expected issue=issue />
+        <ReauthenticateDialog id="credential-reauth" error_id="credential-reauth-error" open=reauth verified=move |()| open.set(true) />
         <RevokeSecretDialog open=revoke_open revoke_id=revoke_id error=revoke_error revoke=revoke />
     </section> }
 }
@@ -184,27 +196,41 @@ fn SecretReveal(value: String) -> impl IntoView {
     view! { <CopyValue value=value label="Secret" code_id="one-time-client-secret" button_text="Copy Secret" /> }
 }
 
-/// Handles one explicitly confirmed issuance; errors refresh metadata but never retry.
-/// Disposed signal writes fail harmlessly, dropping plaintext after navigation.
-async fn issue_once(
-    paths: ApplicationPaths,
-    id: String,
-    current: Option<String>,
+/// What the outcome of an issuance changes on the page.
+#[derive(Clone, Copy)]
+struct IssueState {
+    open: RwSignal<bool>,
     secret: RwSignal<Option<IssuedSecret>>,
     error: RwSignal<String>,
+    reauth: RwSignal<bool>,
     refresh: RwSignal<u64>,
+}
+
+/// Handles one explicitly confirmed issuance; errors refresh metadata but never retry.
+/// A sign-in that is too old was refused before anything was issued, so it asks for the password.
+/// Disposed signal writes fail harmlessly, dropping plaintext after navigation.
+async fn issue_once(
+    paths: &ApplicationPaths,
+    id: &str,
+    current: Option<String>,
+    state: IssueState,
 ) {
     let result = match current {
-        Some(current) => client::rotate_secret(&paths, &id, current).await,
-        None => client::create_secret(&paths, &id).await,
+        Some(current) => client::rotate_secret(paths, id, current).await,
+        None => client::create_secret(paths, id).await,
     };
     match result {
         Ok(value) => {
-            secret.try_set(Some(value));
+            state.secret.try_set(Some(value));
+        }
+        Err(err) if needs_reauthentication(&err) => {
+            state.open.try_set(false);
+            state.reauth.try_set(true);
+            return;
         }
         Err(err) => {
-            error.try_set(format!("{} Refresh metadata before retrying. If a new current secret was created but not received, revoke it and create another; the retiring secret keeps its original deadline.", error_message(&err)));
+            state.error.try_set(format!("{} Refresh metadata before retrying. If a new current secret was created but not received, revoke it and create another; the retiring secret keeps its original deadline.", error_message(&err)));
         }
     }
-    refresh.try_update(|version| *version += 1);
+    state.refresh.try_update(|version| *version += 1);
 }

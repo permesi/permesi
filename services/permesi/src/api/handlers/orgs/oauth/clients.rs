@@ -10,7 +10,7 @@
 
 use super::{
     super::types::{Page, PageQuery},
-    resolve_application,
+    resolve_application, resolve_sensitive_change,
     types::{
         ApplicationPath, ClientPath, ClientResponse, ClientScopesRequest, CreateClientRequest,
         PatchClientRequest, RedirectsRequest,
@@ -281,7 +281,7 @@ pub(crate) async fn get_redirects(
     responses(
         (status = 200, description = "Operation succeeded.", body = [String]),
         (status = 400, description = "Invalid input or OAuth configuration."),
-        (status = 401, description = "Missing or invalid full session."),
+        (status = 401, description = "Missing or invalid full session, or `reauthentication_required`: the sign-in is too old."),
         (status = 404, description = "Resource inaccessible or absent."),
         (status = 415, description = "JSON content type required."),
         (status = 422, description = "JSON payload deserialization failed."),
@@ -289,7 +289,8 @@ pub(crate) async fn get_redirects(
         (status = 503, description = "Database deadline exhausted.")
     ), tag = "oauth-clients"
 )]
-/// Replaces redirect registrations atomically for org managers; invalid/duplicate URIs fail.
+/// Replaces redirect registrations atomically for org managers who signed in recently;
+/// invalid/duplicate URIs fail.
 pub(crate) async fn replace_redirects(
     Path(path): Path<ClientPath>,
     headers: HeaderMap,
@@ -297,9 +298,9 @@ pub(crate) async fn replace_redirects(
     State(oauth): State<Arc<OAuthState>>,
     Json(payload): Json<RedirectsRequest>,
 ) -> Response {
-    let context = match resolve_application(&pool, &headers, &path.application, true).await {
+    let context = match resolve_sensitive_change(&pool, &headers, &path.application).await {
         Ok(context) => context,
-        Err(status) => return status.into_response(),
+        Err(refused) => return refused,
     };
     match service::replace_redirects(
         &pool,

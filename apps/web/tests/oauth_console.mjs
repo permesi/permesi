@@ -88,7 +88,7 @@ let denyNextResourceDelete=false;
 let requireRecentOrgAuthentication=false;
 let environments=[];
 let registry=['openid','profile','email','address','phone','offline_access'].map((name,i)=>({id:`system-${i}`,application_id:app,name,description:`OIDC ${name} scope`,kind:'protocol',created_at:time,updated_at:time}));
-let redirects=[], allowed=[];
+let redirects=[], allowed=[], requireRecentClientAuthentication=false;
 let secrets=[], secretSequence=0, delaySecretIssue=false, loseNextSecretResponse=false;
 let sessionKind='full';
 let sessionUser=null;
@@ -287,6 +287,7 @@ const server=http.createServer(async(req,res)=>{
   if(p===secretBase || p===`${secretBase}/rotate`) {
    if(req.method==='GET')return send(200,secrets);
    assert.equal(req.method,'POST');assert.equal(clients[0].client_type,'confidential');
+   if(requireRecentClientAuthentication)return send(401,{error:{code:'reauthentication_required',message:'Recent authentication required.'}});
    const current=secrets.find(value=>!value.expires_at);
    if(p.endsWith('/rotate')) {
     assert.deepEqual(Object.keys(input),['current_secret_id']);
@@ -305,6 +306,7 @@ const server=http.createServer(async(req,res)=>{
   }
   if(p===`${base}/clients/${clientId}/redirect-uris`) {
    if(req.method==='GET')return send(200,redirects);
+   if(requireRecentClientAuthentication)return send(401,{error:{code:'reauthentication_required',message:'Recent authentication required.'}});
    if(input.redirect_uris.some(value=>value.includes('#')))return send(400,'Redirect URI contains invalid characters or is too long.');
    redirects=input.redirect_uris;return send(200,redirects);
   }
@@ -684,7 +686,15 @@ try {
  await wait("document.querySelector('#redirect-error').innerText.includes('invalid characters')");
  assert.equal(redirects.length,0);
  assert(await evaluate("document.body.innerText.includes('https://EXAMPLE:443/a/../callback?x=%2f#fragment')"));
- await click('Remove');await fill('redirect-uri-input','https://EXAMPLE:443/a/../callback?x=%2f');await click('Add URI');await click('Save Redirect URIs');
+ await click('Remove');await fill('redirect-uri-input','https://EXAMPLE:443/a/../callback?x=%2f');await click('Add URI');
+ // An old sign-in asks for the password, keeps the draft and never saves on its own.
+ requireRecentClientAuthentication=true;await click('Save Redirect URIs');await wait("document.querySelector('#redirect-reauth').open");
+ await fill('redirect-reauth-password','wrong password');await click('Verify Password');
+ await wait("document.querySelector('#redirect-reauth-error').innerText.includes('not correct')");
+ assert(await evaluate("document.querySelector('#redirect-reauth').open && document.querySelector('#redirect-reauth-password').value===''"),'A rejected password must be cleared and the dialog kept');
+ await evaluate("[...document.querySelectorAll('#redirect-reauth button')].find(e=>e.textContent==='Cancel').click()");
+ await wait("!document.querySelector('#redirect-reauth').open && document.body.innerText.includes('Pending add')");
+ assert.equal(redirects.length,0);requireRecentClientAuthentication=false;await click('Save Redirect URIs');
  await wait("document.body.innerText.includes('Redirect URIs saved.')");assert.equal(redirects[0],'https://EXAMPLE:443/a/../callback?x=%2f');
  await evaluate("[...document.querySelectorAll('input[type=checkbox]')].find(e=>e.closest('label').textContent.startsWith('openid')).click()");await click('Save Allowed Scopes');await wait("document.body.innerText.includes('Allowed scopes saved.')");assert.deepEqual(allowed,['openid']);
  assert.equal(await evaluate("getComputedStyle([...document.querySelectorAll('button')].find(e=>e.textContent==='Save Redirect URIs')).cursor"),'not-allowed');
@@ -865,6 +875,11 @@ try {
    const refresh = controls.find(button => button.textContent.trim() === 'Refresh Secret Metadata');
    return refresh.getBoundingClientRect().top - create.getBoundingClientRect().bottom >= 12;
  })()`), 'Refresh Secret Metadata must have a visible gap below Create Secret');
+ requireRecentClientAuthentication=true;await click('Create Secret');await click('Confirm Issuance');
+ await wait("document.querySelector('#credential-reauth').open && !document.querySelector('#client-secret-issue').open");
+ await evaluate("[...document.querySelectorAll('#credential-reauth button')].find(e=>e.textContent==='Cancel').click()");
+ await wait("!document.querySelector('#credential-reauth').open");assert.equal(secrets.length,0);
+ requireRecentClientAuthentication=false;
  delaySecretIssue=true;await click('Create Secret');await click('Confirm Issuance');
  await evaluate("[...document.querySelectorAll('#client-secret-issue button')].find(e=>e.textContent==='Issuing…').click()");
  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
@@ -874,7 +889,7 @@ try {
  const firstSecret=await evaluate("document.querySelector('#one-time-client-secret').textContent");
  await click('Copy Secret');await wait("document.querySelector('#client-secret-issue').innerText.includes('Copied.')");
  assert(!await evaluate(`location.href.includes(${JSON.stringify(firstSecret)}) || Object.values(localStorage).concat(Object.values(sessionStorage)).some(value=>value.includes(${JSON.stringify(firstSecret)}))`),'Secret must never reach browser storage or URL');
- assert.equal(requests.filter(value=>value.method==='POST'&&value.path===`${base}/clients/${clientId}/secrets`).length,1);
+ assert.equal(requests.filter(value=>value.method==='POST'&&value.path===`${base}/clients/${clientId}/secrets`).length,2,'One refused for the old sign-in and one issued');
  await click('I saved the secret');await wait("!document.querySelector('#client-secret-issue').open && !document.querySelector('#one-time-client-secret')");
  await wait("document.querySelector('#credential-heading ~ div li time')");
  assert(await evaluate("[...document.querySelectorAll('#credential-heading ~ div li time')].every(e=>e.textContent==='Oct 5, 2026 · 07:04 UTC' && e.title==='2026-10-05T07:04:00.000Z')"),'Credential creation metadata must display exact UTC times');

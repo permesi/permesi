@@ -8,6 +8,7 @@ mod clients;
 pub(crate) mod common;
 mod credentials;
 mod detail;
+mod reauth;
 mod scopes;
 
 pub(crate) use clients::ClientsPage;

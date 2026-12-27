@@ -5,6 +5,7 @@
 //! mutations, resolve active project/environment/application, then call the OAuth
 //! service with that trusted context. Inaccessible resources return 404. Global
 //! Principal capabilities never bypass org membership or become delegated scopes.
+//! Replacing redirects and issuing or rotating secrets also need a recent sign-in.
 //! Registration DTOs exclude credentials/grants. Separate credential issuance reveals
 //! freshly generated plaintext once; reads return metadata only.
 
@@ -17,11 +18,12 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use service_utils::api_error::ApiError;
 use sqlx::PgPool;
 
 use super::storage::{resolve_environment, resolve_org_context, resolve_project};
 use crate::{
-    api::handlers::auth::principal::require_auth,
+    api::handlers::{auth::principal::require_auth, me::recent_auth_ok},
     oauth::service::{ApplicationContext, Error},
 };
 use types::ApplicationPath;
@@ -59,6 +61,40 @@ async fn resolve_application(
     path: &ApplicationPath,
     write: bool,
 ) -> Result<ApplicationContext, StatusCode> {
+    resolve_session(pool, headers, path, write)
+        .await
+        .map(|(context, _)| context)
+}
+
+/// Resolves the application for a change that decides who receives login codes or holds the
+/// client's credentials: the caller must also have signed in recently, so a stolen or unattended
+/// session is not enough. Only an authorized manager learns that the sign-in is too old.
+async fn resolve_sensitive_change(
+    pool: &PgPool,
+    headers: &HeaderMap,
+    path: &ApplicationPath,
+) -> Result<ApplicationContext, Response> {
+    let (context, recent) = resolve_session(pool, headers, path, true)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    if !recent {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "reauthentication_required",
+            "Recent authentication required. Verify your password before changing this client.",
+        )
+        .into_response());
+    }
+    Ok(context)
+}
+
+/// As `resolve_application`, and tells whether the session's sign-in is recent.
+async fn resolve_session(
+    pool: &PgPool,
+    headers: &HeaderMap,
+    path: &ApplicationPath,
+    write: bool,
+) -> Result<(ApplicationContext, bool), StatusCode> {
     let principal = require_auth(headers, pool).await?;
     let org = resolve_org_context(pool, principal.user_id, &path.org_slug)
         .await
@@ -84,9 +120,9 @@ async fn resolve_application(
     .await
     .map_err(|error| persistence_status(&error))?
     .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(ApplicationContext::resolved(
-        application_id,
-        principal.user_id,
+    Ok((
+        ApplicationContext::resolved(application_id, principal.user_id),
+        recent_auth_ok(&principal),
     ))
 }
 

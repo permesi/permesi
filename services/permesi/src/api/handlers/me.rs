@@ -859,7 +859,7 @@ fn is_bcp47_variant(subtag: &str) -> bool {
 
 /// Requires the existing recent-authentication window for high-risk session operations.
 /// Uses server-stored authentication time, falling back to session creation for legacy sessions.
-pub(super) fn recent_auth_ok(principal: &super::auth::principal::Principal) -> bool {
+pub(crate) fn recent_auth_ok(principal: &super::auth::principal::Principal) -> bool {
     let now = unix_now();
     let auth_time = principal
         .session_auth_time_unix

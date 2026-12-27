@@ -8,6 +8,7 @@ use super::common::{
     CARD, DESTRUCTIVE, FormError, INPUT, LABEL, LINK, Loading, OAuthNav, ResourceParams, SECONDARY,
     application_context, error_message,
 };
+use super::reauth::{ReauthenticateDialog, needs_reauthentication};
 use crate::{
     app_lib::AppError,
     components::{
@@ -209,6 +210,7 @@ fn RedirectEditor(
     let candidate = RwSignal::new(String::new());
     let error = RwSignal::new(String::new());
     let message = RwSignal::new(String::new());
+    let reauth = RwSignal::new(false);
     let diff = Memo::new(move |_| diff_draft_list(&saved.get(), &values.get()));
     let dirty = Signal::derive(move || diff.get().1.has_changes());
     Effect::new(move |_| dirty_out.set(dirty.get()));
@@ -227,6 +229,7 @@ fn RedirectEditor(
                     error.set(String::new());
                     message.set("Redirect URIs saved.".to_owned());
                 }
+                Err(err) if needs_reauthentication(&err) => reauth.set(true),
                 Err(err) => error.set(error_message(&err)),
             }
         }
@@ -304,6 +307,9 @@ fn RedirectEditor(
             }}</div>
             <Button disabled=Signal::derive(move || save.pending().get() || redirect_selection_matches(&values.get(), &saved.get())) on_click=move |_| { error.set(String::new()); message.set(String::new()); save.dispatch(values.get_untracked()); }>{move || if save.pending().get() { "Saving…" } else { "Save Redirect URIs" }}</Button>
         </div>
+        <ReauthenticateDialog id="redirect-reauth" error_id="redirect-reauth-error" open=reauth verified=move |()| {
+            message.set("Password verified. Save the redirect URIs again.".to_owned());
+        } />
     </section> }
 }
 

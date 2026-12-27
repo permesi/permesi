@@ -6,7 +6,7 @@
 //! persistence/cryptographic failures disclose no secret, PHC or submitted values.
 
 use super::{
-    resolve_application,
+    resolve_application, resolve_sensitive_change,
     types::{
         ClientPath, CreateSecretRequest, IssuedSecretResponse, RotateSecretRequest, SecretPath,
         SecretResponse,
@@ -70,8 +70,16 @@ async fn context(
     path: &ClientPath,
     auth: &AuthState,
     action: Option<RateLimitAction>,
-) -> Result<ApplicationContext, StatusCode> {
-    let context = resolve_application(pool, headers, &path.application, action.is_some()).await?;
+) -> Result<ApplicationContext, Response> {
+    // Revocation only takes access away and is urgent when a secret leaked, so it does not wait
+    // for a password.
+    let context = if matches!(action, Some(RateLimitAction::ClientCredentials)) {
+        resolve_sensitive_change(pool, headers, &path.application).await?
+    } else {
+        resolve_application(pool, headers, &path.application, action.is_some())
+            .await
+            .map_err(IntoResponse::into_response)?
+    };
     if let Some(action) = action {
         if let Some(origin) = headers.get(header::ORIGIN) {
             let valid = origin.to_str().is_ok_and(|origin| {
@@ -84,13 +92,13 @@ async fn context(
                     })
             });
             if !valid {
-                return Err(StatusCode::FORBIDDEN);
+                return Err(StatusCode::FORBIDDEN.into_response());
             }
         } else if headers
             .get("sec-fetch-site")
             .is_some_and(|site| site != "same-origin")
         {
-            return Err(StatusCode::FORBIDDEN);
+            return Err(StatusCode::FORBIDDEN.into_response());
         }
         // Bogus or foreign client IDs must not create shared quota records.
         crate::oauth::service::get_client(pool, &context, path.client_id)
@@ -98,7 +106,8 @@ async fn context(
             .map_err(|error| match error {
                 crate::oauth::service::Error::NotFound => StatusCode::NOT_FOUND,
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
-            })?;
+            })
+            .map_err(IntoResponse::into_response)?;
         if let Some(status) = auth
             .rate_limiter()
             .check_email(
@@ -111,7 +120,7 @@ async fn context(
             .await
             .denial_status()
         {
-            return Err(status);
+            return Err(status.into_response());
         }
     }
     Ok(context)
@@ -138,7 +147,7 @@ pub(crate) async fn list_secrets(
 ) -> Response {
     let context = match context(&pool, &headers, &path, &auth, None).await {
         Ok(context) => context,
-        Err(status) => return secured(status.into_response()),
+        Err(refused) => return secured(refused),
     };
     match oauth
         .credentials
@@ -167,7 +176,7 @@ pub(crate) async fn list_secrets(
         ("app_id" = String, Path, description = "Application UUID"),
         ("client_id" = String, Path, description = "Public client UUID")
     ),
-    responses((status = 201, description = "Credential operation succeeded.", body = IssuedSecretResponse), (status = 400, description = "Client cannot receive credentials."), (status = 401, description = "Full session required."), (status = 404, description = "Resource inaccessible."), (status = 500, description = "Persistence failure."), (status = 503, description = "Service capacity or database deadline exhausted."), (status = 403, description = "Untrusted browser origin."), (status = 429, description = "Shared mutation budget exhausted."), (status = 409, description = "Stale current credential or overlap active."), (status = 415, description = "JSON content type required."), (status = 422, description = "Invalid JSON payload.")), tag = "oauth-clients"
+    responses((status = 201, description = "Credential operation succeeded.", body = IssuedSecretResponse), (status = 400, description = "Client cannot receive credentials."), (status = 401, description = "Full session required, or `reauthentication_required`: the sign-in is too old."), (status = 404, description = "Resource inaccessible."), (status = 500, description = "Persistence failure."), (status = 503, description = "Service capacity or database deadline exhausted."), (status = 403, description = "Untrusted browser origin."), (status = 429, description = "Shared mutation budget exhausted."), (status = 409, description = "Stale current credential or overlap active."), (status = 415, description = "JSON content type required."), (status = 422, description = "Invalid JSON payload.")), tag = "oauth-clients"
 )]
 /// Issues initial plaintext once for an owner/admin; an existing current credential conflicts.
 pub(crate) async fn create_secret(
@@ -193,7 +202,7 @@ pub(crate) async fn create_secret(
     .await
     {
         Ok(context) => context,
-        Err(status) => return secured(status.into_response()),
+        Err(refused) => return secured(refused),
     };
     match oauth
         .credentials
@@ -217,7 +226,7 @@ pub(crate) async fn create_secret(
         ("app_id" = String, Path, description = "Application UUID"),
         ("client_id" = String, Path, description = "Public client UUID")
     ),
-    responses((status = 201, description = "Credential operation succeeded.", body = IssuedSecretResponse), (status = 400, description = "Client cannot receive credentials."), (status = 401, description = "Full session required."), (status = 404, description = "Resource inaccessible."), (status = 500, description = "Persistence failure."), (status = 503, description = "Service capacity or database deadline exhausted."), (status = 403, description = "Untrusted browser origin."), (status = 429, description = "Shared mutation budget exhausted."), (status = 409, description = "Stale current credential or overlap active."), (status = 415, description = "JSON content type required."), (status = 422, description = "Invalid JSON payload.")), tag = "oauth-clients"
+    responses((status = 201, description = "Credential operation succeeded.", body = IssuedSecretResponse), (status = 400, description = "Client cannot receive credentials."), (status = 401, description = "Full session required, or `reauthentication_required`: the sign-in is too old."), (status = 404, description = "Resource inaccessible."), (status = 500, description = "Persistence failure."), (status = 503, description = "Service capacity or database deadline exhausted."), (status = 403, description = "Untrusted browser origin."), (status = 429, description = "Shared mutation budget exhausted."), (status = 409, description = "Stale current credential or overlap active."), (status = 415, description = "JSON content type required."), (status = 422, description = "Invalid JSON payload.")), tag = "oauth-clients"
 )]
 /// Atomically retires the expected credential and reveals one replacement to an owner/admin.
 pub(crate) async fn rotate_secret(
@@ -242,7 +251,7 @@ pub(crate) async fn rotate_secret(
     .await
     {
         Ok(context) => context,
-        Err(status) => return secured(status.into_response()),
+        Err(refused) => return secured(refused),
     };
     match oauth
         .credentials
@@ -291,7 +300,7 @@ pub(crate) async fn revoke_secret(
     .await
     {
         Ok(context) => context,
-        Err(status) => return secured(status.into_response()),
+        Err(refused) => return secured(refused),
     };
     match oauth
         .credentials
