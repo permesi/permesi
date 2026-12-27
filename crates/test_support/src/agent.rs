@@ -272,6 +272,11 @@ impl LeaseFixture {
             status.code() == Some(1) && stops.iter().any(|reason| stopped.contains(reason)),
             "unexpected stop with {status}: {stopped}"
         );
+        ensure!(
+            stopped.contains("openbao_agent_token_replaced")
+                == stopped.starts_with("service stopped for a planned restart: "),
+            "only the planned restart may be reported as one: {stopped}"
+        );
 
         let next = self.start_service().await?;
         ensure!(next.user != running.user, "the restart kept the old lease");

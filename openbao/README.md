@@ -346,7 +346,8 @@ before the token that owns their lease expires:
    compares the token's issue and creation times, which renewals do not change.
 3. After the Agent logged in again or restarted, the service picks a random moment within
    the first 80% of the time the old token has left, less one minute for the drain. It
-   then stops with `openbao_agent_token_replaced`. The supervisor's next start gets a
+   then stops with `openbao_agent_token_replaced`, logged as `INFO` because it is planned.
+   The exit code is still 1, so that every supervisor restarts it. The next start gets a
    lease that belongs to the new token.
 4. If the token comes within one minute of its expiry (a fifth of the TTL for TTLs under
    five minutes) and no new one appeared, the service stops with

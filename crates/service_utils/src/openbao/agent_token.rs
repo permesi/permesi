@@ -221,7 +221,7 @@ pub(super) async fn watch(
                     restart_by.saturating_duration_since(Instant::now()),
                     rng.random_range(0..=SPREAD_PERCENT),
                 );
-                warn!(
+                info!(
                     shutdown_in_seconds = wait.as_secs(),
                     "OpenBao Agent uses a new token; restarting before the old one ends the database lease"
                 );

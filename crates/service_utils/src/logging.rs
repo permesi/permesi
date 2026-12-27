@@ -9,6 +9,7 @@
 //! its own filters, and the binary passes a failed run to [`exit_code`]. The format changes
 //! how an event is written, never which events or fields are logged.
 
+use crate::openbao::renew::ShutdownSignal;
 use std::{
     io::{self, Write as _},
     process::ExitCode,
@@ -93,6 +94,9 @@ where
 /// filter drops everything else, and when starting the subscriber is what failed.
 /// Otherwise the error is returned, and Rust prints it with its causes as before.
 ///
+/// A planned restart is reported as information in both formats. It still exits with a
+/// failure code, because some supervisors only restart a service that failed.
+///
 /// # Errors
 /// Returns the run's own error when JSON logging is not in use or cannot be written.
 pub fn exit_code(result: anyhow::Result<()>) -> anyhow::Result<ExitCode> {
@@ -104,22 +108,42 @@ pub fn exit_code(result: anyhow::Result<()>) -> anyhow::Result<ExitCode> {
                 Err(_) => Err(err),
             }
         }
+        Err(err) if is_planned_restart(&err) => {
+            match writeln!(io::stderr(), "{PLANNED_RESTART}: {err:#}") {
+                Ok(()) => Ok(ExitCode::FAILURE),
+                Err(_) => Err(err),
+            }
+        }
         Err(err) => Err(err),
     }
 }
 
-/// The failure in the shape of every other JSON event.
+const PLANNED_RESTART: &str = "service stopped for a planned restart";
+
+fn is_planned_restart(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<ShutdownSignal>()
+        .is_some_and(|signal| signal.is_planned_restart())
+}
+
+/// The end of the run in the shape of every other JSON event.
 fn final_event(err: &anyhow::Error) -> serde_json::Value {
     let mut timestamp = String::new();
     let _ = SystemTime.format_time(&mut Writer::new(&mut timestamp));
-    serde_json::json!({
-        "timestamp": timestamp,
-        "level": "ERROR",
-        "fields": {
-            "message": "service stopped with an error",
-            "error": format!("{err:#}"),
-        },
-    })
+    let (level, fields) = if is_planned_restart(err) {
+        (
+            "INFO",
+            serde_json::json!({"message": PLANNED_RESTART, "reason": format!("{err:#}")}),
+        )
+    } else {
+        (
+            "ERROR",
+            serde_json::json!({
+                "message": "service stopped with an error",
+                "error": format!("{err:#}"),
+            }),
+        )
+    };
+    serde_json::json!({"timestamp": timestamp, "level": level, "fields": fields})
 }
 
 #[cfg(test)]
@@ -171,6 +195,37 @@ mod tests {
             error = "first\nsecond",
             "work \u{1b}[31mfailed\nbadly"
         );
+    }
+
+    #[test]
+    fn only_a_planned_restart_is_not_logged_as_an_error() {
+        let last = |signal: ShutdownSignal| {
+            final_event(&anyhow::Error::from(signal).context("API server stopped"))
+        };
+        let planned = last(ShutdownSignal::AgentTokenReplaced(None));
+        let text = |event: &serde_json::Value, pointer: &str| {
+            event
+                .pointer(pointer)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        assert_eq!(text(&planned, "/level").as_deref(), Some("INFO"));
+        assert_eq!(text(&planned, "/fields/error"), None, "{planned}");
+        assert_eq!(
+            text(&planned, "/fields/reason").as_deref(),
+            Some("API server stopped: Shutdown requested: openbao_agent_token_replaced")
+        );
+        for failure in [
+            ShutdownSignal::TokenRenewalFailed(None),
+            ShutdownSignal::DbLeaseRenewalFailed(None),
+            ShutdownSignal::TokenExhausted(None),
+            ShutdownSignal::DbLeaseExhausted(None),
+            ShutdownSignal::DatabaseHealthcheckFailed,
+        ] {
+            let event = last(failure);
+            assert_eq!(text(&event, "/level").as_deref(), Some("ERROR"));
+            assert!(text(&event, "/fields/error").is_some(), "{event}");
+        }
     }
 
     #[test]

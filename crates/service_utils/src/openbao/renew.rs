@@ -102,7 +102,25 @@ impl ShutdownSignal {
             ShutdownSignal::DatabaseHealthcheckFailed => "database_healthcheck_failed",
         }
     }
+
+    /// Whether this stop belongs to normal operation and is no failure to alert on.
+    ///
+    /// Only the restart after the Agent logged in again counts. A token or lease that
+    /// runs out can also mean that the Agent or OpenBao is down.
+    #[must_use]
+    pub const fn is_planned_restart(self) -> bool {
+        matches!(self, Self::AgentTokenReplaced(..))
+    }
 }
+
+impl std::fmt::Display for ShutdownSignal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Shutdown requested: {}", self.as_str())
+    }
+}
+
+/// A run ended by a signal returns it as its error, so the exit code can tell why.
+impl std::error::Error for ShutdownSignal {}
 
 /// Spawn background tasks to keep OpenBao and database leases renewed.
 ///

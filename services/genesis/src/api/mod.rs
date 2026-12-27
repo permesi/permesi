@@ -13,7 +13,7 @@ use crate::{
     cli::globals::GlobalArgs,
     openbao, tls,
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use axum::{
     Router,
     http::Method,
@@ -257,7 +257,7 @@ async fn serve_socket(
     }
     served?;
     if let Some(signal) = shutdown_reason.lock().await.take() {
-        return Err(anyhow!("Shutdown requested: {}", signal.as_str()));
+        return Err(signal.into());
     }
     Ok(())
 }
@@ -329,7 +329,7 @@ async fn serve_tls(
     .await?;
 
     if let Some(signal) = shutdown_reason.lock().await.take() {
-        return Err(anyhow!("Shutdown requested: {}", signal.as_str()));
+        return Err(signal.into());
     }
 
     Ok(())
