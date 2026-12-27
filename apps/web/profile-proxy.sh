@@ -41,12 +41,11 @@ echo "$ca" | grep -Eq '^/[A-Za-z0-9._/-]+$' || fail "PERMESI_WEB_API_CA_FILE mus
 [ -r "$ca" ] || fail "cannot read $ca"
 
 trusted=""
-case ",$(echo "${PERMESI_WEB_TRUSTED_PROXIES:-,}" | tr -d ' ')," in
-  ,,,) [ -z "${PERMESI_WEB_TRUSTED_PROXIES:-}" ] || fail "PERMESI_WEB_TRUSTED_PROXIES must list CIDRs" ;;
-  *,,*) fail "PERMESI_WEB_TRUSTED_PROXIES has an empty entry" ;;
-esac
-for cidr in $(echo "${PERMESI_WEB_TRUSTED_PROXIES:-}" | tr ',' ' '); do
-  echo "$cidr" | grep -Eq '^[0-9A-Fa-f.:]+/[0-9]{1,3}$' || fail "PERMESI_WEB_TRUSTED_PROXIES must list CIDRs"
+proxies="${PERMESI_WEB_TRUSTED_PROXIES:-}"
+cidr='[0-9A-Fa-f.:]+/[0-9]{1,3}'
+[ -z "$proxies" ] || echo "$proxies" | grep -Eq "^$cidr( *, *$cidr)*\$" ||
+  fail "PERMESI_WEB_TRUSTED_PROXIES must list CIDRs, separated by commas"
+for cidr in $(echo "$proxies" | tr ',' ' '); do
   # Trusting everybody would let every visitor choose their address.
   case "$cidr" in */0 | */00 | */000) fail "PERMESI_WEB_TRUSTED_PROXIES must not cover every address" ;; esac
   trusted="$trusted    set_real_ip_from $cidr;$newline"
@@ -100,6 +99,7 @@ $trusted    real_ip_header X-Real-IP;
     add_header Content-Security-Policy "default-src 'none'; sandbox; frame-ancestors 'none'" always;
     add_header X-Frame-Options "DENY" always;
     add_header Referrer-Policy "no-referrer" always;
+    add_header Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()" always;
 }
 EOF
 echo "$0: public profile files come from https://$authority"

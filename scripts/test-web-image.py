@@ -128,7 +128,8 @@ def check_application(source, target, paths):
 def check_security_headers(headers):
     """Forwarded answers and the proxy's own errors carry each security header once."""
     for name, value in (("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"), ("Referrer-Policy", "no-referrer"),
-                        ("Content-Security-Policy", "default-src 'none'; sandbox; frame-ancestors 'none'")):
+                        ("Content-Security-Policy", "default-src 'none'; sandbox; frame-ancestors 'none'"),
+                        ("Permissions-Policy", "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()")):
         assert values(headers, name) == [value], headers
 
 
@@ -183,6 +184,8 @@ def check_refused_settings(image):
         url | {"PERMESI_WEB_TRUSTED_PROXIES": "0.0.0.0/0"},
         url | {"PERMESI_WEB_TRUSTED_PROXIES": ", ,"},
         url | {"PERMESI_WEB_TRUSTED_PROXIES": " "},
+        url | {"PERMESI_WEB_TRUSTED_PROXIES": "10.0.0.0/8,\t"},
+        url | {"PERMESI_WEB_TRUSTED_PROXIES": "10.0.0.0/8 fd00::/8"},
         url | {"PERMESI_WEB_TRUSTED_PROXIES": "10.0.0.0/8,,fd00::/8"},
         url | {"PERMESI_WEB_TRUSTED_PROXIES": "10.0.0.0/99"},
     ):
@@ -211,7 +214,7 @@ def main():
             for name in ("proxy", "visitor"):
                 start(name, base, *mount)
             start("plain", image)
-            start("web", image, *mount, *settings, "-e", f"PERMESI_WEB_TRUSTED_PROXIES={address('proxy')}/32,fd00::/8")
+            start("web", image, *mount, *settings, "-e", f"PERMESI_WEB_TRUSTED_PROXIES={address('proxy')}/32, fd00::/8")
             for name in ("plain", "web"):
                 ready(name)
 
