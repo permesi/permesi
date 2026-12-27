@@ -156,7 +156,16 @@ async fn upgrade_from_the_previous_release_matches_a_fresh_install_and_serves() 
     }
 
     let after: String = sqlx::query_scalar(CONTENT).fetch_one(&mut admin).await?;
-    assert_eq!(after, before, "the upgrade changed stored data");
+    // A table the upgrade adds has no line before it, and must start empty.
+    let kept = after
+        .lines()
+        .filter(|line| !line.ends_with(" -") || before.lines().any(|old| old == *line))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kept,
+        before.lines().collect::<Vec<_>>(),
+        "the upgrade changed stored data"
+    );
     let mut fresh_admin = PgConnection::connect(&fresh.admin_dsn_for_db("permesi")).await?;
     let upgraded: Vec<String> = sqlx::query_scalar(DEFINITIONS)
         .fetch_all(&mut admin)

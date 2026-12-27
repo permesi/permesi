@@ -88,7 +88,7 @@ so configure that before opening registration.
 
 These controls constrain request volume, not the number of distinct people, and do
 not guarantee availability against distributed automation. The optional
-[human check](#human-check) makes automation more expensive. Signup analytics remain a separate
+[human check](human-check.md) makes automation more expensive. Signup analytics remain a separate
 roadmap item.
 
 An account whose address was never confirmed is deleted 30 days after signup, once its last
@@ -112,7 +112,7 @@ Then act in this order, on every replica:
 1. If the addresses share a mail service, refuse it with `--signup-refused-domain`.
 2. If they come from few networks, find them under Network Limits in the console, block those at the
    proxy and lower `--signup-mails-per-network-day`.
-3. If they come from many networks, set the [human check](#human-check) to Always in the console.
+3. If they come from many networks, set the [human check](human-check.md) to Always in the console.
 4. If that is not enough and they use many domains, set `--signup-mode closed` until the wave
    ends. Existing accounts keep working, and queued confirmation mail is cancelled. Permesi never
    closes registration by itself, because an attacker could then trigger that on purpose.
@@ -121,60 +121,9 @@ No limit here stops somebody who controls many networks and many real mailboxes.
 
 ### Human check
 
-Permesi can ask visitors to pass [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/)
-before they sign up, resend a verification link or request a password reset. Signing in never needs
-it, so an outage of the provider locks nobody out of an account. It is off until an operator
-configures it: without a site key nobody is asked, and neither the server nor the browser contacts
-Cloudflare.
-
-An operator chooses in the console, under Admin Overview, when visitors are asked. The choice reaches
-every replica within about five seconds.
-
-- **Off**: nobody is asked.
-- **Automatic**, the default once configured: only a client network that already sent more than
-  `--turnstile-automatic-after` (`PERMESI_TURNSTILE_AUTOMATIC_AFTER`, default 6) of these requests in
-  the current rate-limit window is asked. A signup counts as two. What others do never makes a
-  network be asked.
-- **Always**: everybody is asked. Use it while fake signups come from many networks.
-
-To set it up:
-
-1. Create a widget in Cloudflare and add the hostname of the web console to it.
-2. Store its secret key in the KV v2 record `turnstile`, field `secret_key`, on the mount of
-   `--openbao-kv-mount`. Pass it on standard input so that it stays out of the process list and
-   shell history. This asks for it without showing it:
-
-   ```bash
-   (read -rs key && printf '%s' "$key" | jq -Rs '{secret_key: .}' \
-     | bao kv put -mount=secret/permesi turnstile - >/dev/null)
-   ```
-
-   The OpenTofu module lets the service read this record; apply it first on an older deployment.
-3. Allow the API servers to open HTTPS connections to `challenges.cloudflare.com`.
-4. If a proxy or host adds its own `Content-Security-Policy`, allow
-   `https://challenges.cloudflare.com` in `script-src` and `frame-src`. The policy in the web build
-   already does.
-5. Set the public site key on every replica with `--turnstile-site-key`
-   (`PERMESI_TURNSTILE_SITE_KEY`) and restart them. The console reads it from
-   `GET /v1/auth/settings`, so the web build needs no setting. Deploy the matching web build first:
-   an older one cannot show the check.
-
-The server reads the secret at startup and refuses to start without it. It verifies each token with
-Cloudflare itself and accepts it only when it was issued for the same form and on a host of
-`--frontend-base-url` or another allowed web origin. Permesi does not send the visitor's address to
-Cloudflare, but a visitor who is asked loads the widget from there, so mention it in your privacy
-notice. A token works once. For signup the server hands out a ticket for that address, valid for ten
-minutes, and refuses to finish a signup without it.
-
-A missing token answers 403 `challenge_required`, a refused one 403 `challenge_failed`, and 503
-`challenge_unavailable` means that Cloudflare gave no usable answer within
-`--turnstile-timeout-seconds` (`PERMESI_TURNSTILE_TIMEOUT_SECONDS`, default 5). These answers are
-decided before the account is looked up. While Cloudflare is down, a visitor who must be asked cannot
-continue; switch to Off to let everybody through.
-
-Cloudflare's [test keys](https://developers.cloudflare.com/turnstile/troubleshooting/testing/) show
-the widget but are refused on purpose, because their answers name no form and a foreign host. For
-local development, add `localhost` to a separate widget with its own keys.
+Permesi can ask visitors to pass Cloudflare Turnstile before they sign up, resend a verification link
+or request a password reset. It is off until you give the deployment your own keys, and signing in
+never needs it. [Human check](human-check.md) explains how to turn it on and what it does.
 
 ## Signup binding
 

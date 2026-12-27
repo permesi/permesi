@@ -400,6 +400,15 @@ Maintenance:
 - `--opaque-server-id` / `PERMESI_OPAQUE_SERVER_ID` (default `auth.permesi.dev`; bound into every password registration, so changing it on a live deployment invalidates existing passwords)
 - `--opaque-login-ttl-seconds` / `PERMESI_OPAQUE_LOGIN_TTL_SECONDS`
 
+### Human check flags
+
+Off unless you set your own Cloudflare Turnstile site key and store its secret key in OpenBao; see
+[human check](../../docs/human-check.md).
+
+- `--turnstile-site-key` / `PERMESI_TURNSTILE_SITE_KEY`
+- `--turnstile-automatic-after` / `PERMESI_TURNSTILE_AUTOMATIC_AFTER` (default `6`)
+- `--turnstile-timeout-seconds` / `PERMESI_TURNSTILE_TIMEOUT_SECONDS` (default `5`)
+
 ### MFA config flags
 
 - `--mfa-required` / `PERMESI_MFA_REQUIRED` (`true` or `false`, default `false`; `true` requires MFA bootstrap for new sessions, and any other value fails startup)

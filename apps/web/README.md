@@ -389,7 +389,7 @@ read the same headers from `public/_headers`; change both together.
 Release builds also carry a `Content-Security-Policy` in the page, written by the `csp.mjs` Trunk hook. It allows
 scripts only from the same host, the one inline script that starts the application, named by its hash, and
 `https://challenges.cloudflare.com`, which is also the only host that may be framed. The console loads that script only
-when the server asks for the optional [human check](../../docs/registration-security.md#human-check). Analytics or
+when the server asks for the optional [human check](../../docs/human-check.md). Analytics or
 other scripts that a host injects into the page are therefore blocked.
 
 ## Admission token configuration
