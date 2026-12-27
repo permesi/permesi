@@ -96,8 +96,12 @@ $$;
 
 -- Parameterized partition DDL and retention belong to the maintenance owner, never runtime.
 REVOKE ALL ON FUNCTION genesis_tokens_rollover(integer,integer) FROM PUBLIC;
-DO $$ BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='genesis_runtime') THEN
-        REVOKE ALL ON FUNCTION genesis_tokens_rollover(integer,integer) FROM genesis_runtime;
+DO $$
+DECLARE
+    runtime text := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)genesis$'),'')
+        ||'genesis_runtime';
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=runtime) THEN
+        EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION genesis_tokens_rollover(integer,integer) FROM %I',runtime);
     END IF;
 END $$;

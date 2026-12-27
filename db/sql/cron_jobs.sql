@@ -5,6 +5,9 @@
 --
 --   psql "postgres://<admin>@<host>:5432/postgres" -v ON_ERROR_STOP=1 -f db/sql/cron_jobs.sql
 --
+-- `-v instance=<name>` schedules the jobs of a further instance; see instance.sql. Its
+-- names carry that prefix, also in the pg_ident.conf and pg_hba.conf lines below.
+--
 -- Requirements:
 --   - cron.database_name = 'postgres'
 --   - pg_cron installed and listed in shared_preload_libraries
@@ -36,10 +39,13 @@
 --      SELECT pg_reload_conf();
 
 \set ON_ERROR_STOP 1
+\ir instance.sql
 
 DO $$
 DECLARE
     cron_ns oid;
+    prefix text := CASE WHEN current_setting('permesi_bootstrap.instance') = '' THEN ''
+        ELSE current_setting('permesi_bootstrap.instance') || '_' END;
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_cron') THEN
         RAISE EXCEPTION 'pg_cron extension is not installed';
@@ -66,39 +72,39 @@ BEGIN
         RAISE EXCEPTION 'pg_cron schedule_in_database is unavailable; upgrade pg_cron';
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'genesis') THEN
-        RAISE EXCEPTION 'genesis database is missing';
+    IF NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = prefix || 'genesis') THEN
+        RAISE EXCEPTION '%genesis database is missing', prefix;
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'permesi') THEN
-        RAISE EXCEPTION 'permesi database is missing';
+    IF NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = prefix || 'permesi') THEN
+        RAISE EXCEPTION '%permesi database is missing', prefix;
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openbao_genesis') THEN
-        RAISE EXCEPTION 'openbao_genesis role is missing';
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openbao_' || prefix || 'genesis') THEN
+        RAISE EXCEPTION 'openbao_%genesis role is missing', prefix;
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openbao_permesi') THEN
-        RAISE EXCEPTION 'openbao_permesi role is missing';
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openbao_' || prefix || 'permesi') THEN
+        RAISE EXCEPTION 'openbao_%permesi role is missing', prefix;
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'genesis_tokens_rollover') THEN
+    IF NOT EXISTS (SELECT 1 FROM cron.job WHERE jobname = prefix || 'genesis_tokens_rollover') THEN
         PERFORM cron.schedule_in_database(
-            'genesis_tokens_rollover',
+            prefix || 'genesis_tokens_rollover',
             '5 0 * * *',
             $cron$SELECT genesis_tokens_rollover(7, 2);$cron$,
-            'genesis',
-            'openbao_genesis'
+            prefix || 'genesis',
+            'openbao_' || prefix || 'genesis'
         );
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'permesi_cleanup_expired_tokens') THEN
+    IF NOT EXISTS (SELECT 1 FROM cron.job WHERE jobname = prefix || 'permesi_cleanup_expired_tokens') THEN
         PERFORM cron.schedule_in_database(
-            'permesi_cleanup_expired_tokens',
+            prefix || 'permesi_cleanup_expired_tokens',
             '15 0 * * *',
             $cron$SELECT cleanup_expired_tokens();$cron$,
-            'permesi',
-            'openbao_permesi'
+            prefix || 'permesi',
+            'openbao_' || prefix || 'permesi'
         );
     END IF;
 END;

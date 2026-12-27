@@ -99,6 +99,7 @@ fn bootstrap_failure_location(stderr: &[u8]) -> Option<String> {
             "01_genesis.sql",
             "02_permesi.sql",
             "bootstrap_ownership.sql",
+            "instance.sql",
             "partitioning.sql",
             "verify_permesi.sql",
         ]
@@ -247,6 +248,19 @@ impl PostgresContainer {
     /// # Errors
     /// Fails like [`Self::bootstrap`].
     pub async fn bootstrap_from(&self, scripts: &str) -> Result<()> {
+        self.run_bootstrap(scripts, "").await
+    }
+
+    /// Like [`Self::bootstrap`], for the further instance `name` on the same cluster. Its
+    /// owners get the passwords of the first instance's owners.
+    ///
+    /// # Errors
+    /// Fails like [`Self::bootstrap`], and for a name the scripts refuse.
+    pub async fn bootstrap_instance(&self, name: &str) -> Result<()> {
+        self.run_bootstrap("/tmp/permesi-bootstrap", name).await
+    }
+
+    async fn run_bootstrap(&self, scripts: &str, instance: &str) -> Result<()> {
         ensure!(
             ![self.user(), self.password()]
                 .iter()
@@ -256,6 +270,7 @@ impl PostgresContainer {
         let command = ExecCommand::new(["sh", "-c", include_str!("postgres_bootstrap.sh")])
             .with_env_vars([
                 ("BOOTSTRAP_SCRIPTS", scripts),
+                ("BOOTSTRAP_INSTANCE", instance),
                 ("BOOTSTRAP_USER", self.user()),
                 ("BOOTSTRAP_PASSWORD", self.password()),
                 ("PERMESI_DB_OWNER_PASSWORD", &self.permesi_owner_password),
@@ -544,6 +559,7 @@ pub(crate) fn fixture_request(
             "bootstrap_ownership.sql",
             include_str!("../../../db/sql/bootstrap_ownership.sql"),
         ),
+        ("instance.sql", include_str!("../../../db/sql/instance.sql")),
         (
             "partitioning.sql",
             include_str!("../../../db/sql/partitioning.sql"),

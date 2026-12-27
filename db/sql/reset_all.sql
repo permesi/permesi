@@ -10,6 +10,8 @@
 --   - Terminate active connections to the `genesis` and `permesi` databases.
 --   - Drop the `genesis` and `permesi` databases.
 --   - Drop the OpenBao root roles and runtime roles.
+--
+-- Further instances (00_init.sql with `-v instance=<name>`) are not touched.
 
 \set ON_ERROR_STOP 1
 

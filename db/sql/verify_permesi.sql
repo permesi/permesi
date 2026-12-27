@@ -5,6 +5,12 @@
 BEGIN;
 SAVEPOINT verification;
 
+-- The runtime role of this database's instance; see instance.sql.
+CREATE OR REPLACE FUNCTION pg_temp.runtime_role() RETURNS name LANGUAGE sql STABLE AS $$
+    SELECT (COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)permesi$'),'')
+        ||'permesi_runtime')::name
+$$;
+
 -- Containment must survive status recovery and keep operator audit append-only at runtime.
 DO $$
 DECLARE
@@ -22,87 +28,87 @@ BEGIN
     IF EXISTS(SELECT 1 FROM users WHERE id=account AND (authorization_revision=changed_revision OR authentication_not_before='-infinity')) THEN
         RAISE EXCEPTION 'recovery must advance authority and login cutoff';
     END IF;
-    IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='permesi_runtime') AND (
-        NOT has_table_privilege('permesi_runtime','user_lifecycle_audit_log','SELECT')
-        OR NOT has_table_privilege('permesi_runtime','user_lifecycle_audit_log','INSERT')
-        OR has_table_privilege('permesi_runtime','user_lifecycle_audit_log','UPDATE')
-        OR has_table_privilege('permesi_runtime','user_lifecycle_audit_log','DELETE')
-        OR NOT has_table_privilege('permesi_runtime','user_deletion_audit_log','INSERT')
-        OR has_table_privilege('permesi_runtime','user_deletion_audit_log','UPDATE')
-        OR has_table_privilege('permesi_runtime','user_deletion_audit_log','DELETE')
-        OR NOT has_table_privilege('permesi_runtime','user_profile_audit_log','INSERT')
-        OR has_table_privilege('permesi_runtime','user_profile_audit_log','UPDATE')
-        OR has_table_privilege('permesi_runtime','user_profile_audit_log','DELETE')
-        OR NOT has_table_privilege('permesi_runtime','tenant_audit_log','INSERT')
-        OR has_table_privilege('permesi_runtime','tenant_audit_log','UPDATE')
-        OR has_table_privilege('permesi_runtime','tenant_audit_log','DELETE')
-        OR NOT has_column_privilege('permesi_runtime','platform_operators','enabled','UPDATE')
-        OR NOT has_table_privilege('permesi_runtime','network_limit_events','INSERT')
-        OR has_table_privilege('permesi_runtime','network_limit_events','UPDATE')
-        OR has_table_privilege('permesi_runtime','network_limit_events','DELETE')
-        OR NOT has_table_privilege('permesi_runtime','network_limits','SELECT,INSERT')
-        OR NOT has_table_privilege('permesi_runtime','network_limits','DELETE')
-        OR has_any_column_privilege('permesi_runtime','network_limits','UPDATE')
-        OR NOT has_column_privilege('permesi_runtime','totp_credentials','failures','UPDATE')
-        OR NOT has_column_privilege('permesi_runtime','totp_credentials','locked_until','UPDATE')
-        OR NOT has_table_privilege('permesi_runtime','user_public_keys','INSERT')
-        OR NOT has_table_privilege('permesi_runtime','user_public_keys','DELETE')
-        OR has_any_column_privilege('permesi_runtime','user_public_keys','UPDATE')
-        OR NOT has_table_privilege('permesi_runtime','public_key_audit_log','INSERT')
-        OR has_table_privilege('permesi_runtime','public_key_audit_log','DELETE')
-        OR NOT has_table_privilege('permesi_runtime','schema_revisions','SELECT')
-        OR has_table_privilege('permesi_runtime','schema_revisions','INSERT')
-        OR has_any_column_privilege('permesi_runtime','schema_revisions','UPDATE')
-        OR has_table_privilege('permesi_runtime','schema_revisions','DELETE')
-        OR NOT has_table_privilege('permesi_runtime','network_bans','SELECT')
-        OR NOT has_table_privilege('permesi_runtime','network_bans','INSERT')
-        OR NOT has_table_privilege('permesi_runtime','network_bans','DELETE')
-        OR has_any_column_privilege('permesi_runtime','network_bans','UPDATE')
-        OR has_table_privilege('permesi_runtime','network_blocks','DELETE')
-        OR has_column_privilege('permesi_runtime','network_limit_requests','note','UPDATE')
-        OR NOT has_column_privilege('permesi_runtime','platform_operators','token_revision','UPDATE')
-        OR NOT has_table_privilege('permesi_runtime','platform_operator_enable_requests','INSERT')
-        OR NOT has_table_privilege('permesi_runtime','platform_operator_enable_requests','DELETE')
-        OR NOT has_column_privilege('permesi_runtime','platform_operator_enable_requests','reason','UPDATE')
-        OR has_column_privilege('permesi_runtime','platform_operator_enable_requests','target_id','UPDATE')
-        OR NOT has_table_privilege('permesi_runtime','platform_operator_audit_log','INSERT')
-        OR has_table_privilege('permesi_runtime','platform_operator_audit_log','UPDATE')
-        OR has_table_privilege('permesi_runtime','platform_operator_audit_log','DELETE')
-        OR has_column_privilege('permesi_runtime','platform_operators','user_id','UPDATE')
-        OR NOT has_table_privilege('permesi_runtime','user_image_switch_events','SELECT')
-        OR NOT has_table_privilege('permesi_runtime','user_image_switch_events','INSERT')
-        OR has_table_privilege('permesi_runtime','user_image_switch_events','UPDATE')
-        OR has_table_privilege('permesi_runtime','user_image_switch_events','DELETE')
-        OR NOT has_function_privilege('permesi_runtime','user_images_enabled()','EXECUTE')
-        OR NOT has_table_privilege('permesi_runtime','human_check_events','SELECT')
-        OR NOT has_table_privilege('permesi_runtime','human_check_events','INSERT')
-        OR has_table_privilege('permesi_runtime','human_check_events','UPDATE')
-        OR has_table_privilege('permesi_runtime','human_check_events','DELETE')
-        OR NOT has_table_privilege('permesi_runtime','avatar_moderation_events','SELECT')
-        OR NOT has_table_privilege('permesi_runtime','avatar_moderation_events','INSERT')
-        OR has_table_privilege('permesi_runtime','avatar_moderation_events','UPDATE')
-        OR has_table_privilege('permesi_runtime','avatar_moderation_events','DELETE')
-        OR NOT has_table_privilege('permesi_runtime','username_withdrawal_events','SELECT')
-        OR NOT has_table_privilege('permesi_runtime','username_withdrawal_events','INSERT')
-        OR has_table_privilege('permesi_runtime','username_withdrawal_events','UPDATE')
-        OR has_table_privilege('permesi_runtime','username_withdrawal_events','DELETE')
-        OR NOT has_function_privilege('permesi_runtime','avatar_uploads_allowed(uuid)','EXECUTE')
-        OR NOT has_function_privilege('permesi_runtime','avatar_image_blocked(text)','EXECUTE')
-        OR NOT has_table_privilege('permesi_runtime','sign_in_activity','SELECT')
-        OR NOT has_table_privilege('permesi_runtime','sign_in_activity','INSERT')
-        OR NOT has_column_privilege('permesi_runtime','sign_in_activity','attempts','UPDATE')
-        OR NOT has_column_privilege('permesi_runtime','sign_in_activity','last_at','UPDATE')
-        OR NOT has_column_privilege('permesi_runtime','sign_in_activity','ip_address','UPDATE')
-        OR NOT has_column_privilege('permesi_runtime','sign_in_activity','country','UPDATE')
+    IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname=pg_temp.runtime_role()) AND (
+        NOT has_table_privilege(pg_temp.runtime_role(),'user_lifecycle_audit_log','SELECT')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'user_lifecycle_audit_log','INSERT')
+        OR has_table_privilege(pg_temp.runtime_role(),'user_lifecycle_audit_log','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'user_lifecycle_audit_log','DELETE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'user_deletion_audit_log','INSERT')
+        OR has_table_privilege(pg_temp.runtime_role(),'user_deletion_audit_log','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'user_deletion_audit_log','DELETE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'user_profile_audit_log','INSERT')
+        OR has_table_privilege(pg_temp.runtime_role(),'user_profile_audit_log','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'user_profile_audit_log','DELETE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'tenant_audit_log','INSERT')
+        OR has_table_privilege(pg_temp.runtime_role(),'tenant_audit_log','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'tenant_audit_log','DELETE')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'platform_operators','enabled','UPDATE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'network_limit_events','INSERT')
+        OR has_table_privilege(pg_temp.runtime_role(),'network_limit_events','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'network_limit_events','DELETE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'network_limits','SELECT,INSERT')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'network_limits','DELETE')
+        OR has_any_column_privilege(pg_temp.runtime_role(),'network_limits','UPDATE')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'totp_credentials','failures','UPDATE')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'totp_credentials','locked_until','UPDATE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'user_public_keys','INSERT')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'user_public_keys','DELETE')
+        OR has_any_column_privilege(pg_temp.runtime_role(),'user_public_keys','UPDATE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'public_key_audit_log','INSERT')
+        OR has_table_privilege(pg_temp.runtime_role(),'public_key_audit_log','DELETE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'schema_revisions','SELECT')
+        OR has_table_privilege(pg_temp.runtime_role(),'schema_revisions','INSERT')
+        OR has_any_column_privilege(pg_temp.runtime_role(),'schema_revisions','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'schema_revisions','DELETE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'network_bans','SELECT')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'network_bans','INSERT')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'network_bans','DELETE')
+        OR has_any_column_privilege(pg_temp.runtime_role(),'network_bans','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'network_blocks','DELETE')
+        OR has_column_privilege(pg_temp.runtime_role(),'network_limit_requests','note','UPDATE')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'platform_operators','token_revision','UPDATE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'platform_operator_enable_requests','INSERT')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'platform_operator_enable_requests','DELETE')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'platform_operator_enable_requests','reason','UPDATE')
+        OR has_column_privilege(pg_temp.runtime_role(),'platform_operator_enable_requests','target_id','UPDATE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'platform_operator_audit_log','INSERT')
+        OR has_table_privilege(pg_temp.runtime_role(),'platform_operator_audit_log','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'platform_operator_audit_log','DELETE')
+        OR has_column_privilege(pg_temp.runtime_role(),'platform_operators','user_id','UPDATE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'user_image_switch_events','SELECT')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'user_image_switch_events','INSERT')
+        OR has_table_privilege(pg_temp.runtime_role(),'user_image_switch_events','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'user_image_switch_events','DELETE')
+        OR NOT has_function_privilege(pg_temp.runtime_role(),'user_images_enabled()','EXECUTE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'human_check_events','SELECT')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'human_check_events','INSERT')
+        OR has_table_privilege(pg_temp.runtime_role(),'human_check_events','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'human_check_events','DELETE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'avatar_moderation_events','SELECT')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'avatar_moderation_events','INSERT')
+        OR has_table_privilege(pg_temp.runtime_role(),'avatar_moderation_events','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'avatar_moderation_events','DELETE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'username_withdrawal_events','SELECT')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'username_withdrawal_events','INSERT')
+        OR has_table_privilege(pg_temp.runtime_role(),'username_withdrawal_events','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'username_withdrawal_events','DELETE')
+        OR NOT has_function_privilege(pg_temp.runtime_role(),'avatar_uploads_allowed(uuid)','EXECUTE')
+        OR NOT has_function_privilege(pg_temp.runtime_role(),'avatar_image_blocked(text)','EXECUTE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'sign_in_activity','SELECT')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'sign_in_activity','INSERT')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'sign_in_activity','attempts','UPDATE')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'sign_in_activity','last_at','UPDATE')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'sign_in_activity','ip_address','UPDATE')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'sign_in_activity','country','UPDATE')
         OR NOT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('sign_in_activity_bucket_idx')
             AND indisvalid AND indisunique AND indnullsnotdistinct AND indpred IS NOT NULL)
         OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='sign_in_activity'::regclass
             AND tgname='protect_sign_in_activity' AND tgenabled IN ('O','A'))
-        OR has_column_privilege('permesi_runtime','sign_in_activity','user_id','UPDATE')
-        OR has_column_privilege('permesi_runtime','sign_in_activity','outcome','UPDATE')
-        OR has_table_privilege('permesi_runtime','sign_in_activity','DELETE')
-        OR NOT has_function_privilege('permesi_runtime','purge_sign_in_activity(integer,integer)','EXECUTE')
-        OR NOT has_function_privilege('permesi_runtime','record_sign_in_event(text,text,uuid[],uuid,uuid,inet,text)','EXECUTE')) THEN
+        OR has_column_privilege(pg_temp.runtime_role(),'sign_in_activity','user_id','UPDATE')
+        OR has_column_privilege(pg_temp.runtime_role(),'sign_in_activity','outcome','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'sign_in_activity','DELETE')
+        OR NOT has_function_privilege(pg_temp.runtime_role(),'purge_sign_in_activity(integer,integer)','EXECUTE')
+        OR NOT has_function_privilege(pg_temp.runtime_role(),'record_sign_in_event(text,text,uuid[],uuid,uuid,inet,text)','EXECUTE')) THEN
         RAISE EXCEPTION 'invalid runtime containment audit/operator lock privileges';
     END IF;
 END $$;
@@ -148,14 +154,14 @@ BEGIN
     IF EXISTS(SELECT 1 FROM platform_operator_elevations WHERE session_id=v_session) THEN
         RAISE EXCEPTION 'elevation must be deleted with its session';
     END IF;
-    IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='permesi_runtime') AND (
-        NOT has_table_privilege('permesi_runtime','platform_operator_elevations','SELECT')
-        OR NOT has_table_privilege('permesi_runtime','platform_operator_elevations','INSERT')
-        OR NOT has_column_privilege('permesi_runtime','platform_operator_elevations','operator_revision','UPDATE')
-        OR NOT has_column_privilege('permesi_runtime','platform_operator_elevations','expires_at','UPDATE')
-        OR NOT has_column_privilege('permesi_runtime','platform_operator_elevations','created_at','UPDATE')
-        OR has_column_privilege('permesi_runtime','platform_operator_elevations','session_id','UPDATE')
-        OR has_table_privilege('permesi_runtime','platform_operator_elevations','DELETE')) THEN
+    IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname=pg_temp.runtime_role()) AND (
+        NOT has_table_privilege(pg_temp.runtime_role(),'platform_operator_elevations','SELECT')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'platform_operator_elevations','INSERT')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'platform_operator_elevations','operator_revision','UPDATE')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'platform_operator_elevations','expires_at','UPDATE')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'platform_operator_elevations','created_at','UPDATE')
+        OR has_column_privilege(pg_temp.runtime_role(),'platform_operator_elevations','session_id','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'platform_operator_elevations','DELETE')) THEN
         RAISE EXCEPTION 'invalid runtime operator elevation privileges';
     END IF;
 END $$;
@@ -169,12 +175,12 @@ BEGIN
             AND confrelid='public.oauth_grants'::regclass AND contype='f' AND confdeltype='r')<>2 THEN
         RAISE EXCEPTION 'missing retained-history parent deletion restrictions';
     END IF;
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='permesi_runtime') THEN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname=pg_temp.runtime_role()) THEN
         IF EXISTS (SELECT 1 FROM unnest(ARRAY['organizations','projects','environments','applications','oauth_clients','oauth_grants']) relation
-                WHERE has_table_privilege('permesi_runtime',relation,'DELETE'))
+                WHERE has_table_privilege(pg_temp.runtime_role(),relation,'DELETE'))
             OR EXISTS (SELECT 1 FROM pg_catalog.pg_class c,unnest(ARRAY['TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']) privilege
                 WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p')
-                    AND has_table_privilege('permesi_runtime',c.oid,privilege)) THEN
+                    AND has_table_privilege(pg_temp.runtime_role(),c.oid,privilege)) THEN
             RAISE EXCEPTION 'runtime role retains destructive parent or maintenance privileges';
         END IF;
     END IF;
@@ -190,12 +196,12 @@ BEGIN
         AND tgfoid='public.forbid_oauth_grant_scope_rewrite()'::pg_catalog.regprocedure) THEN
         RAISE EXCEPTION 'missing immutable consent bindings';
     END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='permesi_runtime') AND (
-        NOT pg_catalog.has_column_privilege('permesi_runtime','public.oauth_grant_scopes','scope_id','UPDATE')
-        OR pg_catalog.has_column_privilege('permesi_runtime','public.oauth_grant_scopes','grant_id','UPDATE')
-        OR pg_catalog.has_column_privilege('permesi_runtime','public.oauth_grant_scopes','client_id','UPDATE')
-        OR pg_catalog.has_column_privilege('permesi_runtime','public.oauth_grant_scopes','application_id','UPDATE')
-        OR pg_catalog.has_table_privilege('permesi_runtime','public.oauth_grant_scopes','DELETE')) THEN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=pg_temp.runtime_role()) AND (
+        NOT pg_catalog.has_column_privilege(pg_temp.runtime_role(),'public.oauth_grant_scopes','scope_id','UPDATE')
+        OR pg_catalog.has_column_privilege(pg_temp.runtime_role(),'public.oauth_grant_scopes','grant_id','UPDATE')
+        OR pg_catalog.has_column_privilege(pg_temp.runtime_role(),'public.oauth_grant_scopes','client_id','UPDATE')
+        OR pg_catalog.has_column_privilege(pg_temp.runtime_role(),'public.oauth_grant_scopes','application_id','UPDATE')
+        OR pg_catalog.has_table_privilege(pg_temp.runtime_role(),'public.oauth_grant_scopes','DELETE')) THEN
         RAISE EXCEPTION 'invalid runtime consent-lock privileges';
     END IF;
 END $$;
@@ -206,26 +212,26 @@ BEGIN
     IF to_regclass('oauth_refresh_tokens_active_idx') IS NULL OR to_regclass('oauth_refresh_tokens_root_idx') IS NULL THEN
         RAISE EXCEPTION 'missing refresh lineage uniqueness';
     END IF;
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='permesi_runtime') THEN
-        IF has_table_privilege('permesi_runtime','oauth_refresh_families','UPDATE')
-            OR has_table_privilege('permesi_runtime','oauth_refresh_families','DELETE')
-            OR has_table_privilege('permesi_runtime','oauth_refresh_families','TRUNCATE')
-            OR has_table_privilege('permesi_runtime','oauth_refresh_families','REFERENCES')
-            OR has_table_privilege('permesi_runtime','oauth_refresh_families','TRIGGER')
-            OR has_table_privilege('permesi_runtime','oauth_refresh_families','MAINTAIN')
-            OR has_table_privilege('permesi_runtime','oauth_refresh_tokens','UPDATE')
-            OR has_table_privilege('permesi_runtime','oauth_refresh_tokens','DELETE')
-            OR has_table_privilege('permesi_runtime','oauth_refresh_tokens','TRUNCATE')
-            OR has_table_privilege('permesi_runtime','oauth_refresh_tokens','REFERENCES')
-            OR has_table_privilege('permesi_runtime','oauth_refresh_tokens','TRIGGER')
-            OR has_table_privilege('permesi_runtime','oauth_refresh_tokens','MAINTAIN')
-            OR NOT has_table_privilege('permesi_runtime','oauth_refresh_families','SELECT')
-            OR NOT has_table_privilege('permesi_runtime','oauth_refresh_families','INSERT')
-            OR NOT has_table_privilege('permesi_runtime','oauth_refresh_tokens','SELECT')
-            OR NOT has_table_privilege('permesi_runtime','oauth_refresh_tokens','INSERT')
-            OR NOT has_column_privilege('permesi_runtime','oauth_refresh_families','revoked_at','UPDATE')
-            OR NOT has_column_privilege('permesi_runtime','oauth_refresh_families','revocation_reason','UPDATE')
-            OR NOT has_column_privilege('permesi_runtime','oauth_refresh_tokens','consumed_at','UPDATE') THEN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname=pg_temp.runtime_role()) THEN
+        IF has_table_privilege(pg_temp.runtime_role(),'oauth_refresh_families','UPDATE')
+            OR has_table_privilege(pg_temp.runtime_role(),'oauth_refresh_families','DELETE')
+            OR has_table_privilege(pg_temp.runtime_role(),'oauth_refresh_families','TRUNCATE')
+            OR has_table_privilege(pg_temp.runtime_role(),'oauth_refresh_families','REFERENCES')
+            OR has_table_privilege(pg_temp.runtime_role(),'oauth_refresh_families','TRIGGER')
+            OR has_table_privilege(pg_temp.runtime_role(),'oauth_refresh_families','MAINTAIN')
+            OR has_table_privilege(pg_temp.runtime_role(),'oauth_refresh_tokens','UPDATE')
+            OR has_table_privilege(pg_temp.runtime_role(),'oauth_refresh_tokens','DELETE')
+            OR has_table_privilege(pg_temp.runtime_role(),'oauth_refresh_tokens','TRUNCATE')
+            OR has_table_privilege(pg_temp.runtime_role(),'oauth_refresh_tokens','REFERENCES')
+            OR has_table_privilege(pg_temp.runtime_role(),'oauth_refresh_tokens','TRIGGER')
+            OR has_table_privilege(pg_temp.runtime_role(),'oauth_refresh_tokens','MAINTAIN')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'oauth_refresh_families','SELECT')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'oauth_refresh_families','INSERT')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'oauth_refresh_tokens','SELECT')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'oauth_refresh_tokens','INSERT')
+            OR NOT has_column_privilege(pg_temp.runtime_role(),'oauth_refresh_families','revoked_at','UPDATE')
+            OR NOT has_column_privilege(pg_temp.runtime_role(),'oauth_refresh_families','revocation_reason','UPDATE')
+            OR NOT has_column_privilege(pg_temp.runtime_role(),'oauth_refresh_tokens','consumed_at','UPDATE') THEN
             RAISE EXCEPTION 'invalid runtime refresh privileges';
         END IF;
     END IF;
@@ -288,28 +294,28 @@ BEGIN
             RAISE EXCEPTION 'missing credential protection: %',protection;
         END IF;
     END LOOP;
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='permesi_runtime') THEN
-        IF NOT has_table_privilege('permesi_runtime','opaque_exchanges','SELECT')
-            OR NOT has_table_privilege('permesi_runtime','opaque_exchanges','INSERT')
-            OR NOT has_table_privilege('permesi_runtime','opaque_exchanges','DELETE')
-            OR has_table_privilege('permesi_runtime','opaque_exchanges','UPDATE')
-            OR has_table_privilege('permesi_runtime','opaque_exchanges','TRUNCATE')
-            OR has_table_privilege('permesi_runtime','opaque_exchanges','REFERENCES')
-            OR has_table_privilege('permesi_runtime','opaque_exchanges','TRIGGER')
-            OR has_table_privilege('permesi_runtime','opaque_exchanges','MAINTAIN') THEN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname=pg_temp.runtime_role()) THEN
+        IF NOT has_table_privilege(pg_temp.runtime_role(),'opaque_exchanges','SELECT')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'opaque_exchanges','INSERT')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'opaque_exchanges','DELETE')
+            OR has_table_privilege(pg_temp.runtime_role(),'opaque_exchanges','UPDATE')
+            OR has_table_privilege(pg_temp.runtime_role(),'opaque_exchanges','TRUNCATE')
+            OR has_table_privilege(pg_temp.runtime_role(),'opaque_exchanges','REFERENCES')
+            OR has_table_privilege(pg_temp.runtime_role(),'opaque_exchanges','TRIGGER')
+            OR has_table_privilege(pg_temp.runtime_role(),'opaque_exchanges','MAINTAIN') THEN
             RAISE EXCEPTION 'invalid runtime OPAQUE exchange privileges';
         END IF;
-        IF has_table_privilege('permesi_runtime','oauth_token_issuances','UPDATE')
-            OR has_table_privilege('permesi_runtime','oauth_token_issuances','DELETE')
-            OR has_table_privilege('permesi_runtime','oauth_token_issuances','TRUNCATE')
-            OR has_table_privilege('permesi_runtime','oauth_token_issuances','REFERENCES')
-            OR has_table_privilege('permesi_runtime','oauth_token_issuances','TRIGGER')
-            OR NOT has_table_privilege('permesi_runtime','oauth_token_issuances','SELECT')
-            OR NOT has_table_privilege('permesi_runtime','oauth_token_issuances','INSERT') THEN
+        IF has_table_privilege(pg_temp.runtime_role(),'oauth_token_issuances','UPDATE')
+            OR has_table_privilege(pg_temp.runtime_role(),'oauth_token_issuances','DELETE')
+            OR has_table_privilege(pg_temp.runtime_role(),'oauth_token_issuances','TRUNCATE')
+            OR has_table_privilege(pg_temp.runtime_role(),'oauth_token_issuances','REFERENCES')
+            OR has_table_privilege(pg_temp.runtime_role(),'oauth_token_issuances','TRIGGER')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'oauth_token_issuances','SELECT')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'oauth_token_issuances','INSERT') THEN
             RAISE EXCEPTION 'invalid runtime token receipt privileges';
         END IF;
-        IF has_table_privilege('permesi_runtime','oauth_client_secrets','DELETE')
-            OR has_table_privilege('permesi_runtime','oauth_client_secrets','TRUNCATE') THEN
+        IF has_table_privilege(pg_temp.runtime_role(),'oauth_client_secrets','DELETE')
+            OR has_table_privilege(pg_temp.runtime_role(),'oauth_client_secrets','TRUNCATE') THEN
             RAISE EXCEPTION 'runtime role may erase credential revocation history';
         END IF;
     END IF;
@@ -318,15 +324,15 @@ END $$;
 -- Durable WebAuthn state cannot be rewritten by the runtime role.
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='permesi_runtime') THEN
-        IF NOT has_table_privilege('permesi_runtime','webauthn_exchanges','SELECT')
-            OR NOT has_table_privilege('permesi_runtime','webauthn_exchanges','INSERT')
-            OR NOT has_table_privilege('permesi_runtime','webauthn_exchanges','DELETE')
-            OR has_table_privilege('permesi_runtime','webauthn_exchanges','UPDATE')
-            OR has_table_privilege('permesi_runtime','webauthn_exchanges','TRUNCATE')
-            OR has_table_privilege('permesi_runtime','webauthn_exchanges','REFERENCES')
-            OR has_table_privilege('permesi_runtime','webauthn_exchanges','TRIGGER')
-            OR has_table_privilege('permesi_runtime','webauthn_exchanges','MAINTAIN') THEN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname=pg_temp.runtime_role()) THEN
+        IF NOT has_table_privilege(pg_temp.runtime_role(),'webauthn_exchanges','SELECT')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'webauthn_exchanges','INSERT')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'webauthn_exchanges','DELETE')
+            OR has_table_privilege(pg_temp.runtime_role(),'webauthn_exchanges','UPDATE')
+            OR has_table_privilege(pg_temp.runtime_role(),'webauthn_exchanges','TRUNCATE')
+            OR has_table_privilege(pg_temp.runtime_role(),'webauthn_exchanges','REFERENCES')
+            OR has_table_privilege(pg_temp.runtime_role(),'webauthn_exchanges','TRIGGER')
+            OR has_table_privilege(pg_temp.runtime_role(),'webauthn_exchanges','MAINTAIN') THEN
             RAISE EXCEPTION 'invalid runtime WebAuthn exchange privileges';
         END IF;
     END IF;
@@ -727,11 +733,11 @@ BEGIN
             RAISE EXCEPTION 'expected reset digest length check';
         EXCEPTION WHEN check_violation THEN NULL;
         END;
-        IF EXISTS (SELECT FROM pg_roles WHERE rolname='permesi_runtime') AND (
-            NOT has_column_privilege('permesi_runtime','password_reset_tokens','consumed_at','UPDATE')
-            OR has_column_privilege('permesi_runtime','password_reset_tokens','user_revision','UPDATE')
-            OR has_column_privilege('permesi_runtime','password_reset_tokens','expires_at','UPDATE')
-            OR has_column_privilege('permesi_runtime','password_reset_tokens','token_hash','UPDATE')
+        IF EXISTS (SELECT FROM pg_roles WHERE rolname=pg_temp.runtime_role()) AND (
+            NOT has_column_privilege(pg_temp.runtime_role(),'password_reset_tokens','consumed_at','UPDATE')
+            OR has_column_privilege(pg_temp.runtime_role(),'password_reset_tokens','user_revision','UPDATE')
+            OR has_column_privilege(pg_temp.runtime_role(),'password_reset_tokens','expires_at','UPDATE')
+            OR has_column_privilege(pg_temp.runtime_role(),'password_reset_tokens','token_hash','UPDATE')
         ) THEN RAISE EXCEPTION 'invalid reset authority privileges'; END IF;
         UPDATE password_reset_tokens SET consumed_at=clock_timestamp() WHERE id=reset;
     END;
@@ -1017,13 +1023,13 @@ BEGIN
         END IF;
         INSERT INTO avatar_storage_deletions(object_key,storage_key_prefix) VALUES (v_prefix||'/64.webp',v_prefix);
     END;
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='permesi_runtime') AND (
-        NOT has_table_privilege('permesi_runtime','user_public_profiles','INSERT')
-        OR NOT has_table_privilege('permesi_runtime','user_public_profiles','UPDATE')
-        OR has_table_privilege('permesi_runtime','user_public_profiles','DELETE')
-        OR NOT has_table_privilege('permesi_runtime','user_avatars','DELETE')
-        OR NOT has_table_privilege('permesi_runtime','username_reservations','DELETE')
-        OR NOT has_table_privilege('permesi_runtime','avatar_storage_deletions','DELETE')) THEN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname=pg_temp.runtime_role()) AND (
+        NOT has_table_privilege(pg_temp.runtime_role(),'user_public_profiles','INSERT')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'user_public_profiles','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'user_public_profiles','DELETE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'user_avatars','DELETE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'username_reservations','DELETE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'avatar_storage_deletions','DELETE')) THEN
         RAISE EXCEPTION 'invalid runtime public-identity/avatar privileges';
     END IF;
 END $$;

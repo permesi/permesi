@@ -35,6 +35,18 @@ DROP INDEX IF EXISTS idx_tokens_country, idx_tokens_ip;
 -- Runtime identities can read configuration and append admission receipts via the
 -- partitioned parent. Future tables receive no implicit runtime write authority.
 DO $$
+DECLARE
+    -- The database names the instance: shop_genesis belongs to shop_genesis_runtime, any other
+    -- database to genesis_runtime.
+    prefix text := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)genesis$'),'');
+BEGIN
+    -- An instance's owner in a renamed database would hand it to another instance's runtime.
+    IF current_user ~ '^openbao_([a-z][a-z0-9]{0,15}_)?genesis$'
+        AND current_user <> 'openbao_'||prefix||'genesis' THEN
+        RAISE EXCEPTION 'The database % does not belong to the instance of %', pg_catalog.current_database(), current_user;
+    END IF;
+    EXECUTE pg_catalog.replace($policy$
+DO $body$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='genesis_runtime') THEN
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='genesis_runtime'
@@ -56,4 +68,6 @@ BEGIN
         ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM genesis_runtime, PUBLIC;
         ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
     END IF;
+END $body$
+$policy$, 'genesis_runtime', prefix||'genesis_runtime');
 END $$;

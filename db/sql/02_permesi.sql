@@ -2165,6 +2165,18 @@ $$;
 -- Users retain their existing administrative DELETE API, but retained-history RESTRICT
 -- constraints stop it from cascading into OAuth evidence. Tenant parents are soft-delete only.
 DO $$
+DECLARE
+    -- The database names the instance: shop_permesi belongs to shop_permesi_runtime, any other
+    -- database to permesi_runtime.
+    prefix text := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)permesi$'),'');
+BEGIN
+    -- An instance's owner in a renamed database would hand it to another instance's runtime.
+    IF current_user ~ '^openbao_([a-z][a-z0-9]{0,15}_)?permesi$'
+        AND current_user <> 'openbao_'||prefix||'permesi' THEN
+        RAISE EXCEPTION 'The database % does not belong to the instance of %', pg_catalog.current_database(), current_user;
+    END IF;
+    EXECUTE pg_catalog.replace($policy$
+DO $body$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'permesi_runtime') THEN
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='permesi_runtime'
@@ -2243,6 +2255,8 @@ BEGIN
         ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM permesi_runtime, PUBLIC;
         ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
     END IF;
+END $body$
+$policy$, 'permesi_runtime', prefix||'permesi_runtime');
 END $$;
 
 -- Last, so that it is recorded only when everything above succeeded.

@@ -10,15 +10,20 @@ DECLARE
     runtime_id oid;
     config record;
     item record;
+    -- Empty for the first instance. One run never judges or changes another instance.
+    prefix text;
 BEGIN
     -- Never invoke application overloads or use owner-controlled database defaults as administrator.
     PERFORM pg_catalog.set_config('search_path','pg_catalog, pg_temp',true);
-    IF pg_catalog.current_database() NOT IN ('postgres','genesis','permesi') THEN
+    prefix := CASE WHEN pg_catalog.current_database()='postgres'
+        THEN COALESCE(NULLIF(pg_catalog.current_setting('permesi_bootstrap.instance',true),'')||'_','')
+        ELSE COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)(?:genesis|permesi)$'),'') END;
+    IF pg_catalog.current_database() NOT IN ('postgres',prefix||'genesis',prefix||'permesi') THEN
         RAISE EXCEPTION 'Ownership bootstrap requires a dedicated service or maintenance database';
     END IF;
     FOR config IN SELECT * FROM (VALUES
-        ('genesis','openbao_genesis','genesis_runtime'),
-        ('permesi','openbao_permesi','permesi_runtime')) AS services(database_name,owner_name,runtime_name)
+        (prefix||'genesis','openbao_'||prefix||'genesis',prefix||'genesis_runtime'),
+        (prefix||'permesi','openbao_'||prefix||'permesi',prefix||'permesi_runtime')) AS services(database_name,owner_name,runtime_name)
         WHERE pg_catalog.current_database() IN ('postgres',database_name)
     LOOP
         service_owner := config.owner_name;

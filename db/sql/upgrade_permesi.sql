@@ -5,6 +5,9 @@
 --   psql -X -w "host=<host> dbname=permesi user=openbao_permesi sslmode=verify-full" \
 --       -f db/sql/upgrade_permesi.sql
 --
+-- For a further instance use its database and owner, <instance>_permesi and
+-- openbao_<instance>_permesi. Only that instance's runtime role gets access.
+--
 -- It accepts the schema of the previous release and the current one, and refuses anything
 -- else before it changes something. Schema and revision are committed together, after the
 -- result was checked; a failure leaves the old schema in place. Running it again, or twice at once, is safe.
@@ -25,6 +28,8 @@ DECLARE
     target CONSTANT INTEGER := 2;
     found INTEGER;
     missing TEXT;
+    runtime TEXT := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)permesi$'),'')
+        ||'permesi_runtime';
 BEGIN
     IF to_regclass('public.users') IS NULL OR to_regclass('public.oauth_clients') IS NULL THEN
         RAISE EXCEPTION 'This is not a Permesi database: create a new one with 00_init.sql';
@@ -33,13 +38,13 @@ BEGIN
         WHERE oid = to_regclass('public.users') AND pg_catalog.pg_get_userbyid(relowner) = current_user) THEN
         RAISE EXCEPTION 'Run the upgrade as the role that owns the Permesi tables';
     END IF;
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'permesi_runtime') THEN
-        RAISE EXCEPTION 'The role permesi_runtime is missing: finish 00_init.sql first';
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = runtime) THEN
+        RAISE EXCEPTION 'The role % is missing: finish 00_init.sql first', runtime;
     END IF;
     IF EXISTS (SELECT FROM pg_catalog.pg_stat_activity AS session
         JOIN pg_catalog.pg_roles AS login ON login.oid = session.usesysid
         WHERE session.datname = current_database() AND login.rolname <> current_user AND NOT login.rolsuper
-            AND pg_catalog.pg_has_role(login.oid, 'permesi_runtime', 'MEMBER')) THEN
+            AND pg_catalog.pg_has_role(login.oid, runtime, 'MEMBER')) THEN
         RAISE EXCEPTION 'Permesi is still connected to this database: stop every replica first';
     END IF;
 

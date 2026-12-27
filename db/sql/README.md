@@ -13,6 +13,8 @@
   accept the revision before it, and moves `PREVIOUS_RELEASE` in the upgrade test.
 - `bootstrap_ownership.sql` — bounded application-object ownership transfer and runtime-role checks.
 - `seed_test_client.sql` — optional test-only seed client for Genesis.
+- `instance.sql` — names of the databases and roles a run is about. `-v instance=<name>` makes
+  `00_init.sql`, `cron_jobs.sql` and `check.sql` work on a [second instance](../../docs/second-instance.md).
 - `cron_jobs.sql` — **only place** where pg_cron jobs are registered (run against `postgres`).
 - `check.sql` — post-bootstrap verification (run against `postgres`).
 - `reset_all.sql` — destructive reset for dev/test (run against `postgres`).

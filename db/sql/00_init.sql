@@ -3,6 +3,8 @@
 -- Start as the cluster administrator; apply application SQL as separately
 -- authenticated database owners.
 --
+-- `-v instance=<name>` creates a further instance beside an existing one; see instance.sql.
+--
 -- `CREATE DATABASE` can't run inside a transaction block, so we use `psql`'s `\gexec` to
 -- conditionally emit and execute the statement.
 
@@ -17,15 +19,16 @@ DO $$ BEGIN
         RAISE EXCEPTION 'Start canonical bootstrap in the postgres maintenance database';
     END IF;
 END $$;
+\ir instance.sql
 
 -- Guard against concurrent init runs (entrypoint + `just postgres`).
 SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtext('permesi-initdb')::bigint);
 
 -- Check an existing database before bootstrap changes cluster roles or either
 -- service database. Only inspect catalogs, never execute owner-defined code.
-SELECT EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname='permesi') AS inspect_permesi \gset
+SELECT EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname=:'permesi_db') AS inspect_permesi \gset
 \if :inspect_permesi
-\connect permesi :bootstrap_admin
+\connect :permesi_db :bootstrap_admin
 SET search_path = pg_catalog, pg_temp;
 DO $$ BEGIN
     IF to_regclass('public.email_outbox') IS NOT NULL AND (
@@ -41,6 +44,33 @@ END $$;
 SET search_path = pg_catalog, pg_temp;
 SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtext('permesi-initdb')::bigint);
 \endif
+
+-- A reconnect forgets the setting the blocks below read the instance name from.
+SELECT pg_catalog.set_config('permesi_bootstrap.instance', :'instance', false) \g /dev/null
+
+-- Further instances join a cluster that may hold anything: take over nothing that only
+-- happens to have one of their names. Runs before the first object is created.
+DO $$
+DECLARE
+    instance text := pg_catalog.current_setting('permesi_bootstrap.instance');
+    service text;
+BEGIN
+    IF instance = '' THEN RETURN; END IF;
+    FOREACH service IN ARRAY ARRAY['permesi','genesis'] LOOP
+        IF EXISTS (SELECT 1 FROM pg_database WHERE datname = instance || '_' || service) THEN
+            IF NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = instance || '_' || service
+                AND pg_get_userbyid(datdba) = 'openbao_' || instance || '_' || service) THEN
+                RAISE EXCEPTION 'The database %_% exists and is not of this instance', instance, service;
+            END IF;
+        ELSIF EXISTS (SELECT 1 FROM pg_auth_members AS held
+            JOIN pg_roles AS runtime ON runtime.oid = held.roleid
+            JOIN pg_roles AS holder ON holder.oid = held.member
+            WHERE runtime.rolname = instance || '_' || service || '_runtime'
+                AND holder.rolname <> 'openbao_' || instance || '_' || service AND NOT holder.rolsuper) THEN
+            RAISE EXCEPTION 'The role %_%_runtime is already in use', instance, service;
+        END IF;
+    END LOOP;
+END $$;
 
 -- Clear any caller-supplied psql values; \getenv leaves its target unchanged
 -- when the environment variable is missing. Bind the pair, never paste it into
@@ -71,6 +101,10 @@ DO $$
 DECLARE
     permesi_password text := pg_catalog.current_setting('permesi_bootstrap.permesi_owner_password');
     genesis_password text := pg_catalog.current_setting('permesi_bootstrap.genesis_owner_password');
+    prefix text := CASE WHEN pg_catalog.current_setting('permesi_bootstrap.instance') = '' THEN ''
+        ELSE pg_catalog.current_setting('permesi_bootstrap.instance') || '_' END;
+    permesi_owner text := 'openbao_' || prefix || 'permesi';
+    genesis_owner text := 'openbao_' || prefix || 'genesis';
 BEGIN
     IF pg_catalog.lower(pg_catalog.btrim(permesi_password)) IN ('', 'change-me')
         OR pg_catalog.lower(pg_catalog.btrim(genesis_password)) IN ('', 'change-me')
@@ -81,13 +115,13 @@ BEGIN
 
     -- Existing passwords are managed separately; bootstrap is not rotation.
     BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openbao_permesi') THEN
-            EXECUTE pg_catalog.format('CREATE ROLE openbao_permesi WITH LOGIN PASSWORD %L CREATEROLE',
-                                      permesi_password);
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = permesi_owner) THEN
+            EXECUTE pg_catalog.format('CREATE ROLE %I WITH LOGIN PASSWORD %L CREATEROLE',
+                                      permesi_owner, permesi_password);
         END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openbao_genesis') THEN
-            EXECUTE pg_catalog.format('CREATE ROLE openbao_genesis WITH LOGIN PASSWORD %L CREATEROLE',
-                                      genesis_password);
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = genesis_owner) THEN
+            EXECUTE pg_catalog.format('CREATE ROLE %I WITH LOGIN PASSWORD %L CREATEROLE',
+                                      genesis_owner, genesis_password);
         END IF;
     EXCEPTION WHEN OTHERS THEN
         -- Dynamic SQL may be in the original diagnostic. Keep only its code.
@@ -97,85 +131,85 @@ END $$;
 COMMIT;
 
 -- Validate roles before any membership or database-ownership mutation.
-SELECT pg_catalog.format('CREATE ROLE %I NOLOGIN', 'genesis_runtime')
-WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'genesis_runtime')\gexec
-SELECT pg_catalog.format('CREATE ROLE %I NOLOGIN', 'permesi_runtime')
-WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'permesi_runtime')\gexec
+SELECT pg_catalog.format('CREATE ROLE %I NOLOGIN', :'genesis_runtime')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'genesis_runtime')\gexec
+SELECT pg_catalog.format('CREATE ROLE %I NOLOGIN', :'permesi_runtime')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'permesi_runtime')\gexec
 \ir bootstrap_ownership.sql
 
 -- Allow OpenBao to terminate sessions during lease revocation (non-superuser).
-GRANT pg_signal_backend TO openbao_permesi;
-GRANT pg_signal_backend TO openbao_genesis;
+GRANT pg_signal_backend TO :"permesi_owner";
+GRANT pg_signal_backend TO :"genesis_owner";
 
-SELECT pg_catalog.format('CREATE DATABASE %I', 'genesis')
-WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'genesis')\gexec
+SELECT pg_catalog.format('CREATE DATABASE %I OWNER %I', :'genesis_db', :'genesis_owner')
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'genesis_db')\gexec
 
-SELECT pg_catalog.format('CREATE DATABASE %I', 'permesi')
-WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'permesi')\gexec
+SELECT pg_catalog.format('CREATE DATABASE %I OWNER %I', :'permesi_db', :'permesi_owner')
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'permesi_db')\gexec
 
 -- Ensure the databases are owned by the OpenBao root users.
-ALTER DATABASE genesis OWNER TO openbao_genesis;
-ALTER DATABASE permesi OWNER TO openbao_permesi;
+ALTER DATABASE :"genesis_db" OWNER TO :"genesis_owner";
+ALTER DATABASE :"permesi_db" OWNER TO :"permesi_owner";
 
 -- Prevent cross-database access via the default PUBLIC grants.
-REVOKE ALL ON DATABASE genesis FROM PUBLIC;
-REVOKE ALL ON DATABASE permesi FROM PUBLIC;
+REVOKE ALL ON DATABASE :"genesis_db" FROM PUBLIC;
+REVOKE ALL ON DATABASE :"permesi_db" FROM PUBLIC;
 -- This bootstrap owns the dedicated cluster's maintenance and template ACLs.
 -- Role creation and revocation connect to postgres, outside the edge database cap.
 REVOKE CONNECT ON DATABASE postgres, template1 FROM PUBLIC;
-GRANT CONNECT ON DATABASE postgres TO openbao_genesis, openbao_permesi;
+GRANT CONNECT ON DATABASE postgres TO :"genesis_owner", :"permesi_owner";
 \if :{?genesis_connection_limit}
 \else
 \set genesis_connection_limit 32
 \endif
 CREATE TEMP TABLE genesis_capacity (cap integer NOT NULL CHECK (cap > 0));
 INSERT INTO pg_temp.genesis_capacity VALUES (:'genesis_connection_limit'::integer);
-SELECT pg_catalog.format('ALTER DATABASE genesis CONNECTION LIMIT %s', cap) FROM pg_temp.genesis_capacity\gexec
+SELECT pg_catalog.format('ALTER DATABASE %I CONNECTION LIMIT %s', :'genesis_db', cap) FROM pg_temp.genesis_capacity\gexec
 DROP TABLE pg_temp.genesis_capacity;
 DO $$ BEGIN
-    IF (SELECT datconnlimit FROM pg_database WHERE datname='genesis') <= 0 THEN
+    IF (SELECT datconnlimit FROM pg_database WHERE datname=CASE WHEN pg_catalog.current_setting('permesi_bootstrap.instance') = '' THEN '' ELSE pg_catalog.current_setting('permesi_bootstrap.instance') || '_' END || 'genesis') <= 0 THEN
         RAISE EXCEPTION 'Genesis requires a positive aggregate connection limit';
     END IF;
 END $$;
-GRANT CONNECT ON DATABASE genesis TO openbao_genesis;
-GRANT CONNECT ON DATABASE permesi TO openbao_permesi;
+GRANT CONNECT ON DATABASE :"genesis_db" TO :"genesis_owner";
+GRANT CONNECT ON DATABASE :"permesi_db" TO :"permesi_owner";
 
 SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtext('permesi-initdb')::bigint);
 
 -- Administrator passes only inspect catalogs and transfer ownership under a pinned path.
 -- Application DDL/DML runs in a fresh owner-authenticated connection: SET ROLE would
 -- retain an administrator session identity that an owner-controlled trigger could restore.
-\connect genesis :bootstrap_admin
+\connect :genesis_db :bootstrap_admin
 SET search_path = pg_catalog, pg_temp;
 BEGIN;
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('genesis-schema-bootstrap')::bigint);
 \ir bootstrap_ownership.sql
-GRANT genesis_runtime TO openbao_genesis WITH ADMIN OPTION;
+GRANT :"genesis_runtime" TO :"genesis_owner" WITH ADMIN OPTION;
 COMMIT;
 
-\connect genesis openbao_genesis
+\connect :genesis_db :genesis_owner
 SET search_path = public, pg_temp;
 BEGIN;
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('genesis-schema-bootstrap')::bigint);
 \ir 01_genesis.sql
 COMMIT;
 
-\connect genesis :bootstrap_admin
+\connect :genesis_db :bootstrap_admin
 SET search_path = pg_catalog, pg_temp;
 BEGIN;
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('genesis-schema-bootstrap')::bigint);
 \ir bootstrap_ownership.sql
 COMMIT;
 
-\connect permesi :bootstrap_admin
+\connect :permesi_db :bootstrap_admin
 SET search_path = pg_catalog, pg_temp;
 BEGIN;
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('permesi-schema-bootstrap')::bigint);
 \ir bootstrap_ownership.sql
-GRANT permesi_runtime TO openbao_permesi WITH ADMIN OPTION;
+GRANT :"permesi_runtime" TO :"permesi_owner" WITH ADMIN OPTION;
 COMMIT;
 
-\connect permesi openbao_permesi
+\connect :permesi_db :permesi_owner
 SET search_path = public, pg_temp;
 BEGIN;
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('permesi-schema-bootstrap')::bigint);
@@ -184,7 +218,7 @@ COMMIT;
 -- Verification exercises application code, so it also runs as the authenticated owner.
 \ir verify_permesi.sql
 
-\connect permesi :bootstrap_admin
+\connect :permesi_db :bootstrap_admin
 SET search_path = pg_catalog, pg_temp;
 BEGIN;
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('permesi-schema-bootstrap')::bigint);
