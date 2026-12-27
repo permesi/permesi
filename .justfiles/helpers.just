@@ -164,3 +164,7 @@ image-genesis: image-binaries
   podman build -f services/genesis/Dockerfile -t genesis:{{ branch }} .
 
 images: image-permesi image-genesis
+
+[doc("Upgrade the last release and restore its backups with these images, signing in through a real browser")]
+rehearse-recovery permesi=("permesi:" + branch) genesis=("genesis:" + branch) web="localhost/permesi-web-test":
+  python3 -B scripts/rehearse-upgrade-and-restore.py {{quote(permesi)}} {{quote(genesis)}} {{quote(web)}}

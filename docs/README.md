@@ -15,6 +15,7 @@ This directory holds the engineering, security, protocol, and operational docume
 - [Tenant Resource Lifecycle](resource-lifecycle.md) — Organization → Project → Environment → Application hierarchy, explicit bottom-up soft deletion, role capabilities, and console behavior.
 - [Bounded Tenant Mutations](tenant-mutation-deadlines.md) — Configurable handler/lock deadlines, cancellation-safe PostgreSQL transaction startup, and organization slug candidate caps.
 - [A Second Instance on the Same Servers](second-instance.md) — Another Permesi and Genesis on one PostgreSQL cluster and one OpenBao, with its own database names, OpenBao namespace and state, and what the two still share.
+- [Backup and Recovery](backup-recovery.md) — What to back up from PostgreSQL and OpenBao, how to restore both on new servers, what to watch, and `just rehearse-recovery`, which proves it.
 - [Database Ownership & Runtime Authority](database-hardening.md) — Non-superuser service ownership, explicit least-privilege runtime grants, retained authorization history (`ON DELETE RESTRICT`), and rollout requirements.
 
 ## Authentication & Identity Lifecycle

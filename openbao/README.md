@@ -388,7 +388,7 @@ OpenBao is required in production for dynamic database credentials, Transit sign
 
 - HA OpenBao cluster with tested leader failover. The services refuse HTTP redirects from OpenBao, so keep request forwarding enabled (the default) or point them at the active node or a load balancer that follows it.
 - Automated unseal (KMS/transit) or a documented, rehearsed unseal runbook.
-- Regular Raft snapshots or storage backups with tested restore drills.
+- Regular Raft snapshots or storage backups with tested restore drills, together with PostgreSQL: see [backup and recovery](../docs/backup-recovery.md).
 - Monitoring and alerts for OpenBao health, sealed state, and service token/lease renewal failures.
 
 ## Native Kubernetes authentication

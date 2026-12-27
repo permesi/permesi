@@ -193,7 +193,7 @@ One supported way exists: an offline upgrade from one release to the next, with 
 2. Stop every Permesi replica. Nobody can sign in until step 5. Genesis can keep running; its
    schema is not part of this.
 3. Back up the database, for example with `pg_dump --format=custom`, and check that the backup
-   can be read with `pg_restore --list`.
+   can be read with `pg_restore --list`. See [backup and recovery](docs/backup-recovery.md).
 4. Run the upgrade as the role that owns the tables, with its password in a `PGPASSFILE`:
 
    ```sh

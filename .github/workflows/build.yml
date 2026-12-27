@@ -363,6 +363,26 @@ jobs:
             podman build --format oci -f "$file" -t "$image" .
             podman save --format oci-archive -o "candidates/$service.tar" "$image"
           done
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - uses: ./.github/actions/ensure-browser-runtime
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.13.13
+          tofu_wrapper: false
+      # Accounts of the last release must still sign in after the upgrade and after a restore.
+      - name: Rehearse the upgrade and a recovery with the candidates
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y socat
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          release="$(sed -nE 's/.*PREVIOUS_RELEASE: &str = "([0-9.]+)".*/\1/p' services/permesi/tests/integration_server/upgrade.rs)"
+          git fetch --depth 1 origin tag "$release"
+          candidate=localhost/permesi-candidate
+          python3 -B scripts/rehearse-upgrade-and-restore.py \
+            "$candidate/permesi:$GITHUB_SHA" "$candidate/genesis:$GITHUB_SHA" "$candidate/web:$GITHUB_SHA"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         id: archive
         with:

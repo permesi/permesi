@@ -29,6 +29,7 @@ The reusable native test workflow (`test.yml`) and primary pipeline (`build.yml`
 - Both OAuth jobs install the Better Auth fixture with `npm ci` and audit its locked dependencies. Remote npm caching is disabled for this small fixture because transferring a self-hosted runner's whole npm cache can exhaust the scenario timeout.
 - **Branch concurrency:** New pushes to `sandbox` or `develop` cancel superseded runs of the same workflow and branch; `main` and other refs use run-specific groups so release evidence is never canceled by development pushes.
 - **Browser & WASM gates:** Native lint checks `permesi_web` for `wasm32-unknown-unknown` with denied Clippy warnings (`just clippy`). The required `Browser tests` job reuses the commit's compiled frontend artifact via `just web-test-browser-built` on a fresh hosted runner. It also builds the web image and checks with `just web-test-image` which addresses it forwards to the API and what it sends there.
+- **Upgrade and recovery:** On `sandbox`, the job that builds the candidate images also runs `scripts/rehearse-upgrade-and-restore.py` with them: accounts made on the last release must still sign in by password and passkey after the upgrade, and after PostgreSQL and OpenBao were restored on empty servers. See [backup and recovery](backup-recovery.md).
 
 ## Email Qualification
 

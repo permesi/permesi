@@ -34,7 +34,7 @@ export function pageNetworkActivity() {
   };
 }
 
-export async function chromium({ root, port, bounded, detached = true }) {
+export async function chromium({ root, port, bounded, detached = true, flags = [] }) {
   // No external network interface exists in the browser namespace. A filesystem
   // socket bridges only the owned HTTPS edge; it is not a proxy to arbitrary destinations.
   const tunnel = resolve(root, "edge.sock");
@@ -59,8 +59,8 @@ export async function chromium({ root, port, bounded, detached = true }) {
     socat TCP4-LISTEN:$3,bind=127.0.0.1,reuseaddr,fork "UNIX-CONNECT:$1" 3>&- 4>&- &
     exec chromium --headless --no-sandbox --disable-dev-shm-usage --disable-background-networking \
       --dns-prefetch-disable --disable-preconnect --disable-features=Prerender2,SpeculationRulesPrefetch \
-      --no-first-run --remote-debugging-pipe "--user-data-dir=$2" about:blank
-  `, "owned-browser", tunnel, resolve(root, "profile"), String(port)], {
+      --no-first-run --remote-debugging-pipe "--user-data-dir=$2" "\${@:4}" about:blank
+  `, "owned-browser", tunnel, resolve(root, "profile"), String(port), ...flags], {
     // Chromium's ProcessSingleton creates an AF_UNIX socket under TMPDIR. Give it
     // a short route to the same private directory, not the host's shared /tmp.
     cwd: resolve(root, "tmp"),
