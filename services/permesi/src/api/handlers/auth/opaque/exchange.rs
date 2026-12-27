@@ -309,10 +309,6 @@ impl OpaqueState {
         )
         .execute(&mut *tx)
         .await?;
-        // Fresh database statement time keeps the expiry predicate indexable after acquiring the lock.
-        sqlx::query("DELETE FROM opaque_exchanges WHERE expires_at <= statement_timestamp()")
-            .execute(&mut *tx)
-            .await?;
         let subject =
             super::super::rate_limit::SubjectKey::derive(self.storage_seed.expose_secret())?
                 .tag(&format!("pending:{}:{}", purpose.name(), admission.subject))
@@ -321,16 +317,17 @@ impl OpaqueState {
             ExchangePurpose::Login => admission.policy.login_limit,
             ExchangePurpose::Reauthenticate { .. } => admission.policy.reauth_limit,
         };
-        let (count, subject_count): (i64,i64) = sqlx::query_as("SELECT COUNT(*),COUNT(*) FILTER (WHERE subject_tag=$2) FROM opaque_exchanges WHERE purpose=$1")
+        let (count, subject_count): (i64,i64) = sqlx::query_as("SELECT COUNT(*),COUNT(*) FILTER (WHERE subject_tag=$2) FROM opaque_exchanges WHERE purpose=$1 AND expires_at>statement_timestamp()")
             .bind(purpose.name()).bind(subject.as_slice())
             .fetch_one(&mut *tx)
             .await?;
         // Strangers can fill the table with sign-ins they never finish, so a full one drops its
         // oldest instead of refusing everybody: people finish in seconds, long before their row
         // is the oldest. Reauthentication needs a session and stays refused.
-        let surplus = count + 1 - maximum.min(flow_limit);
+        let ceiling = maximum.min(flow_limit);
+        let full = count >= ceiling;
         let makes_room = matches!(purpose, ExchangePurpose::Login);
-        if subject_count >= admission.policy.subject_limit || (surplus > 0 && !makes_room) {
+        if subject_count >= admission.policy.subject_limit || (full && !makes_room) {
             tx.commit().await?;
             observation.outcome = "capacity";
             return Ok(None);
@@ -384,7 +381,16 @@ impl OpaqueState {
         row.sealed_state.extend_from_slice(&ciphertext);
         sqlx::query("INSERT INTO opaque_exchanges (id_hash,purpose,user_id,credential_hash,session_hash,sealed_state,created_at,expires_at,subject_tag,activity_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
             .bind(row.id_hash).bind(row.purpose).bind(row.user_id).bind(row.credential_hash).bind(row.session_hash).bind(row.sealed_state).bind(row.created_at).bind(row.expires_at).bind(row.subject_tag).bind(row.activity_id).execute(&mut *tx).await?;
-        let displaced = displace_oldest_logins(&mut tx, id, surplus).await?;
+        // The insert has locked the account and session, as deleting them does first. Removing
+        // other rows before it would take these locks the other way round and could deadlock.
+        sqlx::query("DELETE FROM opaque_exchanges WHERE expires_at <= statement_timestamp()")
+            .execute(&mut *tx)
+            .await?;
+        let displaced = if full {
+            displace_oldest_logins(&mut tx, id, ceiling).await?
+        } else {
+            0
+        };
         tx.commit().await?;
         observation.outcome = if displaced > 0 {
             "displaced"
@@ -508,25 +514,25 @@ async fn begin(pool: &PgPool, timeout_ms: i64) -> Result<Transaction<'_, Postgre
     super::super::operations::begin(pool, timeout_ms).await
 }
 
-/// Drops the unfinished logins that expire first, as many as are over the ceiling, but never `new`.
+/// Drops the unfinished logins that expire first, as many as are over `ceiling`, but never `new`.
+/// The same statement counts them: a sign-in may have finished since the caller counted, and then
+/// nobody has to go.
 /// Call it after inserting `new`: the insert locks the account first, as deleting an account does.
 /// The plain delete waits for a sign-in that is finishing right now, so the ceiling holds however
 /// that ends, and it needs no right the runtime role lacks.
 async fn displace_oldest_logins(
     connection: &mut sqlx::PgConnection,
     new: Uuid,
-    surplus: i64,
+    ceiling: i64,
 ) -> Result<u64> {
-    if surplus <= 0 {
-        return Ok(0);
-    }
     Ok(sqlx::query(
         "DELETE FROM opaque_exchanges WHERE id_hash IN (
              SELECT id_hash FROM opaque_exchanges WHERE purpose='login' AND id_hash<>$1
-             ORDER BY expires_at LIMIT $2)",
+             ORDER BY expires_at LIMIT GREATEST(0,
+                 (SELECT COUNT(*) FROM opaque_exchanges WHERE purpose='login')-$2))",
     )
     .bind(hash_id(new).as_slice())
-    .bind(surplus)
+    .bind(ceiling)
     .execute(connection)
     .await?
     .rows_affected())

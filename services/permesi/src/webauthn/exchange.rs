@@ -165,9 +165,6 @@ impl ExchangeStore {
         )
         .execute(&mut *tx)
         .await?;
-        sqlx::query("DELETE FROM webauthn_exchanges WHERE expires_at<=statement_timestamp()")
-            .execute(&mut *tx)
-            .await?;
         let subject_tag = self
             .subject_key
             .tag(&format!("pending:{}:{subject}", binding.purpose.name()))
@@ -180,16 +177,17 @@ impl ExchangeStore {
             Purpose::SecurityKeyAuthentication => self.policy.mfa_limit,
         };
         let (count,subject_count): (i64,i64) =
-            sqlx::query_as("SELECT COUNT(*),COUNT(*) FILTER (WHERE subject_tag=$2) FROM webauthn_exchanges WHERE purpose=$1")
+            sqlx::query_as("SELECT COUNT(*),COUNT(*) FILTER (WHERE subject_tag=$2) FROM webauthn_exchanges WHERE purpose=$1 AND expires_at>statement_timestamp()")
                 .bind(binding.purpose.name())
                 .bind(subject_tag.as_slice())
                 .fetch_one(&mut *tx)
                 .await?;
         // As for passwords: anonymous sign-ins drop the oldest one instead of refusing everybody.
         // Ceremonies bound to a user stay refused; losing one would cost an MFA attempt.
-        let surplus = count + 1 - self.capacity.min(flow_limit);
+        let ceiling = self.capacity.min(flow_limit);
+        let full = count >= ceiling;
         let makes_room = matches!(binding.purpose, Purpose::PasskeyLogin);
-        if subject_count >= self.policy.subject_limit || (surplus > 0 && !makes_room) {
+        if subject_count >= self.policy.subject_limit || (full && !makes_room) {
             observation.outcome = "capacity";
             return Err(ExchangeError::Capacity.into());
         }
@@ -229,14 +227,20 @@ impl ExchangeStore {
         );
         sqlx::query("INSERT INTO webauthn_exchanges (id_hash,purpose,origin,rp_id,user_id,session_hash,sealed_state,created_at,expires_at,subject_tag) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
             .bind(&hash).bind(binding.purpose.name()).bind(binding.origin).bind(&self.rp_id).bind(binding.user).bind(binding.session).bind(sealed).bind(created).bind(expires).bind(subject_tag.as_slice()).execute(&mut *tx).await?;
-        let displaced = if surplus > 0 {
+        // After the insert, so that account and session are locked first, as deleting them does.
+        sqlx::query("DELETE FROM webauthn_exchanges WHERE expires_at<=statement_timestamp()")
+            .execute(&mut *tx)
+            .await?;
+        let displaced = if full {
+            // Counted again here: a ceremony may have finished since, and then nobody has to go.
             sqlx::query(
                 "DELETE FROM webauthn_exchanges WHERE id_hash IN (
                      SELECT id_hash FROM webauthn_exchanges WHERE purpose=$1 AND id_hash<>$3
-                     ORDER BY expires_at LIMIT $2)",
+                     ORDER BY expires_at LIMIT GREATEST(0,
+                         (SELECT COUNT(*) FROM webauthn_exchanges WHERE purpose=$1)-$2))",
             )
             .bind(binding.purpose.name())
-            .bind(surplus)
+            .bind(ceiling)
             .bind(&hash)
             .execute(&mut *tx)
             .await?

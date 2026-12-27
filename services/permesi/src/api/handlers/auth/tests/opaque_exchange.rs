@@ -1368,12 +1368,13 @@ async fn opaque_login_ceiling_is_exact_while_the_oldest_finishes() -> Result<()>
         .await?;
         let email = format!("{round}-new@example.com");
         let (started, finished) = tokio::join!(proof_start(&f.b, &email, &f.zero), async {
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            wait_for_lock(&f.db.pool, "DELETE FROM opaque_exchanges").await?;
             if commits {
-                finish.commit().await
+                finish.commit().await?;
             } else {
-                finish.rollback().await
+                finish.rollback().await?;
             }
+            anyhow::Ok(())
         });
         started?;
         finished?;
@@ -1382,6 +1383,94 @@ async fn opaque_login_ceiling_is_exact_while_the_oldest_finishes() -> Result<()>
             .await?;
         assert_eq!(pending, 2, "commits: {commits}");
     }
+    Ok(())
+}
+
+/// Waits until a statement containing `query` is held up by another transaction's lock.
+pub(super) async fn wait_for_lock(pool: &PgPool, query: &str) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
+             AND wait_event_type='Lock' AND query LIKE '%'||$1||'%')",
+        )
+        .bind(query)
+        .fetch_one(pool)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        Ok(())
+    })
+    .await
+    .context("nothing waited for the lock")?
+}
+
+/// Makes the oldest row of `table` disappear between the count and the eviction of the next
+/// start, as a sign-in that finishes at that moment does.
+pub(super) async fn finish_oldest_during_next_start(pool: &PgPool, table: &str) -> Result<()> {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION finish_oldest() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+             DELETE FROM {table} WHERE id_hash=(SELECT id_hash FROM {table} ORDER BY expires_at LIMIT 1);
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER finish_oldest BEFORE INSERT ON {table}
+         FOR EACH ROW EXECUTE FUNCTION finish_oldest()"
+    )))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A place that opened by itself costs nobody else their sign-in.
+#[tokio::test]
+async fn opaque_login_that_finishes_in_time_saves_the_next_oldest() -> Result<()> {
+    let f = Fixture::new(Duration::from_secs(300), 2)
+        .await?
+        .context("PostgreSQL is required")?;
+    for email in ["first@example.com", "second@example.com"] {
+        proof_start(&f.a, email, &f.zero).await?;
+    }
+    finish_oldest_during_next_start(&f.db.pool, "opaque_exchanges").await?;
+    proof_start(&f.b, "third@example.com", &f.zero).await?;
+    let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM opaque_exchanges")
+        .fetch_one(&f.db.pool)
+        .await?;
+    assert_eq!(pending, 2);
+    Ok(())
+}
+
+/// Deleting an account locks it before its exchanges. A sign-in start that waits for the account
+/// must not hold an expired exchange already, or the two would block each other.
+#[tokio::test]
+async fn opaque_start_locks_the_account_before_expired_rows() -> Result<()> {
+    let f = Fixture::new(Duration::from_secs(300), 10)
+        .await?
+        .context("PostgreSQL is required")?;
+    f.proof(None).await?;
+    sqlx::query(
+        "UPDATE opaque_exchanges SET created_at=created_at-INTERVAL '10 minutes',
+             expires_at=expires_at-INTERVAL '10 minutes'",
+    )
+    .execute(&f.db.pool)
+    .await?;
+    let mut deletion = f.db.pool.begin().await?;
+    sqlx::query("SELECT FROM users FOR UPDATE")
+        .execute(&mut *deletion)
+        .await?;
+    let (started, checked) = tokio::join!(f.proof(None), async {
+        wait_for_lock(&f.db.pool, "INSERT INTO").await?;
+        let expired = sqlx::query("SELECT FROM opaque_exchanges FOR UPDATE NOWAIT")
+            .execute(&mut *deletion)
+            .await;
+        deletion.rollback().await?;
+        anyhow::Ok(expired?.rows_affected())
+    });
+    assert_eq!(checked?, 1, "the start held the expired exchange");
+    started?;
+    let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM opaque_exchanges")
+        .fetch_one(&f.db.pool)
+        .await?;
+    assert_eq!(pending, 1, "the expired exchange is gone afterwards");
     Ok(())
 }
 

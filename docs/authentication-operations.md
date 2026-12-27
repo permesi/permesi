@@ -32,7 +32,8 @@ Subjects are stored only as domain-separated HMAC-SHA256 tags under an OpenBao-d
 key, not raw accounts/IPs or enumerable plain hashes. The tag is authenticated
 with sealed state. One subject cannot occupy an entire flow; existing shared IP/
 account request limits also apply. Shared NATs may need a higher explicit budget.
-Bounded admission does not guarantee availability under distributed abuse.
+Reauthentication, registration and MFA starts can also answer 503 when a lock is not free in
+time. Bounded admission does not guarantee availability under distributed abuse.
 
 ## Password attempts on one account
 
@@ -55,7 +56,9 @@ per network or known browser as well.
 
 Most sign-in, sign-up and recovery requests also count for the client address: `--auth-rate-limit-ip-attempts` for an
 IPv4 address or an IPv6 `/64`, and ten times that for an IPv6 `/48` as a whole, which a single
-customer can hold. A mobile carrier can serve many people from one `/48`; raise the limit if
+customer can hold. Both are charged, the `/64` first, and each has its own window: a request that
+the `/48` refuses still counts for its `/64`, which can stay limited after the `/48` recovers.
+A mobile carrier can serve many people from one `/48`; raise the limit if
 they run into it.
 
 Somebody with five or more networks can still use up the total. New browsers then have to wait

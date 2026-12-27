@@ -208,7 +208,15 @@ async fn webauthn_pending_quotas_are_fair_shared_and_flow_separated() -> Result<
         session: Some(&[1; 32]),
     };
     let started = bound.put(mfa(), &json!({})).await?;
-    assert!(bound.put(mfa(), &json!({})).await.is_err());
+    let refused = bound
+        .put(mfa(), &json!({}))
+        .await
+        .err()
+        .context("refusal")?;
+    assert!(matches!(
+        refused.downcast_ref::<crate::webauthn::exchange::ExchangeError>(),
+        Some(crate::webauthn::exchange::ExchangeError::Capacity)
+    ));
     bound.take::<Value>(started, mfa()).await?;
     b.put_for_subject(binding(), &json!({}), "anonymous:192.0.2.1")
         .await?;
@@ -219,6 +227,112 @@ async fn webauthn_pending_quotas_are_fair_shared_and_flow_separated() -> Result<
         tags.iter()
             .all(|tag| tag.len() == 32 && tag != Sha256::digest(b"anonymous:192.0.2.1").as_slice())
     );
+    Ok(())
+}
+
+/// A place that opened by itself costs nobody else their passkey sign-in.
+#[tokio::test]
+async fn passkey_login_that_finishes_in_time_saves_the_next_oldest() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let pool = db.pool.clone();
+    let store = ExchangeStore::new(pool, &[1; 32], "example.com".into(), 300, 2, 1000)?;
+    let binding = || Binding {
+        purpose: Purpose::PasskeyLogin,
+        origin: ORIGIN,
+        user: None,
+        session: None,
+    };
+    store.put(binding(), &json!({})).await?;
+    let second = store.put(binding(), &json!({})).await?;
+    opaque_exchange::finish_oldest_during_next_start(&db.pool, "webauthn_exchanges").await?;
+    store.put(binding(), &json!({})).await?;
+    store.take::<Value>(second, binding()).await?;
+    Ok(())
+}
+
+/// The passkey sign-in that finishes while a new one needs its place: the ceiling holds.
+#[tokio::test]
+async fn passkey_login_ceiling_is_exact_while_the_oldest_finishes() -> Result<()> {
+    for commits in [true, false] {
+        let db = TestDb::new().await?.context("PostgreSQL is required")?;
+        let pool = db.pool.clone();
+        let store = ExchangeStore::new(pool, &[1; 32], "example.com".into(), 300, 2, 5000)?;
+        let binding = || Binding {
+            purpose: Purpose::PasskeyLogin,
+            origin: ORIGIN,
+            user: None,
+            session: None,
+        };
+        store.put(binding(), &json!({})).await?;
+        let second = store.put(binding(), &json!({})).await?;
+        let mut finish = db.pool.begin().await?;
+        sqlx::query(
+            "DELETE FROM webauthn_exchanges WHERE id_hash=
+                 (SELECT id_hash FROM webauthn_exchanges ORDER BY expires_at LIMIT 1)",
+        )
+        .execute(&mut *finish)
+        .await?;
+        let state = json!({});
+        let (started, finished) = tokio::join!(store.put(binding(), &state), async {
+            opaque_exchange::wait_for_lock(&db.pool, "DELETE FROM webauthn_exchanges").await?;
+            if commits {
+                finish.commit().await?;
+            } else {
+                finish.rollback().await?;
+            }
+            anyhow::Ok(())
+        });
+        finished?;
+        for survivor in [second, started?] {
+            store.take::<Value>(survivor, binding()).await?;
+        }
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM webauthn_exchanges")
+            .fetch_one(&db.pool)
+            .await?;
+        assert_eq!(left, 0, "commits: {commits}");
+    }
+    Ok(())
+}
+
+/// As for passwords: a start that waits for an account holds none of its expired ceremonies.
+#[tokio::test]
+async fn webauthn_start_locks_the_account_before_expired_rows() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let pool = db.pool.clone();
+    let store = ExchangeStore::new(pool, &[1; 32], "example.com".into(), 300, 10, 5000)?;
+    let user = insert_test_user(&db.pool).await?;
+    let binding = || Binding {
+        purpose: Purpose::SecurityKeyAuthentication,
+        origin: ORIGIN,
+        user: Some(user),
+        session: Some(&[1; 32]),
+    };
+    store.put(binding(), &json!({})).await?;
+    sqlx::query(
+        "UPDATE webauthn_exchanges SET created_at=created_at-INTERVAL '10 minutes',
+             expires_at=expires_at-INTERVAL '10 minutes'",
+    )
+    .execute(&db.pool)
+    .await?;
+    let mut deletion = db.pool.begin().await?;
+    sqlx::query("SELECT FROM users FOR UPDATE")
+        .execute(&mut *deletion)
+        .await?;
+    let state = json!({});
+    let (started, checked) = tokio::join!(store.put(binding(), &state), async {
+        opaque_exchange::wait_for_lock(&db.pool, "INSERT INTO webauthn_exchanges").await?;
+        let expired = sqlx::query("SELECT FROM webauthn_exchanges FOR UPDATE NOWAIT")
+            .execute(&mut *deletion)
+            .await;
+        deletion.rollback().await?;
+        anyhow::Ok(expired?.rows_affected())
+    });
+    assert_eq!(checked?, 1, "the start held the expired ceremony");
+    store.take::<Value>(started?, binding()).await?;
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM webauthn_exchanges")
+        .fetch_one(&db.pool)
+        .await?;
+    assert_eq!(left, 0, "the expired ceremony is gone afterwards");
     Ok(())
 }
 
