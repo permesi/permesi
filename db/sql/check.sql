@@ -88,7 +88,7 @@ BEGIN
           AND active
     ) THEN
         RAISE EXCEPTION 'Missing, misconfigured or inactive cron job: %genesis_tokens_rollover', prefix
-            USING HINT = 'Remove its row, if any, with SELECT cron.unschedule(jobid) FROM cron.job WHERE jobname = ''...'' and run cron_jobs.sql again.';
+            USING HINT = 'Look for it with SELECT jobid, jobname, username, database, active FROM cron.job; remove a wrong one of this instance with SELECT cron.unschedule(<jobid>); then run cron_jobs.sql again.';
     END IF;
     IF NOT EXISTS (
         SELECT 1
@@ -101,7 +101,7 @@ BEGIN
           AND active
     ) THEN
         RAISE EXCEPTION 'Missing, misconfigured or inactive cron job: %permesi_cleanup_expired_tokens', prefix
-            USING HINT = 'Remove its row, if any, with SELECT cron.unschedule(jobid) FROM cron.job WHERE jobname = ''...'' and run cron_jobs.sql again.';
+            USING HINT = 'Look for it with SELECT jobid, jobname, username, database, active FROM cron.job; remove a wrong one of this instance with SELECT cron.unschedule(<jobid>); then run cron_jobs.sql again.';
     END IF;
 END;
 $$;

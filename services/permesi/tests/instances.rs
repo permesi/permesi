@@ -181,6 +181,12 @@ async fn bootstrap_refuses_unsafe_and_taken_names_before_it_creates_anything() -
     sqlx::raw_sql("CREATE DATABASE draft_permesi OWNER openbao_draft_permesi")
         .execute(&mut admin)
         .await?;
+    sqlx::raw_sql("CREATE ROLE openbao_held_permesi LOGIN CREATEROLE; CREATE ROLE a_group; GRANT a_group TO openbao_held_permesi")
+        .execute(&mut admin)
+        .await?;
+    sqlx::raw_sql("CREATE DATABASE held_permesi OWNER openbao_held_permesi")
+        .execute(&mut admin)
+        .await?;
     sqlx::raw_sql(
         "CREATE ROLE used_permesi_runtime; CREATE ROLE somebody LOGIN;
          GRANT used_permesi_runtime TO somebody;
@@ -212,6 +218,7 @@ async fn bootstrap_refuses_unsafe_and_taken_names_before_it_creates_anything() -
         "owning",
         "inside",
         "draft",
+        "held",
     ] {
         ensure!(
             postgres.bootstrap_instance(name).await.is_err(),
