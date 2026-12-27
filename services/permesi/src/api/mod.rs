@@ -200,6 +200,7 @@ pub async fn new(
             true
         });
     let bans = Arc::clone(&auth_state);
+    let operations = auth_state.config().operations().clone();
     let public_identity = Arc::clone(&config.public_identity);
     let make_budget = |limits| Arc::new(service_utils::work_limit::Budget::new(limits));
     let app = build_router(
@@ -248,7 +249,7 @@ pub async fn new(
         workers.child_token(),
     )?;
 
-    let iam = serve_iam(app, socket_path, port, rx, config.http);
+    let iam = serve_iam(app, socket_path, port, rx, config.http, operations);
     serve_with_workers(
         email_metrics::Listener::new(config.email_metrics_addr, &pool, &email_metrics),
         iam,
@@ -312,10 +313,11 @@ async fn serve_iam(
     port: u16,
     rx: mpsc::UnboundedReceiver<openbao::renew::ShutdownSignal>,
     http: service_utils::http_limits::HttpLimits,
+    operations: auth::operations::OperationsConfig,
 ) -> Result<()> {
     match socket_path {
         Some(path) => serve_socket(app, path, rx, http.drain_timeout()).await,
-        None => serve_tls(app, port, rx, http).await,
+        None => serve_tls(app, port, rx, http, operations).await,
     }
 }
 
@@ -715,6 +717,7 @@ async fn serve_tls(
     port: u16,
     mut shutdown_rx: mpsc::UnboundedReceiver<openbao::renew::ShutdownSignal>,
     http: service_utils::http_limits::HttpLimits,
+    operations: auth::operations::OperationsConfig,
 ) -> Result<()> {
     let rustls_config = tls::load_server_config()?;
     let tls_config = axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(rustls_config));
@@ -750,7 +753,7 @@ async fn serve_tls(
 
     let server = axum_server::from_tcp_rustls(listener, tls_config)
         .context("Failed to configure TLS server from pre-bound TCP listener")?;
-    http.bound_connections(server)
+    http.bound_connections(server, move |peer| operations.trusts(Some(peer), false))
         .handle(handle)
         .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
         .await?;

@@ -1,4 +1,5 @@
 pub mod api_error;
+pub mod connections;
 pub mod database;
 pub mod globals;
 pub mod health;

@@ -11,6 +11,8 @@
 //!    ([`HttpLimits::bound_connections`]). This applies to the TCP/TLS listener. The
 //!    Unix socket listener is reachable only by a same-host reverse proxy, which
 //!    enforces its own client timeouts, and `axum::serve` exposes no such setting.
+//!    The same listener keeps at most `max_connections` open ([`crate::connections`]), and
+//!    closes one that is silent for longer than any request may take.
 //! 2. Every routed request has `request_timeout` to produce a response
 //!    ([`HttpLimits::bound_requests`]). One that does not is answered with `503` and
 //!    its handler is dropped, which rolls back any open transaction. An
@@ -27,13 +29,15 @@
 //! HTTP/1 keep-alive connection that last timer closes the connection, so clients
 //! reconnect after `header_read_timeout` of silence. HTTP/2, which the TLS listener
 //! negotiates, has no equivalent for requests after the first: a peer that opens a
-//! stream and never completes its header block is not timed out here. A deployment
+//! stream and never completes its header block is closed only when it is silent for
+//! `request_timeout` plus `header_read_timeout`. A deployment
 //! that exposes the TLS listener to untrusted HTTP/2 clients needs that bound from the
 //! proxy or load balancer in front.
 //!
 //! The values come from each service's CLI and are validated again here, so a bad
 //! combination fails startup.
 
+use crate::connections::{self, Limited};
 use anyhow::{Result, bail};
 use axum::{
     Router,
@@ -51,6 +55,9 @@ const HEADER_READ_TIMEOUT_MAX: Duration = Duration::from_mins(1);
 /// credentials while they finish.
 const DRAIN_TIMEOUT_MAX: Duration = Duration::from_secs(50);
 const TIMEOUT_MIN: Duration = Duration::from_secs(1);
+/// Connections kept open unless configured otherwise.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 4096;
+const MAX_CONNECTIONS_RANGE: std::ops::RangeInclusive<usize> = 64..=1_000_000;
 
 /// Validated HTTP deadlines of one service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +65,7 @@ pub struct HttpLimits {
     request: Duration,
     header_read: Duration,
     drain: Duration,
+    connections: usize,
 }
 
 impl HttpLimits {
@@ -87,7 +95,20 @@ impl HttpLimits {
             request: request_timeout,
             header_read: header_read_timeout,
             drain: drain_timeout,
+            connections: DEFAULT_MAX_CONNECTIONS,
         })
+    }
+
+    /// Replace how many connections the TCP/TLS listener keeps open.
+    ///
+    /// # Errors
+    /// Returns an error unless there are 64 to 1,000,000.
+    pub fn with_max_connections(mut self, connections: usize) -> Result<Self> {
+        if !MAX_CONNECTIONS_RANGE.contains(&connections) {
+            bail!("open connections must be between 64 and 1000000");
+        }
+        self.connections = connections;
+        Ok(self)
     }
 
     #[must_use]
@@ -139,12 +160,14 @@ impl HttpLimits {
 
     /// Bound how long a connection may take to deliver a request to `server`: the
     /// first complete request on a new connection, and the headers of each HTTP/1
-    /// request after it.
+    /// request after it. It also bounds how many connections are open: `trusted` tells
+    /// which peers are proxies, whose connections carry many clients.
     #[must_use]
     pub fn bound_connections<A, Acc>(
         &self,
         mut server: axum_server::Server<A, Acc>,
-    ) -> axum_server::Server<A, Acc>
+        trusted: impl Fn(std::net::IpAddr) -> bool + Send + Sync + 'static,
+    ) -> axum_server::Server<A, Limited<Acc>>
     where
         A: axum_server::Address,
     {
@@ -152,7 +175,13 @@ impl HttpLimits {
             .http_builder()
             .http1()
             .header_read_timeout(self.header_read);
-        server.first_request_timeout(self.header_read)
+        let settings = connections::Settings {
+            most: self.connections,
+            idle: self.request + self.header_read,
+        };
+        server
+            .first_request_timeout(self.header_read)
+            .map(|acceptor| Limited::new(acceptor, settings, trusted))
     }
 }
 
@@ -161,10 +190,11 @@ impl fmt::Display for HttpLimits {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "request={}s header_read={}s drain={}s",
+            "request={}s header_read={}s drain={}s connections={}",
             self.request.as_secs(),
             self.header_read.as_secs(),
-            self.drain.as_secs()
+            self.drain.as_secs(),
+            self.connections
         )
     }
 }
@@ -201,7 +231,7 @@ mod tests {
         let accepted = limits(60, 10, 20)?;
         assert_eq!(
             accepted.to_string(),
-            "request=60s header_read=10s drain=20s"
+            "request=60s header_read=10s drain=20s connections=4096"
         );
         for (request, header, drain) in [
             (0, 10, 20),
@@ -218,6 +248,14 @@ mod tests {
                 limits(request, header, drain).is_err(),
                 "{request}/{header}/{drain}"
             );
+        }
+        for (connections, valid) in [
+            (63, false),
+            (64, true),
+            (1_000_000, true),
+            (1_000_001, false),
+        ] {
+            assert_eq!(accepted.with_max_connections(connections).is_ok(), valid);
         }
         Ok(())
     }
@@ -320,12 +358,16 @@ mod tests {
             listener.set_nonblocking(true)?;
             let address = listener.local_addr()?;
             let handle = axum_server::Handle::new();
-            let mut server = axum_server::from_tcp(listener)?.handle(handle.clone());
+            let server = axum_server::from_tcp(listener)?.handle(handle.clone());
+            let app = Router::new()
+                .route("/", get(|| async { "ok" }))
+                .into_make_service();
             if bounded {
-                server = limits(5, 1, 5)?.bound_connections(server);
+                let server = limits(5, 1, 5)?.bound_connections(server, |_| false);
+                tokio::spawn(server.serve(app));
+            } else {
+                tokio::spawn(server.serve(app));
             }
-            let app = Router::new().route("/", get(|| async { "ok" }));
-            tokio::spawn(server.serve(app.into_make_service()));
             Ok((address, handle))
         }
         async fn half_request(address: std::net::SocketAddr) -> Result<TcpStream> {
@@ -388,6 +430,43 @@ mod tests {
             None,
             "the unbounded server closed a stalled connection by itself"
         );
+        handle.shutdown();
+        Ok(())
+    }
+
+    /// One peer can't take every connection: beyond its share it is closed at once, and
+    /// closing a connection makes room for the next.
+    #[tokio::test]
+    async fn a_peer_beyond_its_share_of_connections_is_closed_at_once() -> Result<()> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let handle = axum_server::Handle::new();
+        let server = limits(20, 10, 5)?
+            .with_max_connections(64)?
+            .bound_connections(axum_server::from_tcp(listener)?, |_| false)
+            .handle(handle.clone());
+        let app = Router::new().route("/", get(|| async { "ok" }));
+        tokio::spawn(server.serve(app.into_make_service()));
+        let patience = Duration::from_millis(500);
+        let mut held = Vec::new();
+        for _ in 0..8 {
+            held.push(TcpStream::connect(address).await?);
+        }
+        assert!(
+            closed_after(TcpStream::connect(address).await?, patience)
+                .await
+                .is_some(),
+            "the ninth connection stayed open"
+        );
+        let first = held.pop().context("a held connection")?;
+        assert_eq!(closed_after(first, patience).await, None);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut next = TcpStream::connect(address).await?;
+        next.write_all(b"GET / HTTP/1.1\r\nHost: service.test\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut answer = String::new();
+        next.read_to_string(&mut answer).await?;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
         handle.shutdown();
         Ok(())
     }

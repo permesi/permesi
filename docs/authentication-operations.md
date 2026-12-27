@@ -191,9 +191,26 @@ The client address is the verified one described below. Behind a proxy that is n
 trusted, all clients share the proxy's address and therefore its 16 places. On a Unix socket
 without a trusted address header only the total applies.
 
-This does not replace connection limits. An attacker with many addresses can still occupy all
-128 places for 10 seconds at a time, so the proxy or load balancer in front has to limit
-connections and slow requests as well.
+An attacker with many addresses can still occupy all 128 places for 10 seconds at a time, so the
+proxy or load balancer in front has to limit slow requests as well.
+
+## Open connections
+
+An open connection costs memory and a file descriptor even when nothing is sent over it. The TLS
+listener of Permesi and of Genesis therefore keeps at most 4096 open (`--max-connections`,
+`PERMESI_MAX_CONNECTIONS` / `GENESIS_MAX_CONNECTIONS`, 64 to 1,000,000) and closes any further one at
+once. One peer, meaning an IPv4 address or an IPv6 `/48`, gets an eighth. Peers listed as trusted
+proxies may use them all, since their connections carry everybody's requests. The process also has
+to be allowed that many open files (`ulimit -n`).
+
+A connection has to send a complete request within `--header-read-timeout-seconds`, and one on which
+nothing moves for that time plus `--request-timeout-seconds` (70 seconds by default) is closed. That
+includes a client that doesn't read its answer. The Unix socket has no such limits, because only a
+proxy on the same host uses it.
+
+Somebody with thousands of addresses can still fill all places. A proxy or load balancer in front
+stops that before it reaches the service, but only if the service can't be reached around it. While
+all places are taken, health checks over TLS fail too.
 
 ## What a browser may send
 

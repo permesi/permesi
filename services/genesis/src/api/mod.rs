@@ -113,13 +113,15 @@ pub async fn new(
             let signer = Arc::clone(&signer);
             async move { signer.probe().await.is_ok() }
         });
+    let metadata = Arc::new(metadata);
+    let proxies = Arc::clone(&metadata);
     let app = build_router(
         AppState {
             public_budget: Arc::new(service_utils::work_limit::Budget::new(public_limits)),
             key_budget: Arc::new(service_utils::work_limit::Budget::new(public_limits)),
             observation,
             admission,
-            metadata: Arc::new(metadata),
+            metadata,
             shutdown: shutdown_tx,
             pool: pool.clone(),
         },
@@ -128,7 +130,7 @@ pub async fn new(
 
     let served = match socket_path {
         Some(path) => serve_socket(app, path, rx, http.drain_timeout()).await,
-        None => serve_tls(app, port, rx, http).await,
+        None => serve_tls(app, port, rx, http, proxies).await,
     };
     database::close(&pool).await;
 
@@ -279,6 +281,7 @@ async fn serve_tls(
     port: u16,
     mut shutdown_rx: mpsc::UnboundedReceiver<openbao::renew::ShutdownSignal>,
     http: HttpLimits,
+    proxies: Arc<peer::RequestMetadataPolicy>,
 ) -> Result<()> {
     let rustls_config = tls::load_server_config()?;
     let tls_config = axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(rustls_config));
@@ -314,11 +317,16 @@ async fn serve_tls(
 
     let server = axum_server::from_tcp_rustls(listener, tls_config)
         .context("Failed to configure TLS server from pre-bound TCP listener")?;
-    http.bound_connections(server)
-        .handle(handle)
-        // The peer address decides whether forwarded metadata is accepted.
-        .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
-        .await?;
+    http.bound_connections(server, move |peer| {
+        proxies.trusts(peer::Peer {
+            address: Some(peer),
+            unix: false,
+        })
+    })
+    .handle(handle)
+    // The peer address decides whether forwarded metadata is accepted.
+    .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+    .await?;
 
     if let Some(signal) = shutdown_reason.lock().await.take() {
         return Err(anyhow!("Shutdown requested: {}", signal.as_str()));

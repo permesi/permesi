@@ -12,6 +12,7 @@ use std::time::Duration;
 pub const ARG_REQUEST_TIMEOUT_SECONDS: &str = "request-timeout-seconds";
 pub const ARG_HEADER_READ_TIMEOUT_SECONDS: &str = "header-read-timeout-seconds";
 pub const ARG_SHUTDOWN_DRAIN_SECONDS: &str = "shutdown-drain-seconds";
+pub const ARG_MAX_CONNECTIONS: &str = "max-connections";
 
 /// Build the validated limits from parsed flags.
 ///
@@ -30,6 +31,13 @@ pub fn parse(matches: &ArgMatches) -> Result<HttpLimits> {
         seconds(ARG_HEADER_READ_TIMEOUT_SECONDS)?,
         seconds(ARG_SHUTDOWN_DRAIN_SECONDS)?,
     )
+    .and_then(|limits| {
+        let connections = matches
+            .get_one::<u64>(ARG_MAX_CONNECTIONS)
+            .copied()
+            .with_context(|| format!("missing required argument: --{ARG_MAX_CONNECTIONS}"))?;
+        limits.with_max_connections(usize::try_from(connections)?)
+    })
     .context("invalid HTTP deadline settings")
 }
 
@@ -60,6 +68,14 @@ pub fn with_args(command: Command) -> Command {
                 .default_value("20")
                 .value_parser(value_parser!(u64).range(1..=50)),
         )
+        .arg(
+            Arg::new(ARG_MAX_CONNECTIONS)
+                .long(ARG_MAX_CONNECTIONS)
+                .help("Open connections of the TCP/TLS listener; one peer that is no trusted proxy gets an eighth")
+                .env("PERMESI_MAX_CONNECTIONS")
+                .default_value("4096")
+                .value_parser(value_parser!(u64).range(64..=1_000_000)),
+        )
 }
 
 #[cfg(test)]
@@ -73,10 +89,11 @@ mod tests {
     }
 
     /// Hermetic: a developer shell may export any of these.
-    const ENV: [&str; 3] = [
+    const ENV: [&str; 4] = [
         "PERMESI_REQUEST_TIMEOUT_SECONDS",
         "PERMESI_HEADER_READ_TIMEOUT_SECONDS",
         "PERMESI_SHUTDOWN_DRAIN_SECONDS",
+        "PERMESI_MAX_CONNECTIONS",
     ];
 
     #[test]
@@ -95,8 +112,13 @@ mod tests {
                 "2",
                 "--shutdown-drain-seconds",
                 "3",
+                "--max-connections",
+                "100",
             ])?)?;
-            assert_eq!(set.to_string(), "request=5s header_read=2s drain=3s");
+            assert_eq!(
+                set.to_string(),
+                "request=5s header_read=2s drain=3s connections=100"
+            );
 
             // None of them can be switched off or left effectively unbounded.
             for refused in [
@@ -106,6 +128,7 @@ mod tests {
                 ["--header-read-timeout-seconds", "61"],
                 ["--shutdown-drain-seconds", "0"],
                 ["--shutdown-drain-seconds", "51"],
+                ["--max-connections", "63"],
             ] {
                 assert!(
                     command()

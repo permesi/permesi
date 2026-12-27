@@ -112,7 +112,7 @@ impl OperationsConfig {
     }
 
     /// Authorizes forwarding metadata only for configured transport peers, never header claims.
-    fn trusts(&self, peer: Option<IpAddr>, unix: bool) -> bool {
+    pub(crate) fn trusts(&self, peer: Option<IpAddr>, unix: bool) -> bool {
         (unix && self.trust_unix_proxy)
             || peer.is_some_and(|ip| {
                 self.trusted_proxies
