@@ -356,11 +356,12 @@ fn margin_and_interval_follow_the_token_ttl() {
     assert_eq!(production.margin(), Duration::from_mins(1));
     assert_eq!(production.poll(), Duration::from_secs(30));
     // The Agent renews a token with at least (1 - 0.2) / 3 of its TTL left. A lookup must
-    // still see that renewal before the margin begins, or a healthy token looks dying.
+    // still see that renewal before the margin begins, or a healthy token looks dying. The
+    // response counts whole seconds, so up to one of them may already be gone.
     for full in [30, 60, 120, 300, 600, 900, 3600] {
         let token = token(full, full);
         assert!(
-            token.margin() + token.poll() < token.full * 4 / 15,
+            token.margin() + token.poll() + Duration::from_secs(1) <= token.full * 4 / 15,
             "{full}"
         );
     }

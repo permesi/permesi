@@ -114,7 +114,7 @@ impl AgentToken {
 
     /// Wait between lookups, short enough to see a renewal before the margin begins.
     fn poll(&self) -> Duration {
-        (self.full / 20).clamp(MIN_POLL, MAX_POLL)
+        (self.full / 40).clamp(MIN_POLL, MAX_POLL)
     }
 
     /// Latest moment to request a restart, or `None` for a token that never expires.
