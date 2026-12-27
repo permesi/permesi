@@ -43,8 +43,8 @@ Use separate servers when the pairs belong to different parties.
    ```
 
    It stops before it creates anything if the name is not allowed, or if a database or role with one
-   of its names belongs to something else. Like every bootstrap it takes away everybody's right to
-   connect to `postgres` and `template1`. Register the web client with Genesis as for the first pair,
+   of its names belongs to something else. Like every bootstrap it revokes the right to
+   connect to `postgres` and `template1` from `PUBLIC`. Register the web client with Genesis as for the first pair,
    as `openbao_shop_genesis` in `shop_genesis`.
 
 2. **Scheduled jobs.** Add the new owners and databases to `pg_ident.conf` and `pg_hba.conf` if you
@@ -74,7 +74,8 @@ Use separate servers when the pairs belong to different parties.
 
    Run the apply snippet of SETUP.md with the new owner passwords and the DNS names of the new pair.
    The token stays one of the root namespace, because OpenBao accepts rate limits only there. The plan
-   stops if the workspace and the name do not match. For later work on the first pair, unset both
+   stops if the workspace and the name do not match. It cannot recognize a first pair whose state you
+   keep in a workspace called `shop`, so choose a name that `tofu workspace list` does not show. For later work on the first pair, unset both
    variables and run `tofu workspace select default`.
 
 5. **Secrets.** Create the remaining records as for the first pair, with `-namespace=shop`:

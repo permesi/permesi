@@ -12,6 +12,12 @@ variable "instance" {
     )
     error_message = "Use 1 to 16 lowercase letters and digits, starting with a letter, and none of the reserved names."
   }
+  # Applying one instance on the state of another would replace the other's names. A validation
+  # also runs when only some resources are targeted.
+  validation {
+    condition     = var.instance == null || terraform.workspace == coalesce(var.instance, "default")
+    error_message = "An additional instance needs a workspace with its name: tofu workspace new <instance>."
+  }
 }
 
 # Database host (default: localhost)

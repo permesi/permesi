@@ -297,6 +297,7 @@ openbao-tofu-test:
   tofu -chdir="$work" init -backend=false -input=false -lockfile=readonly >/dev/null
   tofu -chdir="$work" validate -no-color
   tofu -chdir="$work" test -no-color
+  TF_WORKSPACE=shop tofu -chdir="$work" test -no-color -test-directory=tests/named
 
 # Live checks on throwaway containers (never the dev stack): the Genesis quotas and
 # their PKI prerequisites, then a full provisioning from zero against PostgreSQL

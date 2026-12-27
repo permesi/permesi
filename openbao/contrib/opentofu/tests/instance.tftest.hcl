@@ -27,13 +27,13 @@ run "without_a_name_nothing_is_prefixed" {
   }
 }
 
-# A test run always uses the default workspace, so the plan stops at this guard.
+# This runs in the default workspace. tests/named covers the complete plan in the right one.
 run "an_instance_needs_its_own_state" {
   command = plan
   variables {
     instance = "shop"
   }
-  expect_failures = [vault_mount.permesi]
+  expect_failures = [var.instance]
 }
 
 run "unsafe_names_are_refused" {
@@ -50,15 +50,6 @@ run "the_default_workspace_is_no_instance" {
     instance = "default"
   }
   expect_failures = [var.instance]
-}
-
-run "owner_of_another_instance_is_refused" {
-  command = plan
-  variables {
-    instance                  = "shop"
-    genesis_database_username = "openbao_genesis"
-  }
-  expect_failures = [var.genesis_database_username, vault_mount.permesi]
 }
 
 run "names_with_a_separator_are_refused" {

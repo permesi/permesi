@@ -28,8 +28,8 @@ DECLARE
     target CONSTANT INTEGER := 2;
     found INTEGER;
     missing TEXT;
-    runtime TEXT := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)permesi$'),'')
-        ||'permesi_runtime';
+    prefix TEXT := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)permesi$'),'');
+    runtime TEXT := prefix||'permesi_runtime';
 BEGIN
     IF to_regclass('public.users') IS NULL OR to_regclass('public.oauth_clients') IS NULL THEN
         RAISE EXCEPTION 'This is not a Permesi database: create a new one with 00_init.sql';
@@ -39,8 +39,10 @@ BEGIN
         RAISE EXCEPTION 'Run the upgrade as the role that owns the Permesi tables';
     END IF;
     -- A restored copy may have another owner or name. Its name decides who gets access below, so
-    -- the owner that 00_init.sql created for exactly this database has to confirm it.
-    IF current_user <> 'openbao_' || pg_catalog.replace(runtime, '_runtime', '') THEN
+    -- the owner that 00_init.sql created for this instance has to confirm it. Only the database
+    -- permesi may have an owner with a name of its own, because nothing else can be meant.
+    IF current_user <> 'openbao_'||prefix||'permesi' AND (current_database() <> 'permesi'
+        OR current_user ~ '^openbao_[a-z][a-z0-9]{0,15}_permesi$') THEN
         RAISE EXCEPTION 'The database % does not belong to the instance of %', current_database(), current_user;
     END IF;
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = runtime) THEN

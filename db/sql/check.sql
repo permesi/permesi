@@ -85,8 +85,10 @@ BEGIN
           AND command = 'SELECT genesis_tokens_rollover(7, 2);'
           AND "database" = prefix || 'genesis'
           AND username = 'openbao_' || prefix || 'genesis'
+          AND active
     ) THEN
-        RAISE EXCEPTION 'Missing/misconfigured cron job: genesis_tokens_rollover';
+        RAISE EXCEPTION 'Missing, misconfigured or inactive cron job: %genesis_tokens_rollover', prefix
+            USING HINT = 'Remove it with cron.unschedule(name) and run cron_jobs.sql again.';
     END IF;
     IF NOT EXISTS (
         SELECT 1
@@ -96,8 +98,10 @@ BEGIN
           AND command = 'SELECT cleanup_expired_tokens();'
           AND "database" = prefix || 'permesi'
           AND username = 'openbao_' || prefix || 'permesi'
+          AND active
     ) THEN
-        RAISE EXCEPTION 'Missing/misconfigured cron job: permesi_cleanup_expired_tokens';
+        RAISE EXCEPTION 'Missing, misconfigured or inactive cron job: %permesi_cleanup_expired_tokens', prefix
+            USING HINT = 'Remove it with cron.unschedule(name) and run cron_jobs.sql again.';
     END IF;
 END;
 $$;

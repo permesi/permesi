@@ -165,6 +165,7 @@ jobs:
           tofu init -backend=false -input=false -lockfile=readonly
           tofu validate -no-color
           tofu test -no-color
+          TF_WORKSPACE=shop tofu test -no-color -test-directory=tests/named
 
   test:
     name: Unit Tests (${{ matrix.name }})

@@ -71,7 +71,14 @@ BEGIN
         -- An interrupted bootstrap leaves roles that own nothing and may do nothing yet.
         ELSIF EXISTS (SELECT 1 FROM pg_shdepend AS used JOIN pg_roles AS role ON role.oid = used.refobjid
             WHERE used.refclassid = 'pg_authid'::regclass AND used.classid <> 'pg_auth_members'::regclass
-                AND role.rolname IN ('openbao_' || instance || '_' || service, instance || '_' || service || '_runtime')) THEN
+                AND role.rolname IN ('openbao_' || instance || '_' || service, instance || '_' || service || '_runtime'))
+            OR EXISTS (SELECT 1 FROM pg_auth_members AS held
+                JOIN pg_roles AS granted ON granted.oid = held.roleid
+                JOIN pg_roles AS holder ON holder.oid = held.member
+                WHERE holder.rolname = instance || '_' || service || '_runtime'
+                    OR (holder.rolname = 'openbao_' || instance || '_' || service
+                        AND granted.rolname NOT IN (instance || '_' || service || '_runtime', 'pg_signal_backend'))
+                    OR (granted.rolname = 'openbao_' || instance || '_' || service AND NOT holder.rolsuper)) THEN
             RAISE EXCEPTION 'A role of %_% already owns or may use something else', instance, service;
         END IF;
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openbao_' || instance || '_' || service

@@ -2,6 +2,17 @@
 -- Requires PostgreSQL 18+ for uuidv7().
 -- Idempotent: safe to run multiple times.
 
+DO $$
+DECLARE
+    prefix text := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)genesis$'),'');
+BEGIN
+    -- An instance's owner in a renamed database would hand it to another instance's runtime.
+    IF current_user ~ '^openbao_([a-z][a-z0-9]{0,15}_)?genesis$'
+        AND current_user <> 'openbao_'||prefix||'genesis' THEN
+        RAISE EXCEPTION 'The database % does not belong to the instance of %', pg_catalog.current_database(), current_user;
+    END IF;
+END $$;
+
 CREATE TABLE IF NOT EXISTS clients (
     id SMALLINT PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
     name text NOT NULL,
@@ -40,11 +51,6 @@ DECLARE
     -- database to genesis_runtime.
     prefix text := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)genesis$'),'');
 BEGIN
-    -- An instance's owner in a renamed database would hand it to another instance's runtime.
-    IF current_user ~ '^openbao_([a-z][a-z0-9]{0,15}_)?genesis$'
-        AND current_user <> 'openbao_'||prefix||'genesis' THEN
-        RAISE EXCEPTION 'The database % does not belong to the instance of %', pg_catalog.current_database(), current_user;
-    END IF;
     EXECUTE pg_catalog.replace($policy$
 DO $body$
 BEGIN

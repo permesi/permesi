@@ -106,6 +106,10 @@ async fn schema_never_grants_one_instance_to_the_runtime_of_another() -> Result<
     sqlx::query("ALTER DATABASE shop_permesi RENAME TO restored")
         .execute(&mut admin)
         .await?;
+    // The first table the schema would create.
+    sqlx::raw_sql("DROP TABLE schema_revisions")
+        .execute(&mut PgConnection::connect(&postgres.admin_dsn_for_db("restored")).await?)
+        .await?;
     let (password, _) = postgres.bootstrap_owner_passwords();
     let mut owner = login(&postgres, "openbao_shop_permesi", password, "restored").await?;
     let refused = test_support::sql::execute_script(&mut owner, "02_permesi.sql", SCHEMA)
@@ -116,6 +120,12 @@ async fn schema_never_grants_one_instance_to_the_runtime_of_another() -> Result<
         format!("{refused:#}").contains("does not belong to the instance"),
         "{refused:#}"
     );
+    let tables: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_class WHERE relname = 'schema_revisions' AND relkind = 'r'",
+    )
+    .fetch_one(&mut PgConnection::connect(&postgres.admin_dsn_for_db("restored")).await?)
+    .await?;
+    ensure!(tables == 0, "the refused schema left tables behind");
     // A copy restored without its owner says nothing about whose it is.
     sqlx::raw_sql("REASSIGN OWNED BY openbao_shop_permesi TO postgres")
         .execute(&mut PgConnection::connect(&postgres.admin_dsn_for_db("restored")).await?)
@@ -135,6 +145,27 @@ async fn schema_never_grants_one_instance_to_the_runtime_of_another() -> Result<
     Ok(())
 }
 
+/// Installations from before instances had names may call the owner of `permesi` anything, but
+/// not the owner of another instance.
+#[tokio::test]
+async fn upgrade_accepts_a_renamed_owner_of_the_first_instance_only() -> Result<()> {
+    let (postgres, mut admin) = cluster().await?;
+    let (password, _) = postgres.bootstrap_owner_passwords();
+    for (from, to, code) in [
+        ("openbao_permesi", "my_owner", 0),
+        ("my_owner", "openbao_shop_permesi", 3),
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER ROLE {from} RENAME TO {to}"
+        )))
+        .execute(&mut admin)
+        .await?;
+        let (found, said) = postgres.upgrade_permesi(to, password).await?;
+        ensure!(found == code, "{to}: {said}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn bootstrap_refuses_unsafe_and_taken_names_before_it_creates_anything() -> Result<()> {
     let (postgres, mut admin) = cluster().await?;
@@ -145,6 +176,7 @@ async fn bootstrap_refuses_unsafe_and_taken_names_before_it_creates_anything() -
         "CREATE ROLE used_permesi_runtime; CREATE ROLE somebody LOGIN;
          GRANT used_permesi_runtime TO somebody;
          CREATE ROLE openbao_strong_permesi LOGIN CREATEROLE CREATEDB;
+         CREATE ROLE openbao_inside_genesis LOGIN CREATEROLE; GRANT somebody TO openbao_inside_genesis;
          CREATE ROLE owning_permesi_runtime; GRANT CONNECT ON DATABASE genesis TO owning_permesi_runtime",
     )
     .execute(&mut admin)
@@ -168,6 +200,7 @@ async fn bootstrap_refuses_unsafe_and_taken_names_before_it_creates_anything() -
         "default",
         "strong",
         "owning",
+        "inside",
     ] {
         ensure!(
             postgres.bootstrap_instance(name).await.is_err(),

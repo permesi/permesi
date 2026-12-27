@@ -1,6 +1,17 @@
 -- Permesi schema bootstrap.
 -- Canonical source: db/sql/02_permesi.sql
 
+DO $$
+DECLARE
+    prefix text := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)permesi$'),'');
+BEGIN
+    -- An instance's owner in a renamed database would hand it to another instance's runtime.
+    IF current_user ~ '^openbao_([a-z][a-z0-9]{0,15}_)?permesi$'
+        AND current_user <> 'openbao_'||prefix||'permesi' THEN
+        RAISE EXCEPTION 'The database % does not belong to the instance of %', pg_catalog.current_database(), current_user;
+    END IF;
+END $$;
+
 -- Which schema a database has. The first schema change after a release raises the revision here,
 -- in upgrade_permesi.sql and in the service (SCHEMA_REVISION); 0.6.12 and earlier recorded none.
 CREATE TABLE IF NOT EXISTS schema_revisions (
@@ -2170,11 +2181,6 @@ DECLARE
     -- database to permesi_runtime.
     prefix text := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)permesi$'),'');
 BEGIN
-    -- An instance's owner in a renamed database would hand it to another instance's runtime.
-    IF current_user ~ '^openbao_([a-z][a-z0-9]{0,15}_)?permesi$'
-        AND current_user <> 'openbao_'||prefix||'permesi' THEN
-        RAISE EXCEPTION 'The database % does not belong to the instance of %', pg_catalog.current_database(), current_user;
-    END IF;
     EXECUTE pg_catalog.replace($policy$
 DO $body$
 BEGIN
