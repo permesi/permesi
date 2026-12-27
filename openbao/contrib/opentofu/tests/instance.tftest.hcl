@@ -44,6 +44,23 @@ run "unsafe_names_are_refused" {
   expect_failures = [var.instance]
 }
 
+run "the_default_workspace_is_no_instance" {
+  command = plan
+  variables {
+    instance = "default"
+  }
+  expect_failures = [var.instance]
+}
+
+run "owner_of_another_instance_is_refused" {
+  command = plan
+  variables {
+    instance                  = "shop"
+    genesis_database_username = "openbao_genesis"
+  }
+  expect_failures = [var.genesis_database_username, vault_mount.permesi]
+}
+
 run "names_with_a_separator_are_refused" {
   command = plan
   variables {

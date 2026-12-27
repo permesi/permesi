@@ -4,8 +4,8 @@ One PostgreSQL cluster and one OpenBao can serve more than one pair of Permesi a
 example a production and a staging pair of the same operator. Each further pair gets a short name.
 Without a name everything works as before, and an existing installation needs no change.
 
-The name has 1 to 16 lowercase letters and digits and starts with a letter. `pg`, `permesi`,
-`genesis`, `openbao` and the names OpenBao reserves are refused. An instance cannot be renamed later.
+The name has 1 to 16 lowercase letters and digits and starts with a letter. `pg`, `default`,
+`permesi`, `genesis`, `openbao` and the names of OpenBao paths such as `secret` are refused. An instance cannot be renamed later.
 This guide uses `shop`.
 
 | Object | First pair | Pair `shop` |
@@ -33,7 +33,7 @@ Use separate servers when the pairs belong to different parties.
 
 ## Set it up
 
-1. **PostgreSQL.** Generate two new owner passwords. Run the bootstrap of
+1. **PostgreSQL.** Check first that `shop/` is neither a mount nor a namespace in OpenBao. Generate two new owner passwords. Run the bootstrap of
    [SETUP.md](../SETUP.md#3-database-configuration-postgres-19) with these three lines changed:
 
    ```bash
@@ -43,7 +43,8 @@ Use separate servers when the pairs belong to different parties.
    ```
 
    It stops before it creates anything if the name is not allowed, or if a database or role with one
-   of its names belongs to something else. Register the web client with Genesis as for the first pair,
+   of its names belongs to something else. Like every bootstrap it takes away everybody's right to
+   connect to `postgres` and `template1`. Register the web client with Genesis as for the first pair,
    as `openbao_shop_genesis` in `shop_genesis`.
 
 2. **Scheduled jobs.** Add the new owners and databases to `pg_ident.conf` and `pg_hba.conf` if you
@@ -94,7 +95,8 @@ Use separate servers when the pairs belong to different parties.
    ```
 
    The Agent that the Helm chart runs has no setting for this yet, so run your own next to the
-   services. For [Kubernetes auth](../openbao/README.md#agent-with-kubernetes-auth) create the auth mount inside
+   services. With [single-use SecretIDs](../openbao/README.md#agent-approle-with-single-use-secretids)
+   the Agent of the issuer needs the same line, and the issuer helper `--namespace shop`. For [Kubernetes auth](../openbao/README.md#agent-with-kubernetes-auth) create the auth mount inside
    the namespace.
 
 7. **Services.** Give each service its database and its namespace. The Agent does not add the

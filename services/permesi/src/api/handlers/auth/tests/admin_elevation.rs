@@ -228,7 +228,14 @@ async fn infra(router: &Router, cookie: Option<&str>) -> Result<StatusCode> {
     if let Some(cookie) = cookie {
         request = request.header(COOKIE, format!("__Host-permesi_session={cookie}"));
     }
-    Ok(send(router, request.body(Body::empty())?).await?.0)
+    let (status, body) = send(router, request.body(Body::empty())?).await?;
+    // The size is that of the connected database, whatever its instance calls it.
+    assert_eq!(
+        status == StatusCode::OK,
+        body.pointer("/database/permesi_size_bytes")
+            .is_some_and(Value::is_i64)
+    );
+    Ok(status)
 }
 
 pub(super) async fn logout(router: &Router, cookie: &str) -> Result<StatusCode> {

@@ -18,8 +18,10 @@ DECLARE
     generated text;
 BEGIN
     IF instance = '' THEN RETURN; END IF;
+    -- The name also becomes an OpenBao namespace and an OpenTofu workspace.
     IF instance !~ '^[a-z][a-z0-9]{0,15}$'
-        OR instance IN ('pg','permesi','genesis','openbao','root','sys','audit','auth','cubbyhole','identity') THEN
+        OR instance IN ('pg','default','permesi','genesis','openbao','root','sys','audit','auth',
+            'cubbyhole','identity','secret','transit','database') THEN
         RAISE EXCEPTION USING ERRCODE = '22023',
             MESSAGE = 'The instance name needs 1 to 16 lowercase letters and digits, starting with a letter, and must not be a reserved name';
     END IF;

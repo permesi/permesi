@@ -14,6 +14,9 @@
 -- Further instances (00_init.sql with `-v instance=<name>`) are not touched.
 
 \set ON_ERROR_STOP 1
+\if :{?instance}
+DO $$ BEGIN RAISE EXCEPTION 'reset_all.sql removes the first instance only: run it without a name'; END $$;
+\endif
 
 \echo 'Resetting Permesi databases and roles...'
 

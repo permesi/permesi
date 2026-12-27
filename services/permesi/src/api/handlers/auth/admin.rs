@@ -235,7 +235,7 @@ pub async fn admin_infra(
     } else {
         "unhealthy"
     };
-    let permesi_size_bytes = database_size_bytes(&pool, "permesi").await;
+    let permesi_size_bytes = database_size_bytes(&pool).await;
     let database = DatabaseStats {
         status: db_status.to_string(),
         pool_size: pool.size(),
@@ -281,18 +281,12 @@ pub async fn admin_infra(
     (StatusCode::OK, Json(response)).into_response()
 }
 
-/// Returns the size of a database in bytes, or `None` when unavailable.
-async fn database_size_bytes(pool: &PgPool, name: &str) -> Option<i64> {
-    sqlx::query_scalar(
-        "SELECT pg_database_size(datname)
-         FROM pg_database
-         WHERE datname = $1
-           AND has_database_privilege(datname, 'CONNECT')",
-    )
-    .bind(name)
-    .fetch_one(pool)
-    .await
-    .ok()?
+/// Returns the size in bytes of the database this instance uses, or `None` when unavailable.
+async fn database_size_bytes(pool: &PgPool) -> Option<i64> {
+    sqlx::query_scalar("SELECT pg_database_size(current_database())")
+        .fetch_one(pool)
+        .await
+        .ok()?
 }
 
 /// Authorizes an elevated operator read from the session cookie alone: a full session of an

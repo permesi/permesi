@@ -38,6 +38,11 @@ BEGIN
         WHERE oid = to_regclass('public.users') AND pg_catalog.pg_get_userbyid(relowner) = current_user) THEN
         RAISE EXCEPTION 'Run the upgrade as the role that owns the Permesi tables';
     END IF;
+    -- A restored copy may have another owner or name. Its name decides who gets access below, so
+    -- the owner that 00_init.sql created for exactly this database has to confirm it.
+    IF current_user <> 'openbao_' || pg_catalog.replace(runtime, '_runtime', '') THEN
+        RAISE EXCEPTION 'The database % does not belong to the instance of %', current_database(), current_user;
+    END IF;
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = runtime) THEN
         RAISE EXCEPTION 'The role % is missing: finish 00_init.sql first', runtime;
     END IF;

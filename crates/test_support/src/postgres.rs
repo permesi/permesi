@@ -304,7 +304,20 @@ impl PostgresContainer {
     /// # Errors
     /// Fails only when `psql` could not be run; a refused upgrade is a result.
     pub async fn upgrade_permesi(&self, user: &str, password: &str) -> Result<(i64, String)> {
-        let connection = format!("host=127.0.0.1 dbname=permesi user={user}");
+        self.upgrade_database("permesi", user, password).await
+    }
+
+    /// Like [`Self::upgrade_permesi`], for another database.
+    ///
+    /// # Errors
+    /// Fails like [`Self::upgrade_permesi`].
+    pub async fn upgrade_database(
+        &self,
+        database: &str,
+        user: &str,
+        password: &str,
+    ) -> Result<(i64, String)> {
+        let connection = format!("host=127.0.0.1 dbname={database} user={user}");
         let command = ExecCommand::new([
             "psql",
             "-X",

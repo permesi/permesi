@@ -116,6 +116,17 @@ async fn schema_never_grants_one_instance_to_the_runtime_of_another() -> Result<
         format!("{refused:#}").contains("does not belong to the instance"),
         "{refused:#}"
     );
+    // A copy restored without its owner says nothing about whose it is.
+    sqlx::raw_sql("REASSIGN OWNED BY openbao_shop_permesi TO postgres")
+        .execute(&mut PgConnection::connect(&postgres.admin_dsn_for_db("restored")).await?)
+        .await?;
+    let (code, said) = postgres
+        .upgrade_database("restored", postgres.user(), postgres.password())
+        .await?;
+    ensure!(
+        code == 3 && said.contains("does not belong to the instance"),
+        "{said}"
+    );
     let reachable: bool =
         sqlx::query_scalar("SELECT has_database_privilege('permesi_runtime','restored','CONNECT')")
             .fetch_one(&mut admin)
@@ -132,7 +143,9 @@ async fn bootstrap_refuses_unsafe_and_taken_names_before_it_creates_anything() -
         .await?;
     sqlx::raw_sql(
         "CREATE ROLE used_permesi_runtime; CREATE ROLE somebody LOGIN;
-         GRANT used_permesi_runtime TO somebody",
+         GRANT used_permesi_runtime TO somebody;
+         CREATE ROLE openbao_strong_permesi LOGIN CREATEROLE CREATEDB;
+         CREATE ROLE owning_permesi_runtime; GRANT CONNECT ON DATABASE genesis TO owning_permesi_runtime",
     )
     .execute(&mut admin)
     .await?;
@@ -152,6 +165,9 @@ async fn bootstrap_refuses_unsafe_and_taken_names_before_it_creates_anything() -
         "seventeenletters1",
         "taken",
         "used",
+        "default",
+        "strong",
+        "owning",
     ] {
         ensure!(
             postgres.bootstrap_instance(name).await.is_err(),

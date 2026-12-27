@@ -68,6 +68,17 @@ BEGIN
             WHERE runtime.rolname = instance || '_' || service || '_runtime'
                 AND holder.rolname <> 'openbao_' || instance || '_' || service AND NOT holder.rolsuper) THEN
             RAISE EXCEPTION 'The role %_%_runtime is already in use', instance, service;
+        -- An interrupted bootstrap leaves roles that own nothing and may do nothing yet.
+        ELSIF EXISTS (SELECT 1 FROM pg_shdepend AS used JOIN pg_roles AS role ON role.oid = used.refobjid
+            WHERE used.refclassid = 'pg_authid'::regclass AND used.classid <> 'pg_auth_members'::regclass
+                AND role.rolname IN ('openbao_' || instance || '_' || service, instance || '_' || service || '_runtime')) THEN
+            RAISE EXCEPTION 'A role of %_% already owns or may use something else', instance, service;
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openbao_' || instance || '_' || service
+                AND (rolsuper OR rolbypassrls OR rolreplication OR rolcreatedb OR NOT rolcanlogin OR NOT rolcreaterole))
+            OR EXISTS (SELECT 1 FROM pg_roles WHERE rolname = instance || '_' || service || '_runtime'
+                AND (rolcanlogin OR rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)) THEN
+            RAISE EXCEPTION 'A role of %_% exists with other rights than this instance needs', instance, service;
         END IF;
     END LOOP;
 END $$;

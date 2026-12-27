@@ -32,11 +32,13 @@ class TemporaryDeliveryError(DeliveryError):
     """Retry a transport or server failure while preserving the last wrapper."""
 
 
-def openbao_request(address, tls, token, method, path, wrap=False):
+def openbao_request(address, tls, token, method, path, wrap=False, namespace=None):
     """Send a request to the verified OpenBao origin without following redirects."""
     conn = http.client.HTTPSConnection(address.hostname, address.port, timeout=10, context=tls)
     try:
         headers = {"X-Vault-Token": token}
+        if namespace:
+            headers["X-Vault-Namespace"] = namespace
         if wrap:
             headers.update({"Content-Type": "application/json", "X-Vault-Wrap-TTL": f"{WRAP_TTL}s"})
         conn.request(method, "/v1/" + path, b"{}" if wrap else None, headers)
@@ -52,12 +54,12 @@ def openbao_request(address, tls, token, method, path, wrap=False):
         conn.close()
 
 
-def mint_wrapped_secret_id(address, tls, token_file, path):
+def mint_wrapped_secret_id(address, tls, token_file, path, namespace=None):
     """Request an empty, wrapped issuance from the exact role."""
     token = token_file.read_text(encoding="ascii").strip()
     if not token or not token.isprintable() or any(char.isspace() for char in token):
         raise DeliveryError("issuer token file is empty or invalid")
-    status, payload = openbao_request(address, tls, token, "POST", path, wrap=True)
+    status, payload = openbao_request(address, tls, token, "POST", path, wrap=True, namespace=namespace)
     if status != 200:
         raise DeliveryError(f"OpenBao refused issuance or is unavailable (HTTP {status})")
     if len(payload) > RESPONSE_LIMIT:
@@ -80,9 +82,9 @@ def mint_wrapped_secret_id(address, tls, token_file, path):
     raise DeliveryError("OpenBao did not return the expected wrapped SecretID")
 
 
-def wrapper_is_live(address, tls, wrapper):
+def wrapper_is_live(address, tls, wrapper, namespace=None):
     """Check consumption using the wrapper's identity without unwrapping its SecretID."""
-    status, _ = openbao_request(address, tls, wrapper, "GET", "sys/wrapping/lookup")
+    status, _ = openbao_request(address, tls, wrapper, "GET", "sys/wrapping/lookup", namespace=namespace)
     if status in (400, 403):
         return False
     if status != 200:
@@ -127,8 +129,8 @@ def deliver(args):
         while True:
             now = time.monotonic()
             try:
-                if now >= refresh_at or not destination.exists() or not wrapper_is_live(address, tls, wrapper):
-                    wrapper = mint_wrapped_secret_id(address, tls, args.token_file, path)
+                if now >= refresh_at or not destination.exists() or not wrapper_is_live(address, tls, wrapper, args.namespace):
+                    wrapper = mint_wrapped_secret_id(address, tls, args.token_file, path, args.namespace)
                     publish(wrapper, destination)
                     refresh_at = now + REFRESH_AFTER
             except TemporaryDeliveryError as error:
@@ -145,6 +147,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--service", required=True, choices=("permesi", "genesis"))
     parser.add_argument("--openbao-url", required=True)
+    parser.add_argument("--namespace", help="OpenBao namespace of a second instance")
     parser.add_argument("--ca-file", type=Path)
     parser.add_argument("--token-file", required=True, type=Path)
     parser.add_argument("--directory", required=True, type=Path)

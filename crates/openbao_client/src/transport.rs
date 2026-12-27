@@ -505,7 +505,10 @@ impl OpenBaoTransport {
                     .header("Content-Type", "application/json")
                     .header("User-Agent", &self.user_agent)
                     .header("Host", "localhost");
-                if let Some(namespace) = namespace {
+                // OpenBao answers for its own health only in the root namespace.
+                if let Some(namespace) = namespace
+                    && path != "/v1/sys/health"
+                {
                     builder = builder.header("X-Vault-Namespace", namespace);
                 }
                 if let Some(token) = token {
@@ -916,7 +919,12 @@ mod tests {
         let outcome = async {
             let listener = tokio::net::UnixListener::bind(&socket)?;
             let mut seen = Vec::new();
-            for namespace in [None, Some("  "), Some("shop")] {
+            for (namespace, path) in [
+                (None, "/v1/x"),
+                (Some("  "), "/v1/x"),
+                (Some("shop"), "/v1/x"),
+                (Some("shop"), "/v1/sys/health"),
+            ] {
                 let target =
                     OpenBaoTarget::parse(&socket.display().to_string())?.in_namespace(namespace)?;
                 let transport = OpenBaoTransport::from_target("test", target)?;
@@ -935,7 +943,7 @@ mod tests {
                 };
                 let (request, response) = tokio::join!(
                     answer,
-                    transport.request_json(reqwest::Method::GET, "/v1/x", None, None)
+                    transport.request_json(reqwest::Method::GET, path, None, None)
                 );
                 response?;
                 seen.push(request?);
@@ -953,7 +961,7 @@ mod tests {
                     .map(str::to_string)
             })
             .collect();
-        assert_eq!(named, [None, None, Some("shop".to_string())]);
+        assert_eq!(named, [None, None, Some("shop".to_string()), None]);
         Ok(())
     }
 

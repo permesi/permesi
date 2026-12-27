@@ -549,6 +549,20 @@ fn validate_rate_limits(auth_opts: &auth::Options) -> Result<(i64, i64, i64, i64
     ))
 }
 
+/// The checked OpenBao address, with the namespace of a second instance if one is set.
+fn openbao_target(matches: &clap::ArgMatches, url: &str) -> Result<openbao_client::OpenBaoTarget> {
+    let target = openbao_client::OpenBaoTarget::parse(url)
+        .context("invalid PERMESI_OPENBAO_URL")?
+        .in_namespace(
+            matches
+                .get_one::<String>(openbao::ARG_OPENBAO_NAMESPACE)
+                .map(String::as_str),
+        )
+        .context("invalid PERMESI_OPENBAO_NAMESPACE")?;
+    require_encrypted_openbao(matches, &target)?;
+    Ok(target)
+}
+
 /// Map validated CLI matches to a server action.
 ///
 /// # Errors
@@ -569,15 +583,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         openbao::ARG_OPENBAO_TRANSIT_MOUNT,
         &openbao_opts.transit_mount,
     )?;
-    let openbao_target = openbao_client::OpenBaoTarget::parse(&openbao_opts.url)
-        .context("invalid PERMESI_OPENBAO_URL")?
-        .in_namespace(
-            matches
-                .get_one::<String>(openbao::ARG_OPENBAO_NAMESPACE)
-                .map(String::as_str),
-        )
-        .context("invalid PERMESI_OPENBAO_NAMESPACE")?;
-    require_encrypted_openbao(matches, &openbao_target)?;
+    let openbao_target = openbao_target(matches, &openbao_opts.url)?;
 
     let admission_opts = admission::Options::parse(matches)?;
     let auth_opts = auth::Options::parse(matches)?;

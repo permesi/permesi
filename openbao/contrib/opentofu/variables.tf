@@ -8,7 +8,7 @@ variable "instance" {
   validation {
     condition = var.instance == null || (
       can(regex("^[a-z][a-z0-9]{0,15}$", var.instance)) &&
-      !contains(["pg", "permesi", "genesis", "openbao", "root", "sys", "audit", "auth", "cubbyhole", "identity"], var.instance)
+      !contains(["pg", "default", "permesi", "genesis", "openbao", "root", "sys", "audit", "auth", "cubbyhole", "identity", "secret", "transit", "database"], var.instance)
     )
     error_message = "Use 1 to 16 lowercase letters and digits, starting with a letter, and none of the reserved names."
   }
@@ -31,6 +31,11 @@ variable "permesi_database_username" {
   description = "Null uses the name db/sql/00_init.sql creates, openbao_permesi or openbao_<instance>_permesi."
   type        = string
   default     = null
+  # Another instance's owner would work, and rotating its password would lock that one out.
+  validation {
+    condition     = var.instance == null || var.permesi_database_username == null
+    error_message = "An additional instance uses the owner role 00_init.sql created for it."
+  }
 }
 
 # Permesi Postgres root password for OpenBao to connect with. Write-only: it
@@ -46,6 +51,11 @@ variable "genesis_database_username" {
   description = "Null uses the name db/sql/00_init.sql creates, openbao_genesis or openbao_<instance>_genesis."
   type        = string
   default     = null
+  # Another instance's owner would work, and rotating its password would lock that one out.
+  validation {
+    condition     = var.instance == null || var.genesis_database_username == null
+    error_message = "An additional instance uses the owner role 00_init.sql created for it."
+  }
 }
 
 # Genesis Postgres root password for OpenBao to connect with. Write-only: it
