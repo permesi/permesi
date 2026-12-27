@@ -93,6 +93,29 @@ An account whose address was never confirmed is deleted 30 days after signup, on
 link has been expired for a week. It never had a session, and the address can sign up again.
 The daily `cleanup_expired_tokens()` job does this; without that job nothing is deleted.
 
+### When fake signups arrive
+
+Scripts that register `name1`, `name2` and so on are the most common abuse of a public signup.
+The mail they cause can cost money, and bounces and complaints can make a mail provider pause the
+whole account, so watch these and set alerts for them:
+
+- `permesi_email_events_total{purpose="verify_email",event="enqueued"}` rising far above the
+  number of people who confirm, and `permesi_email_pending_depth` or `permesi_email_retained_depth`
+  growing towards the caps.
+- The bounce and complaint rates your mail provider reports. Permesi cannot see them: the relay
+  accepts a message before it bounces.
+
+Then act in this order, on every replica:
+
+1. If the addresses share a mail service, refuse it with `--signup-refused-domain`.
+2. If they come from few networks, block those at the proxy and lower
+   `--signup-mails-per-network-day`.
+3. If they come from many networks and use many domains, set `--signup-mode closed` until the wave
+   ends. Existing accounts keep working, and queued confirmation mail is cancelled. Permesi never
+   closes registration by itself, because an attacker could then trigger that on purpose.
+
+No limit here stops somebody who controls many networks and many real mailboxes.
+
 ## Signup binding
 
 Anyone can start a signup for an address they do not control, and the mailed link

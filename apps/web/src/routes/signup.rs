@@ -132,7 +132,7 @@ fn SignupForm() -> impl IntoView {
                                 }}
                                 {move || {
                                     error.get().map(|err| {
-                                        let message = format_error(&err);
+                                        let message = err.signup_message();
                                         view! {
                                             <div class="mt-4">
                                                 <Alert kind=AlertKind::Error message=message />
@@ -214,14 +214,6 @@ fn SignupFields(
                                     </Button>
                                 </div>
 
-    }
-}
-
-/// Maps internal errors to user-facing strings without leaking details.
-fn format_error(err: &AppError) -> String {
-    match err {
-        AppError::Config(message) => message.clone(),
-        _ => err.to_string(),
     }
 }
 

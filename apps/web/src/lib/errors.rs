@@ -49,6 +49,26 @@ impl fmt::Display for AppError {
 }
 
 impl AppError {
+    /// Says what a visitor can do when a signup was not accepted.
+    #[must_use]
+    pub fn signup_message(&self) -> String {
+        match self {
+            Self::Config(message) => message.clone(),
+            Self::Http { status: 403, .. } => {
+                "This server does not accept a signup with this email address.".to_owned()
+            }
+            // The limit can be the day's, so "in a moment" would send people into it again.
+            Self::Http { status: 429, .. } => {
+                "Too many signups for this address or from your network. Please try again later, or from another network."
+                    .to_owned()
+            }
+            Self::Http { status: 503, .. } => {
+                "Signup is not available right now. Please try again later.".to_owned()
+            }
+            _ => self.to_string(),
+        }
+    }
+
     /// Returns a human-friendly message for personal account surfaces, hiding raw HTTP
     /// status codes, proxy HTML, and internal server failure details while preserving
     /// actionable validation feedback from 4xx responses.
@@ -129,6 +149,26 @@ impl std::error::Error for AppError {}
 #[cfg(test)]
 mod tests {
     use super::AppError;
+
+    #[test]
+    fn signup_message_says_what_a_person_can_do() {
+        for (status, expected) in [
+            (403, "does not accept"),
+            (429, "another network"),
+            (503, "not available right now"),
+        ] {
+            for code in [None, Some("rate_limited".to_owned())] {
+                let message = AppError::Http {
+                    status,
+                    code,
+                    message: "Rate limited".to_owned(),
+                }
+                .signup_message();
+                assert!(message.contains(expected), "{status}: {message}");
+                assert!(!message.contains("Rate limited"), "{status}: {message}");
+            }
+        }
+    }
 
     #[test]
     fn friendly_message_hides_raw_5xx_and_network_errors_while_keeping_4xx_validation() {
