@@ -112,7 +112,7 @@ const api = await listen(async (req, res) => {
     const code = token === null ? 'challenge_required' : 'challenge_failed';
     const accepted = token === 'good';
     res.writeHead(accepted ? checked[pathname] : 403, {...cors, 'Content-Type': 'application/json'});
-    if (!accepted) return res.end(JSON.stringify({error: {code, message: 'Fixture refusal.'}, human_check: {provider: 'turnstile', site_key: siteKey}}));
+    if (!accepted) return res.end(JSON.stringify({error: {code, message: 'Fixture refusal.'}, human_check: {provider: fixture.check === 'unknown' ? 'other' : 'turnstile', site_key: siteKey}}));
     return res.end(checked[pathname] === 200 ? JSON.stringify({registration_response: registrationResponse, signup_ticket: 'fixture-ticket'}) : '');
   }
   if (fixture.check && req.method === 'POST' && pathname === '/v1/auth/opaque/signup/finish') {
@@ -425,6 +425,19 @@ try {
     assert.equal(fixture.settings, action === 'reset' ? 1 : 0);
     assert.deepEqual(fixture.tickets, action === 'signup' ? ['fixture-ticket'] : []);
     await page.close([apiScript]);
+  }
+
+  // A check this page does not know is explained, and nothing is loaded for it.
+  {
+    resetFixture({check: 'unknown'});
+    const page = await openPage({route: '/forgot-password'});
+    await page.open();
+    await page.reach('the form', "document.getElementById('forgot_email')");
+    await fill(page, [['forgot_email', email]]);
+    await page.pressWithPointer((await page.buttons('Send reset link'))[0]);
+    await page.reach('the explanation', `${alert}?.textContent.includes('cannot show the check')`);
+    assert.deepEqual(await page.buttons('Try again'), []);
+    await page.close();
   }
 
   // A blocked script is explained, and trying again loads it.

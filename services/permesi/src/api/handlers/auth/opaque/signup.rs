@@ -51,7 +51,7 @@ use tracing::error;
         (status = 200, description = "OPAQUE signup started", body = OpaqueSignupStartResponse),
         (status = 400, description = "Validation error", body = String),
         (status = 403, description = "Registration not available, or `challenge_required` or `challenge_failed` from the human check", body = ChallengeEnvelope),
-        (status = 503, description = "Registration storage unavailable", body = String),
+        (status = 503, description = "Registration storage or the human check unavailable", body = String),
         (status = 429, description = "Rate limited", body = String)
     ),
     tag = "auth"
@@ -175,7 +175,7 @@ pub async fn opaque_signup_start(
     responses(
         (status = 201, description = "Signup accepted", body = OpaqueSignupFinishResponse),
         (status = 400, description = "Validation error", body = String),
-        (status = 403, description = "Registration not available, or `challenge_required` or `challenge_failed` from the human check", body = ChallengeEnvelope),
+        (status = 403, description = "Registration not available, or `challenge_required` without the ticket of an accepted start", body = ChallengeEnvelope),
         (status = 503, description = "Registration storage unavailable", body = String),
         (status = 429, description = "Rate limited", body = String)
     ),

@@ -30,7 +30,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use clap::ArgMatches;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use service_utils::api_error::ErrorBody;
 use sqlx::{PgConnection, PgPool};
@@ -286,6 +286,11 @@ impl HumanCheck {
             .secret
             .clone()
             .context("the Turnstile secret was not loaded")?;
+        // Every visitor who is asked receives the site key.
+        ensure!(
+            secret.expose_secret() != settings.site_key,
+            "--turnstile-site-key holds the secret key: set the public site key there"
+        );
         Ok(Self {
             provider: Provider::Turnstile(turnstile::Turnstile::new(
                 secret,
@@ -475,4 +480,27 @@ pub(crate) async fn start(
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HumanCheck, Settings};
+    use std::time::Duration;
+
+    #[test]
+    fn human_check_refuses_the_secret_as_site_key() {
+        let check = |site_key: &str| {
+            let settings = Settings {
+                site_key: site_key.to_owned(),
+                secret: Some("0x-the-secret".to_owned().into()),
+                timeout: Duration::from_secs(1),
+                automatic_after: 6,
+                at_once: 1,
+            };
+            HumanCheck::new(&settings, &["https://permesi.dev".to_owned()])
+        };
+        assert!(check("0x-the-site-key").is_ok());
+        let refused = check("0x-the-secret").err().map(|error| error.to_string());
+        assert!(refused.is_some_and(|text| !text.contains("0x-the-secret")));
+    }
 }

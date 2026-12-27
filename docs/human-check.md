@@ -16,8 +16,8 @@ The same release and the same web build serve both cases.
 
 Cloudflare's examples write the site key into the page. Here the web build needs neither key: the API
 server sends the site key in the answer that asks for the check, and the page gives it to the widget.
-So one web build serves everybody, and the page and the server cannot disagree. A CI variable, such as a GitHub Actions
-variable, has no effect by itself. It helps only when your own deployment job passes it to the API
+So one web build serves everybody, and there is one place to set the key. A CI variable, such as a
+GitHub Actions variable, has no effect by itself. It helps only when your own deployment job passes it to the API
 server's environment, and then only for the site key. Never put the secret key there.
 
 ## Turn it on
@@ -56,7 +56,7 @@ server's environment, and then only for the site key. Never put the secret key t
    ```
 
 A server with a site key refuses to start when it cannot read the secret, so a half-finished setup
-does not go unnoticed. A wrong secret shows only at the first check, as `challenge_unavailable`.
+does not go unnoticed. It also refuses the secret key as the site key. Any other wrong secret shows only at the first check, as `challenge_unavailable`.
 
 While replicas restart one after the other, some have the key and some do not. A request that reaches
 one without it passes unchecked, and a signup, resend or reset that meets both fails and works when
@@ -112,9 +112,9 @@ Set the same values on every replica.
 
 A refused token answers 403 `challenge_failed`, also with the site key, and the page offers a new check. If Cloudflare gives
 no usable answer in time, the answer is 503 `challenge_unavailable`. Visitors who must be asked cannot
-continue during such an outage; choose Off to let everybody through. Signing in is never affected:
-requests that wait for Cloudflare may use only half of `--public-max-in-flight`, the rest get the same
-503 at once.
+continue during such an outage; choose Off to let everybody through. Signing in never asks
+for the check, and requests that wait for Cloudflare may use only half of `--public-max-in-flight`; the
+rest get the same 503 at once. With that option at 1 there is no half, so keep it higher.
 
 Permesi does not send the visitor's address to Cloudflare. A visitor who is asked does load the widget
 from there, so mention it in your privacy notice. The widget's script then runs in the page that holds

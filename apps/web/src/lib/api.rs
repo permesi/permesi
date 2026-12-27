@@ -5,7 +5,7 @@
 
 use super::{
     config::AppConfig,
-    errors::{AppError, Challenge, ChallengeWidget, Wait},
+    errors::{AppError, Challenge, Wait},
 };
 use gloo_net::http::Request;
 use gloo_timers::callback::Timeout;
@@ -414,7 +414,7 @@ fn parse_wait(retry_after: &str, raisable: bool) -> Option<Wait> {
 struct ErrorEnvelope {
     error: ErrorBody,
     #[serde(default)]
-    human_check: Option<ChallengeWidget>,
+    human_check: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -437,7 +437,8 @@ fn http_error(status: u16, wait: Option<Wait>, body: &str) -> AppError {
         Ok(ErrorEnvelope { error, human_check }) if CHALLENGES.contains(&error.code.as_str()) => {
             AppError::Challenged(Challenge {
                 refused: error.code == "challenge_failed",
-                widget: human_check,
+                // An unreadable widget must not hide that a check is needed.
+                widget: human_check.and_then(|widget| serde_json::from_value(widget).ok()),
             })
         }
         Ok(envelope) => AppError::Http {
@@ -465,7 +466,8 @@ fn sanitize_body(body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppError, Challenge, ChallengeWidget, Wait, http_error, parse_wait};
+    use super::{AppError, Challenge, Wait, http_error, parse_wait};
+    use crate::app_lib::errors::ChallengeWidget;
 
     #[test]
     fn http_error_reads_the_widget_of_a_challenge() {
@@ -485,6 +487,14 @@ mod tests {
                 })
             );
         }
+        let odd = r#"{"error":{"code":"challenge_required","message":"m"},"human_check":7}"#;
+        assert_eq!(
+            http_error(403, None, odd).challenge(),
+            Some(&Challenge {
+                refused: false,
+                widget: None
+            })
+        );
         let other = r#"{"error":{"code":"challenge_unavailable","message":"m"}}"#;
         assert!(http_error(503, None, other).challenge().is_none());
     }

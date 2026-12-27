@@ -4488,7 +4488,7 @@
             }
           },
           "403": {
-            "description": "Registration not available, or `challenge_required` or `challenge_failed` from the human check",
+            "description": "Registration not available, or `challenge_required` without the ticket of an accepted start",
             "content": {
               "application/json": {
                 "schema": {
@@ -4590,7 +4590,7 @@
             }
           },
           "503": {
-            "description": "Registration storage unavailable",
+            "description": "Registration storage or the human check unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -4802,7 +4802,7 @@
             }
           },
           "503": {
-            "description": "Verification storage unavailable",
+            "description": "Verification storage or the human check unavailable",
             "content": {
               "application/json": {
                 "schema": {

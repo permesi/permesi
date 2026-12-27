@@ -8,10 +8,7 @@
 //! it does; when the server refuses the token, showing this again starts a fresh check.
 
 use super::Spinner;
-use crate::app_lib::{
-    AppError,
-    errors::{Challenge, ChallengeWidget},
-};
+use crate::app_lib::errors::{Challenge, ChallengeWidget};
 use js_sys::{Function, Object, Promise, Reflect};
 use leptos::{html::Div, prelude::*};
 use std::cell::RefCell;
@@ -21,6 +18,9 @@ use wasm_bindgen_futures::JsFuture;
 const SCRIPT: &str = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 const NOT_LOADED: &str =
     "The check could not be loaded. Your browser or network may block challenges.cloudflare.com.";
+/// This page is older than the server, or a proxy changed the answer. Loading again cannot help.
+const NOT_KNOWN: &str =
+    "This page cannot show the check the server asks for. Reload the page and try again.";
 const NOT_FINISHED: &str = "The check did not finish. It tries again by itself. If it keeps failing, reload the page or use another network.";
 
 thread_local! {
@@ -59,8 +59,8 @@ pub fn HumanCheck(
                         ready.set(true);
                     }
                 }
-                Err(_) => {
-                    let _ = problem.try_set(Some(NOT_LOADED));
+                Err(text) => {
+                    let _ = problem.try_set(Some(text));
                 }
             }
         });
@@ -82,7 +82,7 @@ pub fn HumanCheck(
             {move || match problem.get() {
                 Some(text) => view! {
                     <p role="alert" class="text-sm text-red-700 dark:text-red-300">{text}</p>
-                    <Show when=move || !ready.get()>
+                    <Show when=move || text == NOT_LOADED && !ready.get()>
                         <button
                             type="button"
                             class="mt-1 cursor-pointer text-sm font-medium text-blue-700 underline underline-offset-4 hover:decoration-2 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-blue-300"
@@ -116,14 +116,14 @@ impl Widget {
         action: &str,
         on_token: Callback<String>,
         problem: RwSignal<Option<&'static str>>,
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self, &'static str> {
         let failed = |_| {
             LOADED.set(None);
-            AppError::Config(NOT_LOADED.to_owned())
+            NOT_LOADED
         };
         let settings = settings
             .filter(|check| check.provider == "turnstile")
-            .ok_or_else(|| failed(JsValue::NULL))?;
+            .ok_or(NOT_KNOWN)?;
         let loading = LOADED.with_borrow_mut(|loaded| loaded.get_or_insert_with(load).clone());
         JsFuture::from(loading).await.map_err(failed)?;
         // The visitor may have left meanwhile.
