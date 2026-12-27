@@ -173,6 +173,72 @@ async fn denied_admission_preserves_the_reset_link() -> Result<()> {
     Ok(())
 }
 
+/// The relay may have delivered an attempt whose answer got lost. If it then refuses the retry, the
+/// owner can still hold a working link.
+#[tokio::test]
+async fn refusal_after_a_retry_keeps_the_reset_link() -> Result<()> {
+    let f = Fixture::new([37; 32]).await?;
+    for (attempts, links) in [(2, 1), (1, 2)] {
+        sqlx::raw_sql("DELETE FROM email_outbox; DELETE FROM password_reset_tokens")
+            .execute(&f.db.pool)
+            .await?;
+        for _ in 0..2 {
+            f.call(REQUEST, json!({"email":EMAIL})).await?;
+            sqlx::query(
+                "UPDATE email_outbox SET status='failed',outcome='smtp_rejected',attempts=$1
+                 WHERE status='pending'",
+            )
+            .bind(attempts)
+            .execute(&f.db.pool)
+            .await?;
+            sqlx::query(
+                "UPDATE password_reset_tokens SET created_at=created_at-interval '2 minutes'",
+            )
+            .execute(&f.db.pool)
+            .await?;
+        }
+        let sent: i64 = sqlx::query_scalar("SELECT count(*) FROM password_reset_tokens")
+            .fetch_one(&f.db.pool)
+            .await?;
+        assert_eq!(sent, links, "refused at attempt {attempts}");
+    }
+    Ok(())
+}
+
+/// Anyone can fill the queue with signup mail. Asking for a reset must not read all of it.
+#[tokio::test]
+async fn reset_request_does_not_read_the_signup_backlog() -> Result<()> {
+    let db = TestDb::with_connections(1).await?;
+    let f = Fixture::from_db(db, [38; 32]).await?;
+    f.call(REQUEST, json!({"email":EMAIL})).await?;
+    sqlx::raw_sql(
+        "UPDATE password_reset_tokens SET created_at=created_at-interval '2 minutes';
+         INSERT INTO email_outbox(id,to_email,purpose,user_id,user_revision,deliver_by,message_id,
+             status,attempts,outcome,created_at,terminal_at)
+         SELECT uuidv4(),'flood'||n||'@example.test','verify_email',uuidv4(),uuidv4(),now(),
+             '<'||uuidv4()||'@example.test>','sent',1,'smtp_accepted',now(),now()
+         FROM generate_series(1,5000) n;
+         ANALYZE email_outbox;",
+    )
+    .execute(&f.db.pool)
+    .await?;
+    let read = async || {
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(&f.db.pool)
+            .await?;
+        sqlx::query_scalar::<_, i64>(
+            "SELECT seq_tup_read+idx_tup_fetch FROM pg_stat_user_tables WHERE relname='email_outbox'",
+        )
+        .fetch_one(&f.db.pool)
+        .await
+    };
+    let before = read().await?;
+    f.call(REQUEST, json!({"email":EMAIL})).await?;
+    let rows = read().await? - before;
+    assert!(rows < 50, "one request read {rows} queued mails");
+    Ok(())
+}
+
 /// A network gets its own daily share for one mailbox and for all of them. Nobody else, above all
 /// not the owner on another network, loses theirs by it, and no answer shows that a limit was hit.
 #[tokio::test]
@@ -214,6 +280,7 @@ async fn reset_mail_is_limited_per_day_and_network() -> Result<()> {
         .await
     };
     let mailboxes = spent().await?;
+    assert_eq!(mailboxes, 1, "both spellings share one budget");
     ask("2001:db8::1", "someone-else@example.test").await?;
     assert_eq!(spent().await?, mailboxes, "the network was refused first");
     // The owner elsewhere still gets a link.

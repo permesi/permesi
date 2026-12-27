@@ -35,8 +35,9 @@ of pending signups, while accounts that are already active keep signing in and r
 password. Permesi ships no list of its own, and a refused domain that is also allowed or a
 development domain fails startup.
 
-When you close or restrict registration, stop or replace every running replica: one that still
-runs with the old policy, or with a version before 0.6.11, can go on sending queued mail.
+When you close or restrict registration or refuse a domain, stop or replace every running replica:
+one that still runs with the old policy can go on accepting signups and sending queued mail.
+Versions before 0.6.11 do not check queued mail, and versions before 0.6.12 know no refused domains.
 
 Reserved/example namespaces are rejected by default, including `example.com`,
 `example.net`, `example.org`, `.example`, `.test`, `.invalid`, `.localhost` and
@@ -412,8 +413,8 @@ mailbox (`--password-reset-mails-per-mailbox-day`,
 `PERMESI_PASSWORD_RESET_MAILS_PER_MAILBOX_DAY`). The second limit is also per network: strangers
 elsewhere cannot use up the owner's requests. Requests count whether or not the address belongs to
 an account, and over a limit the answer is the same empty 204. From many networks together, one
-mailbox gets at most one mail per link lifetime, 96 a day with the defaults, as long as nobody uses
-the links and they can be delivered.
+account gets at most one new link per link lifetime, 96 a day with the defaults, as long as nobody
+uses the links and they can be delivered.
 
 `GET /v1/auth/settings` is public and tells the console whether reset is offered. It
 describes the deployment and never an account. With reset off, the sign-in page has no
@@ -428,7 +429,7 @@ Only an active verified account receives a link, addressed to its stored mailbox
 The fragment carries a single-use capability, not an account identifier. While a mailed link still
 works, further requests change nothing and send nothing, because anyone can ask for any address
 and could otherwise keep replacing the owner's link. A new link is sent once the earlier one was
-used, expired or could not be delivered. Reset start has its own limit per account, so
+used or expired, or when the relay refused its mail at the first attempt. Reset start has its own limit per account, so
 someone else's sign-in attempts cannot make the mailed link useless; over it the answer is 429. Missing or rejected admission on an enabled reset endpoint returns
 403 before the server checks the mailed token. The browser keeps the link in memory for
 a retry with fresh admission within its original lifetime. `start` takes the token and OPAQUE

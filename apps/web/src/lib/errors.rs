@@ -55,7 +55,7 @@ impl AppError {
         match self {
             Self::Config(message) => message.clone(),
             Self::Http { status: 403, .. } => {
-                "This server does not accept a signup with this email address.".to_owned()
+                "Signup is closed on this server, or not open for this email address.".to_owned()
             }
             // The limit can be the day's, so "in a moment" would send people into it again.
             Self::Http { status: 429, .. } => {
@@ -153,7 +153,7 @@ mod tests {
     #[test]
     fn signup_message_says_what_a_person_can_do() {
         for (status, expected) in [
-            (403, "does not accept"),
+            (403, "not open for this email address"),
             (429, "another network"),
             (503, "not available right now"),
         ] {

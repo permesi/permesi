@@ -41,12 +41,18 @@ pub(super) async fn request(
         if let Some((user, recipient, revision)) = account
             && config.registration().delivery_domain(&recipient).is_some()
             && !sqlx::query_scalar::<_,bool>(
+                // Each branch matches one per-user index: the queue can hold thousands of other
+                // people's signup mails. A refusal after an earlier attempt proves nothing, because
+                // the relay may have delivered that one and lost its answer.
                 "SELECT EXISTS(SELECT FROM password_reset_tokens t WHERE t.user_id=$1
                  AND (t.created_at>clock_timestamp()-$2*INTERVAL '1 second'
                       OR (t.consumed_at IS NULL AND t.user_revision=$3 AND t.expires_at>clock_timestamp()
-                          AND EXISTS(SELECT FROM email_outbox m WHERE m.user_id=t.user_id
-                              AND m.purpose='password_reset' AND m.deliver_by=t.expires_at
-                              AND m.status IN ('pending','sent')))))")
+                          AND (EXISTS(SELECT FROM email_outbox m WHERE m.user_id=$1 AND m.status='pending'
+                                   AND m.purpose='password_reset' AND m.deliver_by=t.expires_at)
+                               OR EXISTS(SELECT FROM email_outbox m WHERE m.user_id=$1 AND m.terminal_at IS NOT NULL
+                                   AND m.purpose='password_reset' AND m.deliver_by=t.expires_at
+                                   AND (m.outcome='smtp_accepted'
+                                        OR (m.outcome='smtp_rejected' AND m.attempts>1)))))))")
                 .bind(user).bind(window.cooldown).bind(revision).fetch_one(&mut *tx).await?
         {
             let retired = retire_reset(&mut tx,user).await?;

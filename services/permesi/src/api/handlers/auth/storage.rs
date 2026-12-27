@@ -245,7 +245,7 @@ async fn replace_pending_registration(
          AND expires_at>clock_timestamp()
          AND created_at>clock_timestamp()-$2*INTERVAL '1 second'
          AND EXISTS(SELECT FROM email_outbox m WHERE m.user_id=t.user_id AND m.purpose='verify_email'
-                    AND m.status='sent' AND m.created_at>=t.created_at))",
+                    AND m.terminal_at IS NOT NULL AND m.status='sent' AND m.created_at>=t.created_at))",
     )
     .bind(user_id)
     .bind(cooldown_seconds)

@@ -125,7 +125,7 @@ fn SignupForm() -> impl IntoView {
                                             <div class="mt-4">
                                                 <Alert
                                                     kind=AlertKind::Success
-                                                    message="Check your email to verify your account. Open the link in this browser.".to_string()
+                                                    message="Check your email to verify your account. Open the link in this browser. If nothing arrives, you may already have an account or have asked a moment ago.".to_string()
                                                 />
                                             </div>
                                         })
