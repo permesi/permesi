@@ -37,8 +37,12 @@ commit roll back consumption. A disconnected or timed-out COMMIT can have succee
 without returning a response; retry then fails as `invalid_grant` and the client must
 start a new authorization. Redeeming a consumed code again, by the same authenticated client
 with the matching redirect and PKCE verifier, revokes the refresh token family that the first
-redemption created and commits that before answering `invalid_grant`: two parties hold the code.
-Without both matches nothing is revoked, so a leaked code alone cannot end somebody's access.
+redemption created and commits that before answering `invalid_grant`. The code may have been
+stolen; a client that sends the same exchange twice loses its refresh token too, and has to
+start a new authorization. Without both matches nothing is revoked, so a leaked code alone
+cannot end somebody's access. This needs the stored code, which cleanup deletes seven days after
+it expires; a later repeat is refused but revokes nothing. While signing is unavailable the
+endpoint answers 503 before it looks at the code, so a repeat has to arrive again afterwards.
 Access tokens already issued stay valid until they expire. Codes and unique issuance receipts prevent a second winner,
 including concurrent exchanges on different processes. PostgreSQL stores SHA-256 code
 and token hashes, receipt JTI/context and bounded timestamps, never bearer plaintext.
