@@ -71,7 +71,7 @@ pub fn with_args(command: Command) -> Command {
         .arg(
             Arg::new(ARG_MAX_CONNECTIONS)
                 .long(ARG_MAX_CONNECTIONS)
-                .help("Open connections of the TCP/TLS listener; one peer that is no trusted proxy gets an eighth")
+                .help("Open connections of the TCP/TLS listener; one peer that is no trusted proxy gets a thirty-second")
                 .env("PERMESI_MAX_CONNECTIONS")
                 .default_value("4096")
                 .value_parser(value_parser!(u64).range(64..=1_000_000)),

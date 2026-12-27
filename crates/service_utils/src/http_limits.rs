@@ -449,14 +449,14 @@ mod tests {
         tokio::spawn(server.serve(app.into_make_service()));
         let patience = Duration::from_millis(500);
         let mut held = Vec::new();
-        for _ in 0..8 {
+        for _ in 0..2 {
             held.push(TcpStream::connect(address).await?);
         }
         assert!(
             closed_after(TcpStream::connect(address).await?, patience)
                 .await
                 .is_some(),
-            "the ninth connection stayed open"
+            "the third connection stayed open"
         );
         let first = held.pop().context("a held connection")?;
         assert_eq!(closed_after(first, patience).await, None);

@@ -7,7 +7,8 @@
 //!    direction for [`Settings::idle`] is closed, so silence can't hold a place forever.
 //!
 //! An open connection costs memory and a file descriptor even when it does nothing, and running
-//! out of either stops the whole process. One peer gets an eighth of the places. A trusted proxy
+//! out of either stops the whole process. One peer gets a thirty-second of the places, so that a
+//! handful of addresses can't take them all. A trusted proxy
 //! is exempt, because its connections carry everybody's requests. A peer is an IPv4 address or an
 //! IPv6 `/48`.
 //!
@@ -35,6 +36,8 @@ use tracing::warn;
 
 /// Seconds between two log lines about refused connections, so that a flood can't fill the log.
 const WARN_EVERY: Duration = Duration::from_mins(1);
+/// One peer gets this part of all places.
+const PEER_SHARE: usize = 32;
 
 /// Decides which peers are trusted proxies and may use every place. It has no side effects.
 type Trusted = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
@@ -102,7 +105,7 @@ impl<Acc> Limited<Acc> {
         let peer = (!(self.trusted)(address)).then(|| client_site(address));
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let own = peer.map_or(0, |peer| open.peers.get(&peer).copied().unwrap_or_default());
-        if open.total >= self.settings.most || own >= (self.settings.most / 8).max(1) {
+        if open.total >= self.settings.most || own >= (self.settings.most / PEER_SHARE).max(1) {
             if open.warned.is_none_or(|last| last.elapsed() >= WARN_EVERY) {
                 open.warned = Some(Instant::now());
                 warn!(
@@ -241,9 +244,9 @@ mod tests {
 
     #[test]
     fn connections_are_limited_for_everyone_and_for_one_peer() -> Result<()> {
-        let limit = limited(16);
+        let limit = limited(64);
         let admit = |ip: &str| -> Result<Option<Place>> { Ok(limit.admit(ip.parse()?)) };
-        // An eighth each: two. A mapped address and an IPv6 /48 are one peer.
+        // Two each. A mapped address and an IPv6 /48 are one peer.
         let first = [admit("192.0.2.1")?, admit("::ffff:192.0.2.1")?];
         assert!(first.iter().all(Option::is_some));
         assert!(admit("192.0.2.1")?.is_none());
@@ -251,7 +254,7 @@ mod tests {
         assert!(site.iter().all(Option::is_some));
         assert!(admit("2001:db8:1:3::1")?.is_none());
         // The proxy may take all that is left, and then nobody gets in.
-        let proxied = (0..12)
+        let proxied = (0..60)
             .map(|_| admit("10.0.0.1"))
             .collect::<Result<Vec<_>>>()?;
         assert!(proxied.iter().all(Option::is_some));

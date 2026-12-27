@@ -200,8 +200,9 @@ proxy or load balancer in front has to limit slow requests as well.
 An open connection costs memory and a file descriptor even when nothing is sent over it. The TLS
 listener of Permesi and of Genesis therefore keeps at most 4096 open (`--max-connections`,
 `PERMESI_MAX_CONNECTIONS` / `GENESIS_MAX_CONNECTIONS`, 64 to 1,000,000) and closes any further one at
-once. One peer, meaning an IPv4 address or an IPv6 `/48`, gets an eighth. Peers listed as trusted
-proxies may use them all, since their connections carry everybody's requests. The process also has
+once. One peer, meaning an IPv4 address or an IPv6 `/48`, gets a thirty-second, which is 128. Peers
+listed as trusted proxies may use them all, since their connections carry everybody's requests. A
+proxy that is not listed gets 128 for all its clients together, so list it. The process also has
 to be allowed that many open files (`ulimit -n`).
 
 A connection has to send a complete request within `--header-read-timeout-seconds`, and one on which
@@ -211,7 +212,9 @@ proxy on the same host uses it.
 
 Somebody with thousands of addresses can still fill all places. A proxy or load balancer in front
 stops that before it reaches the service, but only if the service can't be reached around it. While
-all places are taken, health checks over TLS fail too.
+all places are taken, health checks over TLS fail too, and an orchestrator that restarts the service
+for that makes it worse. Raise the number if the machine has the memory, and let such checks fail
+several times before a restart.
 
 ## What a browser may send
 
