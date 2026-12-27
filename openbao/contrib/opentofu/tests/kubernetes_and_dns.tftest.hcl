@@ -1,5 +1,8 @@
 # Optional Kubernetes Agent roles and custom DNS names, against mocked providers.
 mock_provider "vault" {}
+mock_provider "vault" {
+  alias = "cluster"
+}
 mock_provider "random" {}
 
 variables {

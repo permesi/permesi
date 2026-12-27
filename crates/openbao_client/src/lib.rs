@@ -5,9 +5,9 @@
 //! It handles `AppRole` and opt-in Kubernetes authentication, secret unwrapping,
 //! and dynamic database credential retrieval.
 //!
-//! OpenBao kept the wire protocol of the project it forked from, so two names
-//! on the wire still say "vault": the `X-Vault-Token` request header and the
-//! `vault:v<N>:` prefix on Transit signatures and ciphertexts. They are protocol
+//! OpenBao kept the wire protocol of the project it forked from, so three names
+//! on the wire still say "vault": the `X-Vault-Token` and `X-Vault-Namespace`
+//! request headers and the `vault:v<N>:` prefix on Transit signatures and ciphertexts. They are protocol
 //! constants of the OpenBao HTTP API, not leftovers, and must not be renamed.
 
 use anyhow::{Result, anyhow};

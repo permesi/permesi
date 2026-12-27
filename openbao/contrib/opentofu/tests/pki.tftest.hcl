@@ -1,6 +1,9 @@
 # Plan-time assertions against mocked providers: no OpenBao server or token is
 # needed, so `just openbao-tofu-test` runs anywhere OpenTofu is installed.
 mock_provider "vault" {}
+mock_provider "vault" {
+  alias = "cluster"
+}
 mock_provider "random" {}
 
 variables {

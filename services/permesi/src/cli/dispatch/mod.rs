@@ -570,7 +570,13 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         &openbao_opts.transit_mount,
     )?;
     let openbao_target = openbao_client::OpenBaoTarget::parse(&openbao_opts.url)
-        .context("invalid PERMESI_OPENBAO_URL")?;
+        .context("invalid PERMESI_OPENBAO_URL")?
+        .in_namespace(
+            matches
+                .get_one::<String>(openbao::ARG_OPENBAO_NAMESPACE)
+                .map(String::as_str),
+        )
+        .context("invalid PERMESI_OPENBAO_NAMESPACE")?;
     require_encrypted_openbao(matches, &openbao_target)?;
 
     let admission_opts = admission::Options::parse(matches)?;

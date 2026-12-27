@@ -1,3 +1,19 @@
+# Name of a further instance on an OpenBao and PostgreSQL that already serve one. It is the
+# name of its OpenBao namespace and the first part of its database and role names.
+variable "instance" {
+  description = "Name of an additional instance. Null is the first one, with unprefixed names and no namespace."
+  type        = string
+  default     = null
+  # The same rule as in db/sql/instance.sql.
+  validation {
+    condition = var.instance == null || (
+      can(regex("^[a-z][a-z0-9]{0,15}$", var.instance)) &&
+      !contains(["pg", "permesi", "genesis", "openbao", "root", "sys", "audit", "auth", "cubbyhole", "identity"], var.instance)
+    )
+    error_message = "Use 1 to 16 lowercase letters and digits, starting with a letter, and none of the reserved names."
+  }
+}
+
 # Database host (default: localhost)
 variable "database_host" {
   type    = string
@@ -12,8 +28,9 @@ variable "database_port" {
 
 # Permesi Postgres root user for OpenBao to connect with
 variable "permesi_database_username" {
-  type    = string
-  default = "openbao_permesi"
+  description = "Null uses the name db/sql/00_init.sql creates, openbao_permesi or openbao_<instance>_permesi."
+  type        = string
+  default     = null
 }
 
 # Permesi Postgres root password for OpenBao to connect with. Write-only: it
@@ -26,8 +43,9 @@ variable "permesi_database_password" {
 
 # Genesis Postgres root user for OpenBao to connect with
 variable "genesis_database_username" {
-  type    = string
-  default = "openbao_genesis"
+  description = "Null uses the name db/sql/00_init.sql creates, openbao_genesis or openbao_<instance>_genesis."
+  type        = string
+  default     = null
 }
 
 # Genesis Postgres root password for OpenBao to connect with. Write-only: it

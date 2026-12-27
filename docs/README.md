@@ -14,6 +14,7 @@ This directory holds the engineering, security, protocol, and operational docume
 - [System Architecture](architecture.md) — Split-trust design (`genesis` edge mint + `permesi` core authority), local PASERK verification, cryptography, multi-replica state, and authority boundaries.
 - [Tenant Resource Lifecycle](resource-lifecycle.md) — Organization → Project → Environment → Application hierarchy, explicit bottom-up soft deletion, role capabilities, and console behavior.
 - [Bounded Tenant Mutations](tenant-mutation-deadlines.md) — Configurable handler/lock deadlines, cancellation-safe PostgreSQL transaction startup, and organization slug candidate caps.
+- [A Second Instance on the Same Servers](second-instance.md) — Another Permesi and Genesis on one PostgreSQL cluster and one OpenBao, with its own database names, OpenBao namespace and state, and what the two still share.
 - [Database Ownership & Runtime Authority](database-hardening.md) — Non-superuser service ownership, explicit least-privilege runtime grants, retained authorization history (`ON DELETE RESTRICT`), and rollout requirements.
 
 ## Authentication & Identity Lifecycle

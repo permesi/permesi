@@ -46,6 +46,12 @@ pub fn with_args(command: Command) -> Command {
                 .env("GENESIS_OPENBAO_ALLOW_INSECURE_HTTP")
                 .action(clap::ArgAction::SetTrue),
         )
+        .arg(
+            Arg::new("openbao-namespace")
+                .long("openbao-namespace")
+                .help("OpenBao namespace of an additional instance; needs an OpenBao Agent socket as the address")
+                .env("GENESIS_OPENBAO_NAMESPACE"),
+        )
         .group(
             ArgGroup::new("openbao-auth")
                 .args(["openbao-role-id", "openbao-secret-id", "openbao-wrapped-token"])

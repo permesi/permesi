@@ -5,6 +5,14 @@ resource "vault_mount" "permesi" {
   options = {
     version = "2"
   }
+
+  # Applying one instance on the state of another would replace the other's names.
+  lifecycle {
+    precondition {
+      condition     = var.instance == null || terraform.workspace == coalesce(var.instance, "default")
+      error_message = "An additional instance needs a workspace with its name: tofu workspace new <instance>."
+    }
+  }
 }
 
 resource "random_id" "opaque_seed" {

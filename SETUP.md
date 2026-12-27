@@ -56,6 +56,8 @@ Permesi publishes container images and build artifacts for testing deployments.
 
 ## 3. Database Configuration (Postgres 19)
 
+To run another Permesi and Genesis on servers that already have one, read [A second instance](docs/second-instance.md) first.
+
 Permesi requires a Postgres 19 instance. You can find the initialization and service schemas in the repository under `db/sql/`.
 
 PostgreSQL 19 warns at login when a role's password expires within `password_expiration_warning_threshold` (7 days by default). OpenBao creates the services' database users with a `VALID UNTIL` only hours ahead, so every new pooled connection would log that warning. Set `password_expiration_warning_threshold = 0` in `postgresql.conf` on servers the services connect to with password authentication.
@@ -199,6 +201,7 @@ One supported way exists: an offline upgrade from one release to the next, with 
      -f db/sql/upgrade_permesi.sql
    ```
 
+   A [second instance](docs/second-instance.md) uses its own database and owner here.
    It ends with `The Permesi database is up to date.` and exit code 0. OpenBao manages this
    password if you rotated it; the owner needs a login for this step.
 5. Start the new version, together with its web application, and turn user images on again.
@@ -285,7 +288,7 @@ psql "postgres://<admin>@<host>:5432/postgres" -v ON_ERROR_STOP=1 -f db/sql/rese
 ```
 
 This terminates active connections, drops the `genesis` and `permesi` databases, and removes
-the OpenBao root and runtime roles. It is destructive and cannot be undone.
+the OpenBao root and runtime roles. It does not touch a [second instance](docs/second-instance.md). It is destructive and cannot be undone.
 
 ---
 
@@ -306,7 +309,7 @@ bao write -f transit/opentofu/keys/permesi-state type=aes256-gcm96
 tofu init -lockfile=readonly
 ```
 
-The apply takes the database target, `database_sslmode` and the two owner passwords from `TF_VAR_*`, which is the lowest-precedence input. A `terraform.tfvars` or `*.auto.tfvars` file, a `-var` or `-var-file` argument, or arguments injected through `TF_CLI_ARGS` and `TF_CLI_ARGS_apply` all outrank it, and a stray one could silently replace the host or move `database_sslmode` away from `verify-full`. The snippet therefore refuses to run if any of those files or variables is present, and it refuses `TF_LOG*` too, because debug logging can capture provider traffic. It reserves every database input for itself: any inherited `TF_VAR_*` is refused, except the nonsecret settings named in the snippet: the `pki_*` inputs, the DNS names, the AppRole switch and the Kubernetes auth roles. The module's PKI URLs default to `*.example.invalid` placeholders, so for a real deployment export `TF_VAR_pki_root_issuing_certificates_url`, `TF_VAR_pki_root_crl_distribution_points_url`, `TF_VAR_pki_int_issuing_certificates_url` and `TF_VAR_pki_int_crl_distribution_points_url` with your reviewed values (and any other `pki_*` input you need to change) before running it. The DNS names default to the development ones, so also export `TF_VAR_permesi_dns_sans` and `TF_VAR_genesis_dns_sans`, for example `'["auth.example.com"]'`. For Agents on Kubernetes, add the [Kubernetes auth role inputs](openbao/contrib/opentofu/README.md#kubernetes-auth-roles-for-the-agent). If nothing of Permesi logs in with AppRole, or this OpenBao already has an `approle` mount for something else, export `TF_VAR_enable_approle=false` as described in [Running without AppRole](openbao/contrib/opentofu/README.md#running-without-approle). This path takes no variable file, because a file would outrank everything the snippet protects. The snippet switches tracing off first and exports the passwords only inside its own subshell. It reads `DB_HOST` and `DB_PORT` from the shell where you ran section 3 and refuses to run if either is unset or empty; it never sets them itself.
+The apply takes the database target, `database_sslmode` and the two owner passwords from `TF_VAR_*`, which is the lowest-precedence input. A `terraform.tfvars` or `*.auto.tfvars` file, a `-var` or `-var-file` argument, or arguments injected through `TF_CLI_ARGS` and `TF_CLI_ARGS_apply` all outrank it, and a stray one could silently replace the host or move `database_sslmode` away from `verify-full`. The snippet therefore refuses to run if any of those files or variables is present, and it refuses `TF_LOG*` too, because debug logging can capture provider traffic. It reserves every database input for itself: any inherited `TF_VAR_*` is refused, except the nonsecret settings named in the snippet: the `pki_*` inputs, the DNS names, the AppRole switch, the Kubernetes auth roles and the name of a [second instance](docs/second-instance.md). The module's PKI URLs default to `*.example.invalid` placeholders, so for a real deployment export `TF_VAR_pki_root_issuing_certificates_url`, `TF_VAR_pki_root_crl_distribution_points_url`, `TF_VAR_pki_int_issuing_certificates_url` and `TF_VAR_pki_int_crl_distribution_points_url` with your reviewed values (and any other `pki_*` input you need to change) before running it. The DNS names default to the development ones, so also export `TF_VAR_permesi_dns_sans` and `TF_VAR_genesis_dns_sans`, for example `'["auth.example.com"]'`. For Agents on Kubernetes, add the [Kubernetes auth role inputs](openbao/contrib/opentofu/README.md#kubernetes-auth-roles-for-the-agent). If nothing of Permesi logs in with AppRole, or this OpenBao already has an `approle` mount for something else, export `TF_VAR_enable_approle=false` as described in [Running without AppRole](openbao/contrib/opentofu/README.md#running-without-approle). This path takes no variable file, because a file would outrank everything the snippet protects. The snippet switches tracing off first and exports the passwords only inside its own subshell. It reads `DB_HOST` and `DB_PORT` from the shell where you ran section 3 and refuses to run if either is unset or empty; it never sets them itself.
 
 ```bash
 (
@@ -314,7 +317,7 @@ The apply takes the database target, `database_sslmode` and the two owner passwo
   for v in $(compgen -e); do
     case $v in
       TF_VAR_pki_* | TF_VAR_permesi_dns_sans | TF_VAR_genesis_dns_sans) ;;
-      TF_VAR_enable_approle | TF_VAR_kubernetes_auth_mount | TF_VAR_kubernetes_auth_audience) ;;
+      TF_VAR_instance | TF_VAR_enable_approle | TF_VAR_kubernetes_auth_mount | TF_VAR_kubernetes_auth_audience) ;;
       TF_VAR_permesi_kubernetes_agent | TF_VAR_genesis_kubernetes_agent) ;;
       TF_CLI_ARGS* | TF_LOG* | TF_VAR_*) echo "unset $v first: it can override the reviewed inputs" >&2; exit 2 ;;
     esac

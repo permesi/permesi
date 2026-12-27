@@ -15,12 +15,12 @@ resource "vault_database_secret_backend_connection" "permesi" {
   # OpenBao has no scheduled root rotation (a Vault Enterprise feature it ignores);
   # these statements run on `bao write -f database/rotate-root/permesi`.
   root_rotation_statements = [
-    "ALTER ROLE \"${var.permesi_database_username}\" WITH PASSWORD '{{password}}';",
+    "ALTER ROLE \"${local.database_owner.permesi}\" WITH PASSWORD '{{password}}';",
   ]
 
   postgresql {
-    connection_url          = "postgresql://{{username}}:{{password}}@${var.database_host}:${var.database_port}/permesi?sslmode=${var.database_sslmode}"
-    username                = var.permesi_database_username
+    connection_url          = "postgresql://{{username}}:{{password}}@${var.database_host}:${var.database_port}/${local.prefix}permesi?sslmode=${var.database_sslmode}"
+    username                = local.database_owner.permesi
     password_wo             = var.permesi_database_password
     password_wo_version     = var.permesi_database_password_version
     max_connection_lifetime = 120
@@ -38,7 +38,7 @@ resource "vault_database_secret_backend_role" "permesi" {
   # Local dev enforces this by revoking `CREATE` on the `public` schema (see `db/sql/00_init.sql`).
   creation_statements = [
     "CREATE ROLE \"{{name}}\" WITH LOGIN PASSWORD '{{password}}' VALID UNTIL '{{expiration}}';",
-    "GRANT permesi_runtime TO \"{{name}}\";",
+    "GRANT ${local.prefix}permesi_runtime TO \"{{name}}\";",
   ]
 
   renew_statements = [
@@ -47,7 +47,7 @@ resource "vault_database_secret_backend_role" "permesi" {
 
   revocation_statements = [
     "SELECT pg_terminate_backend(pg_stat_activity.pid) FROM pg_stat_activity WHERE pg_stat_activity.usename = '{{name}}';",
-    "REVOKE permesi_runtime FROM \"{{name}}\";",
+    "REVOKE ${local.prefix}permesi_runtime FROM \"{{name}}\";",
     "DROP ROLE IF EXISTS \"{{name}}\";",
   ]
 }
@@ -62,12 +62,12 @@ resource "vault_database_secret_backend_connection" "genesis" {
 
   # Rotated on demand with `bao write -f database/rotate-root/genesis`.
   root_rotation_statements = [
-    "ALTER ROLE \"${var.genesis_database_username}\" WITH PASSWORD '{{password}}';",
+    "ALTER ROLE \"${local.database_owner.genesis}\" WITH PASSWORD '{{password}}';",
   ]
 
   postgresql {
     connection_url          = "postgresql://{{username}}:{{password}}@${var.database_host}:${var.database_port}/postgres?sslmode=${var.database_sslmode}"
-    username                = var.genesis_database_username
+    username                = local.database_owner.genesis
     password_wo             = var.genesis_database_password
     password_wo_version     = var.genesis_database_password_version
     max_connection_lifetime = 120
@@ -85,7 +85,7 @@ resource "vault_database_secret_backend_role" "genesis" {
   # Local dev enforces this by revoking `CREATE` on the `public` schema (see `db/sql/00_init.sql`).
   creation_statements = [
     "CREATE ROLE \"{{name}}\" WITH LOGIN CONNECTION LIMIT ${var.genesis_login_connection_limit} PASSWORD '{{password}}' VALID UNTIL '{{expiration}}';",
-    "GRANT genesis_runtime TO \"{{name}}\";",
+    "GRANT ${local.prefix}genesis_runtime TO \"{{name}}\";",
   ]
 
   renew_statements = [
@@ -94,7 +94,7 @@ resource "vault_database_secret_backend_role" "genesis" {
 
   revocation_statements = [
     "SELECT pg_terminate_backend(pg_stat_activity.pid) FROM pg_stat_activity WHERE pg_stat_activity.usename = '{{name}}';",
-    "REVOKE genesis_runtime FROM \"{{name}}\";",
+    "REVOKE ${local.prefix}genesis_runtime FROM \"{{name}}\";",
     "DROP ROLE IF EXISTS \"{{name}}\";",
   ]
 }

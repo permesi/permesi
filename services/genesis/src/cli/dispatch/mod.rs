@@ -210,7 +210,13 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         .cloned()
         .context("missing required argument: --openbao-url")?;
     let openbao_target = crate::openbao::OpenBaoTarget::parse(&openbao_url)
-        .context("invalid GENESIS_OPENBAO_URL")?;
+        .context("invalid GENESIS_OPENBAO_URL")?
+        .in_namespace(
+            matches
+                .get_one::<String>("openbao-namespace")
+                .map(String::as_str),
+        )
+        .context("invalid GENESIS_OPENBAO_NAMESPACE")?;
     require_encrypted_openbao(matches, &openbao_target)?;
 
     let openbao_kubernetes = openbao_auth(matches)?;

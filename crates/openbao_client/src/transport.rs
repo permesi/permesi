@@ -42,8 +42,14 @@ pub enum OpenBaoMode {
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum OpenBaoTarget {
-    Tcp { base_url: String },
-    AgentProxy { socket_path: PathBuf },
+    Tcp {
+        base_url: String,
+    },
+    AgentProxy {
+        socket_path: PathBuf,
+        /// OpenBao namespace of every request; none means the root namespace.
+        namespace: Option<String>,
+    },
 }
 
 /// The base URL is operator-supplied and can carry userinfo or a query string, so it is
@@ -55,9 +61,13 @@ impl std::fmt::Debug for OpenBaoTarget {
                 .debug_struct("Tcp")
                 .field("base_url", &crate::loggable_url(base_url))
                 .finish(),
-            Self::AgentProxy { socket_path } => f
+            Self::AgentProxy {
+                socket_path,
+                namespace,
+            } => f
                 .debug_struct("AgentProxy")
                 .field("socket_path", &loggable_socket(socket_path))
+                .field("namespace", namespace)
                 .finish(),
         }
     }
@@ -101,6 +111,41 @@ impl OpenBaoTarget {
         }
         Ok(Self::AgentProxy {
             socket_path: PathBuf::from(trimmed),
+            namespace: None,
+        })
+    }
+
+    /// Send every request to `namespace`; `None` leaves the target as it is.
+    ///
+    /// An Agent logs in to its namespace but does not add it to the requests it forwards,
+    /// so each request names it. The Agent's token decides what is allowed there. Logins
+    /// over TCP do not support namespaces, which is an error rather than a request to the
+    /// root namespace.
+    ///
+    /// # Errors
+    /// Refuses a TCP target and a name that is not a path of plain, unreserved segments.
+    pub fn in_namespace(self, namespace: Option<&str>) -> Result<Self> {
+        let Some(name) = namespace.map(str::trim).filter(|name| !name.is_empty()) else {
+            return Ok(self);
+        };
+        let Self::AgentProxy { socket_path, .. } = self else {
+            return Err(anyhow!(
+                "an OpenBao namespace requires an OpenBao Agent socket as the address"
+            ));
+        };
+        let plain = |segment: &str| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+                && !["root", "sys", "audit", "auth", "cubbyhole", "identity"].contains(&segment)
+        };
+        if name.len() > 255 || !name.split('/').all(plain) {
+            return Err(anyhow!("invalid OpenBao namespace"));
+        }
+        Ok(Self::AgentProxy {
+            socket_path,
+            namespace: Some(name.to_string()),
         })
     }
 
@@ -264,6 +309,7 @@ enum OpenBaoTransportInner {
     AgentProxy {
         client: Box<HyperClient<UnixConnector, Full<Bytes>>>,
         socket_path: PathBuf,
+        namespace: Option<String>,
     },
 }
 
@@ -291,13 +337,17 @@ impl OpenBaoTransport {
                     .build()?;
                 OpenBaoTransportInner::Tcp { client, base_url }
             }
-            OpenBaoTarget::AgentProxy { socket_path } => {
+            OpenBaoTarget::AgentProxy {
+                socket_path,
+                namespace,
+            } => {
                 check_socket_accessibility(&socket_path)?;
                 let client =
                     Box::new(HyperClient::builder(TokioExecutor::new()).build(UnixConnector));
                 OpenBaoTransportInner::AgentProxy {
                     client,
                     socket_path,
+                    namespace,
                 }
             }
         };
@@ -445,6 +495,7 @@ impl OpenBaoTransport {
             OpenBaoTransportInner::AgentProxy {
                 client,
                 socket_path,
+                namespace,
             } => {
                 let uri = Uri::new(socket_path, path);
                 let mut builder = Request::builder()
@@ -454,6 +505,9 @@ impl OpenBaoTransport {
                     .header("Content-Type", "application/json")
                     .header("User-Agent", &self.user_agent)
                     .header("Host", "localhost");
+                if let Some(namespace) = namespace {
+                    builder = builder.header("X-Vault-Namespace", namespace);
+                }
                 if let Some(token) = token {
                     builder = builder.header("X-Vault-Token", token);
                 }
@@ -587,10 +641,15 @@ impl std::fmt::Debug for OpenBaoTransport {
                 .field("base_url", &crate::loggable_url(base_url))
                 .field("user_agent", &self.user_agent)
                 .finish(),
-            OpenBaoTransportInner::AgentProxy { socket_path, .. } => f
+            OpenBaoTransportInner::AgentProxy {
+                socket_path,
+                namespace,
+                ..
+            } => f
                 .debug_struct("OpenBaoTransport")
                 .field("mode", &OpenBaoMode::AgentProxy)
                 .field("socket_path", &loggable_socket(socket_path))
+                .field("namespace", namespace)
                 .field("user_agent", &self.user_agent)
                 .finish(),
         }
@@ -843,5 +902,81 @@ mod tests {
         let err =
             OpenBaoTarget::parse("openbao.example.com").expect_err("should reject invalid format");
         assert!(err.to_string().contains("invalid OPENBAO_URL"));
+    }
+
+    /// Without the header the Agent would forward the request to the root namespace, where
+    /// another instance may keep its own secrets under the same path.
+    #[tokio::test]
+    async fn agent_requests_name_the_namespace_only_when_one_is_set() -> anyhow::Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let directory =
+            std::env::temp_dir().join(format!("permesi-namespace-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory)?;
+        let socket = directory.join("agent.sock");
+        let outcome = async {
+            let listener = tokio::net::UnixListener::bind(&socket)?;
+            let mut seen = Vec::new();
+            for namespace in [None, Some("  "), Some("shop")] {
+                let target =
+                    OpenBaoTarget::parse(&socket.display().to_string())?.in_namespace(namespace)?;
+                let transport = OpenBaoTransport::from_target("test", target)?;
+                let answer = async {
+                    let (mut stream, _) = listener.accept().await?;
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        request.push(stream.read_u8().await?);
+                    }
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+                        )
+                        .await?;
+                    anyhow::Ok(String::from_utf8(request)?.to_ascii_lowercase())
+                };
+                let (request, response) = tokio::join!(
+                    answer,
+                    transport.request_json(reqwest::Method::GET, "/v1/x", None, None)
+                );
+                response?;
+                seen.push(request?);
+            }
+            anyhow::Ok(seen)
+        }
+        .await;
+        std::fs::remove_dir_all(&directory)?;
+        let named: Vec<_> = outcome?
+            .iter()
+            .map(|request| {
+                request
+                    .lines()
+                    .find_map(|line| line.strip_prefix("x-vault-namespace: "))
+                    .map(str::to_string)
+            })
+            .collect();
+        assert_eq!(named, [None, None, Some("shop".to_string())]);
+        Ok(())
+    }
+
+    #[test]
+    fn namespace_is_refused_when_unsafe_or_without_an_agent() -> anyhow::Result<()> {
+        let agent = || OpenBaoTarget::parse("/run/openbao/proxy.sock");
+        for name in [
+            "shop\r\nX-Vault-Token: t",
+            "a b",
+            "../shop",
+            "/shop",
+            "shop/",
+            "a//b",
+            "root",
+            "shop/sys",
+            "%2e",
+        ] {
+            assert!(agent()?.in_namespace(Some(name)).is_err(), "{name:?}");
+        }
+        assert!(agent()?.in_namespace(Some("team/shop")).is_ok());
+        let tcp = || OpenBaoTarget::parse("https://openbao.internal:8200");
+        assert!(tcp()?.in_namespace(Some("shop")).is_err());
+        assert_eq!(tcp()?.in_namespace(None)?, tcp()?);
+        Ok(())
     }
 }

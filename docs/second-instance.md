@@ -1,0 +1,125 @@
+# A second instance on the same servers
+
+One PostgreSQL cluster and one OpenBao can serve more than one pair of Permesi and Genesis, for
+example a production and a staging pair of the same operator. Each further pair gets a short name.
+Without a name everything works as before, and an existing installation needs no change.
+
+The name has 1 to 16 lowercase letters and digits and starts with a letter. `pg`, `permesi`,
+`genesis`, `openbao` and the names OpenBao reserves are refused. An instance cannot be renamed later.
+This guide uses `shop`.
+
+| Object | First pair | Pair `shop` |
+| --- | --- | --- |
+| Databases | `permesi`, `genesis` | `shop_permesi`, `shop_genesis` |
+| Owner roles | `openbao_permesi`, `openbao_genesis` | `openbao_shop_permesi`, `openbao_shop_genesis` |
+| Runtime roles | `permesi_runtime`, `genesis_runtime` | `shop_permesi_runtime`, `shop_genesis_runtime` |
+| Scheduled jobs | `genesis_tokens_rollover`, … | `shop_genesis_tokens_rollover`, … |
+| OpenBao | root namespace | namespace `shop` |
+
+## What the two pairs share
+
+Neither pair's services can read the other's databases, credentials, keys or secrets. The pairs are
+not independent of each other, though, and they belong to **one operator**:
+
+- CPU, memory, disk and `max_connections` of PostgreSQL. Only Genesis has a connection limit per
+  database. Raise `max_connections` for the second pair.
+- The database owner roles have `pg_signal_backend`, which PostgreSQL grants for the whole cluster.
+  With an owner's password one could end sessions of the other pair, but not read its data. OpenBao
+  uses these logins; the services never get them.
+- Backups, upgrades and outages of PostgreSQL and OpenBao.
+- An OpenBao operator with a token of the root namespace manages both.
+
+Use separate servers when the pairs belong to different parties.
+
+## Set it up
+
+1. **PostgreSQL.** Generate two new owner passwords. Run the bootstrap of
+   [SETUP.md](../SETUP.md#3-database-configuration-postgres-19) with these three lines changed:
+
+   ```bash
+   entry "$PGHOST" "$PGPORT" shop_permesi openbao_shop_permesi "$PERMESI_DB_OWNER_PASSWORD"
+   entry "$PGHOST" "$PGPORT" shop_genesis openbao_shop_genesis "$GENESIS_DB_OWNER_PASSWORD"
+   psql -X --no-password -U "$DB_ADMIN" -d postgres -v instance=shop -f db/sql/00_init.sql
+   ```
+
+   It stops before it creates anything if the name is not allowed, or if a database or role with one
+   of its names belongs to something else. Register the web client with Genesis as for the first pair,
+   as `openbao_shop_genesis` in `shop_genesis`.
+
+2. **Scheduled jobs.** Add the new owners and databases to `pg_ident.conf` and `pg_hba.conf` if you
+   use the `peer` login described in `cron_jobs.sql`. Then, in the `postgres` database:
+
+   ```sh
+   psql … -v ON_ERROR_STOP=1 -v instance=shop -f db/sql/cron_jobs.sql
+   psql … -v ON_ERROR_STOP=1 -v instance=shop -f db/sql/check.sql
+   ```
+
+3. **OpenBao namespace and state key.** With a token of the root namespace:
+
+   ```bash
+   bao namespace create shop
+   bao secrets enable -namespace=shop -path=transit/opentofu transit
+   bao write -namespace=shop -f transit/opentofu/keys/permesi-state type=aes256-gcm96
+   ```
+
+4. **OpenTofu.** The second pair needs its own state, encrypted with the key in its namespace. Prepare
+   the shell as in [SETUP.md](../SETUP.md#running-opentofu), without `VAULT_NAMESPACE`, then:
+
+   ```bash
+   export BAO_NAMESPACE=shop TF_VAR_instance=shop
+   tofu init -lockfile=readonly
+   tofu workspace new shop
+   ```
+
+   Run the apply snippet of SETUP.md with the new owner passwords and the DNS names of the new pair.
+   The token stays one of the root namespace, because OpenBao accepts rate limits only there. The plan
+   stops if the workspace and the name do not match. For later work on the first pair, unset both
+   variables and run `tofu workspace select default`.
+
+5. **Secrets.** Create the remaining records as for the first pair, with `-namespace=shop`:
+   `admission-authority`, `email-outbox` and, if you use them, `avatar-s3` and `turnstile`. Never copy
+   the values of the first pair. Afterwards rotate the owner passwords with
+   `bao write -namespace=shop -f database/rotate-root/permesi` and `…/genesis`.
+
+6. **OpenBao Agent.** The services of a further pair reach OpenBao through an Agent. Tell its login
+   which namespace to use:
+
+   ```hcl
+   auto_auth {
+     method "approle" {
+       namespace = "shop"
+       # config as for the first pair
+     }
+   }
+   ```
+
+   The Agent that the Helm chart runs has no setting for this yet, so run your own next to the
+   services. For [Kubernetes auth](../openbao/README.md#agent-with-kubernetes-auth) create the auth mount inside
+   the namespace.
+
+7. **Services.** Give each service its database and its namespace. The Agent does not add the
+   namespace to the requests it forwards, so both are needed:
+
+   ```bash
+   PERMESI_DSN='postgres://db.internal:5432/shop_permesi?sslmode=verify-full&…'
+   PERMESI_OPENBAO_URL=/run/openbao/shop-permesi.sock
+   PERMESI_OPENBAO_NAMESPACE=shop
+
+   GENESIS_DSN='postgres://db.internal:5432/shop_genesis?sslmode=verify-full&…'
+   GENESIS_OPENBAO_URL=/run/openbao/shop-genesis.sock
+   GENESIS_OPENBAO_NAMESPACE=shop
+   ```
+
+   Forgetting the namespace is safe: the Agent's token has no rights outside it, and the service does
+   not start. Direct logins over TCP have no namespace support, and the setting is refused there.
+
+   Give the pair its own host names, OIDC issuer, audience, web build and mail sender.
+
+## Later
+
+- **Upgrade** each pair on its own, with [`upgrade_permesi.sql`](../SETUP.md#upgrading-the-database)
+  against `shop_permesi` as `openbao_shop_permesi`. The script takes the pair from the database it is
+  connected to. It refuses when the database and the owner belong to different pairs, for example
+  after a backup was restored under another name.
+- **Reset.** `reset_all.sql` removes only the first pair. There is no script that removes one named
+  pair.

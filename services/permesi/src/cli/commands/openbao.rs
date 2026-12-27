@@ -1,6 +1,7 @@
 use clap::{Arg, ArgGroup, ArgMatches, Command};
 
 pub const ARG_OPENBAO_URL: &str = "openbao-url";
+pub const ARG_OPENBAO_NAMESPACE: &str = "openbao-namespace";
 pub const ARG_OPENBAO_ROLE_ID: &str = "openbao-role-id";
 pub const ARG_OPENBAO_SECRET_ID: &str = "openbao-secret-id";
 pub const ARG_OPENBAO_WRAPPED_TOKEN: &str = "openbao-wrapped-token";
@@ -129,6 +130,12 @@ pub fn with_args(command: Command) -> Command {
                 .help("Accept a plain http OpenBao address to a host that is not loopback; tokens and secrets then cross the network in clear text")
                 .env("PERMESI_OPENBAO_ALLOW_INSECURE_HTTP")
                 .action(clap::ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new(ARG_OPENBAO_NAMESPACE)
+                .long(ARG_OPENBAO_NAMESPACE)
+                .help("OpenBao namespace of an additional instance; needs an OpenBao Agent socket as the address")
+                .env("PERMESI_OPENBAO_NAMESPACE"),
         )
         .group(
             ArgGroup::new("openbao-auth")

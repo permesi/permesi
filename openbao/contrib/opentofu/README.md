@@ -136,6 +136,10 @@ Each variable adds one role, `permesi-agent` or `genesis-agent`, with the polici
 
 A role accepts one ServiceAccount in one namespace, with one audience. The module refuses wildcards, lists and one ServiceAccount for both services. Give each service its own ServiceAccount, because every pod that runs under it can log in. The default audience `openbao` matches the Helm chart's `openbao.agent.auth.audience`; set the chart's `openbao.agent.auth.role` to the role name.
 
+### A second instance
+
+`instance` applies the module for another Permesi and Genesis on the same OpenBao, in an OpenBao namespace of that name and with a state of its own. Without it nothing changes. Follow [A second instance on the same servers](../../../docs/second-instance.md).
+
 ### Running without AppRole
 
 `enable_approle` (default `true`) creates the `approle` auth mount and everything that needs it: the direct, Agent and issuer roles, the secret-id-issuer policies, the `genesis-approle` and `genesis-approle-agent` quotas and the role ID outputs. Set it to `false` when both services log in another way, such as Kubernetes auth, or when this OpenBao already has an `approle` mount that belongs to something else:

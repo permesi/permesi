@@ -201,3 +201,32 @@ fn native_auth_rejects_implicit_activation_and_invalid_mounts() -> Result<()> {
     }
     Ok(())
 }
+
+/// Only an Agent logs in to a namespace. Accepting the setting elsewhere, or a name that is
+/// none, would send requests to the namespace of another instance.
+#[test]
+fn openbao_namespace_reaches_the_agent_connection_only() -> Result<()> {
+    let start = |url: &str, namespace: &str| -> Result<String> {
+        let Action::Server(args) = handler(&matches(
+            url,
+            &[
+                "--openbao-namespace",
+                namespace,
+                "--openbao-role-id",
+                "role",
+                "--openbao-secret-id",
+                "secret",
+            ],
+        )?)?;
+        Ok(format!("{:?}", args.openbao_target))
+    };
+    assert!(start("/tmp/openbao.sock", "shop")?.contains("Some(\"shop\")"));
+    assert!(start("/tmp/openbao.sock", "")?.contains("None"));
+    for (url, namespace) in [
+        ("https://openbao.example", "shop"),
+        ("/tmp/openbao.sock", "../shop"),
+    ] {
+        assert!(start(url, namespace).is_err(), "{url} {namespace}");
+    }
+    Ok(())
+}
