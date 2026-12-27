@@ -1329,6 +1329,12 @@ CREATE TABLE IF NOT EXISTS auth_rate_limits (
 
 CREATE INDEX IF NOT EXISTS auth_rate_limits_expires_at_idx ON auth_rate_limits (expires_at);
 
+-- How often a network went over its limit in a row, and when its last block ends. Each further
+-- block is longer; a day after the last one ended the count starts again.
+ALTER TABLE auth_rate_limits
+    ADD COLUMN IF NOT EXISTS strikes SMALLINT NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS blocked_until TIMESTAMPTZ;
+
 -- An existing table keeps the list of actions it was created with.
 ALTER TABLE auth_rate_limits DROP CONSTRAINT IF EXISTS auth_rate_limits_action_check;
 ALTER TABLE auth_rate_limits ADD CONSTRAINT auth_rate_limits_action_check CHECK (action IN (
@@ -1366,7 +1372,8 @@ BEGIN
     DELETE FROM password_reset_tokens WHERE expires_at < NOW() - INTERVAL '7 days';
     PERFORM maintain_email_outbox();
     DELETE FROM admin_attempts WHERE created_at < NOW() - INTERVAL '24 hours';
-    DELETE FROM auth_rate_limits WHERE expires_at < NOW();
+    DELETE FROM auth_rate_limits WHERE expires_at < NOW()
+        AND (blocked_until IS NULL OR blocked_until < NOW() - INTERVAL '1 day');
     DELETE FROM oauth_refresh_families WHERE expires_at < NOW() - INTERVAL '7 days';
     DELETE FROM oauth_token_issuances WHERE access_expires_at < NOW() - INTERVAL '7 days'
         AND (id_expires_at IS NULL OR id_expires_at < NOW() - INTERVAL '7 days');

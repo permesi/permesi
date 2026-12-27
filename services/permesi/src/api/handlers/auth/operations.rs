@@ -136,22 +136,22 @@ pub(crate) async fn factor_admission(
     headers: &axum::http::HeaderMap,
     email: &str,
     action: super::RateLimitAction,
-) -> Result<(), axum::http::StatusCode> {
-    if let Some(status) = auth
+) -> Result<(), super::rate_limit::Refusal> {
+    if let Some(refused) = auth
         .rate_limiter()
         .check_ip(super::utils::extract_client_ip(headers).as_deref(), action)
         .await
-        .denial_status()
+        .refusal()
     {
-        return Err(status);
+        return Err(refused);
     }
-    if let Some(status) = auth
+    if let Some(refused) = auth
         .rate_limiter()
         .check_email(email, action)
         .await
-        .denial_status()
+        .refusal()
     {
-        return Err(status);
+        return Err(refused);
     }
     Ok(())
 }

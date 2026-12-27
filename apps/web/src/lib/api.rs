@@ -349,8 +349,9 @@ async fn handle_json_response<T: DeserializeOwned>(
             .map_err(|err| AppError::Parse(format!("Failed to decode response: {err}")))
     } else {
         let status = response.status();
+        let wait = response.headers().get("Retry-After");
         let body = response.text().await.unwrap_or_default();
-        Err(http_error(status, &body))
+        Err(http_error(status, wait.as_deref(), &body))
     }
 }
 
@@ -360,8 +361,9 @@ async fn handle_empty_response(response: gloo_net::http::Response) -> Result<(),
         Ok(())
     } else {
         let status = response.status();
+        let wait = response.headers().get("Retry-After");
         let body = response.text().await.unwrap_or_default();
-        Err(http_error(status, &body))
+        Err(http_error(status, wait.as_deref(), &body))
     }
 }
 
@@ -383,8 +385,9 @@ async fn handle_optional_json_response<T: DeserializeOwned>(
         if status == 401 {
             return Ok(None);
         }
+        let wait = response.headers().get("Retry-After");
         let body = response.text().await.unwrap_or_default();
-        Err(http_error(status, &body))
+        Err(http_error(status, wait.as_deref(), &body))
     }
 }
 
@@ -402,7 +405,12 @@ struct ErrorBody {
 
 /// Build an HTTP error, preferring the API's JSON envelope and falling back to the
 /// raw body for responses that do not carry it (proxies, older servers).
-fn http_error(status: u16, body: &str) -> AppError {
+/// A `429` that says how long to wait becomes a countdown; one second only means "busy now".
+fn http_error(status: u16, wait: Option<&str>, body: &str) -> AppError {
+    let wait = wait.and_then(|value| value.trim().parse::<u32>().ok());
+    if let Some(seconds) = wait.filter(|&seconds| status == 429 && seconds > 1) {
+        return AppError::Throttled(seconds);
+    }
     match serde_json::from_str::<ErrorEnvelope>(body) {
         Ok(envelope) => AppError::Http {
             status,
@@ -435,6 +443,7 @@ mod tests {
     fn http_error_reads_the_error_envelope() {
         let error = http_error(
             429,
+            Some("1"),
             r#"{"error":{"code":"rate_limited","message":"Rate limited"}}"#,
         );
         assert!(matches!(
@@ -449,8 +458,18 @@ mod tests {
     }
 
     #[test]
+    fn http_error_keeps_the_wait_the_server_asked_for() {
+        let body = r#"{"error":{"code":"rate_limited","message":"Rate limited"}}"#;
+        let error = http_error(429, Some("1781"), body);
+        assert_eq!(error.wait(), Some(1781));
+        for wait in [None, Some("1"), Some("soon"), Some("-5")] {
+            assert_eq!(http_error(429, wait, body).wait(), None);
+        }
+    }
+
+    #[test]
     fn http_error_falls_back_to_plain_text() {
-        let error = http_error(502, "  Bad Gateway  ");
+        let error = http_error(502, Some("30"), "  Bad Gateway  ");
         assert!(matches!(
             &error,
             AppError::Http { status: 502, code: None, message } if message == "Bad Gateway"

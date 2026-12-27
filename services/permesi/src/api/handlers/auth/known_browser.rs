@@ -23,8 +23,15 @@
 //! Tokens are not stored, so all known browsers of an account share a second total: somebody
 //! who has the password could otherwise collect cookies and multiply their guesses. A browser
 //! whose own budget is used up falls back to the ordinary one, so knowing it never hurts.
+//!
+//! That budget also stays open while the browser's network is blocked: colleagues behind one
+//! address keep signing in while somebody there runs a script.
 
-use super::{rate_limit::client_subject, state::AuthState, utils::Client};
+use super::{
+    rate_limit::{RateLimitAction, RateLimitDecision, Refusal, client_subject},
+    state::AuthState,
+    utils::Client,
+};
 use anyhow::{Context, Result};
 use axum::http::{HeaderMap, HeaderValue, header::COOKIE};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -48,6 +55,57 @@ pub(crate) struct Budget {
     pub(super) share: String,
     /// Everybody who has to share a total with this client.
     pub(super) total: String,
+    /// Belongs to a recognized browser rather than to its network.
+    browser: bool,
+}
+
+/// What a password attempt got from its network's limit.
+pub(crate) enum Entry {
+    Open,
+    /// The network is blocked, but this browser signed in to the account before. It may go on
+    /// with its own budget, so that somebody abusing a shared address can't keep it out.
+    Recognized(Refusal),
+}
+
+/// Counts the attempt for the client's network. A blocked one gets through only with a genuine
+/// cookie for this email, which costs no query to check.
+pub(crate) async fn enter(
+    auth: &AuthState,
+    email: &str,
+    client: &Client,
+) -> Result<Entry, Refusal> {
+    let decision = auth
+        .rate_limiter()
+        .check_ip(client.ip(), RateLimitAction::Login)
+        .await;
+    match (decision, decision.refusal()) {
+        (_, None) => Ok(Entry::Open),
+        (RateLimitDecision::Limited(_), Some(refused))
+            if genuine(auth, email, client).is_some() =>
+        {
+            Ok(Entry::Recognized(refused))
+        }
+        (_, Some(refused)) => Err(refused),
+    }
+}
+
+/// Counts one password guess on `email` and returns the share that paid for it. From a blocked
+/// network only the browser's own budget pays, and only while its cookie matches the password.
+pub(crate) async fn admit(
+    pool: &PgPool,
+    auth: &AuthState,
+    email: &str,
+    client: &Client,
+    entry: Entry,
+) -> Result<String, Refusal> {
+    let mut budgets = budgets(pool, auth, email, client).await;
+    if let Entry::Recognized(refused) = entry {
+        budgets.retain(|budget| budget.browser);
+        if budgets.is_empty() {
+            return Err(refused);
+        }
+    }
+    auth.rate_limiter().admit_password_guess(budgets).await
 }
 
 /// The budgets this client may use for `email`, the best one first. A storage failure while
@@ -61,6 +119,7 @@ pub(crate) async fn budgets(
     let ordinary = Budget {
         share: format!("{} {email}", client_subject(client.ip())),
         total: email.to_owned(),
+        browser: false,
     };
     let Some(token) = genuine(auth, email, client) else {
         return vec![ordinary];
@@ -84,6 +143,7 @@ pub(crate) async fn budgets(
     let own = Budget {
         share: format!("browser:{id} {email}"),
         total: format!("browsers {email}"),
+        browser: true,
     };
     vec![own, ordinary]
 }

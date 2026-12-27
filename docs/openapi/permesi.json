@@ -3610,6 +3610,16 @@
               }
             }
           },
+          "429": {
+            "description": "This network is blocked for a while; see Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Unavailable",
             "content": {

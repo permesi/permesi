@@ -700,7 +700,7 @@ async fn oauth_credentials_mutation_budgets_are_shared_and_separate_from_login()
     assert_eq!(
         b.check_email(&subject, RateLimitAction::ClientCredentials)
             .await,
-        RateLimitDecision::Limited
+        RateLimitDecision::Limited(0)
     );
     assert_eq!(
         b.check_email(&subject, RateLimitAction::Login).await,

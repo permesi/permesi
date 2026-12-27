@@ -63,6 +63,7 @@ pub struct Args {
     pub auth_rate_limit_ip_attempts: i64,
     pub auth_rate_limit_account_attempts: i64,
     pub auth_rate_limit_account_total: i64,
+    pub auth_rate_limit_longest_block: i64,
     pub platform_admin_ttl_seconds: i64,
     pub platform_recent_auth_seconds: i64,
     pub openbao_kv_mount: String,
@@ -214,7 +215,8 @@ fn build_app_config(args: &Args, openbao_addr: String) -> api::AppConfig {
                 args.auth_rate_limit_ip_attempts,
                 args.auth_rate_limit_account_attempts,
             )
-            .with_rate_limit_account_total(args.auth_rate_limit_account_total);
+            .with_rate_limit_account_total(args.auth_rate_limit_account_total)
+            .with_rate_limit_longest_block(args.auth_rate_limit_longest_block);
 
     auth_config.password_reset = args.password_reset;
     tracing::info!(
@@ -350,7 +352,7 @@ fn log_startup_args(args: &Args, issuer: &str, audience: &str, openbao_addr: &st
 }
 
 /// Return non-secret authentication limits for the startup configuration log.
-fn auth_startup_entries(args: &Args) -> [(&'static str, String); 10] {
+fn auth_startup_entries(args: &Args) -> [(&'static str, String); 11] {
     [
         ("opaque_server_id", args.opaque_server_id.clone()),
         (
@@ -380,6 +382,10 @@ fn auth_startup_entries(args: &Args) -> [(&'static str, String); 10] {
         (
             "auth_rate_limit_account_total",
             args.auth_rate_limit_account_total.to_string(),
+        ),
+        (
+            "auth_rate_limit_longest_block_seconds",
+            args.auth_rate_limit_longest_block.to_string(),
         ),
         (
             "platform_admin_ttl_seconds",
@@ -647,6 +653,7 @@ mod tests {
             auth_rate_limit_ip_attempts: 100,
             auth_rate_limit_account_attempts: 10,
             auth_rate_limit_account_total: 50,
+            auth_rate_limit_longest_block: 14_400,
             platform_admin_ttl_seconds: 3600,
             platform_recent_auth_seconds: 60,
             openbao_kv_mount: "kv".to_string(),

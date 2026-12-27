@@ -70,14 +70,14 @@ pub async fn verify_email(
     }
 
     let client_ip = extract_client_ip(&headers);
-    if let Some(status) = auth_state
+    if let Some(refused) = auth_state
         .rate_limiter()
         .check_ip(client_ip.as_deref(), RateLimitAction::VerifyEmail)
         .await
-        .denial_status()
+        .refusal()
     {
         // Rate limits are enforced before any token work to avoid amplification.
-        return (status, "Rate limited".to_string()).into_response();
+        return refused.into_response();
     }
 
     if let Err(err) = require_zero_token(&headers, &admission).await {
@@ -189,19 +189,15 @@ pub async fn resend_verification(
     }
 
     let client_ip = extract_client_ip(&headers);
-    if let Some(status) = auth_state
+    // Counted for the network before the address matters, so saying so reveals nothing about it.
+    // The limits below stay silent.
+    if let Some(refused) = auth_state
         .rate_limiter()
         .check_ip(client_ip.as_deref(), RateLimitAction::ResendVerification)
         .await
-        .denial_status()
+        .refusal()
     {
-        // Resend is intentionally opaque; rate limits still return 204.
-        return if status == StatusCode::SERVICE_UNAVAILABLE {
-            status
-        } else {
-            StatusCode::NO_CONTENT
-        }
-        .into_response();
+        return refused.into_response();
     }
     // Only a caller with a valid admission token may spend the account's budget: anyone can
     // name an address, and an exhausted budget keeps its owner out.

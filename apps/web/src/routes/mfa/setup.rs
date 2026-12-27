@@ -10,7 +10,7 @@
 
 use crate::{
     app_lib::AppError,
-    components::{Alert, AlertKind, Button, Spinner},
+    components::{Alert, AlertKind, Button, ErrorNotice, Spinner},
     features::auth::{
         client,
         state::use_auth,
@@ -101,7 +101,7 @@ pub fn MfaSetupPage() -> impl IntoView {
                                             />
                                         </div>
                                         <Button
-                                            disabled=enroll_finish_action.pending()
+                                            disabled=Signal::derive(move || enroll_finish_action.pending().get() || error.get().is_some_and(|err| err.wait().is_some()))
                                             on:click={
                                                 let credential_id = credential_id.clone();
                                                 move |_| { enroll_finish_action.dispatch((code.get(), credential_id.clone())); }
@@ -114,7 +114,7 @@ pub fn MfaSetupPage() -> impl IntoView {
                                             enroll_finish_action.pending().get().then_some(view! { <Spinner /> })
                                         }}
                                         {move || {
-                                            error.get().map(|err| view! { <Alert kind=AlertKind::Error message=err.to_string() /> })
+                                            error.get().map(|err| view! { <ErrorNotice error=err on_end=move |()| set_error.set(None) /> })
                                         }}
                                     </div>
                                 </div>

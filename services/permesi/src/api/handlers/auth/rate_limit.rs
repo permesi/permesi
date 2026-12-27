@@ -10,9 +10,19 @@
 //! small enough to enumerate, so anyone reading `auth_rate_limits` could recover
 //! who attempted to log in. The key is identical on every replica, so counters
 //! stay shared, and it never leaves process memory.
+//!
+//! A network that goes over its limit again and again waits longer each time, so a script left
+//! running overnight gets little done. The first block ends with the window. The next ones last
+//! 3, 6, 12 and then 24 windows, up to a configured longest block. A day without going over
+//! starts again from the first. Asking during a block neither extends it nor writes anything,
+//! so one impatient person can't lock out a shared office. Only networks are treated this way:
+//! anyone can name somebody else's account, and a growing block on it would keep the owner out.
 
 use super::{known_browser::Budget, registration::MailQuota};
-use axum::http::StatusCode;
+use axum::{
+    http::{HeaderValue, StatusCode, header::RETRY_AFTER},
+    response::{IntoResponse, Response},
+};
 use hmac::{Hmac, KeyInit, Mac};
 use service_utils::work_limit::{client_network, client_site};
 use sha2::Sha256;
@@ -45,6 +55,25 @@ pub enum RateLimitAction {
 }
 
 impl RateLimitAction {
+    /// Whether repeated abuse blocks the network for longer. This covers what a stranger can
+    /// automate. Applications exchanging tokens send all their users from one address, and
+    /// signed-in people prove who they are.
+    const fn grows(self) -> bool {
+        matches!(
+            self,
+            Self::Signup
+                | Self::Login
+                | Self::PasskeyLogin
+                | Self::MfaVerification
+                | Self::MfaRecovery
+                | Self::VerifyEmail
+                | Self::ResendVerification
+                | Self::PasswordResetRequest
+                | Self::PasswordResetStart
+                | Self::PasswordResetFinish
+        )
+    }
+
     const fn as_str(self) -> &'static str {
         match self {
             Self::Reauthenticate => "reauthenticate",
@@ -71,11 +100,55 @@ impl RateLimitAction {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub enum RateLimitDecision {
     Allowed,
-    Limited,
+    /// Over the limit, with the seconds until the caller may try again.
+    Limited(i64),
     Unavailable,
+}
+
+/// Compares the outcome only, never the time left.
+impl PartialEq for RateLimitDecision {
+    fn eq(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+}
+
+impl Eq for RateLimitDecision {}
+
+/// A refused attempt as the caller sees it. The time left counts attempts, not accounts: it is
+/// the same whether or not the address they named is registered.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Refusal {
+    status: StatusCode,
+    retry_after: Option<i64>,
+}
+
+impl Refusal {
+    pub(crate) const UNAVAILABLE: Self = Self {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        retry_after: None,
+    };
+
+    const fn limited(seconds: i64) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            retry_after: Some(seconds),
+        }
+    }
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        let mut response = (self.status, "Rate limited").into_response();
+        if let Some(seconds) = self.retry_after {
+            response
+                .headers_mut()
+                .insert(RETRY_AFTER, HeaderValue::from(seconds.max(1)));
+        }
+        response
+    }
 }
 
 impl RateLimitDecision {
@@ -83,8 +156,17 @@ impl RateLimitDecision {
     pub(crate) const fn denial_status(self) -> Option<axum::http::StatusCode> {
         match self {
             Self::Allowed => None,
-            Self::Limited => Some(axum::http::StatusCode::TOO_MANY_REQUESTS),
+            Self::Limited(_) => Some(axum::http::StatusCode::TOO_MANY_REQUESTS),
             Self::Unavailable => Some(axum::http::StatusCode::SERVICE_UNAVAILABLE),
+        }
+    }
+
+    /// As `denial_status`, as a response that says when to try again.
+    pub(crate) const fn refusal(self) -> Option<Refusal> {
+        match self {
+            Self::Allowed => None,
+            Self::Limited(seconds) => Some(Refusal::limited(seconds)),
+            Self::Unavailable => Some(Refusal::UNAVAILABLE),
         }
     }
 }
@@ -95,6 +177,7 @@ pub struct RateLimitConfig {
     ip_attempts: i64,
     account_attempts: i64,
     account_total: i64,
+    longest_block: i64,
 }
 
 impl RateLimitConfig {
@@ -105,7 +188,16 @@ impl RateLimitConfig {
             ip_attempts,
             account_attempts,
             account_total: account_attempts,
+            longest_block: 0,
         }
+    }
+
+    /// Lets blocks of a network grow up to this many seconds. Without it every block ends with
+    /// the window.
+    #[must_use]
+    pub const fn with_longest_block(mut self, seconds: i64) -> Self {
+        self.longest_block = seconds;
+        self
     }
 
     /// Password guesses against one account from all networks together. Without it the total
@@ -217,9 +309,7 @@ impl RateLimiter {
     /// trusted reverse-proxy boundary.
     pub async fn check_ip(&self, ip: Option<&str>, action: RateLimitAction) -> RateLimitDecision {
         let own = self
-            .check("ip", &client_subject(ip), action, |config| {
-                config.ip_attempts
-            })
+            .check_network(ip, &client_subject(ip), action, |config| config.ip_attempts)
             .await;
         let ipv6 = ip
             .and_then(|ip| ip.parse::<IpAddr>().ok())
@@ -228,10 +318,24 @@ impl RateLimiter {
             return own;
         }
         let site = format!("site:{}", subject(ip, client_site));
-        self.check("ip", &site, action, |config| {
+        self.check_network(ip, &site, action, |config| {
             config.ip_attempts.saturating_mul(10)
         })
         .await
+    }
+
+    /// Counts one attempt of a network, whose blocks may grow. Clients without an address share
+    /// one bucket, so theirs never do.
+    async fn check_network(
+        &self,
+        ip: Option<&str>,
+        subject: &str,
+        action: RateLimitAction,
+        limit: impl FnOnce(RateLimitConfig) -> i64,
+    ) -> RateLimitDecision {
+        let grows = ip.is_some() && action.grows();
+        self.check_growing("ip", subject, action, limit, grows)
+            .await
     }
 
     /// Count a normalized account identifier attempt for an action.
@@ -251,7 +355,8 @@ impl RateLimiter {
     pub(crate) async fn admit_password_guess(
         &self,
         budgets: Vec<Budget>,
-    ) -> Result<String, StatusCode> {
+    ) -> Result<String, Refusal> {
+        let mut wait: Option<i64> = None;
         for budget in budgets {
             let mut decision = self
                 .check("ip", &budget.share, RateLimitAction::Login, |config| {
@@ -267,11 +372,13 @@ impl RateLimiter {
             }
             match decision {
                 RateLimitDecision::Allowed => return Ok(budget.share),
-                RateLimitDecision::Limited => {}
-                RateLimitDecision::Unavailable => return Err(StatusCode::SERVICE_UNAVAILABLE),
+                RateLimitDecision::Limited(seconds) => {
+                    wait = Some(wait.map_or(seconds, |least| least.min(seconds)));
+                }
+                RateLimitDecision::Unavailable => return Err(Refusal::UNAVAILABLE),
             }
         }
-        Err(StatusCode::TOO_MANY_REQUESTS)
+        Err(Refusal::limited(wait.unwrap_or(1)))
     }
 
     /// Count one verification mail against the day's quota of the client's network and of the
@@ -337,6 +444,18 @@ impl RateLimiter {
         action: RateLimitAction,
         limit: impl FnOnce(RateLimitConfig) -> i64,
     ) -> RateLimitDecision {
+        self.check_growing(dimension, subject, action, limit, false)
+            .await
+    }
+
+    async fn check_growing(
+        &self,
+        dimension: &'static str,
+        subject: &str,
+        action: RateLimitAction,
+        limit: impl FnOnce(RateLimitConfig) -> i64,
+        grows: bool,
+    ) -> RateLimitDecision {
         let (pool, config, key) = match &self.backend {
             #[cfg(test)]
             Backend::Noop => return RateLimitDecision::Allowed,
@@ -347,52 +466,72 @@ impl RateLimiter {
             error!(dimension, "rate-limit subject tag failed; failing closed");
             return RateLimitDecision::Unavailable;
         };
-        let query = r"
-            INSERT INTO auth_rate_limits (
-                dimension, subject_hash, action, attempts, expires_at
-            )
-            VALUES (
-                $1, $2, $3, 1, clock_timestamp() + ($4 * INTERVAL '1 second')
-            )
-            ON CONFLICT (dimension, subject_hash, action) DO UPDATE
-            SET attempts = CASE
-                    WHEN auth_rate_limits.expires_at <= clock_timestamp() THEN 1
-                    ELSE auth_rate_limits.attempts + 1
-                END,
-                expires_at = CASE
-                    WHEN auth_rate_limits.expires_at <= clock_timestamp()
-                    THEN clock_timestamp() + ($4 * INTERVAL '1 second')
-                    ELSE auth_rate_limits.expires_at
-                END
-            WHERE auth_rate_limits.expires_at <= clock_timestamp()
-                OR auth_rate_limits.attempts <= $5
-            RETURNING attempts
-        ";
-
         let limit = limit(*config);
-        if let Ok(attempts) = sqlx::query_scalar::<_, i64>(query)
+        let longest = if grows { config.longest_block } else { 0 };
+        let counted: Result<Option<(i64, i64)>, _> = sqlx::query_as(COUNT_ATTEMPT)
             .bind(dimension)
             .bind(subject_hash.as_slice())
             .bind(action.as_str())
             .bind(config.window_seconds)
             .bind(limit)
+            .bind(longest)
+            .fetch_optional(pool)
+            .await;
+        let decision = match counted {
+            Ok(Some((attempts, _))) if attempts <= limit => Ok(RateLimitDecision::Allowed),
+            Ok(Some((_, seconds))) => Ok(RateLimitDecision::Limited(seconds)),
+            // The subject was already over the limit, so nothing was written.
+            Ok(None) => sqlx::query_scalar(
+                "SELECT ceil(extract(epoch FROM expires_at-clock_timestamp()))::bigint
+                 FROM auth_rate_limits WHERE dimension=$1 AND subject_hash=$2 AND action=$3",
+            )
+            .bind(dimension)
+            .bind(subject_hash.as_slice())
+            .bind(action.as_str())
             .fetch_optional(pool)
             .await
-        {
-            // No row: the subject was already over the limit, so nothing was written.
-            attempts.map_or(RateLimitDecision::Limited, |attempts| {
-                decision_for_attempts(attempts, limit)
-            })
-        } else {
+            .map(|seconds| RateLimitDecision::Limited(seconds.unwrap_or(1))),
+            Err(error) => Err(error),
+        };
+        decision.unwrap_or_else(|_| {
             error!(
                 dimension,
                 action = action.as_str(),
                 "authentication rate-limit check failed closed"
             );
             RateLimitDecision::Unavailable
-        }
+        })
     }
 }
+
+/// Counts one attempt and returns the count with the seconds left. The attempt that goes over the
+/// limit decides how long the block lasts; `blocked_until` remembers it for a day. No row comes
+/// back while the subject is over the limit, and none is written then.
+const COUNT_ATTEMPT: &str = r"
+    INSERT INTO auth_rate_limits AS r (dimension, subject_hash, action, attempts, expires_at)
+    VALUES ($1, $2, $3, 1, clock_timestamp() + ($4 * INTERVAL '1 second'))
+    ON CONFLICT (dimension, subject_hash, action) DO UPDATE
+    SET (attempts, expires_at, strikes, blocked_until) = (
+        SELECT
+            CASE WHEN counted.ended THEN 1 ELSE r.attempts + 1 END,
+            CASE WHEN counted.ended THEN clock_timestamp() + ($4 * INTERVAL '1 second') ELSE step.until END,
+            CASE WHEN step.blocks THEN counted.strike ELSE r.strikes END,
+            CASE WHEN step.blocks THEN step.until ELSE r.blocked_until END
+        FROM (SELECT
+            r.expires_at <= clock_timestamp() AS ended,
+            r.expires_at > clock_timestamp() AND $6 > 0 AND r.attempts = $5 AS crosses,
+            CASE WHEN r.blocked_until > clock_timestamp() - INTERVAL '1 day'
+                THEN LEAST(r.strikes + 1, 5) ELSE 1 END AS strike
+        ) counted,
+        LATERAL (SELECT counted.crosses AS blocks, CASE WHEN counted.crosses
+            THEN GREATEST(r.expires_at, clock_timestamp()
+                + LEAST($4 * (ARRAY[0, 3, 6, 12, 24])[counted.strike], $6) * INTERVAL '1 second')
+            ELSE r.expires_at END AS until
+        ) step
+    )
+    WHERE r.expires_at <= clock_timestamp() OR r.attempts <= $5
+    RETURNING attempts, ceil(extract(epoch FROM expires_at - clock_timestamp()))::bigint
+";
 
 /// The name a client address is counted under, alone or as part of a longer subject.
 pub(crate) fn client_subject(ip: Option<&str>) -> String {
@@ -403,14 +542,6 @@ fn subject(ip: Option<&str>, group: fn(IpAddr) -> IpAddr) -> String {
     let ip = ip.unwrap_or("unknown");
     ip.parse()
         .map_or_else(|_| ip.to_owned(), |address| group(address).to_string())
-}
-
-const fn decision_for_attempts(attempts: i64, limit: i64) -> RateLimitDecision {
-    if attempts <= limit {
-        RateLimitDecision::Allowed
-    } else {
-        RateLimitDecision::Limited
-    }
 }
 
 #[cfg(test)]
@@ -475,11 +606,5 @@ mod tests {
         );
         assert_eq!(format!("{key:?}"), "SubjectKey(<redacted>)");
         Ok(())
-    }
-
-    #[test]
-    fn attempt_after_limit_is_rejected() {
-        assert_eq!(decision_for_attempts(10, 10), RateLimitDecision::Allowed);
-        assert_eq!(decision_for_attempts(11, 10), RateLimitDecision::Limited);
     }
 }

@@ -694,22 +694,22 @@ async fn enforce_rate_limits(
     email: &str,
 ) -> Result<(), HandlerError> {
     let client = Client::of(headers);
-    if let Some(status) = auth_state
+    if let Some(refused) = auth_state
         .rate_limiter()
         .check_ip(client.ip(), RateLimitAction::WebauthnEnrollment)
         .await
-        .denial_status()
+        .refusal()
     {
-        return Err(Box::new((status, "Rate limited").into_response()));
+        return Err(Box::new(refused.into_response()));
     }
 
-    if let Some(status) = auth_state
+    if let Some(refused) = auth_state
         .rate_limiter()
         .check_email(email, RateLimitAction::WebauthnEnrollment)
         .await
-        .denial_status()
+        .refusal()
     {
-        return Err(Box::new((status, "Rate limited").into_response()));
+        return Err(Box::new(refused.into_response()));
     }
 
     Ok(())

@@ -7,7 +7,7 @@
 use super::{LoginResult, passkey::PasskeySignIn};
 use crate::{
     app_lib::{AppError, config::AppConfig},
-    components::{Alert, AlertKind, Button, Spinner},
+    components::{Alert, AlertKind, Button, ErrorNotice, Spinner},
     features::auth::{
         client,
         opaque::{OpaqueSuite, crypto_rng, identifiers, ksf, normalize_email},
@@ -96,7 +96,7 @@ pub(super) fn LoginForm(expired_authorization: bool) -> impl IntoView {
                                 {move || {
                                     if show_password_fields.get() {
                                         view! {
-                                            <PasswordFields set_password login_action />
+                                            <PasswordFields set_password disabled=Signal::derive(move || login_action.pending().get() || error.get().is_some_and(|err| err.wait().is_some())) />
                                         }
                                             .into_any()
                                     } else {
@@ -122,7 +122,7 @@ pub(super) fn LoginForm(expired_authorization: bool) -> impl IntoView {
                                             let message = format_error(&err);
                                             view! {
                                                 <div class="mt-4">
-                                                    <Alert kind=AlertKind::Error message=message />
+                                                    <ErrorNotice error=err message=message on_end=move |()| set_error.set(None) />
                                                 </div>
                                             }
                                         })
@@ -203,10 +203,7 @@ fn format_error(err: &AppError) -> String {
 /// The recovery link follows the submit button so it never sits between the password
 /// and the action in keyboard order; it only navigates and carries no account data.
 #[component]
-fn PasswordFields(
-    set_password: WriteSignal<String>,
-    login_action: Action<LoginInput, Result<LoginResult, AppError>>,
-) -> impl IntoView {
+fn PasswordFields(set_password: WriteSignal<String>, disabled: Signal<bool>) -> impl IntoView {
     let (reset_offer, _) = use_reset_offer();
     view! { <div class="mt-6 space-y-4 border-t border-slate-100 pt-5">
         <div class="text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-400">
@@ -230,7 +227,7 @@ fn PasswordFields(
         </div>
         <Button
             button_type="submit"
-            disabled=login_action.pending()
+            disabled=disabled
         >
             "Continue with password"
         </Button>

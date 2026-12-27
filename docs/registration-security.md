@@ -177,7 +177,8 @@ reuse consumed capabilities; after an uncertain verification result, try signing
 Signup retries for a pending address replace its record; for any other existing
 account they retain the opaque conflict response. Storage/deadline failure
 returns generic 503 without
-SQL details; resend retains opaque 204 for ordinary unknown-account/cooldown cases.
+SQL details; resend retains opaque 204 for ordinary unknown-account/cooldown cases, and answers
+429 only when its [network is blocked](authentication-operations.md#networks-that-keep-going-over-the-limit).
 
 ## Email delivery
 
@@ -424,7 +425,8 @@ form, and sign-in is not affected. A server without this route (`404`) predates 
 so the console offers the form as before.
 
 The three POSTs under `/v1/auth/opaque/password-reset/` require Genesis admission.
-`request` accepts an email; an empty 204 does not confirm account existence or delivery.
+`request` accepts an email; an empty 204 does not confirm account existence or delivery. It answers
+429 with `Retry-After` only when the whole network is blocked, whatever the address.
 Only an active verified account receives a link, addressed to its stored mailbox.
 The fragment carries a single-use capability, not an account identifier. While a mailed link still
 works, further requests change nothing and send nothing, because anyone can ask for any address

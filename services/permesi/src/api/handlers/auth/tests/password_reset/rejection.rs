@@ -430,16 +430,19 @@ async fn reset_start_preserves_valid_link_at_account_limit() -> Result<()> {
     let request = ClientRegistration::<OpaqueSuite>::start(&mut rng, &password)?
         .message
         .serialize();
-    empty(
-        fixture
-            .call(
-                START,
-                json!({"token":token, "registration_request":STANDARD.encode(request)}),
-            )
-            .await?,
-        StatusCode::TOO_MANY_REQUESTS,
-    )
-    .await?;
+    let refused = fixture
+        .call(
+            START,
+            json!({"token":token, "registration_request":STANDARD.encode(request)}),
+        )
+        .await?;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(!refused.headers().contains_key(SET_COOKIE));
+    assert!(
+        refused
+            .headers()
+            .contains_key(axum::http::header::RETRY_AFTER)
+    );
     anyhow::ensure!(
         protected::snapshot(&fixture).await? == before,
         "throttling changed protected state"

@@ -8,7 +8,7 @@
 
 use crate::{
     app_lib::{AppError, config::AppConfig},
-    components::{Alert, AlertKind, AlreadySignedInPanel, Button, Spinner},
+    components::{Alert, AlertKind, AlreadySignedInPanel, Button, ErrorNotice, Spinner},
     features::auth::{
         client,
         opaque::{OpaqueSuite, crypto_rng, identifiers, ksf, normalize_email},
@@ -110,7 +110,7 @@ fn SignupForm() -> impl IntoView {
                                     </p>
                                 </div>
 
-                                <SignupFields set_email set_password set_confirm_password pending=signup_action.pending().into() />
+                                <SignupFields set_email set_password set_confirm_password pending=Signal::derive(move || signup_action.pending().get() || error.get().is_some_and(|err| err.wait().is_some())) />
 
                                 {move || {
                                     signup_action
@@ -135,7 +135,7 @@ fn SignupForm() -> impl IntoView {
                                         let message = err.signup_message();
                                         view! {
                                             <div class="mt-4">
-                                                <Alert kind=AlertKind::Error message=message />
+                                                <ErrorNotice error=err message=message on_end=move |()| set_error.set(None) />
                                             </div>
                                         }
                                     })

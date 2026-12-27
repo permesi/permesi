@@ -7,7 +7,7 @@
 use super::LoginResult;
 use crate::{
     app_lib::AppError,
-    components::{Alert, AlertKind, Spinner},
+    components::{Alert, AlertKind, ErrorNotice, Spinner},
     features::auth::{
         client,
         state::use_auth,
@@ -39,6 +39,13 @@ fn challenge_timeout_ms(challenge: &serde_json::Value) -> Option<f64> {
         .and_then(serde_json::Value::as_f64)
 }
 
+/// What the page says about the current passkey attempt.
+#[derive(Clone)]
+enum Feedback {
+    Note(&'static str),
+    Failed(AppError),
+}
+
 /// Offers passkey login while keeping challenge preparation and browser mediation local.
 #[component]
 pub(super) fn PasskeySignIn(
@@ -48,23 +55,28 @@ pub(super) fn PasskeySignIn(
     let auth = use_auth();
     let navigate = use_navigate();
     let passkey_supported = webauthn_supported();
-    let (passkey_feedback, set_passkey_feedback) = signal::<Option<(AlertKind, String)>>(None);
+    let (passkey_feedback, set_passkey_feedback) = signal::<Option<Feedback>>(None);
     let (passkey_pending, set_passkey_pending) = signal(false);
     let (passkey_prepare_pending, set_passkey_prepare_pending) = signal(false);
     let (passkey_options, set_passkey_options) = signal::<Option<PasskeyLoginStartResponse>>(None);
     let (passkey_prepared_at, set_passkey_prepared_at) = signal::<Option<f64>>(None);
+    let busy = move || {
+        passkey_pending.get()
+            || passkey_prepare_pending.get()
+            || matches!(passkey_feedback.get(), Some(Feedback::Failed(error)) if error.wait().is_some())
+    };
     view! {
                                     <button
                                         type="button"
                                         class="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 cursor-pointer disabled:cursor-not-allowed"
                                         class:opacity-70=move || {
-                                            passkey_pending.get() || passkey_prepare_pending.get()
+                                            busy()
                                         }
                                         class:cursor-not-allowed=move || {
-                                            passkey_pending.get() || passkey_prepare_pending.get()
+                                            busy()
                                         }
                                         disabled=move || {
-                                            passkey_pending.get() || passkey_prepare_pending.get()
+                                            busy()
                                         }
                                         on:click=move |_| start_login(PasskeyLogin { passkey_supported, passkey_pending, set_passkey_pending, passkey_prepare_pending, set_passkey_prepare_pending, passkey_options, set_passkey_options, passkey_prepared_at, set_passkey_prepared_at, set_passkey_feedback }, auth, navigate.clone())
                                     >
@@ -74,8 +86,9 @@ pub(super) fn PasskeySignIn(
                                     </button>
 
                                     {move || {
-                                        passkey_feedback.get().map(|(kind, message)| {
-                                            view! { <Alert kind=kind message=message /> }
+                                        passkey_feedback.get().map(|feedback| match feedback {
+                                            Feedback::Note(message) => view! { <Alert kind=AlertKind::Info message=message.to_owned() /> }.into_any(),
+                                            Feedback::Failed(error) => view! { <ErrorNotice error on_end=move |()| set_passkey_feedback.set(None) /> }.into_any(),
                                         })
                                     }}
 
@@ -104,7 +117,7 @@ fn start_passkey_prepare_and_auth<N>(
     auth: crate::features::auth::state::AuthContext,
     navigate: N,
     set_passkey_prepare_pending: WriteSignal<bool>,
-    set_passkey_feedback: WriteSignal<Option<(AlertKind, String)>>,
+    set_passkey_feedback: WriteSignal<Option<Feedback>>,
     set_passkey_options: WriteSignal<Option<PasskeyLoginStartResponse>>,
     set_passkey_prepared_at: WriteSignal<Option<f64>>,
     set_passkey_pending: WriteSignal<bool>,
@@ -132,7 +145,7 @@ fn start_passkey_prepare_and_auth<N>(
                 );
             }
             Err(err) => {
-                set_passkey_feedback.set(Some((AlertKind::Error, err.to_string())));
+                set_passkey_feedback.set(Some(Feedback::Failed(err)));
             }
         }
         set_passkey_prepare_pending.set(false);
@@ -144,7 +157,7 @@ fn start_passkey_auth<N>(
     auth: crate::features::auth::state::AuthContext,
     navigate: N,
     options: PasskeyLoginStartResponse,
-    set_passkey_feedback: WriteSignal<Option<(AlertKind, String)>>,
+    set_passkey_feedback: WriteSignal<Option<Feedback>>,
     set_passkey_pending: WriteSignal<bool>,
 ) where
     N: Fn(&str, leptos_router::NavigateOptions) + Clone + 'static,
@@ -152,14 +165,11 @@ fn start_passkey_auth<N>(
     let promise = match webauthn::begin_authenticate_key(&options.challenge) {
         Ok(promise) => promise,
         Err(err) => {
-            set_passkey_feedback.set(Some((AlertKind::Error, err.to_string())));
+            set_passkey_feedback.set(Some(Feedback::Failed(err)));
             return;
         }
     };
-    set_passkey_feedback.set(Some((
-        AlertKind::Info,
-        "Waiting for passkey...".to_string(),
-    )));
+    set_passkey_feedback.set(Some(Feedback::Note("Waiting for passkey...")));
     set_passkey_pending.set(true);
     spawn_local(async move {
         let result: Result<LoginResult, AppError> = async {
@@ -185,7 +195,7 @@ fn start_passkey_auth<N>(
                 super::accept_login(auth, navigate, &login.session);
             }
             Err(err) => {
-                set_passkey_feedback.set(Some((AlertKind::Error, err.to_string())));
+                set_passkey_feedback.set(Some(Feedback::Failed(err)));
             }
         }
         set_passkey_pending.set(false);
@@ -203,7 +213,7 @@ struct PasskeyLogin {
     set_passkey_options: WriteSignal<Option<PasskeyLoginStartResponse>>,
     passkey_prepared_at: ReadSignal<Option<f64>>,
     set_passkey_prepared_at: WriteSignal<Option<f64>>,
-    set_passkey_feedback: WriteSignal<Option<(AlertKind, String)>>,
+    set_passkey_feedback: WriteSignal<Option<Feedback>>,
 }
 
 /// Starts browser mediation synchronously within the user gesture, retaining timeout checks.
@@ -226,9 +236,8 @@ where
 
     set_passkey_feedback.set(None);
     if !passkey_supported {
-        set_passkey_feedback.set(Some((
-            AlertKind::Info,
-            "Passkeys are not supported in this browser.".to_string(),
+        set_passkey_feedback.set(Some(Feedback::Note(
+            "Passkeys are not supported in this browser.",
         )));
         return;
     }
@@ -237,10 +246,7 @@ where
     }
     let prepared = passkey_options.get_untracked();
     if prepared.is_none() {
-        set_passkey_feedback.set(Some((
-            AlertKind::Info,
-            "Preparing passkey login...".to_string(),
-        )));
+        set_passkey_feedback.set(Some(Feedback::Note("Preparing passkey login...")));
         start_passkey_prepare_and_auth(
             auth,
             navigate.clone(),
@@ -263,9 +269,8 @@ where
         if elapsed.is_finite() && elapsed > timeout_ms {
             set_passkey_options.set(None);
             set_passkey_prepared_at.set(None);
-            set_passkey_feedback.set(Some((
-                AlertKind::Info,
-                "Passkey request expired. Preparing a new one...".to_string(),
+            set_passkey_feedback.set(Some(Feedback::Note(
+                "Passkey request expired. Preparing a new one...",
             )));
             start_passkey_prepare_and_auth(
                 auth,

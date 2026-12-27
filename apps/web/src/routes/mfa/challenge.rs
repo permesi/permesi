@@ -10,7 +10,7 @@
 
 use crate::{
     app_lib::AppError,
-    components::{Alert, AlertKind, Button, Icon, IconName, Spinner, icon_size},
+    components::{Alert, AlertKind, Button, ErrorNotice, Icon, IconName, Spinner, icon_size},
     features::auth::{
         client,
         state::use_auth,
@@ -54,6 +54,7 @@ pub fn MfaChallengePage() -> impl IntoView {
         set_error,
         set_challenge_exhausted,
     );
+    let waiting = Signal::derive(move || error.get().is_some_and(|err| err.wait().is_some()));
     view! {
         <div class="min-h-[70vh] flex items-center justify-center px-6 py-10">
             <div class="w-full max-w-md rounded-2xl border border-slate-200 bg-white/90 p-6 shadow-[0_20px_60px_-40px_rgba(15,23,42,0.35)] backdrop-blur sm:p-8">
@@ -70,7 +71,7 @@ pub fn MfaChallengePage() -> impl IntoView {
                                 class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
                                 on:input=move |ev| set_code.set(event_target_value(&ev))
                                 on:keydown=move |ev| {
-                                    if ev.key() == "Enter" {
+                                    if ev.key() == "Enter" && !waiting.get_untracked() {
                                         verify_action.dispatch(code.get());
                                     }
                                 }
@@ -78,7 +79,7 @@ pub fn MfaChallengePage() -> impl IntoView {
                         </div>
 
                         <Button
-                            disabled=verify_action.pending()
+                            disabled=Signal::derive(move || verify_action.pending().get() || waiting.get())
                             on:click=move |_| { verify_action.dispatch(code.get()); }
                         >
                             "Verify"
@@ -99,7 +100,7 @@ pub fn MfaChallengePage() -> impl IntoView {
                             </div>
                         </Show>
 
-                        <SecurityKeyButton action=authenticate_key_action />
+                        <SecurityKeyButton action=authenticate_key_action waiting />
                     </Show>
 
                     <Show when=move || !challenge_exhausted.get()>
@@ -128,7 +129,7 @@ pub fn MfaChallengePage() -> impl IntoView {
                         verify_action.pending().get().then_some(view! { <Spinner /> })
                     }}
                     {move || {
-                        error.get().map(|err| view! { <Alert kind=AlertKind::Error message=err.to_string() /> })
+                        error.get().map(|err| view! { <ErrorNotice error=err on_end=move |()| set_error.set(None) /> })
                     }}
                 </div>
             </div>
@@ -358,11 +359,12 @@ fn ChallengeHeader(show_recovery: ReadSignal<bool>) -> impl IntoView {
 #[component]
 fn SecurityKeyButton(
     action: Action<(), Result<crate::features::auth::types::UserSession, AppError>>,
+    waiting: Signal<bool>,
 ) -> impl IntoView {
     view! {
                         <button
                             type="button"
-                            disabled=action.pending()
+                            disabled=move || action.pending().get() || waiting.get()
                             on:click=move |_| { action.dispatch(()); }
                             class="w-full inline-flex justify-center items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-slate-200 cursor-pointer"
                         >
@@ -379,6 +381,7 @@ fn SecurityKeyButton(
                                 .value()
                                 .get()
                                 .and_then(std::result::Result::err)
+                                .filter(|err| err.wait().is_none())
                                 .map(|err| {
                                     view! { <div class="mt-2"><Alert kind=AlertKind::Error message=err.to_string() /></div> }
                                 })

@@ -283,7 +283,8 @@ fn build_auth_state(
                 auth_config.rate_limit_ip_attempts(),
                 auth_config.rate_limit_account_attempts(),
             )
-            .with_account_total(auth_config.rate_limit_account_total()),
+            .with_account_total(auth_config.rate_limit_account_total())
+            .with_longest_block(auth_config.rate_limit_longest_block()),
             auth::SubjectKey::derive(&secrets.opaque_server_seed)?,
         )),
         mfa_config,
@@ -358,7 +359,9 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
             AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.email_outbox')
                 AND tgname='email_history' AND tgenabled IN ('O','A'))
             AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.sign_in_activity')
-                AND attname='country' AND NOT attisdropped)",
+                AND attname='country' AND NOT attisdropped)
+            AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.auth_rate_limits')
+                AND attname='blocked_until' AND NOT attisdropped)",
     )
     .fetch_one(pool)
     .await?;
@@ -455,6 +458,8 @@ fn build_router(state: &AppState, http: service_utils::http_limits::HttpLimits) 
                 .any(|allowed| origin == allowed.as_str())
                 && !request.uri.path().starts_with("/authorize")
         }))
+        // Tells the console how long to wait after a refusal.
+        .expose_headers([axum::http::header::RETRY_AFTER])
         .allow_credentials(true)
         .max_age(Duration::from_hours(24));
 

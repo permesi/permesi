@@ -11,7 +11,7 @@
 
 use super::{HEADING, INPUT, LABEL, LEAD, ResetOffer, TEXT_LINK, use_reset_offer};
 use crate::{
-    components::{Alert, AlertKind, Button, Spinner},
+    components::{Alert, AlertKind, Button, Spinner, WaitNotice},
     features::auth::{client, opaque::normalize_email, token, types::PasswordResetRequest},
     routes::paths,
 };
@@ -28,16 +28,24 @@ const REQUEST_FAILED: &str = "The request could not be sent. Try again in a mome
 enum RequestStatus {
     Idle,
     Pending,
+    /// This network asked too often, whatever the addresses were.
+    Waiting(u32),
     Sent,
     Failed(&'static str),
 }
 
 impl RequestStatus {
+    /// Whether another request has to wait.
+    fn is_busy(self) -> bool {
+        matches!(self, Self::Pending | Self::Waiting(_))
+    }
+
     /// Step name published as `data-state`; it never varies with the address typed.
     fn name(self) -> &'static str {
         match self {
             Self::Idle => "idle",
             Self::Pending => "pending",
+            Self::Waiting(_) => "waiting",
             Self::Sent => "sent",
             Self::Failed(_) => "failed",
         }
@@ -117,14 +125,17 @@ fn RequestForm(
         if let Some(result) = request_action.value().get() {
             set_status.set(match result {
                 Ok(()) => RequestStatus::Sent,
-                Err(_) => RequestStatus::Failed(REQUEST_FAILED),
+                Err(err) => err.wait().map_or(
+                    RequestStatus::Failed(REQUEST_FAILED),
+                    RequestStatus::Waiting,
+                ),
             });
         }
     });
 
     let on_submit = move |event: SubmitEvent| {
         event.prevent_default();
-        if status.get_untracked() == RequestStatus::Pending {
+        if status.get_untracked().is_busy() {
             return;
         }
         match validate_email(&email.get_untracked()) {
@@ -158,7 +169,7 @@ fn RequestForm(
             <div class="mt-4">
                 <Button
                     button_type="submit"
-                    disabled=Signal::derive(move || status.get() == RequestStatus::Pending)
+                    disabled=Signal::derive(move || status.get().is_busy())
                 >
                     "Send reset link"
                 </Button>
@@ -168,6 +179,10 @@ fn RequestForm(
             {move || match status.get() {
                 RequestStatus::Idle => ().into_any(),
                 RequestStatus::Pending => view! { <Spinner /> }.into_any(),
+                RequestStatus::Waiting(seconds) => view! {
+                    <WaitNotice seconds on_end=move |()| set_status.set(RequestStatus::Idle) />
+                }
+                .into_any(),
                 RequestStatus::Sent => view! {
                     <Alert kind=AlertKind::Success message=ACKNOWLEDGEMENT.to_owned() />
                 }

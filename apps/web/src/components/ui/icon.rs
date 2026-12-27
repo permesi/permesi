@@ -21,11 +21,11 @@
 use leptos::prelude::*;
 use lucide_leptos::{
     Activity, ArrowLeft, Building, CalendarDays, Check, ChevronRight, CircleAlert, CircleCheck,
-    CircleUser, Clock3, Copy, Database, FingerprintPattern, Globe, GraphStar, House, IdCardLanyard,
-    Info, KeyRound, Layers, LayoutDashboard, LayoutPanelLeft, ListChecks, Lock, LogIn, LogOut,
-    Mail, Moon, Pencil, RectangleEllipsis, RefreshCw, RotateCcw, Settings2, Shield, ShieldCheck,
-    ShieldKeyhole, ShieldUser, Smartphone, Sun, Tag, Trash, TriangleAlert, Unlink, UserKey,
-    UserRound, UserRoundPlus, UserX, Users, Workflow, X,
+    CircleUser, Clock3, Copy, Database, FingerprintPattern, Globe, GraphStar, Hourglass, House,
+    IdCardLanyard, Info, KeyRound, Layers, LayoutDashboard, LayoutPanelLeft, ListChecks, Lock,
+    LogIn, LogOut, Mail, Moon, Pencil, RectangleEllipsis, RefreshCw, RotateCcw, Settings2, Shield,
+    ShieldCheck, ShieldKeyhole, ShieldUser, Smartphone, Sun, Tag, Trash, TriangleAlert, Unlink,
+    UserKey, UserRound, UserRoundPlus, UserX, Users, Workflow, X,
 };
 
 /// Icon pixel sizes for the contexts used across the console.
@@ -79,6 +79,7 @@ pub enum IconName {
     Unlink,
     UserDisable,
     Users,
+    Waiting,
     Warning,
     Device,
     PhoneLock,
@@ -142,6 +143,7 @@ pub fn Icon(
         IconName::Unlink => view! { <Unlink size=size /> }.into_any(),
         IconName::UserDisable => view! { <UserX size=size /> }.into_any(),
         IconName::Users => view! { <Users size=size /> }.into_any(),
+        IconName::Waiting => view! { <Hourglass size=size /> }.into_any(),
         IconName::Warning => view! { <TriangleAlert size=size /> }.into_any(),
         IconName::Device => view! { <Smartphone size=size /> }.into_any(),
         IconName::PhoneLock => view! { <PhoneLock size=size /> }.into_any(),

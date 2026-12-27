@@ -20,7 +20,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::auth::{
-    AuthState, Client, RateLimitAction, activity,
+    AuthState, Client, RateLimitAction, Refusal, activity,
     authority_guard::{AuthorityGuard, Policy},
     extract_client_ip,
     mfa::{self, MfaState},
@@ -276,11 +276,11 @@ async fn admit_regeneration(
     auth: &AuthState,
     headers: &HeaderMap,
     email: &str,
-) -> Result<tokio::sync::SemaphorePermit<'static>, StatusCode> {
+) -> Result<tokio::sync::SemaphorePermit<'static>, Refusal> {
     factor_admission(auth, headers, email, RateLimitAction::WebauthnEnrollment).await?;
     mfa::recovery::hashing_place()
         .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+        .map_err(|_| Refusal::UNAVAILABLE)
 }
 
 /// Replaces recovery authority only after locking the exact current, recently authenticated session.

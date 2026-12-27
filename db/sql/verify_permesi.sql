@@ -858,6 +858,10 @@ BEGIN
     INSERT INTO auth_rate_limits (dimension, subject_hash, action, attempts, expires_at)
     VALUES ('ip', decode(repeat('07', 32), 'hex'), 'login', 2, NOW() + INTERVAL '1 hour');
 
+    INSERT INTO auth_rate_limits (dimension, subject_hash, action, attempts, expires_at, strikes, blocked_until)
+    VALUES ('ip', decode(repeat('08', 32), 'hex'), 'login', 2, NOW() - INTERVAL '2 hours', 3, NOW() - INTERVAL '2 hours'),
+        ('ip', decode(repeat('09', 32), 'hex'), 'login', 2, NOW() - INTERVAL '25 hours', 3, NOW() - INTERVAL '25 hours');
+
     PERFORM cleanup_expired_tokens();
 
     PERFORM 1
@@ -914,6 +918,12 @@ BEGIN
     WHERE subject_hash = decode(repeat('07', 32), 'hex');
     IF NOT FOUND THEN
         RAISE EXCEPTION 'expected active auth rate limit to remain after cleanup_expired_tokens';
+    END IF;
+
+    IF ARRAY(SELECT subject_hash FROM auth_rate_limits
+             WHERE subject_hash IN (decode(repeat('08', 32), 'hex'), decode(repeat('09', 32), 'hex')))
+        <> ARRAY[decode(repeat('08', 32), 'hex')] THEN
+        RAISE EXCEPTION 'expected a block to be remembered for one day by cleanup_expired_tokens';
     END IF;
 
     -- Cascade deletions: ensure deleting a user removes their operator record.

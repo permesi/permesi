@@ -16,6 +16,7 @@ mod pager;
 mod spinner;
 mod status_badge;
 mod unsaved_changes;
+mod wait_notice;
 
 pub(crate) use alert::{Alert, AlertKind};
 pub(crate) use brand::{BRAND_PAGE_TITLE, BRAND_TAGLINE, BrandMark, BrandWordmark};
@@ -35,3 +36,4 @@ pub(crate) use status_badge::{StatusBadge, StatusTone};
 pub(crate) use unsaved_changes::{
     DraftBadge, UnsavedChangesBanner, provide_history_guard, use_unsaved_changes_guard,
 };
+pub(crate) use wait_notice::{ErrorNotice, WaitNotice};

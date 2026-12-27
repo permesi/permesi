@@ -25,13 +25,12 @@
 //! - **Global Revocation**: All active sessions for the user are revoked upon successful rotation.
 //! - **Zero Token Enforcement**: Every step is gated by a valid admission token.
 
-use super::super::known_browser::{budgets, remember};
+use super::super::known_browser::{admit, enter, remember};
 use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
         authority_guard::{AuthorityGuard, Policy},
         principal::{Principal, require_auth},
-        rate_limit::RateLimitAction,
         session::clear_session_cookie,
         state::{AuthState, OpaqueSuite},
         storage::rotate_password_and_clear_sessions_on,
@@ -102,24 +101,15 @@ pub async fn opaque_password_start(
     };
 
     let client = Client::of(&headers);
-    if let Some(status) = auth_state
-        .rate_limiter()
-        .check_ip(client.ip(), RateLimitAction::Login)
-        .await
-        .denial_status()
-    {
-        return (status, "Rate limited".to_string()).into_response();
-    }
+    let entry = match enter(&auth_state, &principal.email, &client).await {
+        Ok(entry) => entry,
+        Err(refused) => return refused.into_response(),
+    };
     // Each start evaluates the account's OPRF key, which is worth one guess at
     // the current password to whoever holds the session cookie. Count it
     // against the same per-account budget as login.
-    let budgets = budgets(&pool, &auth_state, &principal.email, &client).await;
-    if let Err(status) = auth_state
-        .rate_limiter()
-        .admit_password_guess(budgets)
-        .await
-    {
-        return (status, "Rate limited".to_string()).into_response();
+    if let Err(refused) = admit(&pool, &auth_state, &principal.email, &client, entry).await {
+        return refused.into_response();
     }
 
     if let Err(err) = require_zero_token(&headers, &admission).await {

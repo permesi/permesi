@@ -7,13 +7,12 @@
 //! selecting a full, bootstrap or challenge session. Browser email fields cannot
 //! replace the bound identity, and storage failures never issue a successful response.
 
-use super::super::known_browser::{budgets, remember};
+use super::super::known_browser::{admit, enter, remember};
 use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
         activity,
         mfa::{self, MfaState},
-        rate_limit::RateLimitAction,
         session::session_cookie_with_ttl,
         state::{AuthState, OpaqueSuite},
         storage::{
@@ -85,28 +84,19 @@ pub async fn opaque_login_start(
 
     // Rate-limit the address before zero-token verification to keep abuse cheap to reject.
     let client = Client::of(&headers);
-    if let Some(status) = auth_state
-        .rate_limiter()
-        .check_ip(client.ip(), RateLimitAction::Login)
-        .await
-        .denial_status()
-    {
-        return (status, "Rate limited".to_string()).into_response();
-    }
+    let entry = match enter(&auth_state, &email, &client).await {
+        Ok(entry) => entry,
+        Err(refused) => return refused.into_response(),
+    };
     // Only a caller with a valid admission token may spend the account's budget: anyone can
     // name an address, and an exhausted budget keeps its owner out.
     if let Err(err) = require_zero_token(&headers, &admission).await {
         let (status, message) = zero_token_error_response(&err);
         return (status, message).into_response();
     }
-    let budgets = budgets(&pool, &auth_state, &email, &client).await;
-    let share = match auth_state
-        .rate_limiter()
-        .admit_password_guess(budgets)
-        .await
-    {
+    let share = match admit(&pool, &auth_state, &email, &client, entry).await {
         Ok(share) => share,
-        Err(status) => return (status, "Rate limited".to_string()).into_response(),
+        Err(refused) => return refused.into_response(),
     };
 
     // Decode the OPAQUE credential request before touching stored credentials.

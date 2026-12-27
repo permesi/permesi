@@ -960,7 +960,7 @@ async fn signup_mail_of_one_network_is_limited_per_day() -> Result<()> {
     // Neither another address nor another /64 of the same customer brings a fresh quota.
     for ip in ["2001:db8::ffff", "2001:db8:0:1::1"] {
         let same_customer = admit(ip, "new-6@example.com".into()).await;
-        assert_eq!(same_customer, RateLimitDecision::Limited);
+        assert_eq!(same_customer, RateLimitDecision::Limited(0));
     }
     let other = admit("192.0.2.1", "new-6@example.com".into()).await;
     assert_eq!(other, RateLimitDecision::Allowed);
@@ -968,7 +968,7 @@ async fn signup_mail_of_one_network_is_limited_per_day() -> Result<()> {
     for (ip, expected) in [
         ("192.0.2.2", RateLimitDecision::Allowed),
         ("192.0.2.3", RateLimitDecision::Allowed),
-        ("192.0.2.4", RateLimitDecision::Limited),
+        ("192.0.2.4", RateLimitDecision::Limited(0)),
     ] {
         assert_eq!(admit(ip, "new-6@example.com".into()).await, expected);
     }
@@ -991,11 +991,14 @@ async fn ip_limit_holds_against_a_whole_ipv6_site() -> Result<()> {
         assert_eq!(decision, RateLimitDecision::Allowed, "network {network}");
     }
     let fresh = check("2001:db8:0:ffff::1".into()).await;
-    assert_eq!(fresh, RateLimitDecision::Limited);
+    assert_eq!(fresh, RateLimitDecision::Limited(0));
     for other in ["2001:db8:1::1", "192.0.2.1", "::ffff:192.0.2.1"] {
         assert_eq!(check(other.into()).await, RateLimitDecision::Allowed);
     }
-    assert_eq!(check("192.0.2.1".into()).await, RateLimitDecision::Limited);
+    assert_eq!(
+        check("192.0.2.1".into()).await,
+        RateLimitDecision::Limited(0)
+    );
     Ok(())
 }
 

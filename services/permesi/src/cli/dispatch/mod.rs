@@ -537,6 +537,10 @@ fn validate_rate_limits(auth_opts: &auth::Options) -> Result<(i64, i64, i64, i64
         auth::ARG_AUTH_RATE_LIMIT_ACCOUNT_TOTAL,
         auth::ARG_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS
     );
+    require_positive(
+        auth::ARG_AUTH_RATE_LIMIT_LONGEST_BLOCK,
+        limits.longest_block,
+    )?;
     Ok((
         require_positive(auth::ARG_AUTH_RATE_LIMIT_WINDOW, limits.window_seconds)?,
         require_positive(auth::ARG_AUTH_RATE_LIMIT_IP_ATTEMPTS, limits.ip_attempts)?,
@@ -647,6 +651,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         auth_rate_limit_ip_attempts: ip_attempts,
         auth_rate_limit_account_attempts: account_attempts,
         auth_rate_limit_account_total: account_total,
+        auth_rate_limit_longest_block: auth_opts.rate_limit.longest_block,
         platform_admin_ttl_seconds: admin_ttl(auth_opts.admin.ttl_seconds)?,
         platform_recent_auth_seconds: auth_opts.admin.recent_auth_seconds,
         openbao_kv_mount,

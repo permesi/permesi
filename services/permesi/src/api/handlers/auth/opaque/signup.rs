@@ -84,13 +84,13 @@ pub async fn opaque_signup_start(
 
     // Rate-limit before zero-token verification to keep abuse cheap to reject.
     let client = Client::of(&headers);
-    if let Some(status) = auth_state
+    if let Some(refused) = auth_state
         .rate_limiter()
         .check_ip(client.ip(), RateLimitAction::Signup)
         .await
-        .denial_status()
+        .refusal()
     {
-        return (status, "Rate limited".to_string()).into_response();
+        return refused.into_response();
     }
     // Only a caller with a valid admission token may spend the account's budget: anyone can
     // name an address, and an exhausted budget keeps its owner out.
@@ -98,13 +98,13 @@ pub async fn opaque_signup_start(
         let (status, message) = zero_token_error_response(&err);
         return (status, message).into_response();
     }
-    if let Some(status) = auth_state
+    if let Some(refused) = auth_state
         .rate_limiter()
         .check_email(&mailbox(&email), RateLimitAction::Signup)
         .await
-        .denial_status()
+        .refusal()
     {
-        return (status, "Rate limited".to_string()).into_response();
+        return refused.into_response();
     }
 
     // Registration start evaluates the same per-account OPRF key as login, so
@@ -112,12 +112,12 @@ pub async fn opaque_signup_start(
     // Charge it to that account's login budget; the signup budget alone would
     // hand out extra guesses.
     let budgets = budgets(&pool, &auth_state, &email, &client).await;
-    if let Err(status) = auth_state
+    if let Err(refused) = auth_state
         .rate_limiter()
         .admit_password_guess(budgets)
         .await
     {
-        return (status, "Rate limited".to_string()).into_response();
+        return refused.into_response();
     }
 
     // Decode the OPAQUE registration request before starting the server flow.
@@ -202,26 +202,26 @@ pub async fn opaque_signup_finish(
 
     // Rate-limit before zero-token verification to keep abuse cheap to reject.
     let client_ip = extract_client_ip(&headers);
-    if let Some(status) = auth_state
+    if let Some(refused) = auth_state
         .rate_limiter()
         .check_ip(client_ip.as_deref(), RateLimitAction::Signup)
         .await
-        .denial_status()
+        .refusal()
     {
-        return (status, "Rate limited".to_string()).into_response();
+        return refused.into_response();
     }
     // As at the start: without admission, nobody else's budget is spent.
     if let Err(err) = require_zero_token(&headers, &admission).await {
         let (status, message) = zero_token_error_response(&err);
         return (status, message).into_response();
     }
-    if let Some(status) = auth_state
+    if let Some(refused) = auth_state
         .rate_limiter()
         .check_email(&mailbox(&email), RateLimitAction::Signup)
         .await
-        .denial_status()
+        .refusal()
     {
-        return (status, "Rate limited".to_string()).into_response();
+        return refused.into_response();
     }
 
     let opaque_record = match password_file(&request.registration_record) {
@@ -229,7 +229,7 @@ pub async fn opaque_signup_finish(
         Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
     };
 
-    if let Some(status) = auth_state
+    if let Some(refused) = auth_state
         .rate_limiter()
         .admit_signup_mail(
             client_ip.as_deref(),
@@ -237,9 +237,9 @@ pub async fn opaque_signup_finish(
             auth_state.config().registration().mail_quota,
         )
         .await
-        .denial_status()
+        .refusal()
     {
-        return (status, "Rate limited".to_string()).into_response();
+        return refused.into_response();
     }
 
     // This inserts the user, stores the registration record, and queues a

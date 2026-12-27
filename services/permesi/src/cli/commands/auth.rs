@@ -25,6 +25,7 @@ pub const ARG_AUTH_RATE_LIMIT_WINDOW: &str = "auth-rate-limit-window-seconds";
 pub const ARG_AUTH_RATE_LIMIT_IP_ATTEMPTS: &str = "auth-rate-limit-ip-attempts";
 pub const ARG_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS: &str = "auth-rate-limit-account-attempts";
 pub const ARG_AUTH_RATE_LIMIT_ACCOUNT_TOTAL: &str = "auth-rate-limit-account-total";
+pub const ARG_AUTH_RATE_LIMIT_LONGEST_BLOCK: &str = "auth-rate-limit-longest-block-seconds";
 /// Without an explicit total, this many networks can each use their full share of an account.
 pub const NETWORKS_PER_ACCOUNT: i64 = 5;
 
@@ -120,6 +121,7 @@ pub struct RateLimitOptions {
     pub account_attempts: i64,
     /// Unset means [`NETWORKS_PER_ACCOUNT`] times `account_attempts`.
     pub account_total: Option<i64>,
+    pub longest_block: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -230,23 +232,7 @@ impl Options {
                 .get_one::<u64>(ARG_AUTH_MAX_PENDING_STATES)
                 .copied()
                 .unwrap_or(10_000),
-            rate_limit: RateLimitOptions {
-                window_seconds: matches
-                    .get_one::<i64>(ARG_AUTH_RATE_LIMIT_WINDOW)
-                    .copied()
-                    .unwrap_or(600),
-                ip_attempts: matches
-                    .get_one::<i64>(ARG_AUTH_RATE_LIMIT_IP_ATTEMPTS)
-                    .copied()
-                    .unwrap_or(100),
-                account_attempts: matches
-                    .get_one::<i64>(ARG_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS)
-                    .copied()
-                    .unwrap_or(10),
-                account_total: matches
-                    .get_one::<i64>(ARG_AUTH_RATE_LIMIT_ACCOUNT_TOTAL)
-                    .copied(),
-            },
+            rate_limit: rate_limit_options(matches),
             admin: AdminOptions {
                 ttl_seconds: matches
                     .get_one::<i64>(ARG_PLATFORM_ADMIN_TTL)
@@ -409,6 +395,30 @@ fn with_auth_opaque_args(command: Command) -> Command {
         )
 }
 
+fn rate_limit_options(matches: &ArgMatches) -> RateLimitOptions {
+    RateLimitOptions {
+        window_seconds: matches
+            .get_one::<i64>(ARG_AUTH_RATE_LIMIT_WINDOW)
+            .copied()
+            .unwrap_or(600),
+        ip_attempts: matches
+            .get_one::<i64>(ARG_AUTH_RATE_LIMIT_IP_ATTEMPTS)
+            .copied()
+            .unwrap_or(100),
+        account_attempts: matches
+            .get_one::<i64>(ARG_AUTH_RATE_LIMIT_ACCOUNT_ATTEMPTS)
+            .copied()
+            .unwrap_or(10),
+        account_total: matches
+            .get_one::<i64>(ARG_AUTH_RATE_LIMIT_ACCOUNT_TOTAL)
+            .copied(),
+        longest_block: matches
+            .get_one::<i64>(ARG_AUTH_RATE_LIMIT_LONGEST_BLOCK)
+            .copied()
+            .unwrap_or(14_400),
+    }
+}
+
 fn with_auth_rate_limit_args(command: Command) -> Command {
     command
         .arg(
@@ -441,6 +451,14 @@ fn with_auth_rate_limit_args(command: Command) -> Command {
                 .help("Maximum password attempts per account and window from all networks together [default: five times the limit for one network]")
                 .env("PERMESI_AUTH_RATE_LIMIT_ACCOUNT_TOTAL")
                 .value_parser(clap::value_parser!(i64).range(1..)),
+        )
+        .arg(
+            Arg::new(ARG_AUTH_RATE_LIMIT_LONGEST_BLOCK)
+                .long(ARG_AUTH_RATE_LIMIT_LONGEST_BLOCK)
+                .help("Longest block in seconds for a network that keeps going over its limit (up to one day); the window's length or less keeps every block as long as the window")
+                .env("PERMESI_AUTH_RATE_LIMIT_LONGEST_BLOCK_SECONDS")
+                .default_value("14400")
+                .value_parser(clap::value_parser!(i64).range(1..=86_400)),
         )
 }
 

@@ -61,6 +61,35 @@ the `/48` refuses still counts for its `/64`, which can stay limited after the `
 A mobile carrier can serve many people from one `/48`; raise the limit if
 they run into it.
 
+### Networks that keep going over the limit
+
+A script left running would get a fresh budget in every window. For sign-up, sign-in, second
+factors, email verification and password reset, a network that goes over its limit again is
+therefore blocked for longer each time:
+
+| Time over the limit | Blocked, with the default window |
+| --- | --- |
+| First | until the window ends, at most 10 minutes |
+| Second | 30 minutes (3 windows) |
+| Third | 1 hour (6 windows) |
+| Fourth | 2 hours (12 windows) |
+| Fifth and later | 4 hours (24 windows) |
+
+`--auth-rate-limit-longest-block-seconds` (`PERMESI_AUTH_RATE_LIMIT_LONGEST_BLOCK_SECONDS`,
+default 14400, at most one day) caps the block; a value up to the window's length keeps every block
+as long as the window. A block covers one kind of action only, so a network blocked for sign-up can
+still sign in. Requests during a block don't extend it and write nothing. When it ends, the network
+has its whole budget again, and one day without going over starts again from the first row.
+Accounts are never blocked for longer: anyone can name an address. The OAuth endpoints keep their
+own fixed windows, because an application sends all its users' requests from one address.
+
+A refusal carries `Retry-After` with the seconds left, and the console shows them as a countdown.
+The time depends on attempts only, so it says nothing about whether an account exists. A resend or
+a reset request from a blocked network answers 429 too; the limits per mailbox stay silent.
+
+A browser that signed in to the account before (see below) can still sign in to it from a blocked
+network, within its own budget. Somebody abusing a shared address can't keep it out.
+
 Somebody with five or more networks can still use up the total. New browsers then have to wait
 for the window to end, but browsers that signed in before do not: each full sign-in, including
 the second factor, sets the cookie `__Host-permesi_known`. It holds a random ID, authenticated

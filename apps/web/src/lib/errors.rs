@@ -18,6 +18,8 @@ pub enum AppError {
         code: Option<String>,
         message: String,
     },
+    /// The server refuses attempts for this many seconds more.
+    Throttled(u32),
     Parse(String),
     Serialization(String),
 }
@@ -40,6 +42,11 @@ impl fmt::Display for AppError {
             } => {
                 write!(formatter, "Request failed ({status}): {message}")
             }
+            AppError::Throttled(seconds) => write!(
+                formatter,
+                "Too many attempts. Try again in {}.",
+                countdown(f64::from(*seconds))
+            ),
             AppError::Parse(message) => write!(formatter, "Response error: {message}"),
             AppError::Serialization(message) => {
                 write!(formatter, "Request error: {message}")
@@ -49,6 +56,15 @@ impl fmt::Display for AppError {
 }
 
 impl AppError {
+    /// Seconds the server asked to wait. Forms keep their buttons disabled meanwhile.
+    #[must_use]
+    pub fn wait(&self) -> Option<u32> {
+        match self {
+            Self::Throttled(seconds) => Some(*seconds),
+            _ => None,
+        }
+    }
+
     /// Says what a visitor can do when a signup was not accepted.
     #[must_use]
     pub fn signup_message(&self) -> String {
@@ -124,10 +140,23 @@ impl AppError {
             Self::Network(_) => {
                 "Unable to reach Permesi right now. Check your connection and try again.".to_owned()
             }
+            Self::Throttled(_) => self.to_string(),
             Self::Http { .. } | Self::Config(_) | Self::Parse(_) | Self::Serialization(_) => {
                 fallback.to_owned()
             }
         }
+    }
+}
+
+/// Remaining seconds as `29:41`, or `3:29:41` from an hour on.
+#[must_use]
+pub fn countdown(seconds: f64) -> String {
+    let (hours, rest) = ((seconds / 3600.0).floor(), seconds % 3600.0);
+    let (minutes, seconds) = ((rest / 60.0).floor(), (rest % 60.0).floor());
+    if hours > 0.0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
     }
 }
 
@@ -149,6 +178,24 @@ impl std::error::Error for AppError {}
 #[cfg(test)]
 mod tests {
     use super::AppError;
+
+    #[test]
+    fn countdown_reads_like_a_clock() {
+        for (seconds, expected) in [
+            (0, "0:00"),
+            (9, "0:09"),
+            (1781, "29:41"),
+            (3600, "1:00:00"),
+            (14_400 - 1, "3:59:59"),
+        ] {
+            assert_eq!(super::countdown(f64::from(seconds)), expected);
+        }
+        let error = AppError::Throttled(1781);
+        assert_eq!(error.wait(), Some(1781));
+        for message in [error.signup_message(), error.friendly_message("fallback")] {
+            assert_eq!(message, "Too many attempts. Try again in 29:41.");
+        }
+    }
 
     #[test]
     fn signup_message_says_what_a_person_can_do() {

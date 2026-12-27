@@ -40,7 +40,6 @@ use leptos_router::components::A;
 const LINK_UNUSABLE: &str = "This reset link is invalid or has expired. Request a new link, or sign in if you already changed your password.";
 const LINK_NOT_CLEARED: &str = "This link could not be opened safely. Close this tab and open the link from your email again, or request a new link.";
 const RESET_INTERRUPTED: &str = "The password could not be reset. Try again in a moment.";
-const RESET_THROTTLED: &str = "Too many attempts. Please wait a moment and try again.";
 /// Navigation styled as the primary action, matching `Button`.
 const PRIMARY_LINK: &str = "inline-flex w-full cursor-pointer items-center justify-center rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-800 focus:outline-none focus:ring-4 focus:ring-blue-300 sm:w-auto dark:bg-blue-600 dark:hover:bg-blue-700 dark:focus:ring-blue-800";
 
@@ -98,7 +97,7 @@ pub fn ResetPasswordPage() -> impl IntoView {
     };
     let (status, set_status) = signal(initial_status);
     let link_token = StoredValue::new(link_token);
-    let (failure, set_failure) = signal::<Option<String>>(None);
+    let (failure, set_failure) = signal::<Option<AppError>>(None);
 
     let reset_action = Action::new_local(|input: &ResetInput| {
         reset_password(input.token.clone(), input.password.clone())
@@ -120,7 +119,7 @@ pub fn ResetPasswordPage() -> impl IntoView {
                 set_status.set(ResetStatus::Unusable);
             }
             Err(PasswordResetError::Interrupted(err)) => {
-                set_failure.set(Some(retry_message(&err).to_owned()));
+                set_failure.set(Some(retry_error(err)));
                 set_status.set(ResetStatus::Ready);
             }
         }
@@ -152,6 +151,7 @@ pub fn ResetPasswordPage() -> impl IntoView {
                 <NewPasswordForm
                     pending=Signal::derive(move || status.get() == ResetStatus::Pending)
                     failure
+                    on_wait_end=move |()| set_failure.set(None)
                     on_confirm
                 />
             </Show>
@@ -208,15 +208,15 @@ fn DeadLink(message: &'static str) -> impl IntoView {
 
 /// Picks fixed copy for a failure that left the token usable. The error's own text is
 /// never shown: it may quote a server reply.
-fn retry_message(err: &AppError) -> &'static str {
+fn retry_error(err: AppError) -> AppError {
     match err {
-        AppError::Http { status: 429, .. } => RESET_THROTTLED,
+        AppError::Throttled(_) => err,
         AppError::Http { .. }
         | AppError::Config(_)
         | AppError::Network(_)
         | AppError::Timeout(_)
         | AppError::Parse(_)
-        | AppError::Serialization(_) => RESET_INTERRUPTED,
+        | AppError::Serialization(_) => AppError::Config(RESET_INTERRUPTED.to_owned()),
     }
 }
 

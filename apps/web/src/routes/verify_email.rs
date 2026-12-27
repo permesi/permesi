@@ -20,7 +20,8 @@
 //! one. Signed-in browsers get the not-found page and no action.
 
 use crate::{
-    components::{Alert, AlertKind, Button, Spinner},
+    app_lib::AppError,
+    components::{Alert, AlertKind, Button, Spinner, WaitNotice},
     features::auth::{
         client,
         link_token::{FragmentNotCleared, take_link_token},
@@ -43,6 +44,8 @@ enum VerifyStatus {
     /// The fragment could not be removed from the URL, so the token was dropped.
     FragmentNotCleared,
     Pending,
+    /// The server refused to look at the token for this many seconds; it is still held.
+    Waiting(u32),
     Success,
     Error(String),
 }
@@ -51,7 +54,7 @@ impl VerifyStatus {
     /// Whether the press that submits the link token is on offer or in flight.
     fn offers_verification(&self) -> bool {
         match self {
-            Self::Ready | Self::Pending => true,
+            Self::Ready | Self::Pending | Self::Waiting(_) => true,
             Self::MissingToken | Self::FragmentNotCleared | Self::Success | Self::Error(_) => false,
         }
     }
@@ -60,7 +63,7 @@ impl VerifyStatus {
     fn needs_new_link(&self) -> bool {
         match self {
             Self::MissingToken | Self::FragmentNotCleared | Self::Error(_) => true,
-            Self::Ready | Self::Pending | Self::Success => false,
+            Self::Ready | Self::Pending | Self::Waiting(_) | Self::Success => false,
         }
     }
 }
@@ -70,6 +73,7 @@ impl VerifyStatus {
 enum ResendStatus {
     Idle,
     Pending,
+    Waiting(u32),
     Success,
     Error(String),
 }
@@ -103,17 +107,25 @@ pub fn VerifyEmailPage() -> impl IntoView {
             if status.get_untracked() == VerifyStatus::Success {
                 return;
             }
-            match result {
-                Ok(()) => set_status.set(VerifyStatus::Success),
-                Err(err) => set_status.set(VerifyStatus::Error(err.to_string())),
+            if let Err(Some(seconds)) = result.as_ref().map_err(AppError::wait) {
+                set_status.set(VerifyStatus::Waiting(seconds));
+                return;
             }
+            link_token.set_value(None);
+            set_status.set(match result {
+                Ok(()) => VerifyStatus::Success,
+                Err(err) => VerifyStatus::Error(err.to_string()),
+            });
         }
     });
 
-    // Taking the token out of memory makes this the only submission: a second
+    // Only a press on a ready page submits, and any answer but "wait" drops the token: a second
     // press, a re-render or a reload has nothing left to send.
     let on_verify = Callback::new(move |_: MouseEvent| {
-        let Some(token) = link_token.try_update_value(Option::take).flatten() else {
+        if status.get_untracked() != VerifyStatus::Ready {
+            return;
+        }
+        let Some(token) = link_token.get_value() else {
             return;
         };
         set_status.set(VerifyStatus::Pending);
@@ -137,10 +149,11 @@ pub fn VerifyEmailPage() -> impl IntoView {
                             <Show when=move || status.get().offers_verification()>
                                 <VerifyAction
                                     pending=Signal::derive(move || status.get() == VerifyStatus::Pending)
+                                    waiting=Signal::derive(move || matches!(status.get(), VerifyStatus::Waiting(_)))
                                     on_verify
                                 />
                             </Show>
-                            <VerificationResult status />
+                            <VerificationResult status set_status />
                             <Show when=move || status.get().needs_new_link()>
                                 <ResendVerification />
                             </Show>
@@ -158,6 +171,7 @@ pub fn VerifyEmailPage() -> impl IntoView {
 #[component]
 fn VerifyAction(
     #[prop(into)] pending: Signal<bool>,
+    #[prop(into)] waiting: Signal<bool>,
     on_verify: Callback<MouseEvent>,
 ) -> impl IntoView {
     view! {
@@ -166,7 +180,7 @@ fn VerifyAction(
                 "Confirm this email address to finish creating your account."
             </p>
             <div class="mt-4">
-                <Button button_type="button" disabled=pending on_click=on_verify>
+                <Button button_type="button" disabled=Signal::derive(move || pending.get() || waiting.get()) on_click=on_verify>
                     "Verify email"
                 </Button>
             </div>
@@ -177,11 +191,20 @@ fn VerifyAction(
 
 /// Presents verification outcomes without taking ownership of the token-bearing action.
 #[component]
-fn VerificationResult(status: ReadSignal<VerifyStatus>) -> impl IntoView {
+fn VerificationResult(
+    status: ReadSignal<VerifyStatus>,
+    set_status: WriteSignal<VerifyStatus>,
+) -> impl IntoView {
     let navigate_for_success = StoredValue::new(use_navigate());
     view! {
                             {move || match status.get() {
                                 VerifyStatus::Ready | VerifyStatus::Pending => ().into_any(),
+                                VerifyStatus::Waiting(seconds) => view! {
+                                    <div class="mt-4">
+                                        <WaitNotice seconds on_end=move |()| set_status.set(VerifyStatus::Ready) />
+                                    </div>
+                                }
+                                .into_any(),
                                 VerifyStatus::Success => view! {
                                     <div class="mt-4">
                                         <Alert
@@ -250,7 +273,10 @@ fn ResendVerification() -> impl IntoView {
         if let Some(result) = resend_action.value().get() {
             match result {
                 Ok(()) => set_resend_status.set(ResendStatus::Success),
-                Err(err) => set_resend_status.set(ResendStatus::Error(err.to_string())),
+                Err(err) => set_resend_status.set(match err.wait() {
+                    Some(seconds) => ResendStatus::Waiting(seconds),
+                    None => ResendStatus::Error(err.to_string()),
+                }),
             }
         }
     });
@@ -301,7 +327,7 @@ fn ResendVerification() -> impl IntoView {
                                     <div class="mt-4">
                                         <Button
                                             button_type="button"
-                                            disabled=resend_action.pending()
+                                            disabled=Signal::derive(move || resend_action.pending().get() || matches!(resend_status.get(), ResendStatus::Waiting(_)))
                                             on_click=on_resend_click
                                         >
                                             "Resend verification"
@@ -315,6 +341,11 @@ fn ResendVerification() -> impl IntoView {
                                     }}
                                     {move || match resend_status.get() {
                                         ResendStatus::Idle | ResendStatus::Pending => None,
+                                        ResendStatus::Waiting(seconds) => Some(view! {
+                                            <div class="mt-4">
+                                                <WaitNotice seconds on_end=move |()| set_resend_status.set(ResendStatus::Idle) />
+                                            </div>
+                                        }.into_any()),
                                         ResendStatus::Success => Some(view! {
                                             <div class="mt-4">
                                                 <Alert
@@ -323,12 +354,12 @@ fn ResendVerification() -> impl IntoView {
                                                         .to_string()
                                                 />
                                             </div>
-                                        }),
+                                        }.into_any()),
                                         ResendStatus::Error(message) => Some(view! {
                                             <div class="mt-4">
                                                 <Alert kind=AlertKind::Error message=message />
                                             </div>
-                                        }),
+                                        }.into_any()),
                                     }}
                                 </div>
     }

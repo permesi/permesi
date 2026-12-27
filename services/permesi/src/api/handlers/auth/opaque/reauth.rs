@@ -81,25 +81,25 @@ pub async fn opaque_reauth_start(
 
     // Rate-limit before zero-token verification to keep abuse cheap to reject.
     let client = Client::of(&headers);
-    if let Some(status) = auth_state
+    if let Some(refused) = auth_state
         .rate_limiter()
         .check_ip(client.ip(), RateLimitAction::Reauthenticate)
         .await
-        .denial_status()
+        .refusal()
     {
-        return (status, "Rate limited".to_string()).into_response();
+        return refused.into_response();
     }
     // The credential response is one evaluation of the account's OPRF key, worth
     // one password guess to whoever holds the session cookie. It draws on the
     // same per-account budget as login, signup start and password-change start,
     // so the endpoints cannot be combined into extra guesses.
     let budgets = budgets(&pool, &auth_state, &principal.email, &client).await;
-    if let Err(status) = auth_state
+    if let Err(refused) = auth_state
         .rate_limiter()
         .admit_password_guess(budgets)
         .await
     {
-        return (status, "Rate limited".to_string()).into_response();
+        return refused.into_response();
     }
 
     if let Err(err) = require_zero_token(&headers, &admission).await {

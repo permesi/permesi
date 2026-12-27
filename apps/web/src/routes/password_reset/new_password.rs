@@ -8,7 +8,10 @@
 //! in place across a retry.
 
 use super::{INPUT, LABEL, LEAD};
-use crate::components::{Alert, AlertKind, Button, Spinner};
+use crate::{
+    app_lib::AppError,
+    components::{Button, ErrorNotice, Spinner},
+};
 use leptos::{ev::SubmitEvent, prelude::*};
 
 /// Minimum password length enforced by the client for early UX feedback.
@@ -20,12 +23,14 @@ const MIN_PASSWORD_LENGTH: usize = 12;
 #[component]
 pub(super) fn NewPasswordForm(
     #[prop(into)] pending: Signal<bool>,
-    #[prop(into)] failure: Signal<Option<String>>,
+    #[prop(into)] failure: Signal<Option<AppError>>,
+    #[prop(into)] on_wait_end: Callback<()>,
     on_confirm: Callback<String>,
 ) -> impl IntoView {
     let (password, set_password) = signal(String::new());
     let (confirmation, set_confirmation) = signal(String::new());
     let (invalid, set_invalid) = signal::<Option<String>>(None);
+    let waiting = move || failure.get().is_some_and(|err| err.wait().is_some());
 
     let on_submit = move |event: SubmitEvent| {
         event.prevent_default();
@@ -75,7 +80,7 @@ pub(super) fn NewPasswordForm(
                 </div>
             </div>
             <div class="mt-6">
-                <Button button_type="submit" disabled=pending>
+                <Button button_type="submit" disabled=Signal::derive(move || pending.get() || waiting())>
                     "Reset password"
                 </Button>
             </div>
@@ -84,8 +89,12 @@ pub(super) fn NewPasswordForm(
             {move || {
                 if pending.get() {
                     view! { <Spinner /> }.into_any()
-                } else if let Some(message) = invalid.get().or_else(|| failure.get()) {
-                    view! { <Alert kind=AlertKind::Error message=message /> }.into_any()
+                } else if let Some(error) = invalid.get().map(AppError::Config).or_else(|| failure.get()) {
+                    let message = match &error {
+                        AppError::Config(message) => message.clone(),
+                        other => other.to_string(),
+                    };
+                    view! { <ErrorNotice error message on_end=on_wait_end /> }.into_any()
                 } else {
                     ().into_any()
                 }

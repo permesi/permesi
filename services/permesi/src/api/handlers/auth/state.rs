@@ -25,6 +25,7 @@ const DEFAULT_RATE_LIMIT_WINDOW_SECONDS: i64 = 10 * 60;
 const DEFAULT_RATE_LIMIT_IP_ATTEMPTS: i64 = 100;
 const DEFAULT_RATE_LIMIT_ACCOUNT_ATTEMPTS: i64 = 10;
 const DEFAULT_RATE_LIMIT_ACCOUNT_TOTAL: i64 = 50;
+const DEFAULT_RATE_LIMIT_LONGEST_BLOCK_SECONDS: i64 = 4 * 60 * 60;
 
 #[derive(Clone, Debug)]
 pub struct AuthConfig {
@@ -50,6 +51,7 @@ pub struct AuthConfig {
     rate_limit_ip_attempts: i64,
     rate_limit_account_attempts: i64,
     rate_limit_account_total: i64,
+    rate_limit_longest_block: i64,
     passkeys: Option<crate::webauthn::PasskeyConfig>,
     mfa_challenge_max_attempts: i32,
     mfa_required: bool,
@@ -112,6 +114,7 @@ impl AuthConfig {
             rate_limit_ip_attempts: DEFAULT_RATE_LIMIT_IP_ATTEMPTS,
             rate_limit_account_attempts: DEFAULT_RATE_LIMIT_ACCOUNT_ATTEMPTS,
             rate_limit_account_total: DEFAULT_RATE_LIMIT_ACCOUNT_TOTAL,
+            rate_limit_longest_block: DEFAULT_RATE_LIMIT_LONGEST_BLOCK_SECONDS,
             passkeys: None,
             mfa_challenge_max_attempts: crate::cli::commands::DEFAULT_MFA_CHALLENGE_MAX_ATTEMPTS,
             mfa_required: false,
@@ -262,6 +265,13 @@ impl AuthConfig {
         self
     }
 
+    /// Longest block of a network that keeps going over its limit.
+    #[must_use]
+    pub fn with_rate_limit_longest_block(mut self, seconds: i64) -> Self {
+        self.rate_limit_longest_block = seconds;
+        self
+    }
+
     #[must_use]
     pub fn with_webauthn_rp_id(mut self, rp_id: String) -> Self {
         self.webauthn_rp_id = rp_id;
@@ -380,6 +390,11 @@ impl AuthConfig {
     #[must_use]
     pub fn rate_limit_account_total(&self) -> i64 {
         self.rate_limit_account_total
+    }
+
+    #[must_use]
+    pub fn rate_limit_longest_block(&self) -> i64 {
+        self.rate_limit_longest_block
     }
 
     /// Origin used by the configured frontend, without the mail-link prefix.

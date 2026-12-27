@@ -29,6 +29,23 @@
   stroke-width: 1.5;
 }
 
+/* Turns over now and then, like a real one; still for people who switched animations off. */
+@media (prefers-reduced-motion: no-preference) {
+  .hourglass {
+    animation: hourglass 4s ease-in-out infinite;
+  }
+}
+
+@keyframes hourglass {
+  0%,
+  75% {
+    transform: rotate(0);
+  }
+  100% {
+    transform: rotate(180deg);
+  }
+}
+
 /* Shared section columns and the explicit 0.5rem row gap own metadata alignment/spacing. */
 dl:has(> .metadata-row) {
   display: grid;

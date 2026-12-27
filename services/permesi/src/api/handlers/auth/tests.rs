@@ -366,7 +366,7 @@ async fn rate_limiter_enforces_shared_ip_and_account_limits() -> Result<()> {
         limiter
             .check_ip(Some("192.0.2.10"), RateLimitAction::Login)
             .await,
-        RateLimitDecision::Limited
+        RateLimitDecision::Limited(0)
     );
 
     assert_eq!(
@@ -379,7 +379,7 @@ async fn rate_limiter_enforces_shared_ip_and_account_limits() -> Result<()> {
         limiter
             .check_email("alice@example.com", RateLimitAction::Login)
             .await,
-        RateLimitDecision::Limited
+        RateLimitDecision::Limited(0)
     );
     assert_eq!(
         limiter
@@ -407,7 +407,7 @@ async fn rate_limiter_window_rollover_restores_the_budget_without_extending_it()
     for (address, expected) in [
         ("2001:db8:0:1::1", RateLimitDecision::Allowed),
         ("2001:db8:0:1:ffff::2", RateLimitDecision::Allowed),
-        ("2001:db8:0:1:1:2:3:4", RateLimitDecision::Limited),
+        ("2001:db8:0:1:1:2:3:4", RateLimitDecision::Limited(0)),
         ("2001:db8:0:2::1", RateLimitDecision::Allowed),
     ] {
         let decision = limiter
@@ -427,8 +427,8 @@ async fn rate_limiter_window_rollover_restores_the_budget_without_extending_it()
     assert_eq!(attempt().await, RateLimitDecision::Allowed);
     assert_eq!(attempt().await, RateLimitDecision::Allowed);
     let (_, opened) = window().await?;
-    assert_eq!(attempt().await, RateLimitDecision::Limited);
-    assert_eq!(attempt().await, RateLimitDecision::Limited);
+    assert_eq!(attempt().await, RateLimitDecision::Limited(0));
+    assert_eq!(attempt().await, RateLimitDecision::Limited(0));
     let (attempts, still) = window().await?;
     assert_eq!(
         attempts, 3,
@@ -446,7 +446,82 @@ async fn rate_limiter_window_rollover_restores_the_budget_without_extending_it()
     assert_eq!(attempts, 1, "the new window starts a fresh count");
     assert!(reopened.to_jiff() > opened.to_jiff());
     assert_eq!(attempt().await, RateLimitDecision::Allowed);
-    assert_eq!(attempt().await, RateLimitDecision::Limited);
+    assert_eq!(attempt().await, RateLimitDecision::Limited(0));
+    Ok(())
+}
+
+/// A script that runs all night waits longer after each round. Asking during a block changes
+/// nothing, a quiet day clears the record, and an account is never blocked for longer.
+#[tokio::test]
+async fn network_blocks_grow_until_a_quiet_day() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let limiter = |longest| -> Result<RateLimiter> {
+        Ok(RateLimiter::postgres(
+            db.pool.clone(),
+            RateLimitConfig::new(600, 2, 2).with_longest_block(longest),
+            super::SubjectKey::derive(&[3u8; 32])?,
+        ))
+    };
+    let later = async |interval: &str| {
+        sqlx::query(
+            "UPDATE auth_rate_limits SET expires_at=expires_at-$1::text::interval,
+                 blocked_until=blocked_until-$1::text::interval",
+        )
+        .bind(interval)
+        .execute(&db.pool)
+        .await
+    };
+    let own = limiter(14_400)?;
+    let blocked = async |limiter: &RateLimiter, ip: Option<&str>, action| -> Result<i64> {
+        for _ in 0..2 {
+            let decision = limiter.check_ip(ip, action).await;
+            anyhow::ensure!(decision == RateLimitDecision::Allowed, "blocked too early");
+        }
+        let RateLimitDecision::Limited(seconds) = limiter.check_ip(ip, action).await else {
+            anyhow::bail!("not blocked");
+        };
+        for _ in 0..5 {
+            let RateLimitDecision::Limited(again) = limiter.check_ip(ip, action).await else {
+                anyhow::bail!("the block ended early");
+            };
+            anyhow::ensure!(
+                (seconds - 5..=seconds).contains(&again),
+                "asking moved the end"
+            );
+        }
+        Ok(seconds)
+    };
+    let (ip, login) = (Some("192.0.2.30"), RateLimitAction::Login);
+    for expected in [600, 1_800, 3_600, 7_200, 14_400, 14_400] {
+        let seconds = blocked(&own, ip, login).await?;
+        assert!(
+            (expected - 5..=expected).contains(&seconds),
+            "{expected}: {seconds}"
+        );
+        // The block ends, and some ordinary use follows before the next round.
+        later("4 hours 1 second").await?;
+        assert_eq!(own.check_ip(ip, login).await, RateLimitDecision::Allowed);
+        later("601 seconds").await?;
+    }
+    later("24 hours").await?;
+    assert!(blocked(&own, ip, login).await? <= 600);
+
+    // Twice in a row, without growing: other actions, clients without an address, accounts,
+    // and a server whose longest block is the window.
+    for _ in 0..2 {
+        later("5 hours").await?;
+        for action in [RateLimitAction::TokenExchange, RateLimitAction::Authorize] {
+            assert!(blocked(&own, ip, action).await? <= 600);
+        }
+        assert!(blocked(&own, None, login).await? <= 600);
+        assert!(blocked(&limiter(600)?, Some("192.0.2.31"), login).await? <= 600);
+        for _ in 0..2 {
+            let decision = own.check_email("alice@example.com", login).await;
+            assert_eq!(decision, RateLimitDecision::Allowed);
+        }
+        let refused = own.check_email("alice@example.com", login).await;
+        assert!(matches!(refused, RateLimitDecision::Limited(1..=600)));
+    }
     Ok(())
 }
 

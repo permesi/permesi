@@ -155,3 +155,79 @@ async fn a_password_change_forgets_browsers_and_a_used_budget_falls_back() -> Re
     assert_eq!(f.allowed("203.0.113.5", Some(known(&changed)?)).await?, 10);
     Ok(())
 }
+
+/// Somebody abusing a shared address must not keep the people behind it out, and everybody else
+/// there learns how long the block lasts.
+#[tokio::test]
+async fn a_known_browser_signs_in_while_its_network_is_blocked() -> Result<()> {
+    const SHARED: &str = "203.0.113.5";
+    let db = TestDb::new().await?.context("requires PostgreSQL")?;
+    let limits = RateLimitConfig::new(600, 12, 10)
+        .with_account_total(25)
+        .with_longest_block(14_400);
+    let f = Fixture::with_limits(db, [75; 32], limits, false).await?;
+    let signed_in = f.sign_in().await?;
+    let known = known(&signed_in)?;
+    sqlx::query("DELETE FROM auth_rate_limits")
+        .execute(&f.db.pool)
+        .await?;
+    let other = |email: &str| -> Result<Value> {
+        let mut body = attempt()?;
+        if let Some(value) = body.get_mut("email") {
+            *value = json!(email);
+        }
+        Ok(body)
+    };
+    let send = async |path: &str, body: Value, cookie: Option<&str>| -> Result<_> {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(CONTENT_TYPE, "application/json")
+            .header("X-Permesi-Zero-Token", &f.zero)
+            .header("x-permesi-client-ip", SHARED);
+        if let Some(cookie) = cookie {
+            request = request.header(COOKIE, cookie);
+        }
+        let request = request.body(Body::from(body.to_string()))?;
+        Ok(f.router.clone().oneshot(request).await?)
+    };
+    for guess in 0..12 {
+        send(LOGIN, other(&format!("nobody{guess}@example.com"))?, None).await?;
+    }
+    let refused = send(LOGIN, attempt()?, None).await?;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    let wait: i64 = refused
+        .headers()
+        .get(axum::http::header::RETRY_AFTER)
+        .context("tells how long")?
+        .to_str()?
+        .parse()?;
+    assert!((1..=600).contains(&wait));
+    // The cookie counts for its own account only, and buys no more than its own budget.
+    let stranger = send(LOGIN, other("nobody@example.com")?, Some(known)).await?;
+    assert_eq!(stranger.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(f.allowed(SHARED, Some(known)).await?, 10);
+    // Signing in is blocked here, other things are not.
+    let reset = "/v1/auth/opaque/password-reset/request";
+    let asked = send(reset, json!({"email":EMAIL}), None).await?;
+    assert_eq!(asked.status(), StatusCode::NO_CONTENT);
+    // A blocked network is told so, the same for every address it names.
+    for guess in 0..12 {
+        send(
+            reset,
+            json!({"email":format!("nobody{guess}@example.com")}),
+            None,
+        )
+        .await?;
+    }
+    for email in [EMAIL, "nobody@example.com"] {
+        let blocked = send(reset, json!({"email":email}), None).await?;
+        assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(
+            blocked
+                .headers()
+                .contains_key(axum::http::header::RETRY_AFTER)
+        );
+    }
+    Ok(())
+}

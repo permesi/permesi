@@ -58,7 +58,7 @@ const web = await listen((req, res) => {
   fs.createReadStream(file).pipe(res);
 });
 const api = await listen(async (req, res) => {
-  const cors = {'Access-Control-Allow-Origin': web.origin, 'Access-Control-Allow-Credentials': 'true', Vary: 'Origin'};
+  const cors = {'Access-Control-Allow-Origin': web.origin, 'Access-Control-Allow-Credentials': 'true', 'Access-Control-Expose-Headers': 'retry-after', Vary: 'Origin'};
   const pathname = new URL(req.url, 'http://fixture').pathname;
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {...cors, 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'content-type,x-permesi-zero-token'});
@@ -78,7 +78,7 @@ const api = await listen(async (req, res) => {
     });
     fixture.onSubmission();
     await fixture.gate;
-    res.writeHead(fixture.reply.status, {...cors, 'Content-Type': 'application/json'});
+    res.writeHead(fixture.reply.status, {...cors, ...fixture.reply.headers, 'Content-Type': 'application/json'});
     return res.end(fixture.reply.body ? JSON.stringify(fixture.reply.body) : '');
   }
   res.writeHead(404, cors);
@@ -274,6 +274,31 @@ try {
     await page.close();
   }
 
+  // A blocked network sees how long to wait. The button is locked until then, and the link, which
+  // the server did not look at, still works afterwards.
+  {
+    const body = {error: {code: 'rate_limited', message: 'Rate limited'}};
+    resetFixture({reply: {status: 429, headers: {'Retry-After': '3'}, body}});
+    const page = await openPage({fragment: `#token=${capability}`});
+    await page.open();
+    await page.reach('the verify-email page', heading);
+    const [verify] = await page.buttons('Verify email');
+    await page.pressWithPointer(verify);
+    await page.reach('the countdown', `/Try again in 0:0[123]/.test(${alert}?.textContent)&&${alert}.querySelector('svg')`);
+    const [locked] = await page.buttons('Verify email');
+    assert.equal(locked.disabled, true, 'Nothing can be sent while the network is blocked');
+    await page.pressWithPointer(locked);
+    fixture.reply = {status: 204};
+    await page.reach('the end of the wait', `!${alert}`);
+    assert.equal(fixture.submissions.length, 1, 'The countdown sends nothing by itself');
+    const [again] = await page.buttons('Verify email');
+    assert.equal(again.disabled, false);
+    await page.pressWithPointer(again);
+    await page.reach('the verified state', `${alert}?.textContent.includes('Email verified')`);
+    assert.deepEqual(fixture.submissions.map(submission => submission.capability), [true, true]);
+    await page.close();
+  }
+
   // Without a usable capability there is nothing to press and nothing is sent.
   for (const fragment of ['', '#token=', '#other=1']) {
     resetFixture();
@@ -314,7 +339,7 @@ try {
     assert.equal((await page.history()).filter(entry => entry.pathname === '/verify-email').length, 1, 'No navigation is attempted');
     await page.close();
   }
-  console.log('Verify-email browser passed: 7 cases (passive mount and single press, refusal and reload, 3 unusable fragments, signed-in gating, refused history rewrite).');
+  console.log('Verify-email browser passed: 8 cases (passive mount and single press, refusal and reload, wait and retry, 3 unusable fragments, signed-in gating, refused history rewrite).');
 } finally {
   // A DevTools close lets Chromium remove the files it keeps outside the profile; a signal
   // leaves them in the temporary directory. A browser that will not go is killed.

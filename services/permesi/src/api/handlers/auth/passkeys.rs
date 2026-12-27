@@ -95,13 +95,13 @@ pub async fn passkey_login_start(
     };
 
     let client = Client::of(&headers);
-    if let Some(status) = auth_state
+    if let Some(refused) = auth_state
         .rate_limiter()
         .check_ip(client.ip(), RateLimitAction::PasskeyLogin)
         .await
-        .denial_status()
+        .refusal()
     {
-        return (status, "Rate limited".to_string()).into_response();
+        return refused.into_response();
     }
     if let Err(err) = require_zero_token(&headers, &admission).await {
         let (status, message) = zero_token_error_response(&err);
@@ -188,13 +188,13 @@ pub async fn passkey_login_finish(
     };
 
     let client = Client::of(&headers);
-    if let Some(status) = auth_state
+    if let Some(refused) = auth_state
         .rate_limiter()
         .check_ip(client.ip(), RateLimitAction::PasskeyLogin)
         .await
-        .denial_status()
+        .refusal()
     {
-        return (status, "Rate limited".to_string()).into_response();
+        return refused.into_response();
     }
 
     if let Err(err) = require_zero_token(&headers, &admission).await {
