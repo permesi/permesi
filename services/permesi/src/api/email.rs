@@ -1,6 +1,9 @@
-//! Verification email delivery with durable PostgreSQL leases and no secret-bearing logs.
+//! Account email delivery with durable PostgreSQL leases and no secret-bearing logs.
 //!
-//! Flow Overview: workers claim one row and commit, send under a network deadline, then acknowledge
+//! Each replica has one sender for verification mail and one for password resets. Anyone can cause
+//! verification mail, so a backlog of it must not delay a reset.
+//!
+//! Flow Overview: senders claim one row and commit, send under a network deadline, then acknowledge
 //! only their live claim. No network call holds a database lock or pool connection.
 //! Delivery is at least once across crashes; verification capabilities remain single-use.
 //! Relay observations and committed outbox transitions are recorded independently.
@@ -137,7 +140,8 @@ impl Default for EmailWorkerConfig {
     }
 }
 
-/// Starts the sole SMTP worker; relay availability is independent of IAM readiness.
+/// Starts the sole SMTP worker with an independent sender per purpose, each with its own
+/// connection and cooldown. Relay availability is independent of IAM readiness.
 pub(crate) fn spawn_outbox_worker(
     pool: PgPool,
     delivery: DeliveryConfig,
@@ -146,7 +150,8 @@ pub(crate) fn spawn_outbox_worker(
     metrics: Arc<EmailMetrics>,
     cancel: CancellationToken,
 ) -> Result<tokio::task::JoinHandle<()>> {
-    let mut sender = transport::Sender::new(delivery.smtp.clone())?;
+    let mut verification = transport::Sender::new(delivery.smtp.clone())?;
+    let mut reset = transport::Sender::new(delivery.smtp.clone())?;
     Ok(tokio::spawn(async move {
         let batch = Batch {
             pool: &pool,
@@ -161,24 +166,13 @@ pub(crate) fn spawn_outbox_worker(
         tokio::select! {
             biased;
             () = cancel.cancelled() => {}
-            () = async {
-                loop {
-                    let wait = match batch.process(&mut sender).await {
-                        Ok(Some(cooldown)) => cooldown.max(config.poll_interval()),
-                        Ok(None) => config.poll_interval(),
-                        Err(_) => {
-                            tracing::error!("email outbox storage unavailable");
-                            config.poll_interval()
-                        }
-                    };
-                    sender.wait(wait).await;
-                }
-            } => {}
+            _ = batch.run(&mut verification, Purpose::Verification) => {}
+            _ = batch.run(&mut reset, Purpose::PasswordReset) => {}
         }
     }))
 }
 
-/// Dependencies shared across the bounded batches of one worker.
+/// Dependencies shared by the senders of one worker.
 struct Batch<'a> {
     pool: &'a PgPool,
     delivery: &'a DeliveryConfig,
@@ -189,9 +183,32 @@ struct Batch<'a> {
 }
 
 impl Batch<'_> {
+    /// Send mail of one purpose until the caller drops this future.
+    async fn run(
+        &self,
+        sender: &mut transport::Sender,
+        purpose: Purpose,
+    ) -> std::convert::Infallible {
+        loop {
+            let wait = match self.process(sender, purpose).await {
+                Ok(Some(cooldown)) => cooldown.max(self.config.poll_interval()),
+                Ok(None) => self.config.poll_interval(),
+                Err(_) => {
+                    tracing::error!("email outbox storage unavailable");
+                    self.config.poll_interval()
+                }
+            };
+            sender.wait(wait).await;
+        }
+    }
+
     /// Claim and process independently leased jobs without holding a database lock over SMTP.
-    async fn process(&self, sender: &mut transport::Sender) -> Result<Option<Duration>> {
-        self.metrics.heartbeat();
+    async fn process(
+        &self,
+        sender: &mut transport::Sender,
+        purpose: Purpose,
+    ) -> Result<Option<Duration>> {
+        self.metrics.heartbeat(purpose);
         let expired = storage::maintain(self.pool, self.delivery).await?;
         for (purpose, count) in [
             (Purpose::Verification, expired.verification),
@@ -203,10 +220,9 @@ impl Batch<'_> {
             if self.cancel.is_cancelled() {
                 break;
             }
-            let Some(claim) = storage::claim(self.pool, self.delivery).await? else {
+            let Some(claim) = storage::claim(self.pool, self.delivery, purpose).await? else {
                 break;
             };
-            let purpose = claim.identity.purpose;
             if claim.recovered {
                 self.metrics.record(purpose, Event::LeaseRecovered, 1);
             }
@@ -240,7 +256,7 @@ impl Batch<'_> {
                     Err(reason)
                 }
             };
-            self.metrics.heartbeat();
+            self.metrics.heartbeat(purpose);
             self.complete(&claim, result).await?;
             match result {
                 Err(Failure::Relay(

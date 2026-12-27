@@ -2,7 +2,10 @@
 //!
 //! Flow Overview: claim, preflight and maintenance expose observations only after commit.
 //! SMTP runs outside those transactions; completion is a separate live-lease CAS.
-use super::{DeliveryConfig, EmailWorkerConfig, payload::Identity};
+use super::{
+    DeliveryConfig, EmailWorkerConfig,
+    payload::{Identity, Purpose},
+};
 use anyhow::{Context, Result};
 use sqlx::{PgPool, Row};
 use std::time::{Duration, Instant};
@@ -57,10 +60,15 @@ pub(super) async fn maintain(pool: &PgPool, delivery: &DeliveryConfig) -> Result
     })
     .await
 }
+/// Leases the job of this purpose that is due longest; the other purpose has its own sender.
 /// A lost commit acknowledgement cannot authorize a send.
 /// PostgreSQL indexes the later of retry and lease expiry and ignores a null lease.
 /// A single statement cutoff lets an idle poll stop before the first future entry.
-pub(super) async fn claim(pool: &PgPool, delivery: &DeliveryConfig) -> Result<Option<Claim>> {
+pub(super) async fn claim(
+    pool: &PgPool,
+    delivery: &DeliveryConfig,
+    purpose: Purpose,
+) -> Result<Option<Claim>> {
     super::bounded(delivery,async {
         let mut tx=crate::api::handlers::auth::operations::begin(pool,delivery.database_timeout_ms).await?;
         let lease=Uuid::new_v4();
@@ -68,7 +76,7 @@ pub(super) async fn claim(pool: &PgPool, delivery: &DeliveryConfig) -> Result<Op
             "WITH candidate AS (
                  SELECT id,claim_id IS NOT NULL AS recovered
                  FROM email_outbox
-                 WHERE status='pending'
+                 WHERE status='pending' AND purpose=$3
                    AND greatest(next_attempt_at,claim_expires_at)<=statement_timestamp()
                  ORDER BY greatest(next_attempt_at,claim_expires_at),id
                  LIMIT 1 FOR UPDATE SKIP LOCKED
@@ -77,7 +85,7 @@ pub(super) async fn claim(pool: &PgPool, delivery: &DeliveryConfig) -> Result<Op
                  claim_id=$1,claim_expires_at=clock_timestamp()+$2*INTERVAL '1 second',
                  attempts=CASE WHEN attempts<9223372036854775807 THEN attempts+1 ELSE attempts END
              FROM candidate WHERE e.id=candidate.id
-             RETURNING e.id,e.user_id,e.user_revision,e.purpose,
+             RETURNING e.id,e.user_id,e.user_revision,
                  COALESCE(e.verification_id,e.reset_id) AS verifier,e.to_email::text,e.message_id,
                  (extract(epoch FROM e.deliver_by)*1000000)::bigint AS deadline,
                  e.attempts,e.key_id,e.sealed_payload,candidate.recovered,
@@ -87,16 +95,12 @@ pub(super) async fn claim(pool: &PgPool, delivery: &DeliveryConfig) -> Result<Op
         )
         .bind(lease)
         .bind(delivery.lease_seconds)
+        .bind(purpose.name())
         .fetch_optional(&mut *tx)
         .await?;
         let claimed_at = Instant::now();
         let claim = row.map(|r| {
-            let purpose = match r.try_get::<&str,_>("purpose")? {
-                "verify_email" => super::payload::Purpose::Verification,
-                "password_reset" => super::payload::Purpose::PasswordReset,
-                _ => anyhow::bail!("unsupported mail purpose"),
-            };
-            Ok(Claim {
+            anyhow::Ok(Claim {
                 identity: Identity {
                     purpose,id:r.try_get("id")?,user:r.try_get("user_id")?,
                     revision:r.try_get("user_revision")?,verifier:r.try_get("verifier")?,

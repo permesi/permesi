@@ -323,7 +323,8 @@ links, job ids or provider text:
 - `relay_state{state}` is this replica's last observation: `not_tested` until the first
   real attempt, `healthy` after an accepted submission, `degraded` after a transient,
   rejected, ambiguous or operational result. It is not a network probe.
-- `worker_heartbeat_timestamp_seconds` advances on every worker pass, idle or not.
+- `worker_heartbeat_timestamp_seconds` advances on every worker pass, idle or not. The
+  worker has a sender for each purpose; the value is of the one that is further behind.
 - `retained_depth` and `retained_capacity` show shared slot usage and its limit, including terminal jobs awaiting purge.
 - `pending_depth`, `oldest_pending_seconds`, `live_leases`, `expired_leases` and
   `queue_snapshot_stale` describe the shared table. PostgreSQL is sampled every 15
@@ -334,7 +335,7 @@ For `tls_failure` check relay mode, hostname, trust roots and certificate validi
 For `authentication_failure` check the OpenBao SMTP username and password, advertised
 authentication mechanisms and relay policy. Reload the workload after rotating its
 startup-cached credentials. For `operational` check reachability, port, connect timeouts
-and protocol settings. These outcomes share the worker's relay cooldown.
+and protocol settings. After these outcomes the sender of that purpose pauses.
 
 Every replica reports the same shared queue, so aggregate those gauges with `max`,
 for example `max(permesi_email_pending_depth)`, and never `sum` them. Event, attempt

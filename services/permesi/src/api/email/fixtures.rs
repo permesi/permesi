@@ -112,6 +112,11 @@ pub(crate) async fn captured_link(
     let sink = MailpitContainer::start().await?;
     let d = delivery(sink.smtp_port())?;
     let mut tx = super::transport::Sender::new(d.smtp.clone())?;
+    let purpose = if expected_reset.is_some() {
+        super::payload::Purpose::PasswordReset
+    } else {
+        super::payload::Purpose::Verification
+    };
     super::Batch {
         pool,
         delivery: &d,
@@ -120,7 +125,7 @@ pub(crate) async fn captured_link(
         metrics: &super::metrics::EmailMetrics::default(),
         cancel: &CancellationToken::new(),
     }
-    .process(&mut tx)
+    .process(&mut tx, purpose)
     .await?;
     let msg = sink
         .messages_to(email)

@@ -33,7 +33,9 @@ async fn a_different_live_verifier_cannot_authorize_an_old_snapshot() -> Result<
     let (_db, pool) = database().await?;
     enqueue(&pool).await?;
     let cfg = fixtures::delivery(1)?;
-    let c = storage::claim(&pool, &cfg).await?.context("claim")?;
+    let c = storage::claim(&pool, &cfg, payload::Purpose::Verification)
+        .await?
+        .context("claim")?;
     sqlx::query("WITH sibling AS (INSERT INTO email_verification_tokens(user_id,token_hash,expires_at) SELECT user_id,sha256(uuidv4()::text::bytea),expires_at FROM email_verification_tokens WHERE id=$1 RETURNING id) UPDATE email_outbox SET verification_id=sibling.id FROM sibling WHERE email_outbox.id=$2")
         .bind(c.identity.verifier).bind(c.identity.id).execute(&pool).await?;
     assert_eq!(
@@ -52,18 +54,22 @@ async fn claim_reports_db_age_and_distinguishes_expired_lease_from_retry() -> Re
     sqlx::query("UPDATE email_outbox SET created_at=now()-interval '45 seconds',attempts=100")
         .execute(&pool)
         .await?;
-    let first = storage::claim(&pool, &cfg)
+    let first = storage::claim(&pool, &cfg, payload::Purpose::Verification)
         .await?
         .context("unowned retry")?;
     assert_eq!(first.attempts, 101);
     assert!(!first.recovered);
     assert!(first.queue_age >= Duration::from_secs(45));
-    assert!(storage::claim(&pool, &cfg).await?.is_none());
+    assert!(
+        storage::claim(&pool, &cfg, payload::Purpose::Verification)
+            .await?
+            .is_none()
+    );
 
     sqlx::query("UPDATE email_outbox SET claim_expires_at=now()-interval '1 second'")
         .execute(&pool)
         .await?;
-    let recovered = storage::claim(&pool, &cfg)
+    let recovered = storage::claim(&pool, &cfg, payload::Purpose::Verification)
         .await?
         .context("expired lease")?;
     assert!(recovered.recovered);
@@ -182,7 +188,9 @@ async fn queued_confirmation_follows_the_registration_policy_of_the_worker() -> 
     ] {
         enqueue(&pool).await?;
         let worker = worker(policy)?;
-        let claim = storage::claim(&pool, &worker).await?.context("claim")?;
+        let claim = storage::claim(&pool, &worker, payload::Purpose::Verification)
+            .await?
+            .context("claim")?;
         assert_eq!(
             storage::preflight(&pool, &worker, &claim).await?,
             expected,

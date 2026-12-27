@@ -37,7 +37,10 @@ async fn rejected_greetings_leave_the_same_sealed_verifier_retryable() -> Result
             anyhow::Ok(())
         };
         let (peer, work) = tokio::time::timeout(Duration::from_secs(3), async {
-            tokio::join!(peer, batch.process(&mut sender))
+            tokio::join!(
+                peer,
+                batch.process(&mut sender, payload::Purpose::Verification)
+            )
         })
         .await?;
         peer?;
@@ -78,7 +81,7 @@ async fn unknown_key_and_tampering_never_contact_the_configured_relay() -> Resul
         sqlx::query(sqlx::AssertSqlSafe(mutate))
             .execute(&pool)
             .await?;
-        tokio::select! { conn=listener.accept()=>{conn?;anyhow::bail!("opened socket for unreadable envelope");},r=batch.process(&mut sender)=>{r?;} }
+        tokio::select! { conn=listener.accept()=>{conn?;anyhow::bail!("opened socket for unreadable envelope");},r=batch.process(&mut sender, payload::Purpose::Verification)=>{r?;} }
         let intact:bool=sqlx::query_scalar("SELECT status='pending' AND sealed_payload IS NOT NULL AND verification_id IS NOT NULL AND next_attempt_at>now() FROM email_outbox").fetch_one(&pool).await?;
         assert!(intact);
     }

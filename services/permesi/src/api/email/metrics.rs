@@ -148,6 +148,7 @@ struct Series {
     events: [AtomicU64; EVENTS.len()],
     attempts: [AtomicU64; OUTCOMES.len()],
     timing: Mutex<Timing>,
+    heartbeat: AtomicU64,
 }
 
 #[derive(Clone, Copy)]
@@ -165,7 +166,6 @@ struct Queue {
 pub(crate) struct EmailMetrics {
     verification: Series,
     reset: Series,
-    heartbeat: AtomicU64,
     relay: AtomicU8,
     queue: watch::Sender<Option<(Instant, Queue)>>,
 }
@@ -231,10 +231,10 @@ impl EmailMetrics {
         }
     }
 
-    /// Mark progress even during idle polling or relay failures. Zero means no worker has ticked.
-    pub(crate) fn heartbeat(&self) {
+    /// Mark progress of one sender even during idle polling or relay failures.
+    pub(crate) fn heartbeat(&self, purpose: Purpose) {
         if let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) {
-            self.heartbeat.store(now.as_secs(), Relaxed);
+            self.series(purpose).heartbeat.store(now.as_secs(), Relaxed);
         }
     }
 
@@ -329,7 +329,12 @@ impl EmailMetrics {
         gauge(
             out,
             "worker_heartbeat_timestamp_seconds",
-            self.heartbeat.load(Relaxed),
+            // The sender that is behind, so that a stuck one shows. Zero until both have started.
+            [Purpose::Verification, Purpose::PasswordReset]
+                .map(|purpose| self.series(purpose).heartbeat.load(Relaxed))
+                .into_iter()
+                .min()
+                .unwrap_or_default(),
         )?;
         let fresh = (*self.queue.borrow()).filter(|(at, _)| at.elapsed() < PERIOD + BUDGET);
         gauge(out, "queue_snapshot_stale", u8::from(fresh.is_none()))?;

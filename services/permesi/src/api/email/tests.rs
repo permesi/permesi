@@ -173,7 +173,10 @@ async fn expired_lease_recovers_after_one_hundred_attempts_then_erases_authority
     sqlx::query("UPDATE email_outbox SET attempts=100")
         .execute(&pool)
         .await?;
-    let (a, b) = tokio::join!(storage::claim(&pool, &d), storage::claim(&pool, &d));
+    let (a, b) = tokio::join!(
+        storage::claim(&pool, &d, payload::Purpose::Verification),
+        storage::claim(&pool, &d, payload::Purpose::Verification)
+    );
     let mut receipts = [a?, b?].into_iter().flatten();
     let old = receipts.next().context("claim")?;
     assert!(receipts.next().is_none());
@@ -187,7 +190,9 @@ async fn expired_lease_recovers_after_one_hundred_attempts_then_erases_authority
         .execute(&pool)
         .await?;
     assert!(!storage::complete(&pool, &d, &cfg, &old, Ok(())).await?);
-    let next = storage::claim(&pool, &d).await?.context("replacement")?;
+    let next = storage::claim(&pool, &d, payload::Purpose::Verification)
+        .await?
+        .context("replacement")?;
     assert_ne!(old.lease, next.lease);
     assert_eq!(old.identity.message_id, next.identity.message_id);
     let rejected = Err(transport::RelayFailure::Permanent.into());
@@ -204,7 +209,9 @@ async fn expired_lease_recovers_after_one_hundred_attempts_then_erases_authority
     sqlx::query("UPDATE email_outbox SET next_attempt_at=now()")
         .execute(&pool)
         .await?;
-    let last = storage::claim(&pool, &d).await?.context("last")?;
+    let last = storage::claim(&pool, &d, payload::Purpose::Verification)
+        .await?
+        .context("last")?;
     assert!(storage::complete(&pool, &d, &cfg, &last, Ok(())).await?);
     assert!(!storage::complete(&pool, &d, &cfg, &last, Ok(())).await?);
     let r=sqlx::query("SELECT sealed_payload IS NULL AND verification_id IS NULL AND key_id IS NULL AND outcome='smtp_accepted' AS erased,(SELECT count(*) FROM email_outbox_slot WHERE holder IS NOT NULL) AS held FROM email_outbox").fetch_one(&pool).await?;
@@ -312,7 +319,9 @@ async fn only_exact_live_verifier_and_current_identity_authorize_delivery() -> R
         ),
     ] {
         enqueue(&pool).await?;
-        let claim = storage::claim(&pool, &d).await?.context("claim")?;
+        let claim = storage::claim(&pool, &d, payload::Purpose::Verification)
+            .await?
+            .context("claim")?;
         sqlx::query(sqlx::AssertSqlSafe(mutation))
             .execute(&pool)
             .await?;
@@ -380,7 +389,7 @@ async fn outbox_runtime_login_and_schema_reapplication_preserve_claims() -> Resu
     enqueue(&pool).await?;
     let delivery = fixtures::delivery(1)?;
     let config = EmailWorkerConfig::new();
-    let receipt = storage::claim(&pool, &delivery)
+    let receipt = storage::claim(&pool, &delivery, payload::Purpose::Verification)
         .await?
         .context("runtime claim")?;
     // Simulate the prior sealed layout's outcome whitelist while the claim is live.
@@ -395,7 +404,7 @@ async fn outbox_runtime_login_and_schema_reapplication_preserve_claims() -> Resu
     let rejection = Err(transport::RelayFailure::Permanent.into());
     assert!(storage::complete(&pool, &delivery, &config, &receipt, rejection).await?);
     enqueue_for(&pool, "another@example.test").await?;
-    let next = storage::claim(&pool, &delivery)
+    let next = storage::claim(&pool, &delivery, payload::Purpose::Verification)
         .await?
         .context("next runtime claim")?;
     assert!(storage::complete(&pool, &delivery, &config, &next, Ok(())).await?);

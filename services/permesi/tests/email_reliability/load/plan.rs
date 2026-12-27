@@ -28,9 +28,9 @@ BEGIN
     EXECUTE q INTO plan;
     RETURN plan::text;
 END $$";
-const GENERIC: &str = "EXPLAIN (FORMAT JSON) EXECUTE claim_stmt(gen_random_uuid(), 150)";
-const EXECUTED: &str =
-    "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE claim_stmt(gen_random_uuid(), 150)";
+const GENERIC: &str =
+    "EXPLAIN (FORMAT JSON) EXECUTE claim_stmt(gen_random_uuid(), 150, 'verify_email')";
+const EXECUTED: &str = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE claim_stmt(gen_random_uuid(), 150, 'verify_email')";
 
 /// The worker's claim statement exactly as written in the product source.
 pub(super) fn claim_sql() -> Result<String> {
@@ -52,6 +52,7 @@ pub(super) async fn identify_claim(pool: &PgPool, claim: &str) -> Result<i64> {
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN (VERBOSE) {claim}")))
             .bind(uuid::Uuid::nil())
             .bind(150_i64)
+            .bind("verify_email")
             .fetch_all(pool)
             .await?;
     lines
@@ -79,7 +80,7 @@ impl Plans {
                     .is_some_and(|t| t.starts_with("Seq Scan")))
         }) && plan
             .iter()
-            .any(|n| n["index"] == "email_outbox_ready_idx" && n["index_condition"] == true)
+            .any(|n| n["index"] == "email_outbox_claim_idx" && n["index_condition"] == true)
     }
 
     /// Bound the full updating statement, including its claim and all index maintenance.
@@ -122,7 +123,7 @@ pub(super) async fn capture(pool: &PgPool, claim: &str) -> Result<Plans> {
     sqlx::query(EXPLAIN).execute(&mut *tx).await?;
     // The statement is the product's own compile-time literal, never user input.
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "PREPARE claim_stmt(uuid, bigint) AS {claim}"
+        "PREPARE claim_stmt(uuid, bigint, text) AS {claim}"
     )))
     .execute(&mut *tx)
     .await

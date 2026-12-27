@@ -90,7 +90,11 @@ async fn smtp_tls_delivery_sends_verification_without_database_lock() -> Result<
         metrics: &EmailMetrics::default(),
         cancel: &cancel,
     };
-    let delivery_work = Box::pin(batch.process(&mut sender).with_subscriber(subscriber));
+    let delivery_work = Box::pin(
+        batch
+            .process(&mut sender, payload::Purpose::Verification)
+            .with_subscriber(subscriber),
+    );
     let (sent, unlocked) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(delivery_work, probe)
     })
@@ -219,6 +223,58 @@ async fn smtp_worker_stops_during_active_and_idle_sessions() -> Result<()> {
     Ok(())
 }
 
+/// Anyone can cause verification mail. A backlog of it on a relay that hangs must not keep the
+/// password reset of somebody else waiting.
+#[tokio::test]
+async fn verification_backlog_does_not_delay_a_password_reset() -> Result<()> {
+    let (_postgres, pool) = database().await?;
+    for n in 0..3 {
+        enqueue_for(&pool, &format!("flood{n}@example.test")).await?;
+    }
+    let owner: Uuid = sqlx::query_scalar(
+        "INSERT INTO users(email,opaque_registration_record,status,email_verified_at)
+         VALUES('owner@example.test','a'::bytea,'active',now()) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await?;
+    fixtures::pending_reset(&pool, owner).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mut delivery = fixtures::delivery(listener.local_addr()?.port())?;
+    delivery.smtp.timeout = Duration::from_secs(120);
+    delivery.lease_seconds = 150;
+    let stop = CancellationToken::new();
+    let _stop_on_failure = stop.clone().drop_guard();
+    let task = spawn_outbox_worker(
+        pool.clone(),
+        delivery,
+        EmailWorkerConfig::new(),
+        Arc::new(payload::KeyRing::fixture()),
+        Arc::new(EmailMetrics::default()),
+        stop.clone(),
+    )?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut hanging = Vec::new();
+        loop {
+            let (socket, _) = listener.accept().await?;
+            let mut peer = BufReader::new(socket);
+            greeting(&mut peer).await?;
+            expect_command(&mut peer, "MAIL FROM:").await?;
+            reply(&mut peer, b"250 sender\r\n").await?;
+            let mut recipient = String::new();
+            peer.read_line(&mut recipient).await?;
+            if recipient.contains("owner@example.test") {
+                return anyhow::Ok(());
+            }
+            hanging.push(peer);
+        }
+    })
+    .await
+    .context("the reset waited behind verification mail")??;
+    stop.cancel();
+    task.await?;
+    Ok(())
+}
+
 /// Verify that interrupted SMTP, observed acceptance, and the durable CAS remain distinct.
 async fn assert_stop_metrics(metrics: &Arc<EmailMetrics>, accept_final: bool) -> Result<()> {
     let samples = metric_samples(metrics).await?;
@@ -250,7 +306,7 @@ async fn assert_stop_metrics(metrics: &Arc<EmailMetrics>, accept_final: bool) ->
     )?;
     assert!(wait.parse::<f64>()? >= if accept_final { 240.0 } else { 120.0 });
     let heartbeat = metric_sample(&samples, "permesi_email_worker_heartbeat_timestamp_seconds")?;
-    assert!(heartbeat.parse::<u64>()? > 0);
+    assert!(heartbeat.parse::<u64>()? > 0, "both senders have ticked");
     Ok(())
 }
 
@@ -273,7 +329,10 @@ async fn smtp_permanent_recipient_failure_does_not_pause_other_jobs() -> Result<
     };
     let process = async {
         anyhow::ensure!(
-            batch.process(&mut sender).await?.is_none(),
+            batch
+                .process(&mut sender, payload::Purpose::Verification)
+                .await?
+                .is_none(),
             "Permanent rejection paused the worker"
         );
         anyhow::Ok(())

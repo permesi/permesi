@@ -160,7 +160,10 @@ SQL details; resend retains opaque 204 for ordinary unknown-account/cooldown cas
 Signup, resend and reset requests write their mail to one sealed outbox row in the
 same PostgreSQL transaction that creates the account state and the one-time link. A
 worker in each replica sends it afterwards, so a relay outage never fails the
-request and never loses the original link. Mail settings are required: there is no
+request and never loses the original link. The worker has one sender for verification mail and
+one for password resets, each with its own relay connection, so a flood of signups does not
+delay resets. The relay's own rate and connection limits still apply to both together: allow at
+least two connections per replica. Mail settings are required: there is no
 default relay and no delivery mode to switch.
 
 | Option | Environment variable | Notes |

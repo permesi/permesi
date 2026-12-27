@@ -1161,10 +1161,12 @@ ALTER TABLE email_outbox
                  OR (status='failed' AND outcome IN ('smtp_rejected','expired','cancelled'))))
     );
 
--- Pending rows become eligible only after both retry backoff and any live lease.
-CREATE INDEX IF NOT EXISTS email_outbox_ready_idx
-    ON email_outbox (greatest(next_attempt_at,claim_expires_at),id) WHERE status='pending';
+-- Pending rows become eligible only after both retry backoff and any live lease. Each purpose has
+-- its own sender, which must not walk over the other one's backlog.
+CREATE INDEX IF NOT EXISTS email_outbox_claim_idx
+    ON email_outbox (purpose,greatest(next_attempt_at,claim_expires_at),id) WHERE status='pending';
 DROP INDEX IF EXISTS email_outbox_due_idx;
+DROP INDEX IF EXISTS email_outbox_ready_idx;
 CREATE INDEX IF NOT EXISTS email_outbox_expiry_idx ON email_outbox (deliver_by,id) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS email_outbox_terminal_idx ON email_outbox (terminal_at,id) WHERE terminal_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS email_outbox_history_idx ON email_outbox (user_id,terminal_at DESC) WHERE terminal_at IS NOT NULL;
