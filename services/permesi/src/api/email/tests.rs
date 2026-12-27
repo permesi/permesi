@@ -82,6 +82,10 @@ async fn schema_check_refuses_an_older_database() -> Result<()> {
             "ALTER TABLE network_bans RENAME TO old_name",
             "ALTER TABLE old_name RENAME TO network_bans",
         ),
+        (
+            "ALTER TABLE user_public_keys RENAME TO old_name",
+            "ALTER TABLE old_name RENAME TO user_public_keys",
+        ),
     ] {
         sqlx::raw_sql(change).execute(&pool).await?;
         assert!(crate::api::check_schema(&pool).await.is_err(), "{change}");

@@ -6,10 +6,12 @@
 
 mod avatar_editor;
 mod preview;
+mod public_keys;
 
 use self::{
     avatar_editor::{AvatarEditorSection, AvatarUpdate},
     preview::PublicProfilePreview,
+    public_keys::PublicKeysSection,
 };
 use crate::{
     app_lib::AppError,
@@ -374,6 +376,8 @@ fn PublicProfileWorkspace(
                         </Button>
                     </div>
                 </form>
+
+                {is_initialized.then(|| view! { <PublicKeysSection /> })}
             </div>
 
             <div class="xl:col-span-5">

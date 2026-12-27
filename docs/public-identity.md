@@ -159,6 +159,8 @@ When a user enables `profile_public`, Permesi serves:
 - `GET /{public_id}/profile.json` — Also at `/{username}/profile.json`. Versioned (`"version": "1"`) JSON document with CORS `*`, `Cache-Control: public, max-age=60, must-revalidate`, and weak `ETag` (`304 Not Modified` support). `username` is absent when none is claimed, and `profile_url` always uses the ID.
 - `GET /{public_id}/vcard` — Also at `/{username}/vcard`. RFC 6350 vCard (`text/vcard; charset=utf-8`) containing only the username and published display name, headline, bio, and website (never private email or phone). It has no photo: contact apps are not known to accept WebP there.
 
+- `GET /{public_id}.keys` and `GET /{public_id}.gpg` — Also at `/{username}.keys` and `/{username}.gpg`. The published SSH and PGP public keys, see [Public keys](#public-keys).
+
 ### Example: Fetching `profile.json`
 
 ```bash
@@ -192,6 +194,29 @@ if (response.ok) {
 }
 ```
 
+## Public Keys
+
+People can add SSH and PGP public keys under **Account → Public profile** and publish them, one switch per kind. Both switches are off by default, and nothing is served unless the profile page is public too. A missing, private or suspended profile and one without published keys all answer the same `404`.
+
+```bash
+curl -fsS https://permesi.com/11111111-2222-4333-8444-555555555555.keys
+curl -fsS https://permesi.com/11111111-2222-4333-8444-555555555555.gpg | gpg --import
+```
+
+**Use the address by public ID in scripts and on servers.** A username can be given up, withdrawn or taken over by another account after its hold. Whoever then holds it decides what `/{username}.keys` lists, so a server that keeps importing that address would let them in. An address by ID never leads to another account. Importing keys regularly also means trusting the Permesi account behind them: whoever controls that account can add a key.
+
+What is published is written again from the decoded key, never the text that was pasted:
+
+- **SSH:** Ed25519, ECDSA and RSA from 2048 bits, and the two hardware-key types (`sk-`). Each line has the type and the key, without the comment and without `authorized_keys` options, which could run commands. DSA keys and certificates are refused.
+- **PGP:** One armored block per key, Ed25519, Ed448, ECDSA, or RSA from 2048 bits. Pictures, signatures by other people, and names or subkeys that the key did not sign itself are left out. The names that remain usually contain an e-mail address, and publishing the key publishes them. Revoked and expired keys are accepted, so that a revocation can be spread.
+- **Private keys** are refused with a warning. The page does not even send them, and the server neither stores nor logs the text.
+
+Permesi does not check that people own the keys they publish, and never uses these keys to sign anyone in. An account can have 20 SSH and 5 PGP keys of up to 32 KiB each.
+
+Adding a key or turning a switch on needs a sign-in from the last few minutes, because servers may trust the list; otherwise the API answers `401 reauthentication_required` and the page asks for the password. Removing and hiding always work with a valid session, and caches forget the old answer within a minute. `public_key_audit_log` keeps every change with its IP address for one year.
+
+The web host answers unknown paths with the application, so `https://permesi.com/alice.keys` works only when the proxy in front forwards these paths to the API, see [Operations](#operations-domains--storage-configuration). They always work on the API host.
+
 ## Username Safeguards & Changes
 
 - **Format:** Normalized lowercase ASCII `5–32` characters (`[a-z0-9-]`), starting and ending with an alphanumeric character, with no consecutive hyphens (`--`). Non-ASCII and confusable Unicode characters are rejected. Names of 3 or 4 characters are held back: accounts cannot claim them, but lookups and the database accept them so they can be assigned later.
@@ -222,7 +247,7 @@ If optional Gravatar-compatible lookup is evaluated in a future release, it must
 
 ## Operations, Domains & Storage Configuration
 
-Permesi never hardcodes production domains into application logic. All public URLs derive from validated CLI/environment configuration (`services/permesi/src/cli/commands/mod.rs` and `dispatch/mod.rs`). When `--public-base-url` is omitted, Permesi defaults to the configured OIDC issuer origin (`--oidc-issuer`, which serves `/a/*`, `profile.json`, and `vcard` directly on split static-frontend deployments), falling back to the frontend origin only when no OIDC issuer is set. When an edge router or reverse proxy (such as the local dev HAProxy in `config/haproxy/haproxy.cfg`) forwards `/a/*` and `/[^/]+/(profile.json|vcard)` from the root platform domain to `permesi`, set `--public-base-url` to that root origin. With a [dedicated avatar origin](#dedicated-avatar-origin), only `profile.json` and `vcard` can be forwarded this way, because the avatar paths are served on the avatar host alone:
+Permesi never hardcodes production domains into application logic. All public URLs derive from validated CLI/environment configuration (`services/permesi/src/cli/commands/mod.rs` and `dispatch/mod.rs`). When `--public-base-url` is omitted, Permesi defaults to the configured OIDC issuer origin (`--oidc-issuer`, which serves `/a/*`, `profile.json`, `vcard`, `.keys`, and `.gpg` directly on split static-frontend deployments), falling back to the frontend origin only when no OIDC issuer is set. When an edge router or reverse proxy (such as the local dev HAProxy in `config/haproxy/haproxy.cfg`) forwards `/a/*`, `/[^/]+/(profile.json|vcard)` and `/[^/]+\.(keys|gpg)` from the root platform domain to `permesi`, set `--public-base-url` to that root origin. With a [dedicated avatar origin](#dedicated-avatar-origin), only `profile.json`, `vcard`, `.keys` and `.gpg` can be forwarded this way, because the avatar paths are served on the avatar host alone:
 
 | Environment | Platform / Edge-Proxied Base (`--public-base-url`) | Avatars (`--avatar-base-url`) | OIDC Issuer / API | Genesis |
 | --- | --- | --- | --- | --- |

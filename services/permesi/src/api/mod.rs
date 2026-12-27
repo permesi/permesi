@@ -370,6 +370,7 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
                 AND attname='locked_until' AND NOT attisdropped)
             AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.user_avatars')
                 AND contype='c' AND pg_get_constraintdef(oid) LIKE '%image/webp%')
+            AND COALESCE(has_table_privilege(to_regclass('public.user_public_keys'),'INSERT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.network_bans'),'SELECT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.network_limits'),'SELECT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.network_blocks'),'INSERT'),false)",
@@ -618,6 +619,7 @@ async fn limit_public_work(
         {
             &state.management_budget
         }
+        handlers::public_profile::keys::KEY_FILE_ROUTE => &state.public_identity_budget,
         _ if path.starts_with("/{profile}/") => &state.public_identity_budget,
         _ => &state.public_budget,
     };

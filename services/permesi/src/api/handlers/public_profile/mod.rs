@@ -15,6 +15,7 @@
 //! never an image, and generated documents always link to the ID.
 
 pub mod delivery;
+pub mod keys;
 pub(crate) mod moderation;
 pub(crate) mod storage;
 pub(crate) mod switch;
@@ -1071,72 +1072,84 @@ async fn verify_image_switch(pool: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Tables, privileges of the runtime role and later columns this version needs.
+const REQUIRED_TABLES: [(&str, &[&str], &[&str]); 9] = [
+    (
+        "user_public_profiles",
+        &["SELECT", "INSERT", "UPDATE"],
+        &["ssh_keys_public", "gpg_keys_public"],
+    ),
+    (
+        "username_reservations",
+        &["SELECT", "INSERT", "UPDATE", "DELETE"],
+        &[],
+    ),
+    (
+        "user_avatars",
+        &["SELECT", "INSERT", "UPDATE", "DELETE"],
+        &["storage_key_prefix", "width", "height"],
+    ),
+    (
+        "avatar_storage_deletions",
+        &["SELECT", "INSERT", "UPDATE", "DELETE"],
+        &[
+            "storage_key_prefix",
+            "next_attempt_at",
+            "claim_id",
+            "claim_expires_at",
+            "attempts",
+        ],
+    ),
+    (
+        "user_image_switch_events",
+        &["SELECT", "INSERT"],
+        &["actor_id", "enabled"],
+    ),
+    (
+        "avatar_moderation_events",
+        &["SELECT", "INSERT"],
+        &[
+            "actor_id",
+            "target_id",
+            "action",
+            "reason",
+            "image_sha256",
+            "storage_key_prefix",
+            "block_image",
+            "created_at",
+        ],
+    ),
+    ("user_public_keys", &["SELECT", "INSERT", "DELETE"], &[]),
+    (
+        "public_key_audit_log",
+        &["SELECT", "INSERT"],
+        &["action", "kind", "fingerprint", "ip_address"],
+    ),
+    (
+        "username_withdrawal_events",
+        &["SELECT", "INSERT"],
+        &[
+            "actor_id",
+            "target_id",
+            "username",
+            "reason",
+            "hold_days",
+            "previous_holder_may_reclaim",
+            "created_at",
+        ],
+    ),
+];
+
 /// Verifies at startup that the clean-slate S3-only public identity schema is present,
 /// no legacy PostgreSQL blob tables/columns remain, and the connected runtime role holds
 /// the required privileges.
 pub(crate) async fn verify_schema(pool: &PgPool) -> anyhow::Result<()> {
     verify_no_legacy_avatar_schema(pool).await?;
 
-    let required: [(&str, &[&str], &[&str]); 7] = [
-        ("user_public_profiles", &["SELECT", "INSERT", "UPDATE"], &[]),
-        (
-            "username_reservations",
-            &["SELECT", "INSERT", "UPDATE", "DELETE"],
-            &[],
-        ),
-        (
-            "user_avatars",
-            &["SELECT", "INSERT", "UPDATE", "DELETE"],
-            &["storage_key_prefix", "width", "height"],
-        ),
-        (
-            "avatar_storage_deletions",
-            &["SELECT", "INSERT", "UPDATE", "DELETE"],
-            &[
-                "storage_key_prefix",
-                "next_attempt_at",
-                "claim_id",
-                "claim_expires_at",
-                "attempts",
-            ],
-        ),
-        (
-            "user_image_switch_events",
-            &["SELECT", "INSERT"],
-            &["actor_id", "enabled"],
-        ),
-        (
-            "avatar_moderation_events",
-            &["SELECT", "INSERT"],
-            &[
-                "actor_id",
-                "target_id",
-                "action",
-                "reason",
-                "image_sha256",
-                "storage_key_prefix",
-                "block_image",
-                "created_at",
-            ],
-        ),
-        (
-            "username_withdrawal_events",
-            &["SELECT", "INSERT"],
-            &[
-                "actor_id",
-                "target_id",
-                "username",
-                "reason",
-                "hold_days",
-                "previous_holder_may_reclaim",
-                "created_at",
-            ],
-        ),
-    ];
     let mut missing_tables = Vec::new();
     let mut missing_columns = Vec::new();
     let mut missing_grants = Vec::new();
-    for (table, privileges, columns) in required {
+    for (table, privileges, columns) in REQUIRED_TABLES {
         verify_table_schema(
             pool,
             table,

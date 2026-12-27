@@ -70,7 +70,7 @@ impl AvatarQuery {
 
 /// How a public address names a profile.
 #[derive(Debug, PartialEq, Eq)]
-enum ProfileLookup {
+pub(super) enum ProfileLookup {
     PublicId(Uuid),
     Username(String),
 }
@@ -78,7 +78,7 @@ enum ProfileLookup {
 impl ProfileLookup {
     /// Tells a public ID from a username. Only the hyphenated form of an ID counts: its 36
     /// characters are more than a username may have, so no name can stand in for an ID.
-    fn parse(raw: &str) -> Option<Self> {
+    pub(super) fn parse(raw: &str) -> Option<Self> {
         if raw.len() == uuid::fmt::Hyphenated::LENGTH {
             return Uuid::parse_str(raw).ok().map(Self::PublicId);
         }
@@ -780,7 +780,7 @@ fn serve_profile_vcard(
     response
 }
 
-fn public_not_found() -> Response {
+pub(super) fn public_not_found() -> Response {
     let mut response = StatusCode::NOT_FOUND.into_response();
     response.headers_mut().insert(
         CACHE_CONTROL,
@@ -792,13 +792,13 @@ fn public_not_found() -> Response {
     response
 }
 
-fn not_modified_profile(etag: &str) -> Response {
+pub(super) fn not_modified_profile(etag: &str) -> Response {
     let mut response = StatusCode::NOT_MODIFIED.into_response();
     apply_public_profile_headers(response.headers_mut(), etag);
     response
 }
 
-fn apply_public_profile_headers(headers: &mut HeaderMap, etag: &str) {
+pub(super) fn apply_public_profile_headers(headers: &mut HeaderMap, etag: &str) {
     headers.insert(
         CACHE_CONTROL,
         HeaderValue::from_static(PROFILE_CACHE_CONTROL),
@@ -810,7 +810,7 @@ fn apply_public_profile_headers(headers: &mut HeaderMap, etag: &str) {
     }
 }
 
-fn if_none_match_hit(headers: &HeaderMap, etag: &str) -> bool {
+pub(super) fn if_none_match_hit(headers: &HeaderMap, etag: &str) -> bool {
     headers
         .get(IF_NONE_MATCH)
         .and_then(|value| value.to_str().ok())

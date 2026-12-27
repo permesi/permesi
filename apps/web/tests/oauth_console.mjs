@@ -93,6 +93,7 @@ let redirects=[], allowed=[], requireRecentClientAuthentication=false;
 let secrets=[], secretSequence=0, delaySecretIssue=false, loseNextSecretResponse=false;
 let sessionKind='full';
 let sessionUser=null;
+let publicKeys=[],keyVisibility={ssh:'private',gpg:'private'},requireRecentKeyAuthentication=false;
 let exhaustMfaChallenge=false;let lockTotpCodes=false;
 let mutationForbidden=false;
 let denyNextLifecycle=false;
@@ -232,6 +233,16 @@ const server=http.createServer(async(req,res)=>{
    if(raw==='admin')return send(200,{normalized:null,available:false,reason:'That username is reserved.'});
    if(!/^[a-z0-9][a-z0-9-]{3,30}[a-z0-9]$/.test(raw))return send(200,{normalized:null,available:false,reason:'Username must be 5 to 32 lowercase letters, digits, or hyphens.'});
    return send(200,{normalized:raw,available:true,reason:null});
+  }
+  if(p.startsWith('/v1/me/public-keys')){
+   const file=(kind,suffix)=>({visibility:keyVisibility[kind],url:`${reqOrigin}/${publicId}${suffix}`,username_url:publicProfile.username?`${reqOrigin}/${publicProfile.username}${suffix}`:null});
+   const list=()=>({profile_public:publicProfile.profile_public,ssh:file('ssh','.keys'),gpg:file('gpg','.gpg'),keys:publicKeys});
+   const stale={error:{code:'reauthentication_required',message:'Verify your password again to change your public keys.'}};
+   if(req.method==='GET')return send(200,list());
+   if(req.method==='DELETE'){publicKeys=publicKeys.filter(key=>!p.endsWith(key.id));return send(204);}
+   if(requireRecentKeyAuthentication)return send(401,stale);
+   if(req.method==='POST'){const gpg=input.key.startsWith('-----BEGIN PGP');publicKeys=[...publicKeys,{id:`99999999-9999-4999-8999-99999999999${publicKeys.length}`,kind:gpg?'gpg':'ssh',algorithm:gpg?'Ed25519':'ssh-ed25519',fingerprint:gpg?'DCE7F162EE83C9175F2199162FF556C0F53450D6':'SHA256:uNiVztksCsDhcc0u9e8BrrJXVGDnOzkLZOTiX9CRqbM',identities:gpg?['Alice Example <alice@example.com>']:[],created_at:time}];return send(201,list());}
+   keyVisibility={ssh:input.ssh,gpg:input.gpg};return send(200,list());
   }
   if(p==='/v1/me/avatar'&&req.method==='GET'){
    if(!publicProfile.has_avatar)return send(404,'');
@@ -502,6 +513,38 @@ try {
   const mshot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
   workspace.writeScreenshot('permesi-public-profile-settings-mobile.png',Buffer.from(mshot.data,'base64'));
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
+ }
+ // Public keys: private keys never leave the page, publishing is separate per kind, and the
+ // permanent address comes first.
+ {
+  const press=text=>evaluate(`[...document.querySelectorAll('#public-keys button')].find(button=>button.textContent.trim().startsWith('${text}')).click()`);
+  const posts=()=>requests.filter(value=>value.path==='/v1/me/public-keys'&&value.method==='POST').length;
+  await wait("document.getElementById('public-keys')?.innerText.includes('No keys yet')");
+  const paste=value=>evaluate(`(()=>{const area=document.getElementById('new-public-key');area.value=${JSON.stringify(value)};area.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await paste('-----BEGIN OPENSSH PRIVATE KEY-----\nc2VjcmV0');await press('Add key');
+  await wait("document.getElementById('public-keys').innerText.includes('That is a private key')");
+  assert.equal(posts(),0,'A private key must not be sent');
+  await paste('ssh-ed25519 AAAA alice@laptop');await press('Add key');
+  await wait("document.getElementById('public-keys').innerText.includes('SHA256:uNiVztksCsDhcc0u9e8BrrJXVGDnOzkLZOTiX9CRqbM')");
+  assert.equal(await evaluate("document.getElementById('new-public-key').value"),'');
+  await paste('-----BEGIN PGP PUBLIC KEY BLOCK-----');await press('Add key');
+  await wait("document.getElementById('public-keys').innerText.includes('alice@example.com')");
+  assert(!await evaluate(`document.getElementById('public-keys').textContent.includes('/${publicId}.keys')`),'Hidden keys have no address to copy');
+  await evaluate("document.getElementById('publish-ssh-keys').click()");
+  await wait(`document.getElementById('public-keys').textContent.includes(location.origin+'/${publicId}.keys')`);
+  assert.deepEqual(keyVisibility,{ssh:'public',gpg:'private'});
+  // An old sign-in asks for the password and leaves the switch where the server has it.
+  requireRecentKeyAuthentication=true;await evaluate("document.getElementById('publish-gpg-keys').click()");
+  await wait("document.querySelector('dialog[open]')?.innerText.includes('Verify your password')");
+  assert(!await evaluate("document.getElementById('publish-gpg-keys').checked"),'A refused switch must not look on');
+  requireRecentKeyAuthentication=false;await evaluate("[...document.querySelectorAll('dialog[open] button')].find(button=>button.textContent.trim()==='Cancel').click()");
+  await evaluate("document.getElementById('public-keys').scrollIntoView()");
+  const shot=await call('Page.captureScreenshot',{format:'png'});
+  workspace.writeScreenshot('permesi-public-keys-desktop.png',Buffer.from(shot.data,'base64'));
+  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});await delay(150);
+  assert(await evaluate('document.documentElement.scrollWidth <= 390'),'Public keys must fit 390px mobile viewport');
+  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
+  await press('Remove');await wait("!document.getElementById('public-keys').innerText.includes('SHA256:uNiVztksCsDhcc0u9e8BrrJXVGDnOzkLZOTiX9CRqbM')");
  }
  // Public identity card renders published fields without exposing private email or unpublished bio.
  await goto('/alice');await wait("document.body.innerText.includes('@alice') && document.body.innerText.includes('Open-source identity engineer') && document.body.innerText.includes('GitHub')");

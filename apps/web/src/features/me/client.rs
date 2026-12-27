@@ -4,15 +4,17 @@ use crate::{
     app_lib::{
         AppError, Page,
         api::{
-            get_public_json, patch_json_with_credentials, put_bytes_with_credentials,
+            get_public_json, patch_json_with_credentials,
+            post_json_with_headers_with_credentials_response, put_bytes_with_credentials,
             put_json_with_credentials,
         },
         delete_json_with_headers_with_credentials, get_json_with_credentials,
     },
     features::me::types::{
-        AvatarUploadResponse, MeProfile, MePublicProfileResponse, MePublicProfileUpdateRequest,
-        MeUpdateRequest, PublicProfileResponse, SavedGrantPage, SecurityKeySummary, SessionSummary,
-        UsernameAvailabilityResponse,
+        AddPublicKeyRequest, AvatarUploadResponse, MeProfile, MePublicKeysResponse,
+        MePublicProfileResponse, MePublicProfileUpdateRequest, MeUpdateRequest,
+        PublicProfileResponse, PublishKeysRequest, SavedGrantPage, SecurityKeySummary,
+        SessionSummary, UsernameAvailabilityResponse,
     },
 };
 
@@ -89,6 +91,31 @@ pub async fn check_username_available(
 /// Uploads a square-cropped PNG avatar for the authenticated user.
 pub async fn upload_avatar_png(bytes: &[u8]) -> Result<AvatarUploadResponse, AppError> {
     put_bytes_with_credentials("/v1/me/avatar", "image/png", bytes).await
+}
+
+/// Lists the authenticated user's own public keys, published or not.
+pub async fn list_public_keys() -> Result<MePublicKeysResponse, AppError> {
+    get_json_with_credentials("/v1/me/public-keys").await
+}
+
+/// Adds one public key; needs a recent sign-in.
+pub async fn add_public_key(
+    request: &AddPublicKeyRequest,
+) -> Result<MePublicKeysResponse, AppError> {
+    post_json_with_headers_with_credentials_response("/v1/me/public-keys", request, &[]).await
+}
+
+/// Removes one of the authenticated user's public keys.
+pub async fn remove_public_key(id: &str) -> Result<(), AppError> {
+    let id = crate::features::oauth::paths::segment(id);
+    delete_json_with_headers_with_credentials(&format!("/v1/me/public-keys/{id}"), &[]).await
+}
+
+/// Publishes or hides the authenticated user's keys; publishing needs a recent sign-in.
+pub async fn publish_public_keys(
+    request: &PublishKeysRequest,
+) -> Result<MePublicKeysResponse, AppError> {
+    put_json_with_credentials("/v1/me/public-keys/visibility", request).await
 }
 
 /// Permanently deletes the authenticated user's uploaded avatar.

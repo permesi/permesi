@@ -191,6 +191,27 @@ fn public_identity_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(public_profile::delivery::get_public_profile_json))
         .routes(routes!(public_profile::delivery::get_public_profile_vcard))
         .routes(routes!(public_profile::delivery::get_my_avatar))
+        .merge(public_key_routes())
+}
+
+/// Public keys on profiles. `/{profile}.keys` and `/{profile}.gpg` are documented by hand,
+/// because the router cannot match the end of a path segment: one route takes the whole segment.
+fn public_key_routes() -> OpenApiRouter<AppState> {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(paths(public_profile::keys::get_ssh_keys, public_profile::keys::get_gpg_keys))]
+    struct KeyFiles;
+
+    OpenApiRouter::with_openapi(<KeyFiles as utoipa::OpenApi>::openapi())
+        .route(
+            public_profile::keys::KEY_FILE_ROUTE,
+            public_profile::keys::key_file_route(),
+        )
+        .routes(routes!(
+            public_profile::keys::list_my_public_keys,
+            public_profile::keys::add_my_public_key
+        ))
+        .routes(routes!(public_profile::keys::remove_my_public_key))
+        .routes(routes!(public_profile::keys::publish_my_public_keys))
 }
 
 /// Public avatar images, the only routes a dedicated avatar host serves.

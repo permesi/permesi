@@ -12,6 +12,7 @@
 
 pub mod avatar;
 pub mod avatar_origin;
+pub mod public_keys;
 pub mod s3;
 pub mod username;
 
@@ -421,6 +422,12 @@ impl PublicIdentityConfig {
     #[must_use]
     pub fn profile_json_url(&self, public_id: uuid::Uuid) -> String {
         format!("{}/{public_id}/profile.json", self.public_base_url)
+    }
+
+    /// Address of the published keys of one kind, by public ID or username.
+    #[must_use]
+    pub fn keys_url(&self, profile: &str, kind: public_keys::KeyKind) -> String {
+        format!("{}/{profile}{}", self.public_base_url, kind.suffix())
     }
 
     /// Canonical vCard URL.

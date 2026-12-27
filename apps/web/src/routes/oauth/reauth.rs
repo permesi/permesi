@@ -14,13 +14,13 @@ use crate::{
 use leptos::prelude::*;
 
 /// Tells whether the server refused a change only because the sign-in is too old.
-pub(super) fn needs_reauthentication(error: &AppError) -> bool {
+pub(in crate::routes) fn needs_reauthentication(error: &AppError) -> bool {
     matches!(error, AppError::Http { status: 401, code: Some(code), .. } if code == "reauthentication_required")
 }
 
 /// Asks for the signed-in account's password. `verified` runs after a correct one.
 #[component]
-pub(super) fn ReauthenticateDialog(
+pub(in crate::routes) fn ReauthenticateDialog(
     id: &'static str,
     error_id: &'static str,
     open: RwSignal<bool>,

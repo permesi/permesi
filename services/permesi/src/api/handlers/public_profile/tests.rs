@@ -8,6 +8,7 @@
 
 mod legacy_png;
 mod moderation;
+mod public_keys;
 
 use super::*;
 use crate::public_identity::{AvatarLifecycleTiming, avatar::AvatarFormat, s3::S3Config};

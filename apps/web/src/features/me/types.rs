@@ -102,6 +102,56 @@ impl FieldVisibility {
     }
 }
 
+/// The two kinds of public key a profile can publish.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicKeyKind {
+    Ssh,
+    Gpg,
+}
+
+/// One key of the signed-in account.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct PublicKeyItem {
+    pub id: String,
+    pub kind: PublicKeyKind,
+    pub algorithm: String,
+    pub fingerprint: String,
+    /// Names inside a PGP key, published with it.
+    pub identities: Vec<String>,
+    pub created_at: String,
+}
+
+/// Whether one kind of key is public, and at which addresses.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct PublicKeyFile {
+    pub visibility: FieldVisibility,
+    pub url: String,
+    pub username_url: Option<String>,
+}
+
+/// Every key of the signed-in account.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct MePublicKeysResponse {
+    pub profile_public: bool,
+    pub ssh: Option<PublicKeyFile>,
+    pub gpg: Option<PublicKeyFile>,
+    pub keys: Vec<PublicKeyItem>,
+}
+
+/// Request to add one key. Never a private one: the page refuses those before sending.
+#[derive(Clone, Serialize)]
+pub struct AddPublicKeyRequest {
+    pub key: String,
+}
+
+/// Which kinds of key are public from now on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct PublishKeysRequest {
+    pub ssh: FieldVisibility,
+    pub gpg: FieldVisibility,
+}
+
 /// Validated external profile link rendered on a public identity card.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicProfileLink {

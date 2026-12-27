@@ -5496,6 +5496,232 @@
         ]
       }
     },
+    "/v1/me/public-keys": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Lists the signed-in account's own keys, public or not.",
+        "operationId": "list_my_public_keys",
+        "responses": {
+          "200": {
+            "description": "The account's public keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MePublicKeysResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Adds one public key. Requires a full session with a recent sign-in.",
+        "operationId": "add_my_public_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddPublicKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Key added; it is public only if that kind of key is.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MePublicKeysResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not one acceptable public key, or a private key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session, or `reauthentication_required`: the sign-in is too old.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The key is already there, there are too many, or the public profile was never saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many key changes today.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/me/public-keys/visibility": {
+      "put": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Publishes or hides the account's keys, per kind. Publishing requires a recent sign-in,\nhiding does not.",
+        "operationId": "publish_my_public_keys",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishKeysRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Visibility changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MePublicKeysResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session, or `reauthentication_required`: the sign-in is too old to publish.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The public profile was never saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many key changes today.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/me/public-keys/{id}": {
+      "delete": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Removes one of the account's own keys.",
+        "operationId": "remove_my_public_key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Key ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Key removed. Copies in caches disappear within a minute."
+          },
+          "401": {
+            "description": "Missing or invalid full session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The account has no such key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/me/public-profile": {
       "get": {
         "tags": [
@@ -11131,6 +11357,97 @@
         ]
       }
     },
+    "/{profile}.gpg": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Published PGP keys of a profile, one armored block each (`GET /{profile}.gpg`).",
+        "operationId": "get_gpg_keys",
+        "parameters": [
+          {
+            "name": "profile",
+            "in": "path",
+            "description": "Public ID, or a username that currently points to it",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Armored PGP public keys.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified."
+          },
+          "404": {
+            "description": "Profile not found or private, or it publishes no PGP keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/{profile}.keys": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Published SSH keys of a profile, one per line (`GET /{profile}.keys`).",
+        "description": "Lines have no options and no comment. Import them by public ID: a username can later belong\nto another account, whose keys this address then lists.",
+        "operationId": "get_ssh_keys",
+        "parameters": [
+          {
+            "name": "profile",
+            "in": "path",
+            "description": "Public ID, or a username that currently points to it",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSH public keys, one per line.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified."
+          },
+          "404": {
+            "description": "Profile not found or private, or it publishes no SSH keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/{profile}/profile.json": {
       "get": {
         "tags": [
@@ -11353,6 +11670,20 @@
             ]
           }
         }
+      },
+      "AddPublicKeyRequest": {
+        "type": "object",
+        "description": "One public key to add; its format tells which kind it is.",
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "One line in OpenSSH format, or one armored PGP public key block, up to 32 KiB."
+          }
+        },
+        "additionalProperties": false
       },
       "AdminBootstrapRequest": {
         "type": "object",
@@ -12371,6 +12702,14 @@
           }
         }
       },
+      "KeyKind": {
+        "type": "string",
+        "description": "The two kinds of public key a profile can publish.",
+        "enum": [
+          "ssh",
+          "gpg"
+        ]
+      },
       "LifecycleReason": {
         "type": "string",
         "description": "Fixed audit classifications: no free-form credential, token or personal-data field.",
@@ -12427,6 +12766,47 @@
               "null"
             ],
             "description": "Written by an unknown visitor: show it as text and don't trust what it says."
+          }
+        }
+      },
+      "MePublicKeysResponse": {
+        "type": "object",
+        "description": "Every key of the signed-in account.",
+        "required": [
+          "profile_public",
+          "keys"
+        ],
+        "properties": {
+          "gpg": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublicKeyFile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicKeyItem"
+            }
+          },
+          "profile_public": {
+            "type": "boolean",
+            "description": "Keys are readable only while the profile page is public too."
+          },
+          "ssh": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublicKeyFile",
+                "description": "Absent until the public profile was saved once."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -13833,6 +14213,66 @@
           }
         }
       },
+      "PublicKeyFile": {
+        "type": "object",
+        "description": "Whether one kind of key is public, and where.",
+        "required": [
+          "visibility",
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Permanent address by public ID."
+          },
+          "username_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address by username, which can later belong to another account."
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/FieldVisibility"
+          }
+        }
+      },
+      "PublicKeyItem": {
+        "type": "object",
+        "description": "One published or stored key, as its owner sees it.",
+        "required": [
+          "id",
+          "kind",
+          "algorithm",
+          "fingerprint",
+          "identities",
+          "created_at"
+        ],
+        "properties": {
+          "algorithm": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "identities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names inside a PGP key. They usually contain an e-mail address and are published with it."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/KeyKind"
+          }
+        }
+      },
       "PublicProfileLink": {
         "type": "object",
         "description": "Validated external profile link rendered on a public profile card.",
@@ -13964,6 +14404,23 @@
             "$ref": "#/components/schemas/FieldVisibility"
           },
           "website": {
+            "$ref": "#/components/schemas/FieldVisibility"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PublishKeysRequest": {
+        "type": "object",
+        "description": "Which kinds of key are public from now on.",
+        "required": [
+          "ssh",
+          "gpg"
+        ],
+        "properties": {
+          "gpg": {
+            "$ref": "#/components/schemas/FieldVisibility"
+          },
+          "ssh": {
             "$ref": "#/components/schemas/FieldVisibility"
           }
         },

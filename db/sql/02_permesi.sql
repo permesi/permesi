@@ -1485,6 +1485,7 @@ BEGIN
     DELETE FROM username_reservations WHERE reserved_until < NOW();
     DELETE FROM user_deletion_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
     DELETE FROM user_profile_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
+    DELETE FROM public_key_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
     DELETE FROM role_audit_log r WHERE created_at < NOW() - INTERVAL '1 year'
         AND NOT EXISTS (SELECT FROM users WHERE id=r.target_id);
     DELETE FROM tenant_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
@@ -1729,6 +1730,40 @@ DROP TRIGGER IF EXISTS update_user_public_profiles_updated_at ON user_public_pro
 CREATE TRIGGER update_user_public_profiles_updated_at
     BEFORE UPDATE ON user_public_profiles
     FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+
+-- Publishing keys is a choice of its own, apart from the profile page and per kind: a PGP key
+-- usually names an e-mail address.
+ALTER TABLE user_public_profiles
+    ADD COLUMN IF NOT EXISTS ssh_keys_public BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN IF NOT EXISTS gpg_keys_public BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- Public keys people show on their profile. They sign nobody in to Permesi. `body` is written
+-- by the server from the decoded key; `identities` are the names inside a PGP key.
+CREATE TABLE IF NOT EXISTS user_public_keys (
+    id UUID PRIMARY KEY DEFAULT uuidv4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('ssh','gpg')),
+    algorithm TEXT NOT NULL CHECK (char_length(algorithm) BETWEEN 1 AND 64),
+    fingerprint TEXT NOT NULL CHECK (char_length(fingerprint) BETWEEN 1 AND 128),
+    body TEXT NOT NULL CHECK (octet_length(body) BETWEEN 1 AND 65536),
+    identities TEXT[] NOT NULL DEFAULT '{}' CHECK (cardinality(identities) <= 20),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE (user_id, kind, fingerprint)
+);
+
+-- What an account did with its published keys. Servers may import them, so an added key matters
+-- like an added passkey.
+CREATE TABLE IF NOT EXISTS public_key_audit_log (
+    id UUID PRIMARY KEY DEFAULT uuidv4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    action TEXT NOT NULL CHECK (action IN ('add','remove','publish','hide')),
+    kind TEXT NOT NULL CHECK (kind IN ('ssh','gpg')),
+    fingerprint TEXT,
+    ip_address INET,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS public_key_audit_user_idx ON public_key_audit_log(user_id,created_at);
+CREATE INDEX IF NOT EXISTS public_key_audit_created_idx ON public_key_audit_log(created_at);
 
 -- Bump public profile revision whenever users.display_name changes so public ETags invalidate cleanly.
 CREATE OR REPLACE FUNCTION bump_public_profile_on_display_name()
@@ -2144,13 +2179,14 @@ BEGIN
             opaque_exchanges,webauthn_exchanges,admin_attempts,totp_audit_log,
             security_key_audit_log,passkey_audit_log,user_image_switch_events,
             avatar_moderation_events,username_withdrawal_events,sign_in_activity,
-            network_blocks,network_limit_requests,network_limits,network_bans,network_limit_events TO permesi_runtime;
+            network_blocks,network_limit_requests,network_limits,network_bans,network_limit_events,
+            user_public_keys,public_key_audit_log TO permesi_runtime;
         GRANT DELETE ON TABLE users,user_sessions,platform_operator_enable_requests,
             oauth_client_redirect_uris,oauth_client_scopes,
             oauth_scopes,auth_rate_limits,opaque_exchanges,webauthn_exchanges,
             user_mfa_bootstrap_sessions,user_mfa_challenge_sessions,totp_credentials,security_keys,passkeys,
-            username_reservations,user_avatars,avatar_storage_deletions,network_limits,network_bans
-            TO permesi_runtime;
+            username_reservations,user_avatars,avatar_storage_deletions,network_limits,network_bans,
+            user_public_keys TO permesi_runtime;
         GRANT UPDATE (country,asn,times,blocked_at,blocked_until) ON TABLE network_blocks TO permesi_runtime;
         GRANT UPDATE (closed_at) ON TABLE network_limit_requests TO permesi_runtime;
         GRANT UPDATE (expires_at,revoked_at) ON TABLE oauth_client_secrets TO permesi_runtime;
