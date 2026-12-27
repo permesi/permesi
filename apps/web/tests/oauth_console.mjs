@@ -93,7 +93,7 @@ let redirects=[], allowed=[], requireRecentClientAuthentication=false;
 let secrets=[], secretSequence=0, delaySecretIssue=false, loseNextSecretResponse=false;
 let sessionKind='full';
 let sessionUser=null;
-let exhaustMfaChallenge=false;
+let exhaustMfaChallenge=false;let lockTotpCodes=false;
 let mutationForbidden=false;
 let denyNextLifecycle=false;
 const requests=[];
@@ -114,13 +114,13 @@ const server=http.createServer(async(req,res)=>{
  if(p.startsWith('/v1/')) {
   requests.push({method:req.method,path:p,input});
   if(mutationForbidden && req.method!=='GET')return send(404,'');
-  if(p==='/v1/auth/mfa/totp/verify'&&req.method==='POST'){if(exhaustMfaChallenge)return send(429,{error:{code:'mfa_challenge_exhausted',message:'MFA challenge exhausted. Sign in again.'}});assert.equal(input.code,'123456');sessionKind='full';return send(200,null);}
+  if(p==='/v1/auth/mfa/totp/verify'&&req.method==='POST'){if(lockTotpCodes){res.setHeader('Retry-After','86400');return send(429,'Rate limited');}if(exhaustMfaChallenge)return send(429,{error:{code:'mfa_challenge_exhausted',message:'MFA challenge exhausted. Sign in again.'}});assert.equal(input.code,'123456');sessionKind='full';return send(200,null);}
   if(p==='/v1/auth/mfa/recovery'&&req.method==='POST'){assert.equal(input.code,'TEST-RECOVERY');sessionKind='mfa_bootstrap';return send(200,null);}
   if(p==='/v1/auth/mfa/totp/enroll/start'){return send(200,{secret:'JBSWY3DPEHPK3PXP',qr_code_url:'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E',credential_id:'test-enrollment'});}
   if(p==='/v1/auth/mfa/totp/enroll/finish'){assert.equal(input.code,'123456');sessionKind='full';return send(200,{codes:['TEST-RECOVERY-CODE']});}
   if(p==='/v1/auth/logout'&&req.method==='POST'){await holdLogout;sessionKind='none';return send(204);}
   if(p==='/v1/auth/settings'){assert.equal(req.headers.cookie,undefined);if(passwordResetEnabled===null)return send(404,'');return typeof passwordResetEnabled==='number'?send(passwordResetEnabled,''):send(200,{password_reset_enabled:passwordResetEnabled});}
-  if(p==='/v1/auth/session')return sessionKind==='none'||(sessionKind==='mfa_challenge'&&exhaustMfaChallenge)?send(401,''):send(200,{user_id:sessionUser?.id??profileId,email:sessionUser?.email??'ui@example.test',is_operator:sessionIsOperator,session_kind:sessionKind,totp_enabled:true,webauthn_enabled:false});
+  if(p==='/v1/auth/session')return sessionKind==='none'||(sessionKind==='mfa_challenge'&&exhaustMfaChallenge)?send(401,''):send(200,{user_id:sessionUser?.id??profileId,email:sessionUser?.email??'ui@example.test',is_operator:sessionIsOperator,session_kind:sessionKind,totp_enabled:true,webauthn_enabled:lockTotpCodes});
   if(p==='/v1/me'&&req.method==='GET')return send(200,{id:profileId,email:'ui@example.test',display_name:profileDisplayName,locale:profileLocale,created_at:time,updated_at:time,roles:[],scopes:[],mfa_enabled:true,totp_enabled:true});
   if(p==='/v1/me'&&req.method==='PATCH'){
    if(input.locale!==undefined&&input.locale.trim()!==''&&!/^[A-Za-z0-9-]+$/.test(input.locale.trim()))return send(400,'Locale must be a valid BCP 47 language tag (letters, digits, and hyphens, up to 32 characters).');
@@ -989,6 +989,17 @@ try {
  assert.equal(requests.filter(value=>value.path==='/authorize/resume').length,beforeRecovery);
  await click("I've saved my codes - Continue");await wait("document.body.innerText.includes('Authorization resume reached')");
  assert.equal(requests.filter(value=>value.path==='/authorize/resume').length,beforeRecovery+1);
+ // Locked authenticator codes leave the other factors usable, however long the lock is.
+ sessionKind='mfa_challenge';lockTotpCodes=true;
+ await goto('/console/mfa/challenge');await wait("document.body.innerText.includes('Use security key')");
+ await evaluate("(()=>{const input=document.querySelector('input[type=text]');input.value='123456';input.dispatchEvent(new Event('input',{bubbles:true}));})()");
+ await click('Verify');await wait("/Try again in\\s+2[34]:\\d\\d:\\d\\d/.test(document.body.innerText)");
+ const usable=text=>evaluate(`[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='${text}'&&!button.disabled)`);
+ assert(!await usable('Verify'),'A locked code cannot be sent');
+ assert(await usable('Use security key'),'The security key still works');
+ assert(await evaluate("document.body.innerText.includes('You can still use a recovery code.')"));
+ await click('Use a recovery code');await wait("!document.body.innerText.includes('Try again in')");
+ assert(await usable('Verify'),'A recovery code still works');lockTotpCodes=false;
  // Terminal server lockout removes proof controls and gives an explicit restart path.
   sessionKind='mfa_challenge';exhaustMfaChallenge=false;
  await goto('/console/mfa/challenge');await wait("document.body.innerText.includes('Two-factor check')");

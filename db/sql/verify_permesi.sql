@@ -41,6 +41,8 @@ BEGIN
         OR NOT has_table_privilege('permesi_runtime','network_limits','SELECT,INSERT')
         OR NOT has_table_privilege('permesi_runtime','network_limits','DELETE')
         OR has_any_column_privilege('permesi_runtime','network_limits','UPDATE')
+        OR NOT has_column_privilege('permesi_runtime','totp_credentials','failures','UPDATE')
+        OR NOT has_column_privilege('permesi_runtime','totp_credentials','locked_until','UPDATE')
         OR NOT has_table_privilege('permesi_runtime','network_bans','SELECT')
         OR NOT has_table_privilege('permesi_runtime','network_bans','INSERT')
         OR NOT has_table_privilege('permesi_runtime','network_bans','DELETE')

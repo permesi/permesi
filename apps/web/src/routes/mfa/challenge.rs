@@ -55,6 +55,7 @@ pub fn MfaChallengePage() -> impl IntoView {
         set_challenge_exhausted,
     );
     let waiting = Signal::derive(move || error.get().is_some_and(|err| err.wait().is_some()));
+    let key_waiting = key_refused_for_now(waiting, authenticate_key_action);
     // The Enter key does not see a disabled button, and every submission costs an attempt.
     let verify = move || {
         if !verify_action.pending().get_untracked() && !waiting.get_untracked() {
@@ -97,7 +98,7 @@ pub fn MfaChallengePage() -> impl IntoView {
                             {or_divider()}
                         </Show>
 
-                        <SecurityKeyButton action=authenticate_key_action waiting />
+                        <SecurityKeyButton action=authenticate_key_action waiting=key_waiting />
                     </Show>
 
                     <Show when=move || !challenge_exhausted.get()>
@@ -128,6 +129,9 @@ pub fn MfaChallengePage() -> impl IntoView {
                     {move || {
                         error.get().map(|err| view! { <ErrorNotice error=err on_end=move |()| set_error.set(None) /> })
                     }}
+                    <Show when=move || waiting.get() && !show_recovery.get()>
+                        <p class="text-sm text-slate-600">"You can still use a recovery code."</p>
+                    </Show>
                 </div>
             </div>
         </div>
@@ -335,6 +339,20 @@ mod tests {
             message: String::new(),
         }));
     }
+}
+
+/// Locked codes say nothing about the key, so only its own refusals make it wait.
+fn key_refused_for_now(
+    waiting: Signal<bool>,
+    key: Action<(), Result<crate::features::auth::types::UserSession, AppError>>,
+) -> Signal<bool> {
+    Signal::derive(move || {
+        waiting.get()
+            && key
+                .value()
+                .get()
+                .is_some_and(|result| result.is_err_and(|err| err.wait().is_some()))
+    })
 }
 
 /// Explains the currently selected MFA factor without implying client-side authority.

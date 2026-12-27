@@ -74,6 +74,14 @@ async fn schema_check_refuses_an_older_database() -> Result<()> {
             "ALTER TABLE email_outbox DISABLE TRIGGER email_history",
             "ALTER TABLE email_outbox ENABLE TRIGGER email_history",
         ),
+        (
+            "ALTER TABLE totp_credentials RENAME COLUMN locked_until TO old_name",
+            "ALTER TABLE totp_credentials RENAME COLUMN old_name TO locked_until",
+        ),
+        (
+            "ALTER TABLE network_bans RENAME TO old_name",
+            "ALTER TABLE old_name RENAME TO network_bans",
+        ),
     ] {
         sqlx::raw_sql(change).execute(&pool).await?;
         assert!(crate::api::check_schema(&pool).await.is_err(), "{change}");
