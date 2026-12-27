@@ -125,6 +125,13 @@ def check_application(source, target, paths):
         assert values(headers, "X-Content-Type-Options") == ["nosniff"], path
 
 
+def check_security_headers(headers):
+    """Forwarded answers and the proxy's own errors carry each security header once."""
+    for name, value in (("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"), ("Referrer-Policy", "no-referrer"),
+                        ("Content-Security-Policy", "default-src 'none'; sandbox; frame-ancestors 'none'")):
+        assert values(headers, name) == [value], headers
+
+
 def check_forwarding(web):
     """The API answers these addresses, and learns the visitor's address and nothing else."""
     proxy, visitor = address("proxy"), address("visitor")
@@ -136,14 +143,14 @@ def check_forwarding(web):
             # A visitor cannot choose the address the API sees.
             assert values(headers, "Set-Seen") == [f"{method} {path} host=api:8443 ip={visitor}"], headers
             assert not values(headers, "Leaked"), headers
-            assert values(headers, "X-Content-Type-Options") == ["nosniff"], headers
-            assert values(headers, "Content-Security-Policy") == ["default-src 'none'; sandbox"], headers
+            check_security_headers(headers)
     seen = lambda headers: values(request("proxy", web, "/alice.keys", headers)[1], "Set-Seen")[0].split("ip=")[1]
     assert seen({"X-Real-IP": "203.0.113.7"}) == "203.0.113.7", "the trusted proxy names the visitor"
     assert seen({"X-Real-IP": "2001:db8::7"}) == "2001:db8::7"
     assert seen({"X-Forwarded-For": "203.0.113.7"}) == proxy
     for path in ("/missing.keys", "/private/profile.json"):
-        status, _, body = request("visitor", web, path)
+        status, headers, body = request("visitor", web, path)
+        check_security_headers(headers)
         assert (status, body) == (404, '{"error":{"code":"not_found"}}'), (path, status, body)
     # Only the plain address is forwarded, whatever nginx makes of another spelling.
     for path in ("/v1/me/../../alice.keys", "/a/x/avatar/%2e%2e/%2e%2e/%2e%2e/alice.keys", "/alice%2ekeys",
@@ -153,7 +160,8 @@ def check_forwarding(web):
     status, headers, _ = request("visitor", web, "/alice.keys?s=1")
     assert values(headers, "Set-Seen") == [f"GET /alice.keys host=api:8443 ip={visitor}"], headers
     # A dropped body must not be announced: the API would wait for it.
-    assert not values(request("visitor", web, "/alice.keys", {"Content-Length": "5"}, body="hello")[1], "Leaked")
+    status, headers, body = request("visitor", web, "/alice.keys", body="hello")
+    assert (status, body) == (200, "from the api\n") and not values(headers, "Leaked"), (status, headers)
     assert request("visitor", web, "/alice.keys", method="POST")[0] == 405
     assert request("visitor", web, "/.keys")[0] == 403
 
@@ -166,11 +174,16 @@ def check_refused_settings(image):
         {"PERMESI_WEB_API_URL": "https://a;}"},
         {"PERMESI_WEB_API_URL": "https://api/path"},
         {"PERMESI_WEB_API_URL": "https://user@api"},
+        {"PERMESI_WEB_API_URL": "https://api:65536"},
+        {"PERMESI_WEB_API_URL": "https://api:0"},
         {"PERMESI_WEB_API_URL": "https://api\nhttps://b;"},
         url | {"PERMESI_WEB_API_CA_FILE": "/missing.pem"},
         url | {"PERMESI_WEB_API_CA_FILE": "/etc/passwd;"},
         url | {"PERMESI_WEB_TRUSTED_PROXIES": "10.0.0.1;"},
         url | {"PERMESI_WEB_TRUSTED_PROXIES": "0.0.0.0/0"},
+        url | {"PERMESI_WEB_TRUSTED_PROXIES": ", ,"},
+        url | {"PERMESI_WEB_TRUSTED_PROXIES": " "},
+        url | {"PERMESI_WEB_TRUSTED_PROXIES": "10.0.0.0/8,,fd00::/8"},
         url | {"PERMESI_WEB_TRUSTED_PROXIES": "10.0.0.0/99"},
     ):
         options = [part for name, value in wrong.items() for part in ("-e", f"{name}={value}")]
@@ -205,7 +218,9 @@ def main():
             check_application("visitor", "plain", APP + PATHS)
             check_application("visitor", "web", APP)
             # The API is not there yet: these addresses fail, and the application works.
-            assert request("visitor", "web", "/alice.keys")[0] == 502
+            status, headers, _ = request("visitor", "web", "/alice.keys")
+            assert status == 502, status
+            check_security_headers(headers)
             start("api", base, *mount, "-v", f"{directory}/api.conf:/etc/nginx/conf.d/default.conf:ro,z")
             for _ in range(80):
                 if request("visitor", "web", "/alice.keys")[0] == 200:

@@ -32,12 +32,19 @@ echo "$api" | grep -Eq '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{
 authority="${api#https://}"
 authority="${authority%/}"
 host="${authority%%:*}"
+case "$authority" in
+  *:*) port="${authority##*:}"; { [ "$port" -ge 1 ] && [ "$port" -le 65535 ]; } || fail "PERMESI_WEB_API_URL has no valid port" ;;
+esac
 
 ca="${PERMESI_WEB_API_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}"
 echo "$ca" | grep -Eq '^/[A-Za-z0-9._/-]+$' || fail "PERMESI_WEB_API_CA_FILE must be a plain absolute path"
 [ -r "$ca" ] || fail "cannot read $ca"
 
 trusted=""
+case ",$(echo "${PERMESI_WEB_TRUSTED_PROXIES:-,}" | tr -d ' ')," in
+  ,,,) [ -z "${PERMESI_WEB_TRUSTED_PROXIES:-}" ] || fail "PERMESI_WEB_TRUSTED_PROXIES must list CIDRs" ;;
+  *,,*) fail "PERMESI_WEB_TRUSTED_PROXIES has an empty entry" ;;
+esac
 for cidr in $(echo "${PERMESI_WEB_TRUSTED_PROXIES:-}" | tr ',' ' '); do
   echo "$cidr" | grep -Eq '^[0-9A-Fa-f.:]+/[0-9]{1,3}$' || fail "PERMESI_WEB_TRUSTED_PROXIES must list CIDRs"
   # Trusting everybody would let every visitor choose their address.
@@ -85,9 +92,14 @@ $trusted    real_ip_header X-Real-IP;
     proxy_ssl_verify_depth 3;
     proxy_ssl_trusted_certificate $ca;
 
-    # The API sets its own security headers. One header here drops the inherited ones, which
-    # would otherwise be sent twice; the API does not send this one.
+    # One source for the security headers, also of errors that nginx answers itself: the API's own
+    # are replaced by these, and declaring any here drops those of the web application.
+    proxy_hide_header X-Content-Type-Options;
+    proxy_hide_header Content-Security-Policy;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Content-Security-Policy "default-src 'none'; sandbox; frame-ancestors 'none'" always;
     add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
 }
 EOF
 echo "$0: public profile files come from https://$authority"
