@@ -45,6 +45,8 @@ const API_HOST: &str = "auth.permesi.localhost";
 
 #[path = "integration_server/mail.rs"]
 mod mail;
+#[path = "integration_server/upgrade.rs"]
+mod upgrade;
 
 struct ChildGuard(Child);
 
@@ -102,14 +104,26 @@ impl TestContext {
         // Per-run password for OpenBao's root connection role; never a fixed literal.
         let openbao_db_password = Uuid::new_v4().simple().to_string();
         setup_permesi_database(&postgres, &openbao_db_password).await?;
-
-        let (openbao, openbao_url, role_id, secret_id) = setup_permesi_openbao(
+        Self::on(
             network.name(),
-            &postgres,
+            postgres,
             &openbao_db_password,
+            tls,
             provision_oidc_key,
         )
-        .await?;
+        .await
+    }
+
+    /// Adds OpenBao to a prepared database whose owner has this password.
+    async fn on(
+        network: &str,
+        postgres: PostgresContainer,
+        owner_password: &str,
+        tls: TestTlsPaths,
+        provision_oidc_key: bool,
+    ) -> Result<Self> {
+        let (openbao, openbao_url, role_id, secret_id) =
+            setup_permesi_openbao(network, &postgres, owner_password, provision_oidc_key).await?;
         let dsn = format!(
             "postgres://127.0.0.1:{}/permesi?sslmode=disable",
             postgres.host_port()

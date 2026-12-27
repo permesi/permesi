@@ -92,7 +92,16 @@ async fn schema_check_refuses_an_older_database() -> Result<()> {
         sqlx::raw_sql(undo).execute(&pool).await?;
     }
     crate::api::check_schema(&pool).await?;
-    // Reapplying the schema lifts a cap that older versions accepted and this one refuses.
+    sqlx::raw_sql("UPDATE schema_revisions SET revision = 1")
+        .execute(&pool)
+        .await?;
+    let refusal = crate::api::check_schema(&pool).await;
+    assert!(
+        refusal.is_err_and(|error| error.to_string().contains("has revision 1")),
+        "an older revision names itself"
+    );
+    // Reapplying the schema records its revision again, and lifts a cap that older versions
+    // accepted and this one refuses.
     sqlx::query("UPDATE email_outbox_policy SET pending_cap=1,retained_cap=1")
         .execute(&pool)
         .await?;

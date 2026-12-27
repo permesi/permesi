@@ -7,6 +7,10 @@
 - `00_init.sql` — creates databases, roles, grants, and loads service schemas.
 - `01_genesis.sql` — Genesis schema (includes `partitioning.sql`).
 - `02_permesi.sql` — Permesi schema, retained-history constraints and canonical runtime privilege policy.
+- `upgrade_permesi.sql` — offline upgrade from the previous release; see
+  [SETUP.md](../../SETUP.md#upgrading-the-database). The first schema change after a release raises
+  the revision in `02_permesi.sql` (twice), in this file and in `SCHEMA_REVISION`, lets this file
+  accept the revision before it, and moves `PREVIOUS_RELEASE` in the upgrade test.
 - `bootstrap_ownership.sql` — bounded application-object ownership transfer and runtime-role checks.
 - `seed_test_client.sql` — optional test-only seed client for Genesis.
 - `cron_jobs.sql` — **only place** where pg_cron jobs are registered (run against `postgres`).

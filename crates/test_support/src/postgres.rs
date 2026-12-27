@@ -129,6 +129,7 @@ pub struct PostgresConfig {
     password: String,
     db_name: String,
     statement_stats: bool,
+    files: Vec<(String, String)>,
 }
 
 impl fmt::Debug for PostgresConfig {
@@ -154,7 +155,15 @@ impl PostgresConfig {
             password: "postgres".to_string(),
             db_name: "postgres".to_string(),
             statement_stats: false,
+            files: Vec::new(),
         }
+    }
+
+    /// Copies more files into the container, given by absolute path and content.
+    #[must_use]
+    pub fn with_files(mut self, files: Vec<(String, String)>) -> Self {
+        self.files = files;
+        self
     }
 
     /// Preloads PostgreSQL's statement counters for workload fixtures that measure executed SQL.
@@ -229,6 +238,15 @@ impl PostgresContainer {
     /// Fails on any schema, ownership or grant error; no database setup failure is a skip.
     /// Diagnostics expose only verified policy messages or allow-listed SQL locations and SQLSTATE.
     pub async fn bootstrap(&self) -> Result<()> {
+        self.bootstrap_from("/tmp/permesi-bootstrap").await
+    }
+
+    /// Like [`Self::bootstrap`], with the scripts of another release in the directory `scripts`
+    /// of the container, from [`PostgresConfig::with_files`].
+    ///
+    /// # Errors
+    /// Fails like [`Self::bootstrap`].
+    pub async fn bootstrap_from(&self, scripts: &str) -> Result<()> {
         ensure!(
             ![self.user(), self.password()]
                 .iter()
@@ -237,6 +255,7 @@ impl PostgresContainer {
         );
         let command = ExecCommand::new(["sh", "-c", include_str!("postgres_bootstrap.sh")])
             .with_env_vars([
+                ("BOOTSTRAP_SCRIPTS", scripts),
                 ("BOOTSTRAP_USER", self.user()),
                 ("BOOTSTRAP_PASSWORD", self.password()),
                 ("PERMESI_DB_OWNER_PASSWORD", &self.permesi_owner_password),
@@ -263,6 +282,31 @@ impl PostgresContainer {
                 .unwrap_or("unclassified diagnostic")
         );
         Ok(())
+    }
+
+    /// Runs the shipped Permesi upgrade as `user` and returns its exit code and messages.
+    ///
+    /// # Errors
+    /// Fails only when `psql` could not be run; a refused upgrade is a result.
+    pub async fn upgrade_permesi(&self, user: &str, password: &str) -> Result<(i64, String)> {
+        let connection = format!("host=127.0.0.1 dbname=permesi user={user}");
+        let command = ExecCommand::new([
+            "psql",
+            "-X",
+            "-w",
+            &connection,
+            "-f",
+            "/tmp/permesi-bootstrap/upgrade_permesi.sql",
+        ])
+        .with_env_vars([("PGPASSWORD", password)]);
+        let mut execution = self.container.exec(command).await?;
+        let _stdout = execution.stdout_to_vec().await?;
+        let messages = String::from_utf8(execution.stderr_to_vec().await?)?;
+        let status = execution
+            .exit_code()
+            .await?
+            .context("The upgrade has no exit code")?;
+        Ok((status, messages))
     }
 
     /// Returns the synthetic bootstrap passwords for Permesi, then Genesis.
@@ -508,6 +552,10 @@ pub(crate) fn fixture_request(
             "verify_permesi.sql",
             include_str!("../../../db/sql/verify_permesi.sql"),
         ),
+        (
+            "upgrade_permesi.sql",
+            include_str!("../../../db/sql/upgrade_permesi.sql"),
+        ),
     ];
     // Transfer files through the image archive API, never through a size-limited exec argument.
     let image = files.into_iter().fold(image, |req, (name, sql)| {
@@ -515,6 +563,9 @@ pub(crate) fn fixture_request(
             format!("/tmp/permesi-bootstrap/{name}"),
             sql.as_bytes().to_vec(),
         )
+    });
+    let image = config.files.iter().fold(image, |req, (path, content)| {
+        req.with_copy_to(path.clone(), content.as_bytes().to_vec())
     });
     let image = with_loopback_port(image, POSTGRES_PORT);
     if network != "bridge" && network != "default" {

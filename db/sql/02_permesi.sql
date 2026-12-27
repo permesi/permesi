@@ -1,6 +1,19 @@
 -- Permesi schema bootstrap.
 -- Canonical source: db/sql/02_permesi.sql
 
+-- Which schema a database has. The first schema change after a release raises the revision here,
+-- in upgrade_permesi.sql and in the service (SCHEMA_REVISION); 0.6.12 and earlier recorded none.
+CREATE TABLE IF NOT EXISTS schema_revisions (
+    revision INTEGER PRIMARY KEY CHECK (revision > 0),
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 2) THEN
+        RAISE EXCEPTION 'The database schema is newer than this file: use the SQL of the installed release';
+    END IF;
+END $$;
+
 CREATE EXTENSION IF NOT EXISTS citext;
 
 -- Idempotent type creation.
@@ -2221,3 +2234,6 @@ BEGIN
         ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
     END IF;
 END $$;
+
+-- Last, so that it is recorded only when everything above succeeded.
+INSERT INTO schema_revisions (revision) VALUES (2) ON CONFLICT DO NOTHING;

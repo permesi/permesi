@@ -95,6 +95,8 @@ run `db/sql/00_init.sql`):
 psql "$PERMESI_DSN" -v ON_ERROR_STOP=1 -f db/sql/02_permesi.sql
 ```
 
+To upgrade an existing database, use [`upgrade_permesi.sql`](../../SETUP.md#upgrading-the-database).
+
 The schema enables `citext`, so the role running it must have `CREATE EXTENSION` privileges on
 the database.
 

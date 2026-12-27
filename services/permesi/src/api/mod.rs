@@ -351,6 +351,10 @@ fn initialize_mfa(required: bool, pepper: Vec<u8>) -> Result<auth::mfa::MfaConfi
     Ok(mfa_config)
 }
 
+/// The revision `db/sql/02_permesi.sql` records. Raise both with the first schema change after
+/// a release.
+const SCHEMA_REVISION: i32 = 2;
+
 /// Refuses a database that lacks what this version writes to. Otherwise the service would
 /// report ready and then fail every tenant change, user deletion and avatar upload.
 async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
@@ -370,6 +374,7 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
                 AND attname='locked_until' AND NOT attisdropped)
             AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.user_avatars')
                 AND contype='c' AND pg_get_constraintdef(oid) LIKE '%image/webp%')
+            AND COALESCE(has_table_privilege(to_regclass('public.schema_revisions'),'SELECT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.user_public_keys'),'INSERT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.network_bans'),'SELECT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.network_limits'),'SELECT'),false)
@@ -379,7 +384,15 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
     .await?;
     anyhow::ensure!(
         current,
-        "the database schema is older than this version: apply db/sql/02_permesi.sql"
+        "the database schema is older than this version: stop Permesi and apply db/sql/upgrade_permesi.sql"
+    );
+    let revision: Option<i32> = sqlx::query_scalar("SELECT max(revision) FROM schema_revisions")
+        .fetch_one(pool)
+        .await?;
+    anyhow::ensure!(
+        revision >= Some(SCHEMA_REVISION),
+        "the database schema has revision {}, this version needs {SCHEMA_REVISION}: stop Permesi and apply db/sql/upgrade_permesi.sql",
+        revision.map_or_else(|| "none".to_owned(), |revision| revision.to_string())
     );
     Ok(())
 }

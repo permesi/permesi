@@ -436,6 +436,12 @@ jobs:
           path: ${{ runner.temp }}/email-qualification/required.json
           if-no-files-found: error
 
+      # The upgrade test installs the previous release's schema from its tag.
+      - name: Fetch the previous release
+        run: |
+          release="$(sed -n 's/^const PREVIOUS_RELEASE: &str = "\(.*\)";$/\1/p' services/permesi/tests/integration_server/upgrade.rs)"
+          git fetch --depth 1 origin "refs/tags/${release:?}:refs/tags/${release}"
+
       - name: integration
         run: cargo test --locked --workspace --test '*' --no-fail-fast
 

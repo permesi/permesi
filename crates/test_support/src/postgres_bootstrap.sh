@@ -25,4 +25,4 @@ unset PGPASSWORD BOOTSTRAP_PASSWORD
 unset password
 
 psql -X --no-password -h 127.0.0.1 -p 5432 -U "$BOOTSTRAP_USER" -d postgres \
-    -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -f /tmp/permesi-bootstrap/00_init.sql >/dev/null
+    -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -f "$BOOTSTRAP_SCRIPTS/00_init.sql" >/dev/null
