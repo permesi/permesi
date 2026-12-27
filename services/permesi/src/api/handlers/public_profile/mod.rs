@@ -430,7 +430,7 @@ pub async fn check_username_available(
         (status = 403, description = "An operator blocked uploads by this account (`avatar_uploads_blocked`) or this exact image (`avatar_image_blocked`)."),
         (status = 408, description = "The image did not arrive within 20 seconds."),
         (status = 413, description = "Avatar payload exceeds size limit."),
-        (status = 429, description = "Avatar processing concurrency limit reached, or more than 10 uploads by this account in 10 minutes."),
+        (status = 429, description = "Avatar processing concurrency limit reached, another upload by this account still running, or more than 10 uploads by this account in 10 minutes."),
         (status = 503, description = "Avatar storage backend unavailable, or user images are turned off (`user_images_disabled`)."),
     ),
     tag = "public-identity"
@@ -449,22 +449,14 @@ pub async fn upload_my_avatar(
         Err(status) => return status.into_response(),
     };
 
-    // Fail fast before image decode, profile creation, or DB writes when S3 is not configured
-    // or when startup probing confirmed the bucket has versioning enabled.
-    let Some(s3) = config.avatar_store.s3() else {
-        return avatar_storage_unavailable_response(
-            "Avatar uploads are unavailable because object storage is not configured.",
-        );
+    let s3 = match upload_store(&config) {
+        Ok(s3) => s3,
+        Err(refusal) => return refusal,
     };
-    if config.is_bucket_versioning_blocked() {
-        return avatar_storage_unavailable_response(
-            "Avatar uploads are disabled because the configured object storage bucket has versioning enabled.",
-        );
-    }
-
-    if let Some(refusal) = refuse_upload(&auth, &pool, principal.user_id).await {
-        return refusal;
-    }
+    let _turn = match admit_upload(&config, &auth, &pool, principal.user_id).await {
+        Ok(turn) => turn,
+        Err(refusal) => return refusal,
+    };
 
     let processed = match decode_uploaded_avatar(request, config.avatar_max_upload_bytes).await {
         Ok(avatar) => avatar,
@@ -574,18 +566,51 @@ async fn refuse_stopped_upload(pool: &PgPool, user_id: Uuid) -> Option<Response>
     }
 }
 
-/// Refuses an account an operator stopped, and one that uploaded too often lately.
-async fn refuse_upload(auth: &AuthState, pool: &PgPool, user: Uuid) -> Option<Response> {
-    if let Some(refusal) = refuse_stopped_upload(pool, user).await {
-        return Some(refusal);
+/// Fails fast before image decode, profile creation or database writes when S3 is not configured
+/// or the startup probe found that the bucket keeps old versions.
+fn upload_store(
+    config: &PublicIdentityConfig,
+) -> Result<&crate::public_identity::s3::S3AvatarClient, Response> {
+    let Some(s3) = config.avatar_store.s3() else {
+        return Err(avatar_storage_unavailable_response(
+            "Avatar uploads are unavailable because object storage is not configured.",
+        ));
+    };
+    if config.is_bucket_versioning_blocked() {
+        return Err(avatar_storage_unavailable_response(
+            "Avatar uploads are disabled because the configured object storage bucket has versioning enabled.",
+        ));
     }
-    let status = auth
+    Ok(s3)
+}
+
+/// Admits one upload at a time for an account, unless an operator stopped it or it uploaded too
+/// often lately.
+async fn admit_upload(
+    config: &PublicIdentityConfig,
+    auth: &AuthState,
+    pool: &PgPool,
+    user: Uuid,
+) -> Result<crate::public_identity::UploadTurn, Response> {
+    let too_many = |message: &'static str| (StatusCode::TOO_MANY_REQUESTS, message).into_response();
+    let turn = config
+        .begin_upload(user)
+        .ok_or_else(|| too_many("Another image of yours is still uploading."))?;
+    if let Some(refusal) = refuse_stopped_upload(pool, user).await {
+        return Err(refusal);
+    }
+    let decision = auth
         .rate_limiter()
         .configured(AVATAR_UPLOADS)
         .check_email(&format!("avatar/{user}"), RateLimitAction::AvatarUpload)
-        .await
-        .denial_status()?;
-    Some((status, "Too many avatar uploads. Try again later.").into_response())
+        .await;
+    match decision.denial_status() {
+        None => Ok(turn),
+        Some(StatusCode::TOO_MANY_REQUESTS) => {
+            Err(too_many("Too many avatar uploads. Try again later."))
+        }
+        Some(status) => Err(status.into_response()),
+    }
 }
 
 /// The upload holds a work slot while the image arrives; 2 MiB in this time is a slow uplink.

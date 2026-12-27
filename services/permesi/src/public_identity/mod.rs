@@ -17,11 +17,15 @@ pub mod username;
 
 use anyhow::{Result, anyhow};
 use secrecy::SecretString;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use url::Url;
+use uuid::Uuid;
 
 /// Default maximum avatar upload payload (2 MiB).
 pub const DEFAULT_AVATAR_MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
@@ -100,9 +104,26 @@ pub struct PublicIdentityConfig {
     avatar_s3_read_permits: Arc<tokio::sync::Semaphore>,
     /// Dedicated concurrency pool for S3 avatar uploads (isolated from reads and core IAM).
     avatar_s3_upload_permits: Arc<tokio::sync::Semaphore>,
+    /// Accounts with an upload in progress on this replica.
+    uploading: Arc<Mutex<HashSet<Uuid>>>,
     /// Set to `true` when the startup probe detects S3 bucket versioning (`Enabled`/`Suspended`),
     /// disabling new avatar uploads without affecting core IAM or existing reads/deletes.
     bucket_versioning_blocked: Arc<AtomicBool>,
+}
+
+/// The one upload of an account; dropping it, also on cancellation, allows the next.
+pub(crate) struct UploadTurn {
+    uploading: Arc<Mutex<HashSet<Uuid>>>,
+    user: Uuid,
+}
+
+impl Drop for UploadTurn {
+    fn drop(&mut self) {
+        self.uploading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.user);
+    }
 }
 
 impl std::fmt::Debug for PublicIdentityConfig {
@@ -113,6 +134,7 @@ impl std::fmt::Debug for PublicIdentityConfig {
             .field("avatar_origin", &self.avatar_origin)
             .field("avatar_max_upload_bytes", &self.avatar_max_upload_bytes)
             .field("username_quarantine_days", &self.username_quarantine_days)
+            .field("uploading", &self.uploading)
             .field(
                 "removed_avatar_retention_days",
                 &self.removed_avatar_retention_days,
@@ -166,6 +188,7 @@ impl PublicIdentityConfig {
             avatar_s3_read_permits: Arc::new(tokio::sync::Semaphore::new(
                 DEFAULT_AVATAR_S3_READ_CONCURRENCY,
             )),
+            uploading: Arc::default(),
             avatar_s3_upload_permits: Arc::new(tokio::sync::Semaphore::new(
                 DEFAULT_AVATAR_S3_UPLOAD_CONCURRENCY,
             )),
@@ -323,6 +346,20 @@ impl PublicIdentityConfig {
         .and_then(std::result::Result::ok)
     }
 
+    /// Lets an account upload one image at a time. An upload holds a work slot for as long as
+    /// the image takes to arrive, and one account with a slow connection, real or pretended,
+    /// could otherwise hold them all.
+    pub(crate) fn begin_upload(&self, user: Uuid) -> Option<UploadTurn> {
+        let mut uploading = self
+            .uploading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        uploading.insert(user).then(|| UploadTurn {
+            uploading: Arc::clone(&self.uploading),
+            user,
+        })
+    }
+
     /// Non-blocking S3 upload permit acquisition isolated from anonymous avatar reads.
     #[must_use]
     pub fn try_acquire_s3_upload_permit(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
@@ -348,6 +385,7 @@ impl PublicIdentityConfig {
             avatar_s3_read_permits: Arc::new(tokio::sync::Semaphore::new(
                 DEFAULT_AVATAR_S3_READ_CONCURRENCY,
             )),
+            uploading: Arc::default(),
             avatar_s3_upload_permits: Arc::new(tokio::sync::Semaphore::new(
                 DEFAULT_AVATAR_S3_UPLOAD_CONCURRENCY,
             )),

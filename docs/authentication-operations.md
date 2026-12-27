@@ -184,8 +184,9 @@ here. A client is one IPv4 address or one IPv6 `/48` here, because one customer 
 many addresses.
 
 Avatar uploads are larger and have their own work slots: the session is checked first, and
-only then is the image read, within 20 seconds. One account may start 10 uploads in 10
-minutes, because each can leave four objects for the cleanup worker.
+only then is the image read, within 20 seconds. One account uploads one image at a time on each
+replica, or a few slow uploads of one account would hold every slot. It may start 10 uploads in
+10 minutes, because each can leave four objects for the cleanup worker.
 
 The client address is the verified one described below. Behind a proxy that is not listed as
 trusted, all clients share the proxy's address and therefore its 16 places. On a Unix socket

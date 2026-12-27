@@ -1159,6 +1159,26 @@ async fn assert_s3_outage_backoff_and_isolation(pool: &PgPool, cookie: &str) -> 
     Ok(())
 }
 
+/// A second upload is refused before its body is read, and another account is not affected.
+async fn assert_one_upload_at_a_time(
+    config: &PublicIdentityConfig,
+    app: &Router,
+    cookie: &str,
+) -> Result<()> {
+    let owner: Uuid = cookie
+        .rsplit_once("session-token-")
+        .context("a session cookie of these tests")?
+        .1
+        .parse()?;
+    let turn = config.begin_upload(owner).context("no upload is running")?;
+    let (busy, _) = upload_avatar(app, cookie, sample_png_bytes(64, 64, 88)?).await?;
+    assert_eq!(busy, StatusCode::TOO_MANY_REQUESTS);
+    assert!(config.begin_upload(Uuid::new_v4()).is_some());
+    drop(turn);
+    assert!(config.begin_upload(owner).is_some());
+    Ok(())
+}
+
 async fn assert_gateway_504_preserves_upload_lease_and_budget_isolation(
     pool: &PgPool,
     cookie: &str,
@@ -1214,6 +1234,8 @@ async fn assert_gateway_504_preserves_upload_lease_and_budget_isolation(
         leased_count, 4,
         "504 Gateway Timeout must preserve all 4 staged upload leases for {gw_prefix}"
     );
+
+    assert_one_upload_at_a_time(&gw_cfg, &gw_app, cookie).await?;
 
     // A bucket confirmed as versioned must fail closed on new uploads with 503.
     gw_cfg.mark_bucket_versioning_blocked();
@@ -1477,14 +1499,16 @@ async fn avatar_uploads_are_limited_per_account() -> Result<()> {
         )),
         crate::api::handlers::auth::mfa::MfaConfig::new(),
     );
+    let config = PublicIdentityConfig::for_tests();
     let (busy, other) = (Uuid::new_v4(), Uuid::new_v4());
     for _ in 0..10 {
-        assert!(refuse_upload(&auth, &pool, busy).await.is_none());
+        assert!(admit_upload(&config, &auth, &pool, busy).await.is_ok());
     }
-    let refused = refuse_upload(&auth, &pool, busy)
+    let refused = admit_upload(&config, &auth, &pool, busy)
         .await
+        .err()
         .context("the eleventh upload was accepted")?;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert!(refuse_upload(&auth, &pool, other).await.is_none());
+    assert!(admit_upload(&config, &auth, &pool, other).await.is_ok());
     Ok(())
 }

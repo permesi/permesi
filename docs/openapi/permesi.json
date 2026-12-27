@@ -3190,7 +3190,7 @@
             }
           },
           "429": {
-            "description": "Shared limit or terminal MFA challenge exhaustion (mfa_challenge_exhausted)",
+            "description": "Shared limit, codes locked after too many wrong ones, or terminal MFA challenge exhaustion (mfa_challenge_exhausted)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5080,7 +5080,7 @@
             }
           },
           "429": {
-            "description": "Avatar processing concurrency limit reached, or more than 10 uploads by this account in 10 minutes.",
+            "description": "Avatar processing concurrency limit reached, another upload by this account still running, or more than 10 uploads by this account in 10 minutes.",
             "content": {
               "application/json": {
                 "schema": {
