@@ -304,15 +304,17 @@ impl PostgresContainer {
     /// # Errors
     /// Fails only when `psql` could not be run; a refused upgrade is a result.
     pub async fn upgrade_permesi(&self, user: &str, password: &str) -> Result<(i64, String)> {
-        self.upgrade_database("permesi", user, password).await
+        self.run_script("upgrade_permesi.sql", "permesi", user, password)
+            .await
     }
 
-    /// Like [`Self::upgrade_permesi`], for another database.
+    /// Runs one shipped SQL file with `psql`, statement by statement as an operator does.
     ///
     /// # Errors
     /// Fails like [`Self::upgrade_permesi`].
-    pub async fn upgrade_database(
+    pub async fn run_script(
         &self,
+        file: &str,
         database: &str,
         user: &str,
         password: &str,
@@ -324,7 +326,7 @@ impl PostgresContainer {
             "-w",
             &connection,
             "-f",
-            "/tmp/permesi-bootstrap/upgrade_permesi.sql",
+            &format!("/tmp/permesi-bootstrap/{file}"),
         ])
         .with_env_vars([("PGPASSWORD", password)]);
         let mut execution = self.container.exec(command).await?;
@@ -333,7 +335,7 @@ impl PostgresContainer {
         let status = execution
             .exit_code()
             .await?
-            .context("The upgrade has no exit code")?;
+            .context("The script has no exit code")?;
         Ok((status, messages))
     }
 

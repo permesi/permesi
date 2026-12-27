@@ -1,6 +1,8 @@
 -- Permesi schema bootstrap.
 -- Canonical source: db/sql/02_permesi.sql
 
+-- Without this psql would go on after a refusal, up to the grants at the end.
+\set ON_ERROR_STOP on
 DO $$
 DECLARE
     prefix text := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)permesi$'),'');

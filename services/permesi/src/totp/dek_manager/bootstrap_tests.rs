@@ -110,10 +110,9 @@ async fn concurrent_initialization_shares_one_key_for_cross_replica_enrollment()
     let pool = PgPool::connect(&postgres.admin_dsn()).await?;
     sqlx::Executor::execute(
         &pool,
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../db/sql/02_permesi.sql"
-        )),
+        sqlx::AssertSqlSafe(test_support::sql::strip_psql_meta_commands(include_str!(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../db/sql/02_permesi.sql")
+        ))),
     )
     .await?;
 

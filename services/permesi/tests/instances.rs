@@ -8,8 +8,6 @@ use anyhow::{Context, Result, ensure};
 use sqlx::{Connection, PgConnection, postgres::PgConnectOptions};
 use test_support::postgres::PostgresContainer;
 
-const SCHEMA: &str = include_str!("../../../db/sql/02_permesi.sql");
-
 async fn cluster() -> Result<(PostgresContainer, PgConnection)> {
     let postgres = PostgresContainer::start("bridge").await?;
     postgres.wait_until_ready().await?;
@@ -111,15 +109,15 @@ async fn schema_never_grants_one_instance_to_the_runtime_of_another() -> Result<
         .execute(&mut PgConnection::connect(&postgres.admin_dsn_for_db("restored")).await?)
         .await?;
     let (password, _) = postgres.bootstrap_owner_passwords();
-    let mut owner = login(&postgres, "openbao_shop_permesi", password, "restored").await?;
-    let refused = test_support::sql::execute_script(&mut owner, "02_permesi.sql", SCHEMA)
-        .await
-        .err()
-        .context("the schema was applied to a database of no instance")?;
-    ensure!(
-        format!("{refused:#}").contains("does not belong to the instance"),
-        "{refused:#}"
-    );
+    let (_, said) = postgres
+        .run_script(
+            "02_permesi.sql",
+            "restored",
+            "openbao_shop_permesi",
+            password,
+        )
+        .await?;
+    ensure!(said.contains("does not belong to the instance"), "{said}");
     let tables: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_class WHERE relname = 'schema_revisions' AND relkind = 'r'",
     )
@@ -131,7 +129,12 @@ async fn schema_never_grants_one_instance_to_the_runtime_of_another() -> Result<
         .execute(&mut PgConnection::connect(&postgres.admin_dsn_for_db("restored")).await?)
         .await?;
     let (code, said) = postgres
-        .upgrade_database("restored", postgres.user(), postgres.password())
+        .run_script(
+            "upgrade_permesi.sql",
+            "restored",
+            postgres.user(),
+            postgres.password(),
+        )
         .await?;
     ensure!(
         code == 3 && said.contains("does not belong to the instance"),
@@ -172,11 +175,18 @@ async fn bootstrap_refuses_unsafe_and_taken_names_before_it_creates_anything() -
     sqlx::raw_sql("CREATE DATABASE taken_genesis")
         .execute(&mut admin)
         .await?;
+    sqlx::raw_sql("CREATE ROLE openbao_draft_permesi LOGIN CREATEROLE")
+        .execute(&mut admin)
+        .await?;
+    sqlx::raw_sql("CREATE DATABASE draft_permesi OWNER openbao_draft_permesi")
+        .execute(&mut admin)
+        .await?;
     sqlx::raw_sql(
         "CREATE ROLE used_permesi_runtime; CREATE ROLE somebody LOGIN;
          GRANT used_permesi_runtime TO somebody;
          CREATE ROLE openbao_strong_permesi LOGIN CREATEROLE CREATEDB;
          CREATE ROLE openbao_inside_genesis LOGIN CREATEROLE; GRANT somebody TO openbao_inside_genesis;
+         CREATE ROLE draft_permesi_runtime; GRANT somebody TO draft_permesi_runtime;
          CREATE ROLE owning_permesi_runtime; GRANT CONNECT ON DATABASE genesis TO owning_permesi_runtime",
     )
     .execute(&mut admin)
@@ -201,6 +211,7 @@ async fn bootstrap_refuses_unsafe_and_taken_names_before_it_creates_anything() -
         "strong",
         "owning",
         "inside",
+        "draft",
     ] {
         ensure!(
             postgres.bootstrap_instance(name).await.is_err(),

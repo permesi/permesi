@@ -709,9 +709,12 @@ mod tests {
             .connect(&postgres.admin_dsn())
             .await?;
 
-        sqlx::Executor::execute(&pool, SCHEMA_SQL)
-            .await
-            .context("failed to execute schema SQL")?;
+        sqlx::Executor::execute(
+            &pool,
+            sqlx::AssertSqlSafe(test_support::sql::strip_psql_meta_commands(SCHEMA_SQL)),
+        )
+        .await
+        .context("failed to execute schema SQL")?;
 
         Ok((pool, postgres))
     }

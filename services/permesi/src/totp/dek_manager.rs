@@ -319,10 +319,9 @@ mod tests {
         let pool = sqlx::PgPool::connect(&postgres.admin_dsn()).await?;
         sqlx::Executor::execute(
             &pool,
-            include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../db/sql/02_permesi.sql"
-            )),
+            sqlx::AssertSqlSafe(test_support::sql::strip_psql_meta_commands(include_str!(
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../../db/sql/02_permesi.sql")
+            ))),
         )
         .await?;
         for (status, wrapped) in keys {

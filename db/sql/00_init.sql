@@ -84,7 +84,9 @@ BEGIN
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openbao_' || instance || '_' || service
                 AND (rolsuper OR rolbypassrls OR rolreplication OR rolcreatedb OR NOT rolcanlogin OR NOT rolcreaterole))
             OR EXISTS (SELECT 1 FROM pg_roles WHERE rolname = instance || '_' || service || '_runtime'
-                AND (rolcanlogin OR rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)) THEN
+                AND (rolcanlogin OR rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
+            OR EXISTS (SELECT 1 FROM pg_auth_members AS held JOIN pg_roles AS runtime ON runtime.oid = held.member
+                WHERE runtime.rolname = instance || '_' || service || '_runtime') THEN
             RAISE EXCEPTION 'A role of %_% exists with other rights than this instance needs', instance, service;
         END IF;
     END LOOP;

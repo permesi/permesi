@@ -75,8 +75,9 @@ Use separate servers when the pairs belong to different parties.
    Run the apply snippet of SETUP.md with the new owner passwords and the DNS names of the new pair.
    The token stays one of the root namespace, because OpenBao accepts rate limits only there. The plan
    stops if the workspace and the name do not match. It cannot recognize a first pair whose state you
-   keep in a workspace called `shop`, so choose a name that `tofu workspace list` does not show. For later work on the first pair, unset both
-   variables and run `tofu workspace select default`.
+   keep in a workspace called `shop`, so choose a name that `tofu workspace list` does not show.
+   Do not use `-target` here: a targeted plan can skip these checks. For later work on the first pair,
+   unset both variables and select its workspace again, normally `tofu workspace select default`.
 
 5. **Secrets.** Create the remaining records as for the first pair, with `-namespace=shop`:
    `admission-authority`, `email-outbox` and, if you use them, `avatar-s3` and `turnstile`. Never copy
@@ -123,6 +124,7 @@ Use separate servers when the pairs belong to different parties.
 - **Upgrade** each pair on its own, with [`upgrade_permesi.sql`](../SETUP.md#upgrading-the-database)
   against `shop_permesi` as `openbao_shop_permesi`. The script takes the pair from the database it is
   connected to. It refuses when the database and the owner belong to different pairs, for example
-  after a backup was restored under another name.
+  after a backup was restored under another name. Any other database name counts as the first pair
+  when `openbao_permesi` owns it.
 - **Reset.** `reset_all.sql` removes only the first pair. There is no script that removes one named
   pair.
