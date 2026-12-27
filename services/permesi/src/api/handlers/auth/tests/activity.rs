@@ -93,6 +93,41 @@ async fn startup_refuses_a_schema_that_cannot_count_or_protect_records() -> Resu
     Ok(())
 }
 
+/// Every column a sign-in updates needs its grant; a missing one would only show at a sign-in.
+#[tokio::test]
+async fn startup_refuses_a_role_that_cannot_update_every_counted_column() -> Result<()> {
+    test_support::runtime::ensure_container_runtime()?;
+    let postgres = test_support::postgres::PostgresContainer::start("bridge").await?;
+    postgres.wait_until_ready().await?;
+    postgres.bootstrap().await?;
+    let dsn = postgres.admin_dsn_for_db("permesi");
+    let admin = sqlx::PgPool::connect(&dsn).await?;
+    let runtime = sqlx::postgres::PgPoolOptions::new()
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE permesi_runtime")
+                    .execute(connection)
+                    .await
+                    .map(|_| ())
+            })
+        })
+        .connect(&dsn)
+        .await?;
+    verify_schema(&runtime).await?;
+    for column in ["attempts", "last_at", "ip_address", "country"] {
+        for (verb, preposition) in [("REVOKE", "FROM"), ("GRANT", "TO")] {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "{verb} UPDATE ({column}) ON sign_in_activity {preposition} permesi_runtime"
+            )))
+            .execute(&admin)
+            .await?;
+            let ready = verify_schema(&runtime).await.is_ok();
+            assert_eq!(ready, verb == "GRANT", "{verb} {column}");
+        }
+    }
+    Ok(())
+}
+
 /// Records must leave most of a short deadline to the action they describe.
 #[tokio::test]
 async fn blocked_records_use_only_a_small_part_of_a_short_deadline() -> Result<()> {

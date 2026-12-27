@@ -404,9 +404,9 @@ pub(crate) async fn verify_schema(pool: &PgPool) -> Result<()> {
                     AND attname='activity_id' AND NOT attisdropped)
             AND COALESCE(has_table_privilege(to_regclass('public.sign_in_activity'),'SELECT'),FALSE)
             AND COALESCE(has_table_privilege(to_regclass('public.sign_in_activity'),'INSERT'),FALSE)
-            AND (SELECT COUNT(*) FILTER (WHERE has_column_privilege(attrelid,attnum,'UPDATE'))=3
+            AND (SELECT COUNT(*) FILTER (WHERE has_column_privilege(attrelid,attnum,'UPDATE'))=4
                 FROM pg_attribute WHERE attrelid=to_regclass('public.sign_in_activity')
-                    AND attname IN ('attempts','last_at','ip_address'))
+                    AND attname IN ('attempts','last_at','ip_address','country'))
             AND EXISTS (SELECT 1 FROM pg_index
                 WHERE indexrelid=to_regclass('public.sign_in_activity_bucket_idx')
                     AND indrelid=to_regclass('public.sign_in_activity') AND indisvalid
