@@ -28,6 +28,7 @@ pub struct OperationsConfig {
     trusted_proxies: Vec<IpNetwork>,
     trust_unix_proxy: bool,
     country_header: HeaderName,
+    asn_header: Option<HeaderName>,
 }
 
 impl OperationsConfig {
@@ -54,6 +55,11 @@ impl OperationsConfig {
                 .context("missing client country header")?
                 .parse()
                 .context("invalid client country header")?,
+            asn_header: matches
+                .get_one::<String>("auth-client-asn-header")
+                .map(|name| name.parse())
+                .transpose()
+                .context("invalid client AS number header")?,
         };
         ensure!(
             [
@@ -83,6 +89,7 @@ impl OperationsConfig {
             country_header: HeaderName::from_static(
                 crate::cli::commands::DEFAULT_CLIENT_COUNTRY_HEADER,
             ),
+            asn_header: None,
         }
     }
 
@@ -139,9 +146,8 @@ pub(crate) async fn factor_admission(
 ) -> Result<(), super::rate_limit::Refusal> {
     if let Some(refused) = auth
         .rate_limiter()
-        .check_ip(super::utils::extract_client_ip(headers).as_deref(), action)
+        .check_client(&super::utils::Client::of(headers), action)
         .await
-        .refusal()
     {
         return Err(refused);
     }
@@ -197,16 +203,38 @@ pub(crate) async fn verified_peer(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|info| info.0.ip().to_canonical());
     let trusted = config.trusts(peer, request.extensions().get::<UnixPeer>().is_some());
+    let asn = config
+        .asn_header
+        .as_ref()
+        .filter(|_| trusted)
+        .and_then(|name| client_asn(request.headers(), name));
     sanitize(
         request.headers_mut(),
         peer,
         trusted.then_some(&config.country_header),
     );
+    if let Some(asn) = asn {
+        request.headers_mut().insert(CLIENT_ASN, asn.into());
+    }
     next.run(request).await
 }
 
 /// Internal header with the client's country, installed only by [`verified_peer`].
 pub(crate) const CLIENT_COUNTRY: &str = "x-permesi-client-country";
+
+/// Internal header with the AS number of the client's provider, installed only by
+/// [`verified_peer`].
+pub(crate) const CLIENT_ASN: &str = "x-permesi-client-asn";
+
+/// Reads the AS number a trusted proxy sent, as `64500` or `AS64500`. As for the country, two
+/// values don't count.
+fn client_asn(headers: &axum::http::HeaderMap, name: &HeaderName) -> Option<u32> {
+    let mut values = headers.get_all(name).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return None;
+    };
+    super::network_limits::as_number(value.to_str().ok()?)
+}
 
 /// Accepts exactly one edge-overwritten address after verifying the transport peer, and the
 /// same for the country. `trusted` is the country header a trusted peer may send. Two values
@@ -233,6 +261,7 @@ fn sanitize(
     for name in [
         "x-permesi-client-ip",
         CLIENT_COUNTRY,
+        CLIENT_ASN,
         "cf-connecting-ip",
         "x-forwarded-for",
         "x-real-ip",
@@ -283,6 +312,28 @@ mod tests {
             let country = headers.get(CLIENT_COUNTRY).and_then(|v| v.to_str().ok());
             assert_eq!(country, stored, "{trusted} {sent:?}");
         }
+        Ok(())
+    }
+    #[test]
+    fn client_asn_counts_one_value_only() -> Result<()> {
+        let name = HeaderName::from_static("x-asn");
+        for (sent, expected) in [
+            (vec!["AS64500"], Some(64500)),
+            (vec!["64500", "64501"], None),
+            (vec!["unknown"], None),
+            (vec![], None),
+        ] {
+            let mut headers = axum::http::HeaderMap::new();
+            for value in &sent {
+                headers.append(&name, value.parse()?);
+            }
+            assert_eq!(client_asn(&headers, &name), expected, "{sent:?}");
+        }
+        // The internal header never comes from outside.
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(CLIENT_ASN, "64500".parse()?);
+        sanitize(&mut headers, None, Some(&name));
+        assert!(!headers.contains_key(CLIENT_ASN));
         Ok(())
     }
     #[test]

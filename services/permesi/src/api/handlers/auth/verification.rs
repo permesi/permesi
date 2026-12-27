@@ -27,9 +27,7 @@ use super::storage::{
     lookup_email_by_token_hash,
 };
 use super::types::{ResendVerificationRequest, VerifyEmailRequest};
-use super::utils::{
-    extract_client_ip, hash_verification_token, mailbox, normalize_email, valid_email,
-};
+use super::utils::{Client, hash_verification_token, mailbox, normalize_email, valid_email};
 use super::zero_token::{require_zero_token, zero_token_error_response};
 
 /// Verify the email link by consuming the hashed token and activating the user.
@@ -69,12 +67,11 @@ pub async fn verify_email(
         return (StatusCode::BAD_REQUEST, "Missing token".to_string()).into_response();
     }
 
-    let client_ip = extract_client_ip(&headers);
+    let client = Client::of(&headers);
     if let Some(refused) = auth_state
         .rate_limiter()
-        .check_ip(client_ip.as_deref(), RateLimitAction::VerifyEmail)
+        .check_client(&client, RateLimitAction::VerifyEmail)
         .await
-        .refusal()
     {
         // Rate limits are enforced before any token work to avoid amplification.
         return refused.into_response();
@@ -188,14 +185,13 @@ pub async fn resend_verification(
         return StatusCode::NO_CONTENT.into_response();
     }
 
-    let client_ip = extract_client_ip(&headers);
+    let client = Client::of(&headers);
     // Counted for the network before the address matters, so saying so reveals nothing about it.
     // The limits below stay silent.
     if let Some(refused) = auth_state
         .rate_limiter()
-        .check_ip(client_ip.as_deref(), RateLimitAction::ResendVerification)
+        .check_client(&client, RateLimitAction::ResendVerification)
         .await
-        .refusal()
     {
         return refused.into_response();
     }
@@ -222,7 +218,7 @@ pub async fn resend_verification(
     if let Some(status) = auth_state
         .rate_limiter()
         .admit_signup_mail(
-            client_ip.as_deref(),
+            client.ip(),
             &mailbox(&email),
             auth_state.config().registration().mail_quota,
         )

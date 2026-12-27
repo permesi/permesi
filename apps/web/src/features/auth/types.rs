@@ -229,6 +229,72 @@ pub struct AdminElevateResponse {
     pub expires_at: String,
 }
 
+/// Request of a visitor behind a blocked network (`/v1/auth/network-limit-requests`).
+#[derive(Clone, Debug, Serialize)]
+pub struct HigherLimitRequest {
+    pub note: Option<String>,
+}
+
+/// What operators see about network limits (`/v1/auth/admin/network-limits`).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct NetworkLimits {
+    pub blocked: Vec<BlockedNetwork>,
+    pub requests: Vec<LimitRequest>,
+    pub raised: Vec<RaisedLimit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct BlockedNetwork {
+    pub network: String,
+    pub country: Option<String>,
+    pub asn: Option<i64>,
+    pub action: String,
+    pub times: i16,
+    pub blocked_until: String,
+    pub blocked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct LimitRequest {
+    pub network: String,
+    pub country: Option<String>,
+    pub asn: Option<i64>,
+    /// Typed by an unknown visitor; only ever shown as text.
+    pub note: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct RaisedLimit {
+    pub target: String,
+    pub factor: i16,
+    pub reason: String,
+    pub created_by: String,
+    pub expires_at: String,
+}
+
+/// One change an operator asks for.
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "change", rename_all = "snake_case")]
+pub enum NetworkLimitChange {
+    Raise {
+        target: String,
+        factor: i16,
+        days: i32,
+        reason: String,
+    },
+    Remove {
+        target: String,
+    },
+    Unblock {
+        network: String,
+        action: String,
+    },
+    Dismiss {
+        network: String,
+    },
+}
+
 /// Platform-wide switch for user-uploaded images (`/v1/auth/admin/user-images`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UserImagesSwitch {

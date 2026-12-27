@@ -97,9 +97,8 @@ pub async fn passkey_login_start(
     let client = Client::of(&headers);
     if let Some(refused) = auth_state
         .rate_limiter()
-        .check_ip(client.ip(), RateLimitAction::PasskeyLogin)
+        .check_client(&client, RateLimitAction::PasskeyLogin)
         .await
-        .refusal()
     {
         return refused.into_response();
     }
@@ -190,9 +189,8 @@ pub async fn passkey_login_finish(
     let client = Client::of(&headers);
     if let Some(refused) = auth_state
         .rate_limiter()
-        .check_ip(client.ip(), RateLimitAction::PasskeyLogin)
+        .check_client(&client, RateLimitAction::PasskeyLogin)
         .await
-        .refusal()
     {
         return refused.into_response();
     }

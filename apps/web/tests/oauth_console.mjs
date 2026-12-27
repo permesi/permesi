@@ -30,6 +30,7 @@ const publicId='b5df6f55-c849-49ee-9d3f-1fc041bb1d9c';
 let failNextPublicProfileGet=false;
 const usernameChanges=[];let usernameWithdrawn=null,usernameState={username:'older-name',profile_version:3,last_withdrawal:null};
 const pictureChanges=[];let pictureStatus=200,avatarUploads='allowed',avatarRemovedAt=null,picture={avatar_version:'99999999-9999-4999-8999-999999999999',public_url:'https://avatars.example.test/a/fixture?s=512',uploads_blocked:false,blocked_images:[],last_removed_at:null,last_reason:null};
+let networkLimitsStatus=200;const networkChanges=[];const networkLimits={requests:[{network:'192.0.2.10',country:'ES',asn:64500,note:'<img src=x onerror=alert(1)> 40 people',created_at:'2026-01-01T00:00:00Z'}],blocked:[{network:'192.0.2.10',country:'ES',asn:64500,action:'login',times:3,blocked_until:'2026-01-01T00:00:00Z',blocked:true},{network:'2001:db8:1::/48',country:null,asn:null,action:'signup',times:1,blocked_until:'2026-01-01T00:00:00Z',blocked:true}],raised:[]};
 let userImagesOn=true,userImagesStatus=200;const userImageChanges=[];
 let publicProfile={
  state:'uninitialized',
@@ -141,6 +142,17 @@ const server=http.createServer(async(req,res)=>{
    if(userImagesStatus!==200)return send(userImagesStatus);
    if(req.method==='PUT'){userImageChanges.push(input);userImagesOn=input.enabled;}
    return send(200,{enabled:userImagesOn});
+  }
+  if(p==='/v1/auth/admin/network-limits'){
+   if(networkLimitsStatus!==200)return send(networkLimitsStatus);
+   if(req.method==='POST'){
+    networkChanges.push(input);
+    if(input.target==='10.0.0.0/8')return send(422);
+    if(input.change==='raise'){networkLimits.requests=[];networkLimits.blocked[0].blocked=false;networkLimits.raised=[{target:input.target,factor:input.factor,reason:input.reason,created_by:'ui@example.test',created_at:time,expires_at:time}];}
+    if(input.change==='remove')networkLimits.raised=[];
+    if(input.change==='unblock')networkLimits.blocked[1].blocked=false;
+   }
+   return send(200,networkLimits);
   }
   if(p===`/v1/users/${publicId}`)return send(200,{id:publicId,email:'older@example.test',display_name:null,locale:'en-US',role:null,created_at:time,updated_at:time,last_login_at:null,login_tracking_complete:true});
   if(p===`/v1/users/${publicId}/operator`)return send(200,{designation:'disabled',pending_enable:false,requested_by_me:false,requested_by_email:null,requested_reason:null,requested_at:null,can_approve:false});
@@ -1161,6 +1173,30 @@ try {
   await evaluate("[...document.querySelectorAll('#user-images-off-dialog button')].find(e=>e.textContent.trim()==='Turn off for everyone').click()");
   await wait("!document.querySelector('#user-images-off-dialog')?.open");await new Promise(r=>setTimeout(r,300));
   assert.deepEqual(exceptions,[],'A refused switch does not crash the page');userImagesStatus=200;
+ }
+ {
+  // Network limits: a visitor's note is text, raising answers the request, and a refusal keeps the form open.
+  const shows=(id,text)=>`document.querySelector('#${id}')?.innerText.includes(${JSON.stringify(text)})`;
+  const press=async(scope,text)=>{const find=`[...document.querySelectorAll('${scope} button')].find(e=>e.textContent.trim()===${JSON.stringify(text)}&&!e.disabled&&e.getClientRects().length)`;await wait(`Boolean(${find})`);await evaluate(`${find}.click()`);};
+  const type=(id,value)=>evaluate(`(()=>{const e=document.querySelector('#${id}');e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await goto('/console/admin/claim');await stepUp();await click('Network Limits');
+  await wait(shows('limit-requests','<img src=x onerror=alert(1)> 40 people'));
+  assert(await evaluate("document.querySelector('#limit-requests img')===null"),'A note is never markup');
+  assert(await evaluate(shows('blocked-networks','ES, AS64500'))&&await evaluate(shows('blocked-networks','Blocked 3 times in a row')));
+  await captureMetadata('admin-network-limits');
+  await press('#blocked-networks li:nth-child(2)','Unblock');await wait("document.querySelectorAll('#blocked-networks li:nth-child(2) button').length===1");
+  await press('#limit-requests','Raise limit');await wait("document.querySelector('#raise-limit-dialog').open");
+  assert.equal(await evaluate("document.querySelector('#raise-target').value"),'192.0.2.10');
+  await type('raise-target','10.0.0.0/8');await type('raise-reason','Office of 40');await press('#raise-limit-dialog','Raise limit');
+  await wait(shows('raise-limit-dialog','Not accepted'));
+  await type('raise-target','192.0.2.0/24');await press('#raise-limit-dialog','Raise limit');
+  await wait(shows('raised-limits','5 times the limit'));assert(!await evaluate("document.querySelector('#raise-limit-dialog').open"));
+  await wait(shows('limit-requests','Nobody is asking'));
+  await press('#raised-limits','End now');await wait(shows('raised-limits','Every network has the normal limit'));
+  const raise={change:'raise',factor:5,days:30,reason:'Office of 40'};
+  assert.deepEqual(networkChanges,[{change:'unblock',network:'2001:db8:1::/48',action:'signup'},{...raise,target:'10.0.0.0/8'},{...raise,target:'192.0.2.0/24'},{change:'remove',target:'192.0.2.0/24'}]);
+  networkLimitsStatus=403;await click('Refresh');await wait("document.body.innerText.includes('Elevation Required')");
+  assert.deepEqual(exceptions,[],'A refused operator does not crash the page');networkLimitsStatus=200;
  }
  {
   // Removing one picture asks for a reason first, names the version shown, and can be lifted in two steps.

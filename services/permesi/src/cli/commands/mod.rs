@@ -281,6 +281,19 @@ pub(crate) fn with_operations_args(mut command: clap::Command) -> clap::Command 
                 .help("Header a trusted proxy sets to the client's two-character country code"),
         )
         .arg(
+            clap::Arg::new("auth-client-asn-header")
+                .long("auth-client-asn-header")
+                .env("PERMESI_ASN_HEADER")
+                .value_parser(|value: &str| {
+                    value
+                        .trim()
+                        .parse::<axum::http::HeaderName>()
+                        .map(|name| name.to_string())
+                        .map_err(|_| "not a valid HTTP header name")
+                })
+                .help("Header a trusted proxy sets to the AS number of the client's provider; unset, it is not used"),
+        )
+        .arg(
             clap::Arg::new("auth-trust-unix-proxy")
                 .long("auth-trust-unix-proxy")
                 .env("PERMESI_AUTH_TRUST_UNIX_PROXY")

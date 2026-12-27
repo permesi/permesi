@@ -361,7 +361,9 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
             AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.sign_in_activity')
                 AND attname='country' AND NOT attisdropped)
             AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.auth_rate_limits')
-                AND attname='blocked_until' AND NOT attisdropped)",
+                AND attname='blocked_until' AND NOT attisdropped)
+            AND COALESCE(has_table_privilege(to_regclass('public.network_limits'),'SELECT'),false)
+            AND COALESCE(has_table_privilege(to_regclass('public.network_blocks'),'INSERT'),false)",
     )
     .fetch_one(pool)
     .await?;
@@ -459,7 +461,10 @@ fn build_router(state: &AppState, http: service_utils::http_limits::HttpLimits) 
                 && !request.uri.path().starts_with("/authorize")
         }))
         // Tells the console how long to wait after a refusal.
-        .expose_headers([axum::http::header::RETRY_AFTER])
+        .expose_headers([
+            axum::http::header::RETRY_AFTER,
+            auth::network_limits::RAISABLE,
+        ])
         .allow_credentials(true)
         .max_age(Duration::from_hours(24));
 

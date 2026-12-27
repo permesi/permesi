@@ -82,6 +82,7 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
             auth::admin_user_images::get_user_images,
             auth::admin_user_images::set_user_images
         ))
+        .merge(network_limit_routes())
         .routes(routes!(
             auth::admin_avatar_moderation::get_avatar_moderation,
             auth::admin_avatar_moderation::moderate_avatar
@@ -160,6 +161,17 @@ fn openapi_tags() -> Vec<Tag> {
         Tag::new("oauth-clients"),
         Tag::new("oauth-scopes"),
     ]
+}
+
+/// Requests for a higher network limit, and the operators' answers to them.
+fn network_limit_routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(
+            auth::admin_network_limits::get_network_limits,
+            auth::admin_network_limits::change_network_limits
+        ))
+        .routes(routes!(auth::network_limits::request_higher_limit))
+        .layer(DefaultBodyLimit::max(auth::network_limits::MAX_BODY_BYTES))
 }
 
 /// Registers self-service and public unauthenticated identity/avatar endpoints.

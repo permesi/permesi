@@ -3,6 +3,7 @@
 mod activity;
 mod admin_avatar_moderation;
 mod admin_elevation;
+mod admin_network_limits;
 mod admin_user_images;
 mod admin_username;
 mod mfa_lifecycle;
@@ -506,11 +507,19 @@ async fn network_blocks_grow_until_a_quiet_day() -> Result<()> {
     later("24 hours").await?;
     assert!(blocked(&own, ip, login).await? <= 600);
 
-    // Twice in a row, without growing: other actions, clients without an address, accounts,
+    // Twice in a row, without growing: what ends with a live code or link, OAuth, clients without an address, accounts,
     // and a server whose longest block is the window.
     for _ in 0..2 {
         later("5 hours").await?;
-        for action in [RateLimitAction::TokenExchange, RateLimitAction::Authorize] {
+        for action in [
+            RateLimitAction::TokenExchange,
+            RateLimitAction::Authorize,
+            RateLimitAction::MfaVerification,
+            RateLimitAction::MfaRecovery,
+            RateLimitAction::VerifyEmail,
+            RateLimitAction::PasswordResetStart,
+            RateLimitAction::PasswordResetFinish,
+        ] {
             assert!(blocked(&own, ip, action).await? <= 600);
         }
         assert!(blocked(&own, None, login).await? <= 600);

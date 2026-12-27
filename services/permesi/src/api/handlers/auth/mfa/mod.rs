@@ -619,9 +619,8 @@ pub async fn mfa_recovery(
     let client = Client::of(&headers);
     if let Some(refused) = auth_state
         .rate_limiter()
-        .check_ip(client.ip(), RateLimitAction::MfaRecovery)
+        .check_client(&client, RateLimitAction::MfaRecovery)
         .await
-        .refusal()
     {
         return refused.into_response();
     }

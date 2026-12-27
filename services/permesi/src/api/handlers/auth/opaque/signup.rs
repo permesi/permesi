@@ -22,9 +22,7 @@ use crate::api::handlers::{
             OpaqueSignupFinishRequest, OpaqueSignupFinishResponse, OpaqueSignupStartRequest,
             OpaqueSignupStartResponse,
         },
-        utils::{
-            Client, decode_base64_field, extract_client_ip, mailbox, normalize_email, valid_email,
-        },
+        utils::{Client, decode_base64_field, mailbox, normalize_email, valid_email},
         zero_token::{require_zero_token, zero_token_error_response},
     },
 };
@@ -86,9 +84,8 @@ pub async fn opaque_signup_start(
     let client = Client::of(&headers);
     if let Some(refused) = auth_state
         .rate_limiter()
-        .check_ip(client.ip(), RateLimitAction::Signup)
+        .check_client(&client, RateLimitAction::Signup)
         .await
-        .refusal()
     {
         return refused.into_response();
     }
@@ -201,12 +198,11 @@ pub async fn opaque_signup_finish(
     }
 
     // Rate-limit before zero-token verification to keep abuse cheap to reject.
-    let client_ip = extract_client_ip(&headers);
+    let client = Client::of(&headers);
     if let Some(refused) = auth_state
         .rate_limiter()
-        .check_ip(client_ip.as_deref(), RateLimitAction::Signup)
+        .check_client(&client, RateLimitAction::Signup)
         .await
-        .refusal()
     {
         return refused.into_response();
     }
@@ -232,7 +228,7 @@ pub async fn opaque_signup_finish(
     if let Some(refused) = auth_state
         .rate_limiter()
         .admit_signup_mail(
-            client_ip.as_deref(),
+            client.ip(),
             &mailbox(&email),
             auth_state.config().registration().mail_quota,
         )

@@ -231,3 +231,33 @@ async fn a_known_browser_signs_in_while_its_network_is_blocked() -> Result<()> {
     }
     Ok(())
 }
+
+/// The shared total is charged by strangers and owner alike, so its end is not disclosed.
+#[tokio::test]
+async fn a_used_up_total_does_not_say_when_somebody_tried() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let limiter = RateLimiter::postgres(
+        db.pool.clone(),
+        RateLimitConfig::new(600, 9, 1),
+        super::super::super::rate_limit::SubjectKey::derive(&[3u8; 32])?,
+    );
+    let guess = async |share: &str| {
+        let budget = super::super::super::known_browser::Budget {
+            share: share.to_owned(),
+            total: "alice@example.com".to_owned(),
+            browser: false,
+        };
+        limiter.admit_password_guess(vec![budget]).await
+    };
+    assert!(guess("first").await.is_ok());
+    sqlx::query("UPDATE auth_rate_limits SET expires_at=expires_at-interval '500 seconds'")
+        .execute(&db.pool)
+        .await?;
+    let Err(refused) = guess("second").await else {
+        anyhow::bail!("the total was not enforced");
+    };
+    let response = axum::response::IntoResponse::into_response(refused);
+    let wait = response.headers().get("retry-after");
+    assert_eq!(wait.and_then(|value| value.to_str().ok()), Some("600"));
+    Ok(())
+}

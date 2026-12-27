@@ -290,6 +290,7 @@ fn MobileMenuLinks(set_menu_open: WriteSignal<bool>) -> impl IntoView {
                     <MobileSectionLink href=paths::ADMIN icon=IconName::AdminPanel label="Admin Overview" set_menu_open=set_menu_open />
                     <MobileSectionLink href=paths::ADMIN_ORGS icon=IconName::Organizations label="Global Organizations" set_menu_open=set_menu_open />
                     <MobileSectionLink href=paths::USERS icon=IconName::Users label="Global Users" set_menu_open=set_menu_open />
+                    <MobileSectionLink href=paths::ADMIN_NETWORK_LIMITS icon=IconName::Waiting label="Network Limits" set_menu_open=set_menu_open />
                 </div>
             </Show>
         </div>

@@ -18,10 +18,18 @@ pub enum AppError {
         code: Option<String>,
         message: String,
     },
-    /// The server refuses attempts for this many seconds more.
-    Throttled(u32),
+    /// The server refuses attempts for a while.
+    Throttled(Wait),
     Parse(String),
     Serialization(String),
+}
+
+/// How long the server refuses attempts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wait {
+    pub seconds: u32,
+    /// The caller's whole network is over its limit, which an operator can raise.
+    pub raisable: bool,
 }
 
 impl fmt::Display for AppError {
@@ -42,7 +50,7 @@ impl fmt::Display for AppError {
             } => {
                 write!(formatter, "Request failed ({status}): {message}")
             }
-            AppError::Throttled(seconds) => write!(
+            AppError::Throttled(Wait { seconds, .. }) => write!(
                 formatter,
                 "Too many attempts. Try again in {}.",
                 countdown(f64::from(*seconds))
@@ -56,11 +64,11 @@ impl fmt::Display for AppError {
 }
 
 impl AppError {
-    /// Seconds the server asked to wait. Forms keep their buttons disabled meanwhile.
+    /// What the server asked to wait. Forms keep their buttons disabled meanwhile.
     #[must_use]
-    pub fn wait(&self) -> Option<u32> {
+    pub fn wait(&self) -> Option<Wait> {
         match self {
-            Self::Throttled(seconds) => Some(*seconds),
+            Self::Throttled(wait) => Some(*wait),
             _ => None,
         }
     }
@@ -190,8 +198,12 @@ mod tests {
         ] {
             assert_eq!(super::countdown(f64::from(seconds)), expected);
         }
-        let error = AppError::Throttled(1781);
-        assert_eq!(error.wait(), Some(1781));
+        let wait = super::Wait {
+            seconds: 1781,
+            raisable: true,
+        };
+        let error = AppError::Throttled(wait);
+        assert_eq!(error.wait(), Some(wait));
         for message in [error.signup_message(), error.friendly_message("fallback")] {
             assert_eq!(message, "Too many attempts. Try again in 29:41.");
         }

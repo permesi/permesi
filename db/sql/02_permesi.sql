@@ -1342,6 +1342,62 @@ ALTER TABLE auth_rate_limits ADD CONSTRAINT auth_rate_limits_action_check CHECK 
     'signup', 'login','reauthenticate','passkey_login','webauthn_enrollment','mfa_verification', 'verify_email', 'resend_verification', 'mfa_recovery', 'authorize', 'token_exchange','token_revocation','userinfo','jwks_refresh', 'client_credentials_management','client_credentials_revocation','avatar_upload'
 ));
 
+-- Networks that went over a limit, readable so that an operator can help the people behind them.
+-- An IPv4 address, or the IPv6 /64 or /48 that was counted. Cleanup removes a row 30 days after
+-- its last block, and the oldest ones beyond 100,000.
+CREATE TABLE IF NOT EXISTS network_blocks (
+    network INET NOT NULL CHECK (network = network(network)),
+    action TEXT NOT NULL CHECK (action IN ('signup','login','passkey_login','resend_verification','password_reset_request')),
+    country TEXT CHECK (country ~ '^[A-Z0-9]{2}$'),
+    asn BIGINT CHECK (asn BETWEEN 1 AND 4294967295),
+    times SMALLINT NOT NULL CHECK (times > 0),
+    blocked_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    blocked_until TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (network, action)
+);
+CREATE INDEX IF NOT EXISTS network_blocks_blocked_at_idx ON network_blocks (blocked_at);
+
+-- What people behind a blocked network asked for. One per network until cleanup removes it after
+-- 30 days, closed or not, so asking again and again changes nothing.
+CREATE TABLE IF NOT EXISTS network_limit_requests (
+    network INET PRIMARY KEY CHECK (network = network(network)),
+    country TEXT CHECK (country ~ '^[A-Z0-9]{2}$'),
+    asn BIGINT CHECK (asn BETWEEN 1 AND 4294967295),
+    note TEXT CHECK (char_length(note) BETWEEN 1 AND 200),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    closed_at TIMESTAMPTZ
+);
+
+-- Limits an operator raised, for a network or for a whole provider by its AS number. Always a
+-- multiple of the normal limit and always with an end: raised never means unlimited.
+CREATE TABLE IF NOT EXISTS network_limits (
+    id UUID PRIMARY KEY DEFAULT uuidv4(),
+    network INET UNIQUE CHECK (network = network(network)
+        AND masklen(network) >= CASE family(network) WHEN 4 THEN 16 ELSE 32 END),
+    asn BIGINT UNIQUE CHECK (asn BETWEEN 1 AND 4294967295),
+    factor SMALLINT NOT NULL CHECK (factor BETWEEN 2 AND 10),
+    reason TEXT NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 200),
+    created_by UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at <= created_at + INTERVAL '366 days'),
+    CHECK (num_nonnulls(network, asn) = 1)
+);
+
+-- Append-only history of what operators did here. Cleanup clears the network 30 days after the
+-- event, or after the raised limit was due to end; the rest stays.
+CREATE TABLE IF NOT EXISTS network_limit_events (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    actor_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    change TEXT NOT NULL CHECK (change IN ('raise','remove','unblock','dismiss')),
+    network INET,
+    asn BIGINT,
+    action TEXT,
+    factor SMALLINT,
+    reason TEXT,
+    ends_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
 CREATE TABLE IF NOT EXISTS admin_attempts (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -1374,6 +1430,13 @@ BEGIN
     DELETE FROM admin_attempts WHERE created_at < NOW() - INTERVAL '24 hours';
     DELETE FROM auth_rate_limits WHERE expires_at < NOW()
         AND (blocked_until IS NULL OR blocked_until < NOW() - INTERVAL '1 day');
+    -- Readable addresses are kept for 30 days, except a raised limit, which has its own end.
+    DELETE FROM network_blocks WHERE GREATEST(blocked_at, blocked_until) < NOW() - INTERVAL '30 days'
+        OR blocked_at < (SELECT blocked_at FROM network_blocks ORDER BY blocked_at DESC OFFSET 100000 LIMIT 1);
+    DELETE FROM network_limit_requests WHERE created_at < NOW() - INTERVAL '30 days';
+    DELETE FROM network_limits WHERE expires_at < NOW();
+    UPDATE network_limit_events SET network = NULL
+        WHERE network IS NOT NULL AND GREATEST(created_at, ends_at) < NOW() - INTERVAL '30 days';
     DELETE FROM oauth_refresh_families WHERE expires_at < NOW() - INTERVAL '7 days';
     DELETE FROM oauth_token_issuances WHERE access_expires_at < NOW() - INTERVAL '7 days'
         AND (id_expires_at IS NULL OR id_expires_at < NOW() - INTERVAL '7 days');
@@ -2027,13 +2090,16 @@ BEGIN
             oauth_client_secrets,oauth_token_issuances,oauth_refresh_families,oauth_refresh_tokens,
             opaque_exchanges,webauthn_exchanges,admin_attempts,totp_audit_log,
             security_key_audit_log,passkey_audit_log,user_image_switch_events,
-            avatar_moderation_events,username_withdrawal_events,sign_in_activity TO permesi_runtime;
+            avatar_moderation_events,username_withdrawal_events,sign_in_activity,
+            network_blocks,network_limit_requests,network_limits,network_limit_events TO permesi_runtime;
         GRANT DELETE ON TABLE users,user_sessions,platform_operator_enable_requests,
             oauth_client_redirect_uris,oauth_client_scopes,
             oauth_scopes,auth_rate_limits,opaque_exchanges,webauthn_exchanges,
             user_mfa_bootstrap_sessions,user_mfa_challenge_sessions,totp_credentials,security_keys,passkeys,
-            username_reservations,user_avatars,avatar_storage_deletions
+            username_reservations,user_avatars,avatar_storage_deletions,network_limits
             TO permesi_runtime;
+        GRANT UPDATE (country,asn,times,blocked_at,blocked_until) ON TABLE network_blocks TO permesi_runtime;
+        GRANT UPDATE (closed_at) ON TABLE network_limit_requests TO permesi_runtime;
         GRANT UPDATE (expires_at,revoked_at) ON TABLE oauth_client_secrets TO permesi_runtime;
         GRANT UPDATE (is_failure) ON TABLE admin_attempts TO permesi_runtime;
         -- SELECT FOR SHARE needs an UPDATE privilege; identities/history remain immutable.

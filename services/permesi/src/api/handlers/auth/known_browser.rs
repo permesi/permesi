@@ -28,7 +28,7 @@
 //! address keep signing in while somebody there runs a script.
 
 use super::{
-    rate_limit::{RateLimitAction, RateLimitDecision, Refusal, client_subject},
+    rate_limit::{RateLimitAction, Refusal, client_subject},
     state::AuthState,
     utils::Client,
 };
@@ -56,7 +56,7 @@ pub(crate) struct Budget {
     /// Everybody who has to share a total with this client.
     pub(super) total: String,
     /// Belongs to a recognized browser rather than to its network.
-    browser: bool,
+    pub(super) browser: bool,
 }
 
 /// What a password attempt got from its network's limit.
@@ -74,18 +74,16 @@ pub(crate) async fn enter(
     email: &str,
     client: &Client,
 ) -> Result<Entry, Refusal> {
-    let decision = auth
+    match auth
         .rate_limiter()
-        .check_ip(client.ip(), RateLimitAction::Login)
-        .await;
-    match (decision, decision.refusal()) {
-        (_, None) => Ok(Entry::Open),
-        (RateLimitDecision::Limited(_), Some(refused))
-            if genuine(auth, email, client).is_some() =>
-        {
+        .check_client(client, RateLimitAction::Login)
+        .await
+    {
+        None => Ok(Entry::Open),
+        Some(refused) if refused.is_limit() && genuine(auth, email, client).is_some() => {
             Ok(Entry::Recognized(refused))
         }
-        (_, Some(refused)) => Err(refused),
+        Some(refused) => Err(refused),
     }
 }
 

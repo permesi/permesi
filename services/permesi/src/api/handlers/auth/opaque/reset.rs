@@ -77,9 +77,8 @@ async fn admit_caller(
 ) -> axum::response::Result<()> {
     if let Some(refused) = auth
         .rate_limiter()
-        .check_ip(extract_client_ip(headers).as_deref(), action)
+        .check_client(&Client::of(headers), action)
         .await
-        .refusal()
     {
         return Err(refused.into());
     }

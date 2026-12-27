@@ -20,7 +20,7 @@
 //! one. Signed-in browsers get the not-found page and no action.
 
 use crate::{
-    app_lib::AppError,
+    app_lib::{AppError, errors::Wait},
     components::{Alert, AlertKind, Button, Spinner, WaitNotice},
     features::auth::{
         client,
@@ -44,8 +44,10 @@ enum VerifyStatus {
     /// The fragment could not be removed from the URL, so the token was dropped.
     FragmentNotCleared,
     Pending,
-    /// The server refused to look at the token for this many seconds; it is still held.
-    Waiting(u32),
+    /// The server refused to look at the token for a while; it is still held.
+    Waiting(Wait),
+    /// The server refused for now without saying how long; the token is still held.
+    Busy,
     Success,
     Error(String),
 }
@@ -54,7 +56,7 @@ impl VerifyStatus {
     /// Whether the press that submits the link token is on offer or in flight.
     fn offers_verification(&self) -> bool {
         match self {
-            Self::Ready | Self::Pending | Self::Waiting(_) => true,
+            Self::Ready | Self::Pending | Self::Waiting(_) | Self::Busy => true,
             Self::MissingToken | Self::FragmentNotCleared | Self::Success | Self::Error(_) => false,
         }
     }
@@ -63,7 +65,7 @@ impl VerifyStatus {
     fn needs_new_link(&self) -> bool {
         match self {
             Self::MissingToken | Self::FragmentNotCleared | Self::Error(_) => true,
-            Self::Ready | Self::Pending | Self::Waiting(_) | Self::Success => false,
+            Self::Ready | Self::Pending | Self::Waiting(_) | Self::Busy | Self::Success => false,
         }
     }
 }
@@ -73,7 +75,7 @@ impl VerifyStatus {
 enum ResendStatus {
     Idle,
     Pending,
-    Waiting(u32),
+    Waiting(Wait),
     Success,
     Error(String),
 }
@@ -107,8 +109,12 @@ pub fn VerifyEmailPage() -> impl IntoView {
             if status.get_untracked() == VerifyStatus::Success {
                 return;
             }
-            if let Err(Some(seconds)) = result.as_ref().map_err(AppError::wait) {
-                set_status.set(VerifyStatus::Waiting(seconds));
+            if let Err(Some(wait)) = result.as_ref().map_err(AppError::wait) {
+                set_status.set(VerifyStatus::Waiting(wait));
+                return;
+            }
+            if let Err(AppError::Http { status: 429, .. }) = &result {
+                set_status.set(VerifyStatus::Busy);
                 return;
             }
             link_token.set_value(None);
@@ -119,10 +125,13 @@ pub fn VerifyEmailPage() -> impl IntoView {
         }
     });
 
-    // Only a press on a ready page submits, and any answer but "wait" drops the token: a second
+    // Only a press on a ready page submits, and any answer but "later" drops the token: a second
     // press, a re-render or a reload has nothing left to send.
     let on_verify = Callback::new(move |_: MouseEvent| {
-        if status.get_untracked() != VerifyStatus::Ready {
+        if !matches!(
+            status.get_untracked(),
+            VerifyStatus::Ready | VerifyStatus::Busy
+        ) {
             return;
         }
         let Some(token) = link_token.get_value() else {
@@ -199,9 +208,18 @@ fn VerificationResult(
     view! {
                             {move || match status.get() {
                                 VerifyStatus::Ready | VerifyStatus::Pending => ().into_any(),
-                                VerifyStatus::Waiting(seconds) => view! {
+                                VerifyStatus::Waiting(wait) => view! {
                                     <div class="mt-4">
-                                        <WaitNotice seconds on_end=move |()| set_status.set(VerifyStatus::Ready) />
+                                        <WaitNotice wait on_end=move |()| set_status.set(VerifyStatus::Ready) />
+                                    </div>
+                                }
+                                .into_any(),
+                                VerifyStatus::Busy => view! {
+                                    <div class="mt-4">
+                                        <Alert
+                                            kind=AlertKind::Error
+                                            message="Too many attempts right now. Your link still works: try again in a few minutes.".to_string()
+                                        />
                                     </div>
                                 }
                                 .into_any(),
@@ -274,7 +292,7 @@ fn ResendVerification() -> impl IntoView {
             match result {
                 Ok(()) => set_resend_status.set(ResendStatus::Success),
                 Err(err) => set_resend_status.set(match err.wait() {
-                    Some(seconds) => ResendStatus::Waiting(seconds),
+                    Some(wait) => ResendStatus::Waiting(wait),
                     None => ResendStatus::Error(err.to_string()),
                 }),
             }
@@ -341,9 +359,9 @@ fn ResendVerification() -> impl IntoView {
                                     }}
                                     {move || match resend_status.get() {
                                         ResendStatus::Idle | ResendStatus::Pending => None,
-                                        ResendStatus::Waiting(seconds) => Some(view! {
+                                        ResendStatus::Waiting(wait) => Some(view! {
                                             <div class="mt-4">
-                                                <WaitNotice seconds on_end=move |()| set_resend_status.set(ResendStatus::Idle) />
+                                                <WaitNotice wait on_end=move |()| set_resend_status.set(ResendStatus::Idle) />
                                             </div>
                                         }.into_any()),
                                         ResendStatus::Success => Some(view! {

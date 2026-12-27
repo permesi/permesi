@@ -11,16 +11,17 @@ use crate::{
     },
     features::auth::types::{
         AdminBootstrapRequest, AdminBootstrapResponse, AdminElevateRequest, AdminElevateResponse,
-        AdminInfraResponse, AdminStatusResponse, AuthSettings, MfaRecoveryRequest,
-        MfaTotpEnrollFinishRequest, MfaTotpEnrollStartResponse, MfaTotpVerifyRequest,
-        OpaqueLoginFinishRequest, OpaqueLoginStartRequest, OpaqueLoginStartResponse,
-        OpaquePasswordFinishRequest, OpaquePasswordStartRequest, OpaquePasswordStartResponse,
-        OpaqueReauthFinishRequest, OpaqueReauthStartRequest, OpaqueSignupFinishRequest,
-        OpaqueSignupStartRequest, OpaqueSignupStartResponse, PasskeyLoginFinishRequest,
-        PasskeyLoginStartRequest, PasskeyLoginStartResponse, PasswordResetFinishRequest,
-        PasswordResetRequest, PasswordResetStartRequest, PasswordResetStartResponse,
-        RecoveryCodesResponse, ResendVerificationRequest, UserImagesSwitch, UserSession,
-        VerifyEmailRequest, WebauthnAuthenticateFinishRequest, WebauthnAuthenticateStartResponse,
+        AdminInfraResponse, AdminStatusResponse, AuthSettings, HigherLimitRequest,
+        MfaRecoveryRequest, MfaTotpEnrollFinishRequest, MfaTotpEnrollStartResponse,
+        MfaTotpVerifyRequest, NetworkLimitChange, NetworkLimits, OpaqueLoginFinishRequest,
+        OpaqueLoginStartRequest, OpaqueLoginStartResponse, OpaquePasswordFinishRequest,
+        OpaquePasswordStartRequest, OpaquePasswordStartResponse, OpaqueReauthFinishRequest,
+        OpaqueReauthStartRequest, OpaqueSignupFinishRequest, OpaqueSignupStartRequest,
+        OpaqueSignupStartResponse, PasskeyLoginFinishRequest, PasskeyLoginStartRequest,
+        PasskeyLoginStartResponse, PasswordResetFinishRequest, PasswordResetRequest,
+        PasswordResetStartRequest, PasswordResetStartResponse, RecoveryCodesResponse,
+        ResendVerificationRequest, UserImagesSwitch, UserSession, VerifyEmailRequest,
+        WebauthnAuthenticateFinishRequest, WebauthnAuthenticateStartResponse,
         WebauthnRegisterFinishRequest, WebauthnRegisterStartResponse,
     },
 };
@@ -162,6 +163,16 @@ pub async fn resend_verification(
 ) -> Result<(), AppError> {
     let headers = vec![("X-Permesi-Zero-Token".to_string(), zero_token.to_string())];
     post_json_with_headers("/v1/auth/resend-verification", request, &headers).await
+}
+
+/// Asks the operators to raise the limit of this network. The server answers the same whether or
+/// not it keeps the request.
+pub async fn request_higher_limit(note: &str, zero_token: &str) -> Result<(), AppError> {
+    let headers = vec![("X-Permesi-Zero-Token".to_string(), zero_token.to_string())];
+    let request = HigherLimitRequest {
+        note: (!note.trim().is_empty()).then(|| note.trim().to_string()),
+    };
+    post_json_with_headers("/v1/auth/network-limit-requests", &request, &headers).await
 }
 
 /// Reads the server's public sign-in features; sends no cookies.
@@ -311,6 +322,20 @@ pub async fn admin_infra() -> Result<AdminInfraResponse, AppError> {
 /// Reads the platform-wide user image switch; the server requires an elevated operator.
 pub async fn admin_user_images() -> Result<UserImagesSwitch, AppError> {
     get_json_with_credentials("/v1/auth/admin/user-images").await
+}
+
+/// Reads blocked networks, requests and raised limits; the server requires an elevated operator.
+pub async fn admin_network_limits() -> Result<NetworkLimits, AppError> {
+    get_json_with_credentials("/v1/auth/admin/network-limits").await
+}
+
+/// Makes one change to network limits and returns the new state; the server requires an elevated
+/// operator.
+pub async fn admin_change_network_limits(
+    change: &NetworkLimitChange,
+) -> Result<NetworkLimits, AppError> {
+    post_json_with_headers_with_credentials_response("/v1/auth/admin/network-limits", change, &[])
+        .await
 }
 
 /// Turns user images on or off for everyone; the server requires an elevated operator.

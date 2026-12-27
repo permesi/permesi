@@ -121,6 +121,7 @@ pub(crate) fn extract_client_ip(headers: &axum::http::HeaderMap) -> Option<Strin
 pub(crate) struct Client {
     ip: Option<String>,
     country: Option<String>,
+    asn: Option<i64>,
     known_browser: Option<secrecy::SecretString>,
 }
 
@@ -139,6 +140,20 @@ impl Client {
         self
     }
 
+    /// A client of which only the address matters.
+    pub(super) fn from_ip(ip: Option<&str>) -> Self {
+        Self {
+            ip: ip.map(str::to_owned),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_asn(mut self, asn: i64) -> Self {
+        self.asn = Some(asn);
+        self
+    }
+
     pub(crate) fn of(headers: &axum::http::HeaderMap) -> Self {
         Self {
             ip: extract_client_ip(headers),
@@ -146,6 +161,10 @@ impl Client {
                 .get(super::operations::CLIENT_COUNTRY)
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned),
+            asn: headers
+                .get(super::operations::CLIENT_ASN)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse().ok()),
             known_browser: super::known_browser::presented(headers).map(Into::into),
         }
     }
@@ -159,6 +178,11 @@ impl Client {
 
     pub(crate) fn ip(&self) -> Option<&str> {
         self.ip.as_deref()
+    }
+
+    /// The AS number of the client's provider, if the trusted proxy sent one.
+    pub(crate) fn asn(&self) -> Option<i64> {
+        self.asn
     }
 
     /// The two-character code the trusted proxy sent, if any.

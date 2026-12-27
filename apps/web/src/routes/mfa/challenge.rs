@@ -55,6 +55,12 @@ pub fn MfaChallengePage() -> impl IntoView {
         set_challenge_exhausted,
     );
     let waiting = Signal::derive(move || error.get().is_some_and(|err| err.wait().is_some()));
+    // The Enter key does not see a disabled button, and every submission costs an attempt.
+    let verify = move || {
+        if !verify_action.pending().get_untracked() && !waiting.get_untracked() {
+            verify_action.dispatch(code.get_untracked());
+        }
+    };
     view! {
         <div class="min-h-[70vh] flex items-center justify-center px-6 py-10">
             <div class="w-full max-w-md rounded-2xl border border-slate-200 bg-white/90 p-6 shadow-[0_20px_60px_-40px_rgba(15,23,42,0.35)] backdrop-blur sm:p-8">
@@ -71,8 +77,8 @@ pub fn MfaChallengePage() -> impl IntoView {
                                 class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
                                 on:input=move |ev| set_code.set(event_target_value(&ev))
                                 on:keydown=move |ev| {
-                                    if ev.key() == "Enter" && !waiting.get_untracked() {
-                                        verify_action.dispatch(code.get());
+                                    if ev.key() == "Enter" {
+                                        verify();
                                     }
                                 }
                             />
@@ -80,7 +86,7 @@ pub fn MfaChallengePage() -> impl IntoView {
 
                         <Button
                             disabled=Signal::derive(move || verify_action.pending().get() || waiting.get())
-                            on:click=move |_| { verify_action.dispatch(code.get()); }
+                            on:click=move |_| verify()
                         >
                             "Verify"
                         </Button>
@@ -88,16 +94,7 @@ pub fn MfaChallengePage() -> impl IntoView {
 
                     <Show when=move || !challenge_exhausted.get() && !show_recovery.get() && webauthn_enabled()>
                         <Show when=totp_enabled>
-                            <div class="relative my-6">
-                                <div class="absolute inset-0 flex items-center" aria-hidden="true">
-                                    <div class="w-full border-t border-slate-200"></div>
-                                </div>
-                                <div class="relative flex justify-center">
-                                    <span class="px-3 bg-white text-[11px] text-slate-400 uppercase tracking-[0.2em]">
-                                        "Or"
-                                    </span>
-                                </div>
-                            </div>
+                            {or_divider()}
                         </Show>
 
                         <SecurityKeyButton action=authenticate_key_action waiting />
@@ -132,6 +129,21 @@ pub fn MfaChallengePage() -> impl IntoView {
                         error.get().map(|err| view! { <ErrorNotice error=err on_end=move |()| set_error.set(None) /> })
                     }}
                 </div>
+            </div>
+        </div>
+    }
+}
+
+fn or_divider() -> impl IntoView {
+    view! {
+        <div class="relative my-6">
+            <div class="absolute inset-0 flex items-center" aria-hidden="true">
+                <div class="w-full border-t border-slate-200"></div>
+            </div>
+            <div class="relative flex justify-center">
+                <span class="px-3 bg-white text-[11px] text-slate-400 uppercase tracking-[0.2em]">
+                    "Or"
+                </span>
             </div>
         </div>
     }

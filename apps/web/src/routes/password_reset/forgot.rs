@@ -11,6 +11,7 @@
 
 use super::{HEADING, INPUT, LABEL, LEAD, ResetOffer, TEXT_LINK, use_reset_offer};
 use crate::{
+    app_lib::errors::Wait,
     components::{Alert, AlertKind, Button, Spinner, WaitNotice},
     features::auth::{client, opaque::normalize_email, token, types::PasswordResetRequest},
     routes::paths,
@@ -29,7 +30,7 @@ enum RequestStatus {
     Idle,
     Pending,
     /// This network asked too often, whatever the addresses were.
-    Waiting(u32),
+    Waiting(Wait),
     Sent,
     Failed(&'static str),
 }
@@ -179,8 +180,8 @@ fn RequestForm(
             {move || match status.get() {
                 RequestStatus::Idle => ().into_any(),
                 RequestStatus::Pending => view! { <Spinner /> }.into_any(),
-                RequestStatus::Waiting(seconds) => view! {
-                    <WaitNotice seconds on_end=move |()| set_status.set(RequestStatus::Idle) />
+                RequestStatus::Waiting(wait) => view! {
+                    <WaitNotice wait on_end=move |()| set_status.set(RequestStatus::Idle) />
                 }
                 .into_any(),
                 RequestStatus::Sent => view! {

@@ -43,7 +43,7 @@ const listen = async handler => {
 // What the API fixture answers and what reached it. `gate` holds the verification reply.
 const fixture = {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, onSubmission() {}};
 const resetFixture = (overrides = {}) =>
-  Object.assign(fixture, {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, onSubmission() {}}, overrides);
+  Object.assign(fixture, {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, raisable: false, requests: [], onSubmission() {}}, overrides);
 
 const web = await listen((req, res) => {
   const pathname = new URL(req.url, 'http://fixture').pathname;
@@ -58,7 +58,7 @@ const web = await listen((req, res) => {
   fs.createReadStream(file).pipe(res);
 });
 const api = await listen(async (req, res) => {
-  const cors = {'Access-Control-Allow-Origin': web.origin, 'Access-Control-Allow-Credentials': 'true', 'Access-Control-Expose-Headers': 'retry-after', Vary: 'Origin'};
+  const cors = {'Access-Control-Allow-Origin': web.origin, 'Access-Control-Allow-Credentials': 'true', 'Access-Control-Expose-Headers': 'retry-after,x-permesi-network-limited', Vary: 'Origin'};
   const pathname = new URL(req.url, 'http://fixture').pathname;
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {...cors, 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'content-type,x-permesi-zero-token'});
@@ -80,6 +80,17 @@ const api = await listen(async (req, res) => {
     await fixture.gate;
     res.writeHead(fixture.reply.status, {...cors, ...fixture.reply.headers, 'Content-Type': 'application/json'});
     return res.end(fixture.reply.body ? JSON.stringify(fixture.reply.body) : '');
+  }
+  if (req.method === 'POST' && pathname === '/v1/auth/resend-verification') {
+    res.writeHead(429, {...cors, 'Retry-After': '1781', ...(fixture.raisable && {'X-Permesi-Network-Limited': '1'})});
+    return res.end();
+  }
+  if (req.method === 'POST' && pathname === '/v1/auth/network-limit-requests') {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    fixture.requests.push([JSON.parse(body), req.headers['x-permesi-zero-token'] === admission]);
+    res.writeHead(204, cors);
+    return res.end();
   }
   res.writeHead(404, cors);
   res.end();
@@ -187,6 +198,7 @@ try {
       offOrigin: () => requests.filter(request => !owned.has(request.origin)),
       history: async () => (await call('Page.getNavigationHistory')).entries.map(entry => new URL(entry.url)),
       async pressWithPointer(button) {
+        await call('DOM.scrollIntoViewIfNeeded', {backendNodeId: button.backendNodeId});
         const {model} = await call('DOM.getBoxModel', {backendNodeId: button.backendNodeId});
         const [left, top, , , right, bottom] = model.border;
         assert(right > left && bottom > top, 'The control must have a visible box');
@@ -299,6 +311,46 @@ try {
     await page.close();
   }
 
+  // A refusal for now, with no time worth counting down, keeps the link too.
+  for (const headers of [{}, {'Retry-After': '1'}]) {
+    resetFixture({reply: {status: 429, headers, body: {error: {code: 'rate_limited', message: 'Rate limited'}}}});
+    const page = await openPage({fragment: `#token=${capability}`});
+    await page.open();
+    await page.reach('the verify-email page', heading);
+    await page.pressWithPointer((await page.buttons('Verify email'))[0]);
+    await page.reach('the refusal', `${alert}?.textContent.includes('Your link still works')`);
+    fixture.reply = {status: 204};
+    await page.pressWithPointer((await page.buttons('Verify email'))[0]);
+    await page.reach('the verified state', `${alert}?.textContent.includes('Email verified')`);
+    assert.deepEqual(fixture.submissions.map(submission => submission.capability), [true, true]);
+    await page.close();
+  }
+
+  // Asking for a higher limit is offered only when the whole network is blocked, and sends the
+  // note once.
+  for (const raisable of [false, true]) {
+    resetFixture({raisable});
+    const page = await openPage({fragment: ''});
+    await page.open();
+    await page.reach('the resend form', "document.querySelector('input[type=email]')");
+    const type = (selector, value) => page.evaluate(`(()=>{const e=document.querySelector('${selector}');e.value='${value}';e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    await type('input[type=email]', 'alice@example.com');
+    await page.pressWithPointer((await page.buttons('Resend verification'))[0]);
+    await page.reach('the countdown', "/Try again in 29:/.test(document.querySelector('.wait-notice')?.textContent)");
+    const [ask] = await page.buttons('Request a higher limit');
+    assert.equal(Boolean(ask), raisable);
+    if (raisable) {
+      await page.pressWithPointer(ask);
+      await page.reach('the note', "document.querySelector('.wait-notice textarea')");
+      await type('.wait-notice textarea', ' An office ');
+      await page.pressWithPointer((await page.buttons('Send request'))[0]);
+      await page.reach('the confirmation', "document.querySelector('.wait-notice').textContent.includes('Request sent')");
+      assert.deepEqual(fixture.requests, [[{note: 'An office'}, true]]);
+      assert.deepEqual(await page.buttons('Send request'), []);
+    }
+    await page.close();
+  }
+
   // Without a usable capability there is nothing to press and nothing is sent.
   for (const fragment of ['', '#token=', '#other=1']) {
     resetFixture();
@@ -339,7 +391,7 @@ try {
     assert.equal((await page.history()).filter(entry => entry.pathname === '/verify-email').length, 1, 'No navigation is attempted');
     await page.close();
   }
-  console.log('Verify-email browser passed: 8 cases (passive mount and single press, refusal and reload, wait and retry, 3 unusable fragments, signed-in gating, refused history rewrite).');
+  console.log('Verify-email browser passed: 12 cases (passive mount and single press, refusal and reload, wait and retry, 2 refusals for now, 2 blocked networks, 3 unusable fragments, signed-in gating, refused history rewrite).');
 } finally {
   // A DevTools close lets Chromium remove the files it keeps outside the profile; a signal
   // leaves them in the temporary directory. A browser that will not go is killed.

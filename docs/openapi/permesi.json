@@ -2174,6 +2174,166 @@
         ]
       }
     },
+    "/v1/auth/admin/network-limits": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Reads blocked networks, requests and raised limits. Requires a live operator elevation.",
+        "operationId": "get_network_limits",
+        "responses": {
+          "200": {
+            "description": "Blocked networks, requests and raised limits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkLimitsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Makes one change to network limits and returns the new state. Requires a live operator\nelevation.",
+        "operationId": "change_network_limits",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NetworkLimitChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Changed. Returns the new state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkLimitsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such block, request or raised limit. Nothing changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request, including a range that is too wide.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable. The change was not made unless only the commit's acknowledgement was lost.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/auth/admin/status": {
       "get": {
         "tags": [
@@ -3322,6 +3482,86 @@
           },
           "503": {
             "description": "Authentication storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/network-limit-requests": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Asks the operators to raise the limit of the caller's network. Requires an admission token\nlike the forms around it, and answers 204 whether or not the network is blocked or asked before.",
+        "operationId": "request_higher_limit",
+        "parameters": [
+          {
+            "name": "X-Permesi-Zero-Token",
+            "in": "header",
+            "description": "Genesis zero token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HigherLimitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Received. Kept only when the network is blocked now and has no request yet."
+          },
+          "400": {
+            "description": "Missing or invalid zero token, or malformed JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11514,6 +11754,51 @@
           }
         }
       },
+      "BlockedNetwork": {
+        "type": "object",
+        "description": "One network that went over the limit of one action.",
+        "required": [
+          "network",
+          "action",
+          "times",
+          "blocked_until",
+          "blocked"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "asn": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "AS number of the provider, when the proxy reports it."
+          },
+          "blocked": {
+            "type": "boolean"
+          },
+          "blocked_until": {
+            "type": "string"
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "network": {
+            "type": "string",
+            "description": "An IPv4 address, or an IPv6 `/64` or `/48`."
+          },
+          "times": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How often in a row, up to 5; longer blocks follow a higher number."
+          }
+        }
+      },
       "ClientResponse": {
         "type": "object",
         "required": [
@@ -11959,6 +12244,20 @@
           "previous_holder"
         ]
       },
+      "HigherLimitRequest": {
+        "type": "object",
+        "description": "Asks the operators to raise the limit of the caller's network.",
+        "properties": {
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who is behind the network, in the caller's words. Cut after 200 characters."
+          }
+        },
+        "additionalProperties": false
+      },
       "IssuedSecretResponse": {
         "type": "object",
         "description": "Sole plaintext-bearing DTO; returned once by successful create/rotate with no-store.",
@@ -12054,6 +12353,42 @@
           }
         },
         "additionalProperties": false
+      },
+      "LimitRequest": {
+        "type": "object",
+        "description": "Somebody behind a blocked network asked for a higher limit.",
+        "required": [
+          "network",
+          "created_at"
+        ],
+        "properties": {
+          "asn": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "network": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Written by an unknown visitor: show it as text and don't trust what it says."
+          }
+        }
       },
       "MePublicProfileResponse": {
         "type": "object",
@@ -12391,6 +12726,143 @@
         "properties": {
           "code": {
             "type": "string"
+          }
+        }
+      },
+      "NetworkLimitChange": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Multiplies the limit of a network or provider for some days, and unblocks it now. It\nreplaces an earlier one for the same target.",
+            "required": [
+              "target",
+              "factor",
+              "days",
+              "reason",
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "raise"
+                ]
+              },
+              "days": {
+                "type": "integer",
+                "format": "int32",
+                "maximum": 365,
+                "minimum": 1
+              },
+              "factor": {
+                "type": "integer",
+                "format": "int32",
+                "maximum": 10,
+                "minimum": 2
+              },
+              "reason": {
+                "type": "string",
+                "description": "Shown to other operators, at most 200 characters."
+              },
+              "target": {
+                "type": "string",
+                "description": "An address, a range such as `192.0.2.0/24`, or a provider such as `AS64500`."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Ends a raised limit before its date.",
+            "required": [
+              "target",
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "remove"
+                ]
+              },
+              "target": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Ends the current block of a listed network for one action.",
+            "required": [
+              "network",
+              "action",
+              "change"
+            ],
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "change": {
+                "type": "string",
+                "enum": [
+                  "unblock"
+                ]
+              },
+              "network": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Closes a request without changing a limit.",
+            "required": [
+              "network",
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "dismiss"
+                ]
+              },
+              "network": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "One change to network limits."
+      },
+      "NetworkLimitsResponse": {
+        "type": "object",
+        "description": "What operators see about network limits.",
+        "required": [
+          "blocked",
+          "requests",
+          "raised"
+        ],
+        "properties": {
+          "blocked": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlockedNetwork"
+            },
+            "description": "Networks blocked now, then those whose block ended in the last 30 days; at most 200."
+          },
+          "raised": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RaisedLimit"
+            },
+            "description": "Raised limits that have not ended, the newest 200."
+          },
+          "requests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LimitRequest"
+            },
+            "description": "Open requests, the newest 200."
           }
         }
       },
@@ -13397,6 +13869,40 @@
           }
         },
         "additionalProperties": false
+      },
+      "RaisedLimit": {
+        "type": "object",
+        "description": "A limit an operator raised.",
+        "required": [
+          "target",
+          "factor",
+          "reason",
+          "created_by",
+          "created_at",
+          "expires_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "factor": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string",
+            "description": "A network, or a provider as `AS64500`."
+          }
+        }
       },
       "RecoveryCodesResponse": {
         "type": "object",

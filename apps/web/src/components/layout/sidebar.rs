@@ -177,6 +177,11 @@ fn PlatformAdminSection() -> impl IntoView {
                     icon=IconName::Health
                     label="Sign-in Activity"
                 />
+                <SidebarLink
+                    href=paths::ADMIN_NETWORK_LIMITS
+                    icon=IconName::Waiting
+                    label="Network Limits"
+                />
             </div>
         </div>
     }

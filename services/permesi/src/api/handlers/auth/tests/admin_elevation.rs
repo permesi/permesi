@@ -49,6 +49,14 @@ impl Fixture {
     pub(super) fn replica(&self, ttl: i64) -> Result<Router> {
         replica(&self.db.pool, &self.openbao, ttl)
     }
+
+    /// As [`Self::replica`], with real limits and admission tokens a test can issue.
+    pub(super) fn limited_replica(&self, limiter: RateLimiter) -> Result<Router> {
+        let mut state = state(&self.db.pool, &self.openbao, 3600)?;
+        state.auth = auth_with(AuthConfig::new("https://permesi.dev".to_string()), limiter);
+        state.admission = test_admission_context()?.0;
+        Ok(router(state))
+    }
 }
 
 async fn stub_openbao(openbao: &MockServer, ttl: i64, delay: Duration) {
@@ -78,6 +86,36 @@ fn replica_with_deadline(
     ttl: i64,
     deadline_ms: Option<i64>,
 ) -> Result<Router> {
+    let mut state = state(pool, openbao, ttl)?;
+    if let Some(deadline_ms) = deadline_ms {
+        state.auth = auth_with(
+            AuthConfig::new("https://permesi.dev".to_string())
+                .with_opaque_exchange_timeout_ms(deadline_ms),
+            RateLimiter::noop(),
+        );
+    }
+    Ok(router(state))
+}
+
+fn auth_with(config: AuthConfig, limiter: RateLimiter) -> Arc<AuthState> {
+    Arc::new(AuthState::new(
+        config,
+        OpaqueState::from_seed(
+            [1u8; 32],
+            "auth.permesi.dev".to_string(),
+            Duration::from_secs(30),
+            10_000,
+        ),
+        Arc::new(limiter),
+        MfaConfig::new(),
+    ))
+}
+
+fn router(state: crate::api::AppState) -> Router {
+    crate::api::with_response_policy(crate::api::router().split_for_parts().0.with_state(state))
+}
+
+fn state(pool: &PgPool, openbao: &MockServer, ttl: i64) -> Result<crate::api::AppState> {
     let transport = openbao_client::OpenBaoTransport::from_target(
         crate::APP_USER_AGENT,
         openbao_client::OpenBaoTarget::Tcp {
@@ -90,23 +128,7 @@ fn replica_with_deadline(
         pool.clone(),
         transport,
     )?);
-    if let Some(deadline_ms) = deadline_ms {
-        state.auth = Arc::new(AuthState::new(
-            AuthConfig::new("https://permesi.dev".to_string())
-                .with_opaque_exchange_timeout_ms(deadline_ms),
-            OpaqueState::from_seed(
-                [1u8; 32],
-                "auth.permesi.dev".to_string(),
-                Duration::from_secs(30),
-                10_000,
-            ),
-            Arc::new(RateLimiter::noop()),
-            MfaConfig::new(),
-        ));
-    }
-    Ok(crate::api::with_response_policy(
-        crate::api::router().split_for_parts().0.with_state(state),
-    ))
+    Ok(state)
 }
 
 pub(super) async fn user(pool: &PgPool) -> Result<Uuid> {

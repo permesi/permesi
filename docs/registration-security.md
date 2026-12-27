@@ -109,8 +109,8 @@ whole account, so watch these and set alerts for them:
 Then act in this order, on every replica:
 
 1. If the addresses share a mail service, refuse it with `--signup-refused-domain`.
-2. If they come from few networks, block those at the proxy and lower
-   `--signup-mails-per-network-day`.
+2. If they come from few networks, find them under Network Limits in the console, block those at the
+   proxy and lower `--signup-mails-per-network-day`.
 3. If they come from many networks and use many domains, set `--signup-mode closed` until the wave
    ends. Existing accounts keep working, and queued confirmation mail is cancelled. Permesi never
    closes registration by itself, because an attacker could then trigger that on purpose.

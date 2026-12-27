@@ -63,9 +63,9 @@ they run into it.
 
 ### Networks that keep going over the limit
 
-A script left running would get a fresh budget in every window. For sign-up, sign-in, second
-factors, email verification and password reset, a network that goes over its limit again is
-therefore blocked for longer each time:
+A script left running would get a fresh budget in every window. For sign-up, password and passkey
+sign-in, and requests for a verification or reset mail, a network that goes over its limit again
+is therefore blocked for longer each time:
 
 | Time over the limit | Blocked, with the default window |
 | --- | --- |
@@ -78,17 +78,54 @@ therefore blocked for longer each time:
 `--auth-rate-limit-longest-block-seconds` (`PERMESI_AUTH_RATE_LIMIT_LONGEST_BLOCK_SECONDS`,
 default 14400, at most one day) caps the block; a value up to the window's length keeps every block
 as long as the window. A block covers one kind of action only, so a network blocked for sign-up can
-still sign in. Requests during a block don't extend it and write nothing. When it ends, the network
-has its whole budget again, and one day without going over starts again from the first row.
-Accounts are never blocked for longer: anyone can name an address. The OAuth endpoints keep their
-own fixed windows, because an application sends all its users' requests from one address.
+still sign in. Requests during a block don't extend it. When it ends, the network has its whole
+budget again, and one day without going over starts again from the first row. Accounts are never
+blocked for longer: anyone can name an address. Second factors, mailed links and the OAuth
+endpoints keep fixed windows. A long block could outlast a sign-in that somebody else on the
+network has half finished, and an application sends all its users' requests from one address.
 
 A refusal carries `Retry-After` with the seconds left, and the console shows them as a countdown.
-The time depends on attempts only, so it says nothing about whether an account exists. A resend or
-a reset request from a blocked network answers 429 too; the limits per mailbox stay silent.
+The time depends on attempts only, so it says nothing about whether an account exists. When the
+total of an account is used up, the answer is a whole window instead of the exact time, which
+would tell a stranger when somebody last tried. A resend or a reset request from a blocked network
+answers 429 too; the limits per mailbox stay silent.
 
 A browser that signed in to the account before (see below) can still sign in to it from a blocked
 network, within its own budget. Somebody abusing a shared address can't keep it out.
+
+Apply the SQL before starting a version with these blocks, and give all replicas the same limits.
+Until the last old replica stops, blocks it decides last one window.
+
+### Blocked networks and raised limits
+
+Operators see blocked networks under Network Limits in the console, for 30 days: the address or
+IPv6 network, the action, how often in a row, and the country and provider if the proxy reports
+them. `--auth-client-asn-header` (`PERMESI_ASN_HEADER`, unset by default) names the header in which
+a trusted proxy sends the provider's AS number, as `64500` or `AS64500`. The proxy must remove what
+the client sent under that name, as for the country.
+
+Somebody behind a blocked network can press "Request a higher limit" under the countdown and add a
+note of up to 200 characters. This changes no limit. A network has one request in 30 days, even
+after an operator dismissed it, and only a network that is blocked at that moment is accepted. The
+answer doesn't say whether it was. Notes come from unknown visitors: don't trust what they claim.
+
+An elevated operator can then:
+
+1. Unblock one action of a network. Its history of blocks starts again.
+2. Raise the limit 2, 5 or 10 times for 1 to 365 days, with a reason. The target is an address, a
+   range up to an IPv4 `/16` or IPv6 `/32`, or a provider such as `AS64500`. This also unblocks what
+   it covers and closes its requests. If several raised limits match, the highest counts.
+3. End a raised limit before its date, or dismiss a request.
+
+A raised limit multiplies the attempts per network for the actions in the table above. It never
+means unlimited, and it leaves everything else alone: password guesses on an account, mails per
+day, second factors and the OAuth endpoints. An IPv6 `/64` that is raised still shares the limit of
+its `/48`. Raise a provider with care, since it covers all its customers.
+
+Each change is recorded in `network_limit_events` with the operator. Cleanup deletes blocked
+networks and requests after 30 days, and removes the address from that history 30 days after the
+change or after the raised limit was due to end. Raised limits keep their address until they end.
+Counters still hold keyed tags only.
 
 Somebody with five or more networks can still use up the total. New browsers then have to wait
 for the window to end, but browsers that signed in before do not: each full sign-in, including

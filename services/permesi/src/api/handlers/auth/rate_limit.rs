@@ -17,8 +17,12 @@
 //! starts again from the first. Asking during a block neither extends it nor writes anything,
 //! so one impatient person can't lock out a shared office. Only networks are treated this way:
 //! anyone can name somebody else's account, and a growing block on it would keep the owner out.
+//!
+//! An operator can raise the limits of a network or a provider for a while, see `network_limits`.
+//! That multiplies the network's attempts for the same actions whose blocks grow, and nothing
+//! else: password guesses on one account, mails per day and the OAuth endpoints keep their limits.
 
-use super::{known_browser::Budget, registration::MailQuota};
+use super::{known_browser::Budget, network_limits, registration::MailQuota, utils::Client};
 use axum::{
     http::{HeaderValue, StatusCode, header::RETRY_AFTER},
     response::{IntoResponse, Response},
@@ -26,7 +30,7 @@ use axum::{
 use hmac::{Hmac, KeyInit, Mac};
 use service_utils::work_limit::{client_network, client_site};
 use sha2::Sha256;
-use sqlx::PgPool;
+use sqlx::{PgPool, types::ipnetwork::IpNetwork};
 use std::{fmt, net::IpAddr};
 use tracing::error;
 
@@ -56,25 +60,22 @@ pub enum RateLimitAction {
 
 impl RateLimitAction {
     /// Whether repeated abuse blocks the network for longer. This covers what a stranger can
-    /// automate. Applications exchanging tokens send all their users from one address, and
-    /// signed-in people prove who they are.
+    /// start as often as they like. What needs a live challenge or a mailed link is not here: a
+    /// long block caused by a neighbour could outlast it and strand somebody halfway.
+    /// Applications exchanging tokens send all their users from one address, and signed-in
+    /// people prove who they are.
     const fn grows(self) -> bool {
         matches!(
             self,
             Self::Signup
                 | Self::Login
                 | Self::PasskeyLogin
-                | Self::MfaVerification
-                | Self::MfaRecovery
-                | Self::VerifyEmail
                 | Self::ResendVerification
                 | Self::PasswordResetRequest
-                | Self::PasswordResetStart
-                | Self::PasswordResetFinish
         )
     }
 
-    const fn as_str(self) -> &'static str {
+    pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Reauthenticate => "reauthenticate",
             Self::PasskeyLogin => "passkey_login",
@@ -123,19 +124,28 @@ impl Eq for RateLimitDecision {}
 pub(crate) struct Refusal {
     status: StatusCode,
     retry_after: Option<i64>,
+    /// The whole network is over its limit, which an operator can raise.
+    raisable: bool,
 }
 
 impl Refusal {
     pub(crate) const UNAVAILABLE: Self = Self {
         status: StatusCode::SERVICE_UNAVAILABLE,
         retry_after: None,
+        raisable: false,
     };
 
     const fn limited(seconds: i64) -> Self {
         Self {
             status: StatusCode::TOO_MANY_REQUESTS,
             retry_after: Some(seconds),
+            raisable: false,
         }
+    }
+
+    /// Whether a limit refused the attempt, and not a failing dependency.
+    pub(super) const fn is_limit(self) -> bool {
+        self.retry_after.is_some()
     }
 }
 
@@ -147,11 +157,24 @@ impl IntoResponse for Refusal {
                 .headers_mut()
                 .insert(RETRY_AFTER, HeaderValue::from(seconds.max(1)));
         }
+        if self.raisable {
+            response
+                .headers_mut()
+                .insert(network_limits::RAISABLE, HeaderValue::from_static("1"));
+        }
         response
     }
 }
 
 impl RateLimitDecision {
+    /// Replaces the time left by the longest it can be.
+    const fn without_time(self, window_seconds: i64) -> Self {
+        match self {
+            Self::Limited(_) => Self::Limited(window_seconds),
+            other => other,
+        }
+    }
+
     /// Every non-allowed result denies admission; dependency failure is distinct from abuse.
     pub(crate) const fn denial_status(self) -> Option<axum::http::StatusCode> {
         match self {
@@ -284,6 +307,15 @@ impl RateLimiter {
         };
         Self { backend }
     }
+
+    const fn window_seconds(&self) -> i64 {
+        match &self.backend {
+            #[cfg(test)]
+            Backend::Noop => 1,
+            Backend::Postgres { config, .. } => config.window_seconds,
+        }
+    }
+
     #[cfg(test)]
     #[must_use]
     pub const fn noop() -> Self {
@@ -308,8 +340,28 @@ impl RateLimiter {
     /// IP limit. Deployments must still sanitize forwarding headers at the
     /// trusted reverse-proxy boundary.
     pub async fn check_ip(&self, ip: Option<&str>, action: RateLimitAction) -> RateLimitDecision {
+        self.count_client(&Client::from_ip(ip), action).await
+    }
+
+    /// As [`Self::check_ip`], for the actions a stranger can automate. A network that goes over
+    /// its limit is listed for the operators with the country and provider the proxy reported,
+    /// and the refusal says that they can raise it.
+    pub(crate) async fn check_client(
+        &self,
+        client: &Client,
+        action: RateLimitAction,
+    ) -> Option<Refusal> {
+        let mut refused = self.count_client(client, action).await.refusal()?;
+        refused.raisable = refused.is_limit() && action.grows() && client.ip().is_some();
+        Some(refused)
+    }
+
+    async fn count_client(&self, client: &Client, action: RateLimitAction) -> RateLimitDecision {
+        let ip = client.ip();
         let own = self
-            .check_network(ip, &client_subject(ip), action, |config| config.ip_attempts)
+            .check_network(client, 64, &client_subject(ip), action, |config| {
+                config.ip_attempts
+            })
             .await;
         let ipv6 = ip
             .and_then(|ip| ip.parse::<IpAddr>().ok())
@@ -318,7 +370,7 @@ impl RateLimiter {
             return own;
         }
         let site = format!("site:{}", subject(ip, client_site));
-        self.check_network(ip, &site, action, |config| {
+        self.check_network(client, 48, &site, action, |config| {
             config.ip_attempts.saturating_mul(10)
         })
         .await
@@ -328,14 +380,48 @@ impl RateLimiter {
     /// one bucket, so theirs never do.
     async fn check_network(
         &self,
-        ip: Option<&str>,
+        client: &Client,
+        ipv6_prefix: u8,
         subject: &str,
         action: RateLimitAction,
         limit: impl FnOnce(RateLimitConfig) -> i64,
     ) -> RateLimitDecision {
-        let grows = ip.is_some() && action.grows();
-        self.check_growing("ip", subject, action, limit, grows)
+        let network = client
+            .ip()
+            .filter(|_| action.grows())
+            .and_then(|ip| network_limits::counted_network(ip, ipv6_prefix));
+        self.check_growing("ip", subject, action, limit, network.map(|n| (n, client)))
             .await
+    }
+
+    /// Ends the current block of one listed network for one action, as part of the operator's
+    /// transaction, and forgets how often it was blocked before.
+    pub(super) async fn forget_blocks(
+        &self,
+        tx: &mut sqlx::PgConnection,
+        blocks: &[(IpNetwork, String)],
+    ) -> Result<(), sqlx::Error> {
+        let key = match &self.backend {
+            #[cfg(test)]
+            Backend::Noop => return Ok(()),
+            Backend::Postgres { key, .. } => key,
+        };
+        let (tags, actions): (Vec<Vec<u8>>, Vec<&str>) = blocks
+            .iter()
+            .filter_map(|(network, action)| {
+                let tag = key.tag(&listed_subject(*network))?;
+                Some((tag.to_vec(), action.as_str()))
+            })
+            .unzip();
+        sqlx::query(
+            "DELETE FROM auth_rate_limits r USING unnest($1::bytea[],$2::text[]) AS b(tag, action)
+             WHERE r.dimension='ip' AND r.subject_hash=b.tag AND r.action=b.action",
+        )
+        .bind(tags)
+        .bind(actions)
+        .execute(tx)
+        .await?;
+        Ok(())
     }
 
     /// Count a normalized account identifier attempt for an action.
@@ -364,11 +450,14 @@ impl RateLimiter {
                 })
                 .await;
             if decision == RateLimitDecision::Allowed {
+                // Others charge the total too, so when it frees up would tell a stranger when
+                // somebody last tried. The answer is a whole window instead.
                 decision = self
                     .check("account", &budget.total, RateLimitAction::Login, |config| {
                         config.account_total
                     })
-                    .await;
+                    .await
+                    .without_time(self.window_seconds());
             }
             match decision {
                 RateLimitDecision::Allowed => return Ok(budget.share),
@@ -444,7 +533,7 @@ impl RateLimiter {
         action: RateLimitAction,
         limit: impl FnOnce(RateLimitConfig) -> i64,
     ) -> RateLimitDecision {
-        self.check_growing(dimension, subject, action, limit, false)
+        self.check_growing(dimension, subject, action, limit, None)
             .await
     }
 
@@ -454,7 +543,7 @@ impl RateLimiter {
         subject: &str,
         action: RateLimitAction,
         limit: impl FnOnce(RateLimitConfig) -> i64,
-        grows: bool,
+        network: Option<(IpNetwork, &Client)>,
     ) -> RateLimitDecision {
         let (pool, config, key) = match &self.backend {
             #[cfg(test)]
@@ -467,27 +556,42 @@ impl RateLimiter {
             return RateLimitDecision::Unavailable;
         };
         let limit = limit(*config);
-        let longest = if grows { config.longest_block } else { 0 };
-        let counted: Result<Option<(i64, i64)>, _> = sqlx::query_as(COUNT_ATTEMPT)
+        let longest = if network.is_some() {
+            config.longest_block
+        } else {
+            0
+        };
+        let counted: Result<Option<(bool, i64, i16)>, _> = sqlx::query_as(COUNT_ATTEMPT)
             .bind(dimension)
             .bind(subject_hash.as_slice())
             .bind(action.as_str())
             .bind(config.window_seconds)
             .bind(limit)
             .bind(longest)
+            .bind(network.map(|(network, _)| network))
+            .bind(network.and_then(|(_, client)| client.asn()))
             .fetch_optional(pool)
             .await;
         let decision = match counted {
-            Ok(Some((attempts, _))) if attempts <= limit => Ok(RateLimitDecision::Allowed),
-            Ok(Some((_, seconds))) => Ok(RateLimitDecision::Limited(seconds)),
+            Ok(Some((true, ..))) => Ok(RateLimitDecision::Allowed),
+            Ok(Some((false, seconds, strikes))) => {
+                // Only the attempt that went over the limit comes here, so one block is one write.
+                if let Some((network, client)) = network {
+                    network_limits::record(pool, network, action, client, strikes, seconds).await;
+                }
+                Ok(RateLimitDecision::Limited(seconds))
+            }
             // The subject was already over the limit, so nothing was written.
             Ok(None) => sqlx::query_scalar(
                 "SELECT ceil(extract(epoch FROM expires_at-clock_timestamp()))::bigint
-                 FROM auth_rate_limits WHERE dimension=$1 AND subject_hash=$2 AND action=$3",
+                 FROM auth_rate_limits WHERE dimension=$1 AND subject_hash=$2 AND action=$3
+                 -- Not the window of somebody who came after the block ended.
+                 AND attempts > $4 AND expires_at > clock_timestamp()",
             )
             .bind(dimension)
             .bind(subject_hash.as_slice())
             .bind(action.as_str())
+            .bind(limit)
             .fetch_optional(pool)
             .await
             .map(|seconds| RateLimitDecision::Limited(seconds.unwrap_or(1))),
@@ -507,7 +611,16 @@ impl RateLimiter {
 /// Counts one attempt and returns the count with the seconds left. The attempt that goes over the
 /// limit decides how long the block lasts; `blocked_until` remembers it for a day. No row comes
 /// back while the subject is over the limit, and none is written then.
+///
+/// `$7` and `$8` are the network and provider an operator may have raised the limit for. It is
+/// looked up here so that every replica counts against the same number from the next attempt on.
 const COUNT_ATTEMPT: &str = r"
+    WITH allowed AS (
+        SELECT $5::bigint * COALESCE((
+            SELECT max(factor) FROM network_limits
+            WHERE expires_at > clock_timestamp() AND (network >>= $7::inet OR asn = $8::bigint)
+        ), 1) AS most
+    )
     INSERT INTO auth_rate_limits AS r (dimension, subject_hash, action, attempts, expires_at)
     VALUES ($1, $2, $3, 1, clock_timestamp() + ($4 * INTERVAL '1 second'))
     ON CONFLICT (dimension, subject_hash, action) DO UPDATE
@@ -519,7 +632,7 @@ const COUNT_ATTEMPT: &str = r"
             CASE WHEN step.blocks THEN step.until ELSE r.blocked_until END
         FROM (SELECT
             r.expires_at <= clock_timestamp() AS ended,
-            r.expires_at > clock_timestamp() AND $6 > 0 AND r.attempts = $5 AS crosses,
+            r.expires_at > clock_timestamp() AND $6 > 0 AND r.attempts = (SELECT most FROM allowed) AS crosses,
             CASE WHEN r.blocked_until > clock_timestamp() - INTERVAL '1 day'
                 THEN LEAST(r.strikes + 1, 5) ELSE 1 END AS strike
         ) counted,
@@ -529,13 +642,22 @@ const COUNT_ATTEMPT: &str = r"
             ELSE r.expires_at END AS until
         ) step
     )
-    WHERE r.expires_at <= clock_timestamp() OR r.attempts <= $5
-    RETURNING attempts, ceil(extract(epoch FROM expires_at - clock_timestamp()))::bigint
+    WHERE r.expires_at <= clock_timestamp() OR r.attempts <= (SELECT most FROM allowed)
+    RETURNING attempts <= (SELECT most FROM allowed),
+        ceil(extract(epoch FROM expires_at - clock_timestamp()))::bigint, strikes
 ";
 
 /// The name a client address is counted under, alone or as part of a longer subject.
 pub(crate) fn client_subject(ip: Option<&str>) -> String {
     subject(ip, client_network)
+}
+
+/// The name a listed network is counted under; see `RateLimiter::check_ip`.
+fn listed_subject(network: IpNetwork) -> String {
+    match network {
+        IpNetwork::V6(site) if site.prefix() == 48 => format!("site:{}", site.network()),
+        other => other.network().to_string(),
+    }
 }
 
 fn subject(ip: Option<&str>, group: fn(IpAddr) -> IpAddr) -> String {

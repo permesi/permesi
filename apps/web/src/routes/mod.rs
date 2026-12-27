@@ -4,6 +4,7 @@
 mod activity;
 mod admin;
 mod admin_claim;
+mod admin_network_limits;
 mod admin_tenants;
 mod admin_user_images;
 mod dashboard;
@@ -80,6 +81,7 @@ pub mod paths {
     pub const ADMIN_CLAIM: &str = "/console/admin/claim";
     pub const ADMIN_ORGS: &str = "/console/admin/orgs";
     pub const ADMIN_ACTIVITY: &str = "/console/admin/activity";
+    pub const ADMIN_NETWORK_LIMITS: &str = "/console/admin/network-limits";
     pub const ORGS: &str = "/console/orgs";
     pub const USERS: &str = "/console/users";
 
@@ -150,6 +152,7 @@ pub fn AppRoutes() -> impl IntoView {
                     <Route path=path!("") view=AdminPage />
                     <Route path=path!("claim") view=AdminClaimPage />
                     <Route path=path!("activity") view=activity::AdminActivityPage />
+                    <Route path=path!("network-limits") view=admin_network_limits::AdminNetworkLimitsPage />
                     <Route path=path!("orgs") view=admin_tenants::AdminTenantsPage />
                     <Route path=path!("orgs/:slug") view=admin_tenants::AdminTenantsPage />
                     <Route path=path!("orgs/:slug/projects/:project_slug") view=admin_tenants::AdminTenantsPage />
