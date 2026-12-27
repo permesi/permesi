@@ -73,6 +73,42 @@ async fn events(pool: &PgPool) -> Result<Vec<String>> {
     )
 }
 
+/// A browser shows the console the reason for a refusal only after its preflight passed.
+#[tokio::test]
+async fn a_banned_browser_gets_the_preflight_answer_but_nothing_behind_it() -> Result<()> {
+    let f = Fixture::new().await?;
+    let owner = user(&f.db.pool).await?;
+    let (router, state) = served(&f).await?;
+    sqlx::query(
+        "INSERT INTO network_bans(network,reason,created_by,expires_at)
+         VALUES('192.0.2.0/24'::inet,'Script',$1,clock_timestamp()+INTERVAL '1 day')",
+    )
+    .bind(owner)
+    .execute(&f.db.pool)
+    .await?;
+    state.network_bans().refresh(&f.db.pool).await?;
+
+    let mut preflight = Request::builder()
+        .method("OPTIONS")
+        .uri("/v1/me/avatar")
+        .header("x-real-ip", "192.0.2.7")
+        .header("origin", "https://permesi.dev")
+        .header("access-control-request-method", "DELETE")
+        .body(Body::empty())?;
+    let proxy = std::net::SocketAddr::from(([10, 0, 0, 1], 443));
+    preflight
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(proxy));
+    let answer = router.clone().oneshot(preflight).await?;
+    assert_eq!(answer.status(), StatusCode::OK);
+    let body = to_bytes(answer.into_body(), 4096).await?;
+    assert_eq!(body.len(), 0);
+
+    let refused = visit(&router, "DELETE", "/v1/me/avatar", "192.0.2.7", "1").await?;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_ban_refuses_every_route_but_the_health_checks() -> Result<()> {
     let f = Fixture::new().await?;

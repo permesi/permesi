@@ -131,7 +131,9 @@ An operator can also ban an address, a range or a provider for 1 to 365 days, wi
 as a raised limit. A block stops one kind of action for a while and comes from the counters. A ban
 comes from an operator and refuses everything with `403` and the code `network_banned`, for people
 who are signed in too, and even where a limit is raised. `/token` and `/revoke` answer
-`access_denied`. Only `/`, `/live`, `/ready` and `/health` still answer.
+`access_denied`. Only `/`, `/live`, `/ready` and `/health` still answer. `OPTIONS`
+requests, which browsers send first as a CORS preflight, still get their fixed answer. It reaches
+no route; without it the console could only show a network error instead of the reason.
 
 Each replica keeps the bans in memory and reads them again every 5 seconds, so a flood from a
 banned network costs no database work. The replica that took the change applies it at once. While
