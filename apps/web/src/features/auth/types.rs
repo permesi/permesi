@@ -241,6 +241,16 @@ pub struct NetworkLimits {
     pub blocked: Vec<BlockedNetwork>,
     pub requests: Vec<LimitRequest>,
     pub raised: Vec<RaisedLimit>,
+    pub banned: Vec<NetworkBan>,
+}
+
+/// A network or provider whose requests are all refused.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct NetworkBan {
+    pub target: String,
+    pub reason: String,
+    pub created_by: String,
+    pub expires_at: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -292,6 +302,14 @@ pub enum NetworkLimitChange {
     },
     Dismiss {
         network: String,
+    },
+    Ban {
+        target: String,
+        days: i32,
+        reason: String,
+    },
+    LiftBan {
+        target: String,
     },
 }
 

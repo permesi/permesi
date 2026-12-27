@@ -1,7 +1,8 @@
-//! Operator page for networks that went over a limit: who is blocked, who asked for more, and
-//! which limits are raised. The server decides who may use it and what a change may do; this page
+//! Operator page for networks that went over a limit: who is blocked, who asked for more,
+//! which limits are raised, and which networks are banned. The server decides who may use it and what a change may do; this page
 //! shows the state it returns and requests one change at a time.
 
+use super::admin_network_bans::{BanDialog, BannedNetworks};
 use crate::{
     app_lib::AppError,
     components::{Alert, AlertKind, DateTime, Spinner, StatusBadge, StatusTone, ui::Dialog},
@@ -17,10 +18,10 @@ use crate::{
 };
 use leptos::prelude::*;
 
-const CARD: &str = "min-w-0 space-y-4 rounded-lg border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800";
-const ROW: &str = "flex flex-wrap items-center justify-between gap-3 py-3";
-const EMPTY: &str = "text-sm text-gray-500 dark:text-gray-400";
-const DETAIL: &str = "text-sm text-gray-600 dark:text-gray-300";
+pub(super) const CARD: &str = "min-w-0 space-y-4 rounded-lg border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800";
+pub(super) const ROW: &str = "flex flex-wrap items-center justify-between gap-3 py-3";
+pub(super) const EMPTY: &str = "text-sm text-gray-500 dark:text-gray-400";
+pub(super) const DETAIL: &str = "text-sm text-gray-600 dark:text-gray-300";
 
 /// Blocked networks, requests and raised limits, for elevated operators.
 #[component]
@@ -30,11 +31,13 @@ pub(crate) fn AdminNetworkLimitsPage() -> impl IntoView {
 
 /// What every row needs to ask for a change.
 #[derive(Clone, Copy)]
-struct Controls {
-    busy: Signal<bool>,
-    change: Callback<NetworkLimitChange>,
+pub(super) struct Controls {
+    pub(super) busy: Signal<bool>,
+    pub(super) change: Callback<NetworkLimitChange>,
     /// Opens the form to raise a limit, filled in for this target.
     raise: Callback<String>,
+    /// The same for the form to ban a network.
+    ban: Callback<String>,
 }
 
 #[component]
@@ -42,6 +45,7 @@ fn NetworkLimitsPage() -> impl IntoView {
     let auth = use_auth();
     let error = RwSignal::new(String::new());
     let raise_open = RwSignal::new(false);
+    let ban_open = RwSignal::new(false);
     let target = RwSignal::new(String::new());
     // Drops the elevation the refused request was sent with, never a newer one.
     let refused = move |err: &AppError, used: Option<&AdminElevateResponse>| {
@@ -74,7 +78,10 @@ fn NetworkLimitsPage() -> impl IntoView {
     Effect::new(move |_| {
         if let Some((result, used)) = change.value().get() {
             match result {
-                Ok(_) => raise_open.set(false),
+                Ok(_) => {
+                    raise_open.set(false);
+                    ban_open.set(false);
+                }
                 Err(err) => {
                     refused(&err, used.as_ref());
                     error.set(change_failed(&err));
@@ -96,6 +103,11 @@ fn NetworkLimitsPage() -> impl IntoView {
             target.set(network);
             raise_open.set(true);
         }),
+        ban: Callback::new(move |network| {
+            error.set(String::new());
+            target.set(network);
+            ban_open.set(true);
+        }),
     };
 
     view! {
@@ -107,15 +119,16 @@ fn NetworkLimitsPage() -> impl IntoView {
                         "Networks that made too many attempts, and limits raised for the ones that need more."
                     </p>
                 </div>
-                <div class="flex gap-3">
+                <div class="flex flex-wrap gap-3">
                     <button type="button" class=SECONDARY on:click=move |_| { state.refetch(); }>"Refresh"</button>
                     <button type="button" class=SECONDARY on:click=move |_| controls.raise.run(String::new())>"Raise a limit"</button>
+                    <button type="button" class=SECONDARY on:click=move |_| controls.ban.run(String::new())>"Ban a network"</button>
                 </div>
             </div>
             <div aria-live="polite">
                 {move || {
                     let message = error.get();
-                    (!message.is_empty() && !raise_open.get())
+                    (!message.is_empty() && !raise_open.get() && !ban_open.get())
                         .then(|| view! { <Alert kind=AlertKind::Error message=message /> })
                 }}
             </div>
@@ -125,6 +138,7 @@ fn NetworkLimitsPage() -> impl IntoView {
                 None => view! { <Spinner /> }.into_any(),
             }}
             <RaiseDialog open=raise_open target error controls />
+            <BanDialog open=ban_open target error controls />
         </section>
     }
 }
@@ -133,6 +147,9 @@ fn change_failed(error: &AppError) -> String {
     match error {
         AppError::Http { status: 404, .. } => {
             "This changed in the meantime. The lists show the current state.".to_owned()
+        }
+        AppError::Http { status: 409, .. } => {
+            "Not banned: this covers your own network or the proxy in front of this service, or there are already 1000 bans.".to_owned()
         }
         AppError::Http { status: 422, .. } => {
             "Not accepted. Use an address, a range no wider than /16 (IPv6: /32), or a provider such as AS64500, and give a reason.".to_owned()
@@ -149,6 +166,7 @@ fn Lists(limits: NetworkLimits, controls: Controls) -> impl IntoView {
         blocked,
         requests,
         raised,
+        banned,
     } = limits;
     view! {
         <section id="limit-requests" class=CARD aria-labelledby="limit-requests-heading">
@@ -176,6 +194,7 @@ fn Lists(limits: NetworkLimits, controls: Controls) -> impl IntoView {
                 }.into_any()
             }}
         </section>
+        <BannedNetworks banned controls />
         <section id="raised-limits" class=CARD aria-labelledby="raised-limits-heading">
             <h2 id="raised-limits-heading" class="text-lg font-medium">"Raised limits"</h2>
             {if raised.is_empty() {
@@ -262,6 +281,8 @@ fn BlockedRow(network: BlockedNetwork, controls: Controls) -> impl IntoView {
                 })}
                 <button type="button" class=SECONDARY disabled=controls.busy
                     on:click=move |_| controls.raise.run(name.get_value())>"Raise limit"</button>
+                <button type="button" class=SECONDARY disabled=controls.busy
+                    on:click=move |_| controls.ban.run(name.get_value())>"Ban"</button>
             </div>
         </li>
     }

@@ -2287,7 +2287,17 @@
             }
           },
           "404": {
-            "description": "No such block, request or raised limit. Nothing changed.",
+            "description": "No such block, request, raised limit or ban. Nothing changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The ban would cover the operator's own network or a trusted proxy, or there are 1000 bans. Nothing changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11733,6 +11743,35 @@
           "blocked"
         ]
       },
+      "Ban": {
+        "type": "object",
+        "description": "A network or provider an operator banned.",
+        "required": [
+          "target",
+          "reason",
+          "created_by",
+          "created_at",
+          "expires_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string",
+            "description": "A network, or a provider as `AS64500`."
+          }
+        }
+      },
       "BlockedImage": {
         "type": "object",
         "description": "One image currently blocked for everyone.",
@@ -12831,6 +12870,57 @@
                 "type": "string"
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Refuses every request from a network or provider for some days, on every route but the\nhealth checks. It replaces an earlier ban of the same target. It is refused for the\noperator's own network and for a trusted proxy.",
+            "required": [
+              "target",
+              "days",
+              "reason",
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "ban"
+                ]
+              },
+              "days": {
+                "type": "integer",
+                "format": "int32",
+                "maximum": 365,
+                "minimum": 1
+              },
+              "reason": {
+                "type": "string",
+                "description": "Shown to other operators, at most 200 characters."
+              },
+              "target": {
+                "type": "string",
+                "description": "An address, a range such as `192.0.2.0/24`, or a provider such as `AS64500`."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Ends a ban before its date.",
+            "required": [
+              "target",
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "lift_ban"
+                ]
+              },
+              "target": {
+                "type": "string"
+              }
+            }
           }
         ],
         "description": "One change to network limits."
@@ -12841,9 +12931,17 @@
         "required": [
           "blocked",
           "requests",
-          "raised"
+          "raised",
+          "banned"
         ],
         "properties": {
+          "banned": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Ban"
+            },
+            "description": "Bans that have not ended, the newest 200."
+          },
           "blocked": {
             "type": "array",
             "items": {

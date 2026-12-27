@@ -39,6 +39,7 @@ pub(crate) mod admin_username;
 pub(crate) mod authority_guard;
 mod known_browser;
 pub(crate) mod mfa;
+pub(crate) mod network_bans;
 pub(crate) mod network_limits;
 pub(crate) mod opaque;
 pub(crate) mod operations;

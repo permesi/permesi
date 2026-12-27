@@ -30,7 +30,7 @@ const publicId='b5df6f55-c849-49ee-9d3f-1fc041bb1d9c';
 let failNextPublicProfileGet=false;
 const usernameChanges=[];let usernameWithdrawn=null,usernameState={username:'older-name',profile_version:3,last_withdrawal:null};
 const pictureChanges=[];let pictureStatus=200,avatarUploads='allowed',avatarRemovedAt=null,picture={avatar_version:'99999999-9999-4999-8999-999999999999',public_url:'https://avatars.example.test/a/fixture?s=512',uploads_blocked:false,blocked_images:[],last_removed_at:null,last_reason:null};
-let networkLimitsStatus=200;const networkChanges=[];const networkLimits={requests:[{network:'192.0.2.10',country:'ES',asn:64500,note:'<img src=x onerror=alert(1)> 40 people',created_at:'2026-01-01T00:00:00Z'}],blocked:[{network:'192.0.2.10',country:'ES',asn:64500,action:'login',times:3,blocked_until:'2026-01-01T00:00:00Z',blocked:true},{network:'2001:db8:1::/48',country:null,asn:null,action:'signup',times:1,blocked_until:'2026-01-01T00:00:00Z',blocked:true}],raised:[]};
+let networkLimitsStatus=200;const networkChanges=[];const networkLimits={requests:[{network:'192.0.2.10',country:'ES',asn:64500,note:'<img src=x onerror=alert(1)> 40 people',created_at:'2026-01-01T00:00:00Z'}],blocked:[{network:'192.0.2.10',country:'ES',asn:64500,action:'login',times:3,blocked_until:'2026-01-01T00:00:00Z',blocked:true},{network:'2001:db8:1::/48',country:null,asn:null,action:'signup',times:1,blocked_until:'2026-01-01T00:00:00Z',blocked:true}],raised:[],banned:[]};
 let userImagesOn=true,userImagesStatus=200;const userImageChanges=[];
 let publicProfile={
  state:'uninitialized',
@@ -148,6 +148,9 @@ const server=http.createServer(async(req,res)=>{
    if(req.method==='POST'){
     networkChanges.push(input);
     if(input.target==='10.0.0.0/8')return send(422);
+    if(input.change==='ban'&&input.target==='AS64511')return send(409);
+    if(input.change==='ban')networkLimits.banned=[{target:input.target,reason:input.reason,created_by:'ui@example.test',created_at:time,expires_at:time}];
+    if(input.change==='lift_ban')networkLimits.banned=[];
     if(input.change==='raise'){networkLimits.requests=[];networkLimits.blocked[0].blocked=false;networkLimits.raised=[{target:input.target,factor:input.factor,reason:input.reason,created_by:'ui@example.test',created_at:time,expires_at:time}];}
     if(input.change==='remove')networkLimits.raised=[];
     if(input.change==='unblock')networkLimits.blocked[1].blocked=false;
@@ -1184,7 +1187,7 @@ try {
   assert(await evaluate("document.querySelector('#limit-requests img')===null"),'A note is never markup');
   assert(await evaluate(shows('blocked-networks','ES, AS64500'))&&await evaluate(shows('blocked-networks','Blocked 3 times in a row')));
   await captureMetadata('admin-network-limits');
-  await press('#blocked-networks li:nth-child(2)','Unblock');await wait("document.querySelectorAll('#blocked-networks li:nth-child(2) button').length===1");
+  await press('#blocked-networks li:nth-child(2)','Unblock');await wait("document.querySelectorAll('#blocked-networks li:nth-child(2) button').length===2");
   await press('#limit-requests','Raise limit');await wait("document.querySelector('#raise-limit-dialog').open");
   assert.equal(await evaluate("document.querySelector('#raise-target').value"),'192.0.2.10');
   await type('raise-target','10.0.0.0/8');await type('raise-reason','Office of 40');await press('#raise-limit-dialog','Raise limit');
@@ -1195,6 +1198,17 @@ try {
   await press('#raised-limits','End now');await wait(shows('raised-limits','Every network has the normal limit'));
   const raise={change:'raise',factor:5,days:30,reason:'Office of 40'};
   assert.deepEqual(networkChanges,[{change:'unblock',network:'2001:db8:1::/48',action:'signup'},{...raise,target:'10.0.0.0/8'},{...raise,target:'192.0.2.0/24'},{change:'remove',target:'192.0.2.0/24'}]);
+  networkChanges.length=0;
+  await press('#blocked-networks li:nth-child(1)','Ban');await wait("document.querySelector('#ban-dialog').open");
+  assert.equal(await evaluate("document.querySelector('#ban-target').value"),'192.0.2.10');
+  await captureMetadata('admin-network-ban');
+  await type('ban-target','AS64511');await type('ban-reason','<b>Script</b>');await press('#ban-dialog','Ban network');
+  await wait(shows('ban-dialog','covers your own network'));
+  await type('ban-target','AS64500');await press('#ban-dialog','Ban network');
+  await wait(shows('banned-networks','<b>Script</b>'));assert(!await evaluate("document.querySelector('#ban-dialog').open"));
+  await press('#banned-networks','Lift ban');await wait(shows('banned-networks','No network is banned'));
+  const ban={change:'ban',days:7,reason:'<b>Script</b>'};
+  assert.deepEqual(networkChanges,[{...ban,target:'AS64511'},{...ban,target:'AS64500'},{change:'lift_ban',target:'AS64500'}]);
   networkLimitsStatus=403;await click('Refresh');await wait("document.body.innerText.includes('Elevation Required')");
   assert.deepEqual(exceptions,[],'A refused operator does not crash the page');networkLimitsStatus=200;
  }

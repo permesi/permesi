@@ -127,6 +127,8 @@ pub(crate) enum TokenError {
     UnsupportedTokenType,
     Unavailable,
     Limited,
+    /// Not accepted from this network, whoever the application is.
+    Denied,
 }
 
 impl TokenError {
@@ -140,6 +142,7 @@ impl TokenError {
             Self::UnsupportedGrant => "unsupported_grant_type",
             Self::UnsupportedTokenType => "unsupported_token_type",
             Self::Unavailable | Self::Limited => "temporarily_unavailable",
+            Self::Denied => "access_denied",
         }
     }
 }

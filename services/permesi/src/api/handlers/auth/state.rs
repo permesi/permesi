@@ -476,6 +476,7 @@ pub struct AuthState {
     opaque: OpaqueState,
     rate_limiter: Arc<RateLimiter>,
     mfa: MfaConfig,
+    network_bans: super::network_bans::NetworkBans,
 }
 
 impl AuthState {
@@ -490,6 +491,7 @@ impl AuthState {
             opaque,
             rate_limiter,
             mfa,
+            network_bans: super::network_bans::NetworkBans::default(),
         }
     }
 
@@ -501,6 +503,10 @@ impl AuthState {
     #[must_use]
     pub fn opaque(&self) -> &OpaqueState {
         &self.opaque
+    }
+
+    pub(crate) fn network_bans(&self) -> &super::network_bans::NetworkBans {
+        &self.network_bans
     }
 
     pub(crate) fn rate_limiter(&self) -> &RateLimiter {

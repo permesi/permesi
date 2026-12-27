@@ -192,6 +192,11 @@ pub(crate) fn limited_response() -> Response {
     failure(TokenError::Limited, false)
 }
 
+/// The client's network is banned. Says nothing about the application.
+pub(crate) fn denied_response() -> Response {
+    failure(TokenError::Denied, false)
+}
+
 /// A body the router did not accept: too many at once, or an invalid request.
 pub(crate) fn body_refused(status: StatusCode) -> Response {
     if status == StatusCode::TOO_MANY_REQUESTS {
@@ -207,6 +212,7 @@ fn failure(error: TokenError, supplied_auth: bool) -> Response {
         TokenError::InvalidClient if supplied_auth => StatusCode::UNAUTHORIZED,
         TokenError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         TokenError::Limited => StatusCode::TOO_MANY_REQUESTS,
+        TokenError::Denied => StatusCode::FORBIDDEN,
         _ => StatusCode::BAD_REQUEST,
     };
     let mut response = (

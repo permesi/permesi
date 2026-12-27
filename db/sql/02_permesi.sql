@@ -1386,12 +1386,26 @@ CREATE TABLE IF NOT EXISTS network_limits (
 -- Every sign-up and sign-in looks here for the caller's network.
 CREATE INDEX IF NOT EXISTS network_limits_network_idx ON network_limits USING gist (network inet_ops);
 
+-- Networks and providers an operator banned: every replica refuses all their requests. Always
+-- with an end. If a ban ever locks the operators out, delete its row here.
+CREATE TABLE IF NOT EXISTS network_bans (
+    id UUID PRIMARY KEY DEFAULT uuidv4(),
+    network INET UNIQUE CHECK (network = network(network)
+        AND masklen(network) >= CASE family(network) WHEN 4 THEN 16 ELSE 32 END),
+    asn BIGINT UNIQUE CHECK (asn BETWEEN 1 AND 4294967295),
+    reason TEXT NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 200),
+    created_by UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at <= created_at + INTERVAL '366 days'),
+    CHECK (num_nonnulls(network, asn) = 1)
+);
+
 -- Append-only history of what operators did here. Cleanup clears the network 30 days after the
--- event, or after the raised limit ended; the rest stays.
+-- event, or after the raised limit or ban ended; the rest stays.
 CREATE TABLE IF NOT EXISTS network_limit_events (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     actor_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
-    change TEXT NOT NULL CHECK (change IN ('raise','remove','unblock','dismiss')),
+    change TEXT NOT NULL CHECK (change IN ('raise','remove','unblock','dismiss','ban','lift_ban')),
     network INET,
     asn BIGINT,
     action TEXT,
@@ -1400,6 +1414,11 @@ CREATE TABLE IF NOT EXISTS network_limit_events (
     ends_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
+
+-- An existing table keeps the list of changes it was created with.
+ALTER TABLE network_limit_events DROP CONSTRAINT IF EXISTS network_limit_events_change_check;
+ALTER TABLE network_limit_events ADD CONSTRAINT network_limit_events_change_check
+    CHECK (change IN ('raise','remove','unblock','dismiss','ban','lift_ban'));
 
 CREATE TABLE IF NOT EXISTS admin_attempts (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
@@ -1444,12 +1463,16 @@ BEGIN
         WHERE created_at < NOW() - INTERVAL '30 days' FOR UPDATE SKIP LOCKED);
     DELETE FROM network_limits WHERE id IN (
         SELECT id FROM network_limits WHERE expires_at < NOW() FOR UPDATE SKIP LOCKED);
-    -- A raised limit may have been removed or replaced before the end it was given.
+    DELETE FROM network_bans WHERE id IN (
+        SELECT id FROM network_bans WHERE expires_at < NOW() FOR UPDATE SKIP LOCKED);
+    -- A raised limit or ban may have been ended or replaced before the end it was given.
     UPDATE network_limit_events e SET network = NULL
         WHERE network IS NOT NULL AND created_at < NOW() - INTERVAL '30 days'
         AND (COALESCE(ends_at < NOW() - INTERVAL '30 days', TRUE) OR EXISTS (
             SELECT FROM network_limit_events later
-            WHERE later.network = e.network AND later.id > e.id AND later.change IN ('raise','remove')
+            WHERE later.network = e.network AND later.id > e.id
+                AND later.change = ANY (CASE WHEN e.change IN ('ban','lift_ban')
+                    THEN ARRAY['ban','lift_ban'] ELSE ARRAY['raise','remove'] END)
                 AND later.created_at < NOW() - INTERVAL '30 days'));
     DELETE FROM oauth_refresh_families WHERE expires_at < NOW() - INTERVAL '7 days';
     DELETE FROM oauth_token_issuances WHERE access_expires_at < NOW() - INTERVAL '7 days'
@@ -2116,12 +2139,12 @@ BEGIN
             opaque_exchanges,webauthn_exchanges,admin_attempts,totp_audit_log,
             security_key_audit_log,passkey_audit_log,user_image_switch_events,
             avatar_moderation_events,username_withdrawal_events,sign_in_activity,
-            network_blocks,network_limit_requests,network_limits,network_limit_events TO permesi_runtime;
+            network_blocks,network_limit_requests,network_limits,network_bans,network_limit_events TO permesi_runtime;
         GRANT DELETE ON TABLE users,user_sessions,platform_operator_enable_requests,
             oauth_client_redirect_uris,oauth_client_scopes,
             oauth_scopes,auth_rate_limits,opaque_exchanges,webauthn_exchanges,
             user_mfa_bootstrap_sessions,user_mfa_challenge_sessions,totp_credentials,security_keys,passkeys,
-            username_reservations,user_avatars,avatar_storage_deletions,network_limits
+            username_reservations,user_avatars,avatar_storage_deletions,network_limits,network_bans
             TO permesi_runtime;
         GRANT UPDATE (country,asn,times,blocked_at,blocked_until) ON TABLE network_blocks TO permesi_runtime;
         GRANT UPDATE (closed_at) ON TABLE network_limit_requests TO permesi_runtime;

@@ -125,9 +125,41 @@ password starts with the same check as a password sign-in, so it is included. It
 day, second factors and the OAuth endpoints. An IPv6 `/64` that is raised still shares the limit of
 its `/48`. Raise a provider with care, since it covers all its customers.
 
+### Banned networks
+
+An operator can also ban an address, a range or a provider for 1 to 365 days, with the same targets
+as a raised limit. A block stops one kind of action for a while and comes from the counters. A ban
+comes from an operator and refuses everything with `403` and the code `network_banned`, for people
+who are signed in too, and even where a limit is raised. `/token` and `/revoke` answer
+`access_denied`. Only `/`, `/live`, `/ready` and `/health` still answer.
+
+Each replica keeps the bans in memory and reads them again every 5 seconds, so a flood from a
+banned network costs no database work. The replica that took the change applies it at once. While
+the database is unreachable, known bans stay in force until they end. There can be 1000 bans.
+
+A ban is refused when it covers the operator's own address or provider, or a trusted proxy. An
+operator who moves to a banned network, or a second operator there, can still be locked out. Then
+delete the row by hand; replicas notice within 5 seconds:
+
+```sql
+DELETE FROM network_bans WHERE network >>= '192.0.2.7' OR asn = 64500;
+```
+
+Keep these limits in mind:
+
+- A provider ban works only when `--auth-client-asn-header` is set. Without a trusted address, as on
+  a Unix socket whose proxy sends none, nothing is banned.
+- Genesis doesn't know the bans. It still issues admission tokens to a banned network, which Permesi
+  then refuses.
+- Replicas older than this version ignore bans.
+- The requests still reach Permesi. Against a large flood, block the network in the proxy too.
+
+### History of changes
+
 Each change is recorded in `network_limit_events` with the operator. Cleanup deletes blocked
 networks and requests after 30 days, and removes the address from that history 30 days after the
-change or after the raised limit ended. Raised limits keep their address until they end.
+change or after the raised limit or ban ended. Raised limits and bans keep their address until they
+end.
 Counters still hold keyed tags only.
 
 Somebody with five or more networks can still use up the total. New browsers then have to wait
@@ -286,6 +318,17 @@ format. Drain old starts or let clients restart outstanding ceremonies; mixed ol
 replicas cannot finish older pending formats. There is no plaintext fallback. Permanent
 passwords and WebAuthn credentials remain usable.
 
+## Sessions per account
+
+An account can be signed in with 50 browsers at once (`--max-sessions-per-account`,
+`PERMESI_MAX_SESSIONS_PER_ACCOUNT`, 1 to 1000). One more sign-in works as usual and signs out the
+browser that was unused for longest. Refusing it instead would let whoever fills up the account lock
+its owner out. The account's activity shows the ended session.
+
+A session that a request is using at that moment is skipped, and two sign-ins at the same moment can
+leave one session too many; the next sign-in removes it. After lowering the number, each account is
+trimmed at its next sign-in. Give all replicas the same number.
+
 ## Database work per authenticated request
 
 A full session is read from the database on every request, so a logout, suspension or
@@ -318,17 +361,6 @@ checkout costs one more round trip than the statements shown.
 
 The cost of that write was measured with 8 clients repeating `GET /v1/me` for 4 seconds,
 twice, against PostgreSQL in a container on the same machine with `fsync` and
-## Sessions per account
-
-An account can be signed in with 50 browsers at once (`--max-sessions-per-account`,
-`PERMESI_MAX_SESSIONS_PER_ACCOUNT`, 1 to 1000). One more sign-in works as usual and signs out the
-browser that was unused for longest. Refusing it instead would let whoever fills up the account lock
-its owner out. The account's activity shows the ended session.
-
-A session that a request is using at that moment is skipped, and two sign-ins at the same moment can
-leave one session too many; the next sign-in removes it. After lowering the number, each account is
-trimmed at its next sign-in. Give all replicas the same number.
-
 `synchronous_commit` on. This was a debug build, so compare the rows with each other
 and do not read them as capacity.
 

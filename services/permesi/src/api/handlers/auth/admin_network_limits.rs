@@ -15,8 +15,10 @@ use super::{
     admin::require_elevation,
     admin_user_images::{confirm_elevation, unavailable},
     authority_guard::{AuthorityGuard, Policy},
+    network_bans,
     network_limits::{as_number, one_line, whole_network},
     principal::require_auth,
+    utils::Client,
 };
 use axum::{
     Json,
@@ -43,6 +45,19 @@ pub struct NetworkLimitsResponse {
     pub requests: Vec<LimitRequest>,
     /// Raised limits that have not ended, the newest 200.
     pub raised: Vec<RaisedLimit>,
+    /// Bans that have not ended, the newest 200.
+    pub banned: Vec<Ban>,
+}
+
+/// A network or provider an operator banned.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Ban {
+    /// A network, or a provider as `AS64500`.
+    pub target: String,
+    pub reason: String,
+    pub created_by: String,
+    pub created_at: String,
+    pub expires_at: String,
 }
 
 /// One network that went over the limit of one action.
@@ -105,6 +120,19 @@ pub enum NetworkLimitChange {
     Unblock { network: String, action: String },
     /// Closes a request without changing a limit.
     Dismiss { network: String },
+    /// Refuses every request from a network or provider for some days, on every route but the
+    /// health checks. It replaces an earlier ban of the same target. It is refused for the
+    /// operator's own network and for a trusted proxy.
+    Ban {
+        /// An address, a range such as `192.0.2.0/24`, or a provider such as `AS64500`.
+        target: String,
+        #[schema(minimum = 1, maximum = 365)]
+        days: i32,
+        /// Shown to other operators, at most 200 characters.
+        reason: String,
+    },
+    /// Ends a ban before its date.
+    LiftBan { target: String },
 }
 
 /// Whom a raised limit is for.
@@ -183,7 +211,8 @@ pub async fn get_network_limits(headers: HeaderMap, State(pool): State<PgPool>) 
         (status = 400, description = "Malformed JSON."),
         (status = 401, description = "Missing or invalid session cookie."),
         (status = 403, description = "The session holds no current elevation."),
-        (status = 404, description = "No such block, request or raised limit. Nothing changed."),
+        (status = 404, description = "No such block, request, raised limit or ban. Nothing changed."),
+        (status = 409, description = "The ban would cover the operator's own network or a trusted proxy, or there are 1000 bans. Nothing changed."),
         (status = 413, description = "Body too large."),
         (status = 422, description = "Invalid request, including a range that is too wide."),
         (status = 503, description = "Database unavailable. The change was not made unless only the commit's acknowledgement was lost."),
@@ -207,7 +236,8 @@ pub async fn change_network_limits(
             auth.config().opaque_exchange_timeout_ms(),
         )
         .await?;
-        apply(guard.connection(), &auth, principal.user_id, request).await?;
+        let actor = (principal.user_id, &Client::of(&headers));
+        apply(guard.connection(), &auth, actor, request).await?;
         let lists = load(guard.connection())
             .await
             .map_err(|err| unavailable("read network limits", &err))?;
@@ -217,6 +247,10 @@ pub async fn change_network_limits(
             .commit()
             .await
             .map_err(|err| unavailable("commit a network limit", &err))?;
+        // The other replicas read it within seconds, and this one too if this fails.
+        if auth.network_bans().refresh(&pool).await.is_err() {
+            tracing::error!("Could not read the banned networks after a change");
+        }
         Ok::<_, StatusCode>(Json(lists))
     }
     .await
@@ -228,7 +262,19 @@ struct Event<'a> {
     change: &'static str,
     target: Target,
     action: Option<&'a str>,
-    raised: Option<(i16, i32, &'a str)>,
+    /// The factor if it is a raised limit, the days it lasts, and the reason.
+    ends: Option<(Option<i16>, i32, &'a str)>,
+}
+
+impl Event<'_> {
+    const fn of(change: &'static str, target: Target) -> Self {
+        Self {
+            change,
+            target,
+            action: None,
+            ends: None,
+        }
+    }
 }
 
 /// Validates and makes the change. Authorizes nothing: the caller confirms the elevation on this
@@ -236,7 +282,7 @@ struct Event<'a> {
 async fn apply(
     tx: &mut PgConnection,
     auth: &AuthState,
-    actor: Uuid,
+    (actor, client): (Uuid, &Client),
     request: NetworkLimitChange,
 ) -> Result<(), StatusCode> {
     let failed = |err: sqlx::Error| unavailable("change a network limit", &err);
@@ -268,13 +314,7 @@ async fn apply(
         NetworkLimitChange::Remove { target } => {
             let target = Target::parse(&target).ok_or(INVALID)?;
             let removed = remove(tx, target).await.map_err(failed)?;
-            let event = Event {
-                change: "remove",
-                target,
-                action: None,
-                raised: None,
-            };
-            finish(tx, actor, removed, &event).await
+            finish(tx, actor, removed, &Event::of("remove", target)).await
         }
         NetworkLimitChange::Unblock { network, action } => {
             let network = listed(&network).ok_or(INVALID)?;
@@ -296,7 +336,7 @@ async fn apply(
                 change: "unblock",
                 target: Target::Network(network),
                 action: Some(&action),
-                raised: None,
+                ends: None,
             };
             finish(tx, actor, unblocked, &event).await
         }
@@ -311,13 +351,20 @@ async fn apply(
             .await
             .map_err(failed)?
             .rows_affected();
-            let event = Event {
-                change: "dismiss",
-                target: Target::Network(network),
-                action: None,
-                raised: None,
-            };
+            let event = Event::of("dismiss", Target::Network(network));
             finish(tx, actor, closed, &event).await
+        }
+        NetworkLimitChange::Ban {
+            target,
+            days,
+            reason,
+        } => ban(tx, auth, (actor, client), &target, (days, &reason)).await,
+        NetworkLimitChange::LiftBan { target } => {
+            let target = Target::parse(&target).ok_or(INVALID)?;
+            let removed = network_bans::lift(tx, target.parts())
+                .await
+                .map_err(failed)?;
+            finish(tx, actor, removed, &Event::of("lift_ban", target)).await
         }
     }
 }
@@ -335,6 +382,34 @@ async fn finish(
     log(tx, actor, event)
         .await
         .map_err(|err| unavailable("record a network limit change", &err))
+}
+
+/// Bans a target for some days. The rules for what may be banned are in `network_bans::ban`.
+async fn ban(
+    tx: &mut PgConnection,
+    auth: &AuthState,
+    (actor, client): (Uuid, &Client),
+    target: &str,
+    (days, reason): (i32, &str),
+) -> Result<(), StatusCode> {
+    let target = Target::parse(target).ok_or(INVALID)?;
+    let reason = one_line(reason).ok_or(INVALID)?;
+    if !(1..=365).contains(&days) {
+        return Err(INVALID);
+    }
+    let accepted = network_bans::ban(tx, auth, (actor, client), target.parts(), (days, &reason))
+        .await
+        .map_err(|err| unavailable("ban a network", &err))?;
+    if !accepted {
+        return Err(StatusCode::CONFLICT);
+    }
+    let event = Event {
+        change: "ban",
+        target,
+        action: None,
+        ends: Some((None, days, &reason)),
+    };
+    finish(tx, actor, 1, &event).await
 }
 
 /// Stores the raised limit, ends the blocks it covers and closes the requests it answers.
@@ -394,7 +469,7 @@ async fn raise(
         change: "raise",
         target,
         action: None,
-        raised: Some(raised),
+        ends: Some((Some(factor), days, reason)),
     };
     log(tx, actor, &event).await
 }
@@ -423,17 +498,19 @@ async fn log(tx: &mut PgConnection, actor: Uuid, event: &Event<'_>) -> Result<()
     .bind(network)
     .bind(asn)
     .bind(event.action)
-    .bind(event.raised.map(|(factor, ..)| factor))
-    .bind(event.raised.map(|(.., reason)| reason))
-    .bind(event.raised.map(|(_, days, _)| days))
+    .bind(event.ends.and_then(|(factor, ..)| factor))
+    .bind(event.ends.map(|(.., reason)| reason))
+    .bind(event.ends.map(|(_, days, _)| days))
     .execute(tx)
     .await?;
     Ok(())
 }
 
+/// How dates are written in the answer.
+const TIME: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
+
 /// Reads the three lists. Authorizes nothing: the caller must confirm the elevation.
 async fn load(connection: &mut PgConnection) -> Result<NetworkLimitsResponse, sqlx::Error> {
-    const TIME: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS"Z"'"#;
     let blocked = sqlx::query_as::<
         _,
         (
@@ -501,7 +578,7 @@ async fn load(connection: &mut PgConnection) -> Result<NetworkLimitsResponse, sq
         )),
     )
     .bind(LIST_ROWS)
-    .fetch_all(connection)
+    .fetch_all(&mut *connection)
     .await?
     .into_iter()
     .map(
@@ -515,11 +592,41 @@ async fn load(connection: &mut PgConnection) -> Result<NetworkLimitsResponse, sq
         },
     )
     .collect();
+    let banned = banned(connection).await?;
     Ok(NetworkLimitsResponse {
         blocked,
         requests,
         raised,
+        banned,
     })
+}
+
+async fn banned(connection: &mut PgConnection) -> Result<Vec<Ban>, sqlx::Error> {
+    Ok(
+        sqlx::query_as::<_, (String, String, String, String, String)>(sqlx::AssertSqlSafe(
+            format!(
+                "SELECT COALESCE(abbrev(network), 'AS' || asn) AS target, reason,
+            u.email AS created_by,
+            to_char(b.created_at AT TIME ZONE 'UTC', {TIME}) AS created_at,
+            to_char(b.expires_at AT TIME ZONE 'UTC', {TIME}) AS expires_at
+         FROM network_bans b JOIN users u ON u.id = b.created_by
+         WHERE b.expires_at > clock_timestamp()
+         ORDER BY b.created_at DESC LIMIT $1"
+            ),
+        ))
+        .bind(LIST_ROWS)
+        .fetch_all(connection)
+        .await?
+        .into_iter()
+        .map(|(target, reason, created_by, created_at, expires_at)| Ban {
+            target,
+            reason,
+            created_by,
+            created_at,
+            expires_at,
+        })
+        .collect(),
+    )
 }
 
 #[cfg(test)]

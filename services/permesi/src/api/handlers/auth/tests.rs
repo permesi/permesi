@@ -7,6 +7,7 @@ mod admin_network_limits;
 mod admin_user_images;
 mod admin_username;
 mod mfa_lifecycle;
+mod network_bans;
 mod opaque_exchange;
 mod password_lifecycle;
 mod password_reset;

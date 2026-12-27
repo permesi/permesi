@@ -199,6 +199,7 @@ pub async fn new(
         service_utils::health::Observation::monitor(pool.clone(), shutdown_tx.clone(), || async {
             true
         });
+    let bans = Arc::clone(&auth_state);
     let public_identity = Arc::clone(&config.public_identity);
     let make_budget = |limits| Arc::new(service_utils::work_limit::Budget::new(limits));
     let app = build_router(
@@ -227,6 +228,7 @@ pub async fn new(
 
     // Only SMTP consumes durable claims. The listener never waits on the relay.
     let workers = CancellationToken::new();
+    auth::network_bans::start(&pool, bans, &workers).await?;
     let avatar_worker = handlers::public_profile::spawn_avatar_cleanup_worker(
         pool.clone(),
         public_identity,
@@ -364,6 +366,7 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
                 AND attname='blocked_until' AND NOT attisdropped)
             AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.user_avatars')
                 AND contype='c' AND pg_get_constraintdef(oid) LIKE '%image/webp%')
+            AND COALESCE(has_table_privilege(to_regclass('public.network_bans'),'SELECT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.network_limits'),'SELECT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.network_blocks'),'INSERT'),false)",
     )
@@ -532,7 +535,10 @@ fn serve_routes(
     let bounded = http.bound_requests(routes).layer(axum::middleware::from_fn(
         handlers::token::deadline_response,
     ));
-    let mut routes = with_response_policy(bounded);
+    let mut routes = with_response_policy(bounded).layer(axum::middleware::from_fn_with_state(
+        std::sync::Arc::clone(&state.auth),
+        auth::network_bans::refuse_banned,
+    ));
     // Error responses get the JSON envelope inside CORS, so browsers can read them.
     if let Some(cors) = cors {
         routes = routes.layer(cors);

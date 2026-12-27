@@ -57,6 +57,20 @@ impl Fixture {
         state.admission = test_admission_context()?.0;
         Ok(router(state))
     }
+
+    /// One replica behind the trusted proxy 10.0.0.0/24, which reports the provider in `cf-asn`:
+    /// its state, the router as it is served, and the routes alone for tests that set the
+    /// verified address themselves.
+    pub(super) fn served_behind_proxy(&self) -> Result<(Arc<AuthState>, Router, Router)> {
+        let proxy = "10.0.0.0/24".parse()?;
+        let config = AuthConfig::new("https://permesi.dev".to_string()).with_operations(
+            crate::api::handlers::auth::operations::OperationsConfig::behind_proxy(proxy, "cf-asn"),
+        );
+        let mut state = state(&self.db.pool, &self.openbao, 3600)?;
+        state.auth = auth_with(config, RateLimiter::noop());
+        let served = crate::api::build_router(&state, crate::api::test_http_limits()?)?;
+        Ok((Arc::clone(&state.auth), served, router(state)))
+    }
 }
 
 async fn stub_openbao(openbao: &MockServer, ttl: i64, delay: Duration) {

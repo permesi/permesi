@@ -93,6 +93,24 @@ impl OperationsConfig {
         }
     }
 
+    /// Trusts one proxy network, which reports the provider in `asn_header`.
+    #[cfg(test)]
+    pub(super) fn behind_proxy(network: IpNetwork, asn_header: &'static str) -> Self {
+        Self {
+            trusted_proxies: vec![network],
+            asn_header: Some(HeaderName::from_static(asn_header)),
+            ..Self::defaults()
+        }
+    }
+
+    /// Whether a network overlaps a trusted proxy, whose address stands for all its clients when
+    /// it sends none.
+    pub(super) fn trusts_part_of(&self, network: IpNetwork) -> bool {
+        self.trusted_proxies
+            .iter()
+            .any(|proxy| proxy.contains(network.network()) || network.contains(proxy.network()))
+    }
+
     /// Authorizes forwarding metadata only for configured transport peers, never header claims.
     fn trusts(&self, peer: Option<IpAddr>, unix: bool) -> bool {
         (unix && self.trust_unix_proxy)
