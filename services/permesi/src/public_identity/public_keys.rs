@@ -456,6 +456,16 @@ mod tests {
     }
 
     #[test]
+    fn openpgp_rsa_keys_need_2048_bits() -> Result<()> {
+        assert_eq!(accepted(sample!("pgp_rsa2048.asc"))?.algorithm, "RSA");
+        assert_eq!(
+            parse(sample!("pgp_rsa1024.asc")),
+            Err("RSA keys need at least 2048 bits.")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn only_one_openpgp_key_is_taken() -> Result<()> {
         let good = sample!("bob.asc").trim();
         let (key, _) = SignedPublicKey::from_string(good)?;
