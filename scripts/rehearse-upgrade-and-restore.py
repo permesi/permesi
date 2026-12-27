@@ -42,16 +42,48 @@ CLIENT = "00000000-0000-0000-0000-000000000000"
 ISSUER = "https://genesis.rehearsal.test"
 
 
+# Stands for an application's sign-in that came back with the backup. It belongs to no application,
+# so its references are not checked.
+REFRESH_FAMILY = """
+SET session_replication_role = replica;
+INSERT INTO oauth_refresh_families (source_code_hash, client_id, application_id, organization_id, user_id, grant_id,
+    authorization_revision, scope_ids, scope_names, issuer, audience, auth_time, issued_at, expires_at, idle_ttl_seconds)
+SELECT sha256('rehearsal'), uuidv4(), uuidv4(), uuidv4(), id, uuidv4(), uuidv4(), ARRAY[uuidv4(), uuidv4()],
+    ARRAY['offline_access', 'openid'], 'rehearsal', 'rehearsal', now(), now(), now() + INTERVAL '30 days', 86400
+FROM users LIMIT 1;
+"""
+
+
 def recipe(name):
     """Read a pinned image from the justfile."""
     return re.search(rf'^{name}\s*:=\s*"([^"]+)"', (REPO / ".justfile").read_text(), re.M)[1]
 
 
-def run(*command, **options):
-    """Run a command; its error output is shown only when it fails."""
-    done = subprocess.run(command, capture_output=True, text=True, timeout=300, check=False, **options)
+SECRETS = set()
+
+
+def secret(value):
+    """Remember a secret, so that no error message shows it."""
+    SECRETS.add(value)
+    return value
+
+
+def redact(text):
+    """Remove every remembered secret from a text."""
+    for value in SECRETS:
+        text = text.replace(value, "[secret]")
+    return text
+
+
+def run(*command, secrets_env=None, env=None, **options):
+    """Run a command. `secrets_env` reaches it, and a container, by name and never as an argument."""
+    if secrets_env:
+        env = (env or os.environ) | secrets_env
+        at = command.index("exec" if "exec" in command[:2] else "run") + 1
+        command = (*command[:at], *(part for name in secrets_env for part in ("-e", name)), *command[at:])
+    done = subprocess.run(command, capture_output=True, text=True, timeout=300, check=False, env=env, **options)
     if done.returncode:
-        raise RuntimeError(f"{' '.join(command[:4])} … failed: {(done.stderr or done.stdout).strip()[-1500:]}")
+        raise RuntimeError(redact(f"{' '.join(command[:2])} failed: {(done.stderr or done.stdout).strip()[-1500:]}"))
     return done.stdout
 
 
@@ -91,24 +123,26 @@ class Rehearsal:
     def __init__(self, work, images):
         self.work, self.images = work, images
         self.port, self.bao_port, self.mail_port = free_port(), free_port(), free_port()
-        self.admin, self.owners = secrets.token_hex(16), {s: secrets.token_hex(16) for s in ("permesi", "genesis")}
+        self.admin = secret(secrets.token_hex(16))
+        self.owners = {name: secret(secrets.token_hex(16)) for name in ("permesi", "genesis")}
         self.token = self.unseal = self.certificate_key = ""
 
-    def container(self, name, image, *options, command=()):
+    def container(self, name, image, *options, command=(), secrets_env=None):
         """Start one container of the pod, replacing an earlier one of that name."""
         run("podman", "rm", "-f", "-v", "-i", "-t", "10", f"{POD}-{name}")
-        run("podman", "run", "-d", "--pod", POD, "--name", f"{POD}-{name}", *options, image, *command)
+        run("podman", "run", "-d", "--pod", POD, "--name", f"{POD}-{name}", *options, image, *command,
+            secrets_env=secrets_env)
 
     def stop(self, *names):
         """Stop containers the way an orchestrator does."""
         for name in names:
             run("podman", "stop", "-t", "20", f"{POD}-{name}")
 
-    def psql(self, *arguments, user="postgres", database="postgres", text=None, files=None):
+    def psql(self, *arguments, user="postgres", database="postgres", text=None):
         """Run psql in the PostgreSQL container, with this SQL directory mounted by postgres()."""
         password = self.admin if user == "postgres" else self.owners[user.removeprefix("openbao_")]
-        return run("podman", "exec", "-i", "-e", f"PGPASSWORD={password}", f"{POD}-postgres", "psql", "-XqAtw",
-                   "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-U", user, "-d", database, *arguments, input=text)
+        return run("podman", "exec", "-i", f"{POD}-postgres", "psql", "-XAtw", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1",
+                   "-U", user, "-d", database, *arguments, input=text, secrets_env={"PGPASSWORD": password})
 
     def bao(self, method, path, body=None):
         """Call OpenBao as the operator."""
@@ -126,9 +160,8 @@ class Rehearsal:
 
     def postgres(self):
         """Start an empty PostgreSQL with the SQL of both versions at hand."""
-        self.container("postgres", recipe("postgres_image"), "-e", f"POSTGRES_PASSWORD={self.admin}",
-                       "-v", f"{self.work}/old/db/sql:/old:ro,z", "-v", f"{REPO}/db/sql:/new:ro,z",
-                       "-v", f"{self.work}/backup:/backup:z")
+        self.container("postgres", recipe("postgres_image"), "-v", f"{self.work}/old/db/sql:/old:ro,z", "-v", f"{REPO}/db/sql:/new:ro,z",
+                       "-v", f"{self.work}/backup:/backup:z", secrets_env={"POSTGRES_PASSWORD": self.admin})
         until(lambda: self.psql("-c", "SELECT 1"), "PostgreSQL")
 
     def openbao(self):
@@ -143,7 +176,8 @@ class Rehearsal:
         until(lambda: self.bao("GET", "sys/seal-status"), "OpenBao")
         made = self.bao("PUT", "sys/init", {"secret_shares": 1, "secret_threshold": 1})
         self.bao("PUT", "sys/unseal", {"key": made["keys_base64"][0]})
-        self.token = made["root_token"]
+        self.token = secret(made["root_token"])
+        secret(made["keys_base64"][0])
         until(lambda: self.bao("GET", "sys/leader").get("is_self"), "the OpenBao leader")
         return made["keys_base64"][0]
 
@@ -170,11 +204,12 @@ class Rehearsal:
     def service(self, name, image, port, **settings):
         """Start Permesi or Genesis with a login of its own at OpenBao."""
         role = self.bao("GET", f"auth/approle/role/{name}/role-id")["data"]["role_id"]
-        secret = self.bao("POST", f"auth/approle/role/{name}/secret-id")["data"]["secret_id"]
+        login = self.bao("POST", f"auth/approle/role/{name}/secret-id")["data"]["secret_id"]
+        secret(login)
         prefix = name.upper()
         settings = {
             "PORT": port, "DSN": f"postgres://127.0.0.1:5432/{name}?sslmode=disable",
-            "OPENBAO_URL": "http://127.0.0.1:8200", "OPENBAO_ROLE_ID": role, "OPENBAO_SECRET_ID": secret,
+            "OPENBAO_URL": "http://127.0.0.1:8200", "OPENBAO_ROLE_ID": role, "OPENBAO_SECRET_ID": login,
             "TLS_PEM_BUNDLE": "/t/bundle.pem", "ADMISSION_ISS": ISSUER, "ADMISSION_AUD": "permesi",
             "LOG_FORMAT": "json", "LOG_LEVEL": "info", **settings,
         }
@@ -205,7 +240,7 @@ class Rehearsal:
         def answers():
             state = run("podman", "inspect", "--format", "{{.State.Status}}", f"{POD}-{name}").strip()
             if state == "exited":
-                raise SystemExit(f"{name} stopped: {self.logs(name)[-2000:]}")
+                raise SystemExit(redact(f"{name} stopped: {self.logs(name)[-2000:]}"))
             host = "auth" if name == "permesi" else name
             return self.curl(f"https://{host}.permesi.localhost:8443/health", "-f")
         until(answers, f"{name} to serve")
@@ -293,9 +328,9 @@ server {{
             ("postgres", self.admin), (OWNER, self.owners["permesi"]), ("openbao_genesis", self.owners["genesis"])))
         container = f"{POD}-postgres"
         run("podman", "exec", "-i", container, "sh", "-c", "umask 077; cat >/tmp/pass", input=passfile)
-        run("podman", "exec", "-e", "PGPASSFILE=/tmp/pass", "-e", f"PERMESI_DB_OWNER_PASSWORD={self.owners['permesi']}",
-            "-e", f"GENESIS_DB_OWNER_PASSWORD={self.owners['genesis']}", container, "psql", "-Xqw", "-v",
-            "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres", "-f", "/old/00_init.sql")
+        run("podman", "exec", "-e", "PGPASSFILE=/tmp/pass", container, "psql", "-Xqw", "-v", "ON_ERROR_STOP=1",
+            "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres", "-f", "/old/00_init.sql",
+            secrets_env={f"{name.upper()}_DB_OWNER_PASSWORD": password for name, password in self.owners.items()})
         self.psql("-f", "/old/seed_test_client.sql", user="openbao_genesis", database="genesis")
 
         self.unseal = self.openbao()
@@ -309,41 +344,51 @@ server {{
 
     def upgrade(self):
         """Upgrade the database and OpenBao with what the new version ships."""
-        said = run("podman", "exec", "-e", f"PGPASSWORD={self.owners['permesi']}", f"{POD}-postgres", "psql", "-Xw",
-                   "-h", "127.0.0.1", "-U", OWNER, "-d", "permesi", "-f", "/new/upgrade_permesi.sql")
+        said = self.psql("-f", "/new/upgrade_permesi.sql", user=OWNER, database="permesi")
         assert "The Permesi database is up to date." in said, said[-500:]
         self.tofu(REPO / "openbao/contrib/opentofu")
 
     def backup(self):
         """Take the two backups that recovery needs, plus the unseal key kept elsewhere."""
-        dump = ("podman", "exec", "-e", f"PGPASSWORD={self.admin}", f"{POD}-postgres")
-        login = ("-h", "127.0.0.1", "-U", "postgres")
-        run(*dump, "pg_dumpall", *login, "--globals-only", "-f", "/backup/roles.sql")
+        self.dump("pg_dumpall", "--globals-only", "-f", "/backup/roles.sql")
         for name in ("permesi", "genesis"):
-            run(*dump, "pg_dump", *login, "--format=custom", "-f", f"/backup/{name}.dump", name)
-            run(*dump, "pg_restore", "--list", f"/backup/{name}.dump")
-        run("podman", "exec", "-e", "BAO_ADDR=http://127.0.0.1:8200", "-e", f"BAO_TOKEN={self.token}",
-            f"{POD}-openbao", "bao", "operator", "raft", "snapshot", "save", "/backup/openbao.snap")
+            self.dump("pg_dump", "--format=custom", "-f", f"/backup/{name}.dump", name)
+            self.dump("pg_restore", "--list", f"/backup/{name}.dump")
+        self.snapshot("save")
+
+    def dump(self, tool, *arguments):
+        """Run a PostgreSQL backup tool as the administrator."""
+        return run("podman", "exec", f"{POD}-postgres", tool, "-h", "127.0.0.1", "-U", "postgres", *arguments,
+                   secrets_env={"PGPASSWORD": self.admin})
+
+    def snapshot(self, *action):
+        """Save or restore the OpenBao snapshot."""
+        run("podman", "exec", "-e", "BAO_ADDR=http://127.0.0.1:8200", f"{POD}-openbao", "bao", "operator", "raft",
+            "snapshot", *action, "/backup/openbao.snap", secrets_env={"BAO_TOKEN": self.token})
 
     def restore(self):
         """Bring both back on empty servers, OpenBao first."""
         original = self.token
         self.openbao()
-        run("podman", "exec", "-e", "BAO_ADDR=http://127.0.0.1:8200", "-e", f"BAO_TOKEN={self.token}",
-            f"{POD}-openbao", "bao", "operator", "raft", "snapshot", "restore", "-force", "/backup/openbao.snap")
+        self.snapshot("restore", "-force")
         # The restored data belongs to the original seal and the original tokens.
         self.token = original
         until(lambda: self.bao("PUT", "sys/unseal", {"key": self.unseal}).get("sealed") is False, "the original unseal key")
         until(lambda: self.bao("GET", "sys/leader").get("is_self"), "the restored OpenBao leader")
 
+        # The new server has its own administrator, with another password.
+        self.admin = secret(secrets.token_hex(16))
         self.postgres()
-        roles = run("podman", "exec", f"{POD}-postgres", "cat", "/backup/roles.sql")
-        # The new server has its own administrator already.
-        self.psql(text=roles.replace("CREATE ROLE postgres;\n", ""))
+        roles = run("podman", "exec", f"{POD}-postgres", "grep", "-vE", "^(CREATE|ALTER) ROLE postgres[ ;]", "/backup/roles.sql")
+        self.psql(text=roles)
         for name in ("permesi", "genesis"):
-            run("podman", "exec", "-e", f"PGPASSWORD={self.admin}", f"{POD}-postgres", "pg_restore", "--exit-on-error",
-                "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres", "--create", f"/backup/{name}.dump")
-        self.psql("-c", "DELETE FROM user_sessions", database="permesi")
+            self.dump("pg_restore", "--exit-on-error", "-d", "postgres", "--create", f"/backup/{name}.dump")
+        self.psql(database="permesi", text=REFRESH_FAMILY)
+        live = "SELECT (SELECT count(*) FROM user_sessions), (SELECT count(*) FROM oauth_refresh_families WHERE revoked_at IS NULL)"
+        before = self.psql("-c", live, database="permesi").strip()
+        self.psql("-f", "/new/after_restore.sql", user=OWNER, database="permesi")
+        after = self.psql("-c", live, database="permesi").strip()
+        assert not before.startswith("0|") and before.endswith("|1") and after == "0|0", (before, after)
 
     def metric(self, name):
         """Read one value from the mail metrics."""

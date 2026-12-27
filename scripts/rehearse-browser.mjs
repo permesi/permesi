@@ -107,8 +107,12 @@ const steps = {
   },
   async "add-passkey"() {
     await open("/console/me/security");
-    await press("Create passkey");
-    await until(() => says("Passkey created."), "the server did not store the passkey");
+    // Clicked too early, the page asks for another click.
+    await until(async () => {
+      if (await says("Passkey created.")) return true;
+      if (!await says("Starting passkey registration...")) await press("Create passkey");
+      return false;
+    }, "the server did not store the passkey");
     const { credentials } = await send("WebAuthn.getCredentials", { authenticatorId });
     if (!credentials[0]?.isResidentCredential) throw new Error("the passkey is not discoverable");
   },

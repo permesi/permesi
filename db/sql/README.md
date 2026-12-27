@@ -11,6 +11,8 @@
   [SETUP.md](../../SETUP.md#upgrading-the-database). The first schema change after a release raises
   the revision in `02_permesi.sql` (twice), in this file and in `SCHEMA_REVISION`, lets this file
   accept the revision before it, and moves `PREVIOUS_RELEASE` in the upgrade test.
+- `after_restore.sql` — ends every sign-in that a restored backup brought back; see
+  [backup and recovery](../../docs/backup-recovery.md).
 - `bootstrap_ownership.sql` — bounded application-object ownership transfer and runtime-role checks.
 - `seed_test_client.sql` — optional test-only seed client for Genesis.
 - `instance.sql` — names of the databases and roles a run is about. `-v instance=<name>` makes

@@ -48,20 +48,23 @@ tool such as pgBackRest, which copies the whole cluster and therefore also the r
    `-force` is needed because the new server has other keys. From now on the **original** unseal keys and
    tokens count, and the ones from this initialization are worthless.
 3. Start an empty PostgreSQL of the same major version under the address OpenBao knows, and restore the
-   roles, then the databases. `CREATE ROLE postgres` fails because the new server has that role; every
-   other error counts.
+   roles, then the databases. The first command leaves out the administrator, here `postgres`: the new
+   server has that role already, and the old one's password would replace its password halfway through.
 
    ```sh
-   psql -X -d postgres -f roles.sql
+   grep -vE '^(CREATE|ALTER) ROLE postgres[ ;]' roles.sql | psql -X -v ON_ERROR_STOP=1 -d postgres
    pg_restore --exit-on-error --create -d postgres permesi.dump
    pg_restore --exit-on-error --create -d postgres genesis.dump
    ```
 
-4. End all sessions, because the backup also brings back those that were signed out since:
+4. End all sign-ins, because the backup also brings back those that were ended since. This covers
+   browser sessions and the refresh tokens of connected applications, so everybody signs in again:
 
    ```sh
-   psql -X -d permesi -c 'DELETE FROM user_sessions'
+   psql -X -U openbao_permesi -d permesi -f db/sql/after_restore.sql
    ```
+
+   Access tokens that applications already hold stay valid until they expire, 5 minutes by default.
 
 5. Bring the mail relay up before Permesi. After a failed delivery Permesi waits up to a minute.
 6. Start Genesis, Permesi and the web application. Sign in with a password and with a passkey, and
@@ -70,8 +73,8 @@ tool such as pgBackRest, which copies the whole cluster and therefore also the r
    in another database and are not part of these dumps.
 
 A restore turns back time. Check what changed since the backup, above all if the restore follows an
-attack: changed passwords, removed passkeys, disabled accounts, revoked OAuth clients and tokens, and
-bans are as they were before. If OpenBao rotated the owner's database password between the two
+attack: changed passwords, removed passkeys, disabled accounts, withdrawn application access, deleted
+OAuth clients, rotated client secrets and bans are as they were before. If OpenBao rotated the owner's database password between the two
 backups, its login fails; set the password in PostgreSQL and in `database/config/permesi` again.
 
 ## What to watch
