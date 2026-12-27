@@ -14,7 +14,7 @@ use super::super::known_browser::budgets;
 use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
-        human_check::Purpose,
+        human_check::{ChallengeEnvelope, Purpose},
         rate_limit::RateLimitAction,
         signup_binding,
         state::{AuthState, OpaqueSuite},
@@ -50,7 +50,7 @@ use tracing::error;
     responses(
         (status = 200, description = "OPAQUE signup started", body = OpaqueSignupStartResponse),
         (status = 400, description = "Validation error", body = String),
-        (status = 403, description = "Registration not available, or `challenge_required` or `challenge_failed` from the human check", body = String),
+        (status = 403, description = "Registration not available, or `challenge_required` or `challenge_failed` from the human check", body = ChallengeEnvelope),
         (status = 503, description = "Registration storage unavailable", body = String),
         (status = 429, description = "Rate limited", body = String)
     ),
@@ -175,7 +175,7 @@ pub async fn opaque_signup_start(
     responses(
         (status = 201, description = "Signup accepted", body = OpaqueSignupFinishResponse),
         (status = 400, description = "Validation error", body = String),
-        (status = 403, description = "Registration not available, or `challenge_required` or `challenge_failed` from the human check", body = String),
+        (status = 403, description = "Registration not available, or `challenge_required` or `challenge_failed` from the human check", body = ChallengeEnvelope),
         (status = 503, description = "Registration storage unavailable", body = String),
         (status = 429, description = "Rate limited", body = String)
     ),

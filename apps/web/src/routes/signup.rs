@@ -144,9 +144,9 @@ fn SignupForm() -> impl IntoView {
                                 }}
                                 {move || {
                                     error.get().map(|err| {
-                                        if let Some(refused) = err.human_check() {
+                                        if let Some(challenge) = err.challenge().cloned() {
                                             return view! {
-                                                <HumanCheck action="signup" refused on_token=move |token| submit(Some(token)) />
+                                                <HumanCheck action="signup" challenge on_token=move |token| submit(Some(token)) />
                                             }
                                             .into_any();
                                         }

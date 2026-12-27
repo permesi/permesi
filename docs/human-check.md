@@ -14,8 +14,9 @@ The same release and the same web build serve both cases.
 | Site key | No, visitors' browsers see it | `PERMESI_TURNSTILE_SITE_KEY` on the API servers |
 | Secret key | Yes | OpenBao, KV v2 record `turnstile`, field `secret_key` |
 
-The web build needs neither: the console asks the API server for the site key
-(`GET /v1/auth/settings`), so the two cannot disagree. A CI variable, such as a GitHub Actions
+Cloudflare's examples write the site key into the page. Here the web build needs neither key: the API
+server sends the site key in the answer that asks for the check, and the page gives it to the widget.
+So one web build serves everybody, and the page and the server cannot disagree. A CI variable, such as a GitHub Actions
 variable, has no effect by itself. It helps only when your own deployment job passes it to the API
 server's environment, and then only for the site key. Never put the secret key there.
 
@@ -94,7 +95,13 @@ Set the same values on every replica.
 ## What it does
 
 1. The visitor submits a form. If the server wants a check it answers 403 `challenge_required`, before
-   it looks up any account.
+   it looks up any account. The answer carries the site key:
+
+   ```json
+   {"error": {"code": "challenge_required", "message": "Confirm that you are human to continue."},
+    "human_check": {"provider": "turnstile", "site_key": "0x4AAA…"}}
+   ```
+
 2. Only then does the page load the widget from Cloudflare. When the visitor passes, the page sends
    the form again with the widget's token.
 3. The server verifies the token with Cloudflare. It accepts it only when it was issued for the same
@@ -103,7 +110,7 @@ Set the same values on every replica.
    finish a signup without one. The ticket can be sent again in that time; the rate and mail limits
    apply to every use. A stricter mode applies to signups that start after it.
 
-A refused token answers 403 `challenge_failed`, and the page offers a new check. If Cloudflare gives
+A refused token answers 403 `challenge_failed`, also with the site key, and the page offers a new check. If Cloudflare gives
 no usable answer in time, the answer is 503 `challenge_unavailable`. Visitors who must be asked cannot
 continue during such an outage; choose Off to let everybody through. Signing in is never affected:
 requests that wait for Cloudflare may use only half of `--public-max-in-flight`, the rest get the same

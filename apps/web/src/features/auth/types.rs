@@ -90,15 +90,6 @@ pub struct ResendVerificationRequest {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct AuthSettings {
     pub password_reset_enabled: bool,
-    #[serde(default)]
-    pub human_check: Option<HumanCheckSettings>,
-}
-
-/// The widget this server verifies tokens of.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-pub struct HumanCheckSettings {
-    pub provider: String,
-    pub site_key: String,
 }
 
 /// When visitors have to pass the human check.

@@ -6,7 +6,7 @@
 mod storage;
 use super::super::{
     AuthState,
-    human_check::{PublicSettings, Purpose},
+    human_check::{ChallengeEnvelope, Purpose},
     rate_limit::RateLimitAction,
     registration::bounded,
     session::clear_session_cookie,
@@ -134,7 +134,7 @@ fn message(encoded: &str) -> Result<Vec<u8>, StatusCode> {
 
 /// Accept a request opaquely; only a verified active account can produce mail, to its stored address.
 #[utoipa::path(post,path="/v1/auth/opaque/password-reset/request",request_body=PasswordResetRequest,
-    params(("X-Permesi-Zero-Token"=String,Header)),responses((status=204,description="Request accepted"),(status=400,description="Invalid request"),(status=403,description="Admission required, or `challenge_required` or `challenge_failed` from the human check"),(status=429,description="This network is blocked for a while; see Retry-After"),(status=503,description="Unavailable")),tag="auth")]
+    params(("X-Permesi-Zero-Token"=String,Header)),responses((status=204,description="Request accepted"),(status=400,description="Invalid request"),(status=403,description="Admission required, or `challenge_required` or `challenge_failed` from the human check",body=ChallengeEnvelope),(status=429,description="This network is blocked for a while; see Retry-After"),(status=503,description="Unavailable")),tag="auth")]
 pub(crate) async fn request(
     headers: HeaderMap,
     State(auth): State<Arc<AuthState>>,
@@ -182,10 +182,6 @@ pub(crate) async fn request(
 #[derive(Serialize, ToSchema)]
 pub(crate) struct AuthSettings {
     password_reset_enabled: bool,
-    /// The human check some requests may ask for. Load its script only after an answer
-    /// `challenge_required`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    human_check: Option<PublicSettings>,
 }
 
 /// Public deployment settings. They never depend on an account, a session or the request.
@@ -196,9 +192,6 @@ pub(crate) async fn settings(State(auth): State<Arc<AuthState>>) -> impl IntoRes
         [(CACHE_CONTROL, "no-store")],
         Json(AuthSettings {
             password_reset_enabled: auth.config().password_reset.is_some(),
-            human_check: auth
-                .human_check()
-                .map(super::super::human_check::HumanCheck::public_settings),
         }),
     )
 }

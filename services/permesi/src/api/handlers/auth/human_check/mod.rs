@@ -6,9 +6,9 @@
 //!    does nothing and nothing contacts the provider.
 //! 2. An elevated operator chooses the [`Mode`] in `admin_human_check`. Every replica reads it
 //!    again every [`REFRESH`]; the one that made the change reads it at once.
-//! 3. A request that needs the check and brings no token is refused with `challenge_required`.
-//!    Only then does the page load the provider's script, and sends the request again with the
-//!    token, which is verified here with the provider.
+//! 3. A request that needs the check and brings no token is refused with `challenge_required`
+//!    and the site key. Only then does the page load the provider's script, and sends the request
+//!    again with the token, which is verified here with the provider.
 //! 4. An accepted signup start returns a ticket for its email address. Signup finish needs that
 //!    ticket, so finish cannot be used without a start that passed.
 //!
@@ -25,13 +25,14 @@ mod turnstile;
 use super::{AuthState, rate_limit::RateLimitAction, utils::Client};
 use anyhow::{Context, Result, ensure};
 use axum::{
+    Json,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
 use clap::ArgMatches;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
-use service_utils::api_error::ApiError;
+use service_utils::api_error::ErrorBody;
 use sqlx::{PgConnection, PgPool};
 use std::{
     sync::{PoisonError, RwLock},
@@ -146,26 +147,47 @@ pub(super) enum Refused {
     Unavailable,
 }
 
-impl IntoResponse for Refused {
+/// A refused request, with the widget the page has to show when solving it helps.
+#[derive(Debug)]
+pub(super) struct Refusal {
+    reason: Refused,
+    widget: Option<PublicSettings>,
+}
+
+/// The usual error envelope, plus the widget after `challenge_required` and `challenge_failed`.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct ChallengeEnvelope {
+    error: ErrorBody,
+    /// Load the provider's script only when this is present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    human_check: Option<PublicSettings>,
+}
+
+impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
-        let (status, code, message) = match self {
-            Self::Required => (
+        let (status, code, message) = match self.reason {
+            Refused::Required => (
                 StatusCode::FORBIDDEN,
                 "challenge_required",
                 "Confirm that you are human to continue.",
             ),
-            Self::Failed => (
+            Refused::Failed => (
                 StatusCode::FORBIDDEN,
                 "challenge_failed",
                 "The check was not accepted. Please try it again.",
             ),
-            Self::Unavailable => (
+            Refused::Unavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "challenge_unavailable",
                 "The check is not available right now. Please try again in a moment.",
             ),
         };
-        ApiError::new(status, code, message).into_response()
+        let error = ErrorBody {
+            code: code.to_owned(),
+            message: message.to_owned(),
+        };
+        let human_check = self.widget;
+        (status, Json(ChallengeEnvelope { error, human_check })).into_response()
     }
 }
 
@@ -301,12 +323,13 @@ impl HumanCheck {
         self.automatic_after
     }
 
-    pub(super) fn public_settings(&self) -> PublicSettings {
+    fn refusal(&self, reason: Refused) -> Refusal {
         let Provider::Turnstile(_) = &self.provider;
-        PublicSettings {
+        let widget = (reason != Refused::Unavailable).then(|| PublicSettings {
             provider: "turnstile",
             site_key: self.site_key.clone(),
-        }
+        });
+        Refusal { reason, widget }
     }
 
     /// Reads the mode again. On failure the known one stays.
@@ -337,10 +360,22 @@ impl AuthState {
         client: &Client,
         purpose: Purpose,
         token: Option<&str>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), Refusal> {
         let Some(check) = self.human_check() else {
             return Ok(());
         };
+        self.passes(check, client, purpose, token)
+            .await
+            .map_err(|reason| check.refusal(reason))
+    }
+
+    async fn passes(
+        &self,
+        check: &HumanCheck,
+        client: &Client,
+        purpose: Purpose,
+        token: Option<&str>,
+    ) -> Result<(), Refused> {
         match check.mode() {
             Mode::Off => return Ok(()),
             Mode::Automatic => {
@@ -381,20 +416,17 @@ impl AuthState {
         &self,
         email: &str,
         ticket: Option<&str>,
-    ) -> Result<(), Refused> {
-        if self
-            .human_check()
-            .is_none_or(|check| check.mode() == Mode::Off)
-        {
+    ) -> Result<(), Refusal> {
+        let Some(check) = self.human_check().filter(|check| check.mode() != Mode::Off) else {
             return Ok(());
-        }
+        };
         let valid = ticket
             .zip(now())
             .is_some_and(|(ticket, now)| self.opaque().accepts_signup_ticket(email, ticket, now));
         if valid {
             Ok(())
         } else {
-            Err(Refused::Required)
+            Err(check.refusal(Refused::Required))
         }
     }
 }

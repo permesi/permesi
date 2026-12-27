@@ -4005,7 +4005,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
+                  "$ref": "#/components/schemas/ChallengeEnvelope"
                 }
               }
             }
@@ -4492,7 +4492,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
+                  "$ref": "#/components/schemas/ChallengeEnvelope"
                 }
               }
             }
@@ -4574,7 +4574,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
+                  "$ref": "#/components/schemas/ChallengeEnvelope"
                 }
               }
             }
@@ -4796,7 +4796,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
+                  "$ref": "#/components/schemas/ChallengeEnvelope"
                 }
               }
             }
@@ -12053,17 +12053,6 @@
           "password_reset_enabled"
         ],
         "properties": {
-          "human_check": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/PublicSettings",
-                "description": "The human check some requests may ask for. Load its script only after an answer\n`challenge_required`."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "password_reset_enabled": {
             "type": "boolean"
           }
@@ -12338,6 +12327,29 @@
             "type": "integer",
             "format": "int32",
             "description": "How often in a row, up to 5; longer blocks follow a higher number."
+          }
+        }
+      },
+      "ChallengeEnvelope": {
+        "type": "object",
+        "description": "The usual error envelope, plus the widget after `challenge_required` and `challenge_failed`.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorBody"
+          },
+          "human_check": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublicSettings",
+                "description": "Load the provider's script only when this is present."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

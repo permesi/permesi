@@ -11,7 +11,7 @@
 
 use super::{HEADING, INPUT, LABEL, LEAD, ResetOffer, TEXT_LINK, use_reset_offer};
 use crate::{
-    app_lib::errors::Wait,
+    app_lib::errors::{Challenge, Wait},
     components::{Alert, AlertKind, Button, HumanCheck, Spinner, WaitNotice},
     features::auth::{client, opaque::normalize_email, token, types::PasswordResetRequest},
     routes::paths,
@@ -25,21 +25,21 @@ const ACKNOWLEDGEMENT: &str = "If that email belongs to an account, a reset link
 const REQUEST_FAILED: &str = "The request could not be sent. Try again in a moment.";
 
 /// Where the request for a reset link stands. Failures carry fixed copy only.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum RequestStatus {
     Idle,
     Pending,
     /// This network asked too often, whatever the addresses were.
     Waiting(Wait),
-    /// This network has to pass the human check first; true when the last try was refused.
-    Checking(bool),
+    /// This network has to pass the human check first.
+    Checking(Challenge),
     Sent,
     Failed(&'static str),
 }
 
 impl RequestStatus {
     /// Whether another request has to wait.
-    fn is_busy(self) -> bool {
+    fn is_busy(&self) -> bool {
         matches!(self, Self::Pending | Self::Waiting(_))
     }
 
@@ -130,9 +130,9 @@ fn RequestForm(
         if let Some(result) = request_action.value().get() {
             set_status.set(match result {
                 Ok(()) => RequestStatus::Sent,
-                Err(err) => match (err.wait(), err.human_check()) {
+                Err(err) => match (err.wait(), err.challenge()) {
                     (Some(wait), _) => RequestStatus::Waiting(wait),
-                    (None, Some(refused)) => RequestStatus::Checking(refused),
+                    (None, Some(challenge)) => RequestStatus::Checking(challenge.clone()),
                     (None, None) => RequestStatus::Failed(REQUEST_FAILED),
                 },
             });
@@ -192,8 +192,8 @@ fn RequestForm(
                     <WaitNotice wait on_end=move |()| set_status.set(RequestStatus::Idle) />
                 }
                 .into_any(),
-                RequestStatus::Checking(refused) => view! {
-                    <HumanCheck action="reset" refused on_token=move |token| submit(Some(token)) />
+                RequestStatus::Checking(challenge) => view! {
+                    <HumanCheck action="reset" challenge on_token=move |token| submit(Some(token)) />
                 }
                 .into_any(),
                 RequestStatus::Sent => view! {

@@ -19,7 +19,7 @@ use tracing::error;
 
 use crate::api::handlers::AdmissionVerifier;
 
-use super::human_check::Purpose;
+use super::human_check::{ChallengeEnvelope, Purpose};
 use super::rate_limit::RateLimitAction;
 use super::signup_binding;
 use super::state::AuthState;
@@ -160,7 +160,7 @@ pub async fn verify_email(
     ),
     responses(
         (status = 204, description = "Resend accepted"),
-        (status = 403, description = "`challenge_required` or `challenge_failed` from the human check", body = String),
+        (status = 403, description = "`challenge_required` or `challenge_failed` from the human check", body = ChallengeEnvelope),
         (status = 503, description = "Verification storage unavailable", body = String)
     ),
     tag = "auth"

@@ -5,7 +5,7 @@
 
 use super::{
     config::AppConfig,
-    errors::{AppError, Wait},
+    errors::{AppError, Challenge, ChallengeWidget, Wait},
 };
 use gloo_net::http::Request;
 use gloo_timers::callback::Timeout;
@@ -408,10 +408,13 @@ fn parse_wait(retry_after: &str, raisable: bool) -> Option<Wait> {
     Some(Wait { seconds, raisable })
 }
 
-/// API error body: `{"error": {"code": "...", "message": "..."}}`.
+/// API error body: `{"error": {"code": "...", "message": "..."}}`, with the widget beside it when
+/// the server asks for the human check.
 #[derive(Deserialize)]
 struct ErrorEnvelope {
     error: ErrorBody,
+    #[serde(default)]
+    human_check: Option<ChallengeWidget>,
 }
 
 #[derive(Deserialize)]
@@ -419,6 +422,9 @@ struct ErrorBody {
     code: String,
     message: String,
 }
+
+/// The codes that ask for the human check. The message never decides.
+const CHALLENGES: [&str; 2] = ["challenge_required", "challenge_failed"];
 
 /// Build an HTTP error, preferring the API's JSON envelope and falling back to the
 /// raw body for responses that do not carry it (proxies, older servers).
@@ -428,6 +434,12 @@ fn http_error(status: u16, wait: Option<Wait>, body: &str) -> AppError {
         return AppError::Throttled(wait);
     }
     match serde_json::from_str::<ErrorEnvelope>(body) {
+        Ok(ErrorEnvelope { error, human_check }) if CHALLENGES.contains(&error.code.as_str()) => {
+            AppError::Challenged(Challenge {
+                refused: error.code == "challenge_failed",
+                widget: human_check,
+            })
+        }
         Ok(envelope) => AppError::Http {
             status,
             code: Some(envelope.error.code),
@@ -453,7 +465,29 @@ fn sanitize_body(body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppError, Wait, http_error, parse_wait};
+    use super::{AppError, Challenge, ChallengeWidget, Wait, http_error, parse_wait};
+
+    #[test]
+    fn http_error_reads_the_widget_of_a_challenge() {
+        let widget = ChallengeWidget {
+            provider: "turnstile".to_owned(),
+            site_key: "key".to_owned(),
+        };
+        for (code, refused) in [("challenge_required", false), ("challenge_failed", true)] {
+            let body = format!(
+                r#"{{"error":{{"code":"{code}","message":"m"}},"human_check":{{"provider":"turnstile","site_key":"key"}}}}"#
+            );
+            assert_eq!(
+                http_error(403, None, &body).challenge(),
+                Some(&Challenge {
+                    refused,
+                    widget: Some(widget.clone())
+                })
+            );
+        }
+        let other = r#"{"error":{"code":"challenge_unavailable","message":"m"}}"#;
+        assert!(http_error(503, None, other).challenge().is_none());
+    }
 
     #[test]
     fn http_error_reads_the_error_envelope() {

@@ -93,6 +93,10 @@ impl Checked {
     async fn outcome(&self, path: &str, ip: &str, body: &Value) -> Result<(u16, String)> {
         let (status, body) = self.call(path, ip, body).await?;
         let code = body.pointer("/error/code").and_then(Value::as_str);
+        // The page can show the widget from this answer alone, and gets it only then.
+        let widget = matches!(code, Some("challenge_required" | "challenge_failed"))
+            .then(|| json!({"provider": "turnstile", "site_key": "test-site-key"}));
+        assert_eq!(body.get("human_check"), widget.as_ref(), "{body}");
         Ok((status.as_u16(), code.unwrap_or_default().to_owned()))
     }
 

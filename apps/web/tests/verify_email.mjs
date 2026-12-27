@@ -59,9 +59,9 @@ const checked = {
 };
 
 // What the API fixture answers and what reached it. `gate` holds the verification reply.
-const fixture = {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, onSubmission() {}};
+const fixture = {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, settings: 0, onSubmission() {}};
 const resetFixture = (overrides = {}) =>
-  Object.assign(fixture, {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, raisable: false, requests: [], check: false, checks: [], tickets: [], onSubmission() {}}, overrides);
+  Object.assign(fixture, {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, settings: 0, raisable: false, requests: [], check: false, checks: [], tickets: [], onSubmission() {}}, overrides);
 
 const web = await listen((req, res) => {
   const pathname = new URL(req.url, 'http://fixture').pathname;
@@ -100,8 +100,9 @@ const api = await listen(async (req, res) => {
     return res.end(fixture.reply.body ? JSON.stringify(fixture.reply.body) : '');
   }
   if (req.method === 'GET' && pathname === '/v1/auth/settings') {
+    fixture.settings += 1;
     res.writeHead(200, {...cors, 'Content-Type': 'application/json'});
-    return res.end(JSON.stringify({password_reset_enabled: true, human_check: {provider: 'turnstile', site_key: siteKey}}));
+    return res.end(JSON.stringify({password_reset_enabled: true}));
   }
   if (fixture.check && req.method === 'POST' && checked[pathname]) {
     let body = '';
@@ -111,7 +112,7 @@ const api = await listen(async (req, res) => {
     const code = token === null ? 'challenge_required' : 'challenge_failed';
     const accepted = token === 'good';
     res.writeHead(accepted ? checked[pathname] : 403, {...cors, 'Content-Type': 'application/json'});
-    if (!accepted) return res.end(JSON.stringify({error: {code, message: 'Fixture refusal.'}}));
+    if (!accepted) return res.end(JSON.stringify({error: {code, message: 'Fixture refusal.'}, human_check: {provider: 'turnstile', site_key: siteKey}}));
     return res.end(checked[pathname] === 200 ? JSON.stringify({registration_response: registrationResponse, signup_ticket: 'fixture-ticket'}) : '');
   }
   if (fixture.check && req.method === 'POST' && pathname === '/v1/auth/opaque/signup/finish') {
@@ -420,6 +421,8 @@ try {
     await page.reach('the result', `document.querySelector('main').textContent.includes('${done}')`);
     assert.equal(await page.evaluate("document.querySelector('.human-check')===null&&window.widgets.every(widget=>widget.removed)"), true);
     assert.deepEqual(fixture.checks, [null, 'bad', 'good']);
+    // Only the reset page reads the settings, to learn whether reset is offered: the refusal brings the site key.
+    assert.equal(fixture.settings, action === 'reset' ? 1 : 0);
     assert.deepEqual(fixture.tickets, action === 'signup' ? ['fixture-ticket'] : []);
     await page.close([apiScript]);
   }

@@ -210,7 +210,7 @@ fn DeadLink(message: &'static str) -> impl IntoView {
 /// never shown: it may quote a server reply.
 fn retry_error(err: AppError) -> AppError {
     match err {
-        AppError::Throttled(_) => err,
+        AppError::Throttled(_) | AppError::Challenged(_) => err,
         AppError::Http { .. }
         | AppError::Config(_)
         | AppError::Network(_)

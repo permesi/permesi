@@ -20,8 +20,25 @@ pub enum AppError {
     },
     /// The server refuses attempts for a while.
     Throttled(Wait),
+    /// The visitor has to pass the human check first.
+    Challenged(Challenge),
     Parse(String),
     Serialization(String),
+}
+
+/// The human check the server asks for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Challenge {
+    /// The server did not accept the token it got.
+    pub refused: bool,
+    pub widget: Option<ChallengeWidget>,
+}
+
+/// The widget whose tokens the server verifies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChallengeWidget {
+    pub provider: String,
+    pub site_key: String,
 }
 
 /// How long the server refuses attempts.
@@ -55,6 +72,9 @@ impl fmt::Display for AppError {
                 "Too many attempts. Try again in {}.",
                 countdown(f64::from(*seconds))
             ),
+            AppError::Challenged(_) => {
+                formatter.write_str("Confirm that you are human to continue.")
+            }
             AppError::Parse(message) => write!(formatter, "Response error: {message}"),
             AppError::Serialization(message) => {
                 write!(formatter, "Request error: {message}")
@@ -73,17 +93,11 @@ impl AppError {
         }
     }
 
-    /// Whether the server wants the visitor to pass the human check first. `Some(true)` means
-    /// that it did not accept the token it got.
+    /// The human check the visitor has to pass first.
     #[must_use]
-    pub fn human_check(&self) -> Option<bool> {
+    pub fn challenge(&self) -> Option<&Challenge> {
         match self {
-            Self::Http {
-                code: Some(code), ..
-            } if code == "challenge_required" => Some(false),
-            Self::Http {
-                code: Some(code), ..
-            } if code == "challenge_failed" => Some(true),
+            Self::Challenged(challenge) => Some(challenge),
             _ => None,
         }
     }
@@ -169,7 +183,7 @@ impl AppError {
             Self::Network(_) => {
                 "Unable to reach Permesi right now. Check your connection and try again.".to_owned()
             }
-            Self::Throttled(_) => self.to_string(),
+            Self::Throttled(_) | Self::Challenged(_) => self.to_string(),
             Self::Http { .. } | Self::Config(_) | Self::Parse(_) | Self::Serialization(_) => {
                 fallback.to_owned()
             }
@@ -228,24 +242,6 @@ mod tests {
         for message in [error.signup_message(), error.friendly_message("fallback")] {
             assert_eq!(message, "Too many attempts. Try again in 29:41.");
         }
-    }
-
-    #[test]
-    fn human_check_depends_on_the_code_only() {
-        for (code, asked) in [
-            ("challenge_required", Some(false)),
-            ("challenge_failed", Some(true)),
-            ("challenge_unavailable", None),
-            ("forbidden", None),
-        ] {
-            let error = AppError::Http {
-                status: 403,
-                code: Some(code.to_owned()),
-                message: String::new(),
-            };
-            assert_eq!(error.human_check(), asked, "{code}");
-        }
-        assert_eq!(AppError::Network(String::new()).human_check(), None);
     }
 
     #[test]

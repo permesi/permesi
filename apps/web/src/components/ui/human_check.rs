@@ -1,14 +1,17 @@
 //! Asks a visitor to show that they are human when the server wants it.
 //!
 //! The server decides per request and answers `challenge_required`. Only then does a form show
-//! this, so a visitor who is never asked loads nothing from the provider. The site key comes from
-//! the server's settings, which keeps the page and the server on the same widget.
+//! this, so a visitor who is never asked loads nothing from the provider. The answer
+//! brings the site key, which keeps the page and the server on the same widget.
 //!
 //! A token works once. The form that gets one sends its request with it, and hides this before
 //! it does; when the server refuses the token, showing this again starts a fresh check.
 
 use super::Spinner;
-use crate::{app_lib::AppError, features::auth::client};
+use crate::app_lib::{
+    AppError,
+    errors::{Challenge, ChallengeWidget},
+};
 use js_sys::{Function, Object, Promise, Reflect};
 use leptos::{html::Div, prelude::*};
 use std::cell::RefCell;
@@ -29,13 +32,14 @@ thread_local! {
 const LOAD_TIMEOUT_MS: i32 = 15_000;
 
 /// Shows the provider's widget and hands over its token. `action` names the form and must be the
-/// one the server expects there. `refused` says that the server did not accept the last token.
+/// one the server expects there.
 #[component]
 pub fn HumanCheck(
     action: &'static str,
-    refused: bool,
+    challenge: Challenge,
     #[prop(into)] on_token: Callback<String>,
 ) -> impl IntoView {
+    let Challenge { refused, widget } = challenge;
     let place = NodeRef::<Div>::new();
     let problem = RwSignal::new(None::<&'static str>);
     let ready = RwSignal::new(false);
@@ -45,8 +49,9 @@ pub fn HumanCheck(
     Effect::new(move |_| {
         attempt.track();
         let Some(place) = place.get() else { return };
+        let settings = widget.clone();
         leptos::task::spawn_local(async move {
-            let widget = Widget::show(&place, action, on_token, problem).await;
+            let widget = Widget::show(&place, settings, action, on_token, problem).await;
             // Without this owner the visitor has already left the form.
             match widget {
                 Ok(widget) => {
@@ -107,6 +112,7 @@ struct Widget {
 impl Widget {
     async fn show(
         place: &web_sys::Element,
+        settings: Option<ChallengeWidget>,
         action: &str,
         on_token: Callback<String>,
         problem: RwSignal<Option<&'static str>>,
@@ -115,9 +121,7 @@ impl Widget {
             LOADED.set(None);
             AppError::Config(NOT_LOADED.to_owned())
         };
-        let settings = client::auth_settings()
-            .await?
-            .human_check
+        let settings = settings
             .filter(|check| check.provider == "turnstile")
             .ok_or_else(|| failed(JsValue::NULL))?;
         let loading = LOADED.with_borrow_mut(|loaded| loaded.get_or_insert_with(load).clone());

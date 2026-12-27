@@ -20,7 +20,10 @@
 //! one. Signed-in browsers get the not-found page and no action.
 
 use crate::{
-    app_lib::{AppError, errors::Wait},
+    app_lib::{
+        AppError,
+        errors::{Challenge, Wait},
+    },
     components::{Alert, AlertKind, Button, HumanCheck, Spinner, WaitNotice},
     features::auth::{
         client,
@@ -76,8 +79,8 @@ enum ResendStatus {
     Idle,
     Pending,
     Waiting(Wait),
-    /// This network has to pass the human check first; true when the last try was refused.
-    Checking(bool),
+    /// This network has to pass the human check first.
+    Checking(Challenge),
     Success,
     Error(String),
 }
@@ -295,9 +298,9 @@ fn ResendVerification() -> impl IntoView {
         if let Some(result) = resend_action.value().get() {
             match result {
                 Ok(()) => set_resend_status.set(ResendStatus::Success),
-                Err(err) => set_resend_status.set(match (err.wait(), err.human_check()) {
+                Err(err) => set_resend_status.set(match (err.wait(), err.challenge()) {
                     (Some(wait), _) => ResendStatus::Waiting(wait),
-                    (None, Some(refused)) => ResendStatus::Checking(refused),
+                    (None, Some(challenge)) => ResendStatus::Checking(challenge.clone()),
                     (None, None) => ResendStatus::Error(err.to_string()),
                 }),
             }
@@ -372,8 +375,8 @@ fn ResendVerification() -> impl IntoView {
                                                 <WaitNotice wait on_end=move |()| set_resend_status.set(ResendStatus::Idle) />
                                             </div>
                                         }.into_any()),
-                                        ResendStatus::Checking(refused) => Some(view! {
-                                            <HumanCheck action="resend" refused on_token=move |token| resend(Some(token)) />
+                                        ResendStatus::Checking(challenge) => Some(view! {
+                                            <HumanCheck action="resend" challenge on_token=move |token| resend(Some(token)) />
                                         }.into_any()),
                                         ResendStatus::Success => Some(view! {
                                             <div class="mt-4">
