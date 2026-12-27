@@ -11,7 +11,7 @@
       "name": "BSD-3-Clause",
       "identifier": "BSD-3-Clause"
     },
-    "version": "0.6.11"
+    "version": "0.6.12"
   },
   "paths": {
     "/.well-known/jwks.json": {
@@ -202,7 +202,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Published PNG avatar or deterministic SVG fallback."
+            "description": "Published avatar (`image/webp`, or `image/png` if uploaded before WebP) or deterministic SVG fallback."
           },
           "304": {
             "description": "Not modified."
@@ -279,7 +279,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Published PNG avatar or deterministic SVG fallback."
+            "description": "Published avatar (`image/webp`, or `image/png` if uploaded before WebP) or deterministic SVG fallback."
           },
           "304": {
             "description": "Not modified."
@@ -2174,6 +2174,176 @@
         ]
       }
     },
+    "/v1/auth/admin/network-limits": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Reads blocked networks, requests and raised limits. Requires a live operator elevation.",
+        "operationId": "get_network_limits",
+        "responses": {
+          "200": {
+            "description": "Blocked networks, requests and raised limits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkLimitsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Makes one change to network limits and returns the new state. Requires a live operator\nelevation.",
+        "operationId": "change_network_limits",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NetworkLimitChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Changed. Returns the new state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkLimitsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such block, request, raised limit or ban. Nothing changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The ban would cover the operator's own network or a trusted proxy, or there are 1000 bans. Nothing changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request, including a range that is too wide.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable. The change was not made unless only the commit's acknowledgement was lost.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/auth/admin/status": {
       "get": {
         "tags": [
@@ -3020,7 +3190,7 @@
             }
           },
           "429": {
-            "description": "Shared limit or terminal MFA challenge exhaustion (mfa_challenge_exhausted)",
+            "description": "Shared limit, codes locked after too many wrong ones, or terminal MFA challenge exhaustion (mfa_challenge_exhausted)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3338,6 +3508,86 @@
         ]
       }
     },
+    "/v1/auth/network-limit-requests": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Asks the operators to raise the limit of the caller's network. Requires an admission token\nlike the forms around it, and answers 204 whether or not the network is blocked or asked before.",
+        "operationId": "request_higher_limit",
+        "parameters": [
+          {
+            "name": "X-Permesi-Zero-Token",
+            "in": "header",
+            "description": "Genesis zero token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HigherLimitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Received. Kept only when the network is blocked now and has no request yet."
+          },
+          "400": {
+            "description": "Missing or invalid zero token, or malformed JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/auth/opaque/login/finish": {
       "post": {
         "tags": [
@@ -3602,6 +3852,16 @@
           },
           "403": {
             "description": "Admission required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "This network is blocked for a while; see Retry-After",
             "content": {
               "application/json": {
                 "schema": {
@@ -4697,7 +4957,7 @@
         "operationId": "get_my_avatar",
         "responses": {
           "200": {
-            "description": "Owner's uploaded PNG avatar (256px)."
+            "description": "Owner's uploaded avatar (256px; `image/webp`, or `image/png` if uploaded before WebP)."
           },
           "401": {
             "description": "Missing or invalid session cookie.",
@@ -4740,7 +5000,7 @@
         "tags": [
           "public-identity"
         ],
-        "summary": "Uploads or replaces the authenticated user's avatar image (PNG, cropped and resized into 4 variants).",
+        "summary": "Uploads or replaces the authenticated user's avatar image (PNG upload, cropped and stored as 4 WebP sizes).",
         "description": "The image is read only after the session, storage and account checks, so an anonymous\ncaller cannot make the server buffer it.",
         "operationId": "upload_my_avatar",
         "requestBody": {
@@ -4820,7 +5080,7 @@
             }
           },
           "429": {
-            "description": "Avatar processing concurrency limit reached, or more than 10 uploads by this account in 10 minutes.",
+            "description": "Avatar processing concurrency limit reached, another upload by this account still running, or more than 10 uploads by this account in 10 minutes.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5220,6 +5480,232 @@
           },
           "503": {
             "description": "Grant storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/me/public-keys": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Lists the signed-in account's own keys, public or not.",
+        "operationId": "list_my_public_keys",
+        "responses": {
+          "200": {
+            "description": "The account's public keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MePublicKeysResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Adds one public key. Requires a full session with a recent sign-in.",
+        "operationId": "add_my_public_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddPublicKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Key added; it is public only if that kind of key is.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MePublicKeysResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not one acceptable public key, or a private key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session, or `reauthentication_required`: the sign-in is too old.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The key is already there, there are too many, or the public profile was never saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many key changes today.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/me/public-keys/visibility": {
+      "put": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Publishes or hides the account's keys, per kind. Publishing requires a recent sign-in,\nhiding does not.",
+        "operationId": "publish_my_public_keys",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishKeysRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Visibility changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MePublicKeysResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session, or `reauthentication_required`: the sign-in is too old to publish.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The public profile was never saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many key changes today.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/me/public-keys/{id}": {
+      "delete": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Removes one of the account's own keys.",
+        "operationId": "remove_my_public_key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Key ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Key removed. Copies in caches disappear within a minute."
+          },
+          "401": {
+            "description": "Missing or invalid full session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The account has no such key.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7625,7 +8111,7 @@
         "tags": [
           "oauth-clients"
         ],
-        "summary": "Creates a client and validated allow-lists atomically; only org owners/admins may write.",
+        "summary": "Creates a client and validated allow-lists atomically; only org owners/admins may write.\nGiving redirects needs a recent sign-in, as replacing them does.",
         "operationId": "create_client",
         "parameters": [
           {
@@ -7697,7 +8183,7 @@
             }
           },
           "401": {
-            "description": "Missing or invalid full session.",
+            "description": "Missing or invalid full session, or `reauthentication_required`: redirects were given and the sign-in is too old.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8271,7 +8757,7 @@
         "tags": [
           "oauth-clients"
         ],
-        "summary": "Replaces redirect registrations atomically for org managers; invalid/duplicate URIs fail.",
+        "summary": "Replaces redirect registrations atomically for org managers who signed in recently;\ninvalid/duplicate URIs fail.",
         "operationId": "replace_redirects",
         "parameters": [
           {
@@ -8355,7 +8841,7 @@
             }
           },
           "401": {
-            "description": "Missing or invalid full session.",
+            "description": "Missing or invalid full session, or `reauthentication_required`: the sign-in is too old.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8902,7 +9388,7 @@
             }
           },
           "401": {
-            "description": "Full session required.",
+            "description": "Full session required, or `reauthentication_required`: the sign-in is too old.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9085,7 +9571,7 @@
             }
           },
           "401": {
-            "description": "Full session required.",
+            "description": "Full session required, or `reauthentication_required`: the sign-in is too old.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10871,6 +11357,97 @@
         ]
       }
     },
+    "/{profile}.gpg": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Published PGP keys of a profile, one armored block each (`GET /{profile}.gpg`).",
+        "operationId": "get_gpg_keys",
+        "parameters": [
+          {
+            "name": "profile",
+            "in": "path",
+            "description": "Public ID, or a username that currently points to it",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Armored PGP public keys.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified."
+          },
+          "404": {
+            "description": "Profile not found or private, or it publishes no PGP keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/{profile}.keys": {
+      "get": {
+        "tags": [
+          "public-identity"
+        ],
+        "summary": "Published SSH keys of a profile, one per line (`GET /{profile}.keys`).",
+        "description": "Lines have no options and no comment. Import them by public ID: a username can later belong\nto another account, whose keys this address then lists.",
+        "operationId": "get_ssh_keys",
+        "parameters": [
+          {
+            "name": "profile",
+            "in": "path",
+            "description": "Public ID, or a username that currently points to it",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSH public keys, one per line.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified."
+          },
+          "404": {
+            "description": "Profile not found or private, or it publishes no SSH keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/{profile}/profile.json": {
       "get": {
         "tags": [
@@ -11093,6 +11670,20 @@
             ]
           }
         }
+      },
+      "AddPublicKeyRequest": {
+        "type": "object",
+        "description": "One public key to add; its format tells which kind it is.",
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "One line in OpenSSH format, or one armored PGP public key block, up to 32 KiB."
+          }
+        },
+        "additionalProperties": false
       },
       "AdminBootstrapRequest": {
         "type": "object",
@@ -11467,7 +12058,8 @@
             "type": "string"
           },
           "sha256_etag": {
-            "type": "string"
+            "type": "string",
+            "description": "Fingerprint of the picture, not of a stored file: SHA-256 of its 512px PNG form."
           },
           "stable_avatar_url": {
             "type": "string"
@@ -11481,6 +12073,35 @@
           "allowed",
           "blocked"
         ]
+      },
+      "Ban": {
+        "type": "object",
+        "description": "A network or provider an operator banned.",
+        "required": [
+          "target",
+          "reason",
+          "created_by",
+          "created_at",
+          "expires_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string",
+            "description": "A network, or a provider as `AS64500`."
+          }
+        }
       },
       "BlockedImage": {
         "type": "object",
@@ -11501,6 +12122,51 @@
           },
           "reason": {
             "type": "string"
+          }
+        }
+      },
+      "BlockedNetwork": {
+        "type": "object",
+        "description": "One network that went over the limit of one action.",
+        "required": [
+          "network",
+          "action",
+          "times",
+          "blocked_until",
+          "blocked"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "asn": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "AS number of the provider, when the proxy reports it."
+          },
+          "blocked": {
+            "type": "boolean"
+          },
+          "blocked_until": {
+            "type": "string"
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "network": {
+            "type": "string",
+            "description": "An IPv4 address, or an IPv6 `/64` or `/48`."
+          },
+          "times": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How often in a row, up to 5; longer blocks follow a higher number."
           }
         }
       },
@@ -11949,6 +12615,20 @@
           "previous_holder"
         ]
       },
+      "HigherLimitRequest": {
+        "type": "object",
+        "description": "Asks the operators to raise the limit of the caller's network.",
+        "properties": {
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who is behind the network, in the caller's words. Cut after 200 characters."
+          }
+        },
+        "additionalProperties": false
+      },
       "IssuedSecretResponse": {
         "type": "object",
         "description": "Sole plaintext-bearing DTO; returned once by successful create/rotate with no-store.",
@@ -12022,6 +12702,14 @@
           }
         }
       },
+      "KeyKind": {
+        "type": "string",
+        "description": "The two kinds of public key a profile can publish.",
+        "enum": [
+          "ssh",
+          "gpg"
+        ]
+      },
       "LifecycleReason": {
         "type": "string",
         "description": "Fixed audit classifications: no free-form credential, token or personal-data field.",
@@ -12044,6 +12732,83 @@
           }
         },
         "additionalProperties": false
+      },
+      "LimitRequest": {
+        "type": "object",
+        "description": "Somebody behind a blocked network asked for a higher limit.",
+        "required": [
+          "network",
+          "created_at"
+        ],
+        "properties": {
+          "asn": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "network": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Written by an unknown visitor: show it as text and don't trust what it says."
+          }
+        }
+      },
+      "MePublicKeysResponse": {
+        "type": "object",
+        "description": "Every key of the signed-in account.",
+        "required": [
+          "profile_public",
+          "keys"
+        ],
+        "properties": {
+          "gpg": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublicKeyFile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicKeyItem"
+            }
+          },
+          "profile_public": {
+            "type": "boolean",
+            "description": "Keys are readable only while the profile page is public too."
+          },
+          "ssh": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublicKeyFile",
+                "description": "Absent until the public profile was saved once."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       },
       "MePublicProfileResponse": {
         "type": "object",
@@ -12381,6 +13146,202 @@
         "properties": {
           "code": {
             "type": "string"
+          }
+        }
+      },
+      "NetworkLimitChange": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Multiplies the limit of a network or provider for some days, and unblocks it now. It\nreplaces an earlier one for the same target.",
+            "required": [
+              "target",
+              "factor",
+              "days",
+              "reason",
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "raise"
+                ]
+              },
+              "days": {
+                "type": "integer",
+                "format": "int32",
+                "maximum": 365,
+                "minimum": 1
+              },
+              "factor": {
+                "type": "integer",
+                "format": "int32",
+                "maximum": 10,
+                "minimum": 2
+              },
+              "reason": {
+                "type": "string",
+                "description": "Shown to other operators, at most 200 characters."
+              },
+              "target": {
+                "type": "string",
+                "description": "An address, a range such as `192.0.2.0/24`, or a provider such as `AS64500`."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Ends a raised limit before its date.",
+            "required": [
+              "target",
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "remove"
+                ]
+              },
+              "target": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Ends the current block of a listed network for one action.",
+            "required": [
+              "network",
+              "action",
+              "change"
+            ],
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "change": {
+                "type": "string",
+                "enum": [
+                  "unblock"
+                ]
+              },
+              "network": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Closes a request without changing a limit.",
+            "required": [
+              "network",
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "dismiss"
+                ]
+              },
+              "network": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Refuses every request from a network or provider for some days, on every route but the\nhealth checks. It replaces an earlier ban of the same target. It is refused for the\noperator's own network and for a trusted proxy.",
+            "required": [
+              "target",
+              "days",
+              "reason",
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "ban"
+                ]
+              },
+              "days": {
+                "type": "integer",
+                "format": "int32",
+                "maximum": 365,
+                "minimum": 1
+              },
+              "reason": {
+                "type": "string",
+                "description": "Shown to other operators, at most 200 characters."
+              },
+              "target": {
+                "type": "string",
+                "description": "An address, a range such as `192.0.2.0/24`, or a provider such as `AS64500`."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Ends a ban before its date.",
+            "required": [
+              "target",
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "lift_ban"
+                ]
+              },
+              "target": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "One change to network limits."
+      },
+      "NetworkLimitsResponse": {
+        "type": "object",
+        "description": "What operators see about network limits.",
+        "required": [
+          "blocked",
+          "requests",
+          "raised",
+          "banned"
+        ],
+        "properties": {
+          "banned": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Ban"
+            },
+            "description": "Bans that have not ended, the newest 200."
+          },
+          "blocked": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlockedNetwork"
+            },
+            "description": "Networks blocked now, then those whose block ended in the last 30 days; at most 200."
+          },
+          "raised": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RaisedLimit"
+            },
+            "description": "Raised limits that have not ended, the newest 200."
+          },
+          "requests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LimitRequest"
+            },
+            "description": "Open requests, the newest 200."
           }
         }
       },
@@ -13252,6 +14213,66 @@
           }
         }
       },
+      "PublicKeyFile": {
+        "type": "object",
+        "description": "Whether one kind of key is public, and where.",
+        "required": [
+          "visibility",
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Permanent address by public ID."
+          },
+          "username_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address by username, which can later belong to another account."
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/FieldVisibility"
+          }
+        }
+      },
+      "PublicKeyItem": {
+        "type": "object",
+        "description": "One published or stored key, as its owner sees it.",
+        "required": [
+          "id",
+          "kind",
+          "algorithm",
+          "fingerprint",
+          "identities",
+          "created_at"
+        ],
+        "properties": {
+          "algorithm": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "identities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names inside a PGP key. They usually contain an e-mail address and are published with it."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/KeyKind"
+          }
+        }
+      },
       "PublicProfileLink": {
         "type": "object",
         "description": "Validated external profile link rendered on a public profile card.",
@@ -13387,6 +14408,57 @@
           }
         },
         "additionalProperties": false
+      },
+      "PublishKeysRequest": {
+        "type": "object",
+        "description": "Which kinds of key are public from now on.",
+        "required": [
+          "ssh",
+          "gpg"
+        ],
+        "properties": {
+          "gpg": {
+            "$ref": "#/components/schemas/FieldVisibility"
+          },
+          "ssh": {
+            "$ref": "#/components/schemas/FieldVisibility"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RaisedLimit": {
+        "type": "object",
+        "description": "A limit an operator raised.",
+        "required": [
+          "target",
+          "factor",
+          "reason",
+          "created_by",
+          "created_at",
+          "expires_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "factor": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string",
+            "description": "A network, or a provider as `AS64500`."
+          }
+        }
       },
       "RecoveryCodesResponse": {
         "type": "object",
