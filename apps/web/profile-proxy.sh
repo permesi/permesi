@@ -57,7 +57,12 @@ $trusted    real_ip_header X-Real-IP;
     resolver $resolvers;
     resolver_timeout 5s;
     set \$permesi_api "$authority";
-    proxy_pass https://\$permesi_api;
+    # nginx matched the cleaned-up path. An address written in another way, with /../ or encoded
+    # characters, could mean another route to the API, so it is refused instead of passed on.
+    if (\$request_uri !~ "^/[A-Za-z0-9-]+(\.keys|\.gpg|/profile\.json|/vcard)(\?|\$)") {
+        return 404;
+    }
+    proxy_pass https://\$permesi_api\$uri;
     proxy_http_version 1.1;
     proxy_connect_timeout 5s;
     proxy_read_timeout 15s;
@@ -68,6 +73,7 @@ $trusted    real_ip_header X-Real-IP;
     proxy_pass_request_body off;
     proxy_set_header Host "$authority";
     proxy_set_header Connection "";
+    proxy_set_header Content-Length "";
     proxy_set_header X-Real-IP \$remote_addr;
     proxy_set_header Accept \$http_accept;
     proxy_set_header If-None-Match \$http_if_none_match;

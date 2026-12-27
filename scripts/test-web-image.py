@@ -35,7 +35,7 @@ server {
         add_header Set-Seen "$request_method $request_uri host=$http_host ip=$http_x_real_ip" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Content-Security-Policy "default-src 'none'; sandbox" always;
-        add_header Leaked "$http_cookie$http_authorization$http_x_forwarded_for$http_forwarded$http_cf_connecting_ip$http_x_permesi_client_ip$http_cf_ipcountry$http_x_other" always;
+        add_header Leaked "$http_content_length$http_transfer_encoding$http_cookie$http_authorization$http_x_forwarded_for$http_forwarded$http_cf_connecting_ip$http_x_permesi_client_ip$http_cf_ipcountry$http_x_other" always;
         return 200 "from the api\\n";
     }
     location ~ ^/(missing|private) { return 404 '{"error":{"code":"not_found"}}'; }
@@ -73,10 +73,11 @@ def address(name):
     return networks[RUN]["IPAddress"]
 
 
-def request(source, target, path, headers=None, method="GET"):
+def request(source, target, path, headers=None, method="GET", body=None):
     """Send one request from a container; return status, headers and body."""
     command = ["exec", f"{RUN}-{source}", "curl", "-sS", "-i", "--max-time", "20", "--path-as-is"]
     command += ["-I"] if method == "HEAD" else ["-X", method]
+    command += ["--data", body] if body else []
     for name, value in (headers or {}).items():
         command += ["-H", f"{name}: {value}"]
     head, _, body = tool(*command, f"http://{target}:8080{path}").stdout.replace("\r\n", "\n").partition("\n\n")
@@ -144,6 +145,15 @@ def check_forwarding(web):
     for path in ("/missing.keys", "/private/profile.json"):
         status, _, body = request("visitor", web, path)
         assert (status, body) == (404, '{"error":{"code":"not_found"}}'), (path, status, body)
+    # Only the plain address is forwarded, whatever nginx makes of another spelling.
+    for path in ("/v1/me/../../alice.keys", "/a/x/avatar/%2e%2e/%2e%2e/%2e%2e/alice.keys", "/alice%2ekeys",
+                 "//alice.keys", "/a%0d%0ab.keys", "/alice%3Fx.keys"):
+        status, headers, _ = request("visitor", web, path)
+        assert status == 404 and not values(headers, "Set-Seen"), (path, status, headers)
+    status, headers, _ = request("visitor", web, "/alice.keys?s=1")
+    assert values(headers, "Set-Seen") == [f"GET /alice.keys host=api:8443 ip={visitor}"], headers
+    # A dropped body must not be announced: the API would wait for it.
+    assert not values(request("visitor", web, "/alice.keys", {"Content-Length": "5"}, body="hello")[1], "Leaked")
     assert request("visitor", web, "/alice.keys", method="POST")[0] == 405
     assert request("visitor", web, "/.keys")[0] == 403
 
