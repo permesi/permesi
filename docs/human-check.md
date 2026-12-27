@@ -57,9 +57,10 @@ server's environment, and then only for the site key. Never put the secret key t
 A server with a site key refuses to start when it cannot read the secret, so a half-finished setup
 does not go unnoticed. A wrong secret shows only at the first check, as `challenge_unavailable`.
 
-While replicas restart one after the other, some have the key and some do not. A signup, resend or
-reset that meets both fails and works when repeated; signing in is not affected. The same happens
-while you change the keys. To avoid it, stop the old replicas before the new ones start.
+While replicas restart one after the other, some have the key and some do not. A request that reaches
+one without it passes unchecked, and a signup, resend or reset that meets both fails and works when
+repeated; signing in is not affected. The same happens while you change the keys. If the check must
+not have a gap, stop the old replicas before the new ones start.
 
 **Check that it works:** as an operator open Admin Overview. The Human check card says "Not set up"
 until the site key arrives. Choose Always, sign up in a private window, and pass the check. Then

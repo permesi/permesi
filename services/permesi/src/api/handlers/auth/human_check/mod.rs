@@ -92,13 +92,18 @@ impl Mode {
         newest.map_or(Ok(Self::default()), |name| Self::parse(&name))
     }
 
-    /// Appends the event that sets this mode. Authorizes nothing: the caller must have verified
-    /// the operator's elevation on this same transaction.
-    pub(super) async fn store(self, tx: &mut PgConnection, actor: Uuid) -> Result<(), sqlx::Error> {
-        // Two operators at once: the second sees what the first chose.
+    /// Lets one operator change the mode at a time; the second then sees what the first chose.
+    /// Verify the elevation after this wait, because it can expire meanwhile.
+    pub(super) async fn lock(tx: &mut PgConnection) -> Result<(), sqlx::Error> {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('permesi:human-check:v1',0))")
-            .execute(&mut *tx)
+            .execute(tx)
             .await?;
+        Ok(())
+    }
+
+    /// Appends the event that sets this mode. Authorizes nothing: the caller must hold
+    /// [`Self::lock`] and have verified the operator's elevation since, on this transaction.
+    pub(super) async fn store(self, tx: &mut PgConnection, actor: Uuid) -> Result<(), sqlx::Error> {
         sqlx::query(
             "INSERT INTO human_check_events (actor_id, mode) SELECT $1, $2
              WHERE (SELECT mode FROM human_check_events ORDER BY id DESC LIMIT 1) IS DISTINCT FROM $2",

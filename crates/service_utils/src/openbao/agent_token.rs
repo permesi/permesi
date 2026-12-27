@@ -48,7 +48,7 @@ const MAX_POLL: Duration = Duration::from_secs(30);
 const MIN_POLL: Duration = Duration::from_secs(1);
 /// Longest wait for one lookup, so a hanging Agent cannot stretch the interval much.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
-/// Longest wait for the last lookup, which uses up some of the margin.
+/// Longest wait for the last lookup, which uses up at most half of the margin.
 const LAST_LOOKUP_TIMEOUT: Duration = Duration::from_millis(500);
 /// Credential requests made while the Agent keeps changing tokens.
 const FETCH_ATTEMPTS: u32 = 3;
@@ -214,7 +214,7 @@ pub(super) async fn watch(
         sleep_until(restart_by.min(Instant::now() + token.poll())).await;
         let last = Instant::now() >= restart_by;
         let attempt_by = if last {
-            Instant::now() + LAST_LOOKUP_TIMEOUT
+            Instant::now() + LAST_LOOKUP_TIMEOUT.min(token.margin() / 2)
         } else {
             restart_by.min(Instant::now() + LOOKUP_TIMEOUT)
         };

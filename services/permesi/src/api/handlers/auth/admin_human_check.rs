@@ -124,6 +124,9 @@ async fn change(
         auth.config().opaque_exchange_timeout_ms(),
     )
     .await?;
+    Mode::lock(guard.connection())
+        .await
+        .map_err(|err| unavailable("lock the human check mode", &err))?;
     confirm_elevation(guard.connection(), headers).await?;
     mode.store(guard.connection(), principal.user_id)
         .await

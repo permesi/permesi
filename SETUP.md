@@ -204,8 +204,10 @@ One supported way exists: an offline upgrade from one release to the next, with 
 5. Start the new version, together with its web application, and turn user images on again.
 
 The schema and its revision are committed together, after the result was checked. If the command
-fails, the old schema is unchanged: start the old version again, or fix the cause and repeat. The message says
-which:
+fails, the old schema is unchanged: start the old version again, or fix the cause and repeat. One
+exception: if the connection was lost at the very end, the upgrade may be done although `psql` failed.
+Connect again and run `SELECT max(revision) FROM schema_revisions`, or just repeat the upgrade. The
+message says which:
 
 | Message | What to do |
 | --- | --- |

@@ -316,6 +316,25 @@ async fn watch_looks_once_more_before_it_gives_a_token_up() -> Result<()> {
     Ok(())
 }
 
+/// The last look must not outlive a token whose whole margin is shorter than its timeout.
+#[tokio::test]
+async fn watch_gives_a_short_token_up_before_it_expires() -> Result<()> {
+    let (agent, globals) = Agent::start(2, 2)?;
+    let mut seen = lookup(&globals.openbao_transport).await?;
+    agent.state.lock().unwrap().lookup_delay = Duration::from_secs(5);
+    let expiry = Instant::now() + seen.margin();
+    seen.expiry = Some(expiry);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::spawn(watch(globals.openbao_transport.clone(), seen, tx));
+    let signal = timeout(Duration::from_secs(2), rx.recv()).await?;
+    assert!(matches!(signal, Some(ShutdownSignal::TokenExhausted(_))));
+    assert!(
+        Instant::now() < expiry,
+        "gave the token up after it expired"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn token_that_never_expires_is_not_watched() -> Result<()> {
     let body = json!({"data": {"ttl": 0, "creation_ttl": 0, "creation_time": 1}});

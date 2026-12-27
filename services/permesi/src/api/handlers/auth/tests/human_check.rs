@@ -509,6 +509,31 @@ async fn human_check_mode_needs_an_elevated_operator_and_reaches_every_replica()
             .await?;
     assert_eq!(events, [(actor, "off".to_owned())]);
 
+    // An elevation that ends while the change waits for another operator's does not count.
+    let mut other_operator = pool.begin().await?;
+    Mode::lock(&mut other_operator).await?;
+    let always = json!({"mode": "always"});
+    let (late, ()) = tokio::try_join!(ask(Method::PUT, Some(&cookie), always), async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+                AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+        )
+        .fetch_one(pool)
+        .await?
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        sqlx::query(
+            "UPDATE platform_operator_elevations SET created_at = NOW() - INTERVAL '1 minute',
+             expires_at = NOW() - INTERVAL '1 millisecond'",
+        )
+        .execute(pool)
+        .await?;
+        other_operator.commit().await?;
+        Ok(())
+    })?;
+    assert_eq!(late.0, StatusCode::FORBIDDEN);
+
     // This replica follows at once, the other one with its next read.
     let reset = request(RESET, "a@example.com")?;
     assert_eq!(c.outcome(RESET, "192.0.2.1", &reset).await?.0, 204);
