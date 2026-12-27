@@ -19,6 +19,7 @@ use tracing::error;
 
 use crate::api::handlers::AdmissionVerifier;
 
+use super::human_check::Purpose;
 use super::rate_limit::RateLimitAction;
 use super::signup_binding;
 use super::state::AuthState;
@@ -159,6 +160,7 @@ pub async fn verify_email(
     ),
     responses(
         (status = 204, description = "Resend accepted"),
+        (status = 403, description = "`challenge_required` or `challenge_failed` from the human check", body = String),
         (status = 503, description = "Verification storage unavailable", body = String)
     ),
     tag = "auth"
@@ -200,6 +202,13 @@ pub async fn resend_verification(
     if let Err(_err) = require_zero_token(&headers, &admission).await {
         // Fail closed but keep the response opaque.
         return StatusCode::NO_CONTENT.into_response();
+    }
+    // It depends on the network and the operator's setting, not on the address.
+    if let Err(refused) = auth_state
+        .require_human(&client, Purpose::Resend, request.challenge_token.as_deref())
+        .await
+    {
+        return refused.into_response();
     }
     if let Some(status) = auth_state
         .rate_limiter()

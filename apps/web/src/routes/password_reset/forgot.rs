@@ -12,7 +12,7 @@
 use super::{HEADING, INPUT, LABEL, LEAD, ResetOffer, TEXT_LINK, use_reset_offer};
 use crate::{
     app_lib::errors::Wait,
-    components::{Alert, AlertKind, Button, Spinner, WaitNotice},
+    components::{Alert, AlertKind, Button, HumanCheck, Spinner, WaitNotice},
     features::auth::{client, opaque::normalize_email, token, types::PasswordResetRequest},
     routes::paths,
 };
@@ -31,6 +31,8 @@ enum RequestStatus {
     Pending,
     /// This network asked too often, whatever the addresses were.
     Waiting(Wait),
+    /// This network has to pass the human check first; true when the last try was refused.
+    Checking(bool),
     Sent,
     Failed(&'static str),
 }
@@ -47,6 +49,7 @@ impl RequestStatus {
             Self::Idle => "idle",
             Self::Pending => "pending",
             Self::Waiting(_) => "waiting",
+            Self::Checking(_) => "confirming",
             Self::Sent => "sent",
             Self::Failed(_) => "failed",
         }
@@ -112,9 +115,10 @@ fn RequestForm(
 ) -> impl IntoView {
     let (email, set_email) = signal(String::new());
 
-    let request_action = Action::new_local(|email: &String| {
+    let request_action = Action::new_local(|(email, token): &(String, Option<String>)| {
         let request = PasswordResetRequest {
             email: email.clone(),
+            challenge_token: token.clone(),
         };
         async move {
             let zero_token = token::fetch_zero_token().await?;
@@ -126,26 +130,30 @@ fn RequestForm(
         if let Some(result) = request_action.value().get() {
             set_status.set(match result {
                 Ok(()) => RequestStatus::Sent,
-                Err(err) => err.wait().map_or(
-                    RequestStatus::Failed(REQUEST_FAILED),
-                    RequestStatus::Waiting,
-                ),
+                Err(err) => match (err.wait(), err.human_check()) {
+                    (Some(wait), _) => RequestStatus::Waiting(wait),
+                    (None, Some(refused)) => RequestStatus::Checking(refused),
+                    (None, None) => RequestStatus::Failed(REQUEST_FAILED),
+                },
             });
         }
     });
 
-    let on_submit = move |event: SubmitEvent| {
-        event.prevent_default();
+    let submit = move |token: Option<String>| {
         if status.get_untracked().is_busy() {
             return;
         }
         match validate_email(&email.get_untracked()) {
             Ok(email) => {
                 set_status.set(RequestStatus::Pending);
-                request_action.dispatch(email);
+                request_action.dispatch((email, token));
             }
             Err(message) => set_status.set(RequestStatus::Failed(message)),
         }
+    };
+    let on_submit = move |event: SubmitEvent| {
+        event.prevent_default();
+        submit(None);
     };
 
     view! {
@@ -182,6 +190,10 @@ fn RequestForm(
                 RequestStatus::Pending => view! { <Spinner /> }.into_any(),
                 RequestStatus::Waiting(wait) => view! {
                     <WaitNotice wait on_end=move |()| set_status.set(RequestStatus::Idle) />
+                }
+                .into_any(),
+                RequestStatus::Checking(refused) => view! {
+                    <HumanCheck action="reset" refused on_token=move |token| submit(Some(token)) />
                 }
                 .into_any(),
                 RequestStatus::Sent => view! {

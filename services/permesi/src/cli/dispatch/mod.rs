@@ -599,6 +599,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         protocol_limits: work_limits(matches, "protocol")?,
 
         registration,
+        human_check: crate::api::handlers::auth::human_check::Settings::from_matches(matches)?,
         email_delivery,
         email_metrics_addr: email_metrics_addr(matches)?,
         port,

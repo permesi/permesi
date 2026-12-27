@@ -73,11 +73,32 @@ impl AppError {
         }
     }
 
+    /// Whether the server wants the visitor to pass the human check first. `Some(true)` means
+    /// that it did not accept the token it got.
+    #[must_use]
+    pub fn human_check(&self) -> Option<bool> {
+        match self {
+            Self::Http {
+                code: Some(code), ..
+            } if code == "challenge_required" => Some(false),
+            Self::Http {
+                code: Some(code), ..
+            } if code == "challenge_failed" => Some(true),
+            _ => None,
+        }
+    }
+
     /// Says what a visitor can do when a signup was not accepted.
     #[must_use]
     pub fn signup_message(&self) -> String {
         match self {
             Self::Config(message) => message.clone(),
+            Self::Http {
+                code: Some(code), ..
+            } if code == "challenge_unavailable" => {
+                "The check that you are human is not available right now. Please try again in a moment."
+                    .to_owned()
+            }
             Self::Http { status: 403, .. } => {
                 "Signup is closed on this server, or not open for this email address.".to_owned()
             }
@@ -207,6 +228,24 @@ mod tests {
         for message in [error.signup_message(), error.friendly_message("fallback")] {
             assert_eq!(message, "Too many attempts. Try again in 29:41.");
         }
+    }
+
+    #[test]
+    fn human_check_depends_on_the_code_only() {
+        for (code, asked) in [
+            ("challenge_required", Some(false)),
+            ("challenge_failed", Some(true)),
+            ("challenge_unavailable", None),
+            ("forbidden", None),
+        ] {
+            let error = AppError::Http {
+                status: 403,
+                code: Some(code.to_owned()),
+                message: String::new(),
+            };
+            assert_eq!(error.human_check(), asked, "{code}");
+        }
+        assert_eq!(AppError::Network(String::new()).human_check(), None);
     }
 
     #[test]

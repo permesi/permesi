@@ -11,11 +11,17 @@ use super::session_kind::SessionKind;
 pub struct OpaqueSignupStartRequest {
     pub email: String,
     pub registration_request: String,
+    /// Token of the human check, when a previous answer was `challenge_required`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge_token: Option<String>,
 }
 
 #[derive(ToSchema, Serialize, Deserialize, Debug)]
 pub struct OpaqueSignupStartResponse {
     pub registration_response: String,
+    /// Send it back with signup finish. Present only where a human check is configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signup_ticket: Option<String>,
 }
 
 #[derive(ToSchema, Serialize, Deserialize, Debug)]
@@ -23,6 +29,9 @@ pub struct OpaqueSignupStartResponse {
 pub struct OpaqueSignupFinishRequest {
     pub email: String,
     pub registration_record: String,
+    /// The value signup start returned for this address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signup_ticket: Option<String>,
 }
 
 #[derive(ToSchema, Serialize, Deserialize, Debug)]
@@ -85,6 +94,9 @@ pub struct VerifyEmailRequest {
 #[derive(ToSchema, Serialize, Deserialize, Debug)]
 pub struct ResendVerificationRequest {
     pub email: String,
+    /// Token of the human check, when a previous answer was `challenge_required`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge_token: Option<String>,
 }
 
 #[derive(ToSchema, Serialize, Deserialize, Debug)]
@@ -224,6 +236,7 @@ mod tests {
     #[test]
     fn opaque_signup_start_request_round_trips() -> Result<()> {
         let request = OpaqueSignupStartRequest {
+            challenge_token: None,
             email: "alice@example.com".to_string(),
             registration_request: "opaque".to_string(),
         };
@@ -241,6 +254,7 @@ mod tests {
     #[test]
     fn resend_verification_request_round_trips() -> Result<()> {
         let request = ResendVerificationRequest {
+            challenge_token: None,
             email: "bob@example.com".to_string(),
         };
         let value = serde_json::to_value(&request)?;

@@ -159,6 +159,9 @@ pub async fn new(
         mail.load_smtp_credentials(globals, mount).await?;
         let identity = &config.public_identity;
         config.public_identity = Arc::new(identity.load_avatar_credentials(globals, mount).await?);
+        if let Some(check) = &mut config.auth.human_check {
+            check.load_secret(globals, mount).await?;
+        }
         openbao::renew::try_renew(globals, shutdown_tx.clone()).await?;
         config
             .database
@@ -199,7 +202,7 @@ pub async fn new(
         service_utils::health::Observation::monitor(pool.clone(), shutdown_tx.clone(), || async {
             true
         });
-    let bans = Arc::clone(&auth_state);
+    let shared_auth = Arc::clone(&auth_state);
     let operations = auth_state.config().operations().clone();
     let public_identity = Arc::clone(&config.public_identity);
     let make_budget = |limits| Arc::new(service_utils::work_limit::Budget::new(limits));
@@ -229,7 +232,7 @@ pub async fn new(
 
     // Only SMTP consumes durable claims. The listener never waits on the relay.
     let workers = CancellationToken::new();
-    auth::network_bans::start(&pool, bans, &workers).await?;
+    follow_operator_settings(&pool, shared_auth, &workers).await?;
     let avatar_worker = handlers::public_profile::spawn_avatar_cleanup_worker(
         pool.clone(),
         public_identity,
@@ -276,7 +279,12 @@ fn build_auth_state(
         auth_config.mfa_required(),
         secrets.mfa_recovery_pepper.clone(),
     )?;
-    Ok(Arc::new(auth::AuthState::new(
+    let human_check = auth_config
+        .human_check
+        .as_ref()
+        .map(|check| auth::human_check::HumanCheck::new(check, auth_config.cors_allowed_origins()))
+        .transpose()?;
+    let state = auth::AuthState::new(
         auth_config.clone(),
         opaque_state,
         Arc::new(auth::RateLimiter::postgres(
@@ -291,7 +299,18 @@ fn build_auth_state(
             auth::SubjectKey::derive(&secrets.opaque_server_seed)?,
         )),
         mfa_config,
-    )))
+    );
+    Ok(Arc::new(state.with_human_check(human_check)))
+}
+
+/// Reads what operators change at runtime before the first request, and keeps it fresh.
+async fn follow_operator_settings(
+    pool: &sqlx::PgPool,
+    auth: Arc<auth::AuthState>,
+    workers: &CancellationToken,
+) -> Result<()> {
+    auth::network_bans::start(pool, Arc::clone(&auth), workers).await?;
+    auth::human_check::start(pool, auth, workers).await
 }
 
 async fn serve_with_workers(
@@ -376,6 +395,7 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
                 AND contype='c' AND pg_get_constraintdef(oid) LIKE '%image/webp%')
             AND COALESCE(has_table_privilege(to_regclass('public.schema_revisions'),'SELECT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.user_public_keys'),'INSERT'),false)
+            AND COALESCE(has_table_privilege(to_regclass('public.human_check_events'),'INSERT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.network_bans'),'SELECT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.network_limits'),'SELECT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.network_blocks'),'INSERT'),false)",

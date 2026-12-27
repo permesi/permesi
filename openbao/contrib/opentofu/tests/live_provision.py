@@ -656,6 +656,7 @@ def main():
         for record, fields in {
             "email-outbox": {"active_kid": "fixture", "keys": {"fixture": base64.b64encode(secrets.token_bytes(32)).decode()}},
             "smtp": {"username": "fixture", "password": secrets.token_urlsafe(32)},
+            "turnstile": {"secret_key": secrets.token_urlsafe(32)},
             "avatar-s3": {"access_key_id": "fixture", "secret_access_key": secrets.token_urlsafe(32)},
         }.items():
             path = f"secret/permesi/data/{record}"

@@ -394,6 +394,40 @@ impl RateLimiter {
             .await
     }
 
+    /// Whether this client's network sent at most `most` requests of these kinds in their current
+    /// windows, all kinds together. The `/48` around an IPv6 client may have sent ten times as
+    /// many, as in [`Self::check_ip`]. It counts nothing itself.
+    pub(super) async fn sent_at_most(
+        &self,
+        client: &Client,
+        actions: &[RateLimitAction],
+        most: i64,
+    ) -> anyhow::Result<bool> {
+        let (pool, key) = match &self.backend {
+            #[cfg(test)]
+            Backend::Noop => return Ok(true),
+            Backend::Postgres { pool, key, .. } => (pool, key),
+        };
+        let site = format!("site:{}", subject(client.ip(), client_site));
+        let tag = |subject: &str| {
+            key.tag(subject)
+                .ok_or_else(|| anyhow::anyhow!("rate-limit subject tag failed"))
+        };
+        let actions: Vec<&str> = actions.iter().map(|action| action.as_str()).collect();
+        Ok(sqlx::query_scalar(
+            "SELECT COALESCE(sum(attempts) FILTER (WHERE subject_hash=$1),0) <= $4
+                AND COALESCE(sum(attempts) FILTER (WHERE subject_hash=$2),0) <= $4 * 10
+             FROM auth_rate_limits WHERE dimension='ip' AND subject_hash IN ($1,$2)
+                AND action=ANY($3) AND expires_at > clock_timestamp()",
+        )
+        .bind(tag(&client_subject(client.ip()))?.as_slice())
+        .bind(tag(&site)?.as_slice())
+        .bind(actions)
+        .bind(most)
+        .fetch_one(pool)
+        .await?)
+    }
+
     /// Ends the current block of one listed network for one action, as part of the operator's
     /// transaction, and forgets how often it was blocked before. Call it before touching
     /// `network_blocks`: an attempt that goes over the limit locks the two in that order.

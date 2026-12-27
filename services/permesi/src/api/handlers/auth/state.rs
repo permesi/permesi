@@ -30,6 +30,8 @@ const DEFAULT_RATE_LIMIT_LONGEST_BLOCK_SECONDS: i64 = 4 * 60 * 60;
 #[derive(Clone, Debug)]
 pub struct AuthConfig {
     pub(crate) password_reset: Option<ResetWindow>,
+    /// Present only when the deployment set a site key; startup adds the secret.
+    pub(crate) human_check: Option<super::human_check::Settings>,
     pub(crate) mail_writer: Option<crate::api::email::producer::MailWriter>,
     /// Shared per-replica email counters; startup sets it, fixtures leave it unset.
     pub(crate) email_metrics: Option<std::sync::Arc<crate::api::email::metrics::EmailMetrics>>,
@@ -98,6 +100,7 @@ impl AuthConfig {
             mail_writer: None,
             email_metrics: None,
             password_reset: None,
+            human_check: None,
             registration: super::registration::Policy::default(),
             operations: super::operations::OperationsConfig::defaults(),
             cors_allowed_origins: vec![rp_origin.clone()],
@@ -477,6 +480,7 @@ pub struct AuthState {
     rate_limiter: Arc<RateLimiter>,
     mfa: MfaConfig,
     network_bans: super::network_bans::NetworkBans,
+    human_check: Option<super::human_check::HumanCheck>,
 }
 
 impl AuthState {
@@ -492,7 +496,22 @@ impl AuthState {
             rate_limiter,
             mfa,
             network_bans: super::network_bans::NetworkBans::default(),
+            human_check: None,
         }
+    }
+
+    /// Adds the check that some unauthenticated requests need.
+    #[must_use]
+    pub(crate) fn with_human_check(
+        mut self,
+        check: Option<super::human_check::HumanCheck>,
+    ) -> Self {
+        self.human_check = check;
+        self
+    }
+
+    pub(crate) fn human_check(&self) -> Option<&super::human_check::HumanCheck> {
+        self.human_check.as_ref()
     }
 
     #[must_use]

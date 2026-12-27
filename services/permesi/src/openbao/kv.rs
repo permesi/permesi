@@ -134,7 +134,7 @@ pub(crate) async fn read_smtp_credentials(
     mount: &str,
 ) -> Result<Credentials> {
     let [username, password] =
-        read_credential_pair(globals, mount, "smtp", "SMTP", ["username", "password"]).await?;
+        read_credentials(globals, mount, "smtp", "SMTP", ["username", "password"]).await?;
     Ok(Credentials::new(username, password))
 }
 
@@ -144,7 +144,7 @@ pub(crate) async fn read_avatar_s3_credentials(
     globals: &GlobalArgs,
     mount: &str,
 ) -> Result<[SecretString; 2]> {
-    let pair = read_credential_pair(
+    let pair = read_credentials(
         globals,
         mount,
         "avatar-s3",
@@ -155,15 +155,25 @@ pub(crate) async fn read_avatar_s3_credentials(
     Ok(pair.map(SecretString::from))
 }
 
-/// Read two nonblank strings from one fixed KV v2 record.
+/// Read only the dedicated Turnstile KV v2 record with the workload's existing identity.
+pub(crate) async fn read_turnstile_secret(
+    globals: &GlobalArgs,
+    mount: &str,
+) -> Result<SecretString> {
+    let [secret] =
+        read_credentials(globals, mount, "turnstile", "Turnstile", ["secret_key"]).await?;
+    Ok(SecretString::from(secret))
+}
+
+/// Read nonblank strings from one fixed KV v2 record.
 /// Errors name only the `label`: transport and response details could expose credentials.
-async fn read_credential_pair(
+async fn read_credentials<const N: usize>(
     globals: &GlobalArgs,
     mount: &str,
     record: &str,
     label: &str,
-    names: [&str; 2],
-) -> Result<[String; 2]> {
+    names: [&str; N],
+) -> Result<[String; N]> {
     // The mount may be nested but must not rewrite the URL's fixed `/data/<record>` suffix.
     anyhow::ensure!(
         mount.split('/').all(|part| {
@@ -203,13 +213,19 @@ async fn read_credential_pair(
             .map(str::to_owned)
             .with_context(|| format!("invalid OpenBao {label} credential record"))
     };
-    Ok([field(names[0])?, field(names[1])?])
+    let values = names.into_iter().map(field).collect::<Result<Vec<_>>>()?;
+    values
+        .try_into()
+        .map_err(|_| anyhow!("invalid OpenBao {label} credential record"))
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{read_avatar_s3_credentials, read_config_secrets, read_smtp_credentials};
+    use super::{
+        read_avatar_s3_credentials, read_config_secrets, read_smtp_credentials,
+        read_turnstile_secret,
+    };
     use crate::cli::globals::GlobalArgs;
     use anyhow::{Result, anyhow};
     use base64::{Engine, engine::general_purpose};
@@ -339,6 +355,35 @@ mod tests {
                             .is_err()
                     );
                 }
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn turnstile_secret_comes_from_its_own_record_and_never_from_an_error() -> Result<()> {
+        let server = MockServer::start().await;
+        let mut globals = create_global_args(&server.uri());
+        globals.set_token(SecretString::from("fixture-workload-token".to_owned()));
+        for (status, secret, valid) in [
+            (200, json!("fixture-secret"), true),
+            (200, json!(" "), false),
+            (200, json!(["fixture-secret"]), false),
+            (403, json!("fixture-secret"), false),
+        ] {
+            let _mock = Mock::given(method("GET"))
+                .and(path("/v1/secret/permesi/data/turnstile"))
+                .and(header("X-Vault-Token", "fixture-workload-token"))
+                .respond_with(
+                    ResponseTemplate::new(status)
+                        .set_body_json(json!({"data": {"data": {"secret_key": secret}}})),
+                )
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            match read_turnstile_secret(&globals, "secret/permesi").await {
+                Ok(secret) => assert!(valid && secret.expose_secret() == "fixture-secret"),
+                Err(err) => assert!(!valid && !format!("{err:?}").contains("fixture-secret")),
             }
         }
         Ok(())

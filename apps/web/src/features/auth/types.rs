@@ -7,17 +7,25 @@ use serde::{Deserialize, Serialize};
 pub struct OpaqueSignupStartRequest {
     pub email: String,
     pub registration_request: String,
+    /// Token of the human check, when the server asked for one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub challenge_token: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OpaqueSignupStartResponse {
     pub registration_response: String,
+    /// Goes back with the finish; absent where no human check is configured.
+    #[serde(default)]
+    pub signup_ticket: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OpaqueSignupFinishRequest {
     pub email: String,
     pub registration_record: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signup_ticket: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -73,18 +81,63 @@ pub struct VerifyEmailRequest {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ResendVerificationRequest {
     pub email: String,
+    /// Token of the human check, when the server asked for one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub challenge_token: Option<String>,
 }
 
 /// Public sign-in features of the server this console talks to.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct AuthSettings {
     pub password_reset_enabled: bool,
+    #[serde(default)]
+    pub human_check: Option<HumanCheckSettings>,
+}
+
+/// The widget this server verifies tokens of.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct HumanCheckSettings {
+    pub provider: String,
+    pub site_key: String,
+}
+
+/// When visitors have to pass the human check.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HumanCheckMode {
+    Off,
+    Automatic,
+    Always,
+}
+
+impl HumanCheckMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Automatic, Self::Always];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Automatic => "Automatic",
+            Self::Always => "Always",
+        }
+    }
+}
+
+/// The human check as operators see it.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct HumanCheckStatus {
+    pub configured: bool,
+    pub mode: HumanCheckMode,
+    pub automatic_after: Option<i64>,
 }
 
 /// Asks for a reset link. The answer is the same whether or not the address has an account.
 #[derive(Serialize)]
 pub struct PasswordResetRequest {
     pub email: String,
+    /// Token of the human check, when the server asked for one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub challenge_token: Option<String>,
 }
 
 /// Carries the mailed reset token; deliberately not `Debug` or `Clone` so it cannot be

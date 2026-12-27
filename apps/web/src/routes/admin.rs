@@ -70,6 +70,7 @@ pub fn AdminPage() -> impl IntoView {
                 }}
             </Suspense>
 
+            <super::admin_human_check::HumanCheckCard refresh />
             <super::admin_user_images::UserImagesCard refresh />
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mt-8">

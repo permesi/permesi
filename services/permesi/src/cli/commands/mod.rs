@@ -176,6 +176,29 @@ pub(crate) fn with_registration_args(mut command: clap::Command) -> clap::Comman
                 .default_value("1000")
                 .value_parser(clap::value_parser!(i64).range(1..=10000)),
         )
+        .args(human_check_args())
+}
+
+/// The optional check against scripts. It exists only with a site key.
+fn human_check_args() -> [Arg; 3] {
+    [
+        Arg::new("turnstile-site-key")
+            .long("turnstile-site-key")
+            .env("PERMESI_TURNSTILE_SITE_KEY")
+            .help("Public site key of a Cloudflare Turnstile widget for signup, resend and password reset; its secret is read from the KV v2 record turnstile in OpenBao (off when unset)"),
+        Arg::new("turnstile-timeout-seconds")
+            .long("turnstile-timeout-seconds")
+            .env("PERMESI_TURNSTILE_TIMEOUT_SECONDS")
+            .default_value("5")
+            .value_parser(clap::value_parser!(u64).range(1..=10))
+            .help("How long to wait for Turnstile to verify a token (1..=10)"),
+        Arg::new("turnstile-automatic-after")
+            .long("turnstile-automatic-after")
+            .env("PERMESI_TURNSTILE_AUTOMATIC_AFTER")
+            .default_value("6")
+            .value_parser(clap::value_parser!(i64).range(0..=10_000))
+            .help("In automatic mode, requests for signup, resend and password reset that one network may send per rate-limit window before the check is needed; a signup is two requests"),
+    ]
 }
 
 /// Offer an explicit private scrape socket without enabling it by default.

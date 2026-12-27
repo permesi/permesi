@@ -1944,6 +1944,16 @@ AS $$
     SELECT COALESCE((SELECT enabled FROM user_image_switch_events ORDER BY id DESC LIMIT 1), TRUE);
 $$;
 
+-- Append-only history of when the human check on signup, resend and password reset is needed.
+-- The newest event is the current mode; no event means automatic. It has no effect without a
+-- configured key pair.
+CREATE TABLE IF NOT EXISTS human_check_events (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    actor_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    mode TEXT NOT NULL CHECK (mode IN ('off','automatic','always')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
 -- Append-only history of operator decisions about single images. The newest relevant event
 -- is the current state. `target_id` has no foreign key: the history outlives the account
 -- and never prevents its deletion, and a removal needs no lock on other accounts.
@@ -2190,7 +2200,7 @@ BEGIN
             platform_operator_audit_log,role_audit_log,user_lifecycle_audit_log,user_deletion_audit_log,user_profile_audit_log,tenant_audit_log,oauth_grant_scopes,
             oauth_client_secrets,oauth_token_issuances,oauth_refresh_families,oauth_refresh_tokens,
             opaque_exchanges,webauthn_exchanges,admin_attempts,totp_audit_log,
-            security_key_audit_log,passkey_audit_log,user_image_switch_events,
+            security_key_audit_log,passkey_audit_log,user_image_switch_events,human_check_events,
             avatar_moderation_events,username_withdrawal_events,sign_in_activity,
             network_blocks,network_limit_requests,network_limits,network_bans,network_limit_events,
             user_public_keys,public_key_audit_log TO permesi_runtime;

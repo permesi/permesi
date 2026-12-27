@@ -9,6 +9,10 @@ import {createHash} from 'node:crypto';
 import {readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 
+// The optional human check, whose script the page adds only when the server asks for it. It is
+// always allowed, because the same build serves deployments with and without it.
+const challenges = 'https://challenges.cloudflare.com';
+
 if (process.env.TRUNK_PROFILE === 'release') {
   const page = join(process.env.TRUNK_STAGING_DIR, 'index.html');
   const html = readFileSync(page, 'utf8');
@@ -19,7 +23,8 @@ if (process.env.TRUNK_PROFILE === 'release') {
     throw new Error(`expected one inline script and a charset in ${page}, found ${hashes.length} scripts`);
   }
   const policy = [
-    `script-src 'self' 'wasm-unsafe-eval' ${hashes[0]}`,
+    `script-src 'self' 'wasm-unsafe-eval' ${hashes[0]} ${challenges}`,
+    `frame-src ${challenges}`,
     "object-src 'none'",
     "base-uri 'self'",
   ].join('; ');

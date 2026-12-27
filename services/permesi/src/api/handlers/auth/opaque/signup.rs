@@ -14,6 +14,7 @@ use super::super::known_browser::budgets;
 use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
+        human_check::Purpose,
         rate_limit::RateLimitAction,
         signup_binding,
         state::{AuthState, OpaqueSuite},
@@ -30,7 +31,7 @@ use axum::{
     Json,
     extract::State,
     http::{HeaderMap, StatusCode, header::SET_COOKIE},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
 };
 use base64::Engine;
 use opaque_ke::{RegistrationRequest, RegistrationUpload, ServerRegistration};
@@ -49,7 +50,7 @@ use tracing::error;
     responses(
         (status = 200, description = "OPAQUE signup started", body = OpaqueSignupStartResponse),
         (status = 400, description = "Validation error", body = String),
-        (status = 403, description = "Registration not available", body = String),
+        (status = 403, description = "Registration not available, or `challenge_required` or `challenge_failed` from the human check", body = String),
         (status = 503, description = "Registration storage unavailable", body = String),
         (status = 429, description = "Rate limited", body = String)
     ),
@@ -73,11 +74,7 @@ pub async fn opaque_signup_start(
     }
 
     if !auth_state.config().registration().permits(&email) {
-        return (
-            StatusCode::FORBIDDEN,
-            "Registration not available".to_owned(),
-        )
-            .into_response();
+        return not_available();
     }
 
     // Rate-limit before zero-token verification to keep abuse cheap to reject.
@@ -94,6 +91,12 @@ pub async fn opaque_signup_start(
     if let Err(err) = require_zero_token(&headers, &admission).await {
         let (status, message) = zero_token_error_response(&err);
         return (status, message).into_response();
+    }
+    if let Err(refused) = auth_state
+        .require_human(&client, Purpose::Signup, request.challenge_token.as_deref())
+        .await
+    {
+        return refused.into_response();
     }
     if let Some(refused) = auth_state
         .rate_limiter()
@@ -144,12 +147,17 @@ pub async fn opaque_signup_start(
             .into_response();
     };
 
+    let Ok(signup_ticket) = auth_state.signup_ticket(&email) else {
+        error!("Signup ticket unavailable");
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     let registration_response =
         base64::engine::general_purpose::STANDARD.encode(response.message.serialize());
     (
         StatusCode::OK,
         Json(OpaqueSignupStartResponse {
             registration_response,
+            signup_ticket,
         }),
     )
         .into_response()
@@ -167,7 +175,7 @@ pub async fn opaque_signup_start(
     responses(
         (status = 201, description = "Signup accepted", body = OpaqueSignupFinishResponse),
         (status = 400, description = "Validation error", body = String),
-        (status = 403, description = "Registration not available", body = String),
+        (status = 403, description = "Registration not available, or `challenge_required` or `challenge_failed` from the human check", body = String),
         (status = 503, description = "Registration storage unavailable", body = String),
         (status = 429, description = "Rate limited", body = String)
     ),
@@ -190,11 +198,7 @@ pub async fn opaque_signup_finish(
     }
 
     if !auth_state.config().registration().permits(&email) {
-        return (
-            StatusCode::FORBIDDEN,
-            "Registration not available".to_owned(),
-        )
-            .into_response();
+        return not_available();
     }
 
     // Rate-limit before zero-token verification to keep abuse cheap to reject.
@@ -210,6 +214,10 @@ pub async fn opaque_signup_finish(
     if let Err(err) = require_zero_token(&headers, &admission).await {
         let (status, message) = zero_token_error_response(&err);
         return (status, message).into_response();
+    }
+    if let Err(refused) = auth_state.require_signup_ticket(&email, request.signup_ticket.as_deref())
+    {
+        return refused.into_response();
     }
     if let Some(refused) = auth_state
         .rate_limiter()
@@ -273,11 +281,7 @@ pub async fn opaque_signup_finish(
             )
                 .into_response()
         }
-        Ok(SignupOutcome::Rejected) => (
-            StatusCode::FORBIDDEN,
-            "Registration not available".to_owned(),
-        )
-            .into_response(),
+        Ok(SignupOutcome::Rejected) => not_available(),
         Err(_err) => {
             error!("Signup persistence unavailable");
             (
@@ -289,6 +293,11 @@ pub async fn opaque_signup_finish(
                 .into_response()
         }
     }
+}
+
+/// The registration policy does not accept this address.
+fn not_available() -> Response {
+    (StatusCode::FORBIDDEN, "Registration not available").into_response()
 }
 
 /// Derives the stored password file from an uploaded registration record. The raw password

@@ -4,6 +4,7 @@
 mod activity;
 mod admin;
 mod admin_claim;
+mod admin_human_check;
 mod admin_network_bans;
 mod admin_network_limits;
 mod admin_tenants;

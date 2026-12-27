@@ -6,6 +6,7 @@ mod admin_elevation;
 mod admin_network_limits;
 mod admin_user_images;
 mod admin_username;
+mod human_check;
 mod mfa_lifecycle;
 mod network_bans;
 mod opaque_exchange;

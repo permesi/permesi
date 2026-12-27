@@ -1,4 +1,5 @@
-// Browser regression for the verify-email route against isolated loopback fixtures.
+// Browser regression for the verify-email route, and for the human check on it, on signup and on
+// password reset, against isolated loopback fixtures. The check's provider is a stand-in script.
 // The page, the API and the admission service are three owned origins, as in production,
 // so the credentialed verification POST and the admission fetch are really cross-origin.
 // Every request is paused before it leaves the browser and anything outside those three
@@ -40,10 +41,27 @@ const listen = async handler => {
   return {server, origin: `http://127.0.0.1:${server.address().port}`};
 };
 
+// Stands in for the provider's script: the case calls `solve` where a person would tick the box.
+const provider = 'https://challenges.cloudflare.com';
+const siteKey = 'fixture-site-key';
+const widgetScript = `window.widgets=[];window.turnstile={
+  render(place,options){window.widgets.push({options,removed:false,visible:place.isConnected});return String(window.widgets.length-1);},
+  remove(id){window.widgets[Number(id)].removed=true;},
+};
+window.solve=token=>{const open=window.widgets.filter(widget=>!widget.removed);if(open.length!==1)throw Error('expected one widget, found '+open.length);open[0].options.callback(token);};`;
+// Any two valid group elements are a well-formed registration response.
+const element = Buffer.from('e2f2ae0a6abc4e71a884a961c500515f58e30b6aa582dd8db6a65945e08d2d76', 'hex');
+const registrationResponse = Buffer.concat([element, element]).toString('base64');
+const checked = {
+  '/v1/auth/resend-verification': 204,
+  '/v1/auth/opaque/password-reset/request': 204,
+  '/v1/auth/opaque/signup/start': 200,
+};
+
 // What the API fixture answers and what reached it. `gate` holds the verification reply.
 const fixture = {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, onSubmission() {}};
 const resetFixture = (overrides = {}) =>
-  Object.assign(fixture, {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, raisable: false, requests: [], onSubmission() {}}, overrides);
+  Object.assign(fixture, {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, raisable: false, requests: [], check: false, checks: [], tickets: [], onSubmission() {}}, overrides);
 
 const web = await listen((req, res) => {
   const pathname = new URL(req.url, 'http://fixture').pathname;
@@ -80,6 +98,28 @@ const api = await listen(async (req, res) => {
     await fixture.gate;
     res.writeHead(fixture.reply.status, {...cors, ...fixture.reply.headers, 'Content-Type': 'application/json'});
     return res.end(fixture.reply.body ? JSON.stringify(fixture.reply.body) : '');
+  }
+  if (req.method === 'GET' && pathname === '/v1/auth/settings') {
+    res.writeHead(200, {...cors, 'Content-Type': 'application/json'});
+    return res.end(JSON.stringify({password_reset_enabled: true, human_check: {provider: 'turnstile', site_key: siteKey}}));
+  }
+  if (fixture.check && req.method === 'POST' && checked[pathname]) {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const token = JSON.parse(body).challenge_token ?? null;
+    fixture.checks.push(token);
+    const code = token === null ? 'challenge_required' : 'challenge_failed';
+    const accepted = token === 'good';
+    res.writeHead(accepted ? checked[pathname] : 403, {...cors, 'Content-Type': 'application/json'});
+    if (!accepted) return res.end(JSON.stringify({error: {code, message: 'Fixture refusal.'}}));
+    return res.end(checked[pathname] === 200 ? JSON.stringify({registration_response: registrationResponse, signup_ticket: 'fixture-ticket'}) : '');
+  }
+  if (fixture.check && req.method === 'POST' && pathname === '/v1/auth/opaque/signup/finish') {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    fixture.tickets.push(JSON.parse(body).signup_ticket);
+    res.writeHead(201, {...cors, 'Content-Type': 'application/json'});
+    return res.end(JSON.stringify({message: 'accepted'}));
   }
   if (req.method === 'POST' && pathname === '/v1/auth/resend-verification') {
     res.writeHead(429, {...cors, 'Retry-After': '1781', ...(fixture.raisable && {'X-Permesi-Network-Limited': '1'})});
@@ -141,7 +181,7 @@ try {
   });
 
   /** Open the route in a new browser context: no cookies, storage or history from another case. */
-  const openPage = async ({fragment = '', signedIn = false, fragmentRemovalFails = false} = {}) => {
+  const openPage = async ({route = '/verify-email', fragment = '', signedIn = false, fragmentRemovalFails = false} = {}) => {
     const {browserContextId} = await send('Target.createBrowserContext');
     const {targetId} = await send('Target.createTarget', {url: 'about:blank', browserContextId});
     const {sessionId} = await send('Target.attachToTarget', {targetId, flatten: true});
@@ -159,7 +199,9 @@ try {
       requests.push({method: message.params.request.method, origin: url.origin, path: url.pathname});
       const {requestId} = message.params;
       // The decision is not awaited, so a refusal is recorded here and fails the case when it closes.
-      (owned.has(url.origin) ? call('Fetch.continueRequest', {requestId}) : call('Fetch.failRequest', {requestId, errorReason: 'BlockedByClient'}))
+      const scripted = fixture.check === 'loads' && url.origin === provider;
+      (owned.has(url.origin) ? call('Fetch.continueRequest', {requestId})
+        : scripted ? call('Fetch.fulfillRequest', {requestId, responseCode: 200, responseHeaders: [{name: 'Content-Type', value: 'application/javascript'}], body: Buffer.from(widgetScript).toString('base64')}) : call('Fetch.failRequest', {requestId, errorReason: 'BlockedByClient'}))
         .catch(error => lostRequests.push(error.message));
     };
     subscribers.add(subscriber);
@@ -188,7 +230,7 @@ try {
     };
     const page = {
       evaluate, buttons,
-      open: () => load(() => call('Page.navigate', {url: `${web.origin}/verify-email${fragment}`})),
+      open: () => load(() => call('Page.navigate', {url: `${web.origin}${route}${fragment}`})),
       reload: () => load(() => call('Page.reload')),
       /** Resolve when the document reaches a state; a DOM mutation drives the check, not a clock. */
       reach: (label, predicate) => evaluate(`new Promise((resolve,reject)=>{const holds=()=>{try{return Boolean(${predicate});}catch{return false;}};if(holds())return resolve(true);const observer=new MutationObserver(()=>{if(holds()){observer.disconnect();clearTimeout(timer);resolve(true);}});const timer=setTimeout(()=>{observer.disconnect();reject(new Error(${JSON.stringify(`Timed out waiting for ${label}`)}));},${TIMEOUT_MS});observer.observe(document,{subtree:true,childList:true,attributes:true,characterData:true});})`),
@@ -219,8 +261,8 @@ try {
         assert.deepEqual([fixture.admissions, fixture.submissions.length], [0, 0], `${context}: nothing reached the fixtures`);
       },
       /** Every case ends here: nothing left the owned origins, no request was lost, the page raised no exception. */
-      async close() {
-        assert.deepEqual([page.offOrigin(), lostRequests, exceptions], [[], [], []], 'No off-origin request, lost request or page exception');
+      async close(outside = []) {
+        assert.deepEqual([page.offOrigin().map(request => request.origin + request.path), lostRequests, exceptions], [outside, [], []], 'No off-origin request, lost request or page exception');
         subscribers.delete(subscriber);
         await send('Target.disposeBrowserContext', {browserContextId});
       },
@@ -351,6 +393,55 @@ try {
     await page.close();
   }
 
+  // The human check: its script loads only when the server asks, a refused token starts a fresh
+  // check, and the token goes out once. Signup then returns the ticket of its start.
+  const fill = (page, fields) => page.evaluate(`(()=>{for(const [id,value] of ${JSON.stringify(fields)}){const e=document.getElementById(id);e.value=value;e.dispatchEvent(new Event('input',{bubbles:true}));}})()`);
+  const apiScript = `${provider}/turnstile/v0/api.js`;
+  const email = 'alice@example.com', password = 'a long enough password';
+  for (const {route, action, button, fields, done} of [
+    {route: '/verify-email', action: 'resend', button: 'Resend verification', fields: [['resend_email', email]], done: 'a new link is on the way'},
+    {route: '/forgot-password', action: 'reset', button: 'Send reset link', fields: [['forgot_email', email]], done: 'a reset link is on the way'},
+    {route: '/signup', action: 'signup', button: 'Create account', fields: [['email', email], ['password', password], ['confirm_password', password]], done: 'Check your email to verify your account'},
+  ]) {
+    resetFixture({check: 'loads'});
+    const page = await openPage({route});
+    await page.open();
+    await page.reach('the form', `document.getElementById('${fields[0][0]}')`);
+    await fill(page, fields);
+    await page.settle();
+    assert.deepEqual(page.offOrigin(), [], 'Nothing is loaded before the server asks');
+    await page.pressWithPointer((await page.buttons(button))[0]);
+    await page.reach('the check', 'window.widgets?.length===1');
+    assert.deepEqual(await page.evaluate('(({options,visible})=>[options.sitekey,options.action,visible])(window.widgets[0])'), [siteKey, action, true]);
+    await page.evaluate("window.solve('bad')");
+    await page.reach('a fresh check', 'window.widgets.length===2&&window.widgets[0].removed');
+    assert.match(await page.evaluate("document.querySelector('.human-check').textContent"), /was not accepted/);
+    await page.evaluate("window.solve('good')");
+    await page.reach('the result', `document.querySelector('main').textContent.includes('${done}')`);
+    assert.equal(await page.evaluate("document.querySelector('.human-check')===null&&window.widgets.every(widget=>widget.removed)"), true);
+    assert.deepEqual(fixture.checks, [null, 'bad', 'good']);
+    assert.deepEqual(fixture.tickets, action === 'signup' ? ['fixture-ticket'] : []);
+    await page.close([apiScript]);
+  }
+
+  // A blocked script is explained, and trying again loads it.
+  {
+    resetFixture({check: 'blocked'});
+    const page = await openPage({route: '/forgot-password'});
+    await page.open();
+    await page.reach('the form', "document.getElementById('forgot_email')");
+    await fill(page, [['forgot_email', email]]);
+    await page.pressWithPointer((await page.buttons('Send reset link'))[0]);
+    await page.reach('the explanation', `${alert}?.textContent.includes('could not be loaded')`);
+    fixture.check = 'loads';
+    await page.pressWithPointer((await page.buttons('Try again'))[0]);
+    await page.reach('the check', 'window.widgets?.length===1');
+    await page.evaluate("window.solve('good')");
+    await page.reach('the result', "document.querySelector('main').textContent.includes('a reset link is on the way')");
+    assert.deepEqual(fixture.checks, [null, 'good']);
+    await page.close([apiScript, apiScript]);
+  }
+
   // Without a usable capability there is nothing to press and nothing is sent.
   for (const fragment of ['', '#token=', '#other=1']) {
     resetFixture();
@@ -391,7 +482,7 @@ try {
     assert.equal((await page.history()).filter(entry => entry.pathname === '/verify-email').length, 1, 'No navigation is attempted');
     await page.close();
   }
-  console.log('Verify-email browser passed: 12 cases (passive mount and single press, refusal and reload, wait and retry, 2 refusals for now, 2 blocked networks, 3 unusable fragments, signed-in gating, refused history rewrite).');
+  console.log('Verify-email browser passed: 16 cases (passive mount and single press, refusal and reload, wait and retry, 2 refusals for now, 2 blocked networks, 4 human checks, 3 unusable fragments, signed-in gating, refused history rewrite).');
 } finally {
   // A DevTools close lets Chromium remove the files it keeps outside the profile; a signal
   // leaves them in the temporary directory. A browser that will not go is killed.

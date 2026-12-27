@@ -15,6 +15,7 @@ pub struct Args {
     pub protocol_limits: service_utils::work_limit::Limits,
 
     pub registration: crate::api::handlers::auth::registration::Policy,
+    pub(crate) human_check: Option<crate::api::handlers::auth::human_check::Settings>,
     pub email_delivery: api::email::DeliveryConfig,
     pub(crate) email_metrics_addr: Option<api::email_metrics::EmailMetricsAddr>,
     pub auth_operations: crate::api::handlers::auth::operations::OperationsConfig,
@@ -221,6 +222,11 @@ fn build_app_config(args: &Args, openbao_addr: String) -> api::AppConfig {
             .with_rate_limit_longest_block(args.auth_rate_limit_longest_block);
 
     auth_config.password_reset = args.password_reset;
+    auth_config.human_check.clone_from(&args.human_check);
+    tracing::info!(
+        configured = args.human_check.is_some(),
+        "human check on signup, resend and password reset"
+    );
     tracing::info!(
         enabled = args.password_reset.is_some(),
         "password reset by email"
@@ -589,6 +595,7 @@ mod tests {
                 crate::public_identity::PublicIdentityConfig::for_tests(),
             ),
             registration: crate::api::handlers::auth::registration::Policy::default(),
+            human_check: None,
             email_delivery: api::email::fixtures::delivery(1)?,
             email_metrics_addr: None,
             port: 8080,

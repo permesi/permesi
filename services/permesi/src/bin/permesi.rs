@@ -12,7 +12,7 @@ async fn main() -> Result<ExitCode> {
         .map_err(|_| anyhow::anyhow!("Failed to install rustls crypto provider"))
         .context("TLS crypto provider initialization failed")?;
     let result = match cli::start() {
-        Ok(action) => action.execute().await,
+        Ok(action) => Box::pin(action.execute()).await,
         Err(err) => Err(err),
     };
 

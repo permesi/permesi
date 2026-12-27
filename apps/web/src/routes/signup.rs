@@ -8,7 +8,9 @@
 
 use crate::{
     app_lib::{AppError, config::AppConfig},
-    components::{Alert, AlertKind, AlreadySignedInPanel, Button, ErrorNotice, Spinner},
+    components::{
+        Alert, AlertKind, AlreadySignedInPanel, Button, ErrorNotice, HumanCheck, Spinner,
+    },
     features::auth::{
         client,
         opaque::{OpaqueSuite, crypto_rng, identifiers, ksf, normalize_email},
@@ -28,6 +30,7 @@ const MIN_PASSWORD_LENGTH: usize = 12;
 struct SignupInput {
     email: String,
     password: String,
+    challenge_token: Option<String>,
 }
 
 /// Renders the signup form and drives the OPAQUE registration flow.
@@ -78,8 +81,7 @@ fn SignupForm() -> impl IntoView {
         }
     });
 
-    let on_submit = move |event: SubmitEvent| {
-        event.prevent_default();
+    let submit = move |challenge_token: Option<String>| {
         set_error.set(None);
         set_success.set(false);
 
@@ -89,10 +91,17 @@ fn SignupForm() -> impl IntoView {
             &confirm_password.get_untracked(),
         ) {
             Ok(input) => {
-                signup_action.dispatch(input);
+                signup_action.dispatch(SignupInput {
+                    challenge_token,
+                    ..input
+                });
             }
             Err(err) => set_error.set(Some(err)),
         }
+    };
+    let on_submit = move |event: SubmitEvent| {
+        event.prevent_default();
+        submit(None);
     };
 
     view! {
@@ -132,12 +141,19 @@ fn SignupForm() -> impl IntoView {
                                 }}
                                 {move || {
                                     error.get().map(|err| {
+                                        if let Some(refused) = err.human_check() {
+                                            return view! {
+                                                <HumanCheck action="signup" refused on_token=move |token| submit(Some(token)) />
+                                            }
+                                            .into_any();
+                                        }
                                         let message = err.signup_message();
                                         view! {
                                             <div class="mt-4">
                                                 <ErrorNotice error=err message=message on_end=move |()| set_error.set(None) />
                                             </div>
                                         }
+                                        .into_any()
                                     })
                                 }}
             </form>
@@ -243,6 +259,7 @@ fn validate_signup_input(
     Ok(SignupInput {
         email,
         password: password.to_string(),
+        challenge_token: None,
     })
 }
 
@@ -259,6 +276,7 @@ async fn perform_signup(input: SignupInput) -> Result<(), AppError> {
         email: input.email.clone(),
         registration_request: base64::engine::general_purpose::STANDARD
             .encode(start.message.serialize()),
+        challenge_token: input.challenge_token,
     };
     let zero_token = token::fetch_zero_token().await?;
     let start_response = client::opaque_signup_start(&start_request, &zero_token).await?;
@@ -287,6 +305,7 @@ async fn perform_signup(input: SignupInput) -> Result<(), AppError> {
         email: input.email,
         registration_record: base64::engine::general_purpose::STANDARD
             .encode(finish.message.serialize()),
+        signup_ticket: start_response.signup_ticket,
     };
     let zero_token = token::fetch_zero_token().await?;
     client::opaque_signup_finish(&finish_request, &zero_token).await

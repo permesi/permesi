@@ -58,6 +58,34 @@ impl Fixture {
         Ok(router(state))
     }
 
+    /// As [`Self::limited_replica`], with a configured human check and mail for development
+    /// domains. Also returns the state behind it.
+    pub(super) fn checked_replica(
+        &self,
+        limiter: RateLimiter,
+        check: crate::api::handlers::auth::human_check::HumanCheck,
+        admission: Arc<crate::api::handlers::AdmissionVerifier>,
+    ) -> Result<(Arc<AuthState>, Router)> {
+        let mut config = auth_config();
+        config.password_reset = Some(crate::api::handlers::auth::state::ResetWindow {
+            ttl: 600,
+            cooldown: 60,
+            quota: config.registration().mail_quota,
+        });
+        let opaque = OpaqueState::from_seed(
+            [1u8; 32],
+            "auth.permesi.dev".to_string(),
+            Duration::from_secs(30),
+            10_000,
+        );
+        let auth = AuthState::new(config, opaque, Arc::new(limiter), MfaConfig::new())
+            .with_human_check(Some(check));
+        let mut state = state(&self.db.pool, &self.openbao, 3600)?;
+        state.auth = Arc::new(auth);
+        state.admission = admission;
+        Ok((Arc::clone(&state.auth), router(state)))
+    }
+
     /// One replica behind the trusted proxy 10.0.0.0/24, which reports the provider in `cf-asn`:
     /// its state, the router as it is served, and the routes alone for tests that set the
     /// verified address themselves.
@@ -1045,6 +1073,8 @@ async fn runtime_role_can_record_and_replace_a_grant_but_not_move_or_delete_one(
 
     for forbidden in [
         "DELETE FROM user_image_switch_events",
+        "UPDATE human_check_events SET mode='off'",
+        "DELETE FROM human_check_events",
         "UPDATE user_image_switch_events SET enabled=TRUE",
         "DELETE FROM avatar_moderation_events",
         "UPDATE avatar_moderation_events SET action='allow_uploads'",

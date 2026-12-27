@@ -11,17 +11,17 @@ use crate::{
     },
     features::auth::types::{
         AdminBootstrapRequest, AdminBootstrapResponse, AdminElevateRequest, AdminElevateResponse,
-        AdminInfraResponse, AdminStatusResponse, AuthSettings, HigherLimitRequest,
-        MfaRecoveryRequest, MfaTotpEnrollFinishRequest, MfaTotpEnrollStartResponse,
-        MfaTotpVerifyRequest, NetworkLimitChange, NetworkLimits, OpaqueLoginFinishRequest,
-        OpaqueLoginStartRequest, OpaqueLoginStartResponse, OpaquePasswordFinishRequest,
-        OpaquePasswordStartRequest, OpaquePasswordStartResponse, OpaqueReauthFinishRequest,
-        OpaqueReauthStartRequest, OpaqueSignupFinishRequest, OpaqueSignupStartRequest,
-        OpaqueSignupStartResponse, PasskeyLoginFinishRequest, PasskeyLoginStartRequest,
-        PasskeyLoginStartResponse, PasswordResetFinishRequest, PasswordResetRequest,
-        PasswordResetStartRequest, PasswordResetStartResponse, RecoveryCodesResponse,
-        ResendVerificationRequest, UserImagesSwitch, UserSession, VerifyEmailRequest,
-        WebauthnAuthenticateFinishRequest, WebauthnAuthenticateStartResponse,
+        AdminInfraResponse, AdminStatusResponse, AuthSettings, HigherLimitRequest, HumanCheckMode,
+        HumanCheckStatus, MfaRecoveryRequest, MfaTotpEnrollFinishRequest,
+        MfaTotpEnrollStartResponse, MfaTotpVerifyRequest, NetworkLimitChange, NetworkLimits,
+        OpaqueLoginFinishRequest, OpaqueLoginStartRequest, OpaqueLoginStartResponse,
+        OpaquePasswordFinishRequest, OpaquePasswordStartRequest, OpaquePasswordStartResponse,
+        OpaqueReauthFinishRequest, OpaqueReauthStartRequest, OpaqueSignupFinishRequest,
+        OpaqueSignupStartRequest, OpaqueSignupStartResponse, PasskeyLoginFinishRequest,
+        PasskeyLoginStartRequest, PasskeyLoginStartResponse, PasswordResetFinishRequest,
+        PasswordResetRequest, PasswordResetStartRequest, PasswordResetStartResponse,
+        RecoveryCodesResponse, ResendVerificationRequest, UserImagesSwitch, UserSession,
+        VerifyEmailRequest, WebauthnAuthenticateFinishRequest, WebauthnAuthenticateStartResponse,
         WebauthnRegisterFinishRequest, WebauthnRegisterStartResponse,
     },
 };
@@ -322,6 +322,20 @@ pub async fn admin_infra() -> Result<AdminInfraResponse, AppError> {
 /// Reads the platform-wide user image switch; the server requires an elevated operator.
 pub async fn admin_user_images() -> Result<UserImagesSwitch, AppError> {
     get_json_with_credentials("/v1/auth/admin/user-images").await
+}
+
+/// Reads when visitors must pass the human check; the server requires an elevated operator.
+pub async fn admin_human_check() -> Result<HumanCheckStatus, AppError> {
+    get_json_with_credentials("/v1/auth/admin/human-check").await
+}
+
+/// Changes when visitors must pass the human check; the server requires an elevated operator.
+pub async fn admin_set_human_check(mode: HumanCheckMode) -> Result<HumanCheckStatus, AppError> {
+    put_json_with_credentials(
+        "/v1/auth/admin/human-check",
+        &serde_json::json!({ "mode": mode }),
+    )
+    .await
 }
 
 /// Reads blocked networks, requests and raised limits; the server requires an elevated operator.

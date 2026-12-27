@@ -2119,6 +2119,156 @@
         ]
       }
     },
+    "/v1/auth/admin/human-check": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Reads the human check. Requires a live operator elevation.",
+        "operationId": "get_human_check",
+        "responses": {
+          "200": {
+            "description": "Current state of the check.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HumanCheckStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Sets when the check is needed. Requires a live operator elevation.",
+        "operationId": "set_human_check",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HumanCheckChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The check is in the requested mode.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HumanCheckStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This deployment has no key pair.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable. The change was not made unless only the commit's acknowledgement was lost.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/auth/admin/infra": {
       "get": {
         "tags": [
@@ -3851,7 +4001,7 @@
             }
           },
           "403": {
-            "description": "Admission required",
+            "description": "Admission required, or `challenge_required` or `challenge_failed` from the human check",
             "content": {
               "application/json": {
                 "schema": {
@@ -4338,7 +4488,7 @@
             }
           },
           "403": {
-            "description": "Registration not available",
+            "description": "Registration not available, or `challenge_required` or `challenge_failed` from the human check",
             "content": {
               "application/json": {
                 "schema": {
@@ -4420,7 +4570,7 @@
             }
           },
           "403": {
-            "description": "Registration not available",
+            "description": "Registration not available, or `challenge_required` or `challenge_failed` from the human check",
             "content": {
               "application/json": {
                 "schema": {
@@ -4640,6 +4790,16 @@
         "responses": {
           "204": {
             "description": "Resend accepted"
+          },
+          "403": {
+            "description": "`challenge_required` or `challenge_failed` from the human check",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "503": {
             "description": "Verification storage unavailable",
@@ -11893,6 +12053,17 @@
           "password_reset_enabled"
         ],
         "properties": {
+          "human_check": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublicSettings",
+                "description": "The human check some requests may ask for. Load its script only after an answer\n`challenge_required`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "password_reset_enabled": {
             "type": "boolean"
           }
@@ -12629,6 +12800,44 @@
         },
         "additionalProperties": false
       },
+      "HumanCheckChange": {
+        "type": "object",
+        "description": "The mode an operator asks for.",
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/Mode"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HumanCheckStatus": {
+        "type": "object",
+        "description": "The check as operators see it.",
+        "required": [
+          "configured",
+          "mode"
+        ],
+        "properties": {
+          "automatic_after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Requests a network may send per rate-limit window before automatic mode asks it."
+          },
+          "configured": {
+            "type": "boolean",
+            "description": "Whether this deployment has a key pair. Without one the mode has no effect."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/Mode"
+          }
+        }
+      },
       "IssuedSecretResponse": {
         "type": "object",
         "description": "Sole plaintext-bearing DTO; returned once by successful create/rotate with no-store.",
@@ -13149,6 +13358,15 @@
           }
         }
       },
+      "Mode": {
+        "type": "string",
+        "description": "When the check is needed. A deployment that sets the key pair starts in automatic mode.",
+        "enum": [
+          "off",
+          "automatic",
+          "always"
+        ]
+      },
       "NetworkLimitChange": {
         "oneOf": [
           {
@@ -13467,6 +13685,13 @@
           },
           "registration_record": {
             "type": "string"
+          },
+          "signup_ticket": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The value signup start returned for this address."
           }
         },
         "additionalProperties": false
@@ -13489,6 +13714,13 @@
           "registration_request"
         ],
         "properties": {
+          "challenge_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Token of the human check, when a previous answer was `challenge_required`."
+          },
           "email": {
             "type": "string"
           },
@@ -13506,6 +13738,13 @@
         "properties": {
           "registration_response": {
             "type": "string"
+          },
+          "signup_ticket": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send it back with signup finish. Present only where a human check is configured."
           }
         }
       },
@@ -14082,6 +14321,13 @@
           "email"
         ],
         "properties": {
+          "challenge_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Token of the human check, when a previous answer was `challenge_required`."
+          },
           "email": {
             "type": "string"
           }
@@ -14409,6 +14655,23 @@
         },
         "additionalProperties": false
       },
+      "PublicSettings": {
+        "type": "object",
+        "description": "What a page needs to show the check.",
+        "required": [
+          "provider",
+          "site_key"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string",
+            "description": "The provider whose widget the page shows."
+          },
+          "site_key": {
+            "type": "string"
+          }
+        }
+      },
       "PublishKeysRequest": {
         "type": "object",
         "description": "Which kinds of key are public from now on.",
@@ -14507,6 +14770,13 @@
           "email"
         ],
         "properties": {
+          "challenge_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Token of the human check, when a previous answer was `challenge_required`."
+          },
           "email": {
             "type": "string"
           }

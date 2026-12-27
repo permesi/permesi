@@ -21,7 +21,7 @@
 
 use crate::{
     app_lib::{AppError, errors::Wait},
-    components::{Alert, AlertKind, Button, Spinner, WaitNotice},
+    components::{Alert, AlertKind, Button, HumanCheck, Spinner, WaitNotice},
     features::auth::{
         client,
         link_token::{FragmentNotCleared, take_link_token},
@@ -76,6 +76,8 @@ enum ResendStatus {
     Idle,
     Pending,
     Waiting(Wait),
+    /// This network has to pass the human check first; true when the last try was refused.
+    Checking(bool),
     Success,
     Error(String),
 }
@@ -278,10 +280,12 @@ fn VerificationResult(
 fn ResendVerification() -> impl IntoView {
     let (resend_email, set_resend_email) = signal(String::new());
     let (resend_status, set_resend_status) = signal(ResendStatus::Idle);
-    let resend_action = Action::new_local(move |email: &String| {
-        let email = email.clone();
+    let resend_action = Action::new_local(move |(email, token): &(String, Option<String>)| {
+        let request = ResendVerificationRequest {
+            email: email.clone(),
+            challenge_token: token.clone(),
+        };
         async move {
-            let request = ResendVerificationRequest { email };
             let zero_token = token::fetch_zero_token().await?;
             client::resend_verification(&request, &zero_token).await
         }
@@ -291,15 +295,16 @@ fn ResendVerification() -> impl IntoView {
         if let Some(result) = resend_action.value().get() {
             match result {
                 Ok(()) => set_resend_status.set(ResendStatus::Success),
-                Err(err) => set_resend_status.set(match err.wait() {
-                    Some(wait) => ResendStatus::Waiting(wait),
-                    None => ResendStatus::Error(err.to_string()),
+                Err(err) => set_resend_status.set(match (err.wait(), err.human_check()) {
+                    (Some(wait), _) => ResendStatus::Waiting(wait),
+                    (None, Some(refused)) => ResendStatus::Checking(refused),
+                    (None, None) => ResendStatus::Error(err.to_string()),
                 }),
             }
         }
     });
 
-    let on_resend_click = move |_| {
+    let resend = move |token: Option<String>| {
         let email_value = resend_email.get_untracked().trim().to_string();
         if email_value.is_empty() {
             set_resend_status.set(ResendStatus::Error(
@@ -315,7 +320,7 @@ fn ResendVerification() -> impl IntoView {
         }
 
         set_resend_status.set(ResendStatus::Pending);
-        resend_action.dispatch(email_value);
+        resend_action.dispatch((email_value, token));
     };
 
     view! {
@@ -346,7 +351,7 @@ fn ResendVerification() -> impl IntoView {
                                         <Button
                                             button_type="button"
                                             disabled=Signal::derive(move || resend_action.pending().get() || matches!(resend_status.get(), ResendStatus::Waiting(_)))
-                                            on_click=on_resend_click
+                                            on_click=move |_| resend(None)
                                         >
                                             "Resend verification"
                                         </Button>
@@ -363,6 +368,9 @@ fn ResendVerification() -> impl IntoView {
                                             <div class="mt-4">
                                                 <WaitNotice wait on_end=move |()| set_resend_status.set(ResendStatus::Idle) />
                                             </div>
+                                        }.into_any()),
+                                        ResendStatus::Checking(refused) => Some(view! {
+                                            <HumanCheck action="resend" refused on_token=move |token| resend(Some(token)) />
                                         }.into_any()),
                                         ResendStatus::Success => Some(view! {
                                             <div class="mt-4">

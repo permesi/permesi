@@ -82,6 +82,10 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
             auth::admin_user_images::get_user_images,
             auth::admin_user_images::set_user_images
         ))
+        .routes(routes!(
+            auth::admin_human_check::get_human_check,
+            auth::admin_human_check::set_human_check
+        ))
         .merge(network_limit_routes())
         .routes(routes!(
             auth::admin_avatar_moderation::get_avatar_moderation,

@@ -32,6 +32,7 @@ let failNextPublicProfileGet=false;
 const usernameChanges=[];let usernameWithdrawn=null,usernameState={username:'older-name',profile_version:3,last_withdrawal:null};
 const pictureChanges=[];let pictureStatus=200,avatarUploads='allowed',avatarRemovedAt=null,picture={avatar_version:'99999999-9999-4999-8999-999999999999',public_url:'https://avatars.example.test/a/fixture?s=512',uploads_blocked:false,blocked_images:[],last_removed_at:null,last_reason:null};
 let networkLimitsStatus=200;const networkChanges=[];const networkLimits={requests:[{network:'192.0.2.10',country:'ES',asn:64500,note:'<img src=x onerror=alert(1)> 40 people',created_at:'2026-01-01T00:00:00Z'}],blocked:[{network:'192.0.2.10',country:'ES',asn:64500,action:'login',times:3,blocked_until:'2026-01-01T00:00:00Z',blocked:true},{network:'2001:db8:1::/48',country:null,asn:null,action:'signup',times:1,blocked_until:'2026-01-01T00:00:00Z',blocked:true}],raised:[],banned:[]};
+let humanCheck={configured:false,mode:'automatic',automatic_after:null},humanCheckStatus=200;const humanCheckChanges=[];
 let userImagesOn=true,userImagesStatus=200;const userImageChanges=[];
 let publicProfile={
  state:'uninitialized',
@@ -141,6 +142,11 @@ const server=http.createServer(async(req,res)=>{
   }
   if(p==='/v1/auth/admin/status')return send(200,{bootstrap_open:false,operator:sessionIsOperator,cooldown_seconds:0});
   if(p==='/v1/auth/admin/infra'&&req.method==='GET'){infraAuthorization.push(req.headers.authorization??null);return infraStatus===200?send(200,{database:{status:'ok',pool_size:5,active_connections:1,idle_connections:4,permesi_size_bytes:1024},openbao:{status:'ok',version:'fixture',sealed:false},platform:{operator_count:1,recent_attempts_count:null}}):send(infraStatus,'');}
+  if(p==='/v1/auth/admin/human-check'){
+   if(humanCheckStatus!==200)return send(humanCheckStatus);
+   if(req.method==='PUT'){humanCheckChanges.push(input);humanCheck={...humanCheck,mode:input.mode};}
+   return send(200,humanCheck);
+  }
   if(p==='/v1/auth/admin/user-images'){
    if(userImagesStatus!==200)return send(userImagesStatus);
    if(req.method==='PUT'){userImageChanges.push(input);userImagesOn=input.enabled;}
@@ -1209,6 +1215,20 @@ try {
  assert(await evaluate(`document.querySelector('a[href="/console/users/${profileId}"]')!==null`),'Owners link to user inspection');
  assert.equal(await evaluate("document.querySelectorAll('article a button').length"),0);
  await captureMetadata('admin-orgs-metadata');
+ {
+  // The human check: no control without a key pair or a known state, and a choice is sent once.
+  const card="document.querySelector('#human-check')";const cardText=text=>`${card}?.innerText.includes(${JSON.stringify(text)})`;
+  const choices=`[...${card}.querySelectorAll('button')].map(e=>e.textContent.trim()+(e.disabled?'*':''))`;
+  await click('Admin Overview');await wait(cardText('Not set up'));assert.deepEqual(await evaluate(choices),[]);
+  humanCheck={configured:true,mode:'automatic',automatic_after:6};
+  await click('Refresh system status');await wait(cardText('more than 6 of these requests'));
+  assert.deepEqual(await evaluate(choices),['Off','Automatic*','Always']);
+  await evaluate(`[...${card}.querySelectorAll('button')].find(e=>e.textContent.trim()==='Always').click()`);
+  await wait(cardText('Everybody is asked'));assert.deepEqual(await evaluate(choices),['Off','Automatic','Always*']);
+  assert.deepEqual(humanCheckChanges,[{mode:'always'}]);
+  humanCheckStatus=503;await click('Refresh system status');await wait(cardText('Unavailable'));assert.deepEqual(await evaluate(choices),[]);
+  humanCheckStatus=200;
+ }
  {
   // The platform-wide image switch: off asks first, on does not, and an unread state is never shown as on.
   const card="document.querySelector('#user-images')";const cardText=text=>`${card}?.innerText.includes(${JSON.stringify(text)})`;

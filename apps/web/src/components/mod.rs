@@ -8,6 +8,6 @@ pub(crate) use already_signed_in::AlreadySignedInPanel;
 pub(crate) use ui::{
     Alert, AlertKind, BRAND_PAGE_TITLE, BRAND_TAGLINE, BrandMark, BrandWordmark, Breadcrumb,
     BreadcrumbItem, Button, CopyValue, DateTime, DraftBadge, EmptyValue, EntityHeader, ErrorNotice,
-    Icon, IconName, MetaItem, PageCursor, Pager, Spinner, StatusBadge, StatusTone,
+    HumanCheck, Icon, IconName, MetaItem, PageCursor, Pager, Spinner, StatusBadge, StatusTone,
     UnsavedChangesBanner, WaitNotice, icon_size, use_unsaved_changes_guard,
 };

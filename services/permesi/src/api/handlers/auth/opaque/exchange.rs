@@ -13,6 +13,7 @@
 
 use crate::api::handlers::auth::Client;
 use anyhow::{Context, Result, anyhow};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
     aead::{Aead, KeyInit, Payload},
@@ -35,6 +36,7 @@ use super::super::{activity, state::OpaqueSuite};
 const KEY_LABEL: &[u8] = b"permesi/opaque-exchange/encryption-key/v2";
 const SIGNUP_BINDING_LABEL: &[u8] = b"permesi/signup-binding/mac-key/v1";
 const SIGNUP_DECOY_LABEL: &[u8] = b"permesi/signup-decoy/mac-key/v1";
+const SIGNUP_TICKET_LABEL: &[u8] = b"permesi/signup-ticket/mac-key/v1";
 const KNOWN_BROWSER_LABEL: &[u8] = b"permesi/known-browser/mac-key/v1";
 const PASSWORD_MARK_LABEL: &[u8] = b"permesi/known-browser/password-mark/v1";
 
@@ -212,6 +214,47 @@ impl OpaqueState {
         mac.update(&Sha256::digest(record));
         mac.update(email.as_bytes());
         Ok(mac.finalize().into_bytes().into())
+    }
+
+    /// Ticket for the finish of a signup whose start for `email` was accepted, good until
+    /// `expires` in Unix seconds. It proves nothing about the mailbox and signs nobody in.
+    pub(in crate::api::handlers::auth) fn signup_ticket(
+        &self,
+        email: &str,
+        expires: u64,
+    ) -> Result<String> {
+        let expires = expires.to_be_bytes();
+        let tag = self.signup_ticket_mac(expires, email)?.finalize();
+        let ticket = [expires.as_slice(), &tag.into_bytes()].concat();
+        Ok(URL_SAFE_NO_PAD.encode(ticket))
+    }
+
+    /// Whether this server issued `ticket` for `email` and it has not expired at `now`. The tag
+    /// is compared in constant time.
+    pub(in crate::api::handlers::auth) fn accepts_signup_ticket(
+        &self,
+        email: &str,
+        ticket: &str,
+        now: u64,
+    ) -> bool {
+        let mut bytes = [0; 40];
+        if URL_SAFE_NO_PAD.decode_slice(ticket, &mut bytes) != Ok(40) {
+            return false;
+        }
+        bytes.split_first_chunk().is_some_and(|(expires, tag)| {
+            u64::from_be_bytes(*expires) > now
+                && self
+                    .signup_ticket_mac(*expires, email)
+                    .is_ok_and(|mac| mac.verify_slice(tag).is_ok())
+        })
+    }
+
+    /// The expiry has a fixed length, so the email that follows cannot be shifted into it.
+    fn signup_ticket_mac(&self, expires: [u8; 8], email: &str) -> Result<Hmac<Sha256>> {
+        let mut mac = self.cookie_mac(SIGNUP_TICKET_LABEL)?;
+        mac.update(&expires);
+        mac.update(email.as_bytes());
+        Ok(mac)
     }
 
     /// Tag of a known-browser token: `signed` has a fixed length, so the email that follows it
