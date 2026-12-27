@@ -20,6 +20,7 @@ pub struct Policy {
     mode: Mode,
     allowed: Vec<String>,
     development: Vec<String>,
+    refused: Vec<String>,
     pub(crate) timeout_ms: i64,
     pub(super) mail_quota: MailQuota,
 }
@@ -37,6 +38,7 @@ impl Default for Policy {
             mode: Mode::Public,
             allowed: Vec::new(),
             development: Vec::new(),
+            refused: Vec::new(),
             timeout_ms: crate::cli::commands::DEFAULT_REGISTRATION_TIMEOUT_MS,
             mail_quota: MailQuota {
                 network: crate::cli::commands::DEFAULT_SIGNUP_MAILS_PER_NETWORK,
@@ -77,6 +79,14 @@ impl Policy {
             development.iter().all(|v| reserved(v)),
             "development exceptions must be reserved domains"
         );
+        let refused = list("signup-refused-domain")?;
+        ensure!(
+            !allowed
+                .iter()
+                .chain(&development)
+                .any(|domain| within(domain, &refused)),
+            "a domain cannot be both accepted and refused for signup"
+        );
         let timeout_ms = *matches
             .get_one::<i64>("auth-registration-timeout-ms")
             .context("missing registration deadline")?;
@@ -97,18 +107,21 @@ impl Policy {
             mode,
             allowed,
             development,
+            refused,
             timeout_ms,
             mail_quota,
         })
     }
 
     /// Authorizes only new registration, including the confirmation of one that is still pending;
-    /// never authentication, membership or delegated scopes.
+    /// never authentication, membership or delegated scopes. A refused domain covers its
+    /// subdomains; accounts that are already active there keep signing in and resetting.
     pub(crate) fn permits(&self, email: &str) -> bool {
         self.mode != Mode::Closed
-            && self
-                .delivery_domain(email)
-                .is_some_and(|domain| self.mode == Mode::Public || self.allowed.contains(&domain))
+            && self.delivery_domain(email).is_some_and(|domain| {
+                (self.mode == Mode::Public || self.allowed.contains(&domain))
+                    && !within(&domain, &self.refused)
+            })
     }
 
     /// Returns the canonical DNS domain of an address the SMTP transport can deliver to.
@@ -152,6 +165,15 @@ impl Policy {
             ..self
         }
     }
+
+    /// The same policy after an operator refused these domains.
+    #[cfg(test)]
+    pub(crate) fn refusing(self, domains: &[&str]) -> Self {
+        Self {
+            refused: domains.iter().map(|&domain| domain.into()).collect(),
+            ..self
+        }
+    }
 }
 
 /// Parses a DNS domain without silently accepting URL, literal-address or trailing-dot forms.
@@ -176,9 +198,19 @@ pub(crate) fn parse_domain(value: &str) -> Result<String, String> {
     Ok(domain)
 }
 
-/// Classifies only reserved namespaces with label boundaries; lookalike suffixes do not match.
+/// Whether `domain` is one of `parents` or below one. It compares whole labels, so a lookalike
+/// such as `notexample.com` is not below `example.com`.
+fn within(domain: &str, parents: &[impl AsRef<str>]) -> bool {
+    parents.iter().any(|parent| {
+        domain
+            .strip_suffix(parent.as_ref())
+            .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+    })
+}
+
+/// Classifies only reserved namespaces.
 fn reserved(domain: &str) -> bool {
-    [
+    const NAMESPACES: [&str; 8] = [
         "example.com",
         "example.net",
         "example.org",
@@ -187,14 +219,8 @@ fn reserved(domain: &str) -> bool {
         "invalid",
         "localhost",
         "local",
-    ]
-    .iter()
-    .any(|suffix| {
-        domain == *suffix
-            || domain
-                .strip_suffix(suffix)
-                .is_some_and(|prefix| prefix.ends_with('.'))
-    })
+    ];
+    within(domain, &NAMESPACES)
 }
 
 #[cfg(test)]
@@ -292,6 +318,49 @@ mod configuration_tests {
         let development = parse(&["test", "--signup-development-domain", "example.com"])?;
         assert!(development.permits("a@example.com"));
         assert!(!development.permits("a@sub.example.com"));
+        Ok(())
+    }
+
+    /// Refusing a domain stops registration there and nothing else.
+    #[test]
+    fn refused_domains_stop_signup_but_not_recovery() -> Result<()> {
+        let parse = |args: &[&str]| -> Result<Policy> {
+            let matches = crate::cli::commands::with_registration_args(clap::Command::new("test"))
+                .mut_args(|arg| arg.env(None::<&str>))
+                .try_get_matches_from(args)?;
+            Policy::from_matches(&matches)
+        };
+        let policy = parse(&["test", "--signup-refused-domain", "Throwaway.dev,other.dev"])?;
+        for refused in ["a@throwaway.dev", "a@MX.throwaway.dev", "a@other.dev"] {
+            assert!(!policy.permits(refused), "{refused}");
+            assert!(policy.delivery_domain(refused).is_some(), "{refused}");
+        }
+        for accepted in [
+            "a@notthrowaway.dev",
+            "a@throwaway.dev.permesi.dev",
+            "a@dev.io",
+        ] {
+            assert!(policy.permits(accepted), "{accepted}");
+        }
+        assert!(parse(&["test", "--signup-refused-domain", "https://x.dev"]).is_err());
+        for accepted in [
+            [
+                "--signup-mode=restricted",
+                "--signup-allowed-domain=a.b.dev",
+            ],
+            ["--signup-mode=public", "--signup-development-domain=a.test"],
+        ] {
+            for (refused, conflicts) in [("b.dev,test", true), ("x.a.b.dev,x.a.test", false)] {
+                let args = [
+                    "test",
+                    accepted[0],
+                    accepted[1],
+                    "--signup-refused-domain",
+                    refused,
+                ];
+                assert_eq!(parse(&args).is_err(), conflicts, "{args:?}");
+            }
+        }
         Ok(())
     }
 }

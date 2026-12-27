@@ -8,7 +8,7 @@ pub mod tls;
 
 /// Whole-operation persistence deadline for signup, verification and resend.
 pub(crate) const DEFAULT_REGISTRATION_TIMEOUT_MS: i64 = 1000;
-pub(crate) const DEFAULT_SIGNUP_MAILS_PER_NETWORK: i64 = 500;
+pub(crate) const DEFAULT_SIGNUP_MAILS_PER_NETWORK: i64 = 200;
 pub(crate) const DEFAULT_SIGNUP_MAILS_PER_MAILBOX: i64 = 20;
 
 /// Configure the explicit reset opt-in and its bounded lifetime and cooldown.
@@ -45,7 +45,7 @@ fn with_signup_mail_args(mut command: Command) -> Command {
         (
             "signup-mails-per-network-day",
             "PERMESI_SIGNUP_MAILS_PER_NETWORK_DAY",
-            "500",
+            "200",
             "Signups and resends one client network may cause per day",
         ),
         (
@@ -83,6 +83,7 @@ pub(crate) fn with_registration_args(mut command: clap::Command) -> clap::Comman
             "signup-development-domain",
             "PERMESI_SIGNUP_DEVELOPMENT_DOMAINS",
         ),
+        ("signup-refused-domain", "PERMESI_SIGNUP_REFUSED_DOMAINS"),
     ] {
         command = command.arg(
             Arg::new(name)

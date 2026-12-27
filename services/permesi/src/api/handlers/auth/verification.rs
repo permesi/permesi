@@ -183,6 +183,10 @@ pub async fn resend_verification(
         // Always return 204 for invalid emails to avoid account probing.
         return StatusCode::NO_CONTENT.into_response();
     }
+    if !auth_state.config().registration().permits(&email) {
+        // No mail can go there, so it must not use up the network's daily quota either.
+        return StatusCode::NO_CONTENT.into_response();
+    }
 
     let client_ip = extract_client_ip(&headers);
     if let Some(status) = auth_state

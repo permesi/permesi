@@ -675,7 +675,14 @@ async fn signup_survives_the_deletion_of_the_account_in_its_way() -> Result<()> 
 /// Router over the real limiter; `closed` is the policy after an operator closed registration.
 fn limited_router(pool: &PgPool, closed: bool) -> Result<(Router, String)> {
     let policy = super::super::registration::Policy::development();
-    let config = auth_config().with_registration(if closed { policy.closed() } else { policy });
+    policy_router(pool, if closed { policy.closed() } else { policy })
+}
+
+fn policy_router(
+    pool: &PgPool,
+    policy: super::super::registration::Policy,
+) -> Result<(Router, String)> {
+    let config = auth_config().with_registration(policy);
     let state = Arc::new(AuthState::new(
         config,
         binding_state(),
@@ -753,6 +760,44 @@ async fn closed_registration_activates_and_mails_nobody() -> Result<()> {
     let (closed, zero) = limited_router(&db.pool, true)?;
     let used = open_verification_link(&closed, &token, &zero, Some(&cookie)).await?;
     assert_eq!(used.status(), StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+/// A domain the operator refuses gets no account and no mail, and asking for it costs the
+/// network nothing. Accounts that are already active there are not affected.
+#[tokio::test]
+async fn refused_domain_gets_no_signup_and_no_mail() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let email = "waiting@example.com";
+    let (open, zero) = limited_router(&db.pool, false)?;
+    let signup = finish_signup(&open, &zero, email, "192.0.2.1").await?;
+    let cookie = binding_cookie(&signup)?;
+    let token = crate::api::email::fixtures::captured_token(&db.pool, email).await?;
+    sqlx::query("DELETE FROM auth_rate_limits")
+        .execute(&db.pool)
+        .await?;
+
+    let policy = super::super::registration::Policy::development().refusing(&["example.com"]);
+    let (app, zero) = policy_router(&db.pool, policy)?;
+    let refused = finish_signup(&app, &zero, "new@example.com", "192.0.2.1").await?;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let request = Request::post("/v1/auth/resend-verification")
+        .header(CONTENT_TYPE, "application/json")
+        .header("X-Permesi-Zero-Token", &zero)
+        .body(Body::from(json!({"email":email}).to_string()))?;
+    let resent = app.clone().oneshot(request).await?;
+    assert_eq!(resent.status(), StatusCode::NO_CONTENT);
+    let link = open_verification_link(&app, &token, &zero, Some(&cookie)).await?;
+    assert_eq!(link.status(), StatusCode::FORBIDDEN);
+    let state: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM users),(SELECT count(*) FROM email_outbox),
+                (SELECT count(*) FROM auth_rate_limits WHERE action IN ('signup','resend_verification'))",
+    )
+    .fetch_one(&db.pool)
+    .await?;
+    assert_eq!(state, (1, 1, 0));
+    let elsewhere = finish_signup(&app, &zero, "new@example.test", "192.0.2.1").await?;
+    assert_eq!(elsewhere.status(), StatusCode::CREATED);
     Ok(())
 }
 

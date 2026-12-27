@@ -26,6 +26,15 @@ works again if registration reopens before it expires; after a cancelled mail th
 ask for a new one.
 Allow-list settings outside restricted mode fail startup rather than being ignored.
 All replicas must use the same policy.
+
+`--signup-refused-domain` (`PERMESI_SIGNUP_REFUSED_DOMAINS`, comma-separated, empty by default)
+refuses new registrations for these domains and everything below them, so `throwaway.example`
+also covers `mx.throwaway.example`. Use it while a wave of signups names one mail service. Like a
+closed registration it answers 403 at signup, sends no confirmation mail and stops the activation
+of pending signups, while accounts that are already active keep signing in and resetting their
+password. Permesi ships no list of its own, and a refused domain that is also allowed or a
+development domain fails startup.
+
 When you close or restrict registration, stop or replace every running replica: one that still
 runs with the old policy, or with a version before 0.6.11, can go on sending queued mail.
 
@@ -63,11 +72,12 @@ finish both count, and signup start also counts as a
 handling is described in [authentication operations](authentication-operations.md).
 
 Two daily ceilings bound the mail that signups and resends can cause. One client network may
-cause 500 per day (`--signup-mails-per-network-day`, `PERMESI_SIGNUP_MAILS_PER_NETWORK_DAY`)
+cause 200 per day (`--signup-mails-per-network-day`, `PERMESI_SIGNUP_MAILS_PER_NETWORK_DAY`)
 counted by `/48` for IPv6, and one mailbox may get 20 (`--signup-mails-per-mailbox-day`,
 `PERMESI_SIGNUP_MAILS_PER_MAILBOX_DAY`). A day starts with the first request counted. Requests
 count before the account is looked up, whether or not they lead to a mail; otherwise the answer
-would show which addresses are registered. Over a limit, signup answers 429, and a resend answers
+would show which addresses are registered. Many people behind one address, such as an office or a mobile carrier, share the network's
+limit; raise it before an event where they all sign up. Over a limit, signup answers 429, and a resend answers
 204 as always and sends nothing. For counting only, a mailbox is the
 address without its `+tag` and, at Gmail, without dots, so variants of one address share a
 budget while each can still register. A repeated signup within the resend cooldown keeps the
@@ -173,7 +183,7 @@ start, so set them identically everywhere. Each pending or terminal message occu
 a retained slot until purge: one day after it becomes terminal for verification mail,
 seven days for password resets. At the
 default cap, even a healthy relay can exhaust admission after 16,000 signups in a day.
-The default limit of 100 signups per address in ten minutes keeps one address below that. One account keeps at most four finished messages: when
+The daily limit per network keeps one network far below that. One account keeps at most four finished messages: when
 another one finishes, the oldest goes, so repeated requests for the same address cannot fill the
 queue. Messages that finish at the same moment can briefly leave more; the worker's regular
 maintenance removes them. Signup and verification mail may use four fifths of each cap; the last fifth
