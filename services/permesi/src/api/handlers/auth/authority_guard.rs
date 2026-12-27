@@ -269,7 +269,8 @@ impl AuthorityGuard {
         let token = if matches!(self.kind, SessionKind::Full) {
             super::storage::insert_session_on(self.connection(), user, ttl).await
         } else {
-            super::storage::insert_login_session_on(self.connection(), user, ttl, attempt).await
+            super::storage::insert_login_session_on(self.connection(), user, auth.config(), attempt)
+                .await
         }
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         self.consume_original()

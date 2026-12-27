@@ -12,6 +12,7 @@ mod password_lifecycle;
 mod password_reset;
 mod producer_job_linkage;
 mod registration;
+mod session_limit;
 mod tenant_deletion;
 mod webauthn_exchange;
 
@@ -64,6 +65,11 @@ const PERMESI_SCHEMA_SQL: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../db/sql/02_permesi.sql"
 ));
+
+/// Sessions of 300 seconds.
+fn five_minutes() -> AuthConfig {
+    AuthConfig::new("https://permesi.dev".to_owned()).with_session_ttl_seconds(300)
+}
 
 fn unix_now() -> i64 {
     std::time::SystemTime::now()
@@ -2078,7 +2084,7 @@ async fn login_tracking_preserves_newer_timestamp_and_rolls_back_failed_issuance
     super::storage::insert_login_session_on(
         &mut newer,
         user,
-        300,
+        &five_minutes(),
         super::activity::Attempt::new(
             super::activity::Method::Password,
             &crate::api::handlers::auth::Client::default(),
@@ -2095,7 +2101,7 @@ async fn login_tracking_preserves_newer_timestamp_and_rolls_back_failed_issuance
     super::storage::insert_login_session_on(
         &mut older,
         user,
-        300,
+        &five_minutes(),
         super::activity::Attempt::new(
             super::activity::Method::Password,
             &crate::api::handlers::auth::Client::default(),
@@ -2117,7 +2123,7 @@ async fn login_tracking_preserves_newer_timestamp_and_rolls_back_failed_issuance
     super::storage::insert_login_session_on(
         &mut aborted,
         other,
-        300,
+        &five_minutes(),
         super::activity::Attempt::new(
             super::activity::Method::Password,
             &crate::api::handlers::auth::Client::default(),

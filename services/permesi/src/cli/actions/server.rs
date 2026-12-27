@@ -46,6 +46,7 @@ pub struct Args {
     pub email_resend_cooldown_seconds: i64,
     pub password_reset: Option<api::handlers::auth::ResetWindow>,
     pub session_ttl_seconds: i64,
+    pub max_sessions: i64,
     pub known_browser_ttl_seconds: i64,
     pub email_outbox_poll_seconds: u64,
     pub email_outbox_batch_size: usize,
@@ -202,6 +203,7 @@ fn build_app_config(args: &Args, openbao_addr: String) -> api::AppConfig {
             .with_email_token_ttl_seconds(args.email_token_ttl_seconds)
             .with_resend_cooldown_seconds(args.email_resend_cooldown_seconds)
             .with_session_ttl_seconds(args.session_ttl_seconds)
+            .with_max_sessions(args.max_sessions)
             .with_known_browser_ttl_seconds(args.known_browser_ttl_seconds)
             .with_passkeys(args.passkeys.clone())
             .with_mfa_challenge_max_attempts(args.mfa_challenge_max_attempts)
@@ -326,6 +328,7 @@ fn log_startup_args(args: &Args, issuer: &str, audience: &str, openbao_addr: &st
             args.email_resend_cooldown_seconds.to_string(),
         ),
         ("session_ttl_seconds", args.session_ttl_seconds.to_string()),
+        ("max_sessions_per_account", args.max_sessions.to_string()),
         (
             "mfa_challenge_max_attempts",
             args.mfa_challenge_max_attempts.to_string(),
@@ -629,6 +632,7 @@ mod tests {
             email_resend_cooldown_seconds: 60,
             password_reset: None,
             session_ttl_seconds: 3600,
+            max_sessions: 50,
             known_browser_ttl_seconds: 7_776_000,
             email_outbox_poll_seconds: 10,
             email_outbox_batch_size: 100,

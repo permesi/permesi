@@ -522,7 +522,7 @@ async fn create_session_token(
         MfaState::Disabled => {
             let ttl = auth_state.config().session_ttl_seconds();
             (
-                insert_login_session_on(connection, user_id, ttl, attempt).await,
+                insert_login_session_on(connection, user_id, auth_state.config(), attempt).await,
                 ttl,
             )
         }

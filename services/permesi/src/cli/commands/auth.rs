@@ -9,6 +9,9 @@ pub const ARG_CORS_ALLOWED_ORIGINS: &str = "cors-allowed-origins";
 pub const ARG_EMAIL_TOKEN_TTL: &str = "email-token-ttl-seconds";
 pub const ARG_EMAIL_RESEND_COOLDOWN: &str = "email-resend-cooldown-seconds";
 pub const ARG_SESSION_TTL: &str = "session-ttl-seconds";
+pub const ARG_MAX_SESSIONS: &str = "max-sessions-per-account";
+/// Generous for one person, and far below what a script would pile up.
+pub const DEFAULT_MAX_SESSIONS: i64 = 50;
 pub const ARG_KNOWN_BROWSER_TTL: &str = "auth-known-browser-ttl-seconds";
 
 pub const ARG_EMAIL_OUTBOX_POLL: &str = "email-outbox-poll-seconds";
@@ -137,6 +140,7 @@ pub struct Options {
     pub email_token_ttl_seconds: i64,
     pub email_resend_cooldown_seconds: i64,
     pub session_ttl_seconds: i64,
+    pub max_sessions: i64,
     pub known_browser_ttl_seconds: i64,
     pub email_outbox: EmailOutboxOptions,
     pub opaque: OpaqueOptions,
@@ -192,6 +196,10 @@ impl Options {
                 .get_one::<i64>(ARG_SESSION_TTL)
                 .copied()
                 .unwrap_or(604_800),
+            max_sessions: matches
+                .get_one::<i64>(ARG_MAX_SESSIONS)
+                .copied()
+                .unwrap_or(DEFAULT_MAX_SESSIONS),
             known_browser_ttl_seconds: matches
                 .get_one::<i64>(ARG_KNOWN_BROWSER_TTL)
                 .copied()
@@ -313,6 +321,14 @@ fn with_auth_email_args(command: Command) -> Command {
                 .env("PERMESI_SESSION_TTL_SECONDS")
                 .default_value("604800")
                 .value_parser(clap::value_parser!(i64)),
+        )
+        .arg(
+            Arg::new(ARG_MAX_SESSIONS)
+                .long(ARG_MAX_SESSIONS)
+                .help("Browsers an account can be signed in with at once (1-1000); one more signs out the one unused for longest")
+                .env("PERMESI_MAX_SESSIONS_PER_ACCOUNT")
+                .default_value("50")
+                .value_parser(clap::value_parser!(i64).range(1..=1000)),
         )
         .arg(
             Arg::new(ARG_KNOWN_BROWSER_TTL)
@@ -614,6 +630,7 @@ mod tests {
             ARG_EMAIL_TOKEN_TTL,
             ARG_EMAIL_RESEND_COOLDOWN,
             ARG_SESSION_TTL,
+            ARG_MAX_SESSIONS,
             ARG_EMAIL_OUTBOX_POLL,
             ARG_EMAIL_OUTBOX_BATCH,
             ARG_EMAIL_OUTBOX_BACKOFF_BASE,

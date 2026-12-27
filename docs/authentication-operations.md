@@ -318,6 +318,17 @@ checkout costs one more round trip than the statements shown.
 
 The cost of that write was measured with 8 clients repeating `GET /v1/me` for 4 seconds,
 twice, against PostgreSQL in a container on the same machine with `fsync` and
+## Sessions per account
+
+An account can be signed in with 50 browsers at once (`--max-sessions-per-account`,
+`PERMESI_MAX_SESSIONS_PER_ACCOUNT`, 1 to 1000). One more sign-in works as usual and signs out the
+browser that was unused for longest. Refusing it instead would let whoever fills up the account lock
+its owner out. The account's activity shows the ended session.
+
+A session that a request is using at that moment is skipped, and two sign-ins at the same moment can
+leave one session too many; the next sign-in removes it. After lowering the number, each account is
+trimmed at its next sign-in. Give all replicas the same number.
+
 `synchronous_commit` on. This was a debug build, so compare the rows with each other
 and do not read them as capacity.
 

@@ -167,9 +167,14 @@ async fn login_without_a_stored_record_is_not_issued() -> Result<()> {
         .await?;
     let mut tx = db.pool.begin().await?;
     assert!(
-        insert_login_session_on(&mut tx, user, 300, attempt(&Client::default()))
-            .await
-            .is_err()
+        insert_login_session_on(
+            &mut tx,
+            user,
+            &super::five_minutes(),
+            attempt(&Client::default())
+        )
+        .await
+        .is_err()
     );
     // Even a caller that ignored the error cannot commit the session.
     tx.commit().await.ok();

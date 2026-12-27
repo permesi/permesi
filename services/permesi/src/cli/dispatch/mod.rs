@@ -628,6 +628,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         email_resend_cooldown_seconds: auth_opts.email_resend_cooldown_seconds,
         password_reset: password_reset_policy(matches)?,
         session_ttl_seconds: auth_opts.session_ttl_seconds,
+        max_sessions: require_positive(auth::ARG_MAX_SESSIONS, auth_opts.max_sessions)?,
         known_browser_ttl_seconds: require_positive(
             auth::ARG_KNOWN_BROWSER_TTL,
             auth_opts.known_browser_ttl_seconds,

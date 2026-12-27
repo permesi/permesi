@@ -310,14 +310,16 @@ pub(super) async fn insert_session(
 
 /// Issues a completed interactive login and records it, with its database-clock time, atomically.
 /// A login whose activity record cannot be written is not issued.
+/// An account over its number of sessions loses the ones unused for longest, not the new one.
 /// Call only after all required factors succeed, within the issuance transaction.
 pub(super) async fn insert_login_session_on(
     connection: &mut PgConnection,
     user_id: Uuid,
-    ttl_seconds: i64,
+    config: &super::AuthConfig,
     attempt: super::activity::Attempt<'_>,
 ) -> Result<String> {
-    let token = insert_session_on(connection, user_id, ttl_seconds).await?;
+    let token = insert_session_on(connection, user_id, config.session_ttl_seconds()).await?;
+    end_surplus_sessions(connection, user_id, &token, config.max_sessions(), attempt).await?;
     super::activity::login_succeeded(connection, user_id, attempt)
         .await
         .context("failed to record sign-in activity")?;
@@ -328,6 +330,37 @@ pub(super) async fn insert_login_session_on(
     .execute(connection)
     .await?;
     Ok(token)
+}
+
+/// Ends the sessions beyond `most` that were unused for longest, never the one of `token`.
+/// Refusing the sign-in instead would let whoever fills up the account lock its owner out. A
+/// session that a request is using right now is left for the next sign-in, which must not wait.
+async fn end_surplus_sessions(
+    connection: &mut PgConnection,
+    user_id: Uuid,
+    token: &str,
+    most: i64,
+    attempt: super::activity::Attempt<'_>,
+) -> Result<()> {
+    let ended = sqlx::query(
+        "DELETE FROM user_sessions WHERE id IN (
+             SELECT id FROM user_sessions WHERE id = ANY(ARRAY(
+                 SELECT id FROM user_sessions
+                 WHERE user_id = $1 AND session_hash <> $2 AND expires_at > NOW()
+                 ORDER BY COALESCE(last_seen_at, created_at) DESC, id DESC OFFSET $3
+             )) FOR UPDATE SKIP LOCKED
+         )",
+    )
+    .bind(user_id)
+    .bind(hash_session_token(token))
+    .bind(most.saturating_sub(1))
+    .execute(&mut *connection)
+    .await
+    .context("failed to end surplus sessions")?
+    .rows_affected();
+    let cause = super::activity::Cause::System;
+    super::activity::sessions_ended(connection, user_id, cause, ended, attempt.client()).await;
+    Ok(())
 }
 
 /// Insert through the caller's connection so verified identity locks cover issuance.

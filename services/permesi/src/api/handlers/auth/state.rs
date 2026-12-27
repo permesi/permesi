@@ -41,6 +41,7 @@ pub struct AuthConfig {
     email_token_ttl_seconds: i64,
     resend_cooldown_seconds: i64,
     session_ttl_seconds: i64,
+    max_sessions: i64,
     known_browser_ttl_seconds: i64,
     opaque_kv_mount: String,
     opaque_server_id: String,
@@ -104,6 +105,7 @@ impl AuthConfig {
             email_token_ttl_seconds: DEFAULT_TOKEN_TTL_SECONDS,
             resend_cooldown_seconds: DEFAULT_RESEND_COOLDOWN_SECONDS,
             session_ttl_seconds: DEFAULT_SESSION_TTL_SECONDS,
+            max_sessions: crate::cli::commands::auth::DEFAULT_MAX_SESSIONS,
             known_browser_ttl_seconds: DEFAULT_KNOWN_BROWSER_TTL_SECONDS,
             opaque_kv_mount: "secret/permesi".to_string(),
             opaque_server_id: DEFAULT_OPAQUE_SERVER_ID.to_string(),
@@ -193,6 +195,13 @@ impl AuthConfig {
     #[must_use]
     pub fn with_resend_cooldown_seconds(mut self, seconds: i64) -> Self {
         self.resend_cooldown_seconds = seconds;
+        self
+    }
+
+    /// Browsers an account can be signed in with at once.
+    #[must_use]
+    pub fn with_max_sessions(mut self, sessions: i64) -> Self {
+        self.max_sessions = sessions;
         self
     }
 
@@ -417,6 +426,10 @@ impl AuthConfig {
 
     pub(super) fn resend_cooldown_seconds(&self) -> i64 {
         self.resend_cooldown_seconds
+    }
+
+    pub(super) fn max_sessions(&self) -> i64 {
+        self.max_sessions
     }
 
     pub(super) fn session_ttl_seconds(&self) -> i64 {

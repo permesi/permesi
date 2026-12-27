@@ -396,13 +396,8 @@ pub async fn opaque_login_finish(
                     }
                 }
                 MfaState::Disabled => {
-                    match insert_login_session_on(
-                        &mut tx,
-                        user_id,
-                        auth_state.config().session_ttl_seconds(),
-                        attempt,
-                    )
-                    .await
+                    match insert_login_session_on(&mut tx, user_id, auth_state.config(), attempt)
+                        .await
                     {
                         Ok(token) => (token, auth_state.config().session_ttl_seconds()),
                         Err(err) => {
