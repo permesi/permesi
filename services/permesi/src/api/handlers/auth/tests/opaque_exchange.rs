@@ -1348,6 +1348,90 @@ async fn opaque_login_succeeds_while_strangers_fill_the_pending_states() -> Resu
     Ok(())
 }
 
+/// The oldest sign-in finishes while a new one needs its place. Whether that finish commits
+/// or fails, the new one starts and the ceiling holds.
+#[tokio::test]
+async fn opaque_login_ceiling_is_exact_while_the_oldest_finishes() -> Result<()> {
+    let f = Fixture::new(Duration::from_secs(300), 2)
+        .await?
+        .context("PostgreSQL is required")?;
+    for (round, commits) in [("a", true), ("b", false)] {
+        for n in 0..2 {
+            proof_start(&f.a, &format!("{round}{n}@example.com"), &f.zero).await?;
+        }
+        let mut finish = f.db.pool.begin().await?;
+        sqlx::query(
+            "DELETE FROM opaque_exchanges WHERE id_hash=
+                 (SELECT id_hash FROM opaque_exchanges ORDER BY expires_at LIMIT 1)",
+        )
+        .execute(&mut *finish)
+        .await?;
+        let email = format!("{round}-new@example.com");
+        let (started, finished) = tokio::join!(proof_start(&f.b, &email, &f.zero), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if commits {
+                finish.commit().await
+            } else {
+                finish.rollback().await
+            }
+        });
+        started?;
+        finished?;
+        let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM opaque_exchanges")
+            .fetch_one(&f.db.pool)
+            .await?;
+        assert_eq!(pending, 2, "commits: {commits}");
+    }
+    Ok(())
+}
+
+/// Making room must work with the rights the service really has, not only as the owner.
+#[tokio::test]
+async fn full_sign_in_flows_make_room_under_the_runtime_role() -> Result<()> {
+    use crate::webauthn::exchange::{Binding, ExchangeStore, Purpose};
+    runtime::ensure_container_runtime()?;
+    let postgres = PostgresContainer::start("bridge").await?;
+    postgres.wait_until_ready().await?;
+    postgres.bootstrap().await?;
+    let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
+    let (name, password) = (Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE \"r{name}\" LOGIN PASSWORD '{password}'; GRANT permesi_runtime TO \"r{name}\";"
+    )))
+    .execute(&mut admin)
+    .await?;
+    let pool = PgPoolOptions::new()
+        .connect(&format!(
+            "postgres://r{name}:{password}@127.0.0.1:{}/permesi?sslmode=disable",
+            postgres.host_port()
+        ))
+        .await?;
+    let (admission, signing, kid) = test_admission_context()?;
+    let zero = issue_zero_token(&signing, &kid)?;
+    let state = state_with([0; 32], "auth.permesi.dev", Duration::from_secs(300), 2);
+    let app = opaque_router(state, admission, pool.clone());
+    let passkeys = ExchangeStore::new(pool, &[1; 32], "example.com".into(), 300, 2, 1000)?;
+    for n in 0..4 {
+        proof_start(&app, &format!("stranger-{n}@example.com"), &zero).await?;
+        let binding = Binding {
+            purpose: Purpose::PasskeyLogin,
+            origin: "https://example.com",
+            user: None,
+            session: None,
+        };
+        passkeys
+            .put_for_subject(binding, &json!({}), &format!("anonymous:{n}"))
+            .await?;
+    }
+    let pending: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM opaque_exchanges),(SELECT COUNT(*) FROM webauthn_exchanges)",
+    )
+    .fetch_one(&mut admin)
+    .await?;
+    assert_eq!(pending, (2, 2));
+    Ok(())
+}
+
 /// Starts a password sign-in that nobody finishes.
 async fn proof_start(router: &Router, email: &str, admission: &str) -> Result<()> {
     let mut rng = rand::rngs::StdRng::try_from_rng(&mut rand::rngs::SysRng)?;

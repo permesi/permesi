@@ -282,11 +282,12 @@ impl OpaqueState {
         ))?)
     }
 
-    /// Prune expired rows and serialize the global capacity check with insertion. A full table
-    /// makes room by dropping its oldest exchange of the same purpose.
+    /// Prune expired rows and serialize the global capacity check with insertion. A login
+    /// start at the ceiling makes room by dropping the oldest unfinished login.
     /// A login start is counted in sign-in activity by the same transaction, with one statement
     /// for known and unknown accounts.
-    /// Returns `None` only when the subject holds too many exchanges already; storage/crypto failures are errors.
+    /// Returns `None` only when the subject holds too many exchanges already, or
+    /// when all places for reauthentication are taken; storage/crypto failures are errors.
     pub(in crate::api::handlers::auth) async fn store_login_state(
         &self,
         pool: &PgPool,
@@ -324,24 +325,15 @@ impl OpaqueState {
             .bind(purpose.name()).bind(subject.as_slice())
             .fetch_one(&mut *tx)
             .await?;
-        if subject_count >= admission.policy.subject_limit {
+        // Strangers can fill the table with sign-ins they never finish, so a full one drops its
+        // oldest instead of refusing everybody: people finish in seconds, long before their row
+        // is the oldest. Reauthentication needs a session and stays refused.
+        let surplus = count + 1 - maximum.min(flow_limit);
+        let makes_room = matches!(purpose, ExchangePurpose::Login);
+        if subject_count >= admission.policy.subject_limit || (surplus > 0 && !makes_room) {
             tx.commit().await?;
             observation.outcome = "capacity";
             return Ok(None);
-        }
-        // Strangers can fill the table, so a full one drops its oldest exchange instead of
-        // refusing everybody: people finish in seconds, long before their row is the oldest.
-        let surplus = count + 1 - maximum.min(flow_limit);
-        if surplus > 0 {
-            sqlx::query(
-                "DELETE FROM opaque_exchanges WHERE id_hash IN (
-                     SELECT id_hash FROM opaque_exchanges WHERE purpose=$1
-                     ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED)",
-            )
-            .bind(purpose.name())
-            .bind(surplus)
-            .execute(&mut *tx)
-            .await?;
         }
         let activity_id = match purpose {
             ExchangePurpose::Login => Some(
@@ -392,8 +384,13 @@ impl OpaqueState {
         row.sealed_state.extend_from_slice(&ciphertext);
         sqlx::query("INSERT INTO opaque_exchanges (id_hash,purpose,user_id,credential_hash,session_hash,sealed_state,created_at,expires_at,subject_tag,activity_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
             .bind(row.id_hash).bind(row.purpose).bind(row.user_id).bind(row.credential_hash).bind(row.session_hash).bind(row.sealed_state).bind(row.created_at).bind(row.expires_at).bind(row.subject_tag).bind(row.activity_id).execute(&mut *tx).await?;
+        let displaced = displace_oldest_logins(&mut tx, id, surplus).await?;
         tx.commit().await?;
-        observation.outcome = if surplus > 0 { "displaced" } else { "success" };
+        observation.outcome = if displaced > 0 {
+            "displaced"
+        } else {
+            "success"
+        };
         Ok(Some(id))
     }
 
@@ -509,4 +506,28 @@ pub(in crate::api::handlers::auth) async fn lock_identity<'a>(
 /// Apply transaction-local deadlines before any contended operation; invalid limits fail closed.
 async fn begin(pool: &PgPool, timeout_ms: i64) -> Result<Transaction<'_, Postgres>> {
     super::super::operations::begin(pool, timeout_ms).await
+}
+
+/// Drops the unfinished logins that expire first, as many as are over the ceiling, but never `new`.
+/// Call it after inserting `new`: the insert locks the account first, as deleting an account does.
+/// The plain delete waits for a sign-in that is finishing right now, so the ceiling holds however
+/// that ends, and it needs no right the runtime role lacks.
+async fn displace_oldest_logins(
+    connection: &mut sqlx::PgConnection,
+    new: Uuid,
+    surplus: i64,
+) -> Result<u64> {
+    if surplus <= 0 {
+        return Ok(0);
+    }
+    Ok(sqlx::query(
+        "DELETE FROM opaque_exchanges WHERE id_hash IN (
+             SELECT id_hash FROM opaque_exchanges WHERE purpose='login' AND id_hash<>$1
+             ORDER BY expires_at LIMIT $2)",
+    )
+    .bind(hash_id(new).as_slice())
+    .bind(surplus)
+    .execute(connection)
+    .await?
+    .rows_affected())
 }

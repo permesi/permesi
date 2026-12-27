@@ -137,8 +137,8 @@ impl ExchangeStore {
         self
     }
 
-    /// Inserts sealed state under a hashed reference. The shared per-purpose capacity drops the
-    /// oldest ceremony when full; only a subject with too many of its own is refused.
+    /// Inserts sealed state under a hashed reference. At the shared per-purpose
+    /// capacity a passkey sign-in drops the oldest one; other ceremonies are refused.
     pub(crate) async fn put<T: Serialize>(&self, binding: Binding<'_>, state: &T) -> Result<Uuid> {
         let subject = binding.user.map_or_else(
             || "anonymous:unknown".to_owned(),
@@ -185,22 +185,13 @@ impl ExchangeStore {
                 .bind(subject_tag.as_slice())
                 .fetch_one(&mut *tx)
                 .await?;
-        if subject_count >= self.policy.subject_limit {
+        // As for passwords: anonymous sign-ins drop the oldest one instead of refusing everybody.
+        // Ceremonies bound to a user stay refused; losing one would cost an MFA attempt.
+        let surplus = count + 1 - self.capacity.min(flow_limit);
+        let makes_room = matches!(binding.purpose, Purpose::PasskeyLogin);
+        if subject_count >= self.policy.subject_limit || (surplus > 0 && !makes_room) {
             observation.outcome = "capacity";
             return Err(ExchangeError::Capacity.into());
-        }
-        // As for passwords: a full table drops its oldest ceremony instead of refusing everybody.
-        let surplus = count + 1 - self.capacity.min(flow_limit);
-        if surplus > 0 {
-            sqlx::query(
-                "DELETE FROM webauthn_exchanges WHERE id_hash IN (
-                     SELECT id_hash FROM webauthn_exchanges WHERE purpose=$1
-                     ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED)",
-            )
-            .bind(binding.purpose.name())
-            .bind(surplus)
-            .execute(&mut *tx)
-            .await?;
         }
         let id = Uuid::new_v4();
         let hash = Sha256::digest(id.as_bytes()).to_vec();
@@ -237,9 +228,28 @@ impl ExchangeStore {
                 .map_err(|_| anyhow!("WebAuthn state sealing failed"))?,
         );
         sqlx::query("INSERT INTO webauthn_exchanges (id_hash,purpose,origin,rp_id,user_id,session_hash,sealed_state,created_at,expires_at,subject_tag) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
-            .bind(hash).bind(binding.purpose.name()).bind(binding.origin).bind(&self.rp_id).bind(binding.user).bind(binding.session).bind(sealed).bind(created).bind(expires).bind(subject_tag.as_slice()).execute(&mut *tx).await?;
+            .bind(&hash).bind(binding.purpose.name()).bind(binding.origin).bind(&self.rp_id).bind(binding.user).bind(binding.session).bind(sealed).bind(created).bind(expires).bind(subject_tag.as_slice()).execute(&mut *tx).await?;
+        let displaced = if surplus > 0 {
+            sqlx::query(
+                "DELETE FROM webauthn_exchanges WHERE id_hash IN (
+                     SELECT id_hash FROM webauthn_exchanges WHERE purpose=$1 AND id_hash<>$3
+                     ORDER BY expires_at LIMIT $2)",
+            )
+            .bind(binding.purpose.name())
+            .bind(surplus)
+            .bind(&hash)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+        } else {
+            0
+        };
         tx.commit().await?;
-        observation.outcome = if surplus > 0 { "displaced" } else { "success" };
+        observation.outcome = if displaced > 0 {
+            "displaced"
+        } else {
+            "success"
+        };
         Ok(id)
     }
 

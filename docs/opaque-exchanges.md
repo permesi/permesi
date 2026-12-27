@@ -37,8 +37,9 @@ defaults to 300 seconds and accepts 1–3600 seconds; clap and dispatch both val
 it. `PERMESI_AUTH_MAX_PENDING_STATES` defaults to 10,000 as an additional per-purpose
 ceiling. Login and reauthentication now have independent flow ceilings and fair
 HMAC account occupancy quotas. An advisory transaction lock covers expiry pruning,
-counting and insertion, so replicas cannot reserve the last slot twice. A full flow
-drops its oldest exchange; only a subject over its own quota gets 429; dependency and cryptographic-initialization failures return generic 503.
+counting and insertion, so replicas cannot reserve the last slot twice. A full
+login flow drops its oldest exchange; a subject over its own quota or full
+reauthentication gets 429; dependency and cryptographic-initialization failures return generic 503.
 Pruning uses current statement time and the expiry index. Exact counts still serialize
 starts, so throughput/queueing and multi-host abuse testing remain operational follow-ups.
 Admission and shared IP/account request budgets also precede reservation. See

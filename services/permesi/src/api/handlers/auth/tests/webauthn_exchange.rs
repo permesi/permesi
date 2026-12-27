@@ -192,6 +192,24 @@ async fn webauthn_pending_quotas_are_fair_shared_and_flow_separated() -> Result<
     )
     .await?;
     b.take::<Value>(second, binding()).await?;
+    // A ceremony bound to a user is refused instead, so that nobody loses one halfway.
+    let bound = ExchangeStore::new(
+        db.pool.clone(),
+        &[1; 32],
+        "example.com".into(),
+        300,
+        1,
+        1000,
+    )?;
+    let mfa = || Binding {
+        purpose: Purpose::SecurityKeyAuthentication,
+        origin: ORIGIN,
+        user: Some(user),
+        session: Some(&[1; 32]),
+    };
+    let started = bound.put(mfa(), &json!({})).await?;
+    assert!(bound.put(mfa(), &json!({})).await.is_err());
+    bound.take::<Value>(started, mfa()).await?;
     b.put_for_subject(binding(), &json!({}), "anonymous:192.0.2.1")
         .await?;
     let tags: Vec<Vec<u8>> = sqlx::query_scalar("SELECT subject_tag FROM webauthn_exchanges")

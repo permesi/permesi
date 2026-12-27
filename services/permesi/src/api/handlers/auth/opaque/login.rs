@@ -61,7 +61,7 @@ use super::exchange::{ExchangeIdentity, ExchangePurpose, lock_identity};
     responses(
         (status = 200, description = "OPAQUE login started", body = OpaqueLoginStartResponse),
         (status = 400, description = "Validation error", body = String),
-        (status = 429, description = "Rate limited or shared exchange capacity exhausted", body = String),
+        (status = 429, description = "Rate limited, or too many unfinished sign-ins of this client", body = String),
         (status = 503, description = "Authentication storage unavailable; no exchange is issued", body = String)
     ),
     tag = "auth"

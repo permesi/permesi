@@ -49,7 +49,7 @@ Deleting or replacing that credential cannot validate an outstanding old proof.
 `PERMESI_PASSKEYS_CHALLENGE_TTL_SECONDS` defaults to 300 and accepts 1–3600 seconds.
 `PERMESI_AUTH_MAX_PENDING_STATES` currently bounds each of the four ceremony purposes
 cluster-wide. A PostgreSQL advisory transaction lock coordinates capacity across
-replicas; expiry cleanup, dropping the oldest ceremony of a full purpose, and insertion
+replicas; expiry cleanup, dropping the oldest passkey sign-in when that purpose is full, and insertion
 occur in the same transaction. The configured
 `PERMESI_OPAQUE_EXCHANGE_TIMEOUT_MS` also bounds pool acquisition and ceremony
 statements/locks. Shared user/anonymous-IP quotas, separate flow/action budgets and

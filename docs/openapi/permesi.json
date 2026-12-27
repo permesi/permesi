@@ -3453,7 +3453,7 @@
             }
           },
           "429": {
-            "description": "Rate limited or shared exchange capacity exhausted",
+            "description": "Rate limited, or too many unfinished sign-ins of this client",
             "content": {
               "application/json": {
                 "schema": {
