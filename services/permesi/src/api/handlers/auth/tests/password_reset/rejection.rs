@@ -173,6 +173,54 @@ async fn denied_admission_preserves_the_reset_link() -> Result<()> {
     Ok(())
 }
 
+/// A network gets its own daily share for one mailbox and for all of them. Nobody else, above all
+/// not the owner on another network, loses theirs by it, and no answer shows that a limit was hit.
+#[tokio::test]
+async fn reset_mail_is_limited_per_day_and_network() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let limits = RateLimitConfig::new(600, 1000, 10);
+    let quota = MailQuota {
+        network: 5,
+        mailbox: 3,
+    };
+    let f = Fixture::with_quota(db, [36; 32], limits, true, quota).await?;
+    let ask = async |ip: &str, email: &str| -> Result<i64> {
+        f.expire_links().await?;
+        // The ordinary ten-minute window passes; the day's quota must not reset with it.
+        sqlx::query("UPDATE auth_rate_limits SET expires_at=expires_at-INTERVAL '1 hour'")
+            .execute(&f.db.pool)
+            .await?;
+        let before = "SELECT count(*) FROM password_reset_tokens";
+        let links: i64 = sqlx::query_scalar(before).fetch_one(&f.db.pool).await?;
+        let body = json!({"email":email});
+        let answer = post_from(&f.router, REQUEST, body, &f.zero, None, Some(ip)).await?;
+        empty(answer, StatusCode::NO_CONTENT).await?;
+        let after: i64 = sqlx::query_scalar(before).fetch_one(&f.db.pool).await?;
+        Ok(after - links)
+    };
+    // Each request comes from another /64 of one customer.
+    for (n, sent) in [1, 1, 1, 0].into_iter().enumerate() {
+        let ip = format!("2001:db8:0:{n:x}::1");
+        assert_eq!(ask(&ip, EMAIL).await?, sent, "request {n}");
+    }
+    // The spelling of the address buys nothing; the fifth request also ends the network's share.
+    assert_eq!(ask("2001:db8::1", "owner+x@example.test").await?, 0);
+    let spent = async || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM auth_rate_limits WHERE dimension='account'
+             AND action='password_reset_request'",
+        )
+        .fetch_one(&f.db.pool)
+        .await
+    };
+    let mailboxes = spent().await?;
+    ask("2001:db8::1", "someone-else@example.test").await?;
+    assert_eq!(spent().await?, mailboxes, "the network was refused first");
+    // The owner elsewhere still gets a link.
+    assert_eq!(ask("192.0.2.7", EMAIL).await?, 1);
+    Ok(())
+}
+
 /// Strangers can ask for any address again and again. That must not end the link its owner has.
 #[tokio::test]
 async fn later_requests_leave_a_mailed_reset_link_working() -> Result<()> {

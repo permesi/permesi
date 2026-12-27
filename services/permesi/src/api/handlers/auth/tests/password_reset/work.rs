@@ -7,6 +7,8 @@ use crate::api::handlers::auth::rate_limit::SubjectKey;
 /// subject's persisted charge. Exclude the observation itself from query accounting.
 async fn counts(f: &Fixture, email: &str) -> Result<[i64; 6]> {
     let key = SubjectKey::derive(&[20; 32])?;
+    let mailbox = crate::api::handlers::auth::utils::mailbox(email);
+    let pair = format!("reset-mail:unknown:{mailbox}");
     let (deadline, slots, users, keyed, ip, account): (i64, i64, i64, i64, i64, i64) =
         sqlx::query_as(
             "WITH plans AS (
@@ -25,7 +27,7 @@ async fn counts(f: &Fixture, email: &str) -> Result<[i64; 6]> {
              FROM plans",
         )
         .bind(key.tag("unknown").context("IP tag")?.to_vec())
-        .bind(key.tag(email).context("account tag")?.to_vec())
+        .bind(key.tag(&pair).context("account tag")?.to_vec())
         .fetch_one(&f.db.pool)
         .await?;
     Ok([deadline, slots, users, keyed, ip, account])

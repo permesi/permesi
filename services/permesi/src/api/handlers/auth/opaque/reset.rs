@@ -10,7 +10,7 @@ use super::super::{
     registration::bounded,
     session::clear_session_cookie,
     state::OpaqueSuite,
-    utils::{Client, extract_client_ip, hash_verification_token, normalize_email},
+    utils::{Client, extract_client_ip, hash_verification_token, mailbox, normalize_email},
     zero_token::require_zero_token,
 };
 use crate::api::handlers::AdmissionVerifier;
@@ -67,18 +67,16 @@ fn reset_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, StatusCode> 
     }
 }
 
-/// Charge the IP bucket, check admission, then charge the keyed subject bucket: a caller
-/// without admission must not spend the budget of the mailbox it names. A denied admission
-/// reveals nothing about the mailbox capability and permits a retry with fresh admission.
-async fn admit(
+/// Charge the IP bucket, then check admission. A denied admission reveals nothing about the
+/// mailbox capability and permits a retry with fresh admission.
+async fn admit_caller(
     auth: &AuthState,
     headers: &HeaderMap,
     verifier: &AdmissionVerifier,
     action: RateLimitAction,
-    subject: &str,
 ) -> Result<(), StatusCode> {
-    let limiter = auth.rate_limiter();
-    if let Some(s) = limiter
+    if let Some(s) = auth
+        .rate_limiter()
         .check_ip(extract_client_ip(headers).as_deref(), action)
         .await
         .denial_status()
@@ -87,9 +85,21 @@ async fn admit(
     }
     require_zero_token(headers, verifier)
         .await
-        .map_err(|_| StatusCode::FORBIDDEN)?;
-    limiter
-        .check_email(subject, action)
+        .map_err(|_| StatusCode::FORBIDDEN)
+}
+
+/// Admit the caller, then charge the bucket of the mailed link it presents: a caller without
+/// admission must not spend it.
+async fn admit(
+    auth: &AuthState,
+    headers: &HeaderMap,
+    verifier: &AdmissionVerifier,
+    action: RateLimitAction,
+    link: &str,
+) -> Result<(), StatusCode> {
+    admit_caller(auth, headers, verifier, action).await?;
+    auth.rate_limiter()
+        .check_email(link, action)
         .await
         .denial_status()
         .map_or(Ok(()), Err)
@@ -129,15 +139,23 @@ pub(crate) async fn request(
         return Ok(StatusCode::NO_CONTENT);
     };
     let email = normalize_email(&body.email);
-    match admit(
-        &auth,
-        &headers,
-        &verifier,
-        RateLimitAction::PasswordResetRequest,
-        &email,
-    )
-    .await
-    {
+    let action = RateLimitAction::PasswordResetRequest;
+    // Charged before the account is looked up, and refused without a hint, so neither says
+    // whether the address is registered.
+    let admitted = match admit_caller(&auth, &headers, &verifier, action).await {
+        Ok(()) => auth
+            .rate_limiter()
+            .admit_reset_mail(
+                extract_client_ip(&headers).as_deref(),
+                &mailbox(&email),
+                window.quota,
+            )
+            .await
+            .denial_status()
+            .map_or(Ok(()), Err),
+        denied => denied,
+    };
+    match admitted {
         Err(StatusCode::TOO_MANY_REQUESTS) => return Ok(StatusCode::NO_CONTENT),
         other => other?,
     }

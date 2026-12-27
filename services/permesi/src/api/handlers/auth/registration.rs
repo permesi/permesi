@@ -25,11 +25,26 @@ pub struct Policy {
     pub(super) mail_quota: MailQuota,
 }
 
-/// Verification mails per day that one client network may cause and one mailbox may get.
+/// Mails of one kind per day that one client network may cause and that may go to one mailbox.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct MailQuota {
-    pub(super) network: i64,
-    pub(super) mailbox: i64,
+pub(crate) struct MailQuota {
+    pub(crate) network: i64,
+    pub(crate) mailbox: i64,
+}
+
+impl MailQuota {
+    /// Revalidates one pair of daily limits from the CLI.
+    pub(crate) fn from_matches(matches: &ArgMatches, network: &str, mailbox: &str) -> Result<Self> {
+        let limit = |name| -> Result<i64> {
+            let value = *matches.get_one::<i64>(name).context("missing mail quota")?;
+            ensure!((1..=1_000_000).contains(&value), "invalid mail quota");
+            Ok(value)
+        };
+        Ok(Self {
+            network: limit(network)?,
+            mailbox: limit(mailbox)?,
+        })
+    }
 }
 
 impl Default for Policy {
@@ -94,15 +109,11 @@ impl Policy {
             (1..=10000).contains(&timeout_ms),
             "invalid registration deadline"
         );
-        let quota = |name| -> Result<i64> {
-            let value = *matches.get_one::<i64>(name).context("missing mail quota")?;
-            ensure!((1..=1_000_000).contains(&value), "invalid mail quota");
-            Ok(value)
-        };
-        let mail_quota = MailQuota {
-            network: quota("signup-mails-per-network-day")?,
-            mailbox: quota("signup-mails-per-mailbox-day")?,
-        };
+        let mail_quota = MailQuota::from_matches(
+            matches,
+            "signup-mails-per-network-day",
+            "signup-mails-per-mailbox-day",
+        )?;
         Ok(Self {
             mode,
             allowed,

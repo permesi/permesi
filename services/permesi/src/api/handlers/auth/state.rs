@@ -62,6 +62,8 @@ pub struct AuthConfig {
 pub struct ResetWindow {
     pub(crate) ttl: i64,
     pub(crate) cooldown: i64,
+    /// `mailbox` counts per network: a total per mailbox would let strangers use it up.
+    pub(crate) quota: super::registration::MailQuota,
 }
 
 impl AuthConfig {

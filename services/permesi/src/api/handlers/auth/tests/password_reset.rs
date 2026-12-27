@@ -4,7 +4,7 @@ use super::{
     opaque_exchange::{post, post_from, proof},
     *,
 };
-use crate::api::handlers::auth::{ResetWindow, session_kind::SessionKind};
+use crate::api::handlers::auth::{ResetWindow, registration::MailQuota, session_kind::SessionKind};
 use serde_json::Value;
 mod lockout;
 mod protected;
@@ -41,6 +41,20 @@ impl Fixture {
         limits: RateLimitConfig,
         mfa_required: bool,
     ) -> Result<Self> {
+        let quota = MailQuota {
+            network: 1000,
+            mailbox: 1000,
+        };
+        Self::with_quota(db, seed, limits, mfa_required, quota).await
+    }
+
+    async fn with_quota(
+        db: TestDb,
+        seed: [u8; 32],
+        limits: RateLimitConfig,
+        mfa_required: bool,
+        quota: MailQuota,
+    ) -> Result<Self> {
         let mut config = auth_config();
         let mut registration = super::super::registration::Policy::development();
         registration.timeout_ms = 10_000;
@@ -48,6 +62,7 @@ impl Fixture {
         config.password_reset = Some(ResetWindow {
             ttl: 900,
             cooldown: 60,
+            quota,
         });
         let state = AuthState::new(
             config,

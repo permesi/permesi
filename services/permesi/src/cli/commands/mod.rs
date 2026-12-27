@@ -39,8 +39,8 @@ fn with_password_reset_args(command: Command) -> Command {
         )
 }
 
-/// Daily ceilings for the mail that signups and resends may cause.
-fn with_signup_mail_args(mut command: Command) -> Command {
+/// Daily ceilings for the mail that signups, resends and password resets may cause.
+fn with_mail_quota_args(mut command: Command) -> Command {
     for (name, env, default, help) in [
         (
             "signup-mails-per-network-day",
@@ -53,6 +53,18 @@ fn with_signup_mail_args(mut command: Command) -> Command {
             "PERMESI_SIGNUP_MAILS_PER_MAILBOX_DAY",
             "20",
             "Signups and resends accepted for one mailbox per day",
+        ),
+        (
+            "password-reset-mails-per-network-day",
+            "PERMESI_PASSWORD_RESET_MAILS_PER_NETWORK_DAY",
+            "200",
+            "Password reset requests one client network may make per day",
+        ),
+        (
+            "password-reset-mails-per-mailbox-day",
+            "PERMESI_PASSWORD_RESET_MAILS_PER_MAILBOX_DAY",
+            "10",
+            "Password reset requests one client network may make for one mailbox per day",
         ),
     ] {
         command = command.arg(
@@ -101,7 +113,7 @@ pub(crate) fn with_registration_args(mut command: clap::Command) -> clap::Comman
     ] {
         command = command.arg(Arg::new(name).long(name).env(env).hide_env_values(true));
     }
-    with_password_reset_args(with_signup_mail_args(command))
+    with_password_reset_args(with_mail_quota_args(command))
         .arg(email_metrics_arg())
         .arg(
             Arg::new("smtp-allow-local-plaintext")

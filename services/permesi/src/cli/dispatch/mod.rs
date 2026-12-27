@@ -36,9 +36,18 @@ fn password_reset_policy(
         (60..=3600).contains(&ttl) && (1..=600).contains(&cooldown) && cooldown < ttl,
         "invalid password reset cooldown or TTL"
     );
-    Ok(matches
-        .get_flag("password-reset-enabled")
-        .then_some(crate::api::handlers::auth::ResetWindow { ttl, cooldown }))
+    let quota = crate::api::handlers::auth::registration::MailQuota::from_matches(
+        matches,
+        "password-reset-mails-per-network-day",
+        "password-reset-mails-per-mailbox-day",
+    )?;
+    Ok(matches.get_flag("password-reset-enabled").then_some(
+        crate::api::handlers::auth::ResetWindow {
+            ttl,
+            cooldown,
+            quota,
+        },
+    ))
 }
 
 /// Normalize an OpenBao mount path received from CLI/env.

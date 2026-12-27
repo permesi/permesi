@@ -382,6 +382,16 @@ The cooldown (`PERMESI_PASSWORD_RESET_COOLDOWN_SECONDS`) defaults to 60 seconds 
 1–600 and shorter than the TTL; it spaces out new links after one was used or could not be
 delivered. Set the same policy on every replica.
 
+Two daily limits bound the mail that reset requests can cause. One client network may ask 200
+times per day (`--password-reset-mails-per-network-day`,
+`PERMESI_PASSWORD_RESET_MAILS_PER_NETWORK_DAY`), counted by `/48` for IPv6, and 10 times for one
+mailbox (`--password-reset-mails-per-mailbox-day`,
+`PERMESI_PASSWORD_RESET_MAILS_PER_MAILBOX_DAY`). The second limit is also per network: strangers
+elsewhere cannot use up the owner's requests. Requests count whether or not the address belongs to
+an account, and over a limit the answer is the same empty 204. From many networks together, one
+mailbox gets at most one mail per link lifetime, 96 a day with the defaults, as long as nobody uses
+the links and they can be delivered.
+
 `GET /v1/auth/settings` is public and tells the console whether reset is offered. It
 describes the deployment and never an account. With reset off, the sign-in page has no
 "Forgot password?" link and `/forgot-password` says to contact the operator. If the console

@@ -287,16 +287,45 @@ impl RateLimiter {
     ) -> RateLimitDecision {
         let network = format!("signup-mail:{}", subject(client, client_site));
         let mailbox = format!("signup-mail:{mailbox}");
+        self.admit_mail(RateLimitAction::Signup, &network, &mailbox, quota)
+            .await
+    }
+
+    /// Count one password reset request against the day's quota of the client's network, and of
+    /// that network for this mailbox. There is no total per mailbox: strangers could use it up
+    /// and keep the owner from recovering the account. What reaches one mailbox from many networks
+    /// is bounded instead by the rule that a working link is not replaced.
+    pub(super) async fn admit_reset_mail(
+        &self,
+        client: Option<&str>,
+        mailbox: &str,
+        quota: MailQuota,
+    ) -> RateLimitDecision {
+        let network = format!("reset-mail:{}", subject(client, client_site));
+        let mailbox = format!("{network}:{mailbox}");
+        self.admit_mail(
+            RateLimitAction::PasswordResetRequest,
+            &network,
+            &mailbox,
+            quota,
+        )
+        .await
+    }
+
+    /// Charge the network first, so that a refused one leaves the mailbox budget alone.
+    async fn admit_mail(
+        &self,
+        action: RateLimitAction,
+        network: &str,
+        mailbox: &str,
+        quota: MailQuota,
+    ) -> RateLimitDecision {
         let daily = self.configured(RateLimitConfig::new(86_400, quota.network, quota.mailbox));
         match daily
-            .check("ip", &network, RateLimitAction::Signup, |config| {
-                config.ip_attempts
-            })
+            .check("ip", network, action, |config| config.ip_attempts)
             .await
         {
-            RateLimitDecision::Allowed => {
-                daily.check_email(&mailbox, RateLimitAction::Signup).await
-            }
+            RateLimitDecision::Allowed => daily.check_email(mailbox, action).await,
             refused => refused,
         }
     }

@@ -10,7 +10,7 @@ use tracing::instrument::WithSubscriber;
 thread_local! {
     static LOG: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
-static SUBSCRIBER: OnceLock<tracing::Dispatch> = OnceLock::new();
+static SUBSCRIBERS: OnceLock<[tracing::Dispatch; 2]> = OnceLock::new();
 struct Output;
 
 impl io::Write for Output {
@@ -24,14 +24,21 @@ impl io::Write for Output {
 }
 
 async fn observe<T>(action: impl Future<Output = Result<T>>) -> Result<(T, Vec<String>)> {
-    let subscriber = SUBSCRIBER.get_or_init(|| {
-        tracing::Dispatch::new(
-            tracing_subscriber::fmt()
-                .without_time()
-                .with_ansi(false)
-                .with_writer(|| Output)
-                .finish(),
-        )
+    // While only one subscriber exists, tracing asks the thread that logs an event first whether
+    // anybody wants it, and remembers the answer. The setup of either test logs the event outside
+    // the capture. With a second subscriber it asks both, on every thread.
+    let [subscriber, _] = SUBSCRIBERS.get_or_init(|| {
+        let subscribers = [(); 2].map(|()| {
+            tracing::Dispatch::new(
+                tracing_subscriber::fmt()
+                    .without_time()
+                    .with_ansi(false)
+                    .with_writer(|| Output)
+                    .finish(),
+            )
+        });
+        tracing::callsite::rebuild_interest_cache();
+        subscribers
     });
     let result = action.with_subscriber(subscriber.clone()).await;
     let logs = LOG.with_borrow_mut(std::mem::take);
@@ -229,6 +236,10 @@ async fn reset_producer_links_committed_jobs_to_the_issued_request_id() -> Resul
     config.password_reset = Some(ResetWindow {
         ttl: 900,
         cooldown: 60,
+        quota: crate::api::handlers::auth::registration::MailQuota {
+            network: 100,
+            mailbox: 100,
+        },
     });
     let (app, admission) = reset_router(pool, config.clone())?;
     let (response, events) = observe(reset_request(&app, &admission, EMAIL)).await?;
