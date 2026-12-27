@@ -1,4 +1,4 @@
-use super::{AgentToken, SPREAD_PERCENT, spread};
+use super::{AgentToken, SPREAD_PERCENT, lookup, spread, watch};
 use crate::{
     globals::GlobalArgs,
     openbao::{
@@ -303,6 +303,19 @@ async fn watch_follows_renewals_through_a_short_outage() -> Result<()> {
     Ok(())
 }
 
+/// The Agent renewed the token after the previous lookup and right before the margin.
+#[tokio::test]
+async fn watch_looks_once_more_before_it_gives_a_token_up() -> Result<()> {
+    let (_agent, globals) = Agent::start(60, 60)?;
+    let mut seen = lookup(&globals.openbao_transport).await?;
+    seen.expiry = Some(Instant::now() + seen.margin() + Duration::from_millis(200));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let watching = tokio::spawn(watch(globals.openbao_transport.clone(), seen, tx));
+    assert!(timeout(Duration::from_secs(2), rx.recv()).await.is_err());
+    watching.abort();
+    Ok(())
+}
+
 #[tokio::test]
 async fn token_that_never_expires_is_not_watched() -> Result<()> {
     let body = json!({"data": {"ttl": 0, "creation_ttl": 0, "creation_time": 1}});
@@ -356,12 +369,11 @@ fn margin_and_interval_follow_the_token_ttl() {
     assert_eq!(production.margin(), Duration::from_mins(1));
     assert_eq!(production.poll(), Duration::from_secs(30));
     // The Agent renews a token with at least (1 - 0.2) / 3 of its TTL left. A lookup must
-    // still see that renewal before the margin begins, or a healthy token looks dying. The
-    // response counts whole seconds, so up to one of them may already be gone.
+    // still see that renewal before the margin begins, or a healthy token looks dying.
     for full in [30, 60, 120, 300, 600, 900, 3600] {
         let token = token(full, full);
         assert!(
-            token.margin() + token.poll() + Duration::from_secs(1) <= token.full * 4 / 15,
+            token.margin() + token.poll() < token.full * 4 / 15,
             "{full}"
         );
     }

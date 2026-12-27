@@ -16,7 +16,8 @@
 //!    restart at a random moment while the old one is still valid, so replicas are
 //!    unlikely to drain together and the next process gets a lease of the new token.
 //! 3. If the token nears its expiry without a successor, the restart is requested one
-//!    margin before that. No time is left to spread these restarts.
+//!    margin before that, after a last short look: the Agent may have renewed the token
+//!    since the previous one. No time is left to spread these restarts.
 //!
 //! The Agent removes the token and its accessor from the lookup response, so a token
 //! is recognised by its issue and creation times, which renewals leave unchanged.
@@ -47,6 +48,8 @@ const MAX_POLL: Duration = Duration::from_secs(30);
 const MIN_POLL: Duration = Duration::from_secs(1);
 /// Longest wait for one lookup, so a hanging Agent cannot stretch the interval much.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest wait for the last lookup, which uses up some of the margin.
+const LAST_LOOKUP_TIMEOUT: Duration = Duration::from_millis(500);
 /// Credential requests made while the Agent keeps changing tokens.
 const FETCH_ATTEMPTS: u32 = 3;
 /// Time after the old token's expiry for the Agent to present its successor at startup.
@@ -114,7 +117,7 @@ impl AgentToken {
 
     /// Wait between lookups, short enough to see a renewal before the margin begins.
     fn poll(&self) -> Duration {
-        (self.full / 40).clamp(MIN_POLL, MAX_POLL)
+        (self.full / 20).clamp(MIN_POLL, MAX_POLL)
     }
 
     /// Latest moment to request a restart, or `None` for a token that never expires.
@@ -209,12 +212,12 @@ pub(super) async fn watch(
             return;
         };
         sleep_until(restart_by.min(Instant::now() + token.poll())).await;
-        if Instant::now() >= restart_by {
-            warn!("OpenBao Agent token is about to expire; restarting before its leases end");
-            let _ = tx.send(ShutdownSignal::TokenExhausted(token.expiry));
-            return;
-        }
-        let attempt_by = restart_by.min(Instant::now() + LOOKUP_TIMEOUT);
+        let last = Instant::now() >= restart_by;
+        let attempt_by = if last {
+            Instant::now() + LAST_LOOKUP_TIMEOUT
+        } else {
+            restart_by.min(Instant::now() + LOOKUP_TIMEOUT)
+        };
         match timeout_at(attempt_by, lookup(&transport)).await {
             Ok(Ok(seen)) if !seen.is_same(&token) => {
                 let wait = spread(
@@ -232,6 +235,11 @@ pub(super) async fn watch(
             Ok(Ok(seen)) => token = seen,
             Ok(Err(e)) => warn!("Could not check the OpenBao Agent token: {e}"),
             Err(_) => warn!("Could not check the OpenBao Agent token: no answer in time"),
+        }
+        if last && !token.is_usable() {
+            warn!("OpenBao Agent token is about to expire; restarting before its leases end");
+            let _ = tx.send(ShutdownSignal::TokenExhausted(token.expiry));
+            return;
         }
     }
 }
