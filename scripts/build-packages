@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Build the Debian and RPM packages of both services from finished static binaries.
+#
+# Usage: build-packages <directory with permesi and genesis> <output directory>
+#
+# The packages carry the same static binaries as the archives and the images. A binary linked
+# to the C library of the build machine would refuse every older system. The packages are named
+# after the architecture of this machine, so the binaries must be for it too.
+# Needs cargo-deb, cargo-generate-rpm, dpkg-deb and rpm.
+set -euo pipefail
+[[ $# == 2 ]] || { echo "usage: $0 <binaries> <output directory>" >&2; exit 2; }
+binaries="$(realpath "$1")"
+mkdir -p "$2"
+out="$(realpath "$2")"
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+# Both tools look for the binaries in target/release and need no other build output.
+target="$(mktemp -d)"
+trap 'rm -rf "$target"' EXIT
+export CARGO_TARGET_DIR="$target"
+mkdir "$target/release"
+version="$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)"
+
+for service in permesi genesis; do
+  file="$binaries/$service"
+  if [[ "$(readelf --program-headers "$file")" == *INTERP* ]]; then
+    echo "$file is not a static binary" >&2
+    exit 1
+  fi
+  install -m 755 "$file" "$target/release/$service"
+  cargo deb --locked -p "$service" --no-build --no-strip \
+    --output "$out/${service}_${version}_$(dpkg --print-architecture).deb"
+  cargo generate-rpm -p "services/$service" --target-dir "$target" \
+    --output "$out/${service}-${version}-1.$(uname -m).rpm"
+done

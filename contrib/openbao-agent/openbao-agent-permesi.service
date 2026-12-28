@@ -1,0 +1,16 @@
+[Unit]
+Description=OpenBao Agent (Permesi)
+After=network.target
+Wants=network.target
+
+[Service]
+User=openbao
+Group=permesi
+ExecStart=/usr/bin/bao agent -config=/etc/openbao/permesi.hcl
+Restart=always
+RestartSec=2s
+RuntimeDirectory=permesi
+RuntimeDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

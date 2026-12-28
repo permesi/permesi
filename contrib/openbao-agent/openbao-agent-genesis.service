@@ -1,0 +1,16 @@
+[Unit]
+Description=OpenBao Agent (Genesis)
+After=network.target
+Wants=network.target
+
+[Service]
+User=openbao
+Group=genesis
+ExecStart=/usr/bin/bao agent -config=/etc/openbao/genesis.hcl
+Restart=always
+RestartSec=2s
+RuntimeDirectory=genesis
+RuntimeDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

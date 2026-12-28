@@ -207,179 +207,21 @@ bao write pki-int/issue/permesi-bootstrap \
   common_name="auth.permesi.localhost" \
   ttl=168h --format=json
 
-
 bao write pki-int/issue/genesis-bootstrap \
   common_name="genesis.permesi.localhost" \
   ttl=168h --format=json
 ```
 
-Minimal OpenBao Agent configs (one per service) to authenticate via cert auth and render runtime TLS certificates. Update paths and OpenBao address to match your host layout. Run the agent as a long-lived service (for example, `bao agent -config=/etc/openbao/agent.hcl`) so it can renew tokens and rotate certificates before TTLs expire.
-
-`permesi`:
-```hcl
-# OpenBao Agent keeps the upstream stanza name for the server connection.
-vault {
-  address = "https://openbao.example.invalid:8200"
-  ca_cert = "/etc/permesi/bootstrap/ca_cert.pem"
-  client_cert = "/etc/permesi/bootstrap/cert_file.pem"
-  client_key  = "/etc/permesi/bootstrap/key_file.pem"
-}
-
-auto_auth {
-  method "cert" {
-    mount_path = "auth/cert"
-    config = {
-      name        = "permesi-agent"
-      ca_cert     = "/etc/permesi/bootstrap/ca_cert.pem"
-      client_cert = "/etc/permesi/bootstrap/cert_file.pem"
-      client_key  = "/etc/permesi/bootstrap/key_file.pem"
-      reload      = "true"
-    }
-  }
-}
-
-api_proxy {
-  use_auto_auth_token = true
-}
-
-listener "unix" {
-  address      = "/run/permesi/agent.sock"
-  # The Agent keeps ownership and shares the socket with the service's group.
-  # OpenBao applies socket_mode only when both socket_user and socket_group are
-  # set, and an unprivileged Agent can only assign its own user and a group it
-  # belongs to (the unit below runs it with Group=permesi).
-  socket_mode  = "0660"
-  socket_user  = "openbao"
-  socket_group = "permesi"
-
-  tls_disable = true
-}
-
-cache {}
-
-template {
-  destination = "/run/permesi/tls.bundle.pem"
-  # Note: set to 0640 or 0600 to protect the private key.
-  perms = "0640"
-  contents = <<EOH
-{{- with secret "pki-int/issue/permesi-runtime" "ttl=24h" "common_name=auth.permesi.localhost" -}}
-{{ .Data.private_key }}
-{{ .Data.certificate }}
-{{- range .Data.ca_chain }}
-{{ . }}
-{{- end }}
-{{- end -}}
-EOH
-}
-```
+[`contrib/openbao-agent`](../../../contrib/openbao-agent) holds a minimal OpenBao Agent config for each service, to authenticate via cert auth and render runtime TLS certificates. The packages install them under `/usr/share/doc/<service>`. Copy them to `/etc/openbao/permesi.hcl` and `/etc/openbao/genesis.hcl`, then change the OpenBao address and the `common_name`. Run the agent as a long-lived service (for example, `bao agent -config=/etc/openbao/agent.hcl`) so it can renew tokens and rotate certificates before TTLs expire.
 
 The requested names must be allowed by the PKI role: the defaults are `auth.permesi.localhost` and `genesis.permesi.localhost`. Set `permesi_dns_sans` and `genesis_dns_sans` to your production names, and the PKI and cert-auth roles follow.
 
-`genesis`:
-```hcl
-# OpenBao Agent keeps the upstream stanza name for the server connection.
-vault {
-  address = "https://openbao.example.invalid:8200"
-  ca_cert = "/etc/genesis/bootstrap/ca_cert.pem"
-  client_cert = "/etc/genesis/bootstrap/cert_file.pem"
-  client_key  = "/etc/genesis/bootstrap/key_file.pem"
-}
-
-auto_auth {
-  method "cert" {
-    mount_path = "auth/cert"
-    config = {
-      name        = "genesis-agent"
-      ca_cert     = "/etc/genesis/bootstrap/ca_cert.pem"
-      client_cert = "/etc/genesis/bootstrap/cert_file.pem"
-      client_key  = "/etc/genesis/bootstrap/key_file.pem"
-      reload      = "true"
-    }
-  }
-
-  sink "file" {
-    config = { path = "/run/genesis/openbao-token" }
-  }
-}
-
-api_proxy {
-  use_auto_auth_token = true
-}
-
-listener "unix" {
-  address      = "/run/genesis/agent.sock"
-  # The Agent keeps ownership and shares the socket with the service's group.
-  # OpenBao applies socket_mode only when both socket_user and socket_group are
-  # set, and an unprivileged Agent can only assign its own user and a group it
-  # belongs to (the unit below runs it with Group=genesis).
-  socket_mode  = "0660"
-  socket_user  = "openbao"
-  socket_group = "genesis"
-
-  tls_disable = true
-}
-
-cache {}
-
-template {
-  destination = "/run/genesis/tls.bundle.pem"
-  perms = "0640"
-  contents = <<EOH
-{{- with secret "pki-int/issue/genesis-runtime" "ttl=24h" "common_name=genesis.permesi.localhost" -}}
-{{ .Data.private_key }}
-{{ .Data.certificate }}
-{{- range .Data.ca_chain }}
-{{ . }}
-{{- end }}
-{{- end -}}
-EOH
-}
-```
-
-Example systemd units (one per service; adjust paths and domains as needed). Save them as
-`/etc/systemd/system/openbao-agent-permesi.service` and `openbao-agent-genesis.service`, the names that the service
-units require. The packages do not create the service users: `useradd --system --shell /usr/sbin/nologin permesi`,
-and the same for `genesis`.
+The systemd units for these Agents are in the same places. Copy them to `/etc/systemd/system`, under the names that
+the service units require: `openbao-agent-permesi.service` and `openbao-agent-genesis.service`. The packages of
+Permesi and Genesis create the system users `permesi` and `genesis`; when you install from an archive instead, run
+`useradd --system --shell /usr/sbin/nologin permesi`, and the same for `genesis`. The user `openbao` comes with OpenBao.
 
 Each Agent unit owns its service's runtime directory and runs as the `openbao` user with the service's group, so the socket (`0660`) and the rendered TLS bundle (`0640`) are readable by the service and by nobody else. The service units in `contrib/systemd` therefore do not declare `RuntimeDirectory` themselves.
-
-```ini
-[Unit]
-Description=OpenBao Agent (Permesi)
-After=network.target
-Wants=network.target
-
-[Service]
-User=openbao
-Group=permesi
-ExecStart=/usr/bin/bao agent -config=/etc/openbao/permesi.hcl
-Restart=always
-RestartSec=2s
-RuntimeDirectory=permesi
-RuntimeDirectoryMode=0750
-
-[Install]
-WantedBy=multi-user.target
-```
-
-```ini
-[Unit]
-Description=OpenBao Agent (Genesis)
-After=network.target
-Wants=network.target
-
-[Service]
-User=openbao
-Group=genesis
-ExecStart=/usr/bin/bao agent -config=/etc/openbao/genesis.hcl
-Restart=always
-RestartSec=2s
-RuntimeDirectory=genesis
-RuntimeDirectoryMode=0750
-
-[Install]
-WantedBy=multi-user.target
-```
 
 For reboot safety, keep the bootstrap cert/key on persistent disk and rotate them before expiration at the same paths referenced by `client_cert` and `client_key` in the agent config. `reload = "true"` allows OpenBao Agent to pick up refreshed files, and `Restart=always` helps it recover after host restarts, but an expired bootstrap certificate will still block `auth/cert/login` until a valid replacement is written.
 

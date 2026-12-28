@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Install, update and remove finished packages on clean systems, each in its own container.
+#
+# Usage: test-packages <directory with the .deb and .rpm files of this architecture>
+#
+# Checks what somebody relies on who follows the guide: the package installs without anything
+# else, the binary runs as the service user that the package created, that user can read the
+# configuration directory and others cannot, systemd accepts the unit, an update keeps the
+# service enabled, and a removal does not.
+set -euo pipefail
+[[ $# == 1 ]] || { echo "usage: $0 <directory with packages>" >&2; exit 2; }
+packages="$(realpath "$1")"
+tool="${CONTAINER_TOOL:-podman}"
+
+# shellcheck disable=SC2016 # expanded inside the containers
+check='
+set -eu
+fail() { echo "FAILED: $1" >&2; exit 1; }
+case "$1" in
+  deb)
+    pkg() { DEBIAN_FRONTEND=noninteractive dpkg "$@"; }
+    install() { pkg --install "/packages/$1"_*.deb; }
+    update() { pkg --install "/packages/$1"_*.deb; }
+    remove() { pkg --remove "$1"; }
+    export DEBIAN_FRONTEND=noninteractive ;;
+  rpm)
+    # The RPM files carry no signature of their own; GitHub attests them.
+    install() { rpm --install --nosignature "/packages/$1"-*.rpm; }
+    update() { rpm --upgrade --replacepkgs --nosignature "/packages/$1"-*.rpm; }
+    remove() { rpm --erase "$1"; } ;;
+esac
+for service in permesi genesis; do
+  install "$service"
+  test "$(getent passwd "$service" | cut -d: -f7)" = /usr/sbin/nologin || fail "$service has no service user"
+  test "$(stat -c "%U:%G %a" "/etc/$service")" = "root:$service 750" || fail "/etc/$service: $(stat -c "%U:%G %a" "/etc/$service")"
+  as() { setpriv --reuid "$1" --regid "$1" --clear-groups "${@:2}"; }
+  as "$service" "/usr/bin/$service" --version
+  echo ca > "/etc/$service/ca.pem"
+  as "$service" cat "/etc/$service/ca.pem" >/dev/null || fail "$service cannot read /etc/$service"
+  ! as nobody cat "/etc/$service/ca.pem" 2>/dev/null || fail "others can read /etc/$service"
+  for file in "$service.env.example" openbao-agent.hcl "openbao-agent-$service.service"; do
+    test -s "/usr/share/doc/$service/$file" || test -e /etc/dpkg/dpkg.cfg.d/excludes || fail "$file is missing"
+  done
+done
+for service in permesi genesis; do
+  if command -v systemctl >/dev/null; then
+    link="/etc/systemd/system/multi-user.target.wants/$service.service"
+    systemctl enable "$service.service" 2>/dev/null
+    test -L "$link" || fail "$service cannot be enabled"
+    cp "/usr/share/doc/$service/openbao-agent-$service.service" /etc/systemd/system/ 2>/dev/null || true
+  fi
+  update "$service"
+  test ! -v link || test -L "$link" || fail "an update disabled $service"
+  as "$service" "/usr/bin/$service" --version
+done
+if command -v systemctl >/dev/null; then
+  echo "checking the units with systemd"
+  touch /usr/bin/bao; chmod 755 /usr/bin/bao
+  systemd-analyze verify permesi.service genesis.service
+fi
+for service in permesi genesis; do
+  remove "$service"
+  test ! -e "/usr/bin/$service" || fail "$service is still there"
+  test ! -v link || test ! -L "/etc/systemd/system/multi-user.target.wants/$service.service" || fail "$service is still enabled"
+  test -s "/etc/$service/ca.pem" || fail "removing $service deleted its configuration"
+  getent passwd "$service" >/dev/null || fail "removing $service deleted its user"
+done
+'
+# With systemd: Fedora and Rocky by an extra package, the others test the files alone.
+run() {
+  local kind="$1" image="$2" before="$3" log attempt
+  for attempt in 1 2 3; do
+    "$tool" pull --quiet "$image" >/dev/null && break
+    [[ "$attempt" != 3 ]] || return 1
+    sleep 5
+  done
+  log="$("$tool" run --rm -v "$packages:/packages:ro,z" "$image" bash -c "{ $before; } || exit 1; $check" test "$kind" 2>&1)" ||
+    { printf '== %s\n%s\n' "$image" "$log" >&2; return 1; }
+  echo "ok: $image$([[ "$log" != *"units with systemd"* ]] || echo ", with systemd")"
+}
+jobs=()
+run deb docker.io/library/debian:13 'apt-get update -qq && apt-get install -qq -y systemd >/dev/null 2>&1' & jobs+=($!)
+run deb docker.io/library/debian:12 : & jobs+=($!)
+run deb docker.io/library/ubuntu:24.04 : & jobs+=($!)
+run rpm docker.io/library/fedora:latest 'dnf install -q -y systemd util-linux >/dev/null 2>&1' & jobs+=($!)
+run rpm docker.io/library/rockylinux:9 'dnf install -q -y systemd >/dev/null 2>&1' & jobs+=($!)
+failed=0
+for job in "${jobs[@]}"; do wait "$job" || failed=1; done
+exit "$failed"
