@@ -108,7 +108,7 @@ before interpreting queue or wall-time differences as a speedup.
   so a failure there is visible without changing the result of `Test & Build`. It uses the charts that
   sandbox CI qualified the same commit with, because permesi-helm's `main` gets them only before a release.
   The `Packages` job builds the Debian and RPM packages (`scripts/build-packages`) and installs, updates and
-  removes them on clean Debian, Ubuntu, Fedora and Rocky Linux systems (`scripts/test-packages`).
+  removes them on clean Debian, Ubuntu, Fedora and Rocky Linux 9 and 10 systems (`scripts/test-packages`).
   On `sandbox`, CI publishes a Pages preview and keeps candidate OCI images as workflow artifacts.
   GHCR and external coverage uploads remain disabled.
   Frontend deployments from ordinary CI are previews only: `main` still builds and tests the frontend,

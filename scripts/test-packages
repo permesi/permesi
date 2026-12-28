@@ -26,7 +26,8 @@ case "$1" in
   rpm)
     # The RPM files carry no signature of their own; GitHub attests them. dnf installs a file
     # that somebody downloaded, but the bare rpm command of Fedora wants the option.
-    install() { dnf install -q -y "/packages/$1"-*.rpm; }
+    # These images leave out documentation, which a normal system installs.
+    install() { dnf install -q -y --setopt=tsflags= "/packages/$1"-*.rpm; }
     update() { rpm --upgrade --replacepkgs --nosignature "/packages/$1"-*.rpm; }
     remove() { rpm --erase "$1"; } ;;
 esac
@@ -84,7 +85,9 @@ run deb docker.io/library/debian:13 'apt-get update -qq && apt-get install -qq -
 run deb docker.io/library/debian:12 : & jobs+=($!)
 run deb docker.io/library/ubuntu:24.04 : & jobs+=($!)
 run rpm docker.io/library/fedora:latest 'dnf install -q -y systemd util-linux >/dev/null 2>&1' & jobs+=($!)
+# Rocky Linux stands for Red Hat Enterprise Linux of the same version.
 run rpm docker.io/library/rockylinux:9 'dnf install -q -y systemd >/dev/null 2>&1' & jobs+=($!)
+run rpm docker.io/rockylinux/rockylinux:10 'dnf install -q -y systemd util-linux >/dev/null 2>&1' & jobs+=($!)
 failed=0
 for job in "${jobs[@]}"; do wait "$job" || failed=1; done
 exit "$failed"
