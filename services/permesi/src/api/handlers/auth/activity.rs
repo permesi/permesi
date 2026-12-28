@@ -462,7 +462,7 @@ pub(crate) async fn verify_schema(pool: &PgPool) -> Result<()> {
     .context("Cannot inspect the sign-in activity schema")?;
     anyhow::ensure!(
         ready,
-        "The sign-in activity table or its privileges are missing. Reapply db/sql/02_permesi.sql as openbao_permesi before starting permesi."
+        "The sign-in activity table or its privileges are missing. Stop permesi and apply db/sql/upgrade_permesi.sql as openbao_permesi."
     );
     Ok(())
 }

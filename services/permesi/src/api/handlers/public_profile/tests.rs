@@ -286,6 +286,70 @@ async fn db_error_response_maps_schema_and_grant_sqlstates_to_503() -> Result<()
     Ok(())
 }
 
+fn mock_bucket_config(server: &wiremock::MockServer) -> Result<Arc<PublicIdentityConfig>> {
+    Ok(Arc::new(build_s3_config(
+        "https://permesi.dev",
+        &S3Config {
+            endpoint: server.uri(),
+            bucket: "permesi-avatars".to_owned(),
+            region: "us-east-1".to_owned(),
+            access_key_id: SecretString::from("fixture-id".to_owned()),
+            secret_access_key: SecretString::from("fixture-key".to_owned()),
+            force_path_style: true,
+            timeout: Duration::from_secs(10),
+        },
+    )?))
+}
+
+/// Credentials that may not read the versioning setting must not hide a versioned bucket: the
+/// first deletion shows it, and uploads stop.
+async fn assert_versioned_deletion_blocks_uploads(pool: &PgPool) -> Result<()> {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(wiremock::ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    wiremock::Mock::given(wiremock::matchers::method("DELETE"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(204).insert_header("x-amz-delete-marker", "true"),
+        )
+        .mount(&server)
+        .await;
+    let prefix = format!("avatars/{}/{}", Uuid::new_v4(), Uuid::new_v4());
+    let key = format!("{prefix}/64.webp");
+    sqlx::query(
+        "INSERT INTO avatar_storage_deletions (object_key, storage_key_prefix) VALUES ($1, $2)",
+    )
+    .bind(&key)
+    .bind(&prefix)
+    .execute(pool)
+    .await?;
+
+    let config = mock_bucket_config(&server)?;
+    let cancel = CancellationToken::new();
+    let worker = spawn_avatar_cleanup_worker(pool.clone(), Arc::clone(&config), cancel.clone())
+        .context("expected a worker")?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !config.is_bucket_versioning_blocked() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context("uploads stayed open on a versioned bucket")?;
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(3), worker).await??;
+    let removed = sqlx::query("DELETE FROM avatar_storage_deletions WHERE object_key = $1")
+        .bind(&key)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        removed.rows_affected(),
+        1,
+        "the image still waits for its deletion"
+    );
+    Ok(())
+}
+
 /// A stalled access check must not leave uploads open on a versioned bucket.
 #[tokio::test]
 async fn bucket_probe_blocks_versioned_uploads_while_the_access_check_stalls() -> Result<()> {
@@ -303,18 +367,7 @@ async fn bucket_probe_blocks_versioned_uploads_while_the_access_check_stalls() -
         ))
         .mount(&server)
         .await;
-    let config = Arc::new(build_s3_config(
-        "https://permesi.dev",
-        &S3Config {
-            endpoint: server.uri(),
-            bucket: "permesi-avatars".to_owned(),
-            region: "us-east-1".to_owned(),
-            access_key_id: SecretString::from("fixture-id".to_owned()),
-            secret_access_key: SecretString::from("fixture-key".to_owned()),
-            force_path_style: true,
-            timeout: Duration::from_secs(10),
-        },
-    )?);
+    let config = mock_bucket_config(&server)?;
     let pool =
         sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://127.0.0.1:1/permesi")?;
     let cancel = CancellationToken::new();
@@ -565,6 +618,24 @@ async fn assert_name_follows_its_holder_and_id_does_not(pool: &PgPool) -> Result
             "{gone}"
         );
     }
+    // A name from before today's length rule stays usable; choosing one is still refused.
+    sqlx::query("UPDATE user_public_profiles SET username = 'old' WHERE public_id = $1::uuid")
+        .bind(&first_id)
+        .execute(pool)
+        .await?;
+    for (name, answer) in [("old", StatusCode::OK), ("new", StatusCode::BAD_REQUEST)] {
+        let saved = profile_payload(name, true, false);
+        assert_eq!(
+            put_profile(&app, &first_cookie, &saved).await?,
+            answer,
+            "{name}"
+        );
+    }
+    sqlx::query("UPDATE user_public_profiles SET username = NULL WHERE public_id = $1::uuid")
+        .bind(&first_id)
+        .execute(pool)
+        .await?;
+
     if let Some(fields) = nameless.as_object_mut() {
         fields.insert("profile_public".to_owned(), serde_json::json!(false));
     }
@@ -1422,6 +1493,7 @@ async fn assert_startup_schema_checks(
 async fn disabled_s3_outage_resilience_lease_fencing_and_schema_verification() -> Result<()> {
     let (postgres, pool) = database().await?;
     verify_schema(&pool).await?;
+    assert_versioned_deletion_blocks_uploads(&pool).await?;
 
     // Disabled S3: public profile creation & publishing work; avatar upload fails fast with 503.
     let disabled_app = router(pool.clone(), Arc::new(PublicIdentityConfig::for_tests()))?;

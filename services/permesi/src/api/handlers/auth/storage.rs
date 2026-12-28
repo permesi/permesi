@@ -14,9 +14,10 @@
 use crate::{api::handlers::auth::Client, oauth::tokens::UserRevocation};
 use anyhow::{Context, Result, anyhow};
 use jiff_sqlx::Timestamp;
+use service_utils::database::safe_error_summary;
 use sqlx::{PgConnection, PgPool, Row};
 use subtle::ConstantTimeEq;
-use tracing::Instrument;
+use tracing::{Instrument, warn};
 use uuid::Uuid;
 
 use super::{
@@ -461,7 +462,8 @@ pub(super) async fn insert_session_on(
 
 /// Finds the unexpired full session of an active account. This decision reads the database
 /// every time, so a logout or suspension applies to the next request. Only the activity
-/// time, which no decision uses, is written at most once a minute per session.
+/// time, which no decision uses, is written at most once a minute per session. If that fails, the
+/// session is still valid.
 pub(super) async fn lookup_full_session(
     pool: &PgPool,
     token_hash: &[u8],
@@ -522,12 +524,17 @@ pub(super) async fn lookup_full_session(
         db.operation = "UPDATE",
         db.statement = query
     );
-    sqlx::query(query)
+    if let Err(err) = sqlx::query(query)
         .bind(token_hash)
         .execute(pool)
         .instrument(span)
         .await
-        .context("failed to update session last_seen_at")?;
+    {
+        warn!(
+            "Failed to record session activity: {}",
+            safe_error_summary(&err)
+        );
+    }
 
     Ok(Some(record))
 }

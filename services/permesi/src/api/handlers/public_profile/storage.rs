@@ -358,7 +358,7 @@ pub(crate) fn spawn_avatar_cleanup_worker(
                 () = cancel.cancelled() => break,
                 _ = interval.tick() => {
                     if let AvatarStore::S3(s3) = config.avatar_store.as_ref() {
-                        drain_due_batches(&pool, s3, config.timing, &cancel).await;
+                        drain_due_batches(&pool, s3, &config, &cancel).await;
                     }
                 }
             }
@@ -409,7 +409,7 @@ async fn probe_bucket_versioning(config: &PublicIdentityConfig, s3: &S3AvatarCli
 async fn drain_due_batches(
     pool: &PgPool,
     s3: &S3AvatarClient,
-    timing: AvatarLifecycleTiming,
+    config: &PublicIdentityConfig,
     cancel: &CancellationToken,
 ) {
     let deadline = Instant::now() + MAX_TICK_DRAIN_DURATION;
@@ -417,7 +417,18 @@ async fn drain_due_batches(
         if cancel.is_cancelled() || Instant::now() >= deadline {
             break;
         }
-        let (claimed, deleted) = drain_avatar_deletions_batch(pool, s3, timing, cancel).await;
+        let Drained {
+            claimed,
+            deleted,
+            versioned,
+        } = drain_avatar_deletions_batch(pool, s3, config.timing, cancel).await;
+        // The check at the start needs a permission that many credentials lack. This is the proof.
+        if versioned && !config.is_bucket_versioning_blocked() {
+            config.mark_bucket_versioning_blocked();
+            error!(
+                "The avatar S3 bucket keeps old versions, so deleted images stay in it; blocking new avatar uploads. Permesi needs a bucket without versioning"
+            );
+        }
         if claimed < usize::try_from(CLEANUP_BATCH_LIMIT).unwrap_or(8) || deleted == 0 {
             break;
         }
@@ -438,7 +449,16 @@ pub(crate) async fn drain_avatar_deletions_once(
 ) -> usize {
     drain_avatar_deletions_batch(pool, s3, timing, cancel)
         .await
-        .1
+        .deleted
+}
+
+/// What one batch of [`drain_avatar_deletions_batch`] did.
+#[derive(Default)]
+struct Drained {
+    claimed: usize,
+    deleted: usize,
+    /// The bucket only hid an object and kept its content as an old version.
+    versioned: bool,
 }
 
 async fn drain_avatar_deletions_batch(
@@ -446,14 +466,14 @@ async fn drain_avatar_deletions_batch(
     s3: &S3AvatarClient,
     timing: AvatarLifecycleTiming,
     cancel: &CancellationToken,
-) -> (usize, usize) {
+) -> Drained {
+    let mut drained = Drained::default();
     if cancel.is_cancelled() {
-        return (0, 0);
+        return drained;
     }
     let claim_id = Uuid::new_v4();
     let claimed = claim_due_deletions(pool, claim_id, timing.cleanup_claim_ttl).await;
-    let claimed_count = claimed.len();
-    let mut deleted_count = 0usize;
+    drained.claimed = claimed.len();
     for (key, attempts) in claimed {
         if cancel.is_cancelled() {
             break;
@@ -466,10 +486,11 @@ async fn drain_avatar_deletions_batch(
         match outcome {
             Ok(()) => {
                 if clear_completed_deletion(pool, &key, claim_id).await {
-                    deleted_count += 1;
+                    drained.deleted += 1;
                 }
             }
             Err(err) => {
+                drained.versioned |= matches!(err, S3AvatarError::VersionedDeleteMarker);
                 let backoff = compute_backoff(timing, attempts);
                 warn!(
                     key,
@@ -482,7 +503,7 @@ async fn drain_avatar_deletions_batch(
             }
         }
     }
-    (claimed_count, deleted_count)
+    drained
 }
 
 async fn claim_due_deletions(

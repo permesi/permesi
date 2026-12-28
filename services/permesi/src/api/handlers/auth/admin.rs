@@ -390,11 +390,10 @@ pub async fn admin_bootstrap(
         Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
     };
 
-    let _openbao_info =
-        match validate_openbao_token(admin_state.as_ref(), principal.user_id, token).await {
-            Ok(info) => info,
-            Err(response) => return *response,
-        };
+    let _openbao_info = match validate_openbao_token(admin_state.as_ref(), token).await {
+        Ok(info) => info,
+        Err(response) => return *response,
+    };
 
     let note = request
         .note
@@ -420,11 +419,22 @@ pub async fn admin_bootstrap(
     let named = become_first_operator(guard.connection(), user, FirstOperator::ByToken, note).await;
     match named {
         Ok(BootstrapOutcome::Inserted) => {
+            // In the same transaction: a success that is not recorded would count as a failure.
+            match AdminRateLimiter::record_success_on(guard.connection(), attempt_id).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    error!("The bootstrap attempt no longer exists");
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+                Err(err) => {
+                    error!("Failed to record the bootstrap attempt: {err}");
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+            }
             if let Err(err) = guard.commit().await {
                 error!("Failed to commit the first operator: {err}");
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             }
-            admin_state.rate_limiter().record_success(attempt_id).await;
             let response = AdminBootstrapResponse {
                 ok: true,
                 bootstrap_complete: true,
@@ -509,11 +519,10 @@ pub async fn admin_elevate(
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
-    let openbao_info =
-        match validate_openbao_token(admin_state.as_ref(), principal.user_id, token).await {
-            Ok(info) => info,
-            Err(response) => return *response,
-        };
+    let openbao_info = match validate_openbao_token(admin_state.as_ref(), token).await {
+        Ok(info) => info,
+        Err(response) => return *response,
+    };
 
     let step_up = StepUp {
         user_id: principal.user_id,
@@ -646,7 +655,6 @@ pub(super) fn attempt_refused(err: AdminRateLimitError) -> axum::response::Respo
 /// keep the async result small and do not change the response sent to the client.
 async fn validate_openbao_token(
     admin_state: &AdminState,
-    user_id: Uuid,
     token: &str,
 ) -> Result<crate::openbao::step_up::OpenBaoTokenInfo, Box<axum::response::Response>> {
     let lookup = admin_state.openbao_client().lookup_self(token).await;
@@ -655,7 +663,6 @@ async fn validate_openbao_token(
         Err(err) => {
             return Err(Box::new(match err {
                 LookupSelfError::Unauthorized => {
-                    admin_state.rate_limiter().record_failure(user_id);
                     (StatusCode::UNAUTHORIZED, "Invalid bao token".to_string()).into_response()
                 }
                 LookupSelfError::Unavailable => (
@@ -679,7 +686,6 @@ async fn validate_openbao_token(
     {
         Ok(info)
     } else {
-        admin_state.rate_limiter().record_failure(user_id);
         Err(Box::new(
             (StatusCode::FORBIDDEN, "OpenBao policy missing".to_string()).into_response(),
         ))
@@ -765,7 +771,7 @@ mod tests {
 
         let config = AdminConfig::new(server.uri());
         let state = AdminState::new(config, pool, create_transport(&server.uri()))?;
-        let response = validate_openbao_token(&state, Uuid::new_v4(), "token").await;
+        let response = validate_openbao_token(&state, "token").await;
         assert!(response.is_err());
         Ok(())
     }
@@ -802,8 +808,8 @@ mod tests {
 
         let config = AdminConfig::new(server.uri());
         let state = AdminState::new(config, pool, create_transport(&server.uri()))?;
-        let _ = validate_openbao_token(&state, Uuid::new_v4(), "token").await;
-        let _ = validate_openbao_token(&state, Uuid::new_v4(), "token").await;
+        let _ = validate_openbao_token(&state, "token").await;
+        let _ = validate_openbao_token(&state, "token").await;
         Ok(())
     }
 

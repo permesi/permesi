@@ -104,7 +104,7 @@ fn with_client_metadata_args(command: Command) -> Command {
                 .env("GENESIS_TRUSTED_PROXIES")
                 .value_delimiter(',')
                 .action(clap::ArgAction::Append)
-                .value_parser(trusted_proxy_range)
+                .value_parser(service_utils::trusted_proxy::range)
                 .help(
                     "Proxy CIDRs allowed to supply the client address and country headers; \
                      a range that covers every address is refused",
@@ -218,23 +218,6 @@ pub fn token_identifier(value: &str) -> Result<String, String> {
     Ok(value.to_string())
 }
 
-/// Parse one trusted proxy range. A prefix length of zero names every address of its
-/// family, which would let any caller supply the client address and country again, so
-/// it is refused instead of read as "trust everyone".
-///
-/// # Errors
-/// Returns a message for a value that is not a CIDR range or that covers every address.
-pub fn trusted_proxy_range(value: &str) -> Result<sqlx::types::ipnetwork::IpNetwork, String> {
-    let range: sqlx::types::ipnetwork::IpNetwork = value
-        .trim()
-        .parse()
-        .map_err(|_| "not an IP address or CIDR range".to_string())?;
-    if range.prefix() == 0 {
-        return Err("a range that covers every address would trust every caller".to_string());
-    }
-    Ok(range)
-}
-
 #[cfg(test)]
 mod tests {
     /// The parser itself refuses what would break a token or the startup log; dispatch
@@ -254,28 +237,6 @@ mod tests {
             super::token_identifier("permesi").ok().as_deref(),
             Some("permesi")
         );
-    }
-
-    /// The parser itself refuses a range of every address; dispatch checks again.
-    #[test]
-    fn trusted_proxy_range_refuses_a_range_of_every_address() {
-        for value in [
-            "0.0.0.0/0",
-            "::/0",
-            " 0.0.0.0/0 ",
-            "attacker.example",
-            "192.0.2.0/33",
-        ] {
-            assert!(super::trusted_proxy_range(value).is_err(), "{value:?}");
-        }
-        for value in [
-            "192.0.2.0/24",
-            "2001:db8::/32",
-            "198.51.100.7",
-            "10.0.0.0/1",
-        ] {
-            assert!(super::trusted_proxy_range(value).is_ok(), "{value:?}");
-        }
     }
 
     use super::*;

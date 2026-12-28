@@ -36,7 +36,7 @@ use axum::{
     routing::{get, options},
 };
 use service_utils::{api_error, database::PoolConfig, request_id, shutdown};
-use std::{future::IntoFuture, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
+use std::{future::IntoFuture, sync::Arc, time::Duration};
 use tokio::{
     sync::{Mutex, mpsc},
     task::JoinHandle,
@@ -460,8 +460,9 @@ async fn initialize_mail(
 )> {
     let mail_keys = Arc::new(openbao::kv::read_mail_keys(globals, &config.kv.mount).await?);
     config.auth.mail_writer = Some(config.email_delivery.writer(Arc::clone(&mail_keys)));
-    config.email_delivery.initialize(pool).await?;
+    // First, so that an older database gets the message that names the upgrade.
     check_schema(pool).await?;
+    config.email_delivery.initialize(pool).await?;
     let metrics = Arc::new(email::metrics::EmailMetrics::default());
     config.auth.email_metrics = Some(Arc::clone(&metrics));
     Ok((mail_keys, metrics))
@@ -717,16 +718,7 @@ async fn serve_socket(
     drain: Duration,
 ) -> Result<()> {
     let path = std::path::PathBuf::from(path);
-    if path.exists() {
-        tokio::fs::remove_file(&path)
-            .await
-            .context("Failed to remove existing socket file")?;
-    }
-    let listener = tokio::net::UnixListener::bind(&path).context("Failed to bind Unix socket")?;
-
-    // Restrict socket access to owner/group; reverse proxies should join the same group.
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660))
-        .context("Failed to set socket permissions")?;
+    let (listener, socket_file) = service_utils::unix_socket::bind(&path).await?;
 
     let shutdown_reason = Arc::new(Mutex::new(None));
     let drain_started = CancellationToken::new();
@@ -757,9 +749,7 @@ async fn serve_socket(
     // requests still in a handler, so none runs on into worker and pool shutdown.
     cutoff.cut();
 
-    if let Err(err) = tokio::fs::remove_file(&path).await {
-        warn!(error = %err, "Failed to remove unix socket on shutdown");
-    }
+    socket_file.remove();
     served?;
     if let Some(signal) = shutdown_reason.lock().await.take() {
         return Err(signal.into());

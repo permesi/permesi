@@ -235,13 +235,8 @@ fn io_error_is_ipv6_unavailable(err: &io::Error) -> bool {
 
 /// Loads server TLS using the installed provider or the services' AWS-LC default.
 fn load_server_config_from(paths: &TlsPaths) -> Result<ServerConfig> {
-    let (cert_chain, key) = load_cert_key_pair(paths)?;
-
-    let signing_key = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key)
-        .map_err(|_| anyhow!("Failed to parse private key"))?;
-
-    let initial_cert_key = Arc::new(CertifiedKey::new(cert_chain, signing_key));
-    let shared_cert_key = Arc::new(RwLock::new(initial_cert_key));
+    let initial_cert_key = load_certified_key(paths.pem_bundle_path())?;
+    let shared_cert_key = Arc::new(RwLock::new(Arc::new(initial_cert_key)));
 
     let resolver = Arc::new(DynamicCertResolver {
         cert_key: shared_cert_key.clone(),
@@ -262,10 +257,13 @@ fn load_server_config_from(paths: &TlsPaths) -> Result<ServerConfig> {
     Ok(config)
 }
 
-fn load_cert_key_pair(
-    paths: &TlsPaths,
-) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
-    load_bundle(paths.pem_bundle_path())
+/// Reads the certificate and its key, and refuses a key that belongs to another certificate: with
+/// one, the service would start and then fail every connection.
+fn load_certified_key(path: &Path) -> Result<CertifiedKey> {
+    let (certs, key) = load_bundle(path)?;
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    CertifiedKey::from_der(certs, key, &provider)
+        .context("The certificate and the private key of the TLS bundle cannot be used together")
 }
 
 /// Track the last successful reload. The first tick rereads the bundle
@@ -287,25 +285,15 @@ fn spawn_watcher(target: Arc<RwLock<Arc<CertifiedKey>>>, paths: TlsPaths, poll_i
                         modified.map(|time| (time, std::os::unix::fs::MetadataExt::ino(&m)));
 
                     if modified.is_none() || modified != last_modified {
-                        let paths_clone = paths.clone();
+                        let bundle = paths.pem_bundle_path().to_owned();
                         // Offload blocking file I/O to a dedicated thread
-                        match tokio::task::spawn_blocking(move || load_cert_key_pair(&paths_clone))
-                            .await
+                        match tokio::task::spawn_blocking(move || load_certified_key(&bundle)).await
                         {
-                            Ok(Ok((certs, key))) => {
-                                match rustls::crypto::aws_lc_rs::sign::any_supported_type(&key) {
-                                    Ok(signing_key) => {
-                                        let new_key =
-                                            Arc::new(CertifiedKey::new(certs, signing_key));
-                                        if let Ok(mut w) = target.write() {
-                                            *w = new_key;
-                                            debug!("TLS certificate reloaded");
-                                            last_modified = modified;
-                                        }
-                                    }
-                                    Err(e) => {
-                                        error!("Failed to parse reloaded private key: {:?}", e);
-                                    }
+                            Ok(Ok(new_key)) => {
+                                if let Ok(mut w) = target.write() {
+                                    *w = Arc::new(new_key);
+                                    debug!("TLS certificate reloaded");
+                                    last_modified = modified;
                                 }
                             }
                             Ok(Err(e)) => {
@@ -535,9 +523,8 @@ mod tests {
         bundle1.push_str(&first_cert.cert.pem());
         std::fs::write(&bundle_path, &bundle1).unwrap();
 
-        let (certs, key) = load_bundle(&bundle_path).unwrap();
-        let signing_key = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key).unwrap();
-        let cert_key = Arc::new(RwLock::new(Arc::new(CertifiedKey::new(certs, signing_key))));
+        let first_key = load_certified_key(&bundle_path).unwrap();
+        let cert_key = Arc::new(RwLock::new(Arc::new(first_key)));
 
         // Start watcher with short interval
         let paths = TlsPaths {
@@ -563,6 +550,19 @@ mod tests {
         .await;
         std::fs::remove_dir_all(dir).unwrap();
         result.expect("the resolver must adopt the replacement leaf without a second rotation");
+    }
+
+    #[test]
+    fn load_certified_key_refuses_the_key_of_another_certificate() {
+        let path = missing_path("mismatch");
+        let one = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let other = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        for (key, usable) in [(&one, true), (&other, false)] {
+            let bundle = key.signing_key.serialize_pem() + &one.cert.pem();
+            std::fs::write(&path, bundle).unwrap();
+            assert_eq!(load_certified_key(&path).is_ok(), usable);
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

@@ -4,8 +4,26 @@ Releases before 0.7.0 are described on the [releases page](https://github.com/pe
 
 ## Unreleased
 
-No SQL changes since 0.7.0.
+**This version needs an SQL upgrade.** Stop Permesi, apply `db/sql/upgrade_permesi.sql` as `openbao_permesi`, and
+only then start the new version. It refuses to start before that. Genesis needs nothing. See
+[Database configuration](SETUP.md#3-database-configuration-postgres-19).
 
+- `/introspect` works. In 0.7.0 it answered every request with 503. Signing in, `/token` and UserInfo were not
+  affected.
+- Recovery codes belong to the account, not to the authenticator app: somebody who only has a security key can make
+  them, sees how many are left, and keeps them after removing the app.
+- When the server cannot be reached, the web app says so, instead of showing "Page not found" or signing you out. A
+  failed sign-out is no longer shown as done.
+- The preview of your public profile shows the same JSON and vCard links as the page.
+- Somebody whose username is older than a rule about usernames can save their profile again.
+- A certificate that does not belong to its key stops the start. After a rotation with such a pair the service keeps
+  the old certificate.
+- `PERMESI_AUTH_TRUSTED_PROXIES` refuses a range of every address, such as `0.0.0.0/0`, as Genesis already did: it
+  would let every caller choose their own address.
+- A service that listens on a Unix socket no longer deletes another file at that path, or the socket of a service that
+  still runs.
+- Genesis uses a custom AppRole login address as it is written.
+- When an image bucket turns out to keep old versions, new uploads stop.
 - The Debian and RPM packages create the system user of their service, and the service can read its
   configuration directory. Before, `useradd` was needed by hand.
 - They run on older systems too, such as Debian 12 and Red Hat Enterprise Linux 9. The RPM of 0.7.0 refused the

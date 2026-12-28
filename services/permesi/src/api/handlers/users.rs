@@ -325,7 +325,7 @@ impl IntoResponse for ServiceError {
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message).into_response(),
             Self::Database(err) => {
                 error!("Failed to handle user request: {err}");
-                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                StatusCode::SERVICE_UNAVAILABLE.into_response()
             }
         }
     }
@@ -458,6 +458,7 @@ async fn fetch_user_detail_for_principal(
         .map_err(ServiceError::Database)
 }
 
+/// Changes the profile of another account and returns the account as reading it would.
 async fn update_user_profile(
     pool: &PgPool,
     principal: &Principal,
@@ -469,47 +470,31 @@ async fn update_user_profile(
     let (update_locale, locale) = update.locale.into_sql();
     // What applications and other people see of the account changes with it, so the record is
     // part of the same statement. It keeps who changed which field, not the values.
-    let query = r#"
-        WITH changed AS (UPDATE users
-        SET
-            display_name = CASE WHEN $1 THEN $2 ELSE display_name END,
-            locale = CASE WHEN $3 THEN $4 ELSE locale END
-        WHERE id = $5
-        RETURNING
-            id::text AS id,
-            email,
-            display_name,
-            locale,
-            to_char(created_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
-            to_char(updated_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
-        ), recorded AS (
-            INSERT INTO user_profile_audit_log
-                (actor_id, target_id, display_name_changed, locale_changed)
-            SELECT $6, $5, $1, $3 FROM changed
+    let changed = sqlx::query(
+        "WITH changed AS (
+            UPDATE users
+            SET display_name = CASE WHEN $1 THEN $2 ELSE display_name END,
+                locale = CASE WHEN $3 THEN $4 ELSE locale END
+            WHERE id = $5
+            RETURNING id
         )
-        SELECT * FROM changed
-    "#;
-    let row = sqlx::query(query)
-        .bind(update_display_name)
-        .bind(display_name)
-        .bind(update_locale)
-        .bind(locale)
-        .bind(user_id)
-        .bind(principal.user_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(ServiceError::Database)?;
-    Ok(row.map(|row| UserDetail {
-        id: row.get("id"),
-        email: row.get("email"),
-        display_name: row.get("display_name"),
-        locale: row.get("locale"),
-        role: None,
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
-        last_login_at: None,
-        login_tracking_complete: None,
-    }))
+        INSERT INTO user_profile_audit_log
+            (actor_id, target_id, display_name_changed, locale_changed)
+        SELECT $6, id, $1, $3 FROM changed",
+    )
+    .bind(update_display_name)
+    .bind(display_name)
+    .bind(update_locale)
+    .bind(locale)
+    .bind(user_id)
+    .bind(principal.user_id)
+    .execute(pool)
+    .await
+    .map_err(ServiceError::Database)?;
+    if changed.rows_affected() == 0 {
+        return Ok(None);
+    }
+    fetch_user_detail_for_principal(pool, principal, user_id).await
 }
 
 /// Deletes only after global delete authorization. The caller commits the deletion together with its

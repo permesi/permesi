@@ -314,7 +314,7 @@ pub(crate) fn with_operations_args(mut command: clap::Command) -> clap::Command 
                 .env("PERMESI_AUTH_TRUSTED_PROXIES")
                 .value_delimiter(',')
                 .action(clap::ArgAction::Append)
-                .value_parser(clap::value_parser!(sqlx::types::ipnetwork::IpNetwork))
+                .value_parser(service_utils::trusted_proxy::range)
                 .help("Explicit trusted proxy CIDRs; edge must overwrite X-Real-IP"),
         )
         .arg(

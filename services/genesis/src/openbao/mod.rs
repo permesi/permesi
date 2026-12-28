@@ -19,20 +19,14 @@ pub fn endpoint_url(url: &str, path: &str) -> Result<String> {
     openbao_client::endpoint_url(url, path)
 }
 
-/// Resolve the `AppRole` login URL from a base URL or an explicit login URL.
+/// Resolve the `AppRole` login URL from an OpenBao origin or an explicit login URL.
 ///
-/// An explicit URL containing the standard `/v1/auth/approle/login` path is used
-/// verbatim, including any suffix or trailing slash. Any other URL is treated as
-/// a base URL and the standard `AppRole` login path is appended.
+/// An origin is completed to the standard login path. Every other URL is used as it is, so a
+/// login that is mounted elsewhere or sits behind a path of a proxy is never rewritten.
 /// # Errors
 /// Returns an error if the URL cannot be parsed, has no host, or uses an unsupported scheme.
 pub fn approle_login_url(url: &str) -> Result<String> {
-    // Built first so that an explicit login URL passes the same address checks.
-    let standard = endpoint_url(url, "/v1/auth/approle/login")?;
-    if url.contains("/v1/auth/approle/login") {
-        return Ok(url.to_string());
-    }
-    Ok(standard)
+    openbao_client::approle_login_url(url)
 }
 
 /// Unwrap a wrapped OpenBao client token
@@ -131,9 +125,9 @@ mod tests {
     }
 
     #[test]
-    fn approle_login_url_discards_base_path_prefix() -> Result<()> {
-        let url = approle_login_url("https://h/openbao")?;
-        assert_eq!(url, "https://h:443/v1/auth/approle/login");
+    fn approle_login_url_keeps_a_login_mounted_elsewhere() -> Result<()> {
+        let url = approle_login_url("https://h/v1/auth/genesis-approle/login")?;
+        assert_eq!(url, "https://h/v1/auth/genesis-approle/login");
         Ok(())
     }
 

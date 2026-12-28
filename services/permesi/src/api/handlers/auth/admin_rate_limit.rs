@@ -140,24 +140,6 @@ impl AdminRateLimiter {
         Ok(attempt)
     }
 
-    /// Confirms that the attempt was successful by clearing the failure flag.
-    pub async fn record_success(&self, attempt_id: Uuid) {
-        let query = "UPDATE admin_attempts SET is_failure = FALSE WHERE id = $1";
-        let span = tracing::info_span!(
-            "db.query",
-            db.system = "postgresql",
-            db.operation = "UPDATE"
-        );
-        if let Err(err) = sqlx::query(query)
-            .bind(attempt_id)
-            .execute(&self.pool)
-            .instrument(span)
-            .await
-        {
-            error!("Failed to record admin success: {err}");
-        }
-    }
-
     /// Clears the failure flag of `attempt_id` on the caller's transaction, so the
     /// success is recorded together with what it stands for or not at all. Returns
     /// whether exactly that attempt was updated.
@@ -173,12 +155,6 @@ impl AdminRateLimiter {
             .execute(connection)
             .await?;
         Ok(updated.rows_affected() == 1)
-    }
-
-    /// No-op if using the pessimistic default (where `register_attempt` sets `is_failure=TRUE`).
-    /// Kept for API consistency.
-    pub fn record_failure(&self, _attempt_id: Uuid) {
-        let _ = self;
     }
 
     /// Returns the remaining cooldown time in seconds for display. A failed lookup
@@ -573,7 +549,9 @@ mod tests {
             .register_attempt(user_id, None, None)
             .await
             .map_err(|e| anyhow::anyhow!(e))?;
-        limiter.record_success(attempt_id).await;
+        let mut connection = pool.acquire().await?;
+        assert!(AdminRateLimiter::record_success_on(&mut connection, attempt_id).await?);
+        drop(connection);
 
         // 3rd attempt: Should NOT be in cooldown (needs 3 consecutive failures)
         let result = limiter.register_attempt(user_id, None, None).await;

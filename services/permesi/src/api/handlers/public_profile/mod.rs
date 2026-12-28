@@ -30,8 +30,8 @@ use crate::{
         PublicIdentityConfig,
         avatar::{DEFAULT_AVATAR_SIZE, process_uploaded_png},
         username::{
-            PublicProfileLink, normalize_username, validate_links, validate_public_url,
-            validate_text_field,
+            PublicProfileLink, UsernameError, normalize_username, validate_links,
+            validate_public_url, validate_text_field,
         },
     },
 };
@@ -337,6 +337,9 @@ pub async fn update_my_public_profile(
                 Ok(None) => StatusCode::NOT_FOUND.into_response(),
                 Err(err) => db_error_response(&err, "reload public profile"),
             }
+        }
+        Ok(UpdateOutcome::UsernameRefused(refusal)) => {
+            (StatusCode::BAD_REQUEST, refusal.message()).into_response()
         }
         Ok(UpdateOutcome::UsernameTaken) => (
             StatusCode::CONFLICT,
@@ -751,7 +754,7 @@ fn validate_update_request(
     let username = match payload.username {
         None => None,
         Some(raw) if raw.trim().is_empty() => None,
-        Some(raw) => Some(normalize_username(&raw).map_err(|err| err.message().to_owned())?),
+        Some(raw) => Some(raw.trim().to_ascii_lowercase()),
     };
     let headline = validate_text_field(payload.headline, "Headline", 120, false)?;
     let bio = validate_text_field(payload.bio, "Bio", 500, true)?;
@@ -779,6 +782,7 @@ fn validate_update_request(
 
 enum UpdateOutcome {
     Updated,
+    UsernameRefused(UsernameError),
     UsernameTaken,
     VersionConflict,
     RenameCooldown,
@@ -889,6 +893,14 @@ async fn apply_profile_update(
     }
 
     let username_changed = current_username != update.username;
+    // Only a new name has to follow the rules of today. Somebody whose name is older than a rule
+    // keeps it, and can still save everything else.
+    if username_changed
+        && let Some(next) = &update.username
+        && let Err(refusal) = normalize_username(next)
+    {
+        return Ok(UpdateOutcome::UsernameRefused(refusal));
+    }
     let is_rename = username_changed && current_username.is_some();
     if is_rename && in_rename_cooldown {
         return Ok(UpdateOutcome::RenameCooldown);
@@ -1075,7 +1087,7 @@ async fn verify_image_switch(pool: &PgPool) -> anyhow::Result<()> {
     };
     readable.await.map_err(|err| {
         anyhow::anyhow!(
-            "Cannot read the user image switch or image blocks: {err}. Reapply db/sql/02_permesi.sql as openbao_permesi before starting permesi."
+            "Cannot read the user image switch or image blocks: {err}. Stop permesi and apply db/sql/upgrade_permesi.sql as openbao_permesi."
         )
     })?;
     Ok(())
@@ -1169,19 +1181,19 @@ pub(crate) async fn verify_schema(pool: &PgPool) -> anyhow::Result<()> {
     }
     if !missing_tables.is_empty() {
         anyhow::bail!(
-            "Missing required public identity database table(s): {}. Initialize the database from db/sql/02_permesi.sql before starting permesi.",
+            "Missing required public identity database table(s): {}. Stop permesi and apply db/sql/upgrade_permesi.sql as openbao_permesi.",
             missing_tables.join(", ")
         );
     }
     if !missing_columns.is_empty() {
         anyhow::bail!(
-            "Outdated public identity schema; missing column(s): {}. Recreate the database from db/sql/02_permesi.sql before starting permesi.",
+            "Outdated public identity schema; missing column(s): {}. Stop permesi and apply db/sql/upgrade_permesi.sql as openbao_permesi.",
             missing_columns.join(", ")
         );
     }
     if !missing_grants.is_empty() {
         anyhow::bail!(
-            "Missing required runtime privilege(s) on public identity tables: {}. Reapply db/sql/02_permesi.sql as openbao_permesi before starting permesi.",
+            "Missing required runtime privilege(s) on public identity tables: {}. Stop permesi and apply db/sql/upgrade_permesi.sql as openbao_permesi.",
             missing_grants.join(", ")
         );
     }
@@ -1209,7 +1221,7 @@ async fn verify_deletion_trigger(pool: &PgPool) -> anyhow::Result<()> {
     .map_err(|err| anyhow::anyhow!("Failed checking avatar deletion trigger: {err}"))?;
     if !trigger_enabled {
         anyhow::bail!(
-            "Missing or inactive trigger trg_enqueue_s3_avatar_deletions on public.user_avatars for the current session replication role. Recreate the database from db/sql/02_permesi.sql before starting permesi."
+            "Missing or inactive trigger trg_enqueue_s3_avatar_deletions on public.user_avatars for the current session replication role. Stop permesi and apply db/sql/upgrade_permesi.sql as openbao_permesi."
         );
     }
     Ok(())
@@ -1338,7 +1350,7 @@ fn db_error_response_for_sqlstate(
         error!(
             sqlstate = %code,
             operation,
-            "Public identity database schema or runtime privileges are incomplete ({err}). Reapply db/sql/02_permesi.sql as openbao_permesi (or run `just db-bootstrap`)."
+            "Public identity database schema or runtime privileges are incomplete ({err}). Stop permesi and apply db/sql/upgrade_permesi.sql as openbao_permesi."
         );
         return no_store_json(
             StatusCode::SERVICE_UNAVAILABLE,

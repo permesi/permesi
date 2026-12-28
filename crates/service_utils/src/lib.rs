@@ -9,4 +9,6 @@ pub mod openbao;
 pub mod request_id;
 pub mod shutdown;
 pub mod tls;
+pub mod trusted_proxy;
+pub mod unix_socket;
 pub mod work_limit;

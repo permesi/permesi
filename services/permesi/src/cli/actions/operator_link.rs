@@ -71,7 +71,9 @@ pub(crate) async fn write_link(args: Args, out: &mut impl Write) -> Result<()> {
             }
             Some("42501") => bail!("this database login may not call create_operator_link"),
             Some("42883") => {
-                bail!("this database has no create_operator_link; apply db/sql/02_permesi.sql")
+                bail!(
+                    "this database has no create_operator_link; stop permesi and apply db/sql/upgrade_permesi.sql"
+                )
             }
             _ => bail!("could not store the link: {}", safe_error_summary(&err)),
         },
