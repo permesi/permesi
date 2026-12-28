@@ -105,6 +105,17 @@ async fn sensitive_application_changes_need_a_recent_sign_in() -> Result<()> {
     let Some(f) = Fixture::new().await? else {
         return Ok(());
     };
+    let client = f.client("paused").await?;
+    let client = format!("{}/clients/{}", f.base, id(&client, "client_id")?);
+    let paused = request(
+        &f.router,
+        "PATCH",
+        &client,
+        &f.token,
+        Some(json!({"disabled":true})),
+    )
+    .await?;
+    assert_eq!(paused.0, StatusCode::OK);
     sqlx::query("UPDATE user_sessions SET auth_time=now()-interval '11 minutes',created_at=now()-interval '11 minutes'")
         .execute(&f.db.pool)
         .await?;
@@ -126,6 +137,12 @@ async fn sensitive_application_changes_need_a_recent_sign_in() -> Result<()> {
         ),
         ("PUT", &person, Some(json!({"status":"allowed"}))),
         ("DELETE", &person, None),
+        ("PATCH", &client, Some(json!({"disabled":false}))),
+        (
+            "PATCH",
+            &client,
+            Some(json!({"name":"Renamed","disabled":false})),
+        ),
     ] {
         let (status, answer) = request(&f.router, method, path, &f.token, body).await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
@@ -470,5 +487,56 @@ async fn application_pause_records_each_account_once() -> Result<()> {
     .fetch_one(&f.db.pool)
     .await?;
     assert_eq!((live, recorded), (0, 1));
+    Ok(())
+}
+
+/// Saved consent decides whether a refresh session lives, whatever their number.
+#[tokio::test]
+async fn application_block_holds_with_very_many_refresh_sessions() -> Result<()> {
+    let f = Fixture::new().await?.context("requires PostgreSQL")?;
+    let client = f.client("popular").await?;
+    let person = insert_active_user(&f.db.pool, "person@example.com").await?;
+    let grant: Uuid = sqlx::query_scalar(
+        "INSERT INTO oauth_grants (user_id,client_id,application_id,audience)
+         SELECT $1,$2,id,audience FROM applications WHERE id=$3 RETURNING id",
+    )
+    .bind(person)
+    .bind(id(&client, "id")?)
+    .bind(f.application)
+    .fetch_one(&f.db.pool)
+    .await?;
+    sqlx::raw_sql(
+        "ALTER TABLE oauth_refresh_families DISABLE TRIGGER validate_oauth_refresh_family",
+    )
+    .execute(&f.db.pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO oauth_refresh_families (source_code_hash,client_id,application_id,user_id,
+             grant_id,authorization_revision,scope_ids,scope_names,issuer,audience,auth_time,
+             issued_at,expires_at,idle_ttl_seconds)
+         SELECT sha256(n::text::bytea),g.client_id,g.application_id,g.user_id,g.id,
+             u.authorization_revision,ARRAY[uuidv4(),uuidv4()],ARRAY['offline_access','openid'],
+             a.issuer,g.audience,now(),now(),now()+INTERVAL '30 days',86400
+         FROM oauth_grants g JOIN users u ON u.id=g.user_id JOIN applications a ON a.id=g.application_id,
+             generate_series(1,250000) n
+         WHERE g.id=$1",
+    )
+    .bind(grant)
+    .execute(&f.db.pool)
+    .await?;
+    let path = format!("/users/{person}");
+    let (status, _) = f
+        .call("PUT", &path, &f.token, Some(json!({"status":"blocked"})))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (allowed, live): (bool, i64) = sqlx::query_as(
+        "SELECT application_access_allowed($1,$2),
+                (SELECT COUNT(*) FROM oauth_grants WHERE user_id=$2 AND revoked_at IS NULL)",
+    )
+    .bind(f.application)
+    .bind(person)
+    .fetch_one(&f.db.pool)
+    .await?;
+    assert_eq!((allowed, live), (false, 0));
     Ok(())
 }

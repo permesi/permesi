@@ -319,6 +319,7 @@ const server=http.createServer(async(req,res)=>{
    const value={id:'internal-row-id',application_id:app,client_id:clientId,name:input.name,client_type:input.client_type,created_at:time,updated_at:time,disabled_at:null};clients=[value];return send(201,value);
   }
   if(p===`${base}/clients/${clientId}`) {
+   if(req.method==='PATCH'&&input.disabled===false&&requireRecentApplicationAuthentication)return send(401,stale);
    if(denyNextLifecycle && req.method==='PATCH' && input.disabled!==undefined){denyNextLifecycle=false;await new Promise(resolve=>setTimeout(resolve,1500));return send(404,'');}
    if(req.method==='GET')return send(200,clients[0]);
    if(req.method==='DELETE'){clients=[];return send(204);}
@@ -874,6 +875,9 @@ try {
  assert(await evaluate("document.querySelector('#client-lifecycle').open"),'Busy dialog must reopen after a forced browser close');
  await wait("document.querySelector('#lifecycle-error').innerText.includes('may not manage it')");assert(await evaluate("document.querySelector('#client-lifecycle').open"),'Failed lifecycle request must remain visible');await click('Cancel');
  await click('Disable Client');await wait("document.querySelector('#client-lifecycle').open");await click('Confirm');await wait("document.body.innerText.includes('Enable Client')");assert(clients[0].disabled_at);
+ requireRecentApplicationAuthentication=true;await click('Enable Client');await wait("document.querySelector('#client-lifecycle').open");await click('Confirm');
+ await wait("document.querySelector('#client-reauth').open&&!document.querySelector('#client-lifecycle').open");assert(clients[0].disabled_at,'An old sign-in does not enable a client');
+ await evaluate("[...document.querySelectorAll('#client-reauth button')].find(e=>e.textContent==='Cancel').click()");await wait("!document.querySelector('#client-reauth').open");requireRecentApplicationAuthentication=false;
  await click('Enable Client');await wait("document.querySelector('#client-lifecycle').open");await click('Confirm');await wait("document.body.innerText.includes('Disable Client')");assert.equal(clients[0].disabled_at,null);
  await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
  const lightCardColor=await evaluate("getComputedStyle(document.querySelector('#client-settings-heading').closest('section')).backgroundColor");

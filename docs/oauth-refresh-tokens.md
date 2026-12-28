@@ -92,6 +92,11 @@ new authority afterward. Schema reapplication is idempotent; pre-upgrade codes l
 a revision fail closed, so finish or drain their short TTL before upgrading. Existing
 sessions and permanent password/factor records are not rewritten by this schema change.
 
+A family lives only as long as its saved consent and the account's authorization revision. A change
+that ends one of these ends all its families at once, whatever their number, and marks at most 10,000
+of them as revoked, so its duration does not depend on their number. The others stay unusable without the
+mark and are deleted after they expire.
+
 Family/grant revocation prevents future token issuance. `POST /revoke` accepts an
 [RFC 7009](https://www.rfc-editor.org/rfc/rfc7009.html) form with `token` and an optional,
 non-authoritative `token_type_hint`. Public clients

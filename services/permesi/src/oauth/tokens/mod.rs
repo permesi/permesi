@@ -349,6 +349,13 @@ async fn holds_live_access(
     })
 }
 
+/// The most refresh families that one change marks as ended. The mark is a record: a family also
+/// needs its saved consent and the account's authorization revision, and the change that ends
+/// one of these ends all families at once. The limit keeps the time that change takes
+/// independent of the number of families. Unmarked ones stay unusable and are deleted after
+/// they expire.
+pub(crate) const MARKED_FAMILIES: i64 = 10_000;
+
 /// Retires reset capabilities and refresh families on the caller's identity-locked transaction.
 /// Returns the pending reset emails cancelled, which callers count only after commit.
 pub(crate) async fn revoke_user_authority(
@@ -363,8 +370,8 @@ pub(crate) async fn revoke_user_authority(
         UserRevocation::Suspension => ("suspension", activity::Cause::Operator),
     };
     let cancelled = crate::api::email::producer::retire_reset(connection, user).await?;
-    let ended_live_family: bool = sqlx::query_scalar("WITH live AS MATERIALIZED (SELECT id FROM oauth_refresh_families WHERE user_id=$1 AND revoked_at IS NULL ORDER BY id FOR UPDATE), ended AS (UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE id IN (SELECT id FROM live) RETURNING expires_at>clock_timestamp() AS live) SELECT COALESCE(bool_or(live),FALSE) FROM ended")
-        .bind(user).bind(reason).fetch_one(&mut *connection).await?;
+    let ended_live_family: bool = sqlx::query_scalar("WITH live AS MATERIALIZED (SELECT id FROM oauth_refresh_families WHERE user_id=$1 AND revoked_at IS NULL AND expires_at>clock_timestamp() ORDER BY id LIMIT $3 FOR UPDATE), ended AS (UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE id IN (SELECT id FROM live) RETURNING id) SELECT EXISTS(SELECT 1 FROM ended)")
+        .bind(user).bind(reason).bind(MARKED_FAMILIES).fetch_one(&mut *connection).await?;
     let ends_access =
         match cause {
             // Suspension also ends saved consent, which exists without any token.

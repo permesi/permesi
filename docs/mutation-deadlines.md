@@ -43,6 +43,12 @@ remain unchanged when they fail before the handler timer; this policy does not c
 all 500s to 503s. Invalid sessions, missing operator rights, unknown applications and name conflicts
 keep their 401, 403, 404 and 409 answers.
 
+Pausing or deleting an application, or restricting it to assigned people, ends the saved consent of
+everybody affected in the same transaction. In a local test 80,000 people took 2.6 seconds, and 200,000 did
+not fit into the default 5 seconds: the answer was 503 and nothing changed. Raise
+`--tenant-mutation-timeout-ms` for an application of that size. Until then, disabling each of its clients
+stops sign-ins and has no such deadline. Changing one person does not depend on the number of people.
+
 Transient or ambiguous mutations are never automatically replayed. A deadline or lost
 response during commit can leave its outcome uncertain; refresh authoritative state
 before deliberately retrying. Neither timeout nor a failed lock attempt authorizes a

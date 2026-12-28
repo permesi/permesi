@@ -155,7 +155,7 @@ pub(crate) async fn get_client(
     responses(
         (status = 200, description = "Operation succeeded.", body = ClientResponse),
         (status = 400, description = "Invalid input or OAuth configuration."),
-        (status = 401, description = "Missing or invalid full session."),
+        (status = 401, description = "Missing or invalid full session, or no recent sign-in for enabling."),
                 (status = 403, description = "Enabled platform operator required."),
 (status = 404, description = "Resource inaccessible or absent."),
         (status = 415, description = "JSON content type required."),
@@ -166,6 +166,7 @@ pub(crate) async fn get_client(
     ), tag = "oauth-clients"
 )]
 /// Updates name or disabled state for operators; identifiers and classification are immutable.
+/// Enabling again needs a recent sign-in.
 pub(crate) async fn patch_client(
     Path(path): Path<ClientPath>,
     headers: HeaderMap,
@@ -173,9 +174,15 @@ pub(crate) async fn patch_client(
     State(oauth): State<Arc<OAuthState>>,
     Json(payload): Json<PatchClientRequest>,
 ) -> Response {
-    let context = match resolve_application(&pool, &headers, &path.application).await {
+    // Like resuming an application, enabling gives access back.
+    let resolved = if payload.disabled == Some(false) {
+        resolve_sensitive_change(&pool, &headers, &path.application).await
+    } else {
+        resolve_application(&pool, &headers, &path.application).await
+    };
+    let context = match resolved {
         Ok(context) => context,
-        Err(status) => return status.into_response(),
+        Err(response) => return response,
     };
     match service::patch_client(
         &pool,

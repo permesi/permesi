@@ -283,7 +283,8 @@ async fn lock_client(
 
 /// Updates display/lifecycle fields after ownership lookup and bounded exclusive coordination.
 /// Client type and identifiers cannot be changed.
-/// Disabling irreversibly revokes credentials and saved grants; re-enabling does not restore them.
+/// Disabling irreversibly revokes credentials and saved grants; re-enabling does not restore them
+/// and needs a recent sign-in, which the context carries.
 pub(crate) async fn patch_client(
     pool: &PgPool,
     context: &ApplicationContext,
@@ -324,6 +325,9 @@ pub(crate) async fn patch_client(
         client.id,
     )
     .await?;
+    if !context.recent_session_holds(&mut tx).await? {
+        return Err(Error::StaleSession);
+    }
     tx.commit().await?;
     Ok(updated)
 }
@@ -519,11 +523,12 @@ async fn write_scopes(
 async fn revoke_grants(tx: &mut Transaction<'_, Postgres>, client_id: Uuid) -> Result<(), Error> {
     sqlx::query(
         "WITH live AS MATERIALIZED (SELECT id FROM oauth_refresh_families
-             WHERE client_id = $1 AND revoked_at IS NULL ORDER BY id FOR UPDATE)
+             WHERE client_id = $1 AND revoked_at IS NULL ORDER BY id LIMIT $2 FOR UPDATE)
          UPDATE oauth_refresh_families SET revoked_at = clock_timestamp(),
              revocation_reason = 'authority' WHERE id IN (SELECT id FROM live)",
     )
     .bind(client_id)
+    .bind(super::tokens::MARKED_FAMILIES)
     .execute(&mut **tx)
     .await?;
     let revoked: Vec<(Uuid, Uuid)> = sqlx::query_as(

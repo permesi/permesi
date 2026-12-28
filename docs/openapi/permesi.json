@@ -1984,7 +1984,7 @@
         "tags": [
           "oauth-clients"
         ],
-        "summary": "Updates name or disabled state for operators; identifiers and classification are immutable.",
+        "summary": "Updates name or disabled state for operators; identifiers and classification are immutable.\nEnabling again needs a recent sign-in.",
         "operationId": "patch_client",
         "parameters": [
           {
@@ -2038,7 +2038,7 @@
             }
           },
           "401": {
-            "description": "Missing or invalid full session.",
+            "description": "Missing or invalid full session, or no recent sign-in for enabling.",
             "content": {
               "application/json": {
                 "schema": {

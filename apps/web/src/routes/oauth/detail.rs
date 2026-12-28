@@ -470,6 +470,7 @@ fn ClientLifecycle(paths: ApplicationPaths, client: RwSignal<ClientResponse>) ->
     let paths = StoredValue::new(paths);
     let id = StoredValue::new(client.get_untracked().client_id);
     let open = RwSignal::new(false);
+    let reauth = RwSignal::new(false);
     let delete_open = RwSignal::new(false);
     let confirmation = RwSignal::new(String::new());
     let error = RwSignal::new(String::new());
@@ -504,6 +505,10 @@ fn ClientLifecycle(paths: ApplicationPaths, client: RwSignal<ClientResponse>) ->
                     open.set(false);
                     error.set(String::new());
                 }
+                Err(err) if needs_reauthentication(&err) => {
+                    open.set(false);
+                    reauth.set(true);
+                }
                 Err(err) => error.set(error_message(&err)),
             }
         }
@@ -526,6 +531,7 @@ fn ClientLifecycle(paths: ApplicationPaths, client: RwSignal<ClientResponse>) ->
             <p class="mb-4 text-sm">{move || if client.get().disabled_at.is_some() { "Enable this client? Previously revoked grants and credentials will remain revoked." } else { "Disable this client? It becomes inactive and its saved grants and credentials are revoked." }}</p><FormError id="lifecycle-error" error=error />
             <div class="mt-4 flex justify-end gap-3"><button type="button" class=SECONDARY disabled=move || change.pending().get() on:click=move |_| open.set(false)>"Cancel"</button><Button disabled=change.pending() on_click=move |_| { change.dispatch(client.get_untracked().disabled_at.is_none()); }>{move || if change.pending().get() { "Saving…" } else { "Confirm" }}</Button></div>
         </Dialog>
+        <ReauthenticateDialog id="client-reauth" error_id="client-reauth-error" open=reauth verified=move |()| open.set(true) />
         <Dialog id="client-delete" title="Delete OAuth Client" open=delete_open busy=delete.pending()>
             <form class="space-y-4" on:submit=move |ev| { ev.prevent_default(); if confirmation.get_untracked() == id.get_value() && !delete.pending().get_untracked() { delete.dispatch(()); } }>
                 <p class="text-sm">"This permanently removes the client from management and revokes its saved authority. This cannot be undone."</p>

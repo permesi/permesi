@@ -122,7 +122,7 @@ UUIDs. All of them need a full session of an enabled platform operator.
 Client creation accepts `name`, `client_type`, and optional `redirect_uris`/`scopes`
 arrays (default empty). PATCH accepts `name` and/or `disabled`; classification is
 immutable. PUT payloads contain `redirect_uris` or `scopes`; an empty array removes
-that allow-list. Replacing the redirects, or creating a client with some, also needs a sign-in within the last ten minutes,
+that allow-list. Replacing the redirects, creating a client with some, or enabling a disabled client also needs a sign-in within the last ten minutes,
 because a stolen session could otherwise send login codes elsewhere; without one the answer is
 401 `reauthentication_required` and nothing changes. The session is checked again inside the
 write, so one that ends or grows too old while the request waits changes nothing either. The console asks for the password and

@@ -562,7 +562,7 @@ async fn transition(
 }
 
 /// Ends what people who may no longer sign in still hold in this application: open requests,
-/// refresh families (also those of consent that was already withdrawn) and saved consent.
+/// refresh families and saved consent. Consent decides; see [`super::tokens::MARKED_FAMILIES`].
 ///
 /// Must follow the change in the same transaction, which holds the application exclusively.
 /// `person` limits the work to one account. Each account that lost consent gets an activity
@@ -572,26 +572,35 @@ async fn end_lost_access(
     application: Uuid,
     person: Option<Uuid>,
 ) -> Result<(), Error> {
-    for statement in [
+    sqlx::query(
         "WITH lost AS MATERIALIZED (SELECT id FROM oauth_authorization_requests
              WHERE application_id = $1 AND completed_at IS NULL AND user_id IS NOT NULL
                  AND ($2::uuid IS NULL OR user_id = $2)
                  AND NOT application_access_allowed($1, user_id) ORDER BY id FOR UPDATE)
          UPDATE oauth_authorization_requests SET completed_at = clock_timestamp()
          WHERE id IN (SELECT id FROM lost)",
-        "WITH lost AS MATERIALIZED (SELECT id FROM oauth_refresh_families
+    )
+    .bind(application)
+    .bind(person)
+    .execute(&mut **tx)
+    .await?;
+    // Asks once per account, not once per family.
+    sqlx::query(
+        "WITH people AS MATERIALIZED (SELECT user_id FROM (SELECT DISTINCT user_id FROM oauth_grants
+                 WHERE application_id = $1 AND revoked_at IS NULL
+                     AND ($2::uuid IS NULL OR user_id = $2)) held
+             WHERE NOT application_access_allowed($1, user_id)),
+         lost AS MATERIALIZED (SELECT id FROM oauth_refresh_families
              WHERE application_id = $1 AND revoked_at IS NULL
-                 AND ($2::uuid IS NULL OR user_id = $2)
-                 AND NOT application_access_allowed($1, user_id) ORDER BY id FOR UPDATE)
+                 AND user_id IN (SELECT user_id FROM people) ORDER BY id LIMIT $3 FOR UPDATE)
          UPDATE oauth_refresh_families SET revoked_at = clock_timestamp(),
              revocation_reason = 'authority' WHERE id IN (SELECT id FROM lost)",
-    ] {
-        sqlx::query(statement)
-            .bind(application)
-            .bind(person)
-            .execute(&mut **tx)
-            .await?;
-    }
+    )
+    .bind(application)
+    .bind(person)
+    .bind(super::tokens::MARKED_FAMILIES)
+    .execute(&mut **tx)
+    .await?;
     let mut users: Vec<Uuid> = sqlx::query_scalar(
         "WITH lost AS MATERIALIZED (SELECT id FROM oauth_grants
              WHERE application_id = $1 AND revoked_at IS NULL

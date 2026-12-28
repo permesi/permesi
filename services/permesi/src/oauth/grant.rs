@@ -84,12 +84,13 @@ pub(crate) async fn revoke_user_grant(
     // The ownership check is part of both statements. Families go first, as everywhere.
     sqlx::query(
         "WITH live AS MATERIALIZED (SELECT id FROM oauth_refresh_families
-             WHERE grant_id=$1 AND user_id=$2 AND revoked_at IS NULL ORDER BY id FOR UPDATE)
+             WHERE grant_id=$1 AND user_id=$2 AND revoked_at IS NULL ORDER BY id LIMIT $3 FOR UPDATE)
          UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),
              revocation_reason='authority' WHERE id IN (SELECT id FROM live)",
     )
     .bind(grant_id)
     .bind(user_id)
+    .bind(super::tokens::MARKED_FAMILIES)
     .execute(&mut *tx)
     .await?;
     let application: Option<Uuid> = sqlx::query_scalar(
