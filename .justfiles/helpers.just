@@ -63,7 +63,7 @@ genesis-token:
 operator-link email:
   #!/usr/bin/env zsh
   set -euo pipefail
-  cargo run --quiet --locked --features telemetry -p permesi -- operator-link \
+  cargo run --quiet --locked --features telemetry -p permesi --bin permesi -- operator-link \
     --email {{quote(email)}} \
     --dsn "postgres://postgres@localhost:5432/permesi" \
     --frontend-base-url "https://permesi.localhost{{https_suffix}}"
