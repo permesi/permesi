@@ -22,6 +22,13 @@ const TRACES: &str = r"
     INSERT INTO network_bans(asn,reason,created_by,expires_at) VALUES(64501,'abuse',$USER,NOW()+INTERVAL '1 day');
     INSERT INTO human_check_events(actor_id,mode) VALUES($USER,'always');
     INSERT INTO user_image_switch_events(actor_id,enabled) VALUES($USER,TRUE);
+    INSERT INTO passkeys(credential_id,user_id,label,passkey_data) VALUES('\x01',$USER,'alice phone','{}');
+    INSERT INTO identity_providers(provider,client_id,client_secret,enabled) VALUES('google','id','vault:v1:x',TRUE);
+    INSERT INTO user_identities(user_id,provider,subject) VALUES($USER,'google','alice-at-google');
+    INSERT INTO oauth_clients(application_id,name,client_type)
+        SELECT id,'Reports','public' FROM applications WHERE created_by=$USER;
+    INSERT INTO oauth_grants(user_id,client_id,application_id,audience)
+        SELECT $USER,c.id,a.id,a.audience FROM oauth_clients c JOIN applications a ON a.id=c.application_id;
 ";
 
 /// Every column of the schema that still holds `value`, as `table.column`.

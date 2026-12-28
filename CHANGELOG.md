@@ -20,6 +20,17 @@ only then start the new version. It refuses to start before that. Genesis needs 
   them, sees how many are left, and keeps them after removing the app.
 - When the server cannot be reached, the web app says so, instead of showing "Page not found" or signing you out. A
   failed sign-out is no longer shown as done.
+- The sign-in and sign-up pages keep what you typed when the server answers late that nobody is signed in.
+- Adding a passkey, security key or authenticator app, and changing somebody's role, asks for your password when your
+  sign-in is older than ten minutes. Before, it ended with an error that did not say what to do.
+- A wrong password on the Security page is explained, and the next form starts without the old error.
+- A browser offers no second passkey for the same account on a device that already has one.
+- Sign-out messages to one application no longer wait for another one that does not answer.
+- The OAuth endpoints answer more exactly: 503 instead of a refusal when the database is not available,
+  `request_not_supported` and `request_uri_not_supported` for those two parameters, and 403 `insufficient_scope` at
+  UserInfo for a token without `openid`.
+- The admin overview shows "Unknown" when OpenBao does not say whether it is sealed, instead of "No", and a standby
+  node counts as healthy.
 - The preview of your public profile shows the same JSON and vCard links as the page.
 - Somebody whose username is older than a rule about usernames can save their profile again.
 - A certificate that does not belong to its key stops the start. After a rotation with such a pair the service keeps
