@@ -95,6 +95,10 @@ before interpreting queue or wall-time differences as a speedup.
 - **`security-audit.yml`**: Audits the locked Rust dependency graph for vulnerabilities, unsound
   advisories, and yanked crates when Cargo dependency files change, on manual runs, and weekly so
   newly published RustSec advisories are detected without duplicating the normal test workflow.
+  It also checks that `THIRD_PARTY_LICENSES.txt`, which every image, archive, package and the web app
+  carry, matches the locked dependencies; `just licenses` rewrites it. Weekly and on manual runs
+  `scripts/scan-images` looks for known vulnerabilities in the images of the latest release. The same
+  script scans the candidate images on `sandbox` and fails on high and critical ones that have a fix.
 - **`build.yml`**: Compiles the Rust services and builds the Leptos frontend. The frontend build clears the
   `apps/web/dist` output and runs a full `cargo clean -p permesi_web` so self-hosted runners do not
   reuse stale build artifacts when deploying Cloudflare Pages. On the `develop` branch it also packages and

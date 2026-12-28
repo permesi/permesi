@@ -11,6 +11,9 @@ on:
       - '**/Cargo.toml'
       - Cargo.lock
       - deny.toml
+      - about.*
+      - scripts/licenses
+      - THIRD_PARTY_LICENSES.txt
       - .github/workflows/security-audit.yml
   push:
     branches:
@@ -21,6 +24,9 @@ on:
       - '**/Cargo.toml'
       - Cargo.lock
       - deny.toml
+      - about.*
+      - scripts/licenses
+      - THIRD_PARTY_LICENSES.txt
       - .github/workflows/security-audit.yml
 
 permissions:
@@ -59,3 +65,29 @@ jobs:
 
       - name: Check dependency sources and licenses
         run: cargo deny --locked check bans licenses sources
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        with:
+          tool: cargo-about@0.9.3
+
+      - name: Check the license notices that ship with every release
+        run: ./scripts/licenses --check
+
+  # Candidates are scanned when they are built. This finds what became known after a release.
+  released-images:
+    name: Scan the released images
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Look for known vulnerabilities
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          ./scripts/scan-images "ghcr.io/permesi/"{permesi,genesis,web}":${release:?}"

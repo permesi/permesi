@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Look for known vulnerabilities in finished container images.
+#
+# Usage: scan-images <OCI archive or image reference>...
+#
+# Fails on high and critical ones that have a fix. Those without one are printed only: nothing
+# here can solve them. The scanner sees the packages of the base image. It cannot see inside the
+# static service binaries, whose crates `cargo audit` checks.
+set -euo pipefail
+trivy=docker.io/aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+tool="${CONTAINER_TOOL:-podman}"
+[[ $# -gt 0 ]] || { echo "usage: $0 <OCI archive or image reference>..." >&2; exit 2; }
+
+# The vulnerability database is downloaded once per run, so it is never an old one.
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/cache" "$work/image"
+scan() {
+  "$tool" run --rm --user "$(id -u)" --userns keep-id -e TRIVY_CACHE_DIR=/work/cache -v "$work:/work:z" \
+    "$trivy" image --quiet --scanners vuln --severity HIGH,CRITICAL "$@"
+}
+
+failed=0
+for image in "$@"; do
+  echo "== $image"
+  source=("$image")
+  if [[ -f "$image" ]]; then
+    rm -rf "$work/image"
+    mkdir "$work/image"
+    tar -xf "$image" -C "$work/image"
+    source=(--input /work/image)
+  fi
+  scan "${source[@]}"
+  scan --ignore-unfixed --exit-code 1 --format json --output /dev/null "${source[@]}" || failed=1
+done
+[[ "$failed" == 0 ]] || echo "Fixes exist for the vulnerabilities above." >&2
+exit "$failed"

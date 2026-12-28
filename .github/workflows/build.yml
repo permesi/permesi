@@ -331,6 +331,8 @@ jobs:
             podman build --format oci -f "$file" -t "$image" .
             podman save --format oci-archive -o "candidates/$service.tar" "$image"
           done
+      - name: Look for known vulnerabilities in the candidates
+        run: ./scripts/scan-images candidates/*.tar
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
