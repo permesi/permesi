@@ -26,7 +26,7 @@ SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('permesi-schema-boot
 DO $$
 DECLARE
     -- The revision that 02_permesi.sql in this directory brings.
-    target CONSTANT INTEGER := 3;
+    target CONSTANT INTEGER := 4;
     found INTEGER;
     prefix TEXT := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)permesi$'),'');
     runtime TEXT := prefix||'permesi_runtime';
@@ -61,7 +61,7 @@ BEGIN
     IF COALESCE(found, 0) < 3 THEN
         RAISE EXCEPTION 'This database belongs to Permesi 0.6 or older: 0.7.0 starts with a new, empty database';
     END IF;
-    IF found <> target THEN
+    IF found NOT IN (3, target) THEN
         RAISE EXCEPTION 'Schema revision % cannot be upgraded to %: use the release that follows it first', found, target;
     END IF;
 END $$;

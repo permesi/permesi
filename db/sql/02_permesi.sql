@@ -29,14 +29,14 @@ BEGIN
 END $$;
 
 -- Which schema a database has. The first schema change after a release raises the revision here,
--- in upgrade_permesi.sql and in the service (SCHEMA_REVISION). 0.7.0 is revision 3.
+-- in upgrade_permesi.sql and in the service (SCHEMA_REVISION). 0.7.0 is revision 3, 0.7.1 is 4.
 CREATE TABLE IF NOT EXISTS schema_revisions (
     revision INTEGER PRIMARY KEY CHECK (revision > 0),
     applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 3) THEN
+    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 4) THEN
         RAISE EXCEPTION 'The database schema is newer than this file: use the SQL of the installed release';
     END IF;
 END $$;
@@ -84,7 +84,7 @@ CREATE INDEX IF NOT EXISTS idx_users_unconfirmed ON users (created_at) WHERE sta
 CREATE INDEX IF NOT EXISTS idx_users_created ON users (created_at DESC, id DESC);
 
 CREATE OR REPLACE FUNCTION advance_user_authorization_revision() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
     IF NEW.status IS DISTINCT FROM OLD.status THEN
         NEW.authorization_revision := uuidv4();
@@ -364,7 +364,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS oauth_client_secrets_current_idx
 
 -- Identity/hash creation is immutable; revocation is irreversible and retirement can only shorten.
 CREATE OR REPLACE FUNCTION protect_oauth_client_secret() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
     IF NEW.id IS DISTINCT FROM OLD.id OR NEW.client_id IS DISTINCT FROM OLD.client_id
        OR NEW.client_type IS DISTINCT FROM OLD.client_type OR NEW.secret_hash IS DISTINCT FROM OLD.secret_hash
@@ -383,7 +383,7 @@ CREATE TRIGGER protect_oauth_client_secret BEFORE UPDATE ON oauth_client_secrets
 
 -- Credentials start live; callers cannot pre-retire them or forge creation times.
 CREATE OR REPLACE FUNCTION initialize_oauth_client_secret() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
     IF NEW.revoked_at IS NOT NULL OR NEW.expires_at IS NOT NULL THEN
         RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Invalid initial credential state';
@@ -402,7 +402,7 @@ CREATE INDEX IF NOT EXISTS oauth_client_secrets_active_idx
 -- A client may have only one live retiring credential. Serialize direct writes too;
 -- the partial unique index separately enforces one non-revoked current credential.
 CREATE OR REPLACE FUNCTION limit_oauth_client_secret_overlap() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
     PERFORM 1 FROM oauth_clients WHERE id=NEW.client_id FOR UPDATE;
     IF (SELECT count(*) FROM oauth_client_secrets WHERE client_id=NEW.client_id
@@ -469,7 +469,7 @@ BEGIN
     ON CONFLICT (application_id, name) DO NOTHING;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path = public, pg_temp;
 DROP TRIGGER IF EXISTS seed_application_oauth_scopes ON applications;
 CREATE TRIGGER seed_application_oauth_scopes AFTER INSERT ON applications
     FOR EACH ROW EXECUTE FUNCTION seed_oauth_protocol_scopes();
@@ -539,7 +539,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path = public, pg_temp;
 DROP TRIGGER IF EXISTS forbid_oauth_grant_reactivation ON oauth_grants;
 CREATE TRIGGER forbid_oauth_grant_reactivation BEFORE UPDATE OF revoked_at ON oauth_grants
     FOR EACH ROW EXECUTE FUNCTION forbid_oauth_grant_reactivation();
@@ -567,7 +567,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path = public, pg_temp;
 DROP TRIGGER IF EXISTS forbid_oauth_grant_scope_rewrite ON oauth_grant_scopes;
 CREATE TRIGGER forbid_oauth_grant_scope_rewrite BEFORE UPDATE ON oauth_grant_scopes
     FOR EACH ROW EXECUTE FUNCTION forbid_oauth_grant_scope_rewrite();
@@ -669,7 +669,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path = public, pg_temp;
 DROP TRIGGER IF EXISTS protect_oauth_authorization_request ON oauth_authorization_requests;
 CREATE TRIGGER protect_oauth_authorization_request BEFORE UPDATE ON oauth_authorization_requests
     FOR EACH ROW EXECUTE FUNCTION protect_oauth_authorization_request();
@@ -691,7 +691,7 @@ BEGIN
     SELECT authorization_revision INTO NEW.authorization_revision FROM users WHERE id=NEW.user_id FOR SHARE;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path = public, pg_temp;
 DROP TRIGGER IF EXISTS validate_oauth_authorization_code ON oauth_authorization_codes;
 CREATE TRIGGER validate_oauth_authorization_code BEFORE INSERT ON oauth_authorization_codes
     FOR EACH ROW EXECUTE FUNCTION validate_oauth_authorization_code();
@@ -706,7 +706,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path = public, pg_temp;
 DROP TRIGGER IF EXISTS protect_oauth_authorization_code ON oauth_authorization_codes;
 CREATE TRIGGER protect_oauth_authorization_code BEFORE UPDATE ON oauth_authorization_codes
     FOR EACH ROW EXECUTE FUNCTION protect_oauth_authorization_code();
@@ -772,7 +772,7 @@ CREATE INDEX IF NOT EXISTS oauth_refresh_families_application_idx
     ON oauth_refresh_families(application_id,user_id,id) WHERE revoked_at IS NULL;
 
 CREATE OR REPLACE FUNCTION validate_oauth_refresh_family() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
     PERFORM 1 FROM oauth_authorization_codes c JOIN oauth_authorization_requests r ON r.id=c.request_id
         JOIN users u ON u.id=c.user_id
@@ -792,7 +792,7 @@ CREATE TRIGGER validate_oauth_refresh_family BEFORE INSERT ON oauth_refresh_fami
     FOR EACH ROW EXECUTE FUNCTION validate_oauth_refresh_family();
 
 CREATE OR REPLACE FUNCTION protect_oauth_refresh_family() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
     IF (to_jsonb(NEW)-ARRAY['revoked_at','revocation_reason']) IS DISTINCT FROM (to_jsonb(OLD)-ARRAY['revoked_at','revocation_reason'])
         OR (OLD.revoked_at IS NOT NULL AND NEW IS DISTINCT FROM OLD) THEN
@@ -821,7 +821,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS oauth_refresh_tokens_root_idx ON oauth_refresh
 CREATE INDEX IF NOT EXISTS oauth_refresh_tokens_family_idx ON oauth_refresh_tokens(family_id);
 
 CREATE OR REPLACE FUNCTION validate_oauth_refresh_token() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
     PERFORM 1 FROM oauth_refresh_families f WHERE f.id=NEW.family_id AND f.revoked_at IS NULL
         AND NEW.expires_at<=f.expires_at AND NEW.expires_at<=NEW.issued_at+f.idle_ttl_seconds*INTERVAL '1 second'
@@ -838,7 +838,7 @@ DROP TRIGGER IF EXISTS validate_oauth_refresh_token ON oauth_refresh_tokens;
 CREATE TRIGGER validate_oauth_refresh_token BEFORE INSERT ON oauth_refresh_tokens
     FOR EACH ROW EXECUTE FUNCTION validate_oauth_refresh_token();
 CREATE OR REPLACE FUNCTION protect_oauth_refresh_token() RETURNS TRIGGER
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
     IF (to_jsonb(NEW)-'consumed_at') IS DISTINCT FROM (to_jsonb(OLD)-'consumed_at')
         OR (OLD.consumed_at IS NOT NULL AND NEW.consumed_at IS DISTINCT FROM OLD.consumed_at) THEN
@@ -882,7 +882,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path = public, pg_temp;
 DROP TRIGGER IF EXISTS validate_oauth_token_issuance ON oauth_token_issuances;
 CREATE TRIGGER validate_oauth_token_issuance BEFORE INSERT ON oauth_token_issuances
     FOR EACH ROW EXECUTE FUNCTION validate_oauth_token_issuance();
@@ -951,7 +951,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path = public, pg_temp;
 
 DROP TRIGGER IF EXISTS update_users_updated_at ON users;
 CREATE TRIGGER update_users_updated_at
@@ -1050,7 +1050,7 @@ BEGIN
     NEW.updated_at := clock_timestamp();
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path = public, pg_temp;
 
 DROP TRIGGER IF EXISTS update_applications_updated_at ON applications;
 CREATE TRIGGER update_applications_updated_at
@@ -1087,7 +1087,8 @@ CREATE TABLE IF NOT EXISTS user_sessions (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS user_sessions_user_id_idx ON user_sessions (user_id);
+-- 0.7.0 had an index on user_id alone, which this one contains.
+DROP INDEX IF EXISTS user_sessions_user_id_idx;
 CREATE INDEX IF NOT EXISTS user_sessions_user_created_idx
     ON user_sessions (user_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS user_sessions_expires_at_idx ON user_sessions (expires_at);
@@ -1106,8 +1107,6 @@ CREATE TABLE IF NOT EXISTS platform_operator_elevations (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Temporary OPAQUE transcripts are AEAD sealed under an OpenBao-derived key. External
--- login UUIDs are hashed, and DELETE ... RETURNING consumes one attempt across replicas.
 -- WebAuthn protocol state is transient, sealed, and consumed before proof checking.
 CREATE TABLE IF NOT EXISTS webauthn_exchanges (
     id_hash BYTEA PRIMARY KEY CHECK (octet_length(id_hash)=32),
@@ -1125,8 +1124,11 @@ CREATE TABLE IF NOT EXISTS webauthn_exchanges (
 );
 CREATE INDEX IF NOT EXISTS webauthn_exchanges_expiry_idx ON webauthn_exchanges (expires_at);
 CREATE INDEX IF NOT EXISTS webauthn_exchanges_user_idx ON webauthn_exchanges (user_id);
-CREATE INDEX IF NOT EXISTS webauthn_exchanges_capacity_idx ON webauthn_exchanges (purpose);
+-- 0.7.0 had an index on purpose alone, which webauthn_exchanges_subject_idx contains.
+DROP INDEX IF EXISTS webauthn_exchanges_capacity_idx;
 
+-- Temporary OPAQUE transcripts are AEAD sealed under an OpenBao-derived key. External
+-- login UUIDs are hashed, and DELETE ... RETURNING consumes one attempt across replicas.
 CREATE TABLE IF NOT EXISTS opaque_exchanges (
     id_hash BYTEA PRIMARY KEY CHECK (octet_length(id_hash) = 32),
     purpose TEXT NOT NULL CHECK (purpose IN ('login', 'reauth')),
@@ -1373,10 +1375,7 @@ END $$;
 CREATE TABLE IF NOT EXISTS auth_rate_limits (
     dimension TEXT NOT NULL CHECK (dimension IN ('ip', 'account')),
     subject_hash BYTEA NOT NULL CHECK (octet_length(subject_hash) = 32),
-    action TEXT NOT NULL CHECK (action IN (
-        'password_reset_request','password_reset_start','password_reset_finish',
-        'signup', 'login','reauthenticate','passkey_login','provider_login','webauthn_enrollment','mfa_verification', 'verify_email', 'resend_verification', 'mfa_recovery', 'authorize', 'token_exchange','token_revocation','userinfo','jwks_refresh', 'client_credentials_management','client_credentials_revocation','avatar_upload'
-    )),
+    action TEXT NOT NULL,
     attempts BIGINT NOT NULL CHECK (attempts > 0),
     expires_at TIMESTAMPTZ NOT NULL,
     -- How often a network went over its limit in a row, and when its last block ends. Each further
@@ -1385,6 +1384,16 @@ CREATE TABLE IF NOT EXISTS auth_rate_limits (
     blocked_until TIMESTAMPTZ,
     PRIMARY KEY (dimension, subject_hash, action)
 );
+-- Every action of the service's RateLimitAction. One that is missing here is refused with 503. The
+-- constraint is replaced each time, so that an existing database learns new actions too.
+ALTER TABLE auth_rate_limits DROP CONSTRAINT IF EXISTS auth_rate_limits_action_check;
+ALTER TABLE auth_rate_limits ADD CONSTRAINT auth_rate_limits_action_check CHECK (action IN (
+    'password_reset_request','password_reset_start','password_reset_finish',
+    'signup','login','reauthenticate','passkey_login','provider_login','webauthn_enrollment','mfa_verification',
+    'verify_email','resend_verification','mfa_recovery','authorize','token_exchange','token_revocation',
+    'introspection','introspection_proof','userinfo','jwks_refresh','client_credentials_management',
+    'client_credentials_revocation','avatar_upload'
+));
 
 CREATE INDEX IF NOT EXISTS auth_rate_limits_expires_at_idx ON auth_rate_limits (expires_at);
 
@@ -1441,7 +1450,7 @@ CREATE TABLE IF NOT EXISTS network_bans (
         AND masklen(network) >= CASE family(network) WHEN 4 THEN 16 ELSE 32 END),
     asn BIGINT UNIQUE CHECK (asn BETWEEN 1 AND 4294967295),
     reason TEXT NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 200),
-    -- Empty once that operator deleted their account; the limit stays until its end.
+    -- Empty once that operator deleted their account; the ban stays until its end.
     created_by UUID REFERENCES users(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at <= created_at + INTERVAL '366 days'),
@@ -1767,10 +1776,12 @@ CREATE TABLE IF NOT EXISTS identity_provider_audit_log (
     client_id TEXT NOT NULL,
     enabled BOOLEAN NOT NULL,
     secret_replaced BOOLEAN NOT NULL,
-    actor_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    actor_id UUID,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     address TEXT
 );
+-- 0.7.0 had a reference here, which emptied the ID when the operator deleted their account.
+ALTER TABLE identity_provider_audit_log DROP CONSTRAINT IF EXISTS identity_provider_audit_log_actor_id_fkey;
 
 -- The account of a person at a provider. Only the provider's permanent identifier counts, never
 -- an email address: an address can belong to somebody else later.
@@ -2409,4 +2420,4 @@ $policy$, 'permesi_runtime', prefix||'permesi_runtime');
 END $$;
 
 -- Last, so that it is recorded only when everything above succeeded.
-INSERT INTO schema_revisions (revision) VALUES (3) ON CONFLICT DO NOTHING;
+INSERT INTO schema_revisions (revision) VALUES (4) ON CONFLICT DO NOTHING;

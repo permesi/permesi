@@ -346,6 +346,25 @@ async fn bootstrap_reapplication_never_executes_owner_code_as_administrator() ->
     Ok(())
 }
 
+/// The runtime role may create temporary tables. A function without a fixed lookup path would read
+/// such a table instead of the real one.
+#[tokio::test]
+async fn every_function_of_the_schema_has_a_fixed_search_path() -> Result<()> {
+    let (_postgres, mut admin) = database().await?;
+    let (checked, loose): (i64, Vec<String>) = sqlx::query_as(
+        "SELECT count(*), COALESCE(array_agg(p.oid::regprocedure::text) FILTER (
+             WHERE NOT COALESCE(p.proconfig, '{}') @> ARRAY['search_path=public, pg_temp']), '{}')
+         FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_language l ON l.oid = p.prolang
+         WHERE p.pronamespace = 'public'::regnamespace AND (l.lanname = 'plpgsql' OR p.prosecdef)
+             AND NOT EXISTS (SELECT FROM pg_catalog.pg_depend WHERE objid = p.oid AND deptype = 'e')",
+    )
+    .fetch_one(&mut admin)
+    .await?;
+    ensure!(checked > 10, "only {checked} functions were found");
+    ensure!(loose.is_empty(), "without a fixed search_path: {loose:?}");
+    Ok(())
+}
+
 /// Runtime sessions can mark applications deleted, but cannot physically delete them.
 #[tokio::test]
 async fn runtime_parent_deletion_and_ddl_are_denied_for_independent_identities() -> Result<()> {

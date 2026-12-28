@@ -204,7 +204,8 @@ One supported way exists: an offline upgrade from one release to the next, with 
 
 | Schema found | Result |
 | --- | --- |
-| revision 3, which 0.7.0 creates | applied again; nothing is lost |
+| revision 3, which 0.7.0 creates | upgraded to revision 4; nothing is lost |
+| revision 4, which 0.7.1 creates | applied again; nothing is lost |
 | 0.6 or older, newer, or not Permesi | refused, unchanged |
 
 0.7.0 starts on an empty database. A database of 0.6 cannot be upgraded.

@@ -1,5 +1,5 @@
 -- Genesis schema bootstrap.
--- Requires PostgreSQL 18+ for uuidv7().
+-- Requires PostgreSQL 19.
 -- Idempotent: safe to run multiple times.
 
 -- Without this psql would go on after a refusal, up to the grants at the end.

@@ -404,6 +404,72 @@ async fn rate_limiter_enforces_shared_ip_and_account_limits() -> Result<()> {
     Ok(())
 }
 
+/// The database lists the actions it counts. One that the service knows and the database does not
+/// would answer every request with 503.
+#[tokio::test]
+async fn rate_limiter_counts_every_action() -> Result<()> {
+    let db = TestDb::new().await?.context("requires PostgreSQL")?;
+    let limiter = RateLimiter::postgres(
+        db.pool.clone(),
+        RateLimitConfig::new(600, 1, 1),
+        super::SubjectKey::derive(&[3u8; 32])?,
+    );
+    let mut action = Some(RateLimitAction::Reauthenticate);
+    let mut counted = 0;
+    while let Some(current) = action {
+        for spent in [false, true] {
+            for decision in [
+                limiter.check_ip(Some("192.0.2.10"), current).await,
+                limiter.check_email("alice@example.com", current).await,
+            ] {
+                let expected = if spent {
+                    RateLimitDecision::Limited(0)
+                } else {
+                    RateLimitDecision::Allowed
+                };
+                assert_eq!(decision, expected, "{current:?}");
+            }
+        }
+        counted += 1;
+        action = next_action(current);
+    }
+    let actions: i64 = sqlx::query_scalar("SELECT count(DISTINCT action) FROM auth_rate_limits")
+        .fetch_one(&db.pool)
+        .await?;
+    assert_eq!(actions, counted);
+    Ok(())
+}
+
+/// Leads through all actions. A new one doesn't compile until it has a place here.
+const fn next_action(action: RateLimitAction) -> Option<RateLimitAction> {
+    use RateLimitAction as A;
+    Some(match action {
+        A::Reauthenticate => A::PasskeyLogin,
+        A::PasskeyLogin => A::ProviderLogin,
+        A::ProviderLogin => A::WebauthnEnrollment,
+        A::WebauthnEnrollment => A::MfaVerification,
+        A::MfaVerification => A::Signup,
+        A::Signup => A::Login,
+        A::Login => A::VerifyEmail,
+        A::VerifyEmail => A::ResendVerification,
+        A::ResendVerification => A::PasswordResetRequest,
+        A::PasswordResetRequest => A::PasswordResetStart,
+        A::PasswordResetStart => A::PasswordResetFinish,
+        A::PasswordResetFinish => A::MfaRecovery,
+        A::MfaRecovery => A::Authorize,
+        A::Authorize => A::TokenExchange,
+        A::TokenExchange => A::TokenRevocation,
+        A::TokenRevocation => A::Introspection,
+        A::Introspection => A::IntrospectionProof,
+        A::IntrospectionProof => A::UserInfo,
+        A::UserInfo => A::JwksRefresh,
+        A::JwksRefresh => A::ClientCredentials,
+        A::ClientCredentials => A::ClientCredentialRevocation,
+        A::ClientCredentialRevocation => A::AvatarUpload,
+        A::AvatarUpload => return None,
+    })
+}
+
 /// A spent budget comes back when its fixed window ends, and only then: rejected attempts
 /// inside the window neither extend it nor reset the count. Sustained legitimate use at a
 /// pace under the limit is therefore never throttled across a window boundary.

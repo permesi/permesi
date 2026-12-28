@@ -397,7 +397,7 @@ fn initialize_mfa(required: bool, pepper: Vec<u8>) -> Result<auth::mfa::MfaConfi
 
 /// The revision `db/sql/02_permesi.sql` records. Raise both with the first schema change after
 /// a release.
-const SCHEMA_REVISION: i32 = 3;
+const SCHEMA_REVISION: i32 = 4;
 
 /// Refuses a database that lacks what this version writes to. Otherwise the service would
 /// report ready and then fail every application change, user deletion and avatar upload.
@@ -407,7 +407,7 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
             AND COALESCE(has_table_privilege(to_regclass('public.user_deletion_audit_log'),'INSERT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.user_profile_audit_log'),'INSERT'),false)
             AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.auth_rate_limits')
-                AND contype='c' AND pg_get_constraintdef(oid) LIKE '%avatar_upload%')
+                AND contype='c' AND pg_get_constraintdef(oid) LIKE '%introspection_proof%')
             AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.email_outbox')
                 AND tgname='email_history' AND tgenabled IN ('O','A'))
             AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.sign_in_activity')

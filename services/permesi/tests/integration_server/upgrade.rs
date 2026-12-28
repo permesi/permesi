@@ -13,8 +13,10 @@ use test_support::{
     postgres::{PostgresConfig, PostgresContainer},
 };
 
-/// The last release with organizations. CI fetches this tag.
-const PREVIOUS_RELEASE: &str = "0.6.13";
+/// The release that this version upgrades. CI fetches the tags of both releases here.
+const PREVIOUS_RELEASE: &str = "0.7.0";
+/// The last release with organizations, whose databases are refused.
+const REFUSED_RELEASE: &str = "0.6.13";
 /// What the same people leave behind in 0.6.
 const USED_BEFORE: &str = "
 WITH alice AS (
@@ -94,8 +96,8 @@ WITH own AS (
 )
 SELECT fact FROM facts ORDER BY fact COLLATE \"C\"";
 
-/// Reads the previous release's scripts from its tag.
-fn previous_scripts() -> Result<Vec<(String, String)>> {
+/// Reads the scripts of a release from its tag.
+fn scripts_of(release: &str) -> Result<Vec<(String, String)>> {
     [
         "00_init.sql",
         "01_genesis.sql",
@@ -109,11 +111,11 @@ fn previous_scripts() -> Result<Vec<(String, String)>> {
     .map(|name| {
         let shown = Command::new("git")
             .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .args(["show", &format!("{PREVIOUS_RELEASE}:db/sql/{name}")])
+            .args(["show", &format!("{release}:db/sql/{name}")])
             .output()?;
         ensure!(
             shown.status.success(),
-            "the tag {PREVIOUS_RELEASE} is missing: git fetch --depth 1 origin tag {PREVIOUS_RELEASE}"
+            "the tag {release} is missing: git fetch --depth 1 origin tag {release}"
         );
         Ok((
             format!("{PREVIOUS_SCRIPTS}/{name}"),
@@ -144,7 +146,7 @@ async fn refused(postgres: &PostgresContainer, reason: &str) -> Result<()> {
 #[tokio::test]
 async fn a_database_of_0_6_is_refused_and_left_unchanged() -> Result<()> {
     let network = TestNetwork::new("permesi-refused");
-    let previous = PostgresConfig::new().with_files(previous_scripts()?);
+    let previous = PostgresConfig::new().with_files(scripts_of(REFUSED_RELEASE)?);
     let postgres = started(network.name(), previous).await?;
     postgres.bootstrap_from(PREVIOUS_SCRIPTS).await?;
     let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
@@ -179,15 +181,23 @@ async fn a_database_of_0_6_is_refused_and_left_unchanged() -> Result<()> {
 #[tokio::test]
 async fn upgrade_keeps_a_used_database_and_it_serves() -> Result<()> {
     let network = TestNetwork::new("permesi-upgrade");
-    let postgres = started(network.name(), PostgresConfig::new()).await?;
-    postgres.bootstrap().await?;
+    let previous = PostgresConfig::new().with_files(scripts_of(PREVIOUS_RELEASE)?);
+    let (postgres, new) = tokio::try_join!(
+        started(network.name(), previous),
+        started(network.name(), PostgresConfig::new())
+    )?;
+    postgres.bootstrap_from(PREVIOUS_SCRIPTS).await?;
+    new.bootstrap().await?;
     let (owner_password, _) = postgres.bootstrap_owner_passwords();
     let owner_password = owner_password.to_owned();
     let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
+    // What a new installation of this version looks like: the upgrade has to lead to the same.
+    let mut fresh = PgConnection::connect(&new.admin_dsn_for_db("permesi")).await?;
     let installed: Vec<String> = sqlx::query_scalar(DEFINITIONS)
-        .fetch_all(&mut admin)
+        .fetch_all(&mut fresh)
         .await?;
     assert!(installed.len() > 1000, "the comparison sees the schema");
+    drop((fresh, new));
     sqlx::raw_sql(USED).execute(&mut admin).await?;
     let before: String = sqlx::query_scalar(CONTENT).fetch_one(&mut admin).await?;
 

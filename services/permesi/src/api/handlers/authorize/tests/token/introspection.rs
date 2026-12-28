@@ -108,6 +108,45 @@ fn text<'a>(issued: &'a Value, name: &str) -> Result<&'a str> {
     issued[name].as_str().with_context(|| format!("no {name}"))
 }
 
+/// The other tests here switch the limiter off. This one counts in the database, with the rights
+/// that the running service has.
+#[tokio::test]
+async fn introspection_answers_and_counts_with_the_shared_limiter() -> Result<()> {
+    use crate::api::handlers::auth::{
+        AuthState, OpaqueState, RateLimitConfig, RateLimiter, SubjectKey, mfa::MfaConfig,
+    };
+    let t = TokenFixture::new().await?;
+    let api = Api::new(&t, t.f.application, "API").await?;
+    let issued = refresh::issue(&t).await?;
+    let access = text(&issued, "access_token")?;
+    let mut state = runtime_state(&t.f).await?;
+    let mut oauth = (*state.oauth).clone();
+    oauth.config.tokens.introspection_attempts = 2;
+    state.oauth = Arc::new(oauth);
+    state.auth = Arc::new(AuthState::new(
+        state.auth.config().clone(),
+        OpaqueState::from_seed([1; 32], "test".into(), Duration::from_secs(30), 10),
+        Arc::new(RateLimiter::postgres(
+            state.pool.clone(),
+            RateLimitConfig::new(60, 10, 10),
+            SubjectKey::derive(&[9; 32])?,
+        )),
+        MfaConfig::new(),
+    ));
+    let service = router(&state);
+    api.accepts(&service, access).await?;
+    api.accepts(&service, access).await?;
+    let (status, _) = post(
+        &service,
+        "/introspect",
+        &[("token", access)],
+        Some(&api.basic),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    Ok(())
+}
+
 #[tokio::test]
 async fn introspection_describes_only_access_tokens_of_the_callers_application() -> Result<()> {
     let t = TokenFixture::new().await?;
