@@ -150,11 +150,12 @@ CREATE TABLE IF NOT EXISTS platform_operator_audit_log (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
     actor_id UUID NOT NULL,
     target_id UUID NOT NULL,
-    action TEXT NOT NULL CHECK (action IN ('bootstrap','request_enable','enable','disable')),
+    -- elevate: an operator opened the infrastructure pages for one session with an OpenBao token.
+    action TEXT NOT NULL CHECK (action IN ('bootstrap','request_enable','enable','disable','elevate')),
     reason TEXT NOT NULL CHECK (reason IN ('administrative','incident_recovery','suspected_compromise')),
     requested_by UUID,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
-    CHECK ((action='bootstrap')=(actor_id=target_id)),
+    CHECK ((action IN ('bootstrap','elevate'))=(actor_id=target_id)),
     CHECK ((action='enable')=(requested_by IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS platform_operator_audit_target_idx ON platform_operator_audit_log(target_id,created_at);
@@ -2176,6 +2177,52 @@ BEGIN
 END;
 $$;
 
+-- Append-only history of signing everybody out. No actor means that it was done in the database.
+CREATE TABLE IF NOT EXISTS sign_out_events (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    actor_id UUID,
+    accounts BIGINT NOT NULL,
+    sessions BIGINT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+-- For an emergency: ends every session, every sign-in that has begun and everything applications
+-- may do for anybody. Accounts, passwords, factors and connected applications stay.
+-- A new authorization revision ends the tokens of an account, moves the time before which a
+-- sign-in must not have proved itself, and queues the messages to applications. Accounts are
+-- locked in the order of their IDs, like everywhere else. An account that is not active has no
+-- authority, and becoming active gives it a new revision.
+CREATE OR REPLACE FUNCTION sign_everybody_out(
+    actor UUID, OUT accounts BIGINT, OUT sessions BIGINT, OUT cancelled_mails BIGINT)
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    PERFORM 1 FROM users WHERE status = 'active' ORDER BY id FOR NO KEY UPDATE;
+    UPDATE users SET authorization_revision = uuidv4() WHERE status = 'active';
+    GET DIAGNOSTICS accounts = ROW_COUNT;
+
+    -- From here in the order of cleanup_expired_tokens(), so that the two cannot block each other.
+    WITH ended AS (
+        DELETE FROM user_sessions RETURNING user_id, expires_at > clock_timestamp() AS live
+    ), noted AS (
+        INSERT INTO sign_in_activity (kind, outcome, method, user_id)
+        SELECT DISTINCT 'session_ended', 'success', 'operator', user_id FROM ended WHERE live
+    )
+    SELECT count(*) FILTER (WHERE live) INTO sessions FROM ended;
+    DELETE FROM user_mfa_bootstrap_sessions;
+    DELETE FROM user_mfa_challenge_sessions;
+    UPDATE password_reset_tokens SET consumed_at = clock_timestamp() WHERE consumed_at IS NULL;
+    UPDATE email_outbox SET status = 'failed', outcome = 'cancelled'
+    WHERE purpose = 'password_reset' AND status = 'pending';
+    GET DIAGNOSTICS cancelled_mails = ROW_COUNT;
+    DELETE FROM totp_credentials WHERE confirmed_at IS NULL;
+
+    INSERT INTO sign_out_events (actor_id, accounts, sessions)
+    VALUES (actor, sign_everybody_out.accounts, sign_everybody_out.sessions);
+END;
+$$;
+
 -- Runtime privilege policy. Reapplication removes every other table and column grant.
 -- Only actual service operations are granted; new tables/sequences require an explicit migration.
 -- Deleting an account takes its OAuth records along. Applications are soft-delete only.
@@ -2222,7 +2269,7 @@ BEGIN
             applications,application_users,oauth_clients,oauth_grants,
             oauth_client_secrets,oauth_token_issuances,oauth_access_revocations,oauth_refresh_families,oauth_refresh_tokens,
             opaque_exchanges,webauthn_exchanges,admin_attempts,totp_audit_log,
-            security_key_audit_log,passkey_audit_log,user_image_switch_events,human_check_events,
+            security_key_audit_log,passkey_audit_log,user_image_switch_events,human_check_events,sign_out_events,
             avatar_moderation_events,username_withdrawal_events,sign_in_activity,
             network_blocks,network_limit_requests,network_limits,network_bans,network_limit_events,
             user_public_keys,public_key_audit_log,
@@ -2266,6 +2313,8 @@ BEGIN
             record_sign_in_event(TEXT,TEXT,UUID[],UUID,INET,TEXT) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION purge_sign_in_activity(INTEGER,INTEGER),
             record_sign_in_event(TEXT,TEXT,UUID[],UUID,INET,TEXT) TO permesi_runtime;
+        REVOKE ALL ON FUNCTION sign_everybody_out(UUID) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION sign_everybody_out(UUID) TO permesi_runtime;
         REVOKE ALL ON FUNCTION cleanup_expired_tokens() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION cleanup_expired_tokens() TO permesi_runtime;
         REVOKE ALL ON FUNCTION application_access_allowed(UUID,UUID) FROM PUBLIC;

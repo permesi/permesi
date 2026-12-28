@@ -2185,6 +2185,36 @@ async fn sign_out_everywhere_stops_a_sign_in_that_already_proved_itself() -> Res
     Ok(())
 }
 
+/// The same when an operator signs everybody out: neither a proof already taken nor a sign-in that
+/// only began may finish.
+#[tokio::test]
+async fn signing_everybody_out_stops_every_sign_in_under_way() -> Result<()> {
+    let f = Fixture::new(Duration::from_secs(300), 100)
+        .await?
+        .context("this regression requires PostgreSQL")?;
+    let proven = f.proof(None).await?;
+    let state = auth_state()
+        .opaque()
+        .take_login_state(&f.db.pool, proven.id, ExchangePurpose::Login, 1000)
+        .await?
+        .context("real sealed proof")?;
+    let identity = state.identity.context("bound identity")?;
+    let begun = f.proof(None).await?;
+    sqlx::query("SELECT accounts FROM sign_everybody_out(NULL)")
+        .execute(&f.db.pool)
+        .await?;
+    let late = lock_identity(&f.db.pool, &identity, state.created_at, 1000).await?;
+    assert!(late.is_none());
+    let finish = |payload| post(&f.b, "/v1/auth/opaque/login/finish", payload, &f.zero, None);
+    let refused = finish(begun.payload()).await?;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert!(!refused.headers().contains_key(SET_COOKIE));
+    let fresh = f.proof(None).await?;
+    let accepted = finish(fresh.payload()).await?;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+    Ok(())
+}
+
 /// A consumed proof and a still-pending proof both remain unusable after status recovery.
 #[tokio::test]
 async fn opaque_login_containment_cutoff_rejects_consumed_and_pending_old_proofs() -> Result<()> {

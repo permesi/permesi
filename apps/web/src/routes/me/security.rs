@@ -8,6 +8,7 @@
 //! browser state never grants permission. Password rotation clears the old session.
 
 mod authenticator;
+mod everybody;
 mod passkeys;
 mod password;
 mod providers;
@@ -16,8 +17,8 @@ mod security_keys;
 mod sessions;
 
 use self::{
-    authenticator::AuthenticatorSection, passkeys::PasskeysSection, password::PasswordSection,
-    providers::ProvidersSection, recovery::RecoveryCodesSection,
+    authenticator::AuthenticatorSection, everybody::SignEverybodyOut, passkeys::PasskeysSection,
+    password::PasswordSection, providers::ProvidersSection, recovery::RecoveryCodesSection,
     security_keys::SecurityKeysSection, sessions::SessionsSection,
 };
 use crate::{
@@ -110,6 +111,8 @@ pub fn MeSecurityPage() -> impl IntoView {
                                 <SessionsSection />
 
                                 <MyActivitySection />
+
+                                <SignEverybodyOut />
                             </div>
                         }.into_any()
                     }

@@ -9226,6 +9226,55 @@
         ]
       }
     },
+    "/v1/sessions": {
+      "delete": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Signs everybody out of this instance and of what applications may do, also the caller.\nRequires an enabled platform operator with a password or passkey proof of the last two minutes.",
+        "operationId": "sign_everybody_out",
+        "responses": {
+          "204": {
+            "description": "Everybody is signed out. The session cookie is cleared."
+          },
+          "401": {
+            "description": "Full session with a proof of the last two minutes required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enabled platform operator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable. Nothing changed unless only the answer was lost.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/users": {
       "get": {
         "tags": [

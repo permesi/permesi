@@ -4,6 +4,7 @@
 //! deleting user records, as well as managing global user roles.
 
 pub(crate) mod deletion;
+pub(crate) mod everybody;
 pub mod lifecycle;
 pub mod operator;
 

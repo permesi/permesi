@@ -95,6 +95,13 @@ the actor, target, operation, fixed reason, approver/requester binding and datab
 time. The initial bootstrap is audited in the same table. The runtime role can
 insert audit rows but cannot update or delete them.
 
+Every elevation is recorded there too, as `elevate`. The elevation itself disappears with its
+session and the log of attempts after a day; this record stays.
+
+Any enabled operator can [sign everybody out](ending-access.md#sign-everybody-out) in an emergency.
+It needs a password or passkey proof of the last two minutes instead of ten, because a stolen
+operator session could otherwise interrupt everybody.
+
 An account suspension still does not silently change its operator designation.
 Incident responders should disable a compromised operator separately before account
 reactivation. Suspension clears any pending designation request involving the

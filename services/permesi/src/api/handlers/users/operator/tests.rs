@@ -20,22 +20,22 @@ struct TestState {
     auth: Arc<AuthState>,
 }
 
-struct Fixture {
+pub(in super::super) struct Fixture {
     _postgres: PostgresContainer,
-    db: PgPool,
+    pub(in super::super) db: PgPool,
     runtime_pool: PgPool,
-    router: Router,
-    first: Uuid,
-    second: Uuid,
-    third: Uuid,
-    first_cookie: String,
-    second_cookie: String,
+    pub(in super::super) router: Router,
+    pub(in super::super) first: Uuid,
+    pub(in super::super) second: Uuid,
+    pub(in super::super) third: Uuid,
+    pub(in super::super) first_cookie: String,
+    pub(in super::super) second_cookie: String,
     third_cookie: String,
 }
 
 impl Fixture {
     /// Boots a real runtime role so table privileges participate in each route test.
-    async fn new() -> Result<Self> {
+    pub(in super::super) async fn new() -> Result<Self> {
         use crate::api::handlers::auth::{AuthConfig, OpaqueState, RateLimiter, mfa::MfaConfig};
         runtime::ensure_container_runtime()?;
         let postgres = PostgresContainer::start("bridge").await?;
@@ -99,7 +99,12 @@ impl Fixture {
     }
 
     /// Calls the real route using an exact hashed session cookie.
-    async fn call(&self, actor_cookie: &str, target: Uuid, action: &str) -> Result<StatusCode> {
+    pub(in super::super) async fn call(
+        &self,
+        actor_cookie: &str,
+        target: Uuid,
+        action: &str,
+    ) -> Result<StatusCode> {
         Self::call_on(self.router.clone(), actor_cookie, target, action).await
     }
 
@@ -155,6 +160,10 @@ fn operator_router(pool: PgPool, auth: Arc<AuthState>) -> Router {
         )
         .route("/v1/users/{id}/operator/enable", post(enable))
         .route("/v1/users/{id}/operator/disable", post(disable))
+        .route(
+            "/v1/sessions",
+            axum::routing::delete(super::super::everybody::sign_everybody_out),
+        )
         .with_state(TestState { pool, auth })
 }
 
@@ -230,14 +239,14 @@ async fn operator_disabled_proposer_cannot_authorize_pending_request() -> Result
 }
 
 /// Creates a verified active account or a pending one for rejection tests.
-async fn account(db: &PgPool, verified: bool) -> Result<Uuid> {
+pub(in super::super) async fn account(db: &PgPool, verified: bool) -> Result<Uuid> {
     Ok(sqlx::query_scalar("INSERT INTO users(email,opaque_registration_record,status,email_verified_at) VALUES($1,$2,CASE WHEN $3 THEN 'active'::user_status ELSE 'pending_verification'::user_status END,CASE WHEN $3 THEN clock_timestamp() ELSE NULL END) RETURNING id")
         .bind(format!("{}@example.test",Uuid::new_v4())).bind(vec![1_u8]).bind(verified)
         .fetch_one(db).await?)
 }
 
 /// Seeds a current full session accepted by the normal authentication path.
-async fn session(db: &PgPool, user: Uuid, cookie: &str) -> Result<()> {
+pub(in super::super) async fn session(db: &PgPool, user: Uuid, cookie: &str) -> Result<()> {
     sqlx::query("INSERT INTO user_sessions(user_id,session_hash,expires_at,auth_time) VALUES($1,$2,clock_timestamp()+INTERVAL '1 hour',clock_timestamp())")
         .bind(user).bind(Sha256::digest(cookie.as_bytes()).to_vec()).execute(db).await?;
     Ok(())

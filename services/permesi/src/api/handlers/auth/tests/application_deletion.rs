@@ -436,5 +436,14 @@ async fn application_deletion_browser_real_opaque_and_postgres() -> Result<()> {
         "Browser completion marker missing"
     );
     assert!(f.deleted().await?, "The confirmed application must be gone");
+    let ended: (Option<Uuid>, i64) =
+        sqlx::query_as("SELECT actor_id,(SELECT count(*) FROM user_sessions) FROM sign_out_events")
+            .fetch_one(&f.db.pool)
+            .await?;
+    assert_eq!(
+        ended,
+        (Some(f.user), 0),
+        "Everybody must be signed out once"
+    );
     Ok(())
 }

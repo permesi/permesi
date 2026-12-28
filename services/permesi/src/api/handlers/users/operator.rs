@@ -467,4 +467,4 @@ fn unavailable(_: sqlx::Error) -> StatusCode {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

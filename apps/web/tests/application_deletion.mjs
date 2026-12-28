@@ -98,6 +98,18 @@ try {
  // Only this fresh explicit confirmation deletes, and it leads back to the list.
  await evaluate("document.querySelector('#delete-application-confirmation').focus()");await press(false);
  await wait("location.pathname==='/console/applications'");assert(!(await fixture('status')).active);
+ // Signing everybody out, without an OpenBao token: the phrase and the operator's own password, checked by the real server.
+ const everybody="document.querySelector('#sign-everybody-out')",everybodySubmit=`${everybody}.querySelector('button[type=submit]')`;
+ await call('Page.navigate',{url:origin+'/account/security'});await click('Sign everybody out');await wait(`${everybody}.open`);
+ assert(await evaluate(`${everybodySubmit}.disabled`));
+ await fill('everybody-password',password);assert(await evaluate(`${everybodySubmit}.disabled`),'The phrase is required');
+ await fill('everybody-phrase','sign everybody out');await fill('everybody-password','wrong-password');await click('Sign out all people');
+ await wait("document.querySelector('#everybody-error').innerText.includes('Unable to verify password')");
+ assert(await evaluate(`${everybody}.open&&document.querySelector('#everybody-password').value===''`));
+ assert(await evaluate('document.documentElement.scrollWidth<=390'));
+ if(process.env.PERMESI_WEB_TEST_SHOT)fs.writeFileSync(process.env.PERMESI_WEB_TEST_SHOT,Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));
+ await fill('everybody-password',password);await click('Sign out all people');
+ await wait("location.pathname==='/login'");
  assert.deepEqual(exceptions,[]);
- console.log('Real OPAQUE/PostgreSQL deletion browser passed: wrong password, throttle/network failures, secret clearing, busy Escape, dark/mobile/focus, held Enter, abandoned proof, operator loss, explicit final deletion.');
+ console.log('Real OPAQUE/PostgreSQL deletion browser passed: wrong password, throttle/network failures, secret clearing, busy Escape, dark/mobile/focus, held Enter, abandoned proof, operator loss, explicit final deletion, signing everybody out.');
 } finally {socket?.close();browser.kill('SIGTERM');await delay(500);fs.rmSync(workspace.directory,{recursive:true,force:true});await new Promise(resolve=>server.close(resolve));}

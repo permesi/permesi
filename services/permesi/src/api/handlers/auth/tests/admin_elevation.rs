@@ -822,6 +822,17 @@ async fn renewed_step_up_replaces_a_grant_from_an_earlier_revision() -> Result<(
         "the grant records when it was renewed"
     );
     assert_eq!(grants(pool).await?, 1);
+    // The grant ends with the session; the record of both step-ups stays.
+    sqlx::query("DELETE FROM user_sessions")
+        .execute(pool)
+        .await?;
+    let recorded: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM platform_operator_audit_log WHERE action='elevate' AND actor_id=$1",
+    )
+    .bind(operator_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!((grants(pool).await?, recorded), (0, 2));
     Ok(())
 }
 

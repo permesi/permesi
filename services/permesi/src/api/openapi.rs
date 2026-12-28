@@ -230,6 +230,7 @@ fn user_lifecycle_routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(users::lifecycle::suspend))
         .routes(routes!(users::lifecycle::reactivate))
+        .routes(routes!(users::everybody::sign_everybody_out))
         .routes(routes!(users::operator::get_operator))
         .routes(routes!(users::operator::request_enable))
         .routes(routes!(users::operator::enable))

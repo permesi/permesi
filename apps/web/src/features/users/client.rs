@@ -21,6 +21,11 @@ pub async fn list_users(after: Option<&str>) -> Result<UserPage, AppError> {
     get_json_with_credentials(&path).await
 }
 
+/// Ends every session of everybody and what applications may do. Needs a proof of two minutes.
+pub async fn sign_everybody_out() -> Result<(), AppError> {
+    crate::app_lib::delete_json_with_headers_with_credentials("/v1/sessions", &[]).await
+}
+
 /// Reads designation state through the operator-only API.
 pub async fn get_operator(id: &str) -> Result<OperatorStatus, AppError> {
     get_json_with_credentials(&format!("/v1/users/{id}/operator")).await

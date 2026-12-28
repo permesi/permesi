@@ -95,7 +95,8 @@ pub(super) fn openbao_deadline(anchor: Timestamp, openbao_ttl_seconds: i64) -> O
 /// `connection`, and must already have validated the OpenBao token. The row expires at
 /// the earliest of `ttl_seconds` from now, `deadline` (see [`openbao_deadline`]) and the
 /// session's own expiry, and binds the designation revision read here. A repeated
-/// elevation replaces the row. A lifetime that is not positive reaches no statement.
+/// elevation replaces the row. Every grant is also recorded for good in the same statement,
+/// because the row disappears with the session. A lifetime that is not positive reaches no statement.
 ///
 /// # Errors
 /// Returns an error if the statement fails; the caller's transaction must then roll back.
@@ -124,16 +125,23 @@ pub(super) async fn grant(
               ON s.user_id = $1 AND s.session_hash = $2 AND s.expires_at > clock.now
             JOIN users u ON u.id = s.user_id AND u.status = 'active'
             JOIN platform_operators po ON po.user_id = s.user_id AND po.enabled
+        ),
+        granted AS (
+            INSERT INTO platform_operator_elevations (session_id, operator_revision, created_at, expires_at)
+            SELECT id, token_revision, now, expires_at
+            FROM candidate
+            WHERE expires_at > now
+            ON CONFLICT (session_id) DO UPDATE
+                SET operator_revision = EXCLUDED.operator_revision,
+                    created_at = EXCLUDED.created_at,
+                    expires_at = EXCLUDED.expires_at
+            RETURNING expires_at
+        ),
+        recorded AS (
+            INSERT INTO platform_operator_audit_log (actor_id, target_id, action, reason)
+            SELECT $1, $1, 'elevate', 'administrative' FROM granted
         )
-        INSERT INTO platform_operator_elevations (session_id, operator_revision, created_at, expires_at)
-        SELECT id, token_revision, now, expires_at
-        FROM candidate
-        WHERE expires_at > now
-        ON CONFLICT (session_id) DO UPDATE
-            SET operator_revision = EXCLUDED.operator_revision,
-                created_at = EXCLUDED.created_at,
-                expires_at = EXCLUDED.expires_at
-        RETURNING expires_at
+        SELECT expires_at FROM granted
     ";
     let span = tracing::info_span!(
         "db.query",

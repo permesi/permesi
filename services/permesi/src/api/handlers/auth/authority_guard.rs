@@ -82,6 +82,47 @@ impl AuthorityGuard {
         Ok(guard)
     }
 
+    /// Locks every active account in UUID order, then the exact full session of `user`. No sign-in
+    /// or other change to an account can finish before the transaction ends. The locks grant
+    /// nothing: callers check the right and the recent proof afterwards, and beforehand too, so
+    /// that nobody else can make everybody wait.
+    pub(crate) async fn acquire_for_everybody(
+        pool: &PgPool,
+        headers: &HeaderMap,
+        user: Uuid,
+    ) -> Result<Self, StatusCode> {
+        let hash = allowed_session(headers, Policy::Full)?.1;
+        let mut transaction = service_utils::database::begin(pool)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        // It waits for one other change at a time, but may take minutes for very many accounts.
+        sqlx::query(
+            "SELECT set_config('lock_timeout','10s',true),set_config('statement_timeout','5min',true)",
+        )
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let active: bool = sqlx::query_scalar(
+            "WITH locked AS MATERIALIZED
+                 (SELECT id FROM users WHERE status='active' ORDER BY id FOR NO KEY UPDATE)
+             SELECT count(*) FILTER (WHERE id=$1)=1 FROM locked",
+        )
+        .bind(user)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if !active {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        lock_session(&mut transaction, user, &hash, SessionKind::Full).await?;
+        Ok(Self {
+            transaction,
+            user,
+            hash,
+            kind: SessionKind::Full,
+        })
+    }
+
     /// Uses one identity-first ordering for ordinary and cross-account lifecycle mutations.
     async fn acquire_with_target(
         pool: &PgPool,
@@ -91,17 +132,7 @@ impl AuthorityGuard {
         timeout_ms: i64,
         target: Option<Uuid>,
     ) -> Result<Self, StatusCode> {
-        let token = extract_session_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
-        let kind = SessionKind::from_token(&token);
-        let allowed = match policy {
-            Policy::Full => kind == SessionKind::Full,
-            Policy::Enrollment => matches!(kind, SessionKind::Full | SessionKind::MfaBootstrap),
-            Policy::Challenge => kind == SessionKind::MfaChallenge,
-        };
-        if !allowed {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-        let hash = hash_session_token(&token);
+        let (kind, hash) = allowed_session(headers, policy)?;
         let mut transaction = super::operations::begin(pool, timeout_ms)
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -130,26 +161,7 @@ impl AuthorityGuard {
         if !active {
             return Err(StatusCode::UNAUTHORIZED);
         }
-        let query = match kind {
-            SessionKind::Full => {
-                "SELECT expires_at>clock_timestamp() FROM user_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE"
-            }
-            SessionKind::MfaBootstrap => {
-                "SELECT expires_at>clock_timestamp() FROM user_mfa_bootstrap_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE"
-            }
-            SessionKind::MfaChallenge => {
-                "SELECT expires_at>clock_timestamp() AND failed_attempts<max_attempts FROM user_mfa_challenge_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE"
-            }
-        };
-        let valid: Option<bool> = sqlx::query_scalar(query)
-            .bind(user)
-            .bind(&hash)
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        if valid != Some(true) {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
+        lock_session(&mut transaction, user, &hash, kind).await?;
         if kind == SessionKind::MfaBootstrap {
             // Another enrollment may already have enabled MFA after this limited cookie was issued.
             let unenrolled: bool = sqlx::query_scalar(
@@ -304,6 +316,55 @@ impl AuthorityGuard {
     pub(crate) async fn commit(self) -> Result<(), sqlx::Error> {
         self.transaction.commit().await
     }
+}
+
+/// Kind and hash of the presented session token, if the route's policy admits that kind.
+fn allowed_session(
+    headers: &HeaderMap,
+    policy: Policy,
+) -> Result<(SessionKind, Vec<u8>), StatusCode> {
+    let token = extract_session_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    let kind = SessionKind::from_token(&token);
+    let allowed = match policy {
+        Policy::Full => kind == SessionKind::Full,
+        Policy::Enrollment => matches!(kind, SessionKind::Full | SessionKind::MfaBootstrap),
+        Policy::Challenge => kind == SessionKind::MfaChallenge,
+    };
+    if !allowed {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok((kind, hash_session_token(&token)))
+}
+
+/// Locks the exact session of `user` and refuses one that is missing, expired or used up. The
+/// caller holds the lock of the account.
+async fn lock_session(
+    connection: &mut PgConnection,
+    user: Uuid,
+    hash: &[u8],
+    kind: SessionKind,
+) -> Result<(), StatusCode> {
+    let query = match kind {
+        SessionKind::Full => {
+            "SELECT expires_at>clock_timestamp() FROM user_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE"
+        }
+        SessionKind::MfaBootstrap => {
+            "SELECT expires_at>clock_timestamp() FROM user_mfa_bootstrap_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE"
+        }
+        SessionKind::MfaChallenge => {
+            "SELECT expires_at>clock_timestamp() AND failed_attempts<max_attempts FROM user_mfa_challenge_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE"
+        }
+    };
+    let valid: Option<bool> = sqlx::query_scalar(query)
+        .bind(user)
+        .bind(hash)
+        .fetch_optional(connection)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if valid != Some(true) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(())
 }
 
 impl AuthorityGuard {

@@ -107,9 +107,60 @@ seconds by default. They have a budget of their own and never use up the one of 
 secret is checked with the slow password hash once per server process and recognized afterwards; its record
 is still read each time, so a revoked secret is refused at once.
 
+## Sign everybody out
+
+For an emergency: sessions or tokens leaked, for example with a log or a backup, and nobody knows whose. For one
+person use [suspension](account-containment.md), for one application pause it.
+
+1. Close the hole first. Otherwise the new sessions leak too.
+2. An operator opens **Security** in their own account, chooses **Sign everybody out** at the end, and types the phrase and their own password
+   (`DELETE /v1/sessions`, with a password or passkey proof of the last two minutes).
+3. If no operator can sign in, run this as the schema owner in the Permesi database instead:
+
+   ```sql
+   SELECT * FROM sign_everybody_out(NULL);
+   ```
+
+It ends every session, every sign-in that is under way, open password resets, and everything applications may do
+for anybody, all in one transaction. Applications with a sign-out address are told. Accounts, passwords, second
+factors and connected applications stay, so whoever knows a password can sign in again. The operator is signed out
+too. An application that checks only signatures accepts tokens until they expire. The client secrets of
+applications stay as well; replace them if they leaked.
+
+A request that was accepted just before may still finish, for example saving a display name or a picture. It gives no
+new access: everything that does checks the session again.
+
+While it runs, nobody can sign in: about four seconds for 100,000 accounts on a developer machine. Expect many
+sign-ins at the same moment afterwards. `sign_out_events` keeps who did it, when, and how many accounts and
+sessions it ended; without an operator it was done in the database. Every person who had a session finds the end of it in their
+sign-in activity.
+
 ## If the signing key leaks
 
 Then somebody can sign tokens that Permesi never issued. `/introspect` and `/userinfo` refuse them, because
 every real token has a record. An application that checks only signatures accepts them for as long as it
-trusts the key. Rotate the key and withdraw the old version as described in the
-[OAuth foundation](oauth-foundation.md), and expect applications to keep published keys for a while.
+trusts the key, and applications keep published keys for a while.
+
+The key never leaves OpenBao. Somebody else can sign if OpenBao or an unprotected copy of its data was exposed, or
+if they hold an OpenBao login of Permesi, which may ask for signatures. Close that first and revoke such logins.
+Then, with an operator token of OpenBao. If you changed the mount or `PERMESI_OIDC_SIGNING_KEY`, use your names:
+
+1. Make a new version and note its number, `latest_version`:
+
+   ```sh
+   bao write -f transit/permesi/keys/oidc-signing/rotate
+   bao read -field=latest_version transit/permesi/keys/oidc-signing
+   ```
+
+2. Withdraw all older versions at once. Do not wait for old tokens to expire, as a normal rotation does:
+
+   ```sh
+   bao write transit/permesi/keys/oidc-signing/config min_decryption_version=N min_encryption_version=N
+   ```
+
+   For as long as `PERMESI_OIDC_JWKS_CACHE_TTL_SECONDS`, 30 seconds by default, applications get no new tokens.
+   Permesi signs with a new version only after every server has published it.
+3. Check that `/.well-known/jwks.json` lists one key.
+4. [Sign everybody out](#sign-everybody-out), and ask the people who run applications to load the published keys again.
+
+A later `tofu apply` leaves the withdrawn versions withdrawn.

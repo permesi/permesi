@@ -405,3 +405,35 @@ async fn sign_out_everywhere_ends_sessions_and_tokens_but_keeps_the_connections(
     );
     Ok(())
 }
+
+/// Every token of everybody ends, on every server, and the application is told once.
+#[tokio::test]
+async fn signing_everybody_out_ends_real_tokens_and_tells_applications() -> Result<()> {
+    let t = TokenFixture::new().await?;
+    register(&t, "https://app.example/out").await?;
+    let issued = refresh::issue(&t).await?;
+    let access = issued["access_token"].as_str().context("access")?;
+    let refresh_token = issued["refresh_token"].as_str().context("refresh")?;
+    let replica = refresh::replica(&t).await?;
+    let access_status = introspection::userinfo_status(&replica, access).await?;
+    assert_eq!(access_status, StatusCode::OK);
+    let runtime = runtime_state(&t.f).await?;
+    sqlx::query("SELECT accounts FROM sign_everybody_out($1)")
+        .bind(t.f.user)
+        .execute(&runtime.pool)
+        .await?;
+    let access_status = introspection::userinfo_status(&replica, access).await?;
+    assert_eq!(access_status, StatusCode::UNAUTHORIZED);
+    let (status, _) = refresh::refresh(&replica, t.f.client, refresh_token, None).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        send(&t, "DELETE", "/v1/me/sessions").await?,
+        StatusCode::UNAUTHORIZED
+    );
+    let connected: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM oauth_grants WHERE revoked_at IS NULL")
+            .fetch_one(&t.f.pool)
+            .await?;
+    assert_eq!((connected, queued(&t).await?), (1, 1));
+    Ok(())
+}

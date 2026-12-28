@@ -54,6 +54,7 @@ export async function checkSecuritySettings({goto,wait,click,fill,evaluate,call,
   '/v1/me/mfa/totp','/v1/me/mfa/recovery-codes',
  ].includes(value.path)),'Rejected password proof must not reach a protected mutation');
  assert(await evaluate("document.body.innerText.includes('Fixture passkey') && document.body.innerText.includes('Fixture hardware key')"));
+ assert(!await evaluate("document.body.innerText.toLowerCase().includes('sign everybody out')"),'Only operators can sign everybody out');
 
  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
  await evaluate("document.documentElement.classList.add('dark')");

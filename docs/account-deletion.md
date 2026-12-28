@@ -39,8 +39,8 @@ leads to nobody. Applications know the same ID as `sub`, so a person who signs u
 | Changes to roles, profile fields and published keys, suspensions | Answering questions about an incident | 1 year after the event |
 | Removed pictures and withdrawn usernames, the latter with the name | Answering a complaint | 1 year after the event |
 | Blocked pictures, as a hash of the file | They stay blocked, whoever uploaded them first | Until unblocked |
-| Who became or stopped being a platform operator | Decides who may approve the next one | As long as the instance |
-| What the person did as an operator: network limits and bans, switches, applications | History of the instance | As long as that history |
+| Who became or stopped being a platform operator, or opened the infrastructure pages | Decides who may approve the next one | As long as the instance |
+| What the person did as an operator: network limits and bans, switches, applications, signing everybody out | History of the instance | As long as that history |
 | Messages to applications that the access ended, with the account ID | Applications end their own sessions | Until delivered, 1 day at most |
 | The public username, without the account | Nobody can pose as the previous owner | 90 days |
 
