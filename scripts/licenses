@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Write THIRD_PARTY_LICENSES.txt from the locked dependencies, or check it with --check.
+# It reads only the crates that Cargo already downloaded, so the result depends on Cargo.lock alone.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=0.9.3
+file=THIRD_PARTY_LICENSES.txt
+
+if [[ "$(cargo about --version 2>/dev/null)" != "cargo-about ${version}" ]]; then
+  echo "Install the license collector first: cargo install --locked cargo-about --version ${version}" >&2
+  exit 1
+fi
+cargo fetch --locked --quiet
+new="$(mktemp)"
+trap 'rm -f "$new"' EXIT
+cargo about generate --locked --offline --fail --workspace --all-features about.hbs -o "$new"
+
+if [[ "${1:-}" == --check ]]; then
+  if ! diff -q "$file" "$new" >/dev/null; then
+    diff "$file" "$new" | head -40 >&2 || true
+    echo "${file} does not match the dependencies. Run 'just licenses' and commit it." >&2
+    exit 1
+  fi
+else
+  # Not mv: the temporary file is private to its owner.
+  cat "$new" > "$file"
+fi

@@ -101,6 +101,14 @@ build-genesis: rust-check
 update:
   cargo update
 
+[doc("Rewrite THIRD_PARTY_LICENSES.txt after a change of the dependencies")]
+licenses:
+  ./scripts/licenses
+
+[doc("Look for known vulnerabilities in container images: archives or references")]
+scan-images *images:
+  ./scripts/scan-images {{images}}
+
 clean:
   cargo clean --target-dir "{{root}}/target"
 

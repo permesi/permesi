@@ -14,6 +14,7 @@ WORKDIR /app
 COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 # Artifact downloads drop file modes, so set the executable bit explicitly.
 COPY --chmod=0555 dist-bin/genesis /app/genesis
+COPY LICENSE THIRD_PARTY_LICENSES.txt /licenses/
 USER 65532:65532
 
 EXPOSE 8080

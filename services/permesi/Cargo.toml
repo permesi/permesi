@@ -27,6 +27,7 @@ maintainer-scripts = "../../contrib/debian/permesi"
 assets = [
     ["target/release/permesi", "usr/bin/", "755"],
     ["README.md", "usr/share/doc/permesi/README.md", "644"],
+    ["../../THIRD_PARTY_LICENSES.txt", "usr/share/doc/permesi/THIRD_PARTY_LICENSES.txt", "644"],
     ["../../contrib/systemd/permesi.service", "lib/systemd/system/permesi.service", "644"],
     ["../../contrib/systemd/permesi.env.example", "usr/share/doc/permesi/permesi.env.example", "644"],
 ]
@@ -43,6 +44,8 @@ post_uninstall_script = "../../contrib/rpm/permesi/postun.sh"
 assets = [
     { source = "../../target/release/permesi", dest = "/usr/bin/permesi", mode = "755" },
     { source = "README.md", dest = "/usr/share/doc/permesi/README.md", mode = "644", doc = true },
+    { source = "../../LICENSE", dest = "/usr/share/doc/permesi/LICENSE", mode = "644", doc = true },
+    { source = "../../THIRD_PARTY_LICENSES.txt", dest = "/usr/share/doc/permesi/THIRD_PARTY_LICENSES.txt", mode = "644", doc = true },
     { source = "../../contrib/systemd/permesi.service", dest = "/usr/lib/systemd/system/permesi.service", mode = "644" },
     { source = "../../contrib/systemd/permesi.env.example", dest = "/usr/share/doc/permesi/permesi.env.example", mode = "644", doc = true },
 ]

@@ -143,7 +143,8 @@ tested, and the workflow changes nothing in the repository:
    short entry for the version and OpenAPI update. Push the bump commit to
    `sandbox` and wait for CI on that exact commit.
 2. Verify that `cargo audit --deny unsound --deny yanked` and
-   `cargo deny --locked check bans licenses sources` pass.
+   `cargo deny --locked check bans licenses sources` pass. After a change of `Cargo.lock`
+   run `just licenses` and commit `THIRD_PARTY_LICENSES.txt` with it.
 3. Merge `sandbox` into `develop` as a fast-forward and push. `CI OK` is a check
    on the commit, so the CI run that passed on `sandbox` already counts for the
    release guard once `develop` points at the same commit.

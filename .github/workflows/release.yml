@@ -184,6 +184,7 @@ jobs:
             dirname="${binary_name}-${VERSION}-${TARGET}"
             mkdir "$dirname"
             mv "target/${TARGET}/release/$binary_name" "$dirname"
+            cp LICENSE THIRD_PARTY_LICENSES.txt "$dirname"
             tar -czf "dist/$dirname.tar.gz" "$dirname"
           done
 
