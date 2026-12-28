@@ -12,8 +12,11 @@ environments are gone.
 There is **no upgrade from 0.6**. Accounts, organizations and OAuth clients are not taken over: everybody signs
 up again, and every application gets a new client ID.
 
-1. Stop Permesi and take a backup. It is the only way back to 0.6.
-2. Replace the `permesi` database by an empty one. Apply the SQL to it **before the new version starts**, as in
+1. Stop Permesi and Genesis and take a backup. It is the only way back to 0.6. Then end the old database logins
+   with `bao lease revoke -prefix database/creds/permesi` and the same for `database/creds/genesis`.
+2. As the database administrator run `REVOKE pg_signal_backend FROM openbao_permesi, openbao_genesis;`. Version 0.6
+   gave them this right, and the SQL of 0.7.0 stops while they have it. Then replace the `permesi` database by an
+   empty one that belongs to `openbao_permesi`. Apply the SQL to it **before the new version starts**, as in
    [Database configuration](https://github.com/permesi/permesi/blob/0.7.0/SETUP.md#3-database-configuration-postgres-19).
    Genesis keeps its database, so the client ID of the web app stays valid.
 3. Apply the OpenTofu module of this release. It adds the key that protects the secrets of sign-in providers.
