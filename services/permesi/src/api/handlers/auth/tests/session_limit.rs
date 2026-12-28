@@ -6,7 +6,7 @@ use crate::api::handlers::auth::{
     AuthConfig, Client,
     activity::{Attempt, Method},
     hash_session_token,
-    storage::{FirstFactor, insert_login_session_on},
+    storage::{FirstFactor, insert_login_session_on, lookup_full_session},
 };
 use anyhow::{Context, Result};
 use sqlx::PgPool;
@@ -120,5 +120,27 @@ async fn a_sign_in_does_not_wait_for_a_session_in_use() -> Result<()> {
     request.commit().await?;
     sign_in(pool, owner).await?;
     assert!(!alive(pool, &busy).await?, "the next sign-in ends it");
+    Ok(())
+}
+
+/// When a session was last used is a convenience for its owner. Failing to write it down, as on a
+/// read-only or full database, must not sign anybody out.
+#[tokio::test]
+async fn a_session_stays_valid_when_its_use_cannot_be_recorded() -> Result<()> {
+    let db = TestDb::new().await?.context("requires PostgreSQL")?;
+    let pool = &db.pool;
+    let owner = insert_active_user(pool, "readonly@example.test").await?;
+    let token = sign_in(pool, owner).await?;
+    used(pool, &token, 60).await?;
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_use() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'disk full'; END $$;
+         CREATE TRIGGER refuse_use BEFORE UPDATE ON user_sessions
+             FOR EACH ROW EXECUTE FUNCTION refuse_use();",
+    )
+    .execute(pool)
+    .await?;
+    let session = lookup_full_session(pool, &hash_session_token(&token)).await?;
+    assert_eq!(session.map(|session| session.user_id), Some(owner));
     Ok(())
 }

@@ -61,6 +61,14 @@ impl OperationsConfig {
                 .transpose()
                 .context("invalid client AS number header")?,
         };
+        // Rechecked after clap: a range of every address trusts every caller.
+        ensure!(
+            config
+                .trusted_proxies
+                .iter()
+                .all(|range| range.prefix() > 0),
+            "--auth-trusted-proxy must not cover every address"
+        );
         ensure!(
             [
                 config.subject_limit,
@@ -415,6 +423,7 @@ mod tests {
             ["test", "--auth-pending-subject-limit", "0"],
             ["test", "--auth-pending-login-limit", "1000001"],
             ["test", "--auth-trusted-proxy", "attacker"],
+            ["test", "--auth-trusted-proxy", "0.0.0.0/0"],
         ] {
             assert!(
                 crate::cli::commands::with_operations_args(clap::Command::new("test"))
@@ -422,6 +431,18 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    /// The settings are checked again where they are used, without the parser of the option.
+    #[test]
+    fn admission_dispatch_refuses_a_proxy_range_of_every_address() -> Result<()> {
+        let command = crate::cli::commands::with_operations_args(clap::Command::new("test"))
+            .mut_arg("auth-trusted-proxy", |arg| {
+                arg.value_parser(clap::value_parser!(IpNetwork))
+            });
+        let matches = command.try_get_matches_from(["test", "--auth-trusted-proxy", "::/0"])?;
+        assert!(OperationsConfig::from_matches(&matches).is_err());
+        Ok(())
     }
 
     #[test]

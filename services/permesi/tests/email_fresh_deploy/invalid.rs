@@ -19,9 +19,9 @@ use tokio::time::{Duration, timeout};
 
 const FIXTURE_BUDGET: Duration = Duration::from_secs(150);
 const CASE_BUDGET: Duration = Duration::from_secs(300);
-// Startup checks the mail storage layout before it touches the policy, so a database with no mail
-// tables and one with an unsupported outbox are refused with the same diagnostic.
-const UNSUPPORTED_LAYOUT: &str = "unsupported email outbox layout: provision a fresh database";
+// Startup checks the whole schema before it touches the mail policy, so a database with no mail
+// tables and one with an unsupported outbox are refused with the message that names the remedy.
+const UNSUPPORTED_LAYOUT: &str = "the database schema is older than this version: stop Permesi and apply db/sql/upgrade_permesi.sql";
 const CANONICAL_OUTBOX: &str = "id uuid PRIMARY KEY, to_email citext NOT NULL, purpose text, user_id uuid, \
     user_revision uuid, verification_id uuid, reset_id uuid, deliver_by timestamptz, message_id text, \
     {payload}, key_id text, status email_outbox_status NOT NULL DEFAULT 'pending', attempts bigint NOT NULL DEFAULT 0, \

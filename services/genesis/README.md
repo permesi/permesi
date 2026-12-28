@@ -126,6 +126,8 @@ The examples below show only the connection. Every start also needs `GENESIS_ADM
 **1. TCP Mode (AppRole)**
 
 Use when connecting via HTTP/HTTPS. Requires `role-id` and `secret-id` (or wrapped token).
+An address with a login path of its own, such as `https://openbao:8200/v1/auth/genesis/login`, is used as
+written; one without gets `/v1/auth/approle/login`.
 
 ```sh
 cargo run -p genesis --bin genesis -- \

@@ -20,6 +20,7 @@ mod producer_job_linkage;
 mod providers;
 mod registration;
 mod session_limit;
+mod user_profile;
 mod webauthn_exchange;
 
 use super::{

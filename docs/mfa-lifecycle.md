@@ -32,7 +32,9 @@ replacement authority before returning `Set-Cookie`. Recovery consumes its code,
 MFA to required enrollment, revokes full/challenge/older bootstrap sessions and issues only a limited
 bootstrap session in the same transaction. Recovery likewise revokes refresh families
 and advances the user revision. Recovery batch regeneration and factor/passkey
-mutation also recheck current authority under lifecycle locks. Internal roles/scopes
+mutation also recheck current authority under lifecycle locks. Recovery codes belong to the account and not to
+one factor: with an authenticator app or a security key the owner can make them, and removing the app keeps
+them while a security key is left. Internal roles/scopes
 remain server-resolved and never become delegated OAuth scopes.
 Recovery batch regeneration and TOTP disabling recheck recent authentication from the
 locked session row. Full-session TOTP and hardware-key enrollment/deletion use the same

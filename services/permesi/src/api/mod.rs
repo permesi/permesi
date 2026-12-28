@@ -436,7 +436,7 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
     .await?;
     anyhow::ensure!(
         current,
-        "the database schema is older than this version: stop Permesi and apply db/sql/upgrade_permesi.sql"
+        "the database schema is older than this version: stop Permesi and apply db/sql/upgrade_permesi.sql, or db/sql/02_permesi.sql if the database is still empty"
     );
     let revision: Option<i32> = sqlx::query_scalar("SELECT max(revision) FROM schema_revisions")
         .fetch_one(pool)
