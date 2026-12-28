@@ -58,7 +58,7 @@ export async function checkProviderSignIn({goto, wait, click, evaluate, requests
   // The results the server can report, and one that somebody else wrote.
   for (const [error, message] of [
     ['cancelled', 'You cancelled.'],
-    ['not_connected', 'connect it under Security'],
+    ['not_connected', 'Next time you can use this button'],
     ['password_needed', 'to set it up'],
     ['unavailable', "This isn't available right now."],
     ['call-0900-1234', "That didn't work, or took too long."],

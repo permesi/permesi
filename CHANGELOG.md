@@ -15,6 +15,7 @@ only then start the new version. It refuses to start before that. Genesis needs 
   [Operator designation](docs/operator-designation.md#opening-the-admin-pages-with-a-passkey).
 - You get a mail when a passkey starts or stops opening the admin pages, and when a sign-in provider is connected to
   your account or disconnected. This takes one more connection to the mail relay per replica, three in all.
+- Signing in with a provider that is not connected to your account yet says so, and how to connect it.
 - Recovery codes belong to the account, not to the authenticator app: somebody who only has a security key can make
   them, sees how many are left, and keeps them after removing the app.
 - When the server cannot be reached, the web app says so, instead of showing "Page not found" or signing you out. A

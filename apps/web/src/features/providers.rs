@@ -81,7 +81,7 @@ impl Failure {
         match self {
             Self::Cancelled => "You cancelled. Nothing was changed.",
             Self::NotConnected => {
-                "This account can't be used to sign in here. Sign in with your passkey or password, then connect it under Security."
+                "This account isn't connected yet. Sign in with your passkey or password, then connect it under Security. Next time you can use this button."
             }
             Self::Taken => {
                 "It is already connected to another account here. Disconnect it there first."
