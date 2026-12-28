@@ -51,6 +51,25 @@ Permesi publishes container images and build artifacts for testing deployments.
 - **Frontend (Web Console)**:
   - Container image: `ghcr.io/permesi/web`
   - Static artifact: `permesi-web-dist-[version].tar.gz` from the [Latest Releases](https://github.com/permesi/permesi/releases).
+- **Packages for servers with systemd**: `.deb` and `.rpm` for both services, for x86_64 and ARM, from the same
+  releases page.
+
+Check a downloaded package before you install it. The RPM files carry no signature of their own, so `gh` is what
+proves where they come from:
+
+```sh
+gh attestation verify permesi-VERSION-1.x86_64.rpm --repo permesi/permesi \
+  --signer-workflow permesi/permesi/.github/workflows/release.yml
+
+sudo dnf install ./permesi-VERSION-1.x86_64.rpm    # Red Hat, Rocky, Alma, Fedora
+sudo apt install ./permesi_VERSION_amd64.deb       # Debian, Ubuntu
+```
+
+The package creates the system user `permesi` and the directory `/etc/permesi`, and does not start anything. The
+service also needs the settings from `/usr/share/doc/permesi/permesi.env.example` and an
+[OpenBao Agent](openbao/contrib/opentofu/README.md#4-pki-bootstrap-and-openbao-agent-cert-auth), for which the same
+directory has examples. Genesis works the same way. An update does not restart a service: apply the SQL of the new
+version first when its release notes ask for it.
 
 ---
 

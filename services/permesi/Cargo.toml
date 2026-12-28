@@ -6,7 +6,7 @@ publish = false
 authors.workspace = true
 description = "Identity and Access Management"
 documentation = "https://github.com/permesi/permesi/blob/main/README.md"
-homepage = "https://permesi.dev"
+homepage = "https://github.com/permesi/permesi"
 repository = "https://github.com/permesi/permesi"
 readme = "../../README.md"
 keywords = ["password", "security", "iam", "identity", "access"]
@@ -22,6 +22,12 @@ path = "src/bin/openapi.rs"
 maintainer = "Team Permesi <team@permesi.dev>"
 license-file = ["../../LICENSE"]
 section = "net"
+extended-description = """
+Permesi is an open-source identity server. People sign in to your applications with one account, using a password, a passkey or an account they have elsewhere. Applications connect with OpenID Connect and OAuth 2.0.
+It needs PostgreSQL 19, OpenBao and the genesis service, which can run on another server.
+Guide: https://github.com/permesi/permesi/blob/main/SETUP.md
+Questions and security reports: team@permesi.dev
+"""
 priority = "optional"
 maintainer-scripts = "../../contrib/debian/permesi"
 # The binary is static. The installation script creates the service user.
@@ -37,9 +43,9 @@ assets = [
 ]
 
 [package.metadata.generate-rpm]
-summary = "Permesi service"
+summary = "Identity server for your applications (OpenID Connect)"
 vendor = "Team Permesi <team@permesi.dev>"
-url = "https://permesi.dev"
+url = "https://github.com/permesi/permesi"
 # gzip keeps the package installable on the oldest supported RPM distributions.
 payload_compress = "gzip"
 post_install_script = "../../contrib/rpm/permesi/post.sh"

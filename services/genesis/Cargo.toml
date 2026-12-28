@@ -5,8 +5,9 @@ edition.workspace = true
 publish = false
 authors.workspace = true
 description = "Token Zero generator for permesi"
-documentation = "https://github.com/permesi/genesis/blob/main/README.md"
-repository = "https://github.com/permesi/genesis"
+documentation = "https://github.com/permesi/permesi/blob/main/services/genesis/README.md"
+homepage = "https://github.com/permesi/permesi"
+repository = "https://github.com/permesi/permesi"
 readme = "../../README.md"
 keywords = ["password", "security", "token"]
 categories = ["web-programming::http-server"]
@@ -21,6 +22,12 @@ path = "src/bin/openapi.rs"
 maintainer = "Team Permesi <team@permesi.dev>"
 license-file = ["../../LICENSE"]
 section = "net"
+extended-description = """
+Genesis hands out the short-lived signed tokens that the web app needs before it may talk to Permesi, so that unwanted traffic stops here and not at the server that holds the accounts.
+It needs PostgreSQL 19 and OpenBao.
+Guide: https://github.com/permesi/permesi/blob/main/SETUP.md
+Questions and security reports: team@permesi.dev
+"""
 priority = "optional"
 maintainer-scripts = "../../contrib/debian/genesis"
 # The binary is static. The installation script creates the service user.
@@ -36,9 +43,9 @@ assets = [
 ]
 
 [package.metadata.generate-rpm]
-summary = "Genesis service"
+summary = "Admission token service for Permesi"
 vendor = "Team Permesi <team@permesi.dev>"
-url = "https://permesi.dev"
+url = "https://github.com/permesi/permesi"
 # gzip keeps the package installable on the oldest supported RPM distributions.
 payload_compress = "gzip"
 post_install_script = "../../contrib/rpm/genesis/post.sh"

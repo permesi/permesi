@@ -24,8 +24,9 @@ case "$1" in
     remove() { pkg --remove "$1"; }
     export DEBIAN_FRONTEND=noninteractive ;;
   rpm)
-    # The RPM files carry no signature of their own; GitHub attests them.
-    install() { rpm --install --nosignature "/packages/$1"-*.rpm; }
+    # The RPM files carry no signature of their own; GitHub attests them. dnf installs a file
+    # that somebody downloaded, but the bare rpm command of Fedora wants the option.
+    install() { dnf install -q -y "/packages/$1"-*.rpm; }
     update() { rpm --upgrade --replacepkgs --nosignature "/packages/$1"-*.rpm; }
     remove() { rpm --erase "$1"; } ;;
 esac

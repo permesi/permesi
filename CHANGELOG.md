@@ -12,7 +12,7 @@ No SQL changes since 0.7.0.
   latter.
 - Updating the Debian package no longer stops and disables the service. The package of 0.7.0 still does it once,
   when you update from it: run `systemctl enable --now permesi.service genesis.service` afterwards.
-- Both packages contain examples for the OpenBao Agent that the services need.
+- Both packages have a short description with a contact address, and contain examples for the OpenBao Agent that the services need.
 - A release checks its libraries and images for known vulnerabilities before it signs them.
 
 ## [0.7.0] - 2026-12-28
