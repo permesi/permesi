@@ -39,7 +39,6 @@ const PERMESI_SCHEMA_SQL: &str = include_str!(concat!(
 
 /// Transit key that the runtime `AppRole` identity may read and sign with.
 const OIDC_SIGNING_KEY: &str = "oidc-signing";
-const OIDC_AUDIENCE: &str = "permesi-integration-test";
 const FRONTEND_ORIGIN: &str = "https://permesi.localhost";
 const API_HOST: &str = "auth.permesi.localhost";
 
@@ -157,7 +156,7 @@ async fn setup_permesi_database(
     )))
     .execute(&mut admin)
     .await?;
-    sqlx::query("GRANT pg_signal_backend TO openbao_permesi")
+    sqlx::query("ALTER ROLE openbao_permesi SET createrole_self_grant = 'inherit'")
         .execute(&mut admin)
         .await?;
     sqlx::query("CREATE DATABASE permesi OWNER openbao_permesi")
@@ -477,8 +476,6 @@ fn spawn_permesi(
             "permesi/config",
             "--oidc-issuer",
             &issuer,
-            "--oauth-audience",
-            OIDC_AUDIENCE,
             "--oidc-signing-key",
             signing_key,
             "--smtp-host",

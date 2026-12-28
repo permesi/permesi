@@ -69,7 +69,6 @@ impl Launch {
             ("--openbao-kv-mount", "secret/permesi".into()),
             ("--openbao-kv-path", "config".into()),
             ("--oidc-issuer", origin.into()),
-            ("--oauth-audience", "permesi-email-fresh-deploy".into()),
             ("--oidc-signing-key", OIDC_KEY.into()),
             ("--smtp-host", self.relay.ip().to_string()),
             ("--smtp-port", self.relay.port().to_string()),

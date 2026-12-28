@@ -7,16 +7,7 @@ use axum::http::header::CACHE_CONTROL;
 #[tokio::test]
 async fn saved_grants_list_and_revoke_only_current_user() -> Result<()> {
     let fixture = Fixture::new().await?;
-    let owned: Uuid = sqlx::query_scalar(
-        "INSERT INTO oauth_grants(user_id,client_id,application_id,organization_id)
-         VALUES($1,$2,$3,$4) RETURNING id",
-    )
-    .bind(fixture.user)
-    .bind(fixture.client_internal)
-    .bind(fixture.application)
-    .bind(fixture.organization)
-    .fetch_one(&fixture.pool)
-    .await?;
+    let owned: Uuid = fixture.grant(fixture.user, fixture.client_internal).await?;
     sqlx::query(
         "INSERT INTO oauth_grant_scopes(grant_id,client_id,application_id,scope_id)
          SELECT $1,$2,$3,id FROM oauth_scopes
@@ -35,21 +26,7 @@ async fn saved_grants_list_and_revoke_only_current_user() -> Result<()> {
     .bind(vec![0u8; 16])
     .fetch_one(&fixture.pool)
     .await?;
-    sqlx::query("INSERT INTO org_memberships(org_id,user_id,status) VALUES($1,$2,'active')")
-        .bind(fixture.organization)
-        .bind(other)
-        .execute(&fixture.pool)
-        .await?;
-    let foreign: Uuid = sqlx::query_scalar(
-        "INSERT INTO oauth_grants(user_id,client_id,application_id,organization_id)
-         VALUES($1,$2,$3,$4) RETURNING id",
-    )
-    .bind(other)
-    .bind(fixture.client_internal)
-    .bind(fixture.application)
-    .bind(fixture.organization)
-    .fetch_one(&fixture.pool)
-    .await?;
+    let foreign: Uuid = fixture.grant(other, fixture.client_internal).await?;
 
     let listed = fixture
         .call(
@@ -70,15 +47,13 @@ async fn saved_grants_list_and_revoke_only_current_user() -> Result<()> {
     assert_eq!(page["grants"].as_array().context("grants array")?.len(), 1);
     assert_eq!(page["grants"][0]["id"], owned.to_string());
     assert_eq!(page["grants"][0]["client_id"], fixture.client.to_string());
-    assert_eq!(page["grants"][0]["organization_slug"], "authorize-org");
+    assert_eq!(page["grants"][0]["application_name"], "Jobs application");
     assert_eq!(
         page["grants"][0]["scopes"],
         json!(["jobs:read", "runs:read"])
     );
     assert!(page["grants"][0].get("user_id").is_none());
     assert!(page["grants"][0].get("application_id").is_none());
-    assert!(page["grants"][0].get("organization_id").is_none());
-    assert!(page["grants"][0].get("management").is_none());
     assert!(!listed.body.contains("platform:admin"));
 
     let forbidden = fixture
@@ -201,16 +176,7 @@ async fn saved_grants_page_through_more_than_one_page() -> Result<()> {
         .bind(format!("Paged client {index}"))
         .fetch_one(&fixture.pool)
         .await?;
-        let grant: Uuid = sqlx::query_scalar(
-            "INSERT INTO oauth_grants(user_id,client_id,application_id,organization_id)
-             VALUES($1,$2,$3,$4) RETURNING id",
-        )
-        .bind(fixture.user)
-        .bind(client)
-        .bind(fixture.application)
-        .bind(fixture.organization)
-        .fetch_one(&fixture.pool)
-        .await?;
+        let grant: Uuid = fixture.grant(fixture.user, client).await?;
         expected.push(grant.to_string());
     }
     let first = fixture
@@ -253,99 +219,29 @@ async fn saved_grants_page_through_more_than_one_page() -> Result<()> {
     Ok(())
 }
 
-/// Management navigation metadata is returned only for active organization owners/admins.
+/// Consent to an application the person may no longer use is not listed as active.
 #[tokio::test]
-async fn saved_grants_expose_management_target_only_for_org_managers() -> Result<()> {
+async fn saved_grants_list_only_applications_the_person_may_use() -> Result<()> {
     let fixture = Fixture::new().await?;
-    sqlx::query(
-        "INSERT INTO oauth_grants(user_id,client_id,application_id,organization_id)
-         VALUES($1,$2,$3,$4)",
-    )
-    .bind(fixture.user)
-    .bind(fixture.client_internal)
-    .bind(fixture.application)
-    .bind(fixture.organization)
-    .execute(&fixture.pool)
-    .await?;
-
-    // Seed org_roles required by org_member_roles foreign key.
-    sqlx::query(
-        "INSERT INTO org_roles(org_id,name) VALUES($1,'member'),($1,'admin')
-         ON CONFLICT (org_id,name) DO NOTHING",
-    )
-    .bind(fixture.organization)
-    .execute(&fixture.pool)
-    .await?;
-
-    // Member role without management authority must not receive management coordinates.
-    sqlx::query("INSERT INTO org_member_roles(org_id,user_id,role_name) VALUES($1,$2,'member')")
-        .bind(fixture.organization)
-        .bind(fixture.user)
-        .execute(&fixture.pool)
-        .await?;
-    let member_list = fixture
-        .call(
-            &fixture.router,
-            "GET",
-            "/v1/me/oauth/grants",
-            Some(&fixture.token),
-            None,
-            None,
-        )
-        .await?;
-    assert_eq!(member_list.status, StatusCode::OK);
-    let member_page: Value = serde_json::from_str(&member_list.body)?;
-    assert!(member_page["grants"][0].get("management").is_none());
-
-    // Active org admin receives full tenant-management route coordinates.
-    sqlx::query("INSERT INTO org_member_roles(org_id,user_id,role_name) VALUES($1,$2,'admin')")
-        .bind(fixture.organization)
-        .bind(fixture.user)
-        .execute(&fixture.pool)
-        .await?;
-    let admin_list = fixture
-        .call(
-            &fixture.router,
-            "GET",
-            "/v1/me/oauth/grants",
-            Some(&fixture.token),
-            None,
-            None,
-        )
-        .await?;
-    assert_eq!(admin_list.status, StatusCode::OK);
-    let admin_page: Value = serde_json::from_str(&admin_list.body)?;
-    assert_eq!(
-        admin_page["grants"][0]["management"],
-        json!({
-            "project_slug": "project",
-            "project_name": "Project",
-            "environment_slug": "test",
-            "environment_name": "Test",
-            "application_id": fixture.application.to_string(),
-        })
-    );
-
-    // Revoking admin role immediately removes management coordinates.
-    sqlx::query(
-        "DELETE FROM org_member_roles WHERE org_id=$1 AND user_id=$2 AND role_name='admin'",
-    )
-    .bind(fixture.organization)
-    .bind(fixture.user)
-    .execute(&fixture.pool)
-    .await?;
-    let demoted_list = fixture
-        .call(
-            &fixture.router,
-            "GET",
-            "/v1/me/oauth/grants",
-            Some(&fixture.token),
-            None,
-            None,
-        )
-        .await?;
-    assert_eq!(demoted_list.status, StatusCode::OK);
-    let demoted_page: Value = serde_json::from_str(&demoted_list.body)?;
-    assert!(demoted_page["grants"][0].get("management").is_none());
+    fixture.grant(fixture.user, fixture.client_internal).await?;
+    for (access, expected) in [("everyone", 1), ("assigned", 0), ("everyone", 1)] {
+        sqlx::query("UPDATE applications SET access=$1")
+            .bind(access)
+            .execute(&fixture.pool)
+            .await?;
+        let listed = fixture
+            .call(
+                &fixture.router,
+                "GET",
+                "/v1/me/oauth/grants",
+                Some(&fixture.token),
+                None,
+                None,
+            )
+            .await?;
+        let page: Value = serde_json::from_str(&listed.body)?;
+        let count = page["grants"].as_array().context("grants")?.len();
+        assert_eq!(count, expected, "{access}");
+    }
     Ok(())
 }

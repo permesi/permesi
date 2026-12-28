@@ -1,5 +1,5 @@
 // Browser smoke tests for the compiled console against isolated API fixtures.
-// This verifies UI behavior and request contracts; real tenant/security validation
+// This verifies UI behavior and request contracts; real access and security validation
 // remains covered by the backend PostgreSQL integration tests. Requires Node 22+
 // (built-in WebSocket) and Chromium. No dev sessions or database data are used.
 
@@ -18,13 +18,15 @@ const root = process.env.PERMESI_WEB_TEST_DIST
 assert(fs.existsSync(path.join(root, 'index.html')), 'Run just web-build first');
 const app='11111111-1111-4111-8111-111111111111';
 const clientId='22222222-2222-4222-8222-222222222222';
-const base=`/v1/orgs/crono/projects/jobs/envs/production/apps/${app}/oauth`;
-const route=`/console/orgs/crono/projects/jobs/envs/production/apps/${app}`;
+const base=`/v1/applications/${app}`;
+const route=`/console/applications/${app}`;
 const time='2026-10-05T07:04:00Z';
 let clients=[];
-let organizationActive=true, projectActive=true, applicationActive=true;
-let memberRole='owner', delayCapabilities=false, failCapabilities=false;
-const orgId='33333333-3333-4333-8333-333333333333';
+const personId='33333333-3333-4333-8333-333333333333';
+// Applications the fixture API holds; `application` is the one the console works on.
+let application=null, manyApplications=false, people=[], denyNextDelete=false;
+let requireRecentApplicationAuthentication=false, refuseCreation=false;
+const newApplication=(name,access)=>({id:app,name,access,audience:`https://issuer.example.test/apps/${app}`,created_at:time,updated_at:time,disabled_at:null});
 const grantId='44444444-4444-4444-8444-444444444444';
 const profileId='a4ce5e44-b738-48dd-8c2e-0eb930aa0c8b';
 const publicId='b5df6f55-c849-49ee-9d3f-1fc041bb1d9c';
@@ -76,10 +78,8 @@ const buildPublicDto=(originBase)=>({
 });
 const fallbackAvatarSvg='<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="64" fill="#0f172a"/><text x="64" y="76" text-anchor="middle" fill="#ffffff" font-size="48" font-family="sans-serif">N</text></svg>';
 let sessionIsOperator=false;let infraStatus=200;const infraAuthorization=[];
-let manyOrganizations=false;
-let unavailableMetadataPath=null, unavailableMetadataStatus=503;
 let lastLogin=time, loginTrackingComplete=true;
-let savedGrants=[{id:grantId,client_id:clientId,client_name:'Jobs reader',application_name:'Jobs application',organization_slug:'crono',organization_name:'Crono',scopes:['openid','profile','jobs:read','runs:read'],created_at:time}];
+let savedGrants=[{id:grantId,client_id:clientId,client_name:'Jobs reader',application_name:'Jobs application',scopes:['openid','profile','jobs:read','runs:read'],created_at:time}];
 let profileDisplayName=null, profileLocale=null;
 let activeSessions=[
  {id:'66666666-6666-4666-8666-666666666666',created_at:time,last_seen_at:time,expires_at:'2026-10-12T07:04:00Z',current:true},
@@ -87,9 +87,6 @@ let activeSessions=[
  {id:'88888888-8888-4888-8888-888888888888',created_at:time,last_seen_at:null,expires_at:'2026-10-12T07:04:00Z',current:false}
 ];
 let return404NextSessionRevoke=false;
-let denyNextResourceDelete=false;
-let requireRecentOrgAuthentication=false;
-let environments=[];
 let registry=['openid','profile','email','address','phone','offline_access'].map((name,i)=>({id:`system-${i}`,application_id:app,name,description:`OIDC ${name} scope`,kind:'protocol',created_at:time,updated_at:time}));
 let redirects=[], allowed=[], requireRecentClientAuthentication=false;
 let secrets=[], secretSequence=0, delaySecretIssue=false, loseNextSecretResponse=false;
@@ -197,12 +194,6 @@ const server=http.createServer(async(req,res)=>{
   }
   if(p===`/v1/users/${profileId}`)return send(200,{id:profileId,email:'profile@example.test',display_name:null,locale:'en-US',role:null,created_at:time,updated_at:time,last_login_at:lastLogin,login_tracking_complete:loginTrackingComplete});
   if(p===`/v1/users/${profileId}/operator`)return send(200,{designation:'disabled',pending_enable:false,requested_by_me:false,requested_by_email:null,requested_reason:null,requested_at:null,can_approve:false});
-  if(p==='/v1/admin/orgs')return send(200,{items:[
-   {id:orgId,slug:'crono',name:'Crono',created_at:time,owners:[{user_id:profileId,email:'long-owner-'.repeat(6)+'@example.test',display_name:null},{user_id:clientId,email:'second-owner@example.test',display_name:'Second owner'}]},
-   {id:app,slug:'no-owners',name:'No owners',created_at:time,owners:[]},
-   {id:clientId,slug:'unknown-owners',name:'Unknown ownership',created_at:time}
-  ],next_cursor:null});
-  if(p===unavailableMetadataPath)return send(unavailableMetadataStatus,unavailableMetadataStatus===200?[]:'Fixture metadata unavailable.');
   if(p==='/v1/me/mfa/security-keys')return send(200,[{credential_id:'fixture-security-key',label:'Fixture hardware key',created_at:time,last_used_at:null}]);
   if(p==='/v1/me/webauthn/credentials')return send(200,{preview_mode:false,credentials:[{id:'fixture-passkey',label:'Fixture passkey',created_at:time,last_used_at:null}]});
   if(p==='/v1/me/webauthn/register/options'||p==='/v1/auth/opaque/reauth/start')return send(401,'Fixture password proof rejected.');
@@ -272,37 +263,54 @@ const server=http.createServer(async(req,res)=>{
    publicProfile.profile_version+=1;
    return send(204);
   }
-  if(p==='/v1/orgs/crono/capabilities'){if(delayCapabilities)await new Promise(resolve=>setTimeout(resolve,650));if(failCapabilities)return send(503,{error:{code:'unavailable',message:'Capability lookup unavailable.'}});return send(organizationActive?200:404,organizationActive?{organization_id:orgId,can_manage_resources:['owner','admin'].includes(memberRole),can_delete_organization:memberRole==='owner'}:undefined);}
   const page=items=>({items,next_cursor:null});
-  const organization={id:orgId,slug:'crono',name:'Crono',created_at:time},project={id:'project',slug:'jobs',name:'Jobs',created_at:time};
-  if(p==='/v1/orgs'&&req.method==='GET'&&manyOrganizations){
+  const stale={error:{code:'reauthentication_required',message:'Recent authentication required.'}};
+  if(p==='/v1/applications'||p.startsWith('/v1/applications/'))if(!sessionIsOperator)return send(404,'');
+  if(p==='/v1/applications'&&req.method==='GET') {
+   if(!manyApplications)return send(200,page(application?[application]:[]));
    const after=url.searchParams.get('after');
-   if(after)return after==='org-49'?send(200,page([organization])):send(400,'Invalid cursor.');
-   return send(200,{items:Array.from({length:50},(_,index)=>({id:`org-${index}`,slug:`org-${index}`,name:`Organization ${index}`,created_at:time})),next_cursor:'org-49'});
+   if(after)return after==='app-49'?send(200,page([application])):send(400,'Invalid cursor.');
+   return send(200,{items:Array.from({length:50},(_,index)=>({...application,id:`app-${index}`,name:`Application ${index}`})),next_cursor:'app-49'});
   }
-  if(p==='/v1/orgs')return send(200,page(organizationActive?[organization]:[]));
-  if(p==='/v1/orgs/crono'&&req.method==='GET')return organizationActive?send(200,organization):send(404,'');
-  if(p==='/v1/orgs/crono/projects')return send(200,page(projectActive?[project]:[]));
-  if(p==='/v1/orgs/crono/projects/jobs'&&req.method==='GET')return projectActive?send(200,project):send(404,'');
-  if(/^\/v1\/orgs\/crono\/projects\/jobs\/envs\/[^/]+$/.test(p)&&req.method==='GET'){const found=environments.find(value=>value.slug===p.split('/').at(-1));return found?send(200,found):send(404,'');}
-  if(p===route.replace('/console','/v1')&&req.method==='GET')return applicationActive?send(200,{id:app,name:'Crono',created_at:time}):send(404,'');
-  if(p==='/v1/orgs/crono/projects/jobs/envs') {
-   if(req.method==='GET')return send(200,page(environments));
+  if(p==='/v1/applications') {
    assert.equal(req.method,'POST');
-   assert.deepEqual(Object.keys(input).sort(),['name','slug','tier']);
-   assert(['production','non_production'].includes(input.tier));
-   if(input.tier==='production'&&environments.some(value=>value.tier==='production'))return send(409,'A production environment already exists for this project.');
-   if(environments.some(value=>value.slug===input.slug))return send(409,'Environment slug already exists.');
-   const value={id:`env-${input.slug}`,...input,created_at:time};environments.push(value);return send(201,value);
+   assert.deepEqual(Object.keys(input).sort(),['access','client','name']);
+   assert.deepEqual(Object.keys(input.client).sort(),['client_type','redirect_uris','scopes']);
+   if(requireRecentApplicationAuthentication)return send(401,stale);
+   if(refuseCreation)return send(400,'Redirect URI contains invalid characters or is too long.');
+   application=newApplication(input.name,input.access);
+   const client={id:'internal-row-id',application_id:app,client_id:clientId,name:input.name,client_type:input.client.client_type,created_at:time,updated_at:time,disabled_at:null};
+   clients=[client];
+   const credential={id:'99999999-9999-4999-8999-000000000000',created_at:time,expires_at:null};
+   return send(201,{application,client,credential:input.client.client_type==='confidential'?{credential,client_secret:`pcs.${credential.id}.${'B'.repeat(43)}`,previous:null}:null});
   }
-  if(/^\/v1\/orgs\/crono\/projects\/jobs\/envs\/[^/]+\/apps$/.test(p))return send(200,page(p.includes('/production/')&&applicationActive?[{id:app,name:'Crono',created_at:time}]:[]));
-  if(req.method==='DELETE' && [route.replace('/console','/v1'),'/v1/orgs/crono','/v1/orgs/crono/projects/jobs'].includes(p) || req.method==='DELETE' && /^\/v1\/orgs\/crono\/projects\/jobs\/envs\/[^/]+$/.test(p)) {
-   if(denyNextResourceDelete){denyNextResourceDelete=false;await new Promise(resolve=>setTimeout(resolve,1000));return send(409,'Active children appeared. Reload the resource before deleting.');}
-   assert.equal(input,null,'Resource deletion must not accept recursive options');
-   if(p===route.replace('/console','/v1')){if(clients.length)return send(409,'Application contains undeleted OAuth clients.');applicationActive=false;return send(204);}
-   if(p==='/v1/orgs/crono'){assert.equal(req.headers['x-permesi-expected-organization-id'],orgId);if(requireRecentOrgAuthentication)return send(401,{error:{code:'reauthentication_required',message:'Sign in again before deleting the organization.'}});if(projectActive)return send(409,'Organization contains active projects.');organizationActive=false;return send(204);}
-   if(p==='/v1/orgs/crono/projects/jobs'){if(environments.length)return send(409,'Project contains active environments.');projectActive=false;return send(204);}
-   const slug=p.split('/').at(-1);if(slug==='production'&&applicationActive)return send(409,'Environment contains active applications.');environments=environments.filter(value=>value.slug!==slug);return send(204);
+  if(p.startsWith(base)&&!application)return send(404,'');
+  if(p===base) {
+   if(req.method==='GET')return send(200,application);
+   if(req.method==='DELETE') {
+    assert.equal(input,null,'Deletion takes no options');
+    if(denyNextDelete){denyNextDelete=false;await new Promise(resolve=>setTimeout(resolve,1000));return send(503,{error:{code:'unavailable',message:'Service unavailable. Please try again.'}});}
+    if(requireRecentApplicationAuthentication)return send(401,stale);
+    application=null;clients=[];people=[];return send(204);
+   }
+   assert.equal(req.method,'PATCH');assert.equal(Object.keys(input).length,1,'One change at a time');
+   if((input.access!==undefined||input.disabled===false)&&requireRecentApplicationAuthentication)return send(401,stale);
+   if(input.name!==undefined)application={...application,name:input.name};
+   if(input.access!==undefined)application={...application,access:input.access};
+   if(input.disabled!==undefined)application={...application,disabled_at:input.disabled?time:null};
+   return send(200,application);
+  }
+  if(p===`${base}/users`) {
+   if(req.method==='GET')return send(200,page(people));
+   assert.deepEqual(Object.keys(input).sort(),['email','status']);
+   if(requireRecentApplicationAuthentication)return send(401,stale);
+   if(input.email==='nobody@example.test')return send(404,'');
+   const person={user_id:personId,email:input.email,status:input.status,created_at:time};people=[person];return send(200,person);
+  }
+  if(p===`${base}/users/${personId}`) {
+   if(requireRecentApplicationAuthentication)return send(401,stale);
+   if(req.method==='DELETE'){people=[];return send(204);}
+   assert.equal(req.method,'PUT');people=[{...people[0],status:input.status}];return send(200,people[0]);
   }
   if(p===`${base}/clients`) {
    if(req.method==='GET')return send(200,page(clients));
@@ -451,6 +459,15 @@ try {
   }
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  };
+ const screenshots=async(name)=>{
+  for(const [width,scheme] of [[1280,'light'],[390,'light'],[390,'dark']]) {
+   await call('Emulation.setDeviceMetricsOverride',{width,height:950,deviceScaleFactor:1,mobile:false});
+   await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});await delay(150);
+   assert(await evaluate(`document.documentElement.scrollWidth<=${width}`),`${name} must fit ${width}px`);
+   const image=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});workspace.writeScreenshot(`permesi-${name}-${width}-${scheme}.png`,Buffer.from(image.data,'base64'));
+  }
+  await call('Emulation.setEmulatedMedia',{features:[]});await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
+ };
  await goto('/console/me');await wait("document.querySelector('button[aria-label=\"Copy user ID\"]') && document.querySelectorAll('time').length===2");await captureMetadata('me-metadata');
  assert(await evaluate("[...document.querySelectorAll('dd span.rounded')].filter(e=>e.textContent==='Not set').length===2"),'Missing profile values use neutral pills');
  assert(await evaluate("['Joined','Last Updated'].every(label=>[...document.querySelectorAll('dt')].some(e=>e.textContent===label))"),'Profile timestamp labels match administrator user metadata');
@@ -466,7 +483,8 @@ try {
  await evaluate("delete navigator.clipboard");
  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  // Personal Account experience: overview, editable personal info (including clearing & validation), privacy boundaries, mobile nav, and active session sign-out.
- await goto('/account');await wait("document.body.innerText.includes('Welcome to your Permesi Account') && document.body.innerText.includes('Building applications with Permesi?')");
+ await goto('/account');await wait("document.body.innerText.includes('Welcome to your Permesi Account')");
+ assert(!await evaluate("document.body.innerText.includes('Administration')"),'Only operators get the administration list');
  assert(await evaluate("document.querySelector('aside a[href=\"/account\"][aria-current=\"page\"]')!==null"),'Account overview must be active in Personal Account sidebar');
  // Long unbroken display names must wrap cleanly on 390px mobile viewports and mobile menu must mark exactly one current page.
  profileDisplayName='VeryLongUnbrokenPersonalAccountDisplayNameForMobileWrapCheck'.repeat(2);
@@ -584,7 +602,7 @@ try {
  assert.equal(await evaluate("document.querySelectorAll('main svg path[d*=\"M13 4.562v16.157\"]').length"),0,'Public profile not-found card must use semantic Lucide icons instead of repeating the brand mark');
  assert(await evaluate("Boolean([...document.querySelectorAll('main a')].find(a=>a.textContent.trim()==='Create account')?.querySelector('svg.lucide'))"),'Public profile not-found Create account CTA must use a semantic Lucide icon');
  for(const unknown of ['/not_a_page','/u/alice',`/p/${publicId}`]){await goto(unknown);await wait("document.body.innerText.includes('Page not found')");}
- await goto('/console');await wait("location.pathname==='/console/orgs'");
+ await goto('/console');await wait("location.pathname==='/account'");
  // Reset fixture public profile back to uninitialized private state before continuing remaining account tests.
  publicProfile={...publicProfile,state:'uninitialized',public_id:null,username:null,profile_public:false,avatar_public:false,headline:null,bio:null,website_url:null,links:[],profile_version:0};
  // Direct load of /account/profile must mark exactly one current page in desktop sidebar and mobile menu.
@@ -627,97 +645,98 @@ try {
  await click(`Sign out session 2 started at ${time}`);await wait("document.querySelector('dialog[open]')");
  await click('End session');await wait("document.body.innerText.includes('That session has already ended.')");
  assert.equal(activeSessions.length,1);
- await click('Developer console');await wait("location.pathname==='/console/orgs' && document.body.innerText.includes('Personal account')");
- assert(await evaluate("document.querySelector('aside a[href=\"/account\"]')!==null"),'Developer Console sidebar must offer a one-click return to Personal account');
- for(const [pathname,endpoint,label] of [
-  ['/console/orgs/crono','/v1/orgs/crono','Organization metadata'],
-  ['/console/orgs/crono/projects/jobs','/v1/orgs/crono/projects/jobs','Project metadata'],
-  ['/console/orgs/crono/projects/jobs/envs/production','/v1/orgs/crono/projects/jobs/envs/production','Environment metadata'],
- ]) {
-  for(const status of [503,200]) {
-   unavailableMetadataPath=endpoint;unavailableMetadataStatus=status;
-   await goto(`${pathname}?metadata_fixture=${status}`);
-   await wait(`location.pathname===${JSON.stringify(pathname)}&&location.search==='?metadata_fixture=${status}'&&document.querySelector('[aria-label="${label}"]')?.innerText==='Unavailable'`);
-   assert(!await evaluate(`document.querySelector('[aria-label="${label}"] [role=alert]')`),'Missing header metadata must not duplicate body error alerts');
-  }
+ // People who are not operators get no application page, and the page asks the server nothing.
+ for(const hidden of ['/console/applications','/console/applications/new',route]) {
+  await goto(hidden);await wait("document.body.innerText.includes('404')");
+  assert.equal(await evaluate("document.querySelectorAll('a[href^=\"/console/applications\"]').length"),0);
  }
- unavailableMetadataPath=null;
- manyOrganizations=true;
- await goto('/console/orgs');await wait("document.body.innerText.includes('Organization 49')");
- assert(!await evaluate("document.body.innerText.includes('Crono')"),'The first page must not contain the row of the second one');
- await click('Next');await wait("document.body.innerText.includes('Crono')&&!document.body.innerText.includes('Organization 49')");
- await click('Previous');await wait("document.body.innerText.includes('Organization 49')");
- manyOrganizations=false;
- await goto('/console/orgs');await wait("document.body.innerText.includes('Crono')");
- assert(!await evaluate("[...document.querySelectorAll('button')].some(e=>e.textContent==='Next')"),'A listing that fits on one page must not offer another');
+ assert(!requests.some(value=>value.path.startsWith('/v1/applications')));
  await goto('/console/me/connected-apps');await wait("document.body.innerText.includes('Jobs reader') && document.body.innerText.includes('runs:read')");
  assert(await evaluate("document.body.innerText.includes('Every approved connection receives your account ID (sub) in issued tokens.') && document.body.innerText.includes('Your display name, if set (locale is not shared)')"),'Connected apps must display baseline sub disclosure and accurate visible scope descriptions');
- assert(await evaluate("[...document.querySelectorAll('dt')].some(e=>e.textContent==='Organization' && !e.classList.contains('sr-only')) && document.body.innerText.includes('Crono (crono)')"));
- assert(!await evaluate("document.body.innerText.includes('Manage OAuth client')"),'Non-manager grants must hide privileged management links');
- assert(!await evaluate("document.body.innerText.includes('platform:admin')"));
- // When the server includes management coordinates, Connected apps links to the exact client and application routes.
- savedGrants=[{...savedGrants[0],management:{project_slug:'jobs',project_name:'Jobs',environment_slug:'production',environment_name:'Production',application_id:app}}];
- await click('Refresh');await wait("document.body.innerText.includes('Manage OAuth client')");
- assert(await evaluate(`document.querySelector('a[href="${route}/oauth/clients/${clientId}"]')!==null`),'Manage OAuth client must link to the exact client management route');
- assert(await evaluate(`document.querySelector('a[href="${route}"]')!==null`),'Application metadata must link to the exact parent application route');
- assert(await evaluate(`document.querySelector('a[href="/console/orgs/crono"]')!==null`),'Organization metadata must link to the organization page');
+ assert(await evaluate("document.body.innerText.includes('Jobs application')"),'The application must be named');
  await click('Revoke access');await wait("document.querySelector('dialog[open]') && document.body.innerText.includes('Permesi stops sharing profile data immediately')");
  await click('Revoke access');await wait("document.body.innerText.includes('No saved application access on this page.') && document.body.innerText.includes('Revoked saved access for Jobs reader.')");
  assert.equal(savedGrants.length,0);
  await checkSecuritySettings({goto,wait,click,fill,evaluate,call,requests});
  await checkPasskeyRegistration({goto,wait,click,fill,evaluate});
  sessionKind='none';await checkPasskeySignIn({goto,wait,click,evaluate,requests});sessionKind='full';
- await goto('/console/orgs');await wait("document.body.innerText.includes('Crono')");
+ // Applications: an empty list, a creation that needs every answer, and the values shown once.
+ sessionIsOperator=true;
+ await goto('/account');await wait("document.body.innerText.includes('Administration')");
  assert.equal(await evaluate('window.PERMESI_CONFIG.token_base_url'),origin,'Admission requests must stay on the owned fixture origin');
- await evaluate("[...document.querySelectorAll('a')].find(e=>e.href.endsWith('/console/orgs/crono')).click()");await wait("document.body.innerText.includes('Jobs')");
- await wait("document.querySelector('button[aria-label=\"Copy organization ID\"]')");await captureMetadata('org-metadata');
- await evaluate("[...document.querySelectorAll('a')].find(e=>e.href.endsWith('/projects/jobs')).click()");await wait("document.body.innerText.includes('Either tier can be created first.')");
- await click('New Environment');await wait("document.querySelector('#create-environment').open");
- assert.equal(await evaluate("document.querySelector('#environment-tier').value"),'non_production');
- assert(!await evaluate("document.querySelector('#environment-tier option[value=production]').disabled"),'Both tiers must be available for an empty project');
- await fill('environment-name','Development');await fill('environment-slug','dev');await click('Create Environment');await wait("!document.querySelector('#create-environment').open && document.body.innerText.includes('Development')");
- await click('New Environment');await wait("document.querySelector('#create-environment').open");
- assert(!await evaluate("document.querySelector('#environment-tier option[value=production]').disabled"));
- await fill('environment-name','Staging');await fill('environment-slug','staging');await click('Create Environment');await wait("!document.querySelector('#create-environment').open && document.body.innerText.includes('Staging')");
- assert.deepEqual(environments.map(value=>value.tier),['non_production','non_production']);
- await click('New Environment');await wait("document.querySelector('#create-environment').open");
- await evaluate("(()=>{const select=document.querySelector('#environment-tier');select.value='production';select.dispatchEvent(new Event('change',{bubbles:true}));})()");
- await fill('environment-name','Production');await fill('environment-slug','production');await click('Create Environment');await wait("!document.querySelector('#create-environment').open && document.body.innerText.includes('Production')");
- assert.deepEqual(environments.map(value=>value.tier),['non_production','non_production','production']);
- await click('New Environment');await wait("document.querySelector('#create-environment').open && document.querySelector('#environment-tier option[value=production]').disabled");
- assert.equal(await evaluate("document.querySelector('#environment-tier').value"),'non_production');
- await fill('environment-name','QA');await fill('environment-slug','qa');mutationForbidden=true;await click('Create Environment');await wait("document.querySelector('#environment-error').textContent.trim().length > 0");
- assert.equal(await evaluate("document.querySelector('#environment-name').value"),'QA');assert.equal(await evaluate("document.querySelector('#environment-slug').value"),'qa');assert.equal(environments.length,3);mutationForbidden=false;
- await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
- assert(await evaluate('document.documentElement.scrollWidth <= 390'),'Environment form must fit narrow screens');
- const environmentForm=await call('Page.captureScreenshot',{format:'png'});workspace.writeScreenshot('permesi-environment-create-mobile.png',Buffer.from(environmentForm.data,'base64'));
- await click('Create Environment');await wait("!document.querySelector('#create-environment').open && document.body.innerText.includes('QA')");
- assert.equal(environments.length,4);assert.equal(environments.filter(value=>value.tier==='production').length,1);
- await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
- // Lists render after their page heading; wait for the link itself before clicking it.
- await wait("[...document.querySelectorAll('a')].some(e=>e.href.endsWith('/envs/production'))");
- await evaluate("[...document.querySelectorAll('a')].find(e=>e.href.endsWith('/envs/production')).click()");
- await wait("document.body.innerText.includes('Applications in this environment')");
- await wait(`[...document.querySelectorAll('a')].some(e=>e.href.endsWith('/apps/${app}'))`);
- await evaluate(`[...document.querySelectorAll('a')].find(e=>e.href.endsWith('/apps/${app}')).click()`);
- await wait("document.body.innerText.includes('Application overview')");
- const copyOrganizationId = `document.querySelector('header button[aria-label="Copy organization ID"]')`;
- await wait(copyOrganizationId);
- assert.equal(await evaluate("document.querySelector('nav[aria-label=Application] a[aria-current=page]').getAttribute('aria-label')"),'Overview');
- await click('OAuth Configuration');await wait("document.body.innerText.includes('Manage clients →')");
- await wait(copyOrganizationId);
- await evaluate(`Object.defineProperty(navigator, 'clipboard', {configurable:true,value:{writeText:async(value)=>{window.copiedOrganizationId=value;}}}); ${copyOrganizationId}.click()`);
- await wait('window.copiedOrganizationId');
- assert.equal(await evaluate('window.copiedOrganizationId'),orgId,'The application header must copy the organization ID, including on OAuth pages');
- await evaluate('delete navigator.clipboard');
- const assertNavigation=async(subsection)=>{
-  assert.equal(await evaluate("document.querySelector('nav[aria-label=Application] a[aria-current=page]').getAttribute('aria-label')"),'OAuth Configuration');
-  assert.equal(await evaluate("document.querySelector('nav[aria-label=\"OAuth configuration\"] a[aria-current=page]').getAttribute('aria-label')"),subsection);
-  assert(await evaluate("[...document.querySelectorAll('nav[aria-label=Application] a,nav[aria-label=\"OAuth configuration\"] a')].every(e=>e.querySelector('span[aria-hidden=true] svg.lucide') && e.querySelector('span:last-child').textContent.trim())"),'Navigation must retain labels and decorative Lucide icons');
-  assert(await evaluate("document.querySelector('nav[aria-label=Application]').classList.contains('border-b') && document.querySelector('nav[aria-label=\"OAuth configuration\"]').classList.contains('rounded-lg')"),'Primary tabs and secondary segmented navigation must differ');
+ await screenshots('account-overview');
+ await goto('/console');await wait("location.pathname==='/console/applications' && document.body.innerText.includes('No applications yet')");
+ assert.equal(await evaluate("document.querySelectorAll('aside a[aria-current=\"page\"]').length"),1);
+ await click('Create application');await wait("document.querySelector('#create-application')");
+ const pick=(name,value)=>evaluate(`document.querySelector('input[name=${name}][value=${value}]').click()`);
+ const creations=()=>requests.filter(value=>value.path==='/v1/applications'&&value.method==='POST');
+ assert.equal(await evaluate("document.querySelectorAll('input[name=access]:checked').length"),0,'Who can sign in has no preselected answer');
+ await fill('application-name','Crono');await fill('application-redirect','https://crono.example/callback');
+ await wait("document.querySelector('#sign-in-preview').innerText.includes('Crono') && document.querySelector('#sign-in-preview').innerText.includes('Secured by Permesi')");
+ await click('Create application');await delay(150);
+ assert.equal(creations().length,0,'Nothing is created without an answer to who can sign in');
+ await pick('access','assigned');await wait("document.querySelector('#sign-in-preview').innerText.includes('Only people you add')");
+ await screenshots('application-create');
+ // A refusal and an old sign-in both keep what was typed.
+ refuseCreation=true;await click('Create application');await wait("document.querySelector('#create-application-error').innerText.includes('Redirect URI')");refuseCreation=false;
+ requireRecentApplicationAuthentication=true;await click('Create application');await wait("document.querySelector('#create-application-reauth').open");
+ await evaluate("[...document.querySelectorAll('#create-application-reauth button')].find(e=>e.textContent==='Cancel').click()");
+ await wait("!document.querySelector('#create-application-reauth').open");requireRecentApplicationAuthentication=false;
+ assert.deepEqual(await evaluate("[document.querySelector('#application-name').value,document.querySelector('#application-redirect').value,document.querySelector('input[name=access]:checked').value]"),['Crono','https://crono.example/callback','assigned']);
+ assert.equal(application,null);
+ await click('Create application');await wait("document.querySelector('#one-time-client-secret')");
+ assert.deepEqual(creations().at(-1).input,{name:'Crono',access:'assigned',client:{client_type:'confidential',redirect_uris:['https://crono.example/callback'],scopes:['openid','profile','email']}});
+ assert.deepEqual(await evaluate("['created-issuer','created-client-id','created-audience'].map(id=>document.getElementById(id).textContent)"),['https://issuer.example.test',clientId,`https://issuer.example.test/apps/${app}`]);
+ const createdSecret=await evaluate("document.querySelector('#one-time-client-secret').textContent");
+ assert(!await evaluate(`location.href.includes(${JSON.stringify(createdSecret)}) || Object.values(localStorage).concat(Object.values(sessionStorage)).some(value=>value.includes(${JSON.stringify(createdSecret)}))`),'Secret must never reach browser storage or URL');
+ await screenshots('application-created');
+ await click('I saved the secret – Add people');await wait(`location.pathname==='${route}/people' && document.body.innerText.includes('Nobody can sign in yet')`);
+ await evaluate('history.back()');await wait("document.querySelector('#create-application')");
+ assert(!await evaluate(`document.documentElement.innerHTML.includes(${JSON.stringify(createdSecret)})`),'Going back must not show the secret again');
+ // Who can sign in: every change says what it does and is sent only after a confirmation.
+ await goto(`${route}/people`);await wait("document.body.innerText.includes('Nobody can sign in yet')");
+ await fill('add-person','nobody@example.test');await click('Add person');await wait("document.querySelector('#access-change').open");
+ await click('Confirm');await wait("document.querySelector('#access-change-error').innerText.includes('has to sign up first')");await click('Cancel');
+ await fill('add-person','alice@example.test');requireRecentApplicationAuthentication=true;await click('Add person');
+ await wait("document.querySelector('#access-change').open && document.querySelector('#access-change').innerText.includes('alice@example.test can sign in from now on.')");
+ await click('Confirm');await wait("document.querySelector('#access-reauth').open && !document.querySelector('#access-change').open");
+ await click('Cancel');requireRecentApplicationAuthentication=false;assert.equal(people.length,0);
+ await click('Add person');await click('Confirm');await wait("document.querySelector('ul[aria-label=People]')?.innerText.includes('Allowed')");
+ assert.equal(await evaluate("document.querySelector('#add-person').value"),'');
+ await screenshots('application-people');
+ await click('Block alice@example.test');await wait("document.querySelector('#access-change').innerText.includes('open sessions with this application end now')");
+ assert.equal(people[0].status,'allowed','Nothing changes before the confirmation');
+ await click('Confirm');await wait("document.querySelector('ul[aria-label=People]')?.innerText.includes('Blocked')");
+ await click('Remove alice@example.test');await click('Confirm');await wait("document.body.innerText.includes('Nobody can sign in yet')");
+ await pick('access','everyone');await click('Save');await wait("document.querySelector('#access-change').innerText.includes('Every person with an account can sign in')");
+ await click('Confirm');await wait("document.body.innerText.includes('No exceptions') && document.body.innerText.includes('Block person')");
+ assert.equal(application.access,'everyone');
+ // The header follows a saved change; pausing asks first and resuming wants a recent sign-in.
+ await click('Overview');await wait("document.querySelector('#rename-application')");await captureMetadata('application-overview');
+ await fill('rename-application','Crono jobs');await click('Save name');await wait("document.querySelector('main h1').textContent==='Crono jobs'");
+ await fill('rename-application','Crono');await click('Save name');await wait("document.querySelector('main h1').textContent==='Crono'");
+ await click('Pause sign-in');await wait("document.querySelector('#pause-application').open");assert.equal(application.disabled_at,null);
+ await click('Pause sign-in');await wait("document.body.innerText.includes('Paused') && document.body.innerText.includes('Resume sign-in')");
+ requireRecentApplicationAuthentication=true;await click('Resume sign-in');await wait("document.querySelector('#pause-application').open");await click('Resume sign-in');
+ await wait("document.querySelector('#pause-reauth').open");await click('Cancel');assert(application.disabled_at);requireRecentApplicationAuthentication=false;
+ await click('Resume sign-in');await wait("document.querySelector('#pause-application').open");await click('Resume sign-in');await wait("document.body.innerText.includes('Active') && document.body.innerText.includes('Pause sign-in')");
+ // The list reads one page at a time.
+ manyApplications=true;
+ await goto('/console/applications');await wait("document.body.innerText.includes('Application 49')");
+ assert(!await evaluate("document.body.innerText.includes('Crono')"),'The first page must not contain the row of the second one');
+ await click('Next');await wait("document.body.innerText.includes('Crono')&&!document.body.innerText.includes('Application 49')");
+ await click('Previous');await wait("document.body.innerText.includes('Application 49')");
+ manyApplications=false;
+ await goto('/console/applications');await wait("document.body.innerText.includes('Crono')");await screenshots('applications');
+ assert(!await evaluate("[...document.querySelectorAll('button')].some(e=>e.textContent==='Next')"),'A listing that fits on one page must not offer another');
+ await evaluateWith(href=>{[...document.querySelectorAll('a')].find(e=>e.getAttribute('href')===href).click();},route);await wait("document.querySelector('#rename-application')");
+ const assertNavigation=async(section)=>{
+  assert.equal(await evaluate("document.querySelector('nav[aria-label=Application] a[aria-current=page]').getAttribute('aria-label')"),section);
+  assert(await evaluate("[...document.querySelectorAll('nav[aria-label=Application] a')].every(e=>e.querySelector('span[aria-hidden=true] svg.lucide') && e.querySelector('span:last-child').textContent.trim())"),'Navigation must retain labels and decorative Lucide icons');
  };
- await assertNavigation('Summary');
- await click('Manage clients →');await wait("document.body.innerText.includes('No OAuth clients')");
+ await assertNavigation('Overview');
+ clients=[];
+ await click('Clients');await wait("document.body.innerText.includes('No OAuth clients')");
  await click('+ Create OAuth Client');await wait("document.querySelector('#create-oauth-client').open");
  assert.equal(await evaluate("document.activeElement.closest('dialog')?.id"),'create-oauth-client');
  await evaluate("(()=>{const dialog=document.querySelector('#create-oauth-client');dialog.close();dialog.showModal();})()");await delay(100);
@@ -740,7 +759,7 @@ try {
  assert(await evaluate("document.querySelector('button[aria-label=\"Copy client ID\"] path')?.getAttribute('d')!=='M20 6 9 17l-5-5'"),'A failed retry must remove previous success feedback');
  await evaluate("delete navigator.clipboard");
  await click('Clients');await wait("[...document.querySelectorAll('h3')].some(e=>e.textContent==='crono-web')");
- assert(await evaluateWith((href,id)=>{const card=[...document.querySelectorAll('a')].find(e=>e.getAttribute('href')===href);return card && !card.querySelector('button') && !card.textContent.includes(id) && card.querySelector('time')?.textContent==='Oct 5, 2026 · 07:04 UTC' && card.textContent.includes('Public') && card.textContent.includes('Active');},`${route}/oauth/clients/${clientId}`,clientId),'Client link cards must show names, type, status and readable dates without nested copy actions');
+ assert(await evaluateWith((href,id)=>{const card=[...document.querySelectorAll('a')].find(e=>e.getAttribute('href')===href);return card && !card.querySelector('button') && !card.textContent.includes(id) && card.querySelector('time')?.textContent==='Oct 5, 2026 · 07:04 UTC' && card.textContent.includes('Public') && card.textContent.includes('Active');},`${route}/clients/${clientId}`,clientId),'Client link cards must show names, type, status and readable dates without nested copy actions');
  assert(await evaluateWith(name => {
    const title = [...document.querySelectorAll('h3')].find(heading => heading.textContent === name);
    const titleBounds = title.getBoundingClientRect();
@@ -749,7 +768,7 @@ try {
  }, 'crono-web'), 'The key icon must be vertically centered with the OAuth client name');
  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});assert(await evaluate('document.documentElement.scrollWidth <= 390'),'OAuth client cards must fit narrow screens');
  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
- await evaluateWith(href=>{[...document.querySelectorAll('a')].find(e=>e.getAttribute('href')===href).click();},`${route}/oauth/clients/${clientId}`);await wait("document.body.innerText.includes('Allowed Scopes')");
+ await evaluateWith(href=>{[...document.querySelectorAll('a')].find(e=>e.getAttribute('href')===href).click();},`${route}/clients/${clientId}`);await wait("document.body.innerText.includes('Allowed Scopes')");
  await fill('redirect-uri-input','https://EXAMPLE:443/a/../callback?x=%2f#fragment');await click('Add URI');await click('Save Redirect URIs');
  await wait("document.querySelector('#redirect-error').innerText.includes('invalid characters')");
  assert.equal(redirects.length,0);
@@ -783,9 +802,9 @@ try {
  assert(await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent==='Save Allowed Scopes').disabled"),'Discarding scope edits must return to saved state');
  // Following a link inside the console asks before it discards a draft.
  {
-  const followLink=()=>evaluateWith(href=>{[...document.querySelectorAll('a')].find(e=>e.getAttribute('href')===href).click();},`${route}/oauth/clients`);
+  const followLink=()=>evaluateWith(href=>{[...document.querySelectorAll('a')].find(e=>e.getAttribute('href')===href).click();},`${route}/clients`);
   const answerWith=answer=>evaluateWith(answer=>{window.leaveQuestions=0;window.confirm=()=>{window.leaveQuestions+=1;return answer;};},answer);
-  const here=`location.pathname===${JSON.stringify(`${route}/oauth/clients/${clientId}`)}`;
+  const here=`location.pathname===${JSON.stringify(`${route}/clients/${clientId}`)}`;
   await fill('redirect-uri-input','https://example/draft');await click('Add URI');await wait("document.body.innerText.includes('Pending add')");
   await answerWith(false);await followLink();
   assert(await evaluate(`${here} && window.leaveQuestions===1 && document.body.innerText.includes('https://example/draft')`),'Declining must keep the page and its draft');
@@ -796,12 +815,12 @@ try {
   await evaluateWith(()=>{const link=document.createElement('a');link.id='same-page';link.href=location.pathname+'#main';link.textContent='same page';document.body.append(link);link.addEventListener('click',event=>event.preventDefault());link.click();link.remove();});
   assert.equal(await evaluate('window.leaveQuestions'),2,'A link to the current page discards nothing');
   await answerWith(true);await followLink();
-  await wait(`location.pathname===${JSON.stringify(`${route}/oauth/clients`)}`);
+  await wait(`location.pathname===${JSON.stringify(`${route}/clients`)}`);
   assert.equal(await evaluate('window.leaveQuestions'),1,'Leaving asks once');
   assert(!redirects.includes('https://example/draft'),'A discarded draft is never saved');
-  const reopen=async()=>{await wait(`document.querySelector('a[href="${route}/oauth/clients/${clientId}"]')`);await evaluateWith(href=>{[...document.querySelectorAll('a')].find(e=>e.getAttribute('href')===href).click();},`${route}/oauth/clients/${clientId}`);await wait("document.body.innerText.includes('Allowed Scopes')");};
+  const reopen=async()=>{await wait(`document.querySelector('a[href="${route}/clients/${clientId}"]')`);await evaluateWith(href=>{[...document.querySelectorAll('a')].find(e=>e.getAttribute('href')===href).click();},`${route}/clients/${clientId}`);await wait("document.body.innerText.includes('Allowed Scopes')");};
   await reopen();await answerWith(false);await followLink();
-  await wait(`location.pathname===${JSON.stringify(`${route}/oauth/clients`)}`);
+  await wait(`location.pathname===${JSON.stringify(`${route}/clients`)}`);
   assert.equal(await evaluate('window.leaveQuestions'),0,'A page without a draft is left without a question');
   await reopen();
  }
@@ -850,7 +869,7 @@ try {
  for(let i=0;i<2;i++){await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});}
  await evaluate("document.querySelector('#client-lifecycle').close()");await delay(150);
  assert(await evaluate("document.querySelector('#client-lifecycle').open"),'Busy dialog must reopen after a forced browser close');
- await wait("document.querySelector('#lifecycle-error').innerText.includes('organization role')");assert(await evaluate("document.querySelector('#client-lifecycle').open"),'Failed lifecycle request must remain visible');await click('Cancel');
+ await wait("document.querySelector('#lifecycle-error').innerText.includes('may not manage it')");assert(await evaluate("document.querySelector('#client-lifecycle').open"),'Failed lifecycle request must remain visible');await click('Cancel');
  await click('Disable Client');await wait("document.querySelector('#client-lifecycle').open");await click('Confirm');await wait("document.body.innerText.includes('Enable Client')");assert(clients[0].disabled_at);
  await click('Enable Client');await wait("document.querySelector('#client-lifecycle').open");await click('Confirm');await wait("document.body.innerText.includes('Disable Client')");assert.equal(clients[0].disabled_at,null);
  await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
@@ -872,7 +891,7 @@ try {
  await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
  await wait("getComputedStyle(document.documentElement).colorScheme === 'light'");
  assert.equal(await evaluate("getComputedStyle(document.querySelector('#client-settings-heading').closest('section')).backgroundColor"),lightCardColor,'A light override must win over the system dark preference');
- await goto(`${route}/oauth/clients/${clientId}?theme-check=reload`);
+ await goto(`${route}/clients/${clientId}?theme-check=reload`);
  await wait("location.search === '?theme-check=reload' && document.querySelector('#client-settings-heading')");
  assert.equal(await evaluate("getComputedStyle(document.documentElement).colorScheme"),'light','The chosen theme must survive a reload');
  await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
@@ -913,22 +932,22 @@ try {
  assert.equal(await evaluate('document.activeElement.textContent.trim()'),'Edit','Escape must restore focus to scope action');
  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});await call('Emulation.setEmulatedMedia',{features:[]});
  await click('Edit');await wait("document.querySelector('#edit-scope-scope-api').open");await fill('scope-description-scope-api','Read jobs and execution history');await click('Save Description');await wait("document.body.innerText.includes('Read jobs and execution history')");
- await goto(`${route}/oauth/clients/${clientId}`);await wait("document.body.innerText.includes('Allowed Scopes')");
+ await goto(`${route}/clients/${clientId}`);await wait("document.body.innerText.includes('Allowed Scopes')");
  assert(await evaluate("[...document.querySelectorAll('#allowed-scopes-heading + p + form fieldset legend')].some(e=>e.textContent==='jobs') && document.querySelector('input[value=\"jobs:read\"]').closest('label').textContent.startsWith('read')"),'Client scopes must group by resource and display their action');
  await evaluate("[...document.querySelectorAll('input[type=checkbox]')].find(e=>e.value==='jobs:read').click()");await click('Save Allowed Scopes');await wait("document.body.innerText.includes('Allowed scopes saved.')");assert(allowed.includes('jobs:read'));
  registry.push({id:'unsupported-scope',application_id:app,name:'old.opaque',description:'Previously configured',kind:'application',created_at:time,updated_at:time});allowed.push('old.opaque');
- await goto(`${route}/oauth/clients/${clientId}`);await wait("document.body.innerText.includes('These configured scopes are unavailable')");
+ await goto(`${route}/clients/${clientId}`);await wait("document.body.innerText.includes('These configured scopes are unavailable')");
  assert(!await evaluate("document.querySelector('input[value=\"old.opaque\"]')"));
  assert(await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent==='Save Allowed Scopes').disabled"));
  await click('Remove unavailable scope old.opaque');assert(allowed.includes('old.opaque'),'Removal must stay in the draft until explicit Save');
  await click('Save Allowed Scopes');await wait("document.body.innerText.includes('Allowed scopes saved.')");assert(!allowed.includes('old.opaque'));registry=registry.filter(scope=>scope.name!=='old.opaque');
  const assignment=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});workspace.writeScreenshot('permesi-resource-action-assignment.png',Buffer.from(assignment.data,'base64'));
- mutationForbidden=true;await fill('client-edit-name','must-stay-draft');await click('Save Name');await wait("document.querySelector('#client-settings-error').innerText.includes('organization role')");assert.equal(await evaluate("document.getElementById('client-edit-name').value"),'must-stay-draft');mutationForbidden=false;
+ mutationForbidden=true;await fill('client-edit-name','must-stay-draft');await click('Save Name');await wait("document.querySelector('#client-settings-error').innerText.includes('may not manage it')");assert.equal(await evaluate("document.getElementById('client-edit-name').value"),'must-stay-draft');mutationForbidden=false;
  // The refused name is still a draft, so leaving through the navigation asks first.
  await evaluate('window.leaveQuestions=0;window.confirm=()=>{window.leaveQuestions+=1;return true;}');
  await click('Scopes');await wait("document.body.innerText.includes('Read jobs and execution history')");await assertNavigation('Scopes');assert.equal(await evaluate('window.leaveQuestions'),1,'A refused save must keep its unsaved state');await evaluate(`${scopeActions()}[1].focus()`);await call('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',text:' ',windowsVirtualKeyCode:32});await call('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32});await wait("document.querySelector('#delete-scope-scope-api').open");assert(await evaluate("!!document.querySelector('#delete-scope-scope-api h2 span[aria-hidden=true] svg.lucide')"));
  assert(await evaluate("[...document.querySelectorAll('#delete-scope-scope-api button')].find(e=>e.textContent==='Delete Scope').disabled"));await fill('scope-confirmation-scope-api','jobs:read');await click('Delete Scope');await wait("document.body.innerText.includes('No application scopes')");assert(!allowed.includes('jobs:read'));
- await goto(`${route}/oauth/clients/${clientId}`);await wait("document.body.innerText.includes('Allowed Scopes')");await click('Delete Client');await wait("document.querySelector('#client-delete').open");
+ await goto(`${route}/clients/${clientId}`);await wait("document.body.innerText.includes('Allowed Scopes')");await click('Delete Client');await wait("document.querySelector('#client-delete').open");
  assert(await evaluate("[...document.querySelectorAll('#client-delete button')].find(e=>e.textContent==='Delete Client').disabled"));await fill('delete-client-confirmation',clientId);await click('Delete Client');await wait("document.body.innerText.includes('No OAuth clients')");
  assert(requests.filter(value=>value.method==='POST'&&value.path===`${base}/clients`).length===1);
  assert(!requests.some(value=>value.path.includes('internal-row-id')));
@@ -983,12 +1002,12 @@ try {
  await click('Create Secret');await click('Confirm Issuance');await wait("document.querySelector('#one-time-client-secret')");
  assert.equal(secrets.find(value=>value.expires_at).expires_at,retiringDeadline,'Recovery must preserve the original overlap deadline');
  const recoveredSecret=await evaluate("document.querySelector('#one-time-client-secret').textContent");
- await goto(`${route}/oauth`);await wait("document.body.innerText.includes('Manage clients →')");
+ await goto(`${route}/scopes`);await wait("document.body.innerText.includes('OAuth Scopes')");
  assert(!await evaluate(`document.body.innerText.includes(${JSON.stringify(recoveredSecret)})`),'Navigation must destroy plaintext disclosure');
- await goto(`${route}/oauth/clients/${clientId}`);await wait("document.body.innerText.includes('Client secrets')");
+ await goto(`${route}/clients/${clientId}`);await wait("document.body.innerText.includes('Client secrets')");
  assert(!await evaluate("document.querySelector('#one-time-client-secret')"),'Metadata reload must never reveal a secret');
  await click('Revoke Secret');await click('Confirm Revocation');await wait("!document.querySelector('#client-secret-revoke').open && !document.body.innerText.includes('Retiring')");
- mutationForbidden=true;await click('Rotate Secret');await click('Confirm Issuance');await wait("document.querySelector('#credential-error').innerText.includes('organization role')");
+ mutationForbidden=true;await click('Rotate Secret');await click('Confirm Issuance');await wait("document.querySelector('#credential-error').innerText.includes('may not manage it')");
  assert.equal(secrets.length,1);mutationForbidden=false;await click('Close dialog');
  // Enrollment must preserve one-time recovery codes until the user acknowledges them.
  sessionKind='mfa_bootstrap';
@@ -1080,53 +1099,26 @@ try {
  await wait("document.body.innerText.includes('Already Signed In')");
  assert.equal(await evaluate("sessionStorage.getItem('permesi_oauth_request')"),null);
  assert.equal(requests.filter(value=>value.path==='/authorize/resume').length,beforeInvalid);
- // Capability hints hide destructive controls until loaded and distinguish tenant roles.
+ // Deleting an application takes its exact name; a failed attempt keeps the dialog and the draft.
  sessionKind='full';
- for(const role of ['member','readonly','admin','owner']) {
-  memberRole=role;await goto(route);await wait("document.body.innerText.includes('Application overview')");await delay(350);
-  assert.equal(await evaluate("document.body.innerText.includes('Danger Zone')"),['owner','admin'].includes(role));
-  await goto('/console/orgs/crono');await wait("document.body.innerText.includes('Manage projects and environments for this organization.')");await delay(350);
-  assert.equal(await evaluate("document.body.innerText.includes('Danger Zone')"),role==='owner');
- }
- delayCapabilities=true;await goto(route);await wait("document.body.innerText.includes('Application overview')");assert(!await evaluate("document.body.innerText.includes('Danger Zone')"));await wait("document.body.innerText.includes('Danger Zone')");delayCapabilities=false;
- failCapabilities=true;await goto(route);await wait("document.querySelector('[role=alert]')?.innerText.trim().length>0");assert(!await evaluate("document.body.innerText.includes('Danger Zone')"));failCapabilities=false;
- // Bottom-up deletion requires explicit typed confirmation at every level.
- sessionKind='full';
- await goto('/console/orgs/crono');await wait("document.body.innerText.includes('Danger Zone')");assert(await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.includes('Delete Organization')).disabled"));assert(await evaluate("document.body.innerText.includes('Delete all projects before deleting this organization.')"));
- await goto('/console/orgs/crono/projects/jobs');await wait("document.body.innerText.includes('Danger Zone')");assert(await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.includes('Delete Project')).disabled"));
- await goto('/console/orgs/crono/projects/jobs/envs/production');await wait("document.body.innerText.includes('Danger Zone')");assert(await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.includes('Delete Environment')).disabled"));
- await goto(route);await wait("document.body.innerText.includes('Checking OAuth clients')===false && document.body.innerText.includes('Danger Zone')");assert(await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.includes('Delete Application')).disabled"));
- await goto(`${route}/oauth/clients/${clientId}`);await wait("document.body.innerText.includes('Client secrets')");await click('Delete Client');await fill('delete-client-confirmation',clientId);await click('Delete Client');await wait("document.body.innerText.includes('No OAuth clients')");
- const confirmDeletion=async(title,name,parent)=>{
-  await click(title);await wait("document.querySelector('#delete-resource').open");
-  assert(await evaluate("document.querySelector('#delete-resource button[type=submit]').disabled"));
-  await fill('resource-delete-confirmation',name+'-wrong');assert(await evaluate("document.querySelector('#delete-resource button[type=submit]').disabled"));
-  await fill('resource-delete-confirmation',name);await click(title);await wait(`location.pathname===${JSON.stringify(parent)} && !document.querySelector('#delete-resource')?.open`);
- };
- await goto(route);await wait("document.body.innerText.includes('Danger Zone') && !document.body.innerText.includes('Checking OAuth clients')");
- await click('Delete Application');await fill('resource-delete-confirmation','Crono');denyNextResourceDelete=true;await click('Delete Application');
- await evaluate("document.querySelector('#delete-resource').close()");await delay(100);assert(await evaluate("document.querySelector('#delete-resource').open"),'Pending deletion must resist dismissal');
- await wait("document.querySelector('#delete-resource')?.open && document.querySelector('#resource-delete-error')?.innerText.includes('Active children appeared') && document.querySelector('#resource-delete-confirmation')?.value==='Crono'");assert(applicationActive,'Conflict must leave application active');await click('Cancel');
+ await goto(route);await wait("document.querySelector('#danger-title')");
+ await click('Delete application');await wait("document.querySelector('#delete-application').open && document.querySelector('#delete-application button[type=submit]').disabled");
+ await fill('delete-application-confirmation','Crono-wrong');assert(await evaluate("document.querySelector('#delete-application button[type=submit]').disabled"));
+ await fill('delete-application-confirmation','Crono');denyNextDelete=true;await click('Delete application');
+ await evaluate("document.querySelector('#delete-application').close()");await delay(100);assert(await evaluate("document.querySelector('#delete-application').open"),'Pending deletion must resist dismissal');
+ await wait("document.querySelector('#delete-application-error').innerText.trim().length>0");
+ assert.equal(await evaluate("document.querySelector('#delete-application-confirmation').value"),'Crono');assert(application,'A failure must leave the application');
+ // An old sign-in asks for the password and deletes nothing on its own.
+ requireRecentApplicationAuthentication=true;await click('Delete application');await wait("document.querySelector('#delete-reauth').open && !document.querySelector('#delete-application').open");
+ await fill('delete-reauth-password','discarded-draft');await click('Cancel');await wait("!document.querySelector('#delete-reauth').open");
+ assert.equal(await evaluate("document.querySelector('#delete-reauth-password').value"),'','Cancel clears the password');
+ requireRecentApplicationAuthentication=false;assert(application);
  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});
- await click('Delete Application');assert(await evaluate('document.documentElement.scrollWidth <= 390'));await fill('resource-delete-confirmation','Crono');await click('Delete Application');await wait("location.pathname==='/console/orgs/crono/projects/jobs/envs/production' && document.body.innerText.includes('No applications')");
- await confirmDeletion('Delete Environment','production','/console/orgs/crono/projects/jobs');
- environments.push({id:'env-apps',name:'Application testing',slug:'apps',tier:'non_production',created_at:time});
- for(const environment of [...environments]) {
-  await goto(`/console/orgs/crono/projects/jobs/envs/${environment.slug}`);await wait("document.body.innerText.includes('No applications')");await confirmDeletion('Delete Environment',environment.slug,'/console/orgs/crono/projects/jobs');
- }
- await wait("document.body.innerText.includes('No environments')");await confirmDeletion('Delete Project','jobs','/console/orgs/crono');await wait("document.body.innerText.includes('No projects')");
- // A concurrent project blocks deletion and refreshes the empty-list hint without losing confirmation.
- await click('Delete Organization');await fill('resource-delete-confirmation','crono');projectActive=true;await click('Delete Organization');
- await wait("document.querySelector('#delete-resource')?.open && document.querySelector('#resource-delete-error')?.innerText.includes('Organization contains active projects.') && document.querySelector('#resource-delete-blocker')?.innerText.includes('Delete all projects') && document.querySelector('#delete-resource button[type=submit]')?.disabled && document.querySelector('#resource-delete-confirmation')?.value==='crono'");
- await click('Cancel');
- await goto('/console/orgs/crono/projects/jobs');await wait("document.body.innerText.includes('No environments')");await confirmDeletion('Delete Project','jobs','/console/orgs/crono');await wait("document.body.innerText.includes('No projects')");
- requireRecentOrgAuthentication=true;await click('Delete Organization');await fill('resource-delete-confirmation','crono');await click('Delete Organization');
- await wait("document.querySelector('#resource-delete-password') && document.querySelector('#resource-delete-error').innerText.includes('Verify your password')");assert(organizationActive);
- await fill('resource-delete-password','discarded-draft');await click('Cancel');
- assert(!await evaluate("document.querySelector('#resource-delete-password')"),'Cancel clears password step');
- requireRecentOrgAuthentication=false;await confirmDeletion('Delete Organization','crono','/console/orgs');await wait("document.body.innerText.includes('No organizations')");
- assert(!organizationActive&&!projectActive&&!applicationActive&&environments.length===0);
- for(const endpoint of [route.replace('/console','/v1'),'/v1/orgs/crono/projects/jobs/envs/production','/v1/orgs/crono/projects/jobs','/v1/orgs/crono'])assert(requests.some(value=>value.method==='DELETE'&&value.path===endpoint&&value.input===null));
+ await click('Delete application');assert(await evaluate('document.documentElement.scrollWidth <= 390'));await fill('delete-application-confirmation','Crono');await click('Delete application');
+ await wait("location.pathname==='/console/applications' && document.body.innerText.includes('No applications yet')");assert.equal(application,null);
+ // A deleted application is reported once, without controls.
+ await goto(route);await wait("document.querySelector('main [role=alert]')?.innerText.includes('may not manage it')");
+ assert(!await evaluate("document.querySelector('#danger-title')"));
  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  sessionIsOperator=true;await goto('/console/admin/claim');await wait("document.querySelector('input[placeholder=\"s.xxxxx\"]')");
  const stepUp=async()=>{await wait("document.querySelector('input[placeholder=\"s.xxxxx\"]')");await evaluate("(()=>{const input=document.querySelector('input[placeholder=\"s.xxxxx\"]');input.value='fixture-step-up';input.dispatchEvent(new Event('input',{bubbles:true}));})()");await click('Elevate');await wait("document.body.innerText.includes('Admin elevation active until')");};
@@ -1200,7 +1192,7 @@ try {
   assert.equal(await evaluate("document.body.innerText.includes('Password reset is not available on this server')"),offered===false);
  }
  infraStatus=200;sessionKind='full';await goto('/console/admin/claim');await stepUp();
- await click('Global Users');await wait("document.body.innerText.includes('profile@example.test')");
+ await click('Users');await wait("document.body.innerText.includes('profile@example.test')");
  await click('Next');await wait("document.body.innerText.includes('older@example.test')&&!document.body.innerText.includes('profile@example.test')");
  assert(await evaluate("[...document.querySelectorAll('nav[aria-label=\"User pages\"] button')].find(e=>e.textContent==='Next').disabled"),'The last page offers no next one');
  await click('Previous');await wait("document.body.innerText.includes('profile@example.test')");await click('profile@example.test');
@@ -1210,11 +1202,6 @@ try {
  lastLogin=null;loginTrackingComplete=false;await click('Refresh');await wait("document.body.innerText.includes('Not recorded')");
  assert(await evaluate("[...document.querySelectorAll('dd span.rounded')].some(e=>e.textContent==='Not recorded')"));
  loginTrackingComplete=true;await click('Refresh');await wait("document.body.innerText.includes('Never')");
- await click('Global Organizations');await wait("document.body.innerText.includes('Second owner')");
- assert(await evaluate("[...document.querySelectorAll('dt')].some(e=>e.textContent==='Owners') && ['None','Unavailable'].every(text=>[...document.querySelectorAll('dd span.rounded')].some(e=>e.textContent===text))"));
- assert(await evaluate(`document.querySelector('a[href="/console/users/${profileId}"]')!==null`),'Owners link to user inspection');
- assert.equal(await evaluate("document.querySelectorAll('article a button').length"),0);
- await captureMetadata('admin-orgs-metadata');
  {
   // The human check: no control without a key pair or a known state, and a choice is sent once.
   const card="document.querySelector('#human-check')";const cardText=text=>`${card}?.innerText.includes(${JSON.stringify(text)})`;
@@ -1295,7 +1282,7 @@ try {
   const card="document.querySelector('#user-picture')";const shows=text=>`${card}?.innerText.includes(${JSON.stringify(text)})`;
   const press=async(scope,text)=>{await wait(`[...document.querySelectorAll('${scope} button')].some(e=>e.textContent.trim()===${JSON.stringify(text)}&&!e.disabled&&e.getClientRects().length)`);await evaluate(`[...document.querySelectorAll('${scope} button')].find(e=>e.textContent.trim()===${JSON.stringify(text)}&&e.getClientRects().length).click()`);};
   const seen=picture.avatar_version,dialog='#remove-picture-dialog';
-  const open=async()=>{await goto('/console/admin/claim');await stepUp();await click('Global Users');await wait("document.body.innerText.includes('profile@example.test')");await click('Next');await wait("document.body.innerText.includes('older@example.test')");await click('older@example.test');};
+  const open=async()=>{await goto('/console/admin/claim');await stepUp();await click('Users');await wait("document.body.innerText.includes('profile@example.test')");await click('Next');await wait("document.body.innerText.includes('older@example.test')");await click('older@example.test');};
   pictureStatus=403;await open();await wait("document.body.innerText.includes('Elevation Required')");
   assert(await evaluate(`${card}===null`),'A refused operator gets no controls');
   pictureStatus=200;await open();await wait(shows('View picture'));
@@ -1337,7 +1324,7 @@ try {
    const body={username:'older-name',reason:'impersonation',hold_days:16,held_for:'previous_holder'};
    assert.deepEqual(usernameChanges,[{...body,profile_version:3},{...body,profile_version:5}]);
   }
-  await click('Global Users');await wait("document.body.innerText.includes('profile@example.test')");await click('profile@example.test');await wait(shows('This is your own account'));
+  await click('Users');await wait("document.body.innerText.includes('profile@example.test')");await click('profile@example.test');await wait(shows('This is your own account'));
   await wait("document.querySelector('#user-username')?.innerText.includes('This is your own account')");
   assert(await evaluate("document.querySelector('#user-username button')===null"),'No controls on the own username');
   assert(await evaluate(`${card}.querySelector('button')===null`),'No controls on the own account');
@@ -1414,6 +1401,6 @@ try {
  }
  assert.deepEqual(exceptions,[]);
  assert.deepEqual(fixtureFailures,[]);
- console.log('Browser smoke passed: composed security settings, five rejected OPAQUE mutation proofs with unchanged factors, keyboard authenticator controls, connected-app consent display/revocation, Lucide SVG icons with visible scope labels, keyboard/focus, dark/mobile checks, bottom-up typed resource deletion, immediate-child blockers with conflict refetch, recent-auth feedback, conflict retry and parent navigation, independent environment creation, production selection limits, environment error drafts, hierarchy, empty states, creation, public ID/copy, exact redirect bytes, rejected drafts, scope assignment/system immutability, name edits, lifecycle, typed deletion, role rejection, fixed 390px layout, dark mode, busy Escape/forced-close protection, queued-close reopening, independent navigation/icon states, disabled cursor, unchanged redirect save, resource/action composition and grouped assignment, opaque authorization login/MFA resume, enrollment recovery-code acknowledgement, malicious return-handle rejection, confidential one-time disclosure/copy/clearing, overlap rotation, revocation, response-loss recovery, and credential role rejection, no JS exceptions.');
+ console.log('Browser smoke passed: composed security settings, five rejected OPAQUE mutation proofs with unchanged factors, keyboard authenticator controls, connected-app consent display/revocation, Lucide SVG icons with visible scope labels, keyboard/focus, dark/mobile checks, operator-only application pages, application creation with a required access answer and one-time values, people rules and exceptions, pausing, typed application deletion with recent-auth feedback, paging, empty states, client creation, public ID/copy, exact redirect bytes, rejected drafts, scope assignment/system immutability, name edits, lifecycle, typed deletion, role rejection, fixed 390px layout, dark mode, busy Escape/forced-close protection, queued-close reopening, independent navigation/icon states, disabled cursor, unchanged redirect save, resource/action composition and grouped assignment, opaque authorization login/MFA resume, enrollment recovery-code acknowledgement, malicious return-handle rejection, confidential one-time disclosure/copy/clearing, overlap rotation, revocation, response-loss recovery, and credential role rejection, no JS exceptions.');
  console.log('Browser screenshots: '+workspace.directory);
 } finally {socket?.close();browser.kill('SIGTERM');await delay(500);server.close();fs.rmSync(profile,{recursive:true,force:true});}

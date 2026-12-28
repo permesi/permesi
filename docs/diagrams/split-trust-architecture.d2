@@ -57,7 +57,7 @@ core: Core IAM Trust Boundary {
   }
 
   permesi: permesi (Stateless Replicas) {
-    label: "permesi\nCore IAM & OIDC Authority\nLocal PASERK verify · OPAQUE · WebAuthn · MFA\nTenants · /authorize · /token · /userinfo · /revoke · /.well-known\nIn-process email outbox worker per replica"
+    label: "permesi\nCore IAM & OIDC Authority\nLocal PASERK verify · OPAQUE · WebAuthn · MFA\nApplications · /authorize · /token · /userinfo · /revoke · /.well-known\nIn-process email outbox worker per replica"
     style: {
       fill: "#dbeafe"
       stroke: "#1d4ed8"
@@ -85,7 +85,7 @@ infra: Data & Cryptography Plane {
 
   postgres: PostgreSQL 19 {
     shape: cylinder
-    label: "PostgreSQL 19\ngenesis DB: clients, partitioned tokens\npermesi DB: users, sessions, sealed exchanges,\ntenants, grants, codes, refresh families & receipts,\nbounded email outbox of sealed mail links"
+    label: "PostgreSQL 19\ngenesis DB: clients, partitioned tokens\npermesi DB: users, sessions, sealed exchanges,\napplications, grants, codes, refresh families & receipts,\nbounded email outbox of sealed mail links"
     style: {
       fill: "#d1fae5"
       stroke: "#047857"

@@ -50,8 +50,8 @@ pub enum Permission {
     Delete,
     /// Account suspension/reactivation, restricted to enabled platform operators.
     ManageStatus,
-    /// Read-only tenant metadata inspection, restricted to enabled platform operators.
-    InspectTenants,
+    /// Creating and changing applications, restricted to enabled platform operators.
+    ManageApplications,
     /// Reading everyone's sign-in activity, restricted to enabled platform operators.
     InspectActivity,
     /// Ability to assign roles to users.
@@ -62,7 +62,7 @@ impl Principal {
     /// Returns `true` if the principal holds the requested permission.
     ///
     /// Authorization is deny-by-default. Only server-issued scopes are trusted.
-    /// Account-status management, tenant inspection and activity require platform operator authority;
+    /// Account-status management, applications and activity require platform operator authority;
     /// global user roles do not suffice.
     #[must_use]
     pub fn allows(&self, permission: Permission) -> bool {
@@ -78,9 +78,9 @@ fn scopes_allow(scopes: &[String], permission: Permission) -> bool {
             Permission::Read => {
                 has(SCOPE_USERS_WRITE) || has(SCOPE_USERS_DELETE) || has(SCOPE_USERS_ASSIGN_ROLE)
             }
-            Permission::ManageStatus | Permission::InspectTenants | Permission::InspectActivity => {
-                false
-            }
+            Permission::ManageStatus
+            | Permission::ManageApplications
+            | Permission::InspectActivity => false,
             Permission::Write => has(SCOPE_USERS_WRITE),
             Permission::Delete => has(SCOPE_USERS_DELETE),
             Permission::AssignRole => has(SCOPE_USERS_ASSIGN_ROLE),
@@ -293,7 +293,7 @@ mod tests {
         assert!(principal.allows(Permission::Delete));
         assert!(principal.allows(Permission::AssignRole));
         assert!(principal.allows(Permission::ManageStatus));
-        assert!(principal.allows(Permission::InspectTenants));
+        assert!(principal.allows(Permission::ManageApplications));
         assert!(principal.allows(Permission::InspectActivity));
     }
 
@@ -307,7 +307,7 @@ mod tests {
             Permission::Delete,
             Permission::AssignRole,
             Permission::ManageStatus,
-            Permission::InspectTenants,
+            Permission::ManageApplications,
             Permission::InspectActivity,
         ] {
             assert!(!principal.allows(permission));
@@ -323,7 +323,7 @@ mod tests {
             vec![SCOPE_USERS_DELETE],
             vec![SCOPE_USERS_ASSIGN_ROLE],
         ] {
-            assert!(!principal_with_scopes(&scopes).allows(Permission::InspectTenants));
+            assert!(!principal_with_scopes(&scopes).allows(Permission::ManageApplications));
             assert!(!principal_with_scopes(&scopes).allows(Permission::InspectActivity));
         }
     }

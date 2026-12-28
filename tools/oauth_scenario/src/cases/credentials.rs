@@ -1,5 +1,5 @@
 //! Confidential-client credential lifecycle assertions.
-//! Each case retains its own tenant fixture and verifies the real service boundary.
+//! Each case has its own applications and verifies the real service boundary.
 
 use crate::error::Safe;
 
@@ -11,11 +11,11 @@ use super::{
 pub(super) async fn credentials(context: &mut Context<'_>, fixture: &Fixture) -> Result<()> {
     let app = fixture.app()?;
     let path = format!(
-        "{}/oauth/clients/{}/secrets",
+        "{}/clients/{}/secrets",
         app.path, app.confidential.client_id
     );
     let first: Value = context
-        .api
+        .manager
         .json(Method::POST, &path, Some(json!({})), StatusCode::CREATED)
         .await?;
     let plaintext = text_field(&first, "client_secret")?;
@@ -24,7 +24,7 @@ pub(super) async fn credentials(context: &mut Context<'_>, fixture: &Fixture) ->
         .and_then(Value::as_str)
         .ok_or_else(|| Failure::harness("Secret identifier missing."))?;
     let metadata: Value = context
-        .api
+        .manager
         .json(Method::GET, &path, None, StatusCode::OK)
         .await?;
     check(
@@ -35,7 +35,7 @@ pub(super) async fn credentials(context: &mut Context<'_>, fixture: &Fixture) ->
     )?;
     let rotation_started = jiff::Timestamp::now();
     let rotated: Value = context
-        .api
+        .manager
         .json(
             Method::POST,
             &format!("{path}/rotate"),
@@ -70,7 +70,7 @@ pub(super) async fn credentials(context: &mut Context<'_>, fixture: &Fixture) ->
         .ok_or_else(|| Failure::harness("Rotated identifier missing."))?;
     for id in [id, new_id] {
         context
-            .api
+            .manager
             .status(
                 Method::DELETE,
                 &format!("{path}/{id}"),
@@ -80,18 +80,15 @@ pub(super) async fn credentials(context: &mut Context<'_>, fixture: &Fixture) ->
             .await?;
     }
     let metadata: Vec<Value> = context
-        .api
+        .manager
         .json(Method::GET, &path, None, StatusCode::OK)
         .await?;
     check(metadata.is_empty(), "Revoked client secrets remain active.")?;
     context
-        .api
+        .manager
         .status(
             Method::POST,
-            &format!(
-                "{}/oauth/clients/{}/secrets",
-                app.path, app.public.client_id
-            ),
+            &format!("{}/clients/{}/secrets", app.path, app.public.client_id),
             Some(json!({})),
             StatusCode::BAD_REQUEST,
         )

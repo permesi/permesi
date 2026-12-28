@@ -4,7 +4,7 @@ An enabled platform operator can suspend an account through
 `POST /v1/users/{id}/suspend` and restore account eligibility through
 `POST /v1/users/{id}/reactivate`. Both require the exact current full session to
 have authenticated within the last ten minutes, using the existing OPAQUE
-reauthentication flow. Global user roles and organization owner/admin roles alone
+reauthentication flow. Global user roles alone
 do not authorize these operations. Self-suspension and self-reactivation return
 409, leaving another enabled operator available to administer the target.
 
@@ -71,7 +71,7 @@ JWT may still be accepted by a resource that validates only its signature and cl
 until normal expiration. Authenticated introspection and immediate access-token
 revocation remain a separate milestone; suspension does not add them.
 
-Persistent role assignments, organization memberships and an enabled platform-operator
+Persistent role assignments, entries of applications and an enabled platform-operator
 designation are retained. If a suspended operator is reactivated, a fresh login can
 exercise that designation again. Incident responders can use the separately
 audited [operator-designation lifecycle](operator-designation.md) to disable the
@@ -103,8 +103,8 @@ Apply the schema before the binaries, then replace every old replica before rely
 on containment/recovery. Earlier login implementations do not enforce the new
 proof cutoff. Coordinate deployment of all replicas; do not assume mixed versions
 provide the completed lifecycle boundary. Suspension is global to the IAM account;
-it does not remove organization membership, transfer tenant ownership, erase data
-or suspend an organization.
+it does not change who may sign in to an application, erase data
+or pause an application.
 
 ## Validation
 

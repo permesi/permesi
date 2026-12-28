@@ -6,7 +6,7 @@
 //! refreshes metadata and offers recovery without an automatic mutation retry.
 
 use super::{
-    common::{CARD, DESTRUCTIVE, FormError, SECONDARY, error_message},
+    common::{CARD, DESTRUCTIVE, FormError, SECONDARY, error_message, forget},
     reauth::{ReauthenticateDialog, needs_reauthentication},
 };
 use crate::{
@@ -20,7 +20,7 @@ use crate::{
 };
 use leptos::prelude::*;
 
-/// Renders secret metadata and explicit mutations; server tenant ACLs remain authoritative.
+/// Renders secret metadata and explicit mutations; the server checks each one.
 #[component]
 pub(super) fn CredentialSection(
     paths: ApplicationPaths,
@@ -72,8 +72,8 @@ pub(super) fn CredentialSection(
         }
     });
     on_cleanup(move || {
-        secret.try_set(None);
-        issue.value().try_set(None);
+        forget(&secret);
+        forget(&issue.value());
     });
     let busy = Signal::derive(move || issue.pending().get() || revoke.pending().get());
     view! { <section class=CARD aria-labelledby="credential-heading">

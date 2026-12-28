@@ -4,12 +4,12 @@
 //! functions for validation, admission token verification, and PASERK caching.
 
 pub mod activity;
+pub(crate) mod applications;
 pub mod auth;
 pub(crate) mod authorize;
 pub mod health;
 pub mod me;
 pub mod me_webauthn;
-pub mod orgs;
 pub mod public_profile;
 pub mod root;
 pub(crate) mod token;
@@ -42,6 +42,30 @@ pub(crate) fn webauthn_payload_status(
     } else {
         axum::http::StatusCode::BAD_REQUEST
     }
+}
+
+/// Applies privacy policy even when Axum rejects a path, query or unsupported method.
+/// Applications, platform activity and the operator routes under `/v1/auth/admin` are never
+/// cacheable. Everything else is not unless its handler chose a policy, since most answers
+/// depend on a cookie that caches don't look at.
+pub(crate) async fn prevent_cache(
+    uri: axum::http::Uri,
+    mut response: axum::response::Response,
+) -> axum::response::Response {
+    use axum::http::{HeaderValue, header::CACHE_CONTROL};
+    let covered = ["/v1/applications", "/v1/admin/activity", "/v1/auth/admin"]
+        .iter()
+        .any(|prefix| {
+            uri.path()
+                .strip_prefix(prefix)
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+        });
+    if covered || !response.headers().contains_key(CACHE_CONTROL) {
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
 }
 
 const MIN_TOKEN_TTL_SECONDS: i64 = 60;

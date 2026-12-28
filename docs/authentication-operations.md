@@ -368,12 +368,10 @@ type is left out, because it happens once per connection and not per request.
 | Request | Checkouts | Statements | Of these, session and permission work |
 | --- | --- | --- | --- |
 | `GET /v1/me`, `/v1/me/sessions`, `/v1/me/public-profile`, `/v1/me/oauth/grants`, `/v1/me/mfa/security-keys` | 4 | 4 | 3 checkouts, 3 statements |
-| `GET /v1/orgs`, `/v1/users`, `/v1/users/{id}`, `/v1/admin/orgs` | 4 | 4 | 3 checkouts, 3 statements |
-| `GET /v1/orgs/{slug}/projects` | 5 | 5 | 3 checkouts, 3 statements |
+| `GET /v1/users`, `/v1/users/{id}` | 4 | 4 | 3 checkouts, 3 statements |
 | `GET /v1/auth/session` | 5 | 5 | 2 checkouts, 2 statements |
 | `GET /v1/auth/admin/status` | 6 | 6 | 3 checkouts, 3 statements |
 | `PATCH /v1/me` | 4 | 4 | 3 checkouts, 3 statements |
-| `POST /v1/orgs` | 4 | 11 and a commit | 3 checkouts, 3 statements |
 
 Every one of them wrote: the session lookup was followed by an `UPDATE` of
 `user_sessions.last_seen_at`, which committed on its own. For every read above it was the

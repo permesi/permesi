@@ -63,4 +63,4 @@ The OpenAPI source can be refreshed at any time with:
 just openapi-permesi
 ```
 
-Known warnings in authenticated runs are expected until richer test fixtures are added: MFA challenge endpoints can still return `401`, org/project slug routes can return `404` without seeded resources, and some operations still report schema-validation mismatch when generated payloads do not satisfy stricter server-side validation.
+Known warnings in authenticated runs are expected until richer test fixtures are added: MFA challenge endpoints can still return `401`, application routes return `403` without an operator session and `404` without seeded applications, and some operations still report schema-validation mismatch when generated payloads do not satisfy stricter server-side validation.

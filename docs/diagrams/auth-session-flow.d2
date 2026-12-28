@@ -50,7 +50,7 @@ outcomes: "5. Issued Session Kind (HttpOnly Secure Cookie)" {
     stroke: "#4f46e5"
     border-radius: 8
   }
-  full: "Full Session\n(MFA not enabled; records monotonic last_login_at)\nAccess /v1/me, /v1/orgs, /authorize"
+  full: "Full Session\n(MFA not enabled; records monotonic last_login_at)\nAccess /v1/me, /v1/applications, /authorize"
   challenge: "MFA Challenge Session\n(MFA enabled; shared DB attempt cap, default 5)\nTOTP (single-use step) · Security Key · Recovery"
   bootstrap: "MFA Bootstrap Session\n(MFA required & unenrolled, or post-Recovery)\nRestricted strictly to factor enrollment"
   challenge -> full: "TOTP / Security Key valid ->\nconsume challenge, issue full cookie (+ last_login_at)"

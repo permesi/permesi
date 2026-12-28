@@ -3,31 +3,31 @@
 //!
 //! Permesi separates two navigation contexts for the same authenticated person:
 //! - **Personal Account** (`/account*` and legacy `/console/dashboard`, `/console/me*`)
-//! - **Developer Console** (`/console/orgs*`, `/console/admin*`, `/console/users*`)
+//! - **Administration** (`/console/applications*`, `/console/admin*`, `/console/users*`)
 //!
 //! All helpers here control presentation only; backend APIs remain authoritative
-//! for authentication, tenant membership, and operator permissions.
+//! for authentication and operator permissions.
 
 /// Top-level workspace context shown in the sidebar and header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavigationContext {
     PersonalAccount,
-    DeveloperConsole,
+    Administration,
 }
 
 impl NavigationContext {
-    /// Classifies an internal pathname into the Personal Account or Developer Console context.
+    /// Classifies an internal pathname into the Personal Account or Administration context.
     #[must_use]
     pub fn from_path(path: &str) -> Self {
         let normalized = path.trim_end_matches('/');
-        if normalized == "/console/orgs"
-            || normalized.starts_with("/console/orgs/")
+        if normalized == "/console/applications"
+            || normalized.starts_with("/console/applications/")
             || normalized == "/console/admin"
             || normalized.starts_with("/console/admin/")
             || normalized == "/console/users"
             || normalized.starts_with("/console/users/")
         {
-            Self::DeveloperConsole
+            Self::Administration
         } else {
             Self::PersonalAccount
         }
@@ -124,7 +124,7 @@ pub fn human_scope_label(scope: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// Computes readable header breadcrumb segments for personal, developer, admin, and public routes.
+/// Computes readable header breadcrumb segments for account, admin, and public routes.
 #[must_use]
 pub fn header_breadcrumbs(path: &str) -> Vec<String> {
     let trimmed = path.trim_end_matches('/');
@@ -145,18 +145,13 @@ pub fn header_breadcrumbs(path: &str) -> Vec<String> {
         }
         "/account/privacy" => return vec!["Account".to_owned(), "Data & privacy".to_owned()],
         "/console/dashboard" => return vec!["Dashboard".to_owned()],
-        "/console/orgs" => {
-            return vec!["Developer Console".to_owned(), "Organizations".to_owned()];
-        }
-        "/console/users" => return vec!["Admin".to_owned(), "Global Users".to_owned()],
+        "/console/applications" => return vec!["Admin".to_owned(), "Applications".to_owned()],
+        "/console/users" => return vec!["Admin".to_owned(), "Users".to_owned()],
         "/console/admin" => return vec!["Admin".to_owned()],
         "/console/admin/activity" => {
             return vec!["Admin".to_owned(), "Sign-in activity".to_owned()];
         }
         "/console/admin/claim" => return vec!["Admin".to_owned(), "Claim".to_owned()],
-        "/console/admin/orgs" => {
-            return vec!["Admin".to_owned(), "Global Organizations".to_owned()];
-        }
         "/login" => return vec!["Sign In".to_owned()],
         "/signup" => return vec!["Create Account".to_owned()],
         "/verify-email" => return vec!["Verify Email".to_owned()],
@@ -177,20 +172,10 @@ pub fn header_breadcrumbs(path: &str) -> Vec<String> {
         }
     }
 
-    if let Some(rest) = relative.strip_prefix("/orgs/")
+    if let Some(rest) = relative.strip_prefix("/applications/")
         && !rest.is_empty()
     {
-        let mut segments = vec!["Developer Console".to_owned()];
-        segments.extend(tenant_breadcrumbs("Organizations", rest));
-        return segments;
-    }
-
-    if let Some(rest) = relative.strip_prefix("/admin/orgs/")
-        && !rest.is_empty()
-    {
-        let mut segments = vec!["Admin".to_owned()];
-        segments.extend(tenant_breadcrumbs("Global Organizations", rest));
-        return segments;
+        return application_breadcrumbs(rest);
     }
 
     if let Some(rest) = relative.strip_prefix("/users/")
@@ -207,44 +192,27 @@ pub fn header_breadcrumbs(path: &str) -> Vec<String> {
         .collect()
 }
 
-/// Parses organization/project/environment/application/OAuth path segments into readable labels.
-fn tenant_breadcrumbs(root: &str, rest: &str) -> Vec<String> {
-    let mut segments = vec![root.to_owned()];
-    let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
-    if let Some(org_slug) = parts.first() {
-        segments.push((*org_slug).to_owned());
-    }
-    if parts.get(1) == Some(&"activity") {
-        segments.push("Sign-in activity".to_owned());
-    }
-    if parts.get(1) == Some(&"projects")
-        && let Some(project_slug) = parts.get(2)
-    {
-        segments.push((*project_slug).to_owned());
-    }
-    if parts.get(3) == Some(&"envs")
-        && let Some(env_slug) = parts.get(4)
-    {
-        segments.push((*env_slug).to_owned());
-    }
-    if parts.get(5) == Some(&"apps") && parts.get(6).is_some() {
-        segments.push("Application".to_owned());
-        if parts.get(7) == Some(&"oauth") {
-            segments.push("OAuth".to_owned());
-            match parts.get(8).copied() {
-                Some("clients") => {
-                    segments.push("Clients".to_owned());
-                    if parts.get(9).is_some() {
-                        segments.push("Client".to_owned());
-                    }
+/// Names the pages of one application, without showing identifiers.
+fn application_breadcrumbs(rest: &str) -> Vec<String> {
+    let mut segments = vec!["Admin", "Applications"];
+    let mut parts = rest.split('/').filter(|part| !part.is_empty());
+    if parts.next() == Some("new") {
+        segments.push("Create");
+    } else {
+        segments.push("Application");
+        match parts.next() {
+            Some("people") => segments.push("Who can sign in"),
+            Some("clients") => {
+                segments.push("Clients");
+                if parts.next().is_some() {
+                    segments.push("Client");
                 }
-                Some("scopes") => segments.push("Scopes".to_owned()),
-                Some(other) => segments.push(title_case_segment(other)),
-                None => {}
             }
+            Some("scopes") => segments.push("Scopes"),
+            _ => {}
         }
     }
-    segments
+    segments.into_iter().map(str::to_owned).collect()
 }
 
 /// Converts a hyphenated URL segment into space-separated title case.
@@ -305,7 +273,7 @@ mod tests {
     }
 
     #[test]
-    fn navigation_context_separates_personal_account_from_developer_console() {
+    fn navigation_context_separates_personal_account_from_administration() {
         for personal in [
             "/account",
             "/account/profile",
@@ -324,19 +292,18 @@ mod tests {
             );
         }
 
-        for developer in [
-            "/console/orgs",
-            "/console/orgs/oauth-how",
-            "/console/orgs/oauth-how/projects/oauth-how/envs/prod/apps/abc/oauth/clients/def",
+        for administration in [
+            "/console/applications",
+            "/console/applications/new",
+            "/console/applications/abc/clients/def",
             "/console/admin",
-            "/console/admin/orgs",
             "/console/users",
             "/console/users/123",
         ] {
             assert_eq!(
-                NavigationContext::from_path(developer),
-                NavigationContext::DeveloperConsole,
-                "{developer}"
+                NavigationContext::from_path(administration),
+                NavigationContext::Administration,
+                "{administration}"
             );
         }
     }
@@ -383,11 +350,11 @@ mod tests {
             PersonalSection::from_path("/account/privacy"),
             Some(PersonalSection::DataPrivacy)
         );
-        assert_eq!(PersonalSection::from_path("/console/orgs"), None);
+        assert_eq!(PersonalSection::from_path("/console/applications"), None);
     }
 
     #[test]
-    fn header_breadcrumbs_reflect_personal_and_developer_hierarchies() {
+    fn header_breadcrumbs_reflect_personal_and_administration_hierarchies() {
         assert_eq!(header_breadcrumbs("/account"), ["Account", "Overview"]);
         assert_eq!(header_breadcrumbs("/console/dashboard"), ["Dashboard"]);
         assert_eq!(
@@ -395,20 +362,16 @@ mod tests {
             ["Account", "Data & privacy"]
         );
         assert_eq!(
-            header_breadcrumbs(
-                "/console/orgs/oauth-how/projects/oauth-how/envs/prod/apps/app-id/oauth/clients/client-id"
-            ),
-            [
-                "Developer Console",
-                "Organizations",
-                "oauth-how",
-                "oauth-how",
-                "prod",
-                "Application",
-                "OAuth",
-                "Clients",
-                "Client",
-            ]
+            header_breadcrumbs("/console/applications/app-id/clients/client-id"),
+            ["Admin", "Applications", "Application", "Clients", "Client"]
+        );
+        assert_eq!(
+            header_breadcrumbs("/console/applications/app-id/people"),
+            ["Admin", "Applications", "Application", "Who can sign in"]
+        );
+        assert_eq!(
+            header_breadcrumbs("/console/applications/new"),
+            ["Admin", "Applications", "Create"]
         );
     }
 

@@ -5,7 +5,7 @@
 //! so it requires explicit typed confirmation rather than a browser confirm call.
 
 use super::common::{
-    CARD, DESTRUCTIVE, EmptyState, FormError, INPUT, LABEL, Loading, OAuthNav, SECONDARY,
+    CARD, DESTRUCTIVE, EmptyState, FormError, INPUT, LABEL, Loading, SECONDARY,
     application_context, error_message,
 };
 use crate::{
@@ -36,9 +36,9 @@ pub fn ScopesPage() -> impl IntoView {
         async move { client::list_scopes(&path).await }
     });
     let changed = Callback::new(move |()| scopes.refetch());
-    view! { <div class="space-y-6"><OAuthNav paths=paths.clone() />
+    view! { <div class="space-y-6">
         <div class="flex flex-wrap items-center justify-between gap-4"><h2 class="text-xl font-semibold">"OAuth Scopes"</h2><div class="flex flex-wrap items-center gap-3"><button type="button" class=SECONDARY on:click=move |_| scopes.refetch()><Icon name=IconName::Refresh size=icon_size::INLINE class="text-gray-400 dark:text-gray-500" />"Refresh"</button><CreateScopeDialog paths=paths.clone() changed=changed /></div></div>
-        <p class="text-sm text-gray-500 dark:text-gray-400">"Delegated scopes describe what clients may request for this application. They are separate from Permesi administrator permissions. System OIDC scopes are read-only. Organization owners and admins can manage application scopes."</p>
+        <p class="text-sm text-gray-500 dark:text-gray-400">"Delegated scopes describe what clients may request for this application. They are separate from Permesi administrator permissions. The built-in OIDC scopes are read-only."</p>
         <Suspense fallback=|| view! { <Loading message="Loading OAuth scopes…" /> }>
             {move || match scopes.get() {
                 Some(Ok(items)) => {

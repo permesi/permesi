@@ -2,10 +2,11 @@
 
 The `permesi-oauth-scenario` workspace binary is an extensible integration foundation
 for the OAuth roadmap. Its disposable PostgreSQL and OpenBao launch actual Permesi and
-Genesis from an empty identity/tenant schema. It tests the compiled Web console and a
+Genesis from an empty schema. It tests the compiled Web console and a
 small owned callback client, rather than mocking an OAuth application. Accounts are
 registered and verified through real admission-protected OPAQUE APIs; browser login
-creates actual full sessions. No user, membership, session or grant is seeded directly.
+creates actual full sessions. No user, session or grant is seeded directly; only the first platform
+operator is, because its claim needs an OpenBao token that these cases are not about.
 
 The protocol fixture configures the Genesis and Permesi request buckets at 1,024 requests per second with a burst of 1,024. A single runner drives all simulated clients through one gateway. These fixture budgets allow the suite to observe the persistent account and OAuth rate-limit decisions it asserts. Production defaults and per-process concurrency limits still apply outside the fixture.
 
@@ -39,24 +40,23 @@ just oauth-scenario-better-auth
 
 The binary also runs from another directory with explicit `--permesi-bin`,
 `--genesis-bin` and `--web-dist` local artifact paths. `--scenario` selects a
-version-one JSON manifest; the embedded default is
-`tools/oauth_scenario/scenarios/default.json`. It creates one organization/project,
-Development and Production environments, one application in each, four custom scopes
+version-two JSON manifest; the embedded default is
+`tools/oauth_scenario/scenarios/default.json`. It creates two applications that everyone may
+sign in to, each with four custom scopes
 and public/confidential clients with different allow-lists. Public clients allow
 `openid`, `profile` and one custom scope; requests use only `openid` and that custom
 scope, proving the allow-list does not become consent. Refresh cases explicitly add
-`offline_access` through management APIs and require visible `prompt=consent` approval. Every case creates a fresh
-tenant; logged-in owner and non-member actors are shared within a repetition.
-Repetitions start fresh stacks. No case depends on another case's grants or tenant mutations. Traffic resets to A
+`offline_access` through management APIs and require visible `prompt=consent` approval. Every case creates fresh
+applications; the operator, who is also the person signing in, and an account without rights are shared within a repetition.
+Repetitions start fresh stacks. No case depends on another case's grants or changes. Traffic resets to A
 for every case; the topology-changing failover case always runs last in a repetition.
 Token verification refreshes this issuer's fixed JWKS URL once when a cached set lacks
 the returned kid; it never retries exchange or relaxes signature/claim/replay assertions.
 
-Manifests accept resource names, environment slugs/tiers, applications and custom
-scope names/descriptions. They reject unknown fields/versions, internal/protocol scope
-names and ambiguous topology before startup. Bounds are one to eight environments,
-at most one production environment, one to four apps per environment and two to sixteen
-scopes per app; environment slugs use the API's 2–32 character bounds. Infrastructure addresses, callbacks, roles and credentials are not
+Manifests accept applications with a name and custom
+scope names/descriptions. They reject unknown fields/versions, repeated names and internal/protocol scope
+names before startup. Bounds are one to eight applications and two to sixteen
+scopes per application. Infrastructure addresses, callbacks, roles and credentials are not
 manifest inputs. `--seed` affects fixture naming only; security material uses OS entropy.
 
 ## Runtime and reports
@@ -155,7 +155,7 @@ repetitions and parallel isolation with
 
 | Stable case | Actual coverage |
 | --- | --- |
-| `foundation.provisioning` | Real accounts/login, manifest hierarchy/registry, immutable protocol scopes, actual console, accurate code/token discovery and public JWKS |
+| `foundation.provisioning` | Real accounts/login, manifest applications and scopes, immutable protocol scopes, actual console, accurate code/token discovery and public JWKS |
 | `authorization.consent` | Real browser S256 consent, exact scopes/state/nonce/redirect/TTL, high-entropy code and hash-only row |
 | `authentication.registration_policy` | Reserved-domain signup has no side effects; pending activation and verifier replay cross replicas, and mailbox links cannot reactivate disabled users |
 | `authentication.account_containment` | Real operator suspension on A and reactivation on B permanently retire sessions, codes, grants, refresh families and pending proofs across every replica, while allowing fresh login/consent recovery |
@@ -165,12 +165,12 @@ repetitions and parallel isolation with
 | `authorization.login_resume` | Anonymous durable request on A, actual Web login, resume/consent on B |
 | `authorization.cancel_saved` | Cancellation without code, fresh saved-consent code/nonce/bindings, exact saved scopes, forced consent and added browser scope-field rejection |
 | `authorization.validation` | Unknown/disabled/deleted clients; modified/prefix/foreign redirects; response type; unknown/disallowed/duplicate/internal scopes; missing/malformed/plain PKCE and missing nonce |
-| `authorization.tenant_isolation` | Non-member/foreign management and authorization; browser tenant input cannot override client ancestry |
-| `redemption.bindings` | Independent pool, another registered public client, second registered redirect, wrong tenant/verifier, rollback and committed replay |
+| `authorization.application_access` | Management refused without operator rights, also for unknown applications; `assigned` refuses everyone, the operator included, until a person is allowed, and refuses again after a block |
+| `redemption.bindings` | Independent pool, another registered public client, second registered redirect, wrong client/verifier, rollback and committed replay |
 | `redemption.expiration_race` | Barrier-synchronized transactions, one committed winner; pre-expiry rollback validation and real-issued code expiration |
 | `credentials.lifecycle` | One-time create/rotate, metadata without plaintext, bounded overlap, revoke; public secret issuance denied |
 | `authorization.replica_failover` | Persist on actual A, stop A, consent on actual B, internal redemption |
-| `tenant.bottom_up_deletion` | Populated-parent conflicts, explicit client deletion, bottom-up soft deletion, inaccessible reads and revoked code authority |
+| `application.deletion` | Deletes an application with its clients; codes stop working, reads answer 404, rows remain and other applications stay |
 | `authorization.client_disabled_during_consent` | Show consent on A, disable on B, submit on A: direct issuer error, zero codes, fresh-consent recovery after re-enable |
 | `authorization.scope_removed_during_consent` | Remove requested scope on B before approval on A: `invalid_scope` through exact callback/state, zero codes, recovery after restoration |
 | `authorization.redirect_removed_during_consent` | Remove exact callback on B before approval on A: direct issuer error without Location, zero codes, fresh-consent recovery |
@@ -180,9 +180,9 @@ repetitions and parallel isolation with
 | `refresh.rotation_reuse` | Actual offline consent, A/B/C runtime-role rotation, independently verified narrowed JWT/context, hashed lineage and replay-family revocation |
 | `refresh.replica_race` | Concurrent refresh on every configured replica, one committed issuance and losing-reuse revocation of the winning successor |
 | `refresh.lifecycle` | Scope removal/restoration through management APIs cannot revive the old refresh family |
-| `token.public_claims` | Browser code on A, runtime-role HTTP exchange on B, ignored extensions cannot replace saved nonce, independently verified signatures/issuer/audiences/nonce/auth_time/at_hash/tenant/scopes, committed hashes and internal-session rejection |
+| `token.public_claims` | Browser code on A, runtime-role HTTP exchange on B, ignored extensions cannot replace saved nonce, independently verified signatures/issuer/audiences/nonce/auth_time/at_hash/application/scopes, committed hashes and internal-session rejection |
 | `token.confidential_credentials` | HTTP Basic current/retiring credentials, missing/wrong/revoked secrets, mandatory S256 and valid retry controls |
-| `token.validation` | Wrong verifier/redirect/client, duplicate and browser authority fields, valid retry, no ID token without openid |
+| `token.validation` | Wrong verifier/redirect/client, duplicate and authority fields, valid retry in which unknown application/audience fields change nothing, no ID token without openid |
 | `token.replica_replay_race` | HTTP race on every configured private socket, exactly one committed receipt, replay rejection and independently verified winner |
 | `token.signing_rollback_rotation` | Deny signing in owned OpenBao policy, code remains unconsumed/unexpired, restore and exchange; rotate actual shared key, forced B JWKS refresh verifies old/new tokens |
 
@@ -191,7 +191,7 @@ repetitions and parallel isolation with
 | `interop.public_client` | Real discovery, library-generated S256/state/nonce, browser consent on A, cookie-free exchange on B, verified ID token/at_hash and protected HTTPS jobs |
 | `interop.confidential_client` | Library HTTP Basic encoding with a real issued secret, S256, client-audience ID verification and protected jobs |
 | `interop.callback_identity_rejection` | Exact callback, state/issuer/duplicates/error/fragment rejection before exchange; wrong nonce/client, substituted access-token hash and tampered ID signature rejected with successful controls |
-| `interop.resource_scope_tenant` | Allow-list never grants unrequested jobs scope; 403 without jobs:read, 404 for another owned organization/application, 401 for cookie-only/absent bearer |
+| `interop.resource_scope_application` | Allow-list never grants unrequested jobs scope; 403 without jobs:read, 401 at the API of another application because of the audience, 401 for cookie-only/absent bearer |
 | `interop.invalid_access_tokens` | Malformed/tampered/ID/algorithm/header/unknown-kid negatives, 16 concurrent unknown keys produce one refresh; client disable preserves issued JWT authority only until actual expiry |
 | `interop.signing_key_rotation` | Rotate actual OpenBao authority; cached relying party refreshes public keys without retrying exchange, resource refreshes unknown kid once, old/new tokens remain verifiable |
 | `interop.userinfo_cross_replica` | Browser consent on A and standard-client exchange on B; header-only GET/POST on C disclose only the issued subject and reject ID, malformed and missing Bearer tokens |
@@ -223,7 +223,7 @@ A after the change. Direct failures are actual terminal browser responses with H
 or missing browser event cannot satisfy those assertions. The mounted service's shared
 error middleware converts direct handler errors to its JSON envelope. Scope failure
 may redirect only through the still-registered
-callback, preserving state and excluding code/tenant/scope metadata and checking the configured RFC 9207 issuer parameter.
+callback, preserving state and excluding code/application/scope metadata and checking the configured RFC 9207 issuer parameter.
 
 Issued-code cases first prove successful domain redemption in a rolled-back independent
 transaction. They then require rejection during mutation, after restoration and after
@@ -233,7 +233,7 @@ explanation. Disable/scope cases retain an unchanged, unconsumed code row. Redir
 replacement deletes registered URI rows, whose existing foreign keys cascade to pending
 requests and codes; that case requires the original code hash to remain absent after
 restoration and fresh consent. The new code has fresh state/nonce, exact
-scope/user/client/application/organization/redirect bindings and normal TTL; it commits
+scope/user/client/application/redirect bindings and normal TTL; it commits
 once and rejects replay. Lifecycle rejection is also checked through `/token`; restored consent
 first passes a rolled-back domain control, then actually issues signed tokens through the
 runtime HTTP service. Invalid/expired/foreign codes never consume the original authority. SQL does not seed or mutate authority in these cases.
@@ -265,11 +265,11 @@ An unknown signing key permits one fixed-origin refresh and revalidation of the 
 response; the single-use code exchange is never retried.
 
 Every stack also owns a separate loopback HTTPS fixture serving
-`GET /orgs/{organization_id}/apps/{application_id}/jobs`. This route belongs only to the
+`GET /apps/{application_id}/jobs`. This route belongs only to the
 runner, not Permesi or its OpenAPI. Its independently implemented verifier uses public
-JWKS and pins RS256/at+jwt, signature, issuer, resource audience and finite lifetime
-before consulting tenant/application or jobs:read. Invalid bearer is 401, insufficient
-scope is 403, and foreign tenant/application is a generic 404. Cookies and internal
+JWKS and pins RS256/at+jwt, signature, issuer, the audience of the application in the path and
+finite lifetime before consulting jobs:read. Invalid bearer, also one of another application, is 401 and
+insufficient scope is 403. Cookies and internal
 session permissions never substitute for delegated authority. Interoperability cases
 register jobs:read through the real management API when a custom manifest omits it.
 
@@ -291,8 +291,7 @@ Node 24 HTTPS app whose genericOAuth plugin talks to the real per-run issuer. Th
 plugin performs discovery, S256 PKCE, nonce/state validation and
 `requireIdTokenVerification`, selects `tokenEndpointAuth` `client_secret_basic`,
 and requests `openid profile email` from a confidential client registered through
-the ordinary management API. The trusted fixture `organization_id` rides only the
-plugin's extra authorization parameters; library-managed state, nonce and PKCE
+the ordinary management API. Library-managed state, nonce and PKCE
 parameters stay reserved. Token and UserInfo work stays in the standard
 `signIn.social`/`callback/:id` handlers and session implementation — no custom
 `getToken`/`getUserInfo` adapters, mocked provider, minted tokens or pre-created
@@ -347,7 +346,7 @@ python3 -m unittest discover -s tools/oauth_scenario/tests -p '*_test.py'
 ## Extension contract and remaining work
 
 Add future protocol stages as stable cases with documented preconditions, fresh
-tenant/client/grant state, independently calculated assertions and negative coverage.
+application/client/grant state, independently calculated assertions and negative coverage.
 Extend both report formats and the coverage table above. Negative requests must reach
 the actual API rather than merely exercise manifest validation. Keep runtime ownership,
 bounded waits and secret-free reporting intact as scenarios grow.

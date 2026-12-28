@@ -35,3 +35,23 @@ where
         }}
     }
 }
+
+/// Renders children only for platform operators, without asking for an elevation. Everybody else
+/// sees the page as missing. A renewed session of the same operator keeps the children mounted,
+/// so a form survives the password check of a sensitive change.
+#[component]
+pub fn RequireOperator<F, IV>(children: F) -> impl IntoView
+where
+    F: Fn() -> IV + Send + Sync + 'static,
+    IV: IntoView,
+{
+    let auth = use_auth();
+    let operator = Memo::new(move |_| (!auth.is_loading.get()).then(|| auth.is_operator.get()));
+    view! {
+        {move || match operator.get() {
+            None => view! { <div class="flex justify-center py-12"><Spinner /></div> }.into_any(),
+            Some(false) => view! { <NotFoundContent /> }.into_any(),
+            Some(true) => children().into_any(),
+        }}
+    }
+}

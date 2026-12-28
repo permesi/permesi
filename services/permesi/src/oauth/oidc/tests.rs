@@ -174,7 +174,6 @@ async fn oidc_jwks_rotation_is_shared_across_replicas() -> Result<()> {
     globals.openbao_transit_mount = "transit/permesi".into();
     let mut config = OAuthConfig::disabled();
     config.issuer = Some("https://issuer.test".into());
-    config.audience = Some("jobs-api".into());
     config.jwks_cache_ttl = 1;
     let first = OAuthState::new(config.clone(), &globals);
     let second = OAuthState::new(config, &globals);

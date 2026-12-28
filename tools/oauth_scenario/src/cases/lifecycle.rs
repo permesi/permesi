@@ -32,11 +32,11 @@ impl Mutation {
     async fn apply(self, context: &Context<'_>, fixture: &Fixture, restore: bool) -> Result<()> {
         context.gateway.replica_b();
         let app = fixture.app()?;
-        let client_path = format!("{}/oauth/clients/{}", app.path, app.public.client_id);
+        let client_path = format!("{}/clients/{}", app.path, app.public.client_id);
         match self {
             Self::Client => {
                 let _: Value = context
-                    .api
+                    .manager
                     .json(
                         Method::PATCH,
                         &client_path,
@@ -45,7 +45,7 @@ impl Mutation {
                     )
                     .await?;
                 let current: Value = context
-                    .api
+                    .manager
                     .json(Method::GET, &client_path, None, StatusCode::OK)
                     .await?;
                 check(
@@ -92,7 +92,7 @@ async fn replace_list(
     mut expected: Vec<String>,
 ) -> Result<()> {
     let _: Vec<String> = context
-        .api
+        .manager
         .json(
             Method::PUT,
             path,
@@ -101,7 +101,7 @@ async fn replace_list(
         )
         .await?;
     let mut current: Vec<String> = context
-        .api
+        .manager
         .json(Method::GET, path, None, StatusCode::OK)
         .await?;
     current.sort();

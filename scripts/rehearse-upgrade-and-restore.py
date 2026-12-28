@@ -5,6 +5,8 @@ Usage: rehearse-upgrade-and-restore.py <permesi image> <genesis image> <web imag
 
 1. Install the previous release from its published images, with its SQL and OpenTofu module.
    Sign up in Chromium, confirm the mailed link, sign in and create a passkey.
+   0.7.0 starts on an empty database, so while the previous release is older than that, the given
+   images are installed instead and step 2 applies the shipped scripts a second time.
 2. Stop Permesi, upgrade the database with the shipped script, start the given images. The same
    password and the same passkey must still sign in, and a wrong password must not.
 3. Queue a mail while the relay is down and see the backlog in the metrics. Back up PostgreSQL
@@ -36,6 +38,8 @@ from urllib.request import Request, urlopen
 REPO = Path(__file__).resolve().parents[1]
 UPGRADE_TEST = REPO / "services/permesi/tests/integration_server/upgrade.rs"
 PREVIOUS = re.search(r'PREVIOUS_RELEASE: &str = "([0-9.]+)"', UPGRADE_TEST.read_text())[1]
+# Whether that release can be upgraded: there is no way from 0.6 to applications.
+UPGRADABLE = tuple(map(int, PREVIOUS.split("."))) >= (0, 7, 0)
 POD = f"permesi-test-rehearsal-{secrets.token_hex(4)}"
 OWNER = "openbao_permesi"
 CLIENT = "00000000-0000-0000-0000-000000000000"
@@ -46,9 +50,9 @@ ISSUER = "https://genesis.rehearsal.test"
 # so its references are not checked.
 REFRESH_FAMILY = """
 SET session_replication_role = replica;
-INSERT INTO oauth_refresh_families (source_code_hash, client_id, application_id, organization_id, user_id, grant_id,
+INSERT INTO oauth_refresh_families (source_code_hash, client_id, application_id, user_id, grant_id,
     authorization_revision, scope_ids, scope_names, issuer, audience, auth_time, issued_at, expires_at, idle_ttl_seconds)
-SELECT sha256('rehearsal'), uuidv4(), uuidv4(), uuidv4(), id, uuidv4(), uuidv4(), ARRAY[uuidv4(), uuidv4()],
+SELECT sha256('rehearsal'), uuidv4(), uuidv4(), id, uuidv4(), uuidv4(), ARRAY[uuidv4(), uuidv4()],
     ARRAY['offline_access', 'openid'], 'rehearsal', 'rehearsal', now(), now(), now() + INTERVAL '30 days', 86400
 FROM users LIMIT 1;
 """
@@ -226,7 +230,7 @@ class Rehearsal:
         """Start Permesi and wait until it serves."""
         origin = f"https://permesi.localhost:{self.port}"
         self.service("permesi", image, 8001, OIDC_ISSUER=f"https://auth.permesi.localhost:{self.port}",
-                     OAUTH_AUDIENCE="rehearsal", FRONTEND_BASE_URL=origin, AUTH_TRUSTED_PROXIES="127.0.0.0/8",
+                     FRONTEND_BASE_URL=origin, AUTH_TRUSTED_PROXIES="127.0.0.0/8",
                      OPAQUE_SERVER_ID="auth.permesi.localhost", PASSKEYS_RP_ID="permesi.localhost",
                      PASSKEYS_ALLOWED_ORIGINS=origin, SMTP_HOST="127.0.0.1", SMTP_PORT=1025, SMTP_TLS="none",
                      SMTP_FROM="permesi@permesi.test", SMTP_ALLOW_LOCAL_PLAINTEXT="true",
@@ -278,9 +282,14 @@ class Rehearsal:
         for name in ("tls", "backup", "browser/home", "browser/tmp", "old"):
             (self.work / name).mkdir(parents=True)
         (self.work / "backup").chmod(0o777)
-        archive = subprocess.run(["git", "archive", PREVIOUS, "db/sql", "openbao/contrib/opentofu"], cwd=REPO,
-                                 capture_output=True, check=True)
-        subprocess.run(["tar", "-x", "-C", str(self.work / "old")], input=archive.stdout, check=True)
+        if UPGRADABLE:
+            archive = subprocess.run(["git", "archive", PREVIOUS, "db/sql", "openbao/contrib/opentofu"], cwd=REPO,
+                                     capture_output=True, check=True)
+            subprocess.run(["tar", "-x", "-C", str(self.work / "old")], input=archive.stdout, check=True)
+        else:
+            shutil.copytree(REPO / "db/sql", self.work / "old/db/sql")
+            shutil.copytree(REPO / "openbao/contrib/opentofu", self.work / "old/openbao/contrib/opentofu",
+                            ignore=shutil.ignore_patterns(".terraform", "*.tfstate*", "*.tfvars"))
         tls = self.work / "tls"
         names = ",".join(f"DNS:{prefix}permesi.localhost" for prefix in ("", "auth.", "genesis."))
         (tls / "san").write_text(f"subjectAltName={names}\n")
@@ -432,16 +441,18 @@ server {{
         self.edge()
         self.mail()
         self.install_previous()
-        published = "ghcr.io/permesi/{}:" + PREVIOUS
-        self.genesis(published.format("genesis"))
-        self.permesi(published.format("permesi"))
+        first, version = self.images, "the given images"
+        if UPGRADABLE:
+            first, version = {name: f"ghcr.io/permesi/{name}:{PREVIOUS}" for name in self.images}, PREVIOUS
+        self.genesis(first["genesis"])
+        self.permesi(first["permesi"])
         self.healthy("genesis")
-        self.web(published.format("web"))
-        step(f"{PREVIOUS} runs from its published images")
+        self.web(first["web"])
+        step(f"{version} installed and running")
         with self.browser() as take:
             for name in ("signup", "password", "add-passkey", "passkey"):
                 take(name)
-            step(f"on {PREVIOUS}: signed up, confirmed the address, signed in by password and by passkey")
+            step(f"on {version}: signed up, confirmed the address, signed in by password and by passkey")
 
             self.stop("permesi", "genesis", "web")
             self.upgrade()

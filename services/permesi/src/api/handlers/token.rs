@@ -133,7 +133,7 @@ async fn handle_revocation(
     tokens::revoke_refresh(pool, oauth, request, authentication).await
 }
 
-/// Bounds memory and throttles before Argon2 or signing; uses no browser/tenant authority.
+/// Bounds memory and throttles before Argon2 or signing; uses no browser authority.
 async fn handle(
     pool: &PgPool,
     oauth: &OAuthState,

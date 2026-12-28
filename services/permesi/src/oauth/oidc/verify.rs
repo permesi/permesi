@@ -2,7 +2,7 @@
 //!
 //! Flow Overview: after a hash-only issuance receipt matches the exact Bearer value,
 //! parse only the bounded header to select a retained OpenBao public key, verify the
-//! RS256 signature, then parse and validate fixed issuer, audience, type and lifetime.
+//! RS256 signature, then parse and validate fixed issuer, expected audience, type and lifetime.
 //! Callers must also compare every authority claim to the immutable receipt; neither
 //! an unverified payload nor a database-only fabricated receipt is sufficient.
 
@@ -13,6 +13,7 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use super::{Jwk, OAuthState};
+use crate::oauth::tokens::PRINCIPAL_USER;
 
 /// Fixed size bound for header-carried compact access JWTs.
 pub(crate) const MAX_ACCESS_JWT_BYTES: usize = 8192;
@@ -30,7 +31,7 @@ pub(crate) struct AccessClaims {
     pub jti: Uuid,
     pub client_id: Uuid,
     pub scope: String,
-    pub organization_id: Uuid,
+    pub principal_kind: String,
     pub application_id: Uuid,
     pub grant_id: Uuid,
 }
@@ -50,10 +51,12 @@ struct Header {
 }
 
 impl OAuthState {
-    /// Verifies a compact RS256 access JWT with a shared retained OpenBao public key.
+    /// Verifies a compact RS256 access JWT with a shared retained OpenBao public key. `audience`
+    /// must come from a server record, never from the token.
     pub(crate) async fn verify_access_token(
         &self,
         token: &str,
+        audience: &str,
         now: i64,
     ) -> Result<AccessClaims, AccessVerifyError> {
         if token.len() > MAX_ACCESS_JWT_BYTES {
@@ -100,13 +103,9 @@ impl OAuthState {
             .issuer
             .as_deref()
             .ok_or(AccessVerifyError::Unavailable)?;
-        let audience = self
-            .config
-            .audience
-            .as_deref()
-            .ok_or(AccessVerifyError::Unavailable)?;
         if claims.iss != issuer
             || claims.aud != audience
+            || claims.principal_kind != PRINCIPAL_USER
             || claims.iat > now
             || claims.exp <= now
             || claims.exp <= claims.iat

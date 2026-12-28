@@ -4,8 +4,7 @@
 //! the new registration. Cards link by public identifier; details expose copyable IDs.
 
 use super::common::{
-    EmptyState, FormError, INPUT, LABEL, Loading, OAuthNav, SECONDARY, application_context,
-    error_message,
+    EmptyState, FormError, INPUT, LABEL, Loading, SECONDARY, application_context, error_message,
 };
 use crate::{
     components::{
@@ -22,7 +21,7 @@ use crate::{
 use leptos::prelude::*;
 use leptos_router::{components::A, hooks::use_navigate};
 
-/// Lists registrations and offers creation without inferring organization roles.
+/// Lists registrations and offers creation.
 #[component]
 pub fn ClientsPage() -> impl IntoView {
     let Some(context) = application_context() else {
@@ -37,9 +36,8 @@ pub fn ClientsPage() -> impl IntoView {
         async move { client::list_clients(&path, after.as_deref()).await }
     });
     view! { <div class="space-y-6">
-        <OAuthNav paths=paths.clone() />
         <div class="flex flex-wrap items-center justify-between gap-4"><h2 class="text-xl font-semibold">"OAuth Clients"</h2><div class="flex flex-wrap items-center gap-3"><button type="button" class=SECONDARY on:click=move |_| { cursor.restart(); clients.refetch(); }><Icon name=IconName::Refresh size=icon_size::INLINE class="text-gray-400 dark:text-gray-500" />"Refresh"</button><CreateClientDialog paths=paths.clone() /></div></div>
-        <p class="text-sm text-gray-500 dark:text-gray-400">"Organization owners and admins can manage clients. Client IDs are public identifiers; client types are fixed at creation."</p>
+        <p class="text-sm text-gray-500 dark:text-gray-400">"Each website, browser app or phone app gets its own client. Client IDs are public; the type is fixed at creation."</p>
         <Suspense fallback=|| view! { <Loading message="Loading OAuth clients…" /> }>
             {move || match clients.get() {
                 Some(Ok(page)) if cursor.nothing_listed(&page) => view! { <EmptyState title=NO_CLIENTS message="Create a client to configure an integration for this application." /> }.into_any(),

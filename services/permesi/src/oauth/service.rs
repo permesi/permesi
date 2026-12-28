@@ -1,6 +1,6 @@
 //! Transactional OAuth registration storage behind an authenticated application context.
 //!
-//! HTTP adapters resolve the full active tenant hierarchy using existing org policy.
+//! HTTP adapters resolve the application and an enabled platform operator.
 //! This layer accepts only that context, typed configuration, and path-bound client IDs;
 //! no body can select another application. Composite foreign keys prevent cross-application
 //! scope assignments. Client row locks serialize configuration/lifecycle changes;
@@ -17,7 +17,7 @@ use super::{
     scope::{ApplicationScope, OAuthScope, PROTOCOL_SCOPES, ScopeRecord},
 };
 use crate::api::handlers::auth::{activity, authority_guard::FACTOR_RECENT_AUTH_SECONDS};
-use crate::api::tenant::{can_manage, lock_roles, record_change};
+use crate::api::tenant::{lock_application, lock_operator, record_change};
 
 const CLIENT_PAGE_SIZE: usize = 50;
 
@@ -25,15 +25,15 @@ const CLIENT_PAGE_SIZE: usize = 50;
 /// scope picker for example, so it is capped instead of paged.
 const MAX_APPLICATION_SCOPES: i64 = 100;
 
-/// Trusted application boundary resolved from session membership and active ancestry.
+/// Trusted application boundary, resolved for an operator's session.
 pub(crate) struct ApplicationContext {
-    pub(super) application_id: Uuid,
+    pub(crate) application_id: Uuid,
     pub(crate) user_id: Uuid,
     recent_session: Option<Uuid>,
 }
 
 impl ApplicationContext {
-    /// Constructs a context ONLY after verifying session, org roles, and full ancestry.
+    /// Constructs a context ONLY after verifying session, operator designation and application.
     /// This is not proof of an OAuth resource owner's delegated authority.
     pub(crate) fn resolved(application_id: Uuid, user_id: Uuid) -> Self {
         Self {
@@ -86,6 +86,8 @@ impl ApplicationContext {
 #[derive(Debug)]
 pub(crate) enum Error {
     NotFound,
+    /// The account is no longer an enabled platform operator.
+    Forbidden,
     /// The session that asked has ended, or its sign-in is no longer recent.
     StaleSession,
     Invalid(ValidationError),
@@ -100,8 +102,19 @@ impl From<ValidationError> for Error {
     }
 }
 
+impl From<super::credentials::CredentialError> for Error {
+    /// Only failures of storing a prepared secret occur on this path.
+    fn from(error: super::credentials::CredentialError) -> Self {
+        match error {
+            super::credentials::CredentialError::Database(error) => error.into(),
+            _ => Self::Unavailable,
+        }
+    }
+}
+
 impl From<sqlx::Error> for Error {
-    /// Maps integrity failures without exposing database detail or configured values.
+    /// Maps integrity failures without exposing database detail or configured values. Bounded
+    /// waits, deadlocks and a full pool become a generic 503.
     fn from(error: sqlx::Error) -> Self {
         match error
             .as_database_error()
@@ -109,12 +122,15 @@ impl From<sqlx::Error> for Error {
             .as_deref()
         {
             Some("23505") => Self::Conflict,
-            Some(code @ ("55P03" | "57014")) => {
+            Some(code @ ("55P03" | "57014" | "40P01")) => {
                 tracing::warn!(code, "OAuth client database deadline exceeded");
                 Self::Unavailable
             }
             Some("23503" | "23514") => {
                 Self::Invalid(ValidationError("Invalid OAuth configuration."))
+            }
+            _ if matches!(error, sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed) => {
+                Self::Unavailable
             }
             _ => Self::Database(error),
         }
@@ -128,23 +144,8 @@ pub(crate) async fn create_client(
     config: ClientConfiguration,
 ) -> Result<Client, Error> {
     let mut tx = service_utils::database::begin(pool).await?;
-    lock_application(&mut tx, context).await?;
-    let scope_ids = resolve_scope_ids(&mut tx, context, &config.scopes).await?;
-    let client = sqlx::query_as::<_, Client>(
-        "INSERT INTO oauth_clients (application_id, name, client_type) VALUES ($1, $2, $3) RETURNING *",
-    )
-    .bind(context.application_id).bind(config.name).bind(config.client_type.as_str())
-    .fetch_one(&mut *tx).await?;
-    write_redirects(&mut tx, client.id, &config.redirects).await?;
-    write_scopes(&mut tx, context, client.id, &scope_ids).await?;
-    record_change(
-        &mut tx,
-        context.application_id,
-        context.user_id,
-        "client_create",
-        client.id,
-    )
-    .await?;
+    authorize(&mut tx, context).await?;
+    let client = insert_client(&mut tx, context, config).await?;
     // The writes above can have waited for other locks since the first check.
     if !context.recent_session_holds(&mut tx).await? {
         return Err(Error::StaleSession);
@@ -153,18 +154,53 @@ pub(crate) async fn create_client(
     Ok(client)
 }
 
-/// Rechecks active ancestry and the current manager while blocking a concurrent deletion.
-/// Resolved HTTP context grants no permission after its resource or the role is gone.
-/// Existing clients must be locked first, in the same order as credential management.
-async fn lock_application(
+/// Writes a client with its allow-lists and history. The caller has authorized the change and
+/// holds the application.
+pub(super) async fn insert_client(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &ApplicationContext,
+    config: ClientConfiguration,
+) -> Result<Client, Error> {
+    let scope_ids = resolve_scope_ids(tx, context, &config.scopes).await?;
+    let client = sqlx::query_as::<_, Client>(
+        "INSERT INTO oauth_clients (application_id, name, client_type) VALUES ($1, $2, $3) RETURNING *",
+    )
+    .bind(context.application_id).bind(config.name).bind(config.client_type.as_str())
+    .fetch_one(&mut **tx).await?;
+    write_redirects(tx, client.id, &config.redirects).await?;
+    write_scopes(tx, context, client.id, &scope_ids).await?;
+    record_change(
+        tx,
+        context.application_id,
+        context.user_id,
+        "client_create",
+        client.id,
+    )
+    .await?;
+    Ok(client)
+}
+
+/// Holds the application and rechecks the operator and a required session, for a change that
+/// touches no existing client. Resolved HTTP context grants no permission after its application
+/// or the designation is gone.
+async fn authorize(
     tx: &mut Transaction<'_, Postgres>,
     context: &ApplicationContext,
 ) -> Result<(), Error> {
-    let org: Uuid = sqlx::query_scalar("SELECT o.id FROM applications a JOIN environments e ON e.id=a.environment_id JOIN projects p ON p.id=e.project_id JOIN organizations o ON o.id=p.org_id WHERE a.id=$1 AND a.deleted_at IS NULL AND e.deleted_at IS NULL AND p.deleted_at IS NULL AND o.deleted_at IS NULL FOR SHARE OF a,e,p,o")
-        .bind(context.application_id).fetch_optional(&mut **tx).await?
-        .ok_or(Error::NotFound)?;
-    if !can_manage(&lock_roles(tx, org, context.user_id).await?) {
+    if !lock_application(tx, context.application_id).await? {
         return Err(Error::NotFound);
+    }
+    authorize_operator(tx, context).await
+}
+
+/// The second half of [`authorize`], for callers that already hold the application and lock a
+/// client in between.
+pub(super) async fn authorize_operator(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &ApplicationContext,
+) -> Result<(), Error> {
+    if !lock_operator(tx, context.user_id).await? {
+        return Err(Error::Forbidden);
     }
     if !context.recent_session_holds(tx).await? {
         return Err(Error::StaleSession);
@@ -213,8 +249,8 @@ pub(crate) async fn get_client(
         .ok_or(Error::NotFound)
 }
 
-/// Checks immutable tenant ownership before advisory coordination, then reloads under row lock
-/// and rechecks the current manager.
+/// Checks immutable ownership before advisory coordination, then locks the application and the
+/// client, in that order, and rechecks the operator.
 /// Operator deadlines bound advisory/row coordination. Afterwards the database's previous
 /// statement policy is restored for bulk consent work; individual lock waits stay bounded.
 async fn lock_client(
@@ -231,10 +267,13 @@ async fn lock_client(
     if !super::locking::lock_owned_client(tx, context.application_id, client_id).await? {
         return Err(Error::NotFound);
     }
+    if !lock_application(tx, context.application_id).await? {
+        return Err(Error::NotFound);
+    }
     let client = sqlx::query_as("SELECT * FROM oauth_clients WHERE application_id = $1 AND client_id = $2 AND deleted_at IS NULL FOR UPDATE")
         .bind(context.application_id).bind(client_id).fetch_optional(&mut **tx).await?
         .ok_or(Error::NotFound)?;
-    lock_application(tx, context).await?;
+    authorize_operator(tx, context).await?;
     sqlx::query("SELECT set_config('statement_timeout',$1,true)")
         .bind(statement_policy)
         .execute(&mut **tx)
@@ -242,7 +281,7 @@ async fn lock_client(
     Ok(client)
 }
 
-/// Updates display/lifecycle fields after tenant lookup and bounded exclusive coordination.
+/// Updates display/lifecycle fields after ownership lookup and bounded exclusive coordination.
 /// Client type and identifiers cannot be changed.
 /// Disabling irreversibly revokes credentials and saved grants; re-enabling does not restore them.
 pub(crate) async fn patch_client(
@@ -289,7 +328,7 @@ pub(crate) async fn patch_client(
     Ok(updated)
 }
 
-/// Soft-deletes after tenant lookup and bounded coordination, retaining its reserved public ID.
+/// Soft-deletes after ownership lookup and bounded coordination, retaining its reserved public ID.
 /// Revokes consent and credentials in the same transaction.
 pub(crate) async fn delete_client(
     pool: &PgPool,
@@ -327,7 +366,7 @@ pub(crate) async fn get_redirects(
         .bind(client.id).fetch_all(pool).await?)
 }
 
-/// Replaces redirects under bounded tenant/client locks; validation failures roll back all changes.
+/// Replaces redirects under bounded application/client locks; validation failures roll back all changes.
 pub(crate) async fn replace_redirects(
     pool: &PgPool,
     context: &ApplicationContext,
@@ -399,7 +438,7 @@ pub(crate) async fn get_client_scopes(
     .await?)
 }
 
-/// Replaces the allow-list under bounded tenant/client locks, rejecting unknown/cross-application names.
+/// Replaces the allow-list under bounded application/client locks, rejecting unknown/cross-application names.
 /// Removing scope edges cascades to saved grant scopes and all saved consent is revoked.
 pub(crate) async fn replace_client_scopes(
     pool: &PgPool,
@@ -474,27 +513,38 @@ async fn write_scopes(
     Ok(())
 }
 
-/// Revokes saved consent under a client lock, without exposing user or grant metadata.
-/// Each affected account gets an activity record.
+/// Ends refresh families and saved consent of a client under its lock, without exposing user or
+/// grant metadata. Each account that had consented gets an activity record. Rows are locked in
+/// the order every other writer uses: families, then grants, each by ID.
 async fn revoke_grants(tx: &mut Transaction<'_, Postgres>, client_id: Uuid) -> Result<(), Error> {
-    let revoked: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
-        "UPDATE oauth_grants SET revoked_at = NOW() WHERE client_id = $1 AND revoked_at IS NULL
-         RETURNING user_id,application_id,organization_id",
+    sqlx::query(
+        "WITH live AS MATERIALIZED (SELECT id FROM oauth_refresh_families
+             WHERE client_id = $1 AND revoked_at IS NULL ORDER BY id FOR UPDATE)
+         UPDATE oauth_refresh_families SET revoked_at = clock_timestamp(),
+             revocation_reason = 'authority' WHERE id IN (SELECT id FROM live)",
+    )
+    .bind(client_id)
+    .execute(&mut **tx)
+    .await?;
+    let revoked: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "WITH live AS MATERIALIZED (SELECT id FROM oauth_grants
+             WHERE client_id = $1 AND revoked_at IS NULL ORDER BY id FOR UPDATE)
+         UPDATE oauth_grants SET revoked_at = clock_timestamp()
+         WHERE id IN (SELECT id FROM live) RETURNING user_id,application_id",
     )
     .bind(client_id)
     .fetch_all(&mut **tx)
     .await?;
-    if let Some(&(_, id, organization)) = revoked.first() {
-        let users: Vec<Uuid> = revoked.iter().map(|(user, ..)| *user).collect();
-        let application = activity::Application { id, organization };
+    if let Some(&(_, application)) = revoked.first() {
+        let users: Vec<Uuid> = revoked.iter().map(|(user, _)| *user).collect();
         activity::client_access_revoked(tx, &users, application).await;
     }
     Ok(())
 }
 
-/// Advances client configuration time when child allow-lists change.
+/// Advances client configuration time when child allow-lists change; a trigger sets the time.
 async fn touch_client(tx: &mut Transaction<'_, Postgres>, client_id: Uuid) -> Result<(), Error> {
-    sqlx::query("UPDATE oauth_clients SET updated_at = clock_timestamp() WHERE id = $1")
+    sqlx::query("UPDATE oauth_clients SET name = name WHERE id = $1")
         .bind(client_id)
         .execute(&mut **tx)
         .await?;
@@ -533,7 +583,7 @@ pub(crate) async fn create_scope(
     let name = ApplicationScope::parse(name)?;
     validate_description(&description)?;
     let mut tx = service_utils::database::begin(pool).await?;
-    lock_application(&mut tx, context).await?;
+    authorize(&mut tx, context).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('oauth-scopes/' || $1::text, 0))")
         .bind(context.application_id)
         .execute(&mut *tx)
@@ -571,7 +621,7 @@ pub(crate) async fn patch_scope(
 ) -> Result<ScopeRecord, Error> {
     validate_description(&description)?;
     let mut tx = service_utils::database::begin(pool).await?;
-    lock_application(&mut tx, context).await?;
+    authorize(&mut tx, context).await?;
     let scope: ScopeRecord = sqlx::query_as("UPDATE oauth_scopes SET description = $3 WHERE application_id = $1 AND id = $2 AND kind = 'application' RETURNING *")
         .bind(context.application_id).bind(scope_id).bind(description).fetch_optional(&mut *tx).await?
         .ok_or(Error::NotFound)?;
@@ -595,7 +645,7 @@ pub(crate) async fn delete_scope(
     scope_id: Uuid,
 ) -> Result<(), Error> {
     let mut tx = service_utils::database::begin(pool).await?;
-    lock_application(&mut tx, context).await?;
+    authorize(&mut tx, context).await?;
     let deleted = sqlx::query(
         "DELETE FROM oauth_scopes WHERE application_id = $1 AND id = $2 AND kind = 'application'",
     )

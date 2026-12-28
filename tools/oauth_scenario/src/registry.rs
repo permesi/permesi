@@ -17,7 +17,7 @@ pub enum Suite {
     Full,
 }
 
-/// One curated case; execution uses fresh clients/tenants or a documented local sequence.
+/// One curated case; execution uses fresh clients/applications or a documented local sequence.
 #[derive(Clone, Copy, Serialize)]
 pub struct Case {
     pub id: &'static str,
@@ -88,7 +88,7 @@ pub const CASES: &[Case] = &[
     },
     Case {
         id: "token.validation",
-        description: "Strict form, PKCE/client/redirect/tenant/scope negatives and no ID without openid",
+        description: "Strict form, PKCE/client/redirect/application/scope negatives and no ID without openid",
         group: "token",
     },
     Case {
@@ -98,7 +98,7 @@ pub const CASES: &[Case] = &[
     },
     Case {
         id: "foundation.provisioning",
-        description: "Real account login, hierarchy and scope configuration",
+        description: "Real account login, application and scope configuration",
         group: "smoke",
     },
     Case {
@@ -122,8 +122,8 @@ pub const CASES: &[Case] = &[
         group: "security",
     },
     Case {
-        id: "authorization.tenant_isolation",
-        description: "Non-member and cross-tenant management/authorization rejection",
+        id: "authorization.application_access",
+        description: "Operator-only management; an assigned application admits listed people and refuses everybody else",
         group: "security",
     },
     Case {
@@ -147,8 +147,8 @@ pub const CASES: &[Case] = &[
         group: "security",
     },
     Case {
-        id: "tenant.bottom_up_deletion",
-        description: "Populated parent conflicts and explicit soft deletion",
+        id: "application.deletion",
+        description: "Deletion takes clients and issued codes along and leaves other applications alone",
         group: "lifecycle",
     },
     Case {
@@ -197,8 +197,8 @@ pub const CASES: &[Case] = &[
         group: "interop",
     },
     Case {
-        id: "interop.resource_scope_tenant",
-        description: "Exact delegated scope and application/tenant resource boundaries; cookies confer no authority",
+        id: "interop.resource_scope_application",
+        description: "Exact delegated scope; the API of another application refuses the token by its audience; cookies confer no authority",
         group: "interop",
     },
     Case {

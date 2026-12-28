@@ -8,10 +8,10 @@ Permesi records who signed in, how, from which address and country, and with wha
 | Kind | When | Methods |
 | --- | --- | --- |
 | `login` | A login succeeded, was refused, or was started and never completed | `password`, `passkey`, `totp`, `security_key`, `recovery_code` |
-| `app_sign_in` | An application received an authorization code; includes its application and organization | `existing_session`, or `new_session` when the login happened after this request began, in this tab or another |
+| `app_sign_in` | An application received an authorization code; includes its application | `existing_session`, or `new_session` when the login happened after this request began, in this tab or another |
 | `password_reset` | A reset link was used to set a new password | `email_link` |
 | `session_ended` | One action ended one or more sessions | `user`, `operator`, `password_change`, `recovery_code`, `system` |
-| `app_access_revoked` | An application's saved access, or tokens that were still valid, were revoked. One action is one record for each affected account | `user`, `operator`, `organization` (its client was disabled, deleted or given other redirects or scopes), `application`, `password_change`, `recovery_code`, `system` |
+| `app_access_revoked` | An application's saved access, or tokens that were still valid, were revoked. One action is one record for each affected account | `user`, `operator`, `application` (it was paused or deleted, its access rule or a person's entry changed, its client was disabled, deleted or given other redirects or scopes, or the client revoked its own token), `password_change`, `recovery_code`, `system` |
 
 A `login` has one of four outcomes:
 
@@ -45,18 +45,11 @@ trusted proxy setting, and the country from a header that proxy sends; without o
 | --- | --- | --- | --- |
 | Any user | Account → Security → Recent activity | `GET /v1/me/activity` | Everything recorded about their own account |
 | Platform operator | Admin → Sign-in Activity | `GET /v1/admin/activity` | Every record on the platform |
-| Organization owner or admin | Organization → Sign-in activity | `GET /v1/orgs/{org_slug}/activity` | Sign-ins to applications the organization owns: account, application, time and whether an existing session was reused |
 
-An organization never sees a person's other sign-ins, failed logins, sessions, IP addresses or countries. It
-sees the account ID, which its applications receive as `sub`. It sees the email address only while
-that person's approval of the application includes the `email` scope, their account and membership
-are active and the client is enabled. The approval counts even when the application holds no valid
-token at that moment. Otherwise the organization sees only the ID.
-Other members and outsiders get the same 404 as for an organization they cannot open. Being a
-platform operator gives no access to the organization page without membership.
+The Activity page of an application is the operator list filtered by that application.
 
 Lists have 50 records a page, newest first. They are ordered by the time a record was created,
-which never changes, so paging does not repeat or skip records. The operator and organization lists
+which never changes, so paging does not repeat or skip records. The operator list
 can be filtered with `account`, `application`, `outcome`, `from` and `to`. Dates are whole UTC
 days. Accounts are selected by ID, not by email address, because filters are part of the URL and
 URLs end up in logs. In the console, select a name in the list to filter by it.

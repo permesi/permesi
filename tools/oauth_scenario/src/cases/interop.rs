@@ -22,10 +22,10 @@ async fn jobs_description(context: &Context<'_>, fixture: &Fixture) -> Result<St
     }
     let description = "Read fixture jobs";
     let _: Value = context
-        .api
+        .manager
         .json(
             Method::POST,
-            &format!("{}/oauth/scopes", app.path),
+            &format!("{}/scopes", app.path),
             Some(json!({"name":"jobs:read","description":description})),
             StatusCode::CREATED,
         )
@@ -45,9 +45,9 @@ async fn party(
     } else {
         &app.public
     };
-    let path = format!("{}/oauth/clients/{}", app.path, registration.client_id);
+    let path = format!("{}/clients/{}", app.path, registration.client_id);
     let _: Vec<String> = context
-        .api
+        .manager
         .json(
             Method::PUT,
             &format!("{path}/scopes"),
@@ -57,7 +57,7 @@ async fn party(
         .await?;
     let secret = if confidential {
         let issued: Value = context
-            .api
+            .manager
             .json(
                 Method::POST,
                 &format!("{path}/secrets"),
@@ -107,13 +107,12 @@ fn request(authorization: &Authorization, description: &str, delegated: bool) ->
 /// Real consent and strict callback validation precede the one-time cookie-free library exchange.
 async fn exchange(
     context: &mut Context<'_>,
-    fixture: &Fixture,
     party: &RelyingParty,
     description: &str,
     delegated: bool,
 ) -> Result<CoreTokenResponse> {
     context.gateway.replica_a();
-    let authorization = party.authorize(fixture.org.id, delegated);
+    let authorization = party.authorize(delegated);
     let callback =
         consent_callback(context, &request(&authorization, description, delegated)).await?;
     let code = party.callback(&text_field(&callback, "url")?, &authorization)?;
@@ -142,13 +141,12 @@ async fn exchange(
 /// Makes a cookie-free HTTPS resource request, checking generic error and cache/challenge semantics.
 async fn resource_status(
     context: &Context<'_>,
-    organization: Uuid,
     application: Uuid,
     token: Option<&str>,
     expected: StatusCode,
 ) -> Result<()> {
     let mut request = context.api.client.get(format!(
-        "{}/orgs/{organization}/apps/{application}/jobs",
+        "{}/apps/{application}/jobs",
         context.resource.origin
     ));
     if let Some(token) = token {
@@ -189,10 +187,9 @@ async fn resource_status(
 pub(super) async fn public(context: &mut Context<'_>, fixture: &Fixture) -> Result<()> {
     let description = jobs_description(context, fixture).await?;
     let party = party(context, fixture, false).await?;
-    let response = exchange(context, fixture, &party, &description, true).await?;
+    let response = exchange(context, &party, &description, true).await?;
     resource_status(
         context,
-        fixture.org.id,
         fixture.app()?.resource.id,
         Some(response.access_token().secret()),
         StatusCode::OK,
@@ -204,10 +201,9 @@ pub(super) async fn public(context: &mut Context<'_>, fixture: &Fixture) -> Resu
 pub(super) async fn confidential(context: &mut Context<'_>, fixture: &Fixture) -> Result<()> {
     let description = jobs_description(context, fixture).await?;
     let party = party(context, fixture, true).await?;
-    let response = exchange(context, fixture, &party, &description, true).await?;
+    let response = exchange(context, &party, &description, true).await?;
     resource_status(
         context,
-        fixture.org.id,
         fixture.app()?.resource.id,
         Some(response.access_token().secret()),
         StatusCode::OK,
@@ -253,7 +249,7 @@ pub(super) async fn userinfo_cross_replica(
 ) -> Result<()> {
     let description = jobs_description(context, fixture).await?;
     let party = party(context, fixture, false).await?;
-    let response = exchange(context, fixture, &party, &description, true).await?;
+    let response = exchange(context, &party, &description, true).await?;
     context.gateway.replica_c();
     let expected_user = context
         .api
@@ -288,7 +284,7 @@ pub(super) async fn userinfo_cross_replica(
 pub(super) async fn rejection(context: &mut Context<'_>, fixture: &Fixture) -> Result<()> {
     let description = jobs_description(context, fixture).await?;
     let party = party(context, fixture, false).await?;
-    let authorization = party.authorize(fixture.org.id, true);
+    let authorization = party.authorize(true);
     let result = consent_callback(context, &request(&authorization, &description, true)).await?;
     let raw = text_field(&result, "url")?;
     for bad in [
@@ -362,7 +358,6 @@ pub(super) async fn rejection(context: &mut Context<'_>, fixture: &Fixture) -> R
     )?;
     resource_status(
         context,
-        fixture.org.id,
         fixture.app()?.resource.id,
         Some(response.access_token().secret()),
         StatusCode::OK,
@@ -370,50 +365,50 @@ pub(super) async fn rejection(context: &mut Context<'_>, fixture: &Fixture) -> R
     .await
 }
 
-/// Allow-list permission alone does not grant jobs; another org/app and session cookies cannot supply authority.
+/// Allow-list permission alone does not grant jobs; another application and session cookies cannot supply authority.
 pub(super) async fn resource(context: &mut Context<'_>, fixture: &Fixture) -> Result<()> {
     let description = jobs_description(context, fixture).await?;
     let party = party(context, fixture, false).await?;
-    let without = exchange(context, fixture, &party, &description, false).await?;
+    let without = exchange(context, &party, &description, false).await?;
     resource_status(
         context,
-        fixture.org.id,
         fixture.app()?.resource.id,
         Some(without.access_token().secret()),
         StatusCode::FORBIDDEN,
     )
     .await?;
-    let other =
-        Fixture::create(context.api, context.manifest, 1, &context.gateway.callback).await?;
-    let response = exchange(context, fixture, &party, &description, true).await?;
+    let other = Fixture::create(
+        context.manager,
+        context.manifest,
+        1,
+        &context.gateway.callback,
+    )
+    .await?;
+    let response = exchange(context, &party, &description, true).await?;
     let access = response.access_token().secret();
     resource_status(
         context,
-        fixture.org.id,
         fixture.app()?.resource.id,
         Some(access),
         StatusCode::OK,
     )
     .await?;
+    // The API of another application refuses the token because of its audience.
+    for foreign in other
+        .applications
+        .iter()
+        .chain(fixture.applications.iter().skip(1))
+    {
+        resource_status(
+            context,
+            foreign.resource.id,
+            Some(access),
+            StatusCode::UNAUTHORIZED,
+        )
+        .await?;
+    }
     resource_status(
         context,
-        other.org.id,
-        other.app()?.resource.id,
-        Some(access),
-        StatusCode::NOT_FOUND,
-    )
-    .await?;
-    resource_status(
-        context,
-        fixture.org.id,
-        other.app()?.resource.id,
-        Some(access),
-        StatusCode::NOT_FOUND,
-    )
-    .await?;
-    resource_status(
-        context,
-        fixture.org.id,
         fixture.app()?.resource.id,
         None,
         StatusCode::UNAUTHORIZED,
@@ -423,9 +418,8 @@ pub(super) async fn resource(context: &mut Context<'_>, fixture: &Fixture) -> Re
         .api
         .client
         .get(format!(
-            "{}/orgs/{}/apps/{}/jobs",
+            "{}/apps/{}/jobs",
             context.resource.origin,
-            fixture.org.id,
             fixture.app()?.resource.id
         ))
         .header(
@@ -473,18 +467,11 @@ fn changed(token: &str, header: bool, field: &str, value: Value) -> Result<Strin
 pub(super) async fn invalid_access(context: &mut Context<'_>, fixture: &Fixture) -> Result<()> {
     let description = jobs_description(context, fixture).await?;
     let party = party(context, fixture, false).await?;
-    let response = exchange(context, fixture, &party, &description, true).await?;
+    let response = exchange(context, &party, &description, true).await?;
     let access = response.access_token().secret();
     let app = fixture.app()?;
     context.resource.verifier.reset().await;
-    resource_status(
-        context,
-        fixture.org.id,
-        app.resource.id,
-        Some(access),
-        StatusCode::OK,
-    )
-    .await?;
+    resource_status(context, app.resource.id, Some(access), StatusCode::OK).await?;
     for bad in [
         "malformed".to_owned(),
         response
@@ -497,7 +484,6 @@ pub(super) async fn invalid_access(context: &mut Context<'_>, fixture: &Fixture)
     ] {
         resource_status(
             context,
-            fixture.org.id,
             app.resource.id,
             Some(&bad),
             StatusCode::UNAUTHORIZED,
@@ -506,22 +492,15 @@ pub(super) async fn invalid_access(context: &mut Context<'_>, fixture: &Fixture)
     }
     unknown_key_flood(context, fixture, access).await?;
     let _: Value = context
-        .api
+        .manager
         .json(
             Method::PATCH,
-            &format!("{}/oauth/clients/{}", app.path, app.public.client_id),
+            &format!("{}/clients/{}", app.path, app.public.client_id),
             Some(json!({"disabled":true})),
             StatusCode::OK,
         )
         .await?;
-    resource_status(
-        context,
-        fixture.org.id,
-        app.resource.id,
-        Some(access),
-        StatusCode::OK,
-    )
-    .await?;
+    resource_status(context, app.resource.id, Some(access), StatusCode::OK).await?;
     // Wait for the genuine issued TTL, without updating DB timestamps or fixture clocks.
     let payload = access
         .split('.')
@@ -542,7 +521,6 @@ pub(super) async fn invalid_access(context: &mut Context<'_>, fixture: &Fixture)
     }
     resource_status(
         context,
-        fixture.org.id,
         app.resource.id,
         Some(access),
         StatusCode::UNAUTHORIZED,
@@ -558,10 +536,7 @@ async fn unknown_key_flood(context: &Context<'_>, fixture: &Fixture, access: &st
     for _ in 0..16 {
         let unknown = changed(access, true, "kid", json!(Uuid::new_v4().to_string()))?;
         let client = context.api.client.clone();
-        let url = format!(
-            "{}/orgs/{}/apps/{}/jobs",
-            context.resource.origin, fixture.org.id, app.resource.id
-        );
+        let url = format!("{}/apps/{}/jobs", context.resource.origin, app.resource.id);
         pending.spawn(async move {
             client
                 .get(url)
@@ -587,11 +562,10 @@ async fn unknown_key_flood(context: &Context<'_>, fixture: &Fixture, access: &st
 pub(super) async fn rotation(context: &mut Context<'_>, fixture: &Fixture) -> Result<()> {
     let description = jobs_description(context, fixture).await?;
     let party = party(context, fixture, false).await?;
-    let old = exchange(context, fixture, &party, &description, true).await?;
+    let old = exchange(context, &party, &description, true).await?;
     context.resource.verifier.reset().await;
     resource_status(
         context,
-        fixture.org.id,
         fixture.app()?.resource.id,
         Some(old.access_token().secret()),
         StatusCode::OK,
@@ -604,7 +578,7 @@ pub(super) async fn rotation(context: &mut Context<'_>, fixture: &Fixture) -> Re
         crate::infrastructure::JWKS_CACHE_SECONDS,
     ))
     .await;
-    let authorization = party.authorize(fixture.org.id, true);
+    let authorization = party.authorize(true);
     let nonce = Nonce::new(authorization.nonce.secret().clone());
     context.gateway.replica_a();
     let result = consent_callback(context, &request(&authorization, &description, true)).await?;
@@ -617,7 +591,6 @@ pub(super) async fn rotation(context: &mut Context<'_>, fixture: &Fixture) -> Re
     )?;
     resource_status(
         context,
-        fixture.org.id,
         fixture.app()?.resource.id,
         Some(new.access_token().secret()),
         StatusCode::OK,
@@ -629,7 +602,6 @@ pub(super) async fn rotation(context: &mut Context<'_>, fixture: &Fixture) -> Re
     )?;
     resource_status(
         context,
-        fixture.org.id,
         fixture.app()?.resource.id,
         Some(old.access_token().secret()),
         StatusCode::OK,

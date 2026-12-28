@@ -15,12 +15,12 @@ client -> permesi: "GET /.well-known/openid-configuration & jwks_uri"
 permesi -> client: "Issuer metadata & RS256 public keys (cached)"
 
 browser -> permesi: "GET /authorize (response_type=code, S256 PKCE, exact redirect_uri, nonce iff openid)"
-permesi -> postgres: "Validate active client, org/app ancestry, redirect & scope allow-list; save request + __Host cookie"
+permesi -> postgres: "Validate active client, application, redirect & scope allow-list; save request + __Host cookie"
 permesi -> browser: "Login / MFA via Web Console if needed -> /authorize/resume"
 
-# Phase 2: Tenant-Bound Consent & Code Issuance
+# Phase 2: Consent per Application & Code Issuance
 browser -> permesi: "POST /authorize/consent (Allow + CSRF) or saved grant"
-permesi -> postgres: "Lock membership & ancestry; save oauth_grants + SHA-256 code"
+permesi -> postgres: "Lock application, check access; save oauth_grants + SHA-256 code"
 permesi -> browser: "303 See Other -> exact redirect_uri?code=...&state=...&iss=..."
 browser -> client: "Follow redirect callback with authorization code"
 
@@ -34,10 +34,10 @@ permesi -> client: "200 access_token, id_token (if openid), optional refresh_tok
 
 # Phase 4: Offline Resource Verification, Live UserInfo & Refresh/Revoke
 resource -> permesi: "GET jwks_uri (cached; Cache-Control: no-cache on unknown kid)"
-client -> resource: "API request with Bearer <access_token> (offline RS256 verify: iss, aud, exp, org/app, scope)"
+client -> resource: "API request with Bearer <access_token> (offline RS256 verify: iss, aud, exp, scope)"
 
 client -> permesi: "GET/POST /userinfo (Bearer access_token)"
-permesi -> postgres: "Resolve hash receipt, user revision & active tenant"
+permesi -> postgres: "Resolve hash receipt, user revision & application access"
 permesi -> client: "Verify RS256 signature & claims -> scoped sub/profile/email"
 
 client -> permesi: "POST /token (grant_type=refresh_token) or POST /revoke"

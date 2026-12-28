@@ -11,21 +11,12 @@ export async function assertOAuthContract({ request, email, web, api }) {
   requireThat(/^fixture-[0-9a-f]{32}@permesi\.test$/.test(email), "Invalid synthetic fixture identity.");
   const registered = `${web}/fixture-callback`;
   const id = execFileSync("podman", ["exec", "-i", "postgres-permesi", "psql", "-U", "postgres",
-    "-d", "permesi", "-qAt", "-v", "ON_ERROR_STOP=1", "-v", `email=${email}`, "-v", `callback=${registered}`], {
+    "-d", "permesi", "-qAt", "-v", "ON_ERROR_STOP=1", "-v", `email=${email}`, "-v", `callback=${registered}`, "-v", `issuer=${api}`], {
     input: `
-      WITH tenant AS (
-        INSERT INTO organizations (slug, name, created_by)
-        SELECT 'email-fixture', 'Email fixture', id FROM users WHERE email=:'email' AND status='active'
-        RETURNING id
-      ), project AS (
-        INSERT INTO projects (org_id, slug, name)
-        SELECT id, 'email-fixture', 'Email fixture' FROM tenant RETURNING id
-      ), environment AS (
-        INSERT INTO environments (project_id, slug, name)
-        SELECT id, 'email-fixture', 'Email fixture' FROM project RETURNING id
-      ), app AS (
-        INSERT INTO applications (environment_id, name)
-        SELECT id, 'Email fixture' FROM environment RETURNING id
+      WITH app AS (
+        INSERT INTO applications (name, access, issuer, created_by)
+        SELECT 'Email fixture', 'everyone', :'issuer', id FROM users
+        WHERE email=:'email' AND status='active' RETURNING id
       ), client AS (
         INSERT INTO oauth_clients (application_id, name, client_type)
         SELECT id, 'Email fixture', 'public' FROM app RETURNING id, client_id

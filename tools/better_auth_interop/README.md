@@ -14,8 +14,7 @@ The genericOAuth plugin performs real OIDC discovery against the per-run Permesi
 issuer, requests `openid profile email` for a confidential client registered
 through the ordinary management API, and is configured for S256 PKCE, nonce and
 state validation, `requireIdTokenVerification`, and explicit
-`tokenEndpointAuth: client_secret_basic`. The trusted fixture `organization_id`
-is supplied only through `authorizationUrlParams`; library-managed state, nonce
+`tokenEndpointAuth: client_secret_basic`. Library-managed state, nonce
 and PKCE parameters are reserved and cannot be overridden. The plugin's standard
 `signIn.social`/`callback/:id` handlers and session implementation do all token
 and UserInfo work; there are no `getToken`/`getUserInfo` adapters, no mocked
@@ -57,7 +56,7 @@ static setup error.
 All values come from the run's generated configuration; none are embedded and
 none appear on command lines, in logs or in reports. The runner passes
 `PERMESI_FIXTURE_ISSUER`, `PERMESI_FIXTURE_CLIENT_ID`,
-`PERMESI_FIXTURE_CLIENT_SECRET`, `PERMESI_FIXTURE_ORGANIZATION_ID`,
+`PERMESI_FIXTURE_CLIENT_SECRET`,
 `PERMESI_FIXTURE_SECRET` (the generated Better Auth session secret) and
 `PERMESI_FIXTURE_CERT`/`PERMESI_FIXTURE_KEY` (run-owned TLS material) through
 the child environment, and sets `NODE_EXTRA_CA_CERTS` to the run CA so the

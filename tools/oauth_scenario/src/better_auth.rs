@@ -39,7 +39,6 @@ pub fn required(case: &str) -> bool {
 
 /// Per-case confidential-client inputs delivered only through the child environment.
 pub struct Config {
-    organization_id: Uuid,
     client_id: String,
     client_secret: SecretString,
     issuer: String,
@@ -50,7 +49,7 @@ pub struct Config {
 pub async fn configure(api: &Api, fixture: &Fixture) -> Result<Config> {
     let application = fixture.app()?;
     let path = format!(
-        "{}/oauth/clients/{}",
+        "{}/clients/{}",
         application.path, application.confidential.client_id
     );
     let _: Value = api
@@ -72,7 +71,6 @@ pub async fn configure(api: &Api, fixture: &Fixture) -> Result<Config> {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes).safe("Fixture session-secret entropy is unavailable.")?;
     Ok(Config {
-        organization_id: fixture.org.id,
         client_id: application.confidential.client_id.to_string(),
         client_secret: SecretString::from(text_field(&issued, "client_secret")?),
         issuer: api.origin.clone(),
@@ -84,7 +82,7 @@ pub async fn configure(api: &Api, fixture: &Fixture) -> Result<Config> {
 pub async fn register_callback(api: &Api, fixture: &Fixture, app: &BetterAuth) -> Result<()> {
     let application = fixture.app()?;
     let path = format!(
-        "{}/oauth/clients/{}",
+        "{}/clients/{}",
         application.path, application.confidential.client_id
     );
     let _: Value = api
@@ -258,10 +256,6 @@ fn command(
             "PERMESI_FIXTURE_CLIENT_SECRET",
             config.client_secret.expose_secret(),
         )
-        .env(
-            "PERMESI_FIXTURE_ORGANIZATION_ID",
-            config.organization_id.to_string(),
-        )
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -346,7 +340,6 @@ mod tests {
         let tls = Tls::new(&private)?;
         let database = private.0.join("better-auth-test.sqlite");
         let config = Config {
-            organization_id: Uuid::nil(),
             client_id: "client".to_owned(),
             client_secret: SecretString::from("secret"),
             issuer: "https://localhost:1".to_owned(),

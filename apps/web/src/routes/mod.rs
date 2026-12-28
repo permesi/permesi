@@ -7,8 +7,8 @@ mod admin_claim;
 mod admin_human_check;
 mod admin_network_bans;
 mod admin_network_limits;
-mod admin_tenants;
 mod admin_user_images;
+mod applications;
 mod dashboard;
 mod health;
 mod login;
@@ -16,7 +16,6 @@ mod me;
 mod mfa;
 mod not_found;
 mod oauth;
-mod orgs;
 mod password_reset;
 mod public_profile;
 mod signup;
@@ -25,6 +24,10 @@ mod verify_email;
 
 pub(crate) use admin::AdminPage;
 pub(crate) use admin_claim::AdminClaimPage;
+use applications::{
+    ApplicationLayout, ApplicationOverviewPage, ApplicationsPage, CreateApplicationPage,
+    OperatorArea, PeoplePage,
+};
 pub(crate) use dashboard::DashboardPage;
 pub(crate) use health::HealthPage;
 pub(crate) use login::LoginPage;
@@ -33,9 +36,7 @@ pub(crate) use me::{
 };
 pub(crate) use mfa::{MfaChallengePage, MfaSetupPage};
 pub(crate) use not_found::{NotFoundContent, NotFoundPage};
-use oauth::{ClientDetailPage, ClientsPage, OAuthOverviewPage, ScopesPage};
-use orgs::application::{ApplicationLayout, ApplicationOverviewPage, EnvironmentDetailPage};
-pub(crate) use orgs::{OrgDetailPage, OrgsListPage, ProjectDetailPage};
+use oauth::{ClientDetailPage, ClientsPage, ScopesPage};
 pub(crate) use password_reset::{ForgotPasswordPage, ResetPasswordPage};
 pub(crate) use public_profile::PublicProfilePage;
 pub(crate) use signup::SignUpPage;
@@ -72,7 +73,7 @@ pub mod paths {
     pub const ACCOUNT_APPS: &str = "/account/apps";
     pub const ACCOUNT_PRIVACY: &str = "/account/privacy";
 
-    // Legacy & developer console routes under /console prefix
+    // Administration, and older addresses of account pages, under /console
     pub const DASHBOARD: &str = "/console/dashboard";
     pub const ME: &str = "/console/me";
     pub const ME_SECURITY: &str = "/console/me/security";
@@ -81,27 +82,15 @@ pub mod paths {
     pub const MFA_CHALLENGE: &str = "/console/mfa/challenge";
     pub const ADMIN: &str = "/console/admin";
     pub const ADMIN_CLAIM: &str = "/console/admin/claim";
-    pub const ADMIN_ORGS: &str = "/console/admin/orgs";
     pub const ADMIN_ACTIVITY: &str = "/console/admin/activity";
     pub const ADMIN_NETWORK_LIMITS: &str = "/console/admin/network-limits";
-    pub const ORGS: &str = "/console/orgs";
+    pub const APPLICATIONS: &str = crate::features::oauth::paths::APPLICATIONS;
+    pub const APPLICATION_NEW: &str = "/console/applications/new";
     pub const USERS: &str = "/console/users";
 
     /// Public profile page, by public ID or username.
     pub fn public_profile(profile: &str) -> String {
         format!("/{profile}")
-    }
-
-    pub fn org_detail(slug: &str) -> String {
-        format!("/console/orgs/{slug}")
-    }
-
-    pub fn org_activity(slug: &str) -> String {
-        format!("/console/orgs/{slug}/activity")
-    }
-
-    pub fn project_detail(org_slug: &str, project_slug: &str) -> String {
-        format!("/console/orgs/{org_slug}/projects/{project_slug}")
     }
 
     pub fn user_detail(id: &str) -> String {
@@ -139,7 +128,7 @@ pub fn AppRoutes() -> impl IntoView {
                 <Route path=path!("privacy") view=DataPrivacyPage />
             </ParentRoute>
 
-            // Protected console routes (developer console, admin, MFA, and legacy personal aliases)
+            // Administration, second-factor pages, and older addresses of account pages
             <ParentRoute path=path!("console") view=|| view! { <AuthLayout/> }>
                 <Route path=path!("") view=ConsoleIndex />
                 <Route path=path!("dashboard") view=DashboardPage />
@@ -155,24 +144,18 @@ pub fn AppRoutes() -> impl IntoView {
                     <Route path=path!("claim") view=AdminClaimPage />
                     <Route path=path!("activity") view=activity::AdminActivityPage />
                     <Route path=path!("network-limits") view=admin_network_limits::AdminNetworkLimitsPage />
-                    <Route path=path!("orgs") view=admin_tenants::AdminTenantsPage />
-                    <Route path=path!("orgs/:slug") view=admin_tenants::AdminTenantsPage />
-                    <Route path=path!("orgs/:slug/projects/:project_slug") view=admin_tenants::AdminTenantsPage />
-                    <Route path=path!("orgs/:slug/projects/:project_slug/envs/:env_slug") view=admin_tenants::AdminTenantsPage />
-                    <Route path=path!("orgs/:slug/projects/:project_slug/envs/:env_slug/apps/:app_id") view=admin_tenants::AdminTenantsPage />
                 </ParentRoute>
 
-                <Route path=path!("orgs") view=OrgsListPage />
-                <Route path=path!("orgs/:slug") view=OrgDetailPage />
-                <Route path=path!("orgs/:slug/activity") view=activity::OrgActivityPage />
-                <Route path=path!("orgs/:slug/projects/:project_slug") view=ProjectDetailPage />
-                <Route path=path!("orgs/:slug/projects/:project_slug/envs/:env_slug") view=EnvironmentDetailPage />
-                <ParentRoute path=path!("orgs/:slug/projects/:project_slug/envs/:env_slug/apps/:app_id") view=ApplicationLayout>
-                    <Route path=path!("") view=ApplicationOverviewPage />
-                    <Route path=path!("oauth") view=OAuthOverviewPage />
-                    <Route path=path!("oauth/clients") view=ClientsPage />
-                    <Route path=path!("oauth/clients/:client_id") view=ClientDetailPage />
-                    <Route path=path!("oauth/scopes") view=ScopesPage />
+                <ParentRoute path=path!("applications") view=OperatorArea>
+                    <Route path=path!("") view=ApplicationsPage />
+                    <Route path=path!("new") view=CreateApplicationPage />
+                    <ParentRoute path=path!(":app_id") view=ApplicationLayout>
+                        <Route path=path!("") view=ApplicationOverviewPage />
+                        <Route path=path!("people") view=PeoplePage />
+                        <Route path=path!("clients") view=ClientsPage />
+                        <Route path=path!("clients/:client_id") view=ClientDetailPage />
+                        <Route path=path!("scopes") view=ScopesPage />
+                    </ParentRoute>
                 </ParentRoute>
                 <Route path=path!("users") view=UsersListPage />
                 <Route path=path!("users/:id") view=UserDetailPage />
@@ -189,14 +172,19 @@ pub fn AppRoutes() -> impl IntoView {
     }
 }
 
-/// Sends the bare `/console` entry point to the console's home without leaving it in history.
+/// Sends the bare `/console` address to the applications, or to the account of a person who is
+/// not an operator, without leaving it in history.
 #[component]
 fn ConsoleIndex() -> impl IntoView {
+    let auth = crate::features::auth::state::use_auth();
     let options = NavigateOptions {
         replace: true,
         ..Default::default()
     };
-    view! { <Redirect path=paths::ORGS options=options /> }
+    view! { {move || (!auth.is_loading.get()).then(|| {
+        let path = if auth.is_operator.get() { paths::APPLICATIONS } else { paths::ACCOUNT };
+        view! { <Redirect path options=options.clone() /> }
+    })} }
 }
 
 /// Landing page - shows dashboard for authenticated users, welcome for guests.

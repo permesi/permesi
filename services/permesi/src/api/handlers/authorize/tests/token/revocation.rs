@@ -199,15 +199,7 @@ async fn revocation_confidential_client_requires_current_basic_secret() -> Resul
     .bind(t.f.application)
     .execute(&t.f.pool)
     .await?;
-    sqlx::query("INSERT INTO org_roles (org_id,name) VALUES ($1,'owner')")
-        .bind(t.f.organization)
-        .execute(&t.f.pool)
-        .await?;
-    sqlx::query("INSERT INTO org_member_roles (org_id,user_id,role_name) VALUES ($1,$2,'owner')")
-        .bind(t.f.organization)
-        .bind(t.f.user)
-        .execute(&t.f.pool)
-        .await?;
+    t.f.operator(t.f.user).await?;
     t.f.client = client;
     t.f.client_internal = internal;
     let context = crate::oauth::service::ApplicationContext::resolved(t.f.application, t.f.user);

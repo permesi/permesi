@@ -14,15 +14,29 @@ BEGIN
     END IF;
 END $$;
 
+-- 0.7.0 replaced organizations, projects and environments by applications and starts on an empty
+-- database. Refuse an older one before anything is changed.
+DO $$
+DECLARE
+    found integer;
+BEGIN
+    IF to_regclass('public.schema_revisions') IS NOT NULL THEN
+        EXECUTE 'SELECT max(revision) FROM public.schema_revisions' INTO found;
+    END IF;
+    IF to_regclass('public.users') IS NOT NULL AND COALESCE(found,0) < 3 THEN
+        RAISE EXCEPTION 'This database belongs to Permesi 0.6 or older: 0.7.0 starts with a new, empty database';
+    END IF;
+END $$;
+
 -- Which schema a database has. The first schema change after a release raises the revision here,
--- in upgrade_permesi.sql and in the service (SCHEMA_REVISION); 0.6.12 and earlier recorded none.
+-- in upgrade_permesi.sql and in the service (SCHEMA_REVISION). 0.7.0 is revision 3.
 CREATE TABLE IF NOT EXISTS schema_revisions (
     revision INTEGER PRIMARY KEY CHECK (revision > 0),
     applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 2) THEN
+    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 3) THEN
         RAISE EXCEPTION 'The database schema is newer than this file: use the SQL of the installed release';
     END IF;
 END $$;
@@ -37,12 +51,6 @@ BEGIN
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'email_outbox_status') THEN
         CREATE TYPE email_outbox_status AS ENUM ('pending', 'sent', 'failed');
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'environment_tier') THEN
-        CREATE TYPE environment_tier AS ENUM ('production', 'non_production');
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'org_membership_status') THEN
-        CREATE TYPE org_membership_status AS ENUM ('active', 'invited', 'suspended');
     END IF;
 END $$;
 
@@ -192,18 +200,18 @@ CREATE TABLE IF NOT EXISTS user_profile_audit_log (
 );
 CREATE INDEX IF NOT EXISTS user_profile_audit_created_idx ON user_profile_audit_log(created_at);
 
--- Who changed which organization, project, environment, application, OAuth client, scope or
--- secret. Plain IDs for the same reason; `target_id` of a secret or redirect change is the client.
-CREATE TABLE IF NOT EXISTS tenant_audit_log (
+-- Who changed which application, OAuth client, scope, secret or access rule. Plain IDs, so that
+-- the record outlives accounts; `target_id` of a secret or redirect change is the client.
+CREATE TABLE IF NOT EXISTS application_audit_log (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
-    organization_id UUID NOT NULL,
+    application_id UUID NOT NULL,
     actor_id UUID NOT NULL,
     action TEXT NOT NULL CHECK (action ~ '^[a-z_]{1,40}$'),
     target_id UUID NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
-CREATE INDEX IF NOT EXISTS tenant_audit_target_idx ON tenant_audit_log(target_id,created_at);
-CREATE INDEX IF NOT EXISTS tenant_audit_created_idx ON tenant_audit_log(created_at);
+CREATE INDEX IF NOT EXISTS application_audit_target_idx ON application_audit_log(target_id,created_at);
+CREATE INDEX IF NOT EXISTS application_audit_created_idx ON application_audit_log(created_at);
 
 -- Append-only operator lifecycle history; fixed reason codes exclude arbitrary secret-bearing text.
 CREATE TABLE IF NOT EXISTS user_lifecycle_audit_log (
@@ -223,151 +231,68 @@ CREATE TABLE IF NOT EXISTS user_lifecycle_audit_log (
 );
 CREATE INDEX IF NOT EXISTS user_lifecycle_audit_target_idx ON user_lifecycle_audit_log(target_id,created_at);
 
-CREATE TABLE IF NOT EXISTS organizations (
-    id UUID PRIMARY KEY DEFAULT uuidv4(),
-    slug TEXT NOT NULL
-        CHECK (slug = LOWER(slug))
-        CHECK (slug ~ '^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$'),
-    name TEXT NOT NULL
-        CHECK (name <> ''),
-    created_by UUID NOT NULL REFERENCES users(id),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    deleted_at TIMESTAMPTZ
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS organizations_slug_active_idx
-    ON organizations (slug)
-    WHERE deleted_at IS NULL;
-
-CREATE UNIQUE INDEX IF NOT EXISTS organizations_creator_name_active_idx
-    ON organizations (created_by, name)
-    WHERE deleted_at IS NULL;
-
-CREATE TABLE IF NOT EXISTS org_memberships (
-    org_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    status org_membership_status NOT NULL DEFAULT 'invited',
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (org_id, user_id)
-);
-
-CREATE INDEX IF NOT EXISTS org_memberships_user_id_idx ON org_memberships (user_id);
-
-CREATE TABLE IF NOT EXISTS org_roles (
-    org_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    name TEXT NOT NULL
-        CHECK (char_length(name) BETWEEN 1 AND 64)
-        CHECK (name = LOWER(name))
-        CHECK (name ~ '^[a-z][a-z0-9-]{0,62}[a-z0-9]$'),
-    description TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (org_id, name)
-);
-
-CREATE TABLE IF NOT EXISTS org_member_roles (
-    org_id UUID NOT NULL,
-    user_id UUID NOT NULL,
-    role_name TEXT NOT NULL,
-    assigned_by UUID REFERENCES users(id) ON DELETE SET NULL,
-    assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (org_id, user_id, role_name),
-    FOREIGN KEY (org_id, user_id) REFERENCES org_memberships(org_id, user_id) ON DELETE CASCADE,
-    FOREIGN KEY (org_id, role_name) REFERENCES org_roles(org_id, name) ON DELETE CASCADE
-);
-ALTER TABLE org_member_roles DROP CONSTRAINT IF EXISTS org_member_roles_assigned_by_fkey;
-ALTER TABLE org_member_roles ADD CONSTRAINT org_member_roles_assigned_by_fkey
-    FOREIGN KEY (assigned_by) REFERENCES users(id) ON DELETE SET NULL;
-
-CREATE TABLE IF NOT EXISTS projects (
-    id UUID PRIMARY KEY DEFAULT uuidv4(),
-    org_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    slug TEXT NOT NULL
-        CHECK (slug = LOWER(slug))
-        CHECK (slug ~ '^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$'),
-    name TEXT NOT NULL
-        CHECK (name <> ''),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    deleted_at TIMESTAMPTZ
-);
-
-CREATE INDEX IF NOT EXISTS projects_org_id_idx ON projects (org_id);
-CREATE UNIQUE INDEX IF NOT EXISTS projects_org_slug_active_idx
-    ON projects (org_id, slug)
-    WHERE deleted_at IS NULL;
-
-CREATE TABLE IF NOT EXISTS environments (
-    id UUID PRIMARY KEY DEFAULT uuidv4(),
-    project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    slug TEXT NOT NULL
-        CHECK (slug = LOWER(slug))
-        CHECK (slug ~ '^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$'),
-    name TEXT NOT NULL
-        CHECK (name <> ''),
-    tier environment_tier NOT NULL DEFAULT 'non_production',
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    deleted_at TIMESTAMPTZ
-);
-
-CREATE INDEX IF NOT EXISTS environments_project_id_idx ON environments (project_id);
-CREATE UNIQUE INDEX IF NOT EXISTS environments_project_slug_active_idx
-    ON environments (project_id, slug)
-    WHERE deleted_at IS NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS environments_project_primary_production_idx
-    ON environments (project_id)
-    WHERE tier = 'production' AND deleted_at IS NULL;
-
+-- Applications belong to the instance and are managed by platform operators. The audience is
+-- what access tokens for this application carry; ID, issuer and audience never change.
 CREATE TABLE IF NOT EXISTS applications (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
-    environment_id UUID NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
-    name TEXT NOT NULL
-        CHECK (name <> ''),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    deleted_at TIMESTAMPTZ
+    name TEXT NOT NULL CHECK (char_length(name) BETWEEN 1 AND 255)
+        CHECK (name = btrim(name) AND name !~ '[[:cntrl:]]'),
+    -- everyone: any active account. assigned: only people allowed in application_users.
+    -- No default: whoever creates an application has to decide.
+    access TEXT NOT NULL CHECK (access IN ('everyone', 'assigned')),
+    issuer TEXT COLLATE "C" NOT NULL CHECK (issuer <> ''),
+    audience TEXT COLLATE "C" GENERATED ALWAYS AS (issuer || '/apps/' || id::text) STORED,
+    -- History only. Without a foreign key an operator's account stays deletable.
+    created_by UUID NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    disabled_at TIMESTAMPTZ,
+    deleted_at TIMESTAMPTZ,
+    UNIQUE (audience),
+    UNIQUE (id, audience),
+    CHECK (octet_length(audience) <= 2048),
+    CHECK (deleted_at IS NULL OR disabled_at IS NOT NULL)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS applications_name_active_idx
+    ON applications (name) WHERE deleted_at IS NULL;
+-- The list pages through these in creation order, newest first.
+CREATE INDEX IF NOT EXISTS applications_created_idx
+    ON applications (created_at DESC, id DESC) WHERE deleted_at IS NULL;
 
-CREATE INDEX IF NOT EXISTS applications_environment_id_idx ON applications (environment_id);
-CREATE UNIQUE INDEX IF NOT EXISTS applications_environment_name_active_idx
-    ON applications (environment_id, name)
-    WHERE deleted_at IS NULL;
+-- Exceptions to the access rule of an application, one per person. No row means that the rule
+-- decides, so removing a block gives access back where everyone may sign in.
+CREATE TABLE IF NOT EXISTS application_users (
+    application_id UUID NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('allowed', 'blocked')),
+    assigned_by UUID NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (application_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS application_users_user_idx ON application_users (user_id, application_id);
+CREATE INDEX IF NOT EXISTS application_users_page_idx
+    ON application_users (application_id, created_at DESC, user_id DESC);
 
--- Listings page through these in creation order, newest first.
-CREATE INDEX IF NOT EXISTS projects_org_created_idx
-    ON projects (org_id, created_at DESC, id DESC) WHERE deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS environments_project_created_idx
-    ON environments (project_id, created_at DESC, id DESC) WHERE deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS applications_environment_created_idx
-    ON applications (environment_id, created_at DESC, id DESC) WHERE deleted_at IS NULL;
+-- Whether this person may sign in to this application now. It decides access and nothing else:
+-- neither scopes nor permissions. A missing row cannot be locked, so whoever acts on the answer
+-- must hold the application row (FOR SHARE) from an earlier statement until the transaction
+-- ends; every change of access takes that row FOR NO KEY UPDATE first.
+CREATE OR REPLACE FUNCTION application_access_allowed(application UUID, person UUID)
+RETURNS BOOLEAN
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM applications a
+        JOIN users u ON u.id = person AND u.status = 'active'
+        LEFT JOIN application_users x ON x.application_id = a.id AND x.user_id = u.id
+        WHERE a.id = application AND a.disabled_at IS NULL AND a.deleted_at IS NULL
+            AND (x.status = 'allowed' OR (x.status IS NULL AND a.access = 'everyone'))
+    );
+$$;
 
--- The API accepts names of up to 255 characters without controls, but older rows may hold
--- anything. A NOT VALID check would still refuse every later update of such a row, its
--- deletion included, so these names are shortened first. The random part
--- keeps names that must be unique apart, also from one somebody chose to be in the way.
-DO $$
-DECLARE
-    tenant_table TEXT;
-BEGIN
-    FOREACH tenant_table IN ARRAY ARRAY['organizations','projects','environments','applications'] LOOP
-        IF NOT EXISTS (
-            SELECT 1 FROM pg_catalog.pg_constraint
-            WHERE conrelid = pg_catalog.format('public.%I', tenant_table)::regclass
-              AND conname = tenant_table || '_name_bounds_check'
-        ) THEN
-            EXECUTE pg_catalog.format(
-                'UPDATE public.%I SET name = btrim(left(regexp_replace(name, ''[[:cntrl:]]+'', '' '', ''g''), 240)) || '' '' || left(replace(uuidv4()::text, ''-'', ''''), 14)
-                 WHERE char_length(name) > 255 OR name ~ ''[[:cntrl:]]''', tenant_table);
-            EXECUTE pg_catalog.format(
-                'ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (char_length(name) <= 255 AND name !~ ''[[:cntrl:]]'')',
-                tenant_table, tenant_table || '_name_bounds_check');
-        END IF;
-    END LOOP;
-END $$;
-
--- OAuth registration foundation. Applications remain logical tenant resources.
+-- OAuth registration foundation.
 -- Public client identifiers are independent UUIDs, unique forever (including deleted rows).
 CREATE TABLE IF NOT EXISTS oauth_clients (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
@@ -516,62 +441,62 @@ $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS seed_application_oauth_scopes ON applications;
 CREATE TRIGGER seed_application_oauth_scopes AFTER INSERT ON applications
     FOR EACH ROW EXECUTE FUNCTION seed_oauth_protocol_scopes();
-INSERT INTO oauth_scopes (application_id, name, kind)
-SELECT a.id, s.name, 'protocol' FROM applications a
-CROSS JOIN pg_catalog.unnest(ARRAY['openid', 'profile', 'email', 'address', 'phone', 'offline_access']) AS s(name)
-ON CONFLICT (application_id, name) DO NOTHING;
 
--- Authorization consent writes grants. Explicit organization/application context prevent
--- one user's consent from implicitly spanning all their organization memberships.
+-- Authorization consent writes grants: one live consent per person, client and audience.
 CREATE TABLE IF NOT EXISTS oauth_grants (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     client_id UUID NOT NULL,
     application_id UUID NOT NULL,
-    organization_id UUID NOT NULL,
+    audience TEXT COLLATE "C" NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     revoked_at TIMESTAMPTZ,
     UNIQUE (id, client_id, application_id),
+    -- Codes, receipts and refresh families refer to their complete consent through this key.
+    UNIQUE (id, client_id, application_id, user_id, audience),
     FOREIGN KEY (client_id, application_id) REFERENCES oauth_clients(id, application_id) ON DELETE CASCADE,
-    FOREIGN KEY (organization_id, user_id) REFERENCES org_memberships(org_id, user_id) ON DELETE CASCADE
+    FOREIGN KEY (application_id, audience) REFERENCES applications(id, audience) ON DELETE CASCADE
 );
 CREATE UNIQUE INDEX IF NOT EXISTS oauth_grants_active_idx
-    ON oauth_grants (user_id, client_id, organization_id) WHERE revoked_at IS NULL;
+    ON oauth_grants (user_id, client_id, audience) WHERE revoked_at IS NULL;
 CREATE INDEX IF NOT EXISTS oauth_grants_client_idx ON oauth_grants (client_id);
 CREATE INDEX IF NOT EXISTS oauth_grants_user_active_page_idx
     ON oauth_grants (user_id, created_at DESC, id DESC) WHERE revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS oauth_grants_application_active_idx
+    ON oauth_grants (application_id, user_id, id) WHERE revoked_at IS NULL;
 
 CREATE OR REPLACE FUNCTION validate_oauth_grant_context()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
 BEGIN
-    -- Share locks conflict with lifecycle/membership UPDATEs and the service's
-    -- client FOR UPDATE, while allowing independent consent writers. PostgreSQL
-    -- rechecks current row versions after waiting; stale context cannot pass.
+    -- Each lock is a statement of its own, in the order the service uses. Access is read
+    -- afterwards, so it includes a change this transaction had to wait for.
     PERFORM 1 FROM applications a
-        JOIN environments e ON e.id = a.environment_id
-        JOIN projects p ON p.id = e.project_id
-        JOIN organizations o ON o.id = p.org_id
-        JOIN oauth_clients c ON c.application_id = a.id AND c.id = NEW.client_id
-        JOIN org_memberships m ON m.org_id = o.id AND m.user_id = NEW.user_id
-        WHERE a.id = NEW.application_id AND o.id = NEW.organization_id
-            AND a.deleted_at IS NULL AND e.deleted_at IS NULL
-            AND p.deleted_at IS NULL AND o.deleted_at IS NULL
-            AND c.disabled_at IS NULL AND c.deleted_at IS NULL AND m.status = 'active'
-        FOR SHARE OF a, e, p, o, c, m;
-    IF NOT FOUND THEN
+        WHERE a.id = NEW.application_id AND a.audience = NEW.audience FOR SHARE;
+    IF FOUND THEN
+        PERFORM 1 FROM oauth_clients c
+            WHERE c.id = NEW.client_id AND c.application_id = NEW.application_id
+                AND c.disabled_at IS NULL AND c.deleted_at IS NULL FOR SHARE;
+    END IF;
+    IF FOUND THEN
+        PERFORM 1 FROM users u WHERE u.id = NEW.user_id FOR SHARE;
+    END IF;
+    IF NOT FOUND OR application_access_allowed(NEW.application_id, NEW.user_id) IS NOT TRUE THEN
         RAISE EXCEPTION 'Invalid OAuth grant context' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$;
 DROP TRIGGER IF EXISTS validate_oauth_grant_context ON oauth_grants;
 CREATE TRIGGER validate_oauth_grant_context
-    BEFORE INSERT OR UPDATE OF user_id, client_id, application_id, organization_id ON oauth_grants
+    BEFORE INSERT OR UPDATE OF user_id, client_id, application_id, audience ON oauth_grants
     FOR EACH ROW EXECUTE FUNCTION validate_oauth_grant_context();
 
 -- Reauthorization creates a new grant; revoked records cannot be reactivated.
 -- Keep this separate from context validation so revocation always works even
--- after membership suspension or ancestor/client deletion.
+-- after access was lost or the application or client was deleted.
 CREATE OR REPLACE FUNCTION forbid_oauth_grant_reactivation()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -634,7 +559,6 @@ CREATE TABLE IF NOT EXISTS oauth_authorization_requests (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
     client_id UUID NOT NULL,
     application_id UUID NOT NULL,
-    organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     redirect_uri TEXT COLLATE "C" NOT NULL,
     scope_ids UUID[] NOT NULL CHECK (oauth_scope_ids_valid(scope_ids)),
     scope_names TEXT[] NOT NULL CHECK (oauth_scope_names_valid(scope_names) AND cardinality(scope_names) = cardinality(scope_ids)),
@@ -656,20 +580,19 @@ CREATE TABLE IF NOT EXISTS oauth_authorization_requests (
     CHECK (csrf_hash IS NULL OR user_id IS NOT NULL),
     CHECK (('openid' = ANY(scope_names)) = (nonce IS NOT NULL)),
     FOREIGN KEY (client_id, application_id) REFERENCES oauth_clients(id, application_id) ON DELETE CASCADE,
+    FOREIGN KEY (application_id, audience) REFERENCES applications(id, audience) ON DELETE CASCADE,
     FOREIGN KEY (client_id, redirect_uri) REFERENCES oauth_client_redirect_uris(client_id, redirect_uri) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS oauth_authorization_requests_expiry_idx ON oauth_authorization_requests(expires_at);
+CREATE INDEX IF NOT EXISTS oauth_authorization_requests_open_idx
+    ON oauth_authorization_requests(application_id, user_id, id) WHERE completed_at IS NULL;
 
--- Bind the complete code context to its saved consent with a composite foreign key.
-CREATE UNIQUE INDEX IF NOT EXISTS oauth_grants_code_context_key
-    ON oauth_grants(id, client_id, application_id, organization_id, user_id);
 CREATE TABLE IF NOT EXISTS oauth_authorization_codes (
     code_hash BYTEA PRIMARY KEY CHECK (octet_length(code_hash) = 32),
     request_id UUID NOT NULL UNIQUE REFERENCES oauth_authorization_requests(id) ON DELETE CASCADE,
     grant_id UUID NOT NULL,
     client_id UUID NOT NULL,
     application_id UUID NOT NULL,
-    organization_id UUID NOT NULL,
     user_id UUID NOT NULL,
     redirect_uri TEXT COLLATE "C" NOT NULL,
     scope_ids UUID[] NOT NULL CHECK (oauth_scope_ids_valid(scope_ids)),
@@ -683,14 +606,14 @@ CREATE TABLE IF NOT EXISTS oauth_authorization_codes (
     created_at TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp(),
     expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at > created_at AND expires_at <= created_at + INTERVAL '5 minutes'),
     consumed_at TIMESTAMPTZ CHECK (consumed_at >= created_at AND consumed_at < expires_at),
+    -- The account's credentials at issuance, written by the trigger below.
+    authorization_revision UUID NOT NULL,
     CHECK (('openid' = ANY(scope_names)) = (nonce IS NOT NULL)),
-    FOREIGN KEY (grant_id, client_id, application_id, organization_id, user_id)
-        REFERENCES oauth_grants(id, client_id, application_id, organization_id, user_id) ON DELETE CASCADE,
+    FOREIGN KEY (grant_id, client_id, application_id, user_id, audience)
+        REFERENCES oauth_grants(id, client_id, application_id, user_id, audience) ON DELETE CASCADE,
     FOREIGN KEY (client_id, redirect_uri) REFERENCES oauth_client_redirect_uris(client_id, redirect_uri) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS oauth_authorization_codes_expiry_idx ON oauth_authorization_codes(expires_at);
--- Pre-upgrade codes have no revision and fail closed; fresh inserts bind the locked user revision.
-ALTER TABLE oauth_authorization_codes ADD COLUMN IF NOT EXISTS authorization_revision UUID;
 
 -- Browser handles cannot rewrite validated authority or switch the bound full session.
 CREATE OR REPLACE FUNCTION protect_oauth_authorization_request()
@@ -715,9 +638,9 @@ RETURNS TRIGGER AS $$
 BEGIN
     PERFORM 1 FROM oauth_authorization_requests r
         WHERE r.id = NEW.request_id AND r.completed_at IS NULL AND r.expires_at > clock_timestamp()
-        AND (r.client_id,r.application_id,r.organization_id,r.user_id,r.redirect_uri,
+        AND (r.client_id,r.application_id,r.user_id,r.redirect_uri,
              r.scope_ids,r.scope_names,r.code_challenge,r.code_challenge_method,r.nonce,r.issuer,r.audience)
-        IS NOT DISTINCT FROM (NEW.client_id,NEW.application_id,NEW.organization_id,NEW.user_id,NEW.redirect_uri,
+        IS NOT DISTINCT FROM (NEW.client_id,NEW.application_id,NEW.user_id,NEW.redirect_uri,
              NEW.scope_ids,NEW.scope_names,NEW.code_challenge,NEW.code_challenge_method,NEW.nonce,NEW.issuer,NEW.audience)
         FOR SHARE;
     IF NOT FOUND THEN
@@ -750,24 +673,28 @@ CREATE TRIGGER protect_oauth_authorization_code BEFORE UPDATE ON oauth_authoriza
 -- may remove a code, but must not silently erase its issuance history.
 CREATE TABLE IF NOT EXISTS oauth_token_issuances (
     access_jti UUID PRIMARY KEY,
-    code_hash BYTEA NOT NULL UNIQUE CHECK (octet_length(code_hash)=32),
+    -- Exactly one source: a consumed code or a consumed refresh token.
+    code_hash BYTEA UNIQUE CHECK (octet_length(code_hash)=32),
+    refresh_hash BYTEA CHECK (octet_length(refresh_hash)=32),
     access_token_hash BYTEA NOT NULL UNIQUE CHECK (octet_length(access_token_hash)=32),
     id_token_hash BYTEA UNIQUE CHECK (octet_length(id_token_hash)=32),
     grant_id UUID NOT NULL,
     client_id UUID NOT NULL,
     application_id UUID NOT NULL,
-    organization_id UUID NOT NULL,
     user_id UUID NOT NULL,
     issuer TEXT NOT NULL,
     audience TEXT NOT NULL,
+    scope_names TEXT[] NOT NULL CHECK (oauth_scope_names_valid(scope_names)),
+    authorization_revision UUID NOT NULL,
     issued_at TIMESTAMPTZ NOT NULL,
     access_expires_at TIMESTAMPTZ NOT NULL CHECK
         (access_expires_at>issued_at AND access_expires_at<=issued_at+INTERVAL '1 hour'),
     id_expires_at TIMESTAMPTZ CHECK
         (id_expires_at>issued_at AND id_expires_at<=issued_at+INTERVAL '1 hour'),
     CHECK ((id_token_hash IS NULL)=(id_expires_at IS NULL)),
-    FOREIGN KEY (grant_id,client_id,application_id,organization_id,user_id)
-        REFERENCES oauth_grants(id,client_id,application_id,organization_id,user_id) ON DELETE RESTRICT
+    CONSTRAINT oauth_token_issuances_source_check CHECK ((code_hash IS NULL)<>(refresh_hash IS NULL)),
+    FOREIGN KEY (grant_id,client_id,application_id,user_id,audience)
+        REFERENCES oauth_grants(id,client_id,application_id,user_id,audience) ON DELETE RESTRICT
 );
 CREATE INDEX IF NOT EXISTS oauth_token_issuances_expiry_idx ON oauth_token_issuances(access_expires_at);
 
@@ -777,7 +704,6 @@ CREATE TABLE IF NOT EXISTS oauth_refresh_families (
     source_code_hash BYTEA NOT NULL UNIQUE CHECK (octet_length(source_code_hash)=32),
     client_id UUID NOT NULL,
     application_id UUID NOT NULL,
-    organization_id UUID NOT NULL,
     user_id UUID NOT NULL,
     grant_id UUID NOT NULL,
     authorization_revision UUID NOT NULL,
@@ -793,14 +719,13 @@ CREATE TABLE IF NOT EXISTS oauth_refresh_families (
     revocation_reason TEXT CHECK (revocation_reason IN ('reuse','authority','password','recovery','client','suspension')),
     CHECK ((revoked_at IS NULL)=(revocation_reason IS NULL)),
     CHECK ('openid'=ANY(scope_names) AND 'offline_access'=ANY(scope_names)),
-    FOREIGN KEY (grant_id,client_id,application_id,organization_id,user_id)
-        REFERENCES oauth_grants(id,client_id,application_id,organization_id,user_id) ON DELETE RESTRICT
+    FOREIGN KEY (grant_id,client_id,application_id,user_id,audience)
+        REFERENCES oauth_grants(id,client_id,application_id,user_id,audience) ON DELETE RESTRICT
 );
 CREATE INDEX IF NOT EXISTS oauth_refresh_families_user_idx ON oauth_refresh_families(user_id) WHERE revoked_at IS NULL;
 CREATE INDEX IF NOT EXISTS oauth_refresh_families_expiry_idx ON oauth_refresh_families(expires_at);
-ALTER TABLE oauth_refresh_families DROP CONSTRAINT IF EXISTS oauth_refresh_families_revocation_reason_check;
-ALTER TABLE oauth_refresh_families ADD CONSTRAINT oauth_refresh_families_revocation_reason_check
-    CHECK (revocation_reason IN ('reuse','authority','password','recovery','client','suspension'));
+CREATE INDEX IF NOT EXISTS oauth_refresh_families_application_idx
+    ON oauth_refresh_families(application_id,user_id,id) WHERE revoked_at IS NULL;
 
 CREATE OR REPLACE FUNCTION validate_oauth_refresh_family() RETURNS TRIGGER
 LANGUAGE plpgsql AS $$
@@ -809,9 +734,9 @@ BEGIN
         JOIN users u ON u.id=c.user_id
         WHERE c.code_hash=NEW.source_code_hash AND c.consumed_at IS NOT NULL AND c.expires_at>clock_timestamp() AND r.prompt='consent'
         AND NEW.issued_at>=c.consumed_at AND NEW.issued_at<=clock_timestamp() AND NEW.auth_time<=NEW.issued_at
-        AND (c.client_id,c.application_id,c.organization_id,c.user_id,c.grant_id,c.authorization_revision,
+        AND (c.client_id,c.application_id,c.user_id,c.grant_id,c.authorization_revision,
              c.scope_ids,c.scope_names,c.issuer,c.audience,c.auth_time)
-        IS NOT DISTINCT FROM (NEW.client_id,NEW.application_id,NEW.organization_id,NEW.user_id,NEW.grant_id,NEW.authorization_revision,
+        IS NOT DISTINCT FROM (NEW.client_id,NEW.application_id,NEW.user_id,NEW.grant_id,NEW.authorization_revision,
              NEW.scope_ids,NEW.scope_names,NEW.issuer,NEW.audience,NEW.auth_time)
         AND c.authorization_revision=u.authorization_revision AND NEW.revoked_at IS NULL
         AND NEW.expires_at>clock_timestamp() FOR SHARE OF c,r,u;
@@ -881,53 +806,19 @@ DROP TRIGGER IF EXISTS protect_oauth_refresh_token ON oauth_refresh_tokens;
 CREATE TRIGGER protect_oauth_refresh_token BEFORE UPDATE ON oauth_refresh_tokens
     FOR EACH ROW EXECUTE FUNCTION protect_oauth_refresh_token();
 
--- Upgrade the two retained-history FKs without deleting or rewriting existing rows.
--- RESTRICT is immediate and also blocks cascades initiated by a runtime user's DELETE.
-DO $$
-DECLARE
-    history text;
-    binding record;
-BEGIN
-    FOREACH history IN ARRAY ARRAY['oauth_token_issuances','oauth_refresh_families'] LOOP
-        FOR binding IN SELECT conname FROM pg_catalog.pg_constraint
-            WHERE conrelid=pg_catalog.format('public.%I',history)::regclass
-                AND confrelid='public.oauth_grants'::regclass AND contype='f' AND confdeltype<>'r'
-        LOOP
-            EXECUTE pg_catalog.format('ALTER TABLE public.%I DROP CONSTRAINT %I',history,binding.conname);
-            EXECUTE pg_catalog.format('ALTER TABLE public.%I ADD CONSTRAINT %I
-                FOREIGN KEY (grant_id,client_id,application_id,organization_id,user_id)
-                REFERENCES public.oauth_grants(id,client_id,application_id,organization_id,user_id)
-                ON DELETE RESTRICT',history,binding.conname);
-        END LOOP;
-    END LOOP;
-END $$;
-
--- One immutable receipt per consumed code OR refresh token; neither source is bearer plaintext.
-ALTER TABLE oauth_token_issuances ALTER COLUMN code_hash DROP NOT NULL;
-ALTER TABLE oauth_token_issuances ADD COLUMN IF NOT EXISTS refresh_hash BYTEA;
--- Existing pre-UserInfo receipts lack a trustworthy per-token scope snapshot. They
--- remain usable as signed JWTs until expiry but cannot disclose claims at UserInfo.
-ALTER TABLE oauth_token_issuances ADD COLUMN IF NOT EXISTS scope_names TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
--- Old receipts lack a verified credential epoch and cannot be used for UserInfo.
-ALTER TABLE oauth_token_issuances ADD COLUMN IF NOT EXISTS authorization_revision UUID;
 -- Finds access a password change or recovery ends while it holds the account's lock.
 CREATE INDEX IF NOT EXISTS oauth_token_issuances_user_revision_idx
     ON oauth_token_issuances(user_id,authorization_revision,access_expires_at);
 CREATE UNIQUE INDEX IF NOT EXISTS oauth_token_issuances_refresh_idx ON oauth_token_issuances(refresh_hash) WHERE refresh_hash IS NOT NULL;
-DO $$ BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='oauth_token_issuances'::regclass AND conname='oauth_token_issuances_source_check') THEN
-        ALTER TABLE oauth_token_issuances ADD CONSTRAINT oauth_token_issuances_source_check
-            CHECK ((code_hash IS NULL)<>(refresh_hash IS NULL) AND (refresh_hash IS NULL OR octet_length(refresh_hash)=32));
-    END IF;
-END $$;
+-- One immutable receipt per consumed code or refresh token; neither source is bearer plaintext.
 CREATE OR REPLACE FUNCTION validate_oauth_token_issuance()
 RETURNS TRIGGER AS $$
 BEGIN
     IF NEW.code_hash IS NOT NULL THEN
         PERFORM 1 FROM oauth_authorization_codes c
             WHERE c.code_hash=NEW.code_hash AND c.consumed_at IS NOT NULL
-            AND (c.grant_id,c.client_id,c.application_id,c.organization_id,c.user_id,c.issuer,c.audience)
-            IS NOT DISTINCT FROM (NEW.grant_id,NEW.client_id,NEW.application_id,NEW.organization_id,NEW.user_id,NEW.issuer,NEW.audience)
+            AND (c.grant_id,c.client_id,c.application_id,c.user_id,c.issuer,c.audience)
+            IS NOT DISTINCT FROM (NEW.grant_id,NEW.client_id,NEW.application_id,NEW.user_id,NEW.issuer,NEW.audience)
             AND c.scope_names=NEW.scope_names
             AND c.authorization_revision=NEW.authorization_revision
             AND (c.nonce IS NOT NULL)=(NEW.id_token_hash IS NOT NULL) FOR SHARE;
@@ -935,8 +826,8 @@ BEGIN
         PERFORM 1 FROM oauth_refresh_tokens t JOIN oauth_refresh_families f ON f.id=t.family_id
             WHERE t.token_hash=NEW.refresh_hash AND t.consumed_at IS NOT NULL AND f.revoked_at IS NULL
             AND f.expires_at>clock_timestamp() AND NEW.id_token_hash IS NULL
-            AND (f.grant_id,f.client_id,f.application_id,f.organization_id,f.user_id,f.issuer,f.audience)
-            IS NOT DISTINCT FROM (NEW.grant_id,NEW.client_id,NEW.application_id,NEW.organization_id,NEW.user_id,NEW.issuer,NEW.audience)
+            AND (f.grant_id,f.client_id,f.application_id,f.user_id,f.issuer,f.audience)
+            IS NOT DISTINCT FROM (NEW.grant_id,NEW.client_id,NEW.application_id,NEW.user_id,NEW.issuer,NEW.audience)
             AND NEW.scope_names <@ f.scope_names AND oauth_scope_names_valid(NEW.scope_names)
             AND f.authorization_revision=NEW.authorization_revision
             AND cardinality(NEW.scope_names)>0
@@ -992,33 +883,15 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-DROP TRIGGER IF EXISTS update_organizations_updated_at ON organizations;
-CREATE TRIGGER update_organizations_updated_at
-    BEFORE UPDATE ON organizations
-    FOR EACH ROW
-    EXECUTE FUNCTION touch_updated_at();
-
-DROP TRIGGER IF EXISTS update_projects_updated_at ON projects;
-CREATE TRIGGER update_projects_updated_at
-    BEFORE UPDATE ON projects
-    FOR EACH ROW
-    EXECUTE FUNCTION touch_updated_at();
-
-DROP TRIGGER IF EXISTS update_environments_updated_at ON environments;
-CREATE TRIGGER update_environments_updated_at
-    BEFORE UPDATE ON environments
-    FOR EACH ROW
-    EXECUTE FUNCTION touch_updated_at();
-
 DROP TRIGGER IF EXISTS update_applications_updated_at ON applications;
 CREATE TRIGGER update_applications_updated_at
     BEFORE UPDATE ON applications
     FOR EACH ROW
     EXECUTE FUNCTION touch_updated_at();
 
-DROP TRIGGER IF EXISTS update_org_memberships_updated_at ON org_memberships;
-CREATE TRIGGER update_org_memberships_updated_at
-    BEFORE UPDATE ON org_memberships
+DROP TRIGGER IF EXISTS update_application_users_updated_at ON application_users;
+CREATE TRIGGER update_application_users_updated_at
+    BEFORE UPDATE ON application_users
     FOR EACH ROW
     EXECUTE FUNCTION touch_updated_at();
 
@@ -1514,7 +1387,7 @@ BEGIN
     DELETE FROM public_key_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
     DELETE FROM role_audit_log r WHERE created_at < NOW() - INTERVAL '1 year'
         AND NOT EXISTS (SELECT FROM users WHERE id=r.target_id);
-    DELETE FROM tenant_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
+    DELETE FROM application_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
     -- Anyone can start a signup for any address, so accounts nobody confirmed must not stay
     -- for ever. They never had a session; the address can sign up again afterwards.
     FOR abandoned IN
@@ -2058,9 +1931,8 @@ CREATE TABLE IF NOT EXISTS sign_in_activity (
          -- An app sign-in either reused an earlier session or followed a login made for it.
          'existing_session','new_session','email_link',
          -- Who or what ended a session or an application's access.
-         'user','operator','organization','application','password_change','system')),
+         'user','operator','application','password_change','system')),
     user_id UUID REFERENCES users(id) ON DELETE CASCADE,
-    organization_id UUID REFERENCES organizations(id) ON DELETE CASCADE,
     application_id UUID REFERENCES applications(id) ON DELETE CASCADE,
     -- NULL when unknown, or when one unknown-account slot counted several addresses.
     ip_address INET,
@@ -2071,7 +1943,6 @@ CREATE TABLE IF NOT EXISTS sign_in_activity (
     bucket_key TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     last_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
-    CHECK ((organization_id IS NULL) = (application_id IS NULL)),
     CHECK (kind <> 'app_sign_in' OR application_id IS NOT NULL),
     CHECK ((bucket_start IS NULL) = (bucket_key IS NULL)),
     CHECK ((bucket_start IS NOT NULL) = (outcome IN ('failed','incomplete'))),
@@ -2084,8 +1955,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS sign_in_activity_bucket_idx
 -- Lists are ordered by created_at, which never changes, so paging cannot repeat or skip a row.
 CREATE INDEX IF NOT EXISTS sign_in_activity_user_idx
     ON sign_in_activity (user_id,created_at DESC,id DESC);
-CREATE INDEX IF NOT EXISTS sign_in_activity_organization_idx
-    ON sign_in_activity (organization_id,created_at DESC,id DESC) WHERE organization_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS sign_in_activity_application_idx
     ON sign_in_activity (application_id,created_at DESC,id DESC) WHERE application_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS sign_in_activity_created_idx ON sign_in_activity (created_at DESC,id DESC);
@@ -2119,10 +1988,9 @@ CREATE OR REPLACE TRIGGER protect_sign_in_activity
 -- Records an event that must not hold up the action it describes: it waits for a lock at most
 -- a tenth of the caller's statement timeout, and never longer than 150 ms. The caller's own
 -- timeouts apply again when it returns.
-DROP FUNCTION IF EXISTS record_sign_in_event(TEXT,TEXT,UUID[],UUID,UUID,INET);
 CREATE OR REPLACE FUNCTION record_sign_in_event(
     event_kind TEXT, event_method TEXT, accounts UUID[],
-    organization UUID, application UUID, address INET, client_country TEXT
+    application UUID, address INET, client_country TEXT
 )
 RETURNS void
 LANGUAGE plpgsql
@@ -2137,8 +2005,8 @@ BEGIN
             GREATEST(1, LEAST(150, floor(deadline_ms / 10)))::text || 'ms', TRUE);
     END IF;
     INSERT INTO sign_in_activity
-        (kind,outcome,method,user_id,organization_id,application_id,ip_address,country)
-    SELECT event_kind,'success',event_method,account,organization,application,address,client_country
+        (kind,outcome,method,user_id,application_id,ip_address,country)
+    SELECT event_kind,'success',event_method,account,application,address,client_country
     FROM unnest(accounts) AS account;
 END;
 $$;
@@ -2176,7 +2044,7 @@ $$;
 -- Runtime privilege policy. Reapplication removes legacy broad table and column grants.
 -- Only actual service operations are granted; new tables/sequences require an explicit migration.
 -- Users retain their existing administrative DELETE API, but retained-history RESTRICT
--- constraints stop it from cascading into OAuth evidence. Tenant parents are soft-delete only.
+-- constraints stop it from cascading into OAuth evidence. Applications are soft-delete only.
 DO $$
 DECLARE
     -- The database names the instance: shop_permesi belongs to shop_permesi_runtime, any other
@@ -2198,7 +2066,7 @@ BEGIN
         GRANT USAGE ON SCHEMA public TO permesi_runtime;
         EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM permesi_runtime',current_database());
         EXECUTE pg_catalog.format('GRANT CONNECT, TEMPORARY ON DATABASE %I TO permesi_runtime',current_database());
-        GRANT USAGE ON TYPE user_status,email_outbox_status,environment_tier,org_membership_status TO permesi_runtime;
+        GRANT USAGE ON TYPE user_status,email_outbox_status TO permesi_runtime;
         GRANT SELECT ON ALL TABLES IN SCHEMA public TO permesi_runtime;
         GRANT UPDATE(holder) ON email_outbox_slot TO permesi_runtime;
         GRANT INSERT, UPDATE(consumed_at) ON password_reset_tokens TO permesi_runtime;
@@ -2207,9 +2075,8 @@ BEGIN
         REVOKE ALL ON FUNCTION reserve_email_slots(boolean),maintain_email_outbox(),retire_email_job(),trim_email_history() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION reserve_email_slots(boolean),maintain_email_outbox() TO permesi_runtime;
         GRANT INSERT, UPDATE ON TABLE
-            users,user_roles,organizations,org_memberships,org_roles,org_member_roles,
-            projects,environments,applications,oauth_clients,oauth_client_redirect_uris,
-            oauth_scopes,oauth_client_scopes,oauth_grants,oauth_authorization_requests,
+            users,user_roles,oauth_client_redirect_uris,
+            oauth_scopes,oauth_client_scopes,oauth_authorization_requests,
             oauth_authorization_codes,user_sessions,email_verification_tokens,email_outbox,
             auth_rate_limits,user_mfa_state,user_mfa_recovery_codes,user_mfa_bootstrap_sessions,
             user_mfa_challenge_sessions,totp_deks,totp_credentials,security_keys,passkeys,
@@ -2217,7 +2084,8 @@ BEGIN
             avatar_storage_deletions
             TO permesi_runtime;
         GRANT INSERT ON TABLE platform_operators,platform_operator_enable_requests,
-            platform_operator_audit_log,role_audit_log,user_lifecycle_audit_log,user_deletion_audit_log,user_profile_audit_log,tenant_audit_log,oauth_grant_scopes,
+            platform_operator_audit_log,role_audit_log,user_lifecycle_audit_log,user_deletion_audit_log,user_profile_audit_log,application_audit_log,oauth_grant_scopes,
+            applications,application_users,oauth_clients,oauth_grants,
             oauth_client_secrets,oauth_token_issuances,oauth_refresh_families,oauth_refresh_tokens,
             opaque_exchanges,webauthn_exchanges,admin_attempts,totp_audit_log,
             security_key_audit_log,passkey_audit_log,user_image_switch_events,human_check_events,
@@ -2229,7 +2097,12 @@ BEGIN
             oauth_scopes,auth_rate_limits,opaque_exchanges,webauthn_exchanges,
             user_mfa_bootstrap_sessions,user_mfa_challenge_sessions,totp_credentials,security_keys,passkeys,
             username_reservations,user_avatars,avatar_storage_deletions,network_limits,network_bans,
-            user_public_keys TO permesi_runtime;
+            user_public_keys,application_users TO permesi_runtime;
+        -- Identifiers, issuer, audience and type of a registration never change.
+        GRANT UPDATE (name,access,disabled_at,deleted_at) ON TABLE applications TO permesi_runtime;
+        GRANT UPDATE (status,assigned_by) ON TABLE application_users TO permesi_runtime;
+        GRANT UPDATE (name,disabled_at,deleted_at) ON TABLE oauth_clients TO permesi_runtime;
+        GRANT UPDATE (revoked_at) ON TABLE oauth_grants TO permesi_runtime;
         GRANT UPDATE (country,asn,times,blocked_at,blocked_until) ON TABLE network_blocks TO permesi_runtime;
         GRANT UPDATE (closed_at) ON TABLE network_limit_requests TO permesi_runtime;
         GRANT UPDATE (expires_at,revoked_at) ON TABLE oauth_client_secrets TO permesi_runtime;
@@ -2251,11 +2124,13 @@ BEGIN
         -- Counting an attempt changes only the counter, never what or whom a record is about.
         GRANT UPDATE (attempts,last_at,ip_address,country) ON TABLE sign_in_activity TO permesi_runtime;
         REVOKE ALL ON FUNCTION purge_sign_in_activity(INTEGER,INTEGER),protect_sign_in_activity(),
-            record_sign_in_event(TEXT,TEXT,UUID[],UUID,UUID,INET,TEXT) FROM PUBLIC;
+            record_sign_in_event(TEXT,TEXT,UUID[],UUID,INET,TEXT) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION purge_sign_in_activity(INTEGER,INTEGER),
-            record_sign_in_event(TEXT,TEXT,UUID[],UUID,UUID,INET,TEXT) TO permesi_runtime;
+            record_sign_in_event(TEXT,TEXT,UUID[],UUID,INET,TEXT) TO permesi_runtime;
         REVOKE ALL ON FUNCTION cleanup_expired_tokens() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION cleanup_expired_tokens() TO permesi_runtime;
+        REVOKE ALL ON FUNCTION application_access_allowed(UUID,UUID) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION application_access_allowed(UUID,UUID) TO permesi_runtime;
         GRANT EXECUTE ON FUNCTION oauth_scope_ids_valid(UUID[]),oauth_scope_names_valid(TEXT[]) TO permesi_runtime;
         ALTER DEFAULT PRIVILEGES REVOKE ALL ON TABLES FROM permesi_runtime, PUBLIC;
         ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM permesi_runtime, PUBLIC;
@@ -2268,4 +2143,4 @@ $policy$, 'permesi_runtime', prefix||'permesi_runtime');
 END $$;
 
 -- Last, so that it is recorded only when everything above succeeded.
-INSERT INTO schema_revisions (revision) VALUES (2) ON CONFLICT DO NOTHING;
+INSERT INTO schema_revisions (revision) VALUES (3) ON CONFLICT DO NOTHING;

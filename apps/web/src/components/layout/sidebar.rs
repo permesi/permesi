@@ -1,10 +1,9 @@
-//! Context-aware side navigation separating the Personal Account from the Developer Console.
+//! Context-aware side navigation separating the Personal Account from administration.
 //!
 //! Individuals land in the Personal Account context (`Overview`, `Personal info`,
 //! `Security`, `Connected apps`, `Data & privacy`) without developer jargon crowding
-//! primary navigation. A dedicated context switcher opens the Developer Console
-//! (`/console/orgs`) and returns to the Personal Account in one click. Platform
-//! Admin links appear only when the server marks the session as an operator.
+//! primary navigation. Platform Admin links, applications first, appear only when the
+//! server marks the session as an operator; its pages lead back in one click.
 
 use crate::app_lib::theme::Theme;
 use crate::components::{Icon, IconName, icon_size};
@@ -39,7 +38,7 @@ pub fn Sidebar() -> impl IntoView {
             <nav aria-label="Primary" class="flex-1 px-4 py-6 space-y-6">
                 <Show
                     when=move || nav_context.get() == NavigationContext::PersonalAccount
-                    fallback=move || view! { <DeveloperConsoleNav is_operator=auth.is_operator /> }
+                    fallback=move || view! { <AdministrationNav is_operator=auth.is_operator /> }
                 >
                     <PersonalAccountNav is_operator=auth.is_operator />
                 </Show>
@@ -72,8 +71,8 @@ pub fn Sidebar() -> impl IntoView {
     }
 }
 
-/// Primary sidebar links for an individual's Permesi account, with progressive disclosure
-/// to the Developer Console and operator tools below a clear boundary.
+/// Primary sidebar links for an individual's Permesi account, with the
+/// operator tools below a clear boundary.
 #[component]
 fn PersonalAccountNav(is_operator: Signal<bool>) -> impl IntoView {
     view! {
@@ -92,19 +91,6 @@ fn PersonalAccountNav(is_operator: Signal<bool>) -> impl IntoView {
                 </div>
             </div>
 
-            <div class="border-t border-gray-100 pt-5 dark:border-gray-800">
-                <h3 class="px-2 text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                    "Developer"
-                </h3>
-                <div class="mt-2 space-y-1">
-                    <SidebarLink
-                        href=paths::ORGS
-                        icon=IconName::Organizations
-                        label="Developer console"
-                    />
-                </div>
-            </div>
-
             <Show when=move || is_operator.get()>
                 <PlatformAdminSection />
             </Show>
@@ -112,10 +98,10 @@ fn PersonalAccountNav(is_operator: Signal<bool>) -> impl IntoView {
     }
 }
 
-/// Sidebar navigation for developer/organization and platform-admin workflows with a
-/// one-click return path to the user's Personal Account.
+/// Sidebar navigation of the administration pages, with a one-click return path to the
+/// user's Personal Account.
 #[component]
-fn DeveloperConsoleNav(is_operator: Signal<bool>) -> impl IntoView {
+fn AdministrationNav(is_operator: Signal<bool>) -> impl IntoView {
     view! {
         <div class="space-y-6">
             <div class="border-b border-gray-100 pb-4 dark:border-gray-800">
@@ -126,19 +112,6 @@ fn DeveloperConsoleNav(is_operator: Signal<bool>) -> impl IntoView {
                     <Icon name=IconName::Back size=icon_size::INLINE class=Theme::ICON />
                     "Personal account"
                 </A>
-            </div>
-
-            <div>
-                <h3 class="px-2 text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                    "Developer Console"
-                </h3>
-                <div class="mt-2 space-y-1">
-                    <SidebarLink
-                        href=paths::ORGS
-                        icon=IconName::Organizations
-                        label="Organizations"
-                    />
-                </div>
             </div>
 
             <Show when=move || is_operator.get()>
@@ -163,14 +136,14 @@ fn PlatformAdminSection() -> impl IntoView {
                     label="Admin Overview"
                 />
                 <SidebarLink
-                    href=paths::ADMIN_ORGS
-                    icon=IconName::Organizations
-                    label="Global Organizations"
+                    href=paths::APPLICATIONS
+                    icon=IconName::AppWindow
+                    label="Applications"
                 />
                 <SidebarLink
                     href=paths::USERS
                     icon=IconName::Users
-                    label="Global Users"
+                    label="Users"
                 />
                 <SidebarLink
                     href=paths::ADMIN_ACTIVITY
@@ -229,7 +202,7 @@ fn PersonalLink(
     }
 }
 
-/// Highlights one developer or admin section; overview/claim retain their own state outside inspection.
+/// Highlights one admin section; overview/claim retain their own state outside inspection.
 #[component]
 fn SidebarLink(href: &'static str, icon: IconName, label: &'static str) -> impl IntoView {
     let location = use_location();

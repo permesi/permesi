@@ -65,7 +65,7 @@ pub fn http_message(status: u16, body: &str) -> String {
     match status {
         400 | 409 if !body.trim_start().starts_with('<') => body.to_owned(),
         401 => "Your session has expired. Sign in again.".to_owned(),
-        403 | 404 => "This resource is unavailable, or your organization role does not permit this operation.".to_owned(),
+        403 | 404 => "This resource is unavailable, or your account may not manage it.".to_owned(),
         422 => "Check the form fields and try again.".to_owned(),
         429 => "Too many attempts. Please wait and try again.".to_owned(),
         _ => "The request could not be completed. Please try again.".to_owned(),

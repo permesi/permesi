@@ -23,9 +23,9 @@ Permesi is an identity and access management (IAM) and OpenID Connect (OIDC) pro
   - User registration, mailbox verification, and sealed durable outbox delivery over verified-TLS SMTP; a relay outage queues mail and never affects IAM readiness ([registration security](registration-security.md#email-delivery)).
   - Passwordless/password authentication via client-side OPAQUE and discoverable WebAuthn passkeys ([OPAQUE exchanges](opaque-exchanges.md), [WebAuthn ceremonies](webauthn-exchanges.md)).
   - TOTP, hardware security keys, and recovery codes with strict session lifecycle transitions ([MFA lifecycle](mfa-lifecycle.md)).
-  - Multi-tenant Organization → Project → Environment → Application management ([resource lifecycle](resource-lifecycle.md)).
+  - Applications with an access rule, managed by platform operators ([applications](applications.md)).
   - OAuth 2.0 / OIDC client and scope management, Authorization Code + S256 PKCE, transactional RS256 token exchange, rotating refresh families, UserInfo, and revocation ([OAuth foundation](oauth-foundation.md)).
-  - Platform-operator governance: read-only global tenant inspection, auditable account containment, and two-operator designation ([account containment](account-containment.md), [operator designation](operator-designation.md)).
+  - Platform-operator governance: applications, auditable account containment, and two-operator designation ([account containment](account-containment.md), [operator designation](operator-designation.md)).
 - **Local admission verification:** Verifies Genesis Admission/Zero Tokens locally using a PASERK keyset (`sig`, `iss`, `aud`, `action`, `iat`/`exp`, and TTL bounds). The verifier receives versioned public keys and the withdrawal floor from core OpenBao.
 
 ### 3. `apps/web` (Web Console)
@@ -104,18 +104,20 @@ continue to use their configured trust roots and certificate verification rules.
 | OAuth access & OIDC ID tokens | RS256 (`RSA-2048`, SHA-256 / PKCS#1 v1.5) | Signed in OpenBao Transit (`transit/permesi/keys/oidc-signing`); public versions published at `/.well-known/jwks.json` (alias `/jwks.json`) with RFC 7638 `kid`. |
 | Authorization codes, refresh tokens & email tokens | 256-bit OS-random values | Only SHA-256 hashes persist in token tables; `email_outbox.sealed_payload` holds a mail link only as authenticated ciphertext while a delivery can still need it; the payload and key id are erased in the statement that marks the row accepted, expired or cancelled. |
 
-## Tenant Model & Authority Separation
+## Applications & Authority Separation
 
-Permesi enforces strict boundaries between **platform administration**, **tenant RBAC**, and **delegated OAuth grants**. None of these domains implicitly escalates into another.
+One instance is one space: it has one set of accounts and applications, and one user ID per account.
+Permesi keeps **platform administration**, the **access rule of an application** and **delegated OAuth
+grants** apart. None of them includes another.
 
-![Tenant Resource Hierarchy and Authority Boundaries](diagrams/tenant-authorization-model.svg)
+![Applications and who decides what](diagrams/application-authorization-model.svg)
 
-*Source: [diagrams/tenant-authorization-model.d2](diagrams/tenant-authorization-model.d2)*
+*Source: [diagrams/application-authorization-model.d2](diagrams/application-authorization-model.d2)*
 
-- **Tenant hierarchy:** Organizations own Projects, Projects own independent sibling Environments (`0..1` active `production` and any number of `non_production`), and Environments own logical Applications. Applications own multiple OAuth clients and a delegated scope registry. Resources are soft-deleted explicitly from the bottom up ([resource lifecycle](resource-lifecycle.md)).
-- **Platform operators (`platform:admin`):** Authorized via `platform_operators` for read-only global inspection (`/v1/admin/orgs`), sign-in activity (`/v1/admin/activity`), auditable account containment, and two-operator designation. OpenBao step-up elevation records a short-lived, session-bound grant for `/v1/auth/admin/infra`. Platform operators cannot bypass organization write roles or grant themselves OAuth scopes.
-- **Organization roles (`owner`, `admin`, `member`, `readonly`):** Checked server-side against active `org_memberships`. Unauthorized or foreign tenant routes return `404` to avoid resource enumeration.
-- **Delegated OAuth scopes:** Distinct from internal `Principal.scopes`. Application scopes follow `<resource>:<action>` (with `platform:` and `users:` namespaces reserved), while OIDC protocol scopes (`openid`, `profile`, `email`, `address`, `phone`, `offline_access`) are system-managed. Every grant binds one user, one client, one application, and one owning organization.
+- **Applications:** Each has a name, an access rule and its own token audience, and owns OAuth clients and a delegated scope registry. Deleting one takes everything it owns along; the rows remain ([applications](applications.md)).
+- **Platform operators (`platform:admin`):** Authorized via `platform_operators` for applications (`/v1/applications`), sign-in activity (`/v1/admin/activity`), auditable account containment, and two-operator designation. OpenBao step-up elevation records a short-lived, session-bound grant for `/v1/auth/admin/infra`. Platform operators cannot grant themselves OAuth scopes, and managing an application does not let them sign in to it.
+- **Access rule (`everyone` or `assigned`):** Decides who may sign in to one application, with one exception per person. It is checked at consent, code exchange, refresh and UserInfo. Accounts without operator rights get `403` for every management route, whether or not the application exists.
+- **Delegated OAuth scopes:** Distinct from internal `Principal.scopes`. Application scopes follow `<resource>:<action>` (with `platform:` and `users:` namespaces reserved), while OIDC protocol scopes (`openid`, `profile`, `email`, `address`, `phone`, `offline_access`) are system-managed. Every grant binds one user, one client and one application.
 
 ## Graceful Shutdown & Fail-Closed Behavior
 
@@ -123,4 +125,4 @@ Both `genesis` and `permesi` handle `SIGTERM` / `SIGINT` by stopping new accepts
 
 When an OpenBao token or dynamic database lease approaches its max TTL (within 1 minute) or fails renewal past the drain margin — or when readiness checks detect PostgreSQL authentication failures — the service initiates the same graceful drain and exits non-zero so the supervisor (systemd, Kubernetes, or Podman) restarts it with fresh credentials.
 
-Permesi selects the management bucket by route before it verifies the caller. Organization, user, account and administrator paths share this bucket, including requests that subsequently fail authentication. Operators needing guaranteed access under direct traffic must also constrain network ingress. This bucket takes the configured protocol rate, burst and concurrency values, with independent counters. Private diagnostics report admission snapshot age on refresh failure and active OAuth credential-hashing workers.
+Permesi selects the management bucket by route before it verifies the caller. Application, user, account and administrator paths share this bucket, including requests that subsequently fail authentication. Operators needing guaranteed access under direct traffic must also constrain network ingress. This bucket takes the configured protocol rate, burst and concurrency values, with independent counters. Private diagnostics report admission snapshot age on refresh failure and active OAuth credential-hashing workers.

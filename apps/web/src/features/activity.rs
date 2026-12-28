@@ -1,7 +1,7 @@
 //! Client and wording for sign-in activity.
 //!
-//! Three lists share one record format: the caller's own activity, one organization's app
-//! sign-ins, and the whole platform for operators. The server decides what each may contain;
+//! Two lists share one record format: the caller's own activity, and the whole platform for
+//! operators. The server decides what each may contain;
 //! filters only narrow it. They carry IDs rather than email addresses because they are part of
 //! the page address.
 
@@ -20,19 +20,17 @@ pub const OUTCOMES: [(&str, &str); 4] = [
 ];
 
 /// Which list to read.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Mine,
     Platform,
-    Organization(String),
 }
 
 impl Source {
-    fn api(&self) -> String {
+    fn api(self) -> &'static str {
         match self {
-            Self::Mine => "/v1/me/activity".to_owned(),
-            Self::Platform => "/v1/admin/activity".to_owned(),
-            Self::Organization(slug) => format!("/v1/orgs/{}/activity", segment(slug)),
+            Self::Mine => "/v1/me/activity",
+            Self::Platform => "/v1/admin/activity",
         }
     }
 }
@@ -90,7 +88,7 @@ impl Filters {
 #[derive(Clone, Debug, Deserialize)]
 pub struct Account {
     pub id: String,
-    /// Absent when the person did not share it with this organization's application.
+    /// Absent when the person did not share it with the application.
     pub email: Option<String>,
 }
 
@@ -98,7 +96,6 @@ pub struct Account {
 pub struct Application {
     pub id: String,
     pub name: String,
-    pub organization_name: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -171,7 +168,6 @@ impl Entry {
         match self.method.as_str() {
             "user" => "by the account owner",
             "operator" => "by a platform operator",
-            "organization" => "because the organization changed the application",
             "application" => "by the application",
             "password_change" => "because the password changed",
             "recovery_code" => "because a recovery code was used",
@@ -198,7 +194,7 @@ fn article(noun: &str) -> String {
 
 /// Reads one page. The server authorizes every request independently.
 pub async fn load(
-    source: &Source,
+    source: Source,
     filters: &Filters,
     after: Option<&str>,
 ) -> Result<Page, AppError> {
@@ -258,7 +254,6 @@ mod tests {
         entry.application = Some(Application {
             id: String::new(),
             name: "Shop".to_owned(),
-            organization_name: String::new(),
         });
         assert_eq!(
             entry.title(),
@@ -280,10 +275,6 @@ mod tests {
         assert_eq!(
             filters.query(Some("next")),
             "?account=a%26outcome%3Dsuccess&outcome=failed&after=next"
-        );
-        assert_eq!(
-            Source::Organization("a/b".to_owned()).api(),
-            "/v1/orgs/a%2Fb/activity"
         );
     }
 }

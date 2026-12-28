@@ -1,11 +1,11 @@
 //! Single-use authorization-code binding, expiry and concurrent-redemption assertions.
-//! Each case retains its own tenant fixture and verifies the real service boundary.
+//! Each case has its own applications and verifies the real service boundary.
 
 use crate::error::Safe;
 
 use super::{
-    Context, Fixture, OAuthConfig, PgPool, RedemptionInput, Request, Result, Uuid, check, issue,
-    redeem, redeem_authorization_code, snapshot,
+    Context, Fixture, OAuthConfig, PgPool, RedemptionInput, Request, Result, check, issue, redeem,
+    redeem_authorization_code, snapshot,
 };
 
 /// Wrong context/verifier/client/redirect never consumes; rollback restores usability, replay fails after commit.
@@ -69,41 +69,31 @@ async fn negative_bindings(
 ) -> Result<()> {
     let app = fixture.app()?;
     let other_client = crate::client::create_client(
-        context.api,
+        context.manager,
         &app.path,
         "public",
         &context.gateway.callback,
         &request.scopes,
     )
     .await?;
-    for (client_id, org, redirect, verifier) in [
+    for (client_id, redirect, verifier) in [
         (
             other_client.client_id,
-            fixture.org.id,
             context.gateway.callback.clone(),
             request.verifier.clone(),
         ),
         (
             app.public.client_id,
-            Uuid::new_v4(),
-            context.gateway.callback.clone(),
-            request.verifier.clone(),
-        ),
-        (
-            app.public.client_id,
-            fixture.org.id,
             format!("{}/alternate", context.gateway.callback),
             request.verifier.clone(),
         ),
         (
             app.public.client_id,
-            fixture.org.id,
             context.gateway.callback.clone(),
             "a".repeat(43),
         ),
         (
             app.public.client_id,
-            fixture.org.id,
             context.gateway.callback.clone(),
             "short".to_owned(),
         ),
@@ -121,7 +111,6 @@ async fn negative_bindings(
                 client_id,
                 redirect_uri: &redirect,
                 code_verifier: &verifier,
-                organization_id: org,
             },
         )
         .await;
@@ -157,7 +146,6 @@ pub(super) async fn expiration_race(context: &mut Context<'_>, fixture: &Fixture
         client_id,
         redirect_uri: &context.gateway.callback,
         code_verifier: &request.verifier,
-        organization_id: fixture.org.id,
     };
     let (a, b) = tokio::join!(
         raced_redemption(a, context.policy, input(), &barrier),

@@ -41,7 +41,6 @@ const secret = required("PERMESI_FIXTURE_SECRET");
 const issuer = required("PERMESI_FIXTURE_ISSUER");
 const clientId = required("PERMESI_FIXTURE_CLIENT_ID");
 const clientSecret = required("PERMESI_FIXTURE_CLIENT_SECRET");
-const organizationId = required("PERMESI_FIXTURE_ORGANIZATION_ID");
 
 const database = new DatabaseSync(databasePath);
 
@@ -66,10 +65,6 @@ function options(baseURL) {
             scopes: ["openid", "profile", "email"],
             redirectURI: `${baseURL}${callbackPath}`,
             pkce: true,
-            // Permesi requires the trusted fixture organization on every request.
-            // Library-managed state, nonce and PKCE parameters stay reserved and
-            // cannot be overridden through these extra authorization parameters.
-            authorizationUrlParams: { organization_id: organizationId },
           },
         ],
       }),

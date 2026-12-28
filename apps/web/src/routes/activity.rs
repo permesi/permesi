@@ -1,4 +1,4 @@
-//! Sign-in activity pages: the account's own, one organization's and the whole platform's.
+//! Sign-in activity pages: the account's own and the whole platform's.
 //!
 //! Flow Overview: each page mounts [`ActivityList`] for its source. Filters live in the page
 //! address, so a view can be linked to and the back button works; changing them starts again
@@ -7,20 +7,20 @@
 use crate::{
     app_lib::AppError,
     components::{
-        Alert, AlertKind, Breadcrumb, BreadcrumbItem, DateTime, Icon, IconName, MetaItem, Spinner,
-        StatusBadge, StatusTone, icon_size,
+        Alert, AlertKind, DateTime, Icon, IconName, MetaItem, Spinner, StatusBadge, StatusTone,
+        icon_size,
     },
     features::{
         activity::{self, Entry, Filters, OUTCOMES, Page, Source},
         auth::{RequireAdmin, state::use_auth},
     },
-    routes::{oauth::common::SECONDARY, paths},
+    routes::oauth::common::SECONDARY,
 };
 use leptos::prelude::*;
 use leptos_router::{
     NavigateOptions,
     components::A,
-    hooks::{use_location, use_navigate, use_params_map, use_query_map},
+    hooks::{use_location, use_navigate, use_query_map},
 };
 
 const INPUT: &str = "block w-full rounded-lg border border-gray-300 bg-white p-2 text-sm text-gray-900 focus:border-blue-500 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white";
@@ -56,29 +56,6 @@ pub(crate) fn AdminActivityPage() -> impl IntoView {
             description="Sign-ins, refused attempts, password resets and revoked access for every account."
         />
     } /> }
-}
-
-/// Sign-ins to one organization's applications, for its owners and admins.
-#[component]
-pub(crate) fn OrgActivityPage() -> impl IntoView {
-    let params = use_params_map();
-    let slug = Memo::new(move |_| params.read().get("slug").unwrap_or_default());
-    view! {
-        <For each=move || [slug.get()] key=|slug| slug.clone() children=move |slug| view! {
-            <div class="space-y-6">
-                <Breadcrumb items=vec![
-                    BreadcrumbItem::link("Organizations", paths::ORGS),
-                    BreadcrumbItem::link(slug.clone(), paths::org_detail(&slug)),
-                    BreadcrumbItem::current("Sign-in activity"),
-                ] />
-                <FilteredActivity
-                    source=Source::Organization(slug)
-                    title="Sign-in activity"
-                    description="Sign-ins to this organization's applications. Other sign-ins of these people stay private, and you see an email address only if they share it with the application."
-                />
-            </div>
-        } />
-    }
 }
 
 /// A titled list with filters taken from the page address.
@@ -187,7 +164,6 @@ fn ActivityList(source: Source, filters: Signal<Filters>) -> impl IntoView {
     let shown = StoredValue::new(view_key.get_untracked());
     let filterable = source != Source::Mine;
     let data: LocalResource<Result<Page, AppError>> = LocalResource::new(move || {
-        let source = source.clone();
         let key = view_key.get();
         // A cursor belongs to the list it came from.
         if shown.get_value() != key {
@@ -196,7 +172,7 @@ fn ActivityList(source: Source, filters: Signal<Filters>) -> impl IntoView {
         }
         let after = cursors.get().last().cloned();
         async move {
-            let result = activity::load(&source, &key.0, after.as_deref()).await;
+            let result = activity::load(source, &key.0, after.as_deref()).await;
             auth.reconcile_if_unauthorized(&result);
             result
         }
@@ -255,9 +231,6 @@ fn error_message(error: &AppError) -> String {
         AppError::Http { status: 400, .. } => {
             "This filter or page is not valid any more. Clear the filters or refresh.".to_owned()
         }
-        AppError::Http { status: 404, .. } => {
-            "Only owners and admins of this organization can see its activity.".to_owned()
-        }
         error => error.friendly_message(
             "We couldn't load the activity right now. Please try again in a moment.",
         ),
@@ -287,7 +260,7 @@ fn EntryRow(entry: Entry, filters: Signal<Filters>, filterable: bool) -> impl In
     });
     let unknown = filterable && account.is_none();
     let application = entry.application.map(|application| {
-        let label = format!("{} ({})", application.name, application.organization_name);
+        let label = application.name;
         if filterable {
             let href = Filters {
                 application: application.id,

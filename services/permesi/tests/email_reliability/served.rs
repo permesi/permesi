@@ -95,8 +95,6 @@ impl Served {
                 "permesi/config",
                 "--oidc-issuer",
                 &origin,
-                "--oauth-audience",
-                "permesi-email-reliability",
                 "--oidc-signing-key",
                 OIDC_KEY,
                 "--signup-development-domain",

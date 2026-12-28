@@ -127,6 +127,7 @@ impl Runtime {
                     gateway,
                     owner: &owned.owner,
                     api: &owned.api,
+                    manager: &owned.api,
                     outsider: &owned.outsider,
                     pool: &infra.pool,
                     admin_dsn: &infra.admin_dsn,
@@ -174,8 +175,7 @@ impl Runtime {
             .as_ref()
             .ok_or_else(|| Failure::harness("Infrastructure state missing."))?;
         report.record_rate_budgets(&policy);
-        self.resource =
-            Some(start_resource(&tls, gateway, &policy.oauth, options.request_seconds).await?);
+        self.resource = Some(start_resource(&tls, gateway, options.request_seconds).await?);
         self.services.resource_origin(
             &self
                 .resource
@@ -200,7 +200,7 @@ impl Runtime {
             Api::anonymous(gateway.origin.clone(), tls.client(options.request_seconds)?);
         println!("Registering and authenticating real fixture accounts.");
         let (owner, api, outsider) =
-            fixture_actors(browser, &anonymous, &infra.mail, &gateway.callback).await?;
+            fixture_actors(browser, &anonymous, infra, &gateway.callback).await?;
         Ok(Owned {
             tls,
             policy,
@@ -349,15 +349,22 @@ impl Runtime {
     }
 }
 
-/// Creates both real accounts and browser sessions through the product; no session or role row is seeded.
+/// Creates both real accounts and browser sessions through the product. Only the first operator
+/// is seeded, because the claim with a Vault token is not what these cases are about.
 async fn fixture_actors(
     browser: &mut Browser,
     anonymous: &Api,
-    mail: &test_support::mailpit::MailpitCapture,
+    infra: &crate::infrastructure::Infrastructure,
     callback: &str,
 ) -> Result<(Actor, Api, Api)> {
+    let mail = &infra.mail;
     let owner = Actor::signup(anonymous, mail).await?;
     let api = owner.login(browser, anonymous, callback, "owner").await?;
+    sqlx::query("INSERT INTO platform_operators(user_id,note) VALUES($1,'scenario fixture')")
+        .bind(api.user_id)
+        .execute(&infra.pool)
+        .await
+        .safe("Cannot designate the fixture operator.")?;
     let outsider = Actor::signup(anonymous, mail).await?;
     let outsider = outsider
         .login(browser, anonymous, callback, "outsider")
@@ -365,23 +372,14 @@ async fn fixture_actors(
     Ok((owner, api, outsider))
 }
 
-/// Starts the owned TLS resource with the product-parsed issuer/audience and normal verification.
-async fn start_resource(
-    tls: &Tls,
-    gateway: &Gateway,
-    policy: &permesi::oauth::config::OAuthConfig,
-    seconds: u64,
-) -> Result<ResourceServer> {
+/// Starts the owned TLS resource with the gateway's issuer and normal verification.
+async fn start_resource(tls: &Tls, gateway: &Gateway, seconds: u64) -> Result<ResourceServer> {
     ResourceServer::start(
         tls,
         Transport {
             client: tls.client(seconds)?,
             issuer: gateway.origin.clone(),
         },
-        policy
-            .audience
-            .clone()
-            .ok_or_else(|| Failure::harness("Missing resource audience."))?,
     )
     .await
 }

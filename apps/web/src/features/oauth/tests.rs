@@ -5,7 +5,7 @@ use super::{
         NO_APPLICATION_SCOPES, NO_CLIENTS, add_redirect, application_scopes_empty, http_message,
         redirect_selection_matches, scope_selection_matches, toggle_scope,
     },
-    paths::EnvironmentPaths,
+    paths::ApplicationPaths,
     types::{
         ClientResponse, ClientScopesRequest, ClientType, CreateClientRequest, CreateScopeRequest,
         PatchClientRequest, PatchScopeRequest, RedirectsRequest, ScopeKind, ScopeResponse,
@@ -162,23 +162,19 @@ fn scope(name: &str, kind: ScopeKind) -> ScopeResponse {
 }
 
 #[test]
-fn oauth_paths_keep_full_ancestry_and_public_client_id() {
-    let env = EnvironmentPaths {
-        org: "crono".to_owned(),
-        project: "jobs".to_owned(),
-        environment: "production".to_owned(),
-    };
-    let app = env.application("app-uuid");
-    let console = "/console/orgs/crono/projects/jobs/envs/production/apps/app-uuid";
-    let api = "/v1/orgs/crono/projects/jobs/envs/production/apps/app-uuid/oauth";
+fn application_paths_use_the_application_and_the_public_client_id() {
+    let app = ApplicationPaths::new("app-uuid");
+    let console = "/console/applications/app-uuid";
+    let api = "/v1/applications/app-uuid";
     assert_eq!(app.console(), console);
-    assert_eq!(app.oauth(), format!("{console}/oauth"));
-    assert_eq!(app.clients(), format!("{console}/oauth/clients"));
-    assert_eq!(app.scopes(), format!("{console}/oauth/scopes"));
+    assert_eq!(app.clients(), format!("{console}/clients"));
+    assert_eq!(app.scopes(), format!("{console}/scopes"));
+    assert_eq!(app.people(), format!("{console}/people"));
     assert_eq!(
         app.client("public-id"),
-        format!("{console}/oauth/clients/public-id")
+        format!("{console}/clients/public-id")
     );
+    assert_eq!(app.api(), api);
     assert_eq!(app.clients_api(), format!("{api}/clients"));
     assert_eq!(
         app.client_api("public-id"),
@@ -193,41 +189,27 @@ fn oauth_paths_keep_full_ancestry_and_public_client_id() {
         format!("{api}/clients/public-id/scopes")
     );
     assert_eq!(app.scope_api("scope-id"), format!("{api}/scopes/scope-id"));
+    assert_eq!(app.person_api("user-id"), format!("{api}/users/user-id"));
 }
 
+/// An identifier from an address or a response must not reach another endpoint.
 #[test]
-fn oauth_paths_encode_each_segment() {
-    let env = EnvironmentPaths {
-        org: "org/other".to_owned(),
-        project: "x?admin=yes".to_owned(),
-        environment: "prod#fragment".to_owned(),
-    };
-    let app = env.application("app");
+fn application_paths_encode_each_segment() {
+    let app = ApplicationPaths::new("app/../x?admin=yes#f");
+    let encoded = "app%2F..%2Fx%3Fadmin%3Dyes%23f";
+    assert_eq!(app.api(), format!("/v1/applications/{encoded}"));
+    assert_eq!(app.console(), format!("/console/applications/{encoded}"));
+    assert_eq!(
+        app.activity(),
+        format!("/console/admin/activity?application={encoded}")
+    );
     assert_eq!(
         app.client_api("client/../other"),
-        "/v1/orgs/org%2Fother/projects/x%3Fadmin%3Dyes/envs/prod%23fragment/apps/app/oauth/clients/client%2F..%2Fother"
-    );
-}
-
-/// Resource deletion must retain the entire ancestry, including collection-like slugs.
-#[test]
-fn tenant_resource_paths_preserve_apps_environment_slug_and_encode_segments() {
-    let environment = EnvironmentPaths {
-        org: "org/foreign".to_owned(),
-        project: "jobs?admin=true".to_owned(),
-        environment: "apps".to_owned(),
-    };
-    assert_eq!(
-        environment.api(),
-        "/v1/orgs/org%2Fforeign/projects/jobs%3Fadmin%3Dtrue/envs/apps"
+        format!("/v1/applications/{encoded}/clients/client%2F..%2Fother")
     );
     assert_eq!(
-        environment.applications_api(),
-        format!("{}/apps", environment.api())
-    );
-    assert_eq!(
-        environment.application("app/other").api(),
-        format!("{}/app%2Fother", environment.applications_api())
+        app.person_api("../other"),
+        format!("/v1/applications/{encoded}/users/..%2Fother")
     );
 }
 
@@ -378,7 +360,7 @@ fn oauth_redirect_draft_accepts_raw_uri_and_preserves_validation_message()
     assert_eq!(draft, vec!["https://example/callback#fragment"]);
     assert!(!http_message(500, "SQL secret metadata").contains("SQL"));
     assert!(!http_message(400, "<html>proxy error details</html>").contains("<html>"));
-    assert!(http_message(404, "Request failed.").contains("organization role"));
+    assert!(http_message(404, "Request failed.").contains("may not manage it"));
     Ok(())
 }
 
@@ -468,15 +450,9 @@ fn oauth_response_dtos_match_required_openapi_fields() -> Result<(), Box<dyn std
         serde_json::from_str(include_str!("../../../../../docs/openapi/permesi.json"))?;
     let client = json!({"id":"internal", "client_id":"public", "application_id":"app", "name":"web", "client_type":"confidential", "created_at":"now", "updated_at":"now", "disabled_at":null});
     let scope = json!({"id":"scope", "application_id":"app", "name":"openid", "description":"OIDC", "kind":"protocol", "created_at":"now", "updated_at":"now"});
-    let application = json!({"id":"app", "name":"Crono", "created_at":"now"});
     let _: ClientResponse = serde_json::from_value(client.clone())?;
     let _: ScopeResponse = serde_json::from_value(scope.clone())?;
-    let _: crate::orgs_types::ApplicationResponse = serde_json::from_value(application.clone())?;
-    for (name, payload) in [
-        ("ClientResponse", client),
-        ("ScopeResponse", scope),
-        ("ApplicationResponse", application),
-    ] {
+    for (name, payload) in [("ClientResponse", client), ("ScopeResponse", scope)] {
         let schema = openapi
             .get("components")
             .and_then(|value| value.get("schemas"))
@@ -510,9 +486,6 @@ fn oauth_response_dtos_match_required_openapi_fields() -> Result<(), Box<dyn std
             "ScopeResponse" => {
                 let _: ScopeResponse = serde_json::from_value(minimal)?;
             }
-            "ApplicationResponse" => {
-                let _: crate::orgs_types::ApplicationResponse = serde_json::from_value(minimal)?;
-            }
             _ => return Err("Unknown response fixture".into()),
         }
     }
@@ -521,37 +494,26 @@ fn oauth_response_dtos_match_required_openapi_fields() -> Result<(), Box<dyn std
 #[test]
 fn navigation_active_preserves_application_and_subsection_hierarchy() {
     use super::model::navigation_active;
-    let app = "/console/orgs/org/projects/project/envs/env/apps/app";
-    let oauth = format!("{app}/oauth");
-    let clients = format!("{oauth}/clients");
+    let app = "/console/applications/app";
+    let clients = format!("{app}/clients");
     let detail = format!("{clients}/public-client");
     assert!(navigation_active(app, app, false));
+    assert!(navigation_active(&format!("{app}/"), app, false));
     assert!(!navigation_active(&detail, app, false));
-    assert!(navigation_active(&detail, &oauth, true));
     assert!(navigation_active(&detail, &clients, true));
-    assert!(!navigation_active(&detail, &oauth, false));
+    assert!(!navigation_active(&detail, &clients, false));
     assert!(!navigation_active(
         &format!("{clients}-other"),
         &clients,
         true
     ));
-    assert!(!navigation_active(
-        &format!("{oauth}/scopes"),
-        &clients,
-        true
-    ));
-    assert!(navigation_active(&format!("{oauth}/"), &oauth, false));
+    assert!(!navigation_active(&format!("{app}/scopes"), &clients, true));
 }
 
 #[test]
 fn confidential_credential_paths_encode_ids_and_rotation_binds_expected_current()
 -> Result<(), serde_json::Error> {
-    let paths = EnvironmentPaths {
-        org: "org".into(),
-        project: "project".into(),
-        environment: "prod".into(),
-    }
-    .application("app");
+    let paths = ApplicationPaths::new("app");
     assert!(
         paths
             .secret_api("client", "../other")
@@ -571,58 +533,6 @@ fn confidential_credential_paths_encode_ids_and_rotation_binds_expected_current(
         json!([{ "id":"credential", "created_at":"time", "expires_at":null }]),
     )?;
     assert_eq!(metadata.len(), 1);
-    Ok(())
-}
-
-#[test]
-fn grant_management_links_build_exact_encoded_console_paths_and_reject_empty_ancestry()
--> Result<(), &'static str> {
-    use super::paths::GrantManagementLinks;
-    let links = GrantManagementLinks::from_ancestry(
-        "oauth-how",
-        "oauth-how",
-        "prod",
-        "de7aef9e-75fb-44ad-b0ed-9b6a8f58e71b",
-        "18dff740-05ba-4617-ad1f-a686795aab83",
-    )
-    .ok_or("Expected complete grant ancestry links")?;
-    assert_eq!(links.organization, "/console/orgs/oauth-how");
-    assert_eq!(links.project, "/console/orgs/oauth-how/projects/oauth-how");
-    assert_eq!(
-        links.environment,
-        "/console/orgs/oauth-how/projects/oauth-how/envs/prod"
-    );
-    assert_eq!(
-        links.application,
-        "/console/orgs/oauth-how/projects/oauth-how/envs/prod/apps/de7aef9e-75fb-44ad-b0ed-9b6a8f58e71b"
-    );
-    assert_eq!(
-        links.client,
-        "/console/orgs/oauth-how/projects/oauth-how/envs/prod/apps/de7aef9e-75fb-44ad-b0ed-9b6a8f58e71b/oauth/clients/18dff740-05ba-4617-ad1f-a686795aab83"
-    );
-
-    let encoded = GrantManagementLinks::from_ancestry(
-        "org/other",
-        "proj?a=1",
-        "prod#1",
-        "app/../id",
-        "client/id",
-    )
-    .ok_or("Expected encoded grant links")?;
-    assert_eq!(
-        encoded.client,
-        "/console/orgs/org%2Fother/projects/proj%3Fa%3D1/envs/prod%231/apps/app%2F..%2Fid/oauth/clients/client%2Fid"
-    );
-
-    for (org, proj, env, app, client) in [
-        ("", "p", "e", "a", "c"),
-        ("o", "", "e", "a", "c"),
-        ("o", "p", "", "a", "c"),
-        ("o", "p", "e", "", "c"),
-        ("o", "p", "e", "a", ""),
-    ] {
-        assert!(GrantManagementLinks::from_ancestry(org, proj, env, app, client).is_none());
-    }
     Ok(())
 }
 
@@ -722,55 +632,37 @@ fn scope_draft_diff_tracks_saved_pending_add_pending_remove_and_case_sensitivity
     assert!(!diff_scopes(&saved, &saved).has_changes());
 }
 
+/// A person sees what they approved, never how the application is managed.
 #[test]
-fn saved_grant_response_matches_openapi_with_and_without_management_coordinates()
--> Result<(), Box<dyn std::error::Error>> {
+fn saved_grant_response_matches_openapi() -> Result<(), Box<dyn std::error::Error>> {
     use crate::me_types::SavedGrant;
     let openapi: Value =
         serde_json::from_str(include_str!("../../../../../docs/openapi/permesi.json"))?;
     let schema = openapi
         .pointer("/components/schemas/SavedGrantResponse")
         .ok_or("Missing SavedGrantResponse schema")?;
-    assert!(
-        schema.pointer("/properties/management").is_some(),
-        "OpenAPI SavedGrantResponse must document optional management target"
-    );
-
-    let member_grant: SavedGrant = serde_json::from_value(json!({
+    let grant = json!({
         "id": "44444444-4444-4444-8444-444444444444",
         "client_id": "18dff740-05ba-4617-ad1f-a686795aab83",
         "client_name": "Permesi Lab",
         "application_name": "Permesi Lab",
-        "organization_slug": "oauth-how",
-        "organization_name": "oauth-how",
         "scopes": ["openid"],
         "created_at": "2026-10-05T07:04:00Z"
-    }))?;
-    assert!(member_grant.management.is_none());
-
-    let manager_grant: SavedGrant = serde_json::from_value(json!({
-        "id": "44444444-4444-4444-8444-444444444444",
-        "client_id": "18dff740-05ba-4617-ad1f-a686795aab83",
-        "client_name": "Permesi Lab",
-        "application_name": "Permesi Lab",
-        "organization_slug": "oauth-how",
-        "organization_name": "oauth-how",
-        "scopes": ["openid"],
-        "created_at": "2026-10-05T07:04:00Z",
-        "management": {
-            "project_slug": "oauth-how",
-            "project_name": "oauth-how",
-            "environment_slug": "prod",
-            "environment_name": "Production",
-            "application_id": "de7aef9e-75fb-44ad-b0ed-9b6a8f58e71b"
-        }
-    }))?;
-    let mgmt = manager_grant
-        .management
-        .ok_or("Expected management target for manager grant")?;
-    assert_eq!(mgmt.project_slug, "oauth-how");
-    assert_eq!(mgmt.environment_slug, "prod");
-    assert_eq!(mgmt.application_id, "de7aef9e-75fb-44ad-b0ed-9b6a8f58e71b");
+    });
+    let documented = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .ok_or("Missing properties")?;
+    let read = grant.as_object().ok_or("Expected an object")?;
+    // The order of the keys depends on which packages are built together.
+    let names = |object: &serde_json::Map<String, Value>| {
+        object
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(names(documented), names(read));
+    let _: SavedGrant = serde_json::from_value(grant)?;
     Ok(())
 }
 

@@ -40,7 +40,7 @@ pub async fn account_containment(context: &mut Context<'_>) -> Result<()> {
         )
         .await?;
     let fixture = Fixture::create(
-        &target_api,
+        context.manager,
         context.manifest,
         context.fixture_seed,
         &context.gateway.callback,
@@ -53,6 +53,7 @@ pub async fn account_containment(context: &mut Context<'_>) -> Result<()> {
             gateway: context.gateway,
             owner: &target,
             api: &target_api,
+            manager: context.manager,
             outsider: context.outsider,
             pool: context.pool,
             admin_dsn: context.admin_dsn,
@@ -251,7 +252,6 @@ async fn validate_code(
             client_id: fixture.app()?.public.client_id,
             redirect_uri: &context.gateway.callback,
             code_verifier: &request.verifier,
-            organization_id: fixture.org.id,
         },
     )
     .await

@@ -8,7 +8,7 @@
 //!    everyone or against everyone except the previous holder.
 //! 3. Afterwards the name follows the ordinary rules again.
 //!
-//! A username is only an alias, so login, sessions, grants, organizations and the rest of
+//! A username is only an alias, so login, sessions, grants and the rest of
 //! the profile are never touched. `username_withdrawal_events` is append-only and records
 //! who withdrew what; the hold itself lives only in `username_reservations`.
 

@@ -3,11 +3,10 @@
 //! handling in dedicated feature areas.
 
 pub(crate) mod activity;
-pub(crate) mod admin_tenants;
+pub(crate) mod applications;
 pub(crate) mod auth;
 pub(crate) mod me;
 pub(crate) mod navigation;
 pub(crate) mod oauth;
-pub(crate) mod orgs;
 pub(crate) mod passkeys;
 pub(crate) mod users;

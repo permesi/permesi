@@ -39,9 +39,9 @@ BEGIN
         OR NOT has_table_privilege(pg_temp.runtime_role(),'user_profile_audit_log','INSERT')
         OR has_table_privilege(pg_temp.runtime_role(),'user_profile_audit_log','UPDATE')
         OR has_table_privilege(pg_temp.runtime_role(),'user_profile_audit_log','DELETE')
-        OR NOT has_table_privilege(pg_temp.runtime_role(),'tenant_audit_log','INSERT')
-        OR has_table_privilege(pg_temp.runtime_role(),'tenant_audit_log','UPDATE')
-        OR has_table_privilege(pg_temp.runtime_role(),'tenant_audit_log','DELETE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'application_audit_log','INSERT')
+        OR has_table_privilege(pg_temp.runtime_role(),'application_audit_log','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'application_audit_log','DELETE')
         OR NOT has_column_privilege(pg_temp.runtime_role(),'platform_operators','enabled','UPDATE')
         OR NOT has_table_privilege(pg_temp.runtime_role(),'network_limit_events','INSERT')
         OR has_table_privilege(pg_temp.runtime_role(),'network_limit_events','UPDATE')
@@ -108,7 +108,7 @@ BEGIN
         OR has_column_privilege(pg_temp.runtime_role(),'sign_in_activity','outcome','UPDATE')
         OR has_table_privilege(pg_temp.runtime_role(),'sign_in_activity','DELETE')
         OR NOT has_function_privilege(pg_temp.runtime_role(),'purge_sign_in_activity(integer,integer)','EXECUTE')
-        OR NOT has_function_privilege(pg_temp.runtime_role(),'record_sign_in_event(text,text,uuid[],uuid,uuid,inet,text)','EXECUTE')) THEN
+        OR NOT has_function_privilege(pg_temp.runtime_role(),'record_sign_in_event(text,text,uuid[],uuid,inet,text)','EXECUTE')) THEN
         RAISE EXCEPTION 'invalid runtime containment audit/operator lock privileges';
     END IF;
 END $$;
@@ -166,7 +166,7 @@ BEGIN
     END IF;
 END $$;
 
--- Tenant parents cannot physically cascade-delete retained authority. User deletion
+-- Applications cannot physically cascade-delete retained authority. User deletion
 -- remains available, but both retained-history foreign keys must reject its cascade.
 DO $$
 BEGIN
@@ -176,7 +176,7 @@ BEGIN
         RAISE EXCEPTION 'missing retained-history parent deletion restrictions';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname=pg_temp.runtime_role()) THEN
-        IF EXISTS (SELECT 1 FROM unnest(ARRAY['organizations','projects','environments','applications','oauth_clients','oauth_grants']) relation
+        IF EXISTS (SELECT 1 FROM unnest(ARRAY['applications','oauth_clients','oauth_grants']) relation
                 WHERE has_table_privilege(pg_temp.runtime_role(),relation,'DELETE'))
             OR EXISTS (SELECT 1 FROM pg_catalog.pg_class c,unnest(ARRAY['TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']) privilege
                 WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p')
@@ -394,20 +394,10 @@ DECLARE
     v_op_id uuid := uuidv4();
     suffix text := substr(replace(uuidv4()::text, '-', ''), 1, 8);
     bad_email text := 'owner-' || substr(replace(uuidv4()::text, '-', ''), 1, 8) || '@example.com';
-    org_id uuid := uuidv4();
-    org_id_reuse uuid := uuidv4();
-    org_slug text := 'org-' || substr(replace(uuidv4()::text, '-', ''), 1, 12);
-    project_id uuid := uuidv4();
-    project_id_reuse uuid := uuidv4();
-    sibling_project_id uuid := uuidv4();
-    other_org_id uuid := uuidv4();
-    other_project_id uuid := uuidv4();
-    project_slug text := 'proj-' || substr(replace(uuidv4()::text, '-', ''), 1, 12);
-    env_id uuid := uuidv4();
-    env_id_reuse uuid := uuidv4();
-    env_slug text := 'prod-' || substr(replace(uuidv4()::text, '-', ''), 1, 12);
     app_id uuid := uuidv4();
-    app_id_reuse uuid := uuidv4();
+    other_app uuid := uuidv4();
+    client uuid;
+    before_change timestamptz;
     app_name text := 'app-' || substr(replace(uuidv4()::text, '-', ''), 1, 12);
 BEGIN
     -- Users: lowercase enforcement + basic insert.
@@ -450,208 +440,92 @@ BEGIN
         RAISE EXCEPTION 'expected platform_operator to be enabled by default';
     END IF;
 
-    -- Orgs: active slug uniqueness + soft-delete reuse.
-    INSERT INTO organizations (id, slug, name, created_by)
-    VALUES (org_id, org_slug, 'Acme', v_user_id);
-
-    -- Reject blank organization name.
+    -- Applications: the access rule has no default, names are clean and unique while in use, and
+    -- the audience follows from issuer and ID.
     BEGIN
-        INSERT INTO organizations (id, slug, name, created_by)
-        VALUES (uuidv4(), org_slug || '-blank', '', v_user_id);
-        RAISE EXCEPTION 'expected organization name non-empty check to fail';
-    EXCEPTION WHEN check_violation THEN
-        -- expected
-    END;
-
-    -- Reject duplicate active org slug.
+        INSERT INTO applications (name, issuer, created_by) VALUES (app_name, 'https://issuer.example', v_op_id);
+        RAISE EXCEPTION 'expected an application to need an access rule';
+    EXCEPTION WHEN not_null_violation THEN NULL; END;
+    INSERT INTO applications (id, name, access, issuer, created_by)
+    VALUES (app_id, app_name, 'everyone', 'https://issuer.example', v_op_id),
+        (other_app, app_name || '-other', 'assigned', 'https://issuer.example', v_op_id);
+    IF (SELECT audience FROM applications WHERE id = app_id) <> 'https://issuer.example/apps/' || app_id THEN
+        RAISE EXCEPTION 'unexpected application audience';
+    END IF;
+    DECLARE
+        bad text;
     BEGIN
-        INSERT INTO organizations (id, slug, name, created_by)
-        VALUES (uuidv4(), org_slug, 'Acme Duplicate', v_user_id);
-        RAISE EXCEPTION 'expected active org slug uniqueness to fail';
-    EXCEPTION WHEN unique_violation THEN
-        -- expected
+        FOREACH bad IN ARRAY ARRAY['', ' padded ', E'line\nbreak'] LOOP
+            BEGIN
+                INSERT INTO applications (name, access, issuer, created_by)
+                VALUES (bad, 'everyone', 'https://issuer.example', v_op_id);
+                RAISE EXCEPTION 'expected an unclean application name to fail';
+            EXCEPTION WHEN check_violation THEN NULL; END;
+        END LOOP;
     END;
-
-    -- Reject duplicate org name for the same creator.
     BEGIN
-        INSERT INTO organizations (id, slug, name, created_by)
-        VALUES (uuidv4(), org_slug || '-dup', 'Acme', v_user_id);
-        RAISE EXCEPTION 'expected creator+name uniqueness to fail';
-    EXCEPTION WHEN unique_violation THEN
-        -- expected
-    END;
+        INSERT INTO applications (name, access, issuer, created_by)
+        VALUES (app_name, 'everyone', 'https://issuer.example', v_op_id);
+        RAISE EXCEPTION 'expected active application name uniqueness to fail';
+    EXCEPTION WHEN unique_violation THEN NULL; END;
 
-    UPDATE organizations SET deleted_at = NOW() WHERE id = org_id;
-    INSERT INTO organizations (id, slug, name, created_by)
-    VALUES (org_id_reuse, org_slug, 'Acme Reuse', v_user_id);
-
-    -- Different creator CAN have the same org name.
-    INSERT INTO organizations (id, slug, name, created_by)
-    VALUES (uuidv4(), org_slug || '-other', 'Acme Reuse', v_op_id);
-
-    -- Memberships: enum enforcement + updated_at bump + FK behavior.
-    INSERT INTO org_memberships (org_id, user_id, status)
-    VALUES (org_id_reuse, v_user_id, 'invited'::org_membership_status);
-
-    -- Ensure updated_at advances on status change.
-    PERFORM pg_sleep(0.001);
-    UPDATE org_memberships
-    SET status = 'active'::org_membership_status
-    WHERE org_memberships.org_id = org_id_reuse
-      AND org_memberships.user_id = v_user_id;
-
-    PERFORM 1
-    FROM org_memberships
-    WHERE org_memberships.org_id = org_id_reuse
-      AND org_memberships.user_id = v_user_id
-      AND updated_at > created_at;
-
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'expected org_memberships.updated_at to advance on status change';
+    -- Who may sign in: the exception of a person decides before the rule of the application.
+    IF NOT application_access_allowed(app_id, v_user_id) OR application_access_allowed(other_app, v_user_id)
+        OR application_access_allowed(uuidv4(), v_user_id) OR application_access_allowed(app_id, uuidv4()) THEN
+        RAISE EXCEPTION 'unexpected access without an exception';
+    END IF;
+    INSERT INTO application_users (application_id, user_id, status, assigned_by)
+    VALUES (app_id, v_user_id, 'blocked', v_op_id), (other_app, v_user_id, 'allowed', v_op_id);
+    IF application_access_allowed(app_id, v_user_id) OR NOT application_access_allowed(other_app, v_user_id) THEN
+        RAISE EXCEPTION 'unexpected access with an exception';
+    END IF;
+    UPDATE users SET status = 'disabled' WHERE id = v_user_id;
+    IF application_access_allowed(other_app, v_user_id) THEN
+        RAISE EXCEPTION 'a disabled account must not have access';
+    END IF;
+    UPDATE users SET status = 'active' WHERE id = v_user_id;
+    UPDATE applications SET disabled_at = clock_timestamp() WHERE id = other_app;
+    IF application_access_allowed(other_app, v_user_id) THEN
+        RAISE EXCEPTION 'a disabled application must not give access';
     END IF;
 
-    -- Reject invalid membership status enum value.
+    -- Consent is bound to the audience of its own application.
+    INSERT INTO oauth_clients (application_id, name, client_type) VALUES (app_id, 'Schema check', 'public')
+    RETURNING id INTO client;
     BEGIN
-        INSERT INTO org_memberships (org_id, user_id, status)
-        VALUES (org_id_reuse, uuidv4(), 'actve'::org_membership_status);
-        RAISE EXCEPTION 'expected invalid enum value to fail';
-    EXCEPTION WHEN invalid_text_representation THEN
-        -- expected
-    END;
+        INSERT INTO oauth_grants (user_id, client_id, application_id, audience)
+        SELECT v_op_id, client, app_id, audience FROM applications WHERE id = other_app;
+        RAISE EXCEPTION 'expected consent for a foreign audience to fail';
+    EXCEPTION WHEN check_violation OR foreign_key_violation THEN NULL; END;
 
-    -- Org roles: slug format constraint + member-role FK.
-    INSERT INTO org_roles (org_id, name) VALUES (org_id_reuse, 'owner');
-
-    -- Reject role names that are not lowercase slugs.
+    -- A deleted application is disabled too, and its name is free again.
     BEGIN
-        INSERT INTO org_roles (org_id, name) VALUES (org_id_reuse, 'Admin');
-        RAISE EXCEPTION 'expected invalid role name to fail';
-    EXCEPTION WHEN check_violation THEN
-        -- expected
-    END;
-
-    -- Reject member-role assignment when role does not exist.
-    BEGIN
-        INSERT INTO org_member_roles (org_id, user_id, role_name)
-        VALUES (org_id_reuse, v_user_id, 'missing');
-        RAISE EXCEPTION 'expected org_member_roles FK to fail';
-    EXCEPTION WHEN foreign_key_violation THEN
-        -- expected
-    END;
-
-    -- Projects: active slug uniqueness + soft-delete reuse.
-    INSERT INTO projects (id, org_id, slug, name)
-    VALUES (project_id, org_id_reuse, project_slug, 'Payments');
-
-    -- Reject blank project name.
-    BEGIN
-        INSERT INTO projects (id, org_id, slug, name)
-        VALUES (uuidv4(), org_id_reuse, project_slug || '-blank', '');
-        RAISE EXCEPTION 'expected project name non-empty check to fail';
-    EXCEPTION WHEN check_violation THEN
-        -- expected
-    END;
-
-    -- Reject duplicate active project slug within org.
-    BEGIN
-        INSERT INTO projects (id, org_id, slug, name)
-        VALUES (uuidv4(), org_id_reuse, project_slug, 'Payments Duplicate');
-        RAISE EXCEPTION 'expected active project slug uniqueness to fail';
-    EXCEPTION WHEN unique_violation THEN
-        -- expected
-    END;
-
-    UPDATE projects SET deleted_at = NOW() WHERE id = project_id;
-    INSERT INTO projects (id, org_id, slug, name)
-    VALUES (project_id_reuse, org_id_reuse, project_slug, 'Payments Reuse');
-
-    -- Independent sibling environments: non-production can exist without production.
-    INSERT INTO environments (project_id, slug, name, tier)
-    VALUES (project_id_reuse, 'dev', 'Development', 'non_production'),
-           (project_id_reuse, 'staging', 'Staging', 'non_production');
-
-    PERFORM 1 FROM environments e
-    WHERE e.project_id = project_id_reuse AND e.tier = 'production' AND e.deleted_at IS NULL;
-    IF FOUND THEN
-        RAISE EXCEPTION 'expected non-production siblings without production';
+        UPDATE applications SET deleted_at = clock_timestamp() WHERE id = app_id;
+        RAISE EXCEPTION 'expected a deleted application to be disabled';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    SELECT updated_at INTO before_change FROM applications WHERE id = app_id;
+    UPDATE applications SET disabled_at = clock_timestamp(), deleted_at = clock_timestamp() WHERE id = app_id;
+    IF (SELECT updated_at FROM applications WHERE id = app_id) <= before_change THEN
+        RAISE EXCEPTION 'expected applications.updated_at to advance';
     END IF;
+    INSERT INTO applications (name, access, issuer, created_by)
+    VALUES (app_name, 'everyone', 'https://issuer.example', v_op_id);
 
-    -- Production may be added later; the partial unique index limits active rows.
-    INSERT INTO environments (id, project_id, slug, name, tier)
-    VALUES (env_id, project_id_reuse, env_slug, 'Production', 'production');
-
-    INSERT INTO environments (project_id, slug, name, tier)
-    VALUES (project_id_reuse, 'qa', 'QA', 'non_production');
-
-    -- The production slot belongs to a project, not its organization or another tenant.
-    INSERT INTO projects (id, org_id, slug, name)
-    VALUES (sibling_project_id, org_id_reuse, project_slug || '-other', 'Other Project');
-    INSERT INTO environments (project_id, slug, name, tier)
-    VALUES (sibling_project_id, 'production', 'Production', 'production');
-
-    INSERT INTO organizations (id, slug, name, created_by)
-    VALUES (other_org_id, org_slug || '-env-other', 'Other Organization', v_user_id);
-    INSERT INTO projects (id, org_id, slug, name)
-    VALUES (other_project_id, other_org_id, project_slug, 'Other Tenant Project');
-    INSERT INTO environments (project_id, slug, name, tier)
-    VALUES (other_project_id, 'production', 'Production', 'production');
-
-    -- Reject blank environment name.
-    BEGIN
-        INSERT INTO environments (id, project_id, slug, name, tier)
-        VALUES (uuidv4(), project_id_reuse, env_slug || '-blank', '', 'non_production');
-        RAISE EXCEPTION 'expected environment name non-empty check to fail';
-    EXCEPTION WHEN check_violation THEN
-        -- expected
-    END;
-
-    -- Reject second production-tier environment for a project.
-    BEGIN
-        INSERT INTO environments (id, project_id, slug, name, tier)
-        VALUES (uuidv4(), project_id_reuse, 'live', 'Live', 'production');
-        RAISE EXCEPTION 'expected single production env to fail';
-    EXCEPTION WHEN unique_violation THEN
-        -- expected
-    END;
-
-    -- Reject duplicate active environment slug within project.
-    BEGIN
-        INSERT INTO environments (id, project_id, slug, name, tier)
-        VALUES (uuidv4(), project_id_reuse, env_slug, 'Dup', 'non_production');
-        RAISE EXCEPTION 'expected active env slug uniqueness to fail';
-    EXCEPTION WHEN unique_violation THEN
-        -- expected
-    END;
-
-    UPDATE environments SET deleted_at = NOW() WHERE id = env_id;
-    INSERT INTO environments (id, project_id, slug, name, tier)
-    VALUES (env_id_reuse, project_id_reuse, env_slug, 'Production Reuse', 'production');
-
-    -- Applications: active name uniqueness + soft-delete reuse.
-    INSERT INTO applications (id, environment_id, name)
-    VALUES (app_id, env_id_reuse, app_name);
-
-    -- Reject blank application name.
-    BEGIN
-        INSERT INTO applications (id, environment_id, name)
-        VALUES (uuidv4(), env_id_reuse, '');
-        RAISE EXCEPTION 'expected application name non-empty check to fail';
-    EXCEPTION WHEN check_violation THEN
-        -- expected
-    END;
-
-    -- Reject duplicate active application name within environment.
-    BEGIN
-        INSERT INTO applications (id, environment_id, name)
-        VALUES (uuidv4(), env_id_reuse, app_name);
-        RAISE EXCEPTION 'expected active app name uniqueness to fail';
-    EXCEPTION WHEN unique_violation THEN
-        -- expected
-    END;
-
-    UPDATE applications SET deleted_at = NOW() WHERE id = app_id;
-    INSERT INTO applications (id, environment_id, name)
-    VALUES (app_id_reuse, env_id_reuse, app_name);
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname=pg_temp.runtime_role()) AND (
+        NOT has_table_privilege(pg_temp.runtime_role(),'applications','SELECT')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'applications','INSERT')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'applications','access','UPDATE')
+        OR has_column_privilege(pg_temp.runtime_role(),'applications','issuer','UPDATE')
+        OR has_column_privilege(pg_temp.runtime_role(),'applications','id','UPDATE')
+        OR has_column_privilege(pg_temp.runtime_role(),'applications','created_by','UPDATE')
+        OR has_column_privilege(pg_temp.runtime_role(),'oauth_clients','application_id','UPDATE')
+        OR has_column_privilege(pg_temp.runtime_role(),'oauth_clients','client_type','UPDATE')
+        OR NOT has_table_privilege(pg_temp.runtime_role(),'application_users','DELETE')
+        OR has_column_privilege(pg_temp.runtime_role(),'application_users','user_id','UPDATE')
+        OR has_column_privilege(pg_temp.runtime_role(),'application_users','application_id','UPDATE')
+        OR NOT has_function_privilege(pg_temp.runtime_role(),'application_access_allowed(uuid,uuid)','EXECUTE')) THEN
+        RAISE EXCEPTION 'invalid runtime application privileges';
+    END IF;
 
     -- Hash length checks + timestamp ordering constraints.
     -- Reject session hashes with incorrect length.
@@ -962,7 +836,6 @@ BEGIN
     END IF;
 
     -- Cascade deletions: ensure deleting a user removes their operator record.
-    DELETE FROM organizations WHERE created_by = v_op_id;
     DELETE FROM users WHERE id = v_op_id;
     PERFORM 1 FROM platform_operators WHERE user_id = v_op_id;
     IF FOUND THEN

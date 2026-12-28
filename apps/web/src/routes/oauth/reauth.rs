@@ -5,7 +5,7 @@
 //! server and closes the dialog. The change itself is never sent again automatically: the person
 //! submits it once more. The password lives only in the open dialog.
 
-use super::common::{FormError, INPUT, LABEL, SECONDARY, error_message};
+use super::common::{FormError, INPUT, LABEL, SECONDARY, error_message, forget};
 use crate::{
     app_lib::AppError,
     components::{Button, ui::Dialog},
@@ -58,7 +58,7 @@ pub(in crate::routes) fn ReauthenticateDialog(
         None => {}
     });
     on_cleanup(move || {
-        password.try_set(String::new());
+        forget(&password);
     });
     let input_id = format!("{id}-password");
     view! {

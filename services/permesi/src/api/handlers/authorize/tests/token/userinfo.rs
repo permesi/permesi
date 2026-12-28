@@ -32,7 +32,7 @@ async fn oidc_tokens(t: &TokenFixture, scopes: &str) -> Result<Value> {
 }
 
 /// Calls the production `UserInfo` route without session authority or form credentials.
-async fn call_userinfo(
+pub(super) async fn call_userinfo(
     router: &Router,
     method: &str,
     uri: &str,
@@ -58,7 +58,7 @@ async fn call_userinfo(
     Ok((status, payload, headers))
 }
 
-/// GET/POST return only issued OIDC claims and never internal roles, tenant IDs or secrets.
+/// GET/POST return only issued OIDC claims and never internal roles, audiences or secrets.
 #[tokio::test]
 async fn userinfo_discloses_only_issued_oidc_scopes() -> Result<()> {
     let t = TokenFixture::new().await?;
@@ -77,14 +77,14 @@ async fn userinfo_discloses_only_issued_oidc_scopes() -> Result<()> {
     assert!(
         t.f.state
             .oauth
-            .verify_access_token(access, issued_at.to_jiff().as_second())
+            .verify_access_token(access, &t.f.audience, issued_at.to_jiff().as_second())
             .await
             .is_ok()
     );
     assert!(
         t.f.state
             .oauth
-            .verify_access_token(access, issued_at.to_jiff().as_second() - 1)
+            .verify_access_token(access, &t.f.audience, issued_at.to_jiff().as_second() - 1)
             .await
             .is_err()
     );
@@ -98,7 +98,7 @@ async fn userinfo_discloses_only_issued_oidc_scopes() -> Result<()> {
     assert!(
         t.f.state
             .oauth
-            .verify_access_token(&downgraded, issued_at.to_jiff().as_second())
+            .verify_access_token(&downgraded, &t.f.audience, issued_at.to_jiff().as_second())
             .await
             .is_err()
     );
@@ -115,7 +115,7 @@ async fn userinfo_discloses_only_issued_oidc_scopes() -> Result<()> {
         assert_eq!(claims["name"], "Owner profile");
         assert_eq!(claims["email"], "owner@authorization.test");
         assert_eq!(claims["email_verified"], true);
-        assert!(claims.get("organization_id").is_none());
+        assert!(claims.get("aud").is_none());
         assert!(claims.get("scope").is_none());
         assert!(claims.get("roles").is_none());
     }
@@ -244,9 +244,9 @@ async fn userinfo_rejects_untrusted_or_inactive_authority() -> Result<()> {
     Ok(())
 }
 
-/// Current tenant membership and client lifecycle are checked after issuance on every replica.
+/// Current access and client lifecycle are checked after issuance on every replica.
 #[tokio::test]
-async fn userinfo_rejects_membership_and_client_authority_loss() -> Result<()> {
+async fn userinfo_rejects_access_and_client_authority_loss() -> Result<()> {
     let t = TokenFixture::new().await?;
     let response = oidc_tokens(&t, "openid email jobs:read").await?;
     let bearer = format!(
@@ -260,9 +260,8 @@ async fn userinfo_rejects_membership_and_client_authority_loss() -> Result<()> {
             .0,
         StatusCode::OK
     );
-    sqlx::query("UPDATE org_memberships SET status='suspended' WHERE org_id=$1 AND user_id=$2")
-        .bind(t.f.organization)
-        .bind(t.f.user)
+    sqlx::query("UPDATE applications SET access='assigned' WHERE id=$1")
+        .bind(t.f.application)
         .execute(&t.f.pool)
         .await?;
     assert_eq!(
@@ -271,9 +270,8 @@ async fn userinfo_rejects_membership_and_client_authority_loss() -> Result<()> {
             .0,
         StatusCode::UNAUTHORIZED
     );
-    sqlx::query("UPDATE org_memberships SET status='active' WHERE org_id=$1 AND user_id=$2")
-        .bind(t.f.organization)
-        .bind(t.f.user)
+    sqlx::query("UPDATE applications SET access='everyone' WHERE id=$1")
+        .bind(t.f.application)
         .execute(&t.f.pool)
         .await?;
     sqlx::query("UPDATE oauth_clients SET disabled_at=clock_timestamp() WHERE id=$1")
@@ -289,9 +287,9 @@ async fn userinfo_rejects_membership_and_client_authority_loss() -> Result<()> {
     Ok(())
 }
 
-/// Each inactive ancestor or subject independently closes claim disclosure.
+/// An inactive application or subject independently closes claim disclosure.
 #[tokio::test]
-async fn userinfo_rejects_inactive_user_and_tenant_ancestors() -> Result<()> {
+async fn userinfo_rejects_inactive_user_and_application() -> Result<()> {
     let t = TokenFixture::new().await?;
     let response = oidc_tokens(&t, "openid profile jobs:read").await?;
     let bearer = format!(
@@ -332,24 +330,14 @@ async fn userinfo_rejects_inactive_user_and_tenant_ancestors() -> Result<()> {
     );
     for (delete, restore, id) in [
         (
-            "UPDATE applications SET deleted_at=clock_timestamp() WHERE id=$1",
-            "UPDATE applications SET deleted_at=NULL WHERE id=$1",
+            "UPDATE applications SET disabled_at=clock_timestamp() WHERE id=$1",
+            "UPDATE applications SET disabled_at=NULL WHERE id=$1",
             t.f.application,
         ),
         (
-            "UPDATE environments SET deleted_at=clock_timestamp() WHERE id=$1",
-            "UPDATE environments SET deleted_at=NULL WHERE id=$1",
-            t.f.environment,
-        ),
-        (
-            "UPDATE projects SET deleted_at=clock_timestamp() WHERE id=$1",
-            "UPDATE projects SET deleted_at=NULL WHERE id=$1",
-            t.f.project,
-        ),
-        (
-            "UPDATE organizations SET deleted_at=clock_timestamp() WHERE id=$1",
-            "UPDATE organizations SET deleted_at=NULL WHERE id=$1",
-            t.f.organization,
+            "UPDATE applications SET access='assigned' WHERE id=$1",
+            "UPDATE applications SET access='everyone' WHERE id=$1",
+            t.f.application,
         ),
     ] {
         sqlx::query(delete).bind(id).execute(&t.f.pool).await?;

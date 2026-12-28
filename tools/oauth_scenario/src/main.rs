@@ -1,7 +1,7 @@
 //! Standalone, real-service OAuth scenario foundation.
 //!
 //! Flow Overview: validate CLI/manifest, start uniquely owned local dependencies,
-//! launch real services and browser, provision a fresh API tenant for each case,
+//! launch real services and browser, provision fresh applications for each case,
 //! run independent assertions, then clean up before writing JSON/JUnit results.
 //! Production authentication and token policy are not modified by this harness.
 

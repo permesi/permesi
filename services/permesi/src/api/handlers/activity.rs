@@ -1,10 +1,9 @@
-//! Reading sign-in activity: one query behind three authorization boundaries.
+//! Reading sign-in activity: one query behind two authorization boundaries.
 //!
 //! Flow Overview:
 //! 1) Require a full session.
-//! 2) Choose a [`Scope`] from server data: the session's own account, everything for an enabled
-//!    platform operator, or app sign-ins of one organization for its owners and admins
-//!    (`orgs::activity`).
+//! 2) Choose a [`Scope`] from server data: the session's own account, or everything for an
+//!    enabled platform operator.
 //! 3) Read one bounded page in which every row, and the cursor itself, must match that scope.
 //!
 //! Filters only narrow a scope. They take account and application IDs, never an email address,
@@ -32,13 +31,11 @@ const PAGE_SIZE: usize = 50;
 
 /// Which records the caller may read. Built from the session and server data only.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Scope {
+enum Scope {
     /// Everything recorded about the session's own account.
     Account(Uuid),
     /// Every record, for enabled platform operators.
     Platform,
-    /// Sign-ins to applications this organization owns, for its owners and admins.
-    Organization(Uuid),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, ToSchema)]
@@ -68,7 +65,7 @@ pub struct PageQuery {
     after: Option<Uuid>,
 }
 
-/// Filters for operators and organizations. Dates are whole UTC days, both included.
+/// Filters for operators. Dates are whole UTC days, both included.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActivityQuery {
@@ -84,7 +81,6 @@ pub struct ActivityQuery {
 pub struct ActivityAccount {
     /// Account ID, which applications receive as `sub`.
     pub id: String,
-    /// For organizations, present only while the person lets this application see it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
 }
@@ -93,8 +89,6 @@ pub struct ActivityAccount {
 pub struct ActivityApplication {
     pub id: String,
     pub name: String,
-    pub organization_slug: String,
-    pub organization_name: String,
 }
 
 /// One record. See `docs/sign-in-activity.md` for the kinds, outcomes and methods.
@@ -109,7 +103,7 @@ pub struct ActivityEntry {
     pub created_at: String,
     /// Time of the latest attempt counted here.
     pub last_at: String,
-    /// Absent when unknown, and always absent for organizations.
+    /// Absent when unknown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ip_address: Option<String>,
     /// Two-character country code as the edge reported it. Absent when the address is.
@@ -198,24 +192,8 @@ pub async fn list_platform_activity(
     .into_response()
 }
 
-/// Email as an organization may see it: only while the person allows this application the
-/// `email` scope, with an active account and membership and a live client and application.
-/// The approval decides, whether or not the application holds a valid token right now.
-/// Signing in alone does not share it.
-const SHARED_EMAIL: &str = "CASE WHEN EXISTS(
-        SELECT 1 FROM oauth_grants g
-        JOIN oauth_clients c ON c.id=g.client_id
-        JOIN org_memberships m ON m.org_id=g.organization_id AND m.user_id=g.user_id
-        JOIN oauth_grant_scopes gs ON gs.grant_id=g.id
-        JOIN oauth_scopes sc ON sc.id=gs.scope_id
-        WHERE g.user_id=s.user_id AND g.application_id=s.application_id
-          AND g.organization_id=s.organization_id AND g.revoked_at IS NULL
-          AND c.disabled_at IS NULL AND c.deleted_at IS NULL AND a.deleted_at IS NULL
-          AND m.status='active' AND u.status='active' AND sc.name='email'
-    ) THEN u.email END";
-
 /// Reads one page of an already authorized scope.
-pub(super) async fn page(
+async fn page(
     pool: &PgPool,
     scope: Scope,
     query: &ActivityQuery,
@@ -229,16 +207,8 @@ pub(super) async fn page(
         ),
         None => None,
     };
-    let email = match scope {
-        Scope::Account(_) | Scope::Platform => "u.email",
-        Scope::Organization(_) => SHARED_EMAIL,
-    };
     let mut sql = select(
-        &format!(
-            "SELECT s.*,host(s.ip_address) AS address,{email} AS email,
-                    a.name AS application_name,o.slug AS organization_slug,
-                    o.name AS organization_name"
-        ),
+        "SELECT s.*,host(s.ip_address) AS address,u.email AS email,a.name AS application_name",
         scope,
     );
     // Attempts that were cleared are not activity.
@@ -292,7 +262,6 @@ fn select(columns: &str, scope: Scope) -> QueryBuilder<Postgres> {
         " FROM sign_in_activity s
           LEFT JOIN users u ON u.id=s.user_id
           LEFT JOIN applications a ON a.id=s.application_id
-          LEFT JOIN organizations o ON o.id=s.organization_id
           WHERE TRUE",
     );
     match scope {
@@ -300,10 +269,6 @@ fn select(columns: &str, scope: Scope) -> QueryBuilder<Postgres> {
             sql.push(" AND s.user_id=").push_bind(user);
         }
         Scope::Platform => {}
-        Scope::Organization(organization) => {
-            sql.push(" AND s.kind='app_sign_in' AND s.organization_id=")
-                .push_bind(organization);
-        }
     }
     sql
 }
@@ -327,27 +292,20 @@ fn day_start(day: Date) -> Result<Timestamp, StatusCode> {
         .map_err(|_| StatusCode::BAD_REQUEST)
 }
 
-/// Copies only what the scope may see. An organization learns which account signed in to its
-/// application and when, but not from which address.
+/// Copies only what the scope may see.
 fn entry(row: &PgRow, scope: Scope) -> Result<ActivityEntry, sqlx::Error> {
     let user: Option<Uuid> = row.try_get("user_id")?;
     let account = match (scope, user) {
         (Scope::Account(_), _) | (_, None) => None,
-        (Scope::Platform | Scope::Organization(_), Some(id)) => Some(ActivityAccount {
+        (Scope::Platform, Some(id)) => Some(ActivityAccount {
             id: id.to_string(),
             email: row.try_get("email")?,
         }),
-    };
-    let (ip_address, country) = match scope {
-        Scope::Organization(_) => (None, None),
-        Scope::Account(_) | Scope::Platform => (row.try_get("address")?, row.try_get("country")?),
     };
     let application = match row.try_get::<Option<Uuid>, _>("application_id")? {
         Some(id) => Some(ActivityApplication {
             id: id.to_string(),
             name: row.try_get("application_name")?,
-            organization_slug: row.try_get("organization_slug")?,
-            organization_name: row.try_get("organization_name")?,
         }),
         None => None,
     };
@@ -359,8 +317,8 @@ fn entry(row: &PgRow, scope: Scope) -> Result<ActivityEntry, sqlx::Error> {
         attempts: row.try_get("attempts")?,
         created_at: rfc3339(row.try_get("created_at")?),
         last_at: rfc3339(row.try_get("last_at")?),
-        ip_address,
-        country,
+        ip_address: row.try_get("address")?,
+        country: row.try_get("country")?,
         account,
         application,
     })

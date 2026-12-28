@@ -1,12 +1,12 @@
 //! PostgreSQL-backed Authorization Code + S256 PKCE state machine.
 //!
 //! Flow Overview: validate registration/redirect/protocol, persist a browser-bound
-//! request, reuse the existing full session after login/MFA, verify tenant membership,
+//! request, reuse the existing full session after login/MFA, verify access to the application,
 //! obtain exact consent, and atomically complete the request while inserting a hashed
 //! short-lived code. Every resume and redemption reloads current authority under locks.
 //! No process-local request/code storage, sticky routing, or token issuance is used.
 //! Internal Principal permissions are not inputs to this module. Current resource
-//! policy permits active org members to consent to registered delegation only within
+//! policy permits people with access to consent to registered delegation only within
 //! that client's application; downstream APIs still enforce resource/object policy.
 
 pub(crate) mod crypto;

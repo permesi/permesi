@@ -1,7 +1,7 @@
 # Platform-operator designation
 
-Platform-operator designation is separate from global user roles, organization
-membership and delegated OAuth scopes. An active, mailbox-verified account can be
+Platform-operator designation is separate from global user roles
+and delegated OAuth scopes. It includes managing every [application](applications.md). An active, mailbox-verified account can be
 designated through the user-detail console. The API requires an enabled operator's
 exact full session with authentication in the last ten minutes. The console uses
 the existing OPAQUE password reauthentication flow and asks the operator to type
@@ -36,7 +36,7 @@ revision; infrastructure access rechecks it against PostgreSQL, so an elevation
 from before disable cannot revive after re-enablement. Infrastructure access
 also checks that the operator account is currently active, so suspension blocks an
 otherwise valid elevation. Account status transitions rotate the revision,
-preventing old elevations from reviving after reactivation. Ordinary tenant roles
+preventing old elevations from reviving after reactivation. Global roles
 and saved OAuth grants are untouched by designation changes.
 
 ## Admin elevation

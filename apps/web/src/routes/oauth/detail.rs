@@ -5,7 +5,7 @@
 //! Disabling/deleting are confirmed because they revoke stored authority permanently.
 
 use super::common::{
-    CARD, DESTRUCTIVE, FormError, INPUT, LABEL, LINK, Loading, OAuthNav, ResourceParams, SECONDARY,
+    CARD, DESTRUCTIVE, FormError, INPUT, LABEL, LINK, Loading, ResourceParams, SECONDARY,
     application_context, error_message,
 };
 use super::reauth::{ReauthenticateDialog, needs_reauthentication};
@@ -61,7 +61,7 @@ pub fn ClientDetailPage() -> impl IntoView {
             Ok((registration, redirects, allowed, registry))
         }
     });
-    view! { <div class="space-y-6"><OAuthNav paths=path.clone() /><A href=path.clients() attr:class=LINK>"← OAuth clients"</A>
+    view! { <div class="space-y-6"><A href=path.clients() attr:class=LINK>"← OAuth clients"</A>
         <Suspense fallback=|| view! { <Loading message="Loading OAuth client…" /> }>
             {move || match data.get() {
                 Some(Ok((registration, redirects, allowed, registry))) => view! { <ClientConfiguration paths=path.clone() registration=registration redirects=redirects allowed=allowed registry=registry /> }.into_any(),

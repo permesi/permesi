@@ -1,7 +1,7 @@
 //! Self-service OAuth saved-consent listing and revocation.
 //!
 //! Flow Overview: The existing full session identifies the user; the database
-//! lists only grants bound to that user and a currently active tenant hierarchy.
+//! lists only grants of that user whose application still lets them in.
 //! Revocation updates the exact user's grant, which code redemption and refresh
 //! recheck under PostgreSQL locks. Internal principal permissions are never
 //! presented as delegated OAuth scopes.
@@ -27,48 +27,20 @@ pub struct GrantListQuery {
     after: Option<String>,
 }
 
-/// Optional tenant-management coordinates returned only when the current user
-/// holds an active owner/admin role in the grant's organization.
-/// Presentation hint only; management routes independently verify authorization.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct SavedGrantManagementResponse {
-    pub project_slug: String,
-    pub project_name: String,
-    pub environment_slug: String,
-    pub environment_name: String,
-    pub application_id: String,
-}
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SavedGrantResponse {
     pub id: String,
     pub client_id: String,
     pub client_name: String,
     pub application_name: String,
-    pub organization_slug: String,
-    pub organization_name: String,
     pub scopes: Vec<String>,
     pub created_at: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub management: Option<SavedGrantManagementResponse>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SavedGrantPage {
     pub grants: Vec<SavedGrantResponse>,
     pub next_cursor: Option<String>,
-}
-
-impl From<grant::SavedGrantManagement> for SavedGrantManagementResponse {
-    fn from(value: grant::SavedGrantManagement) -> Self {
-        Self {
-            project_slug: value.project_slug,
-            project_name: value.project_name,
-            environment_slug: value.environment_slug,
-            environment_name: value.environment_name,
-            application_id: value.application_id.to_string(),
-        }
-    }
 }
 
 impl From<grant::SavedGrant> for SavedGrantResponse {
@@ -78,11 +50,8 @@ impl From<grant::SavedGrant> for SavedGrantResponse {
             client_id: value.client_id.to_string(),
             client_name: value.client_name,
             application_name: value.application_name,
-            organization_slug: value.organization_slug,
-            organization_name: value.organization_name,
             scopes: value.scopes,
             created_at: rfc3339(value.created_at),
-            management: value.management.map(SavedGrantManagementResponse::from),
         }
     }
 }

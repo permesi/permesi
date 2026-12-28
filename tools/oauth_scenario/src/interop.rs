@@ -163,8 +163,8 @@ impl RelyingParty {
         })
     }
 
-    /// Library-generated entropy and mandatory S256 bind this exact organization and scope request.
-    pub fn authorize(&self, organization: uuid::Uuid, delegated: bool) -> Authorization {
+    /// Library-generated entropy and mandatory S256 bind this exact scope request.
+    pub fn authorize(&self, delegated: bool) -> Authorization {
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
         let mut request = self
             .client
@@ -174,7 +174,6 @@ impl RelyingParty {
                 Nonce::new_random,
             )
             .set_pkce_challenge(challenge)
-            .add_extra_param("organization_id", organization.to_string())
             .add_extra_param("prompt", "consent");
         if delegated {
             request = request.add_scope(Scope::new("jobs:read".to_owned()));

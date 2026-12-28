@@ -6,6 +6,7 @@ mod admin_elevation;
 mod admin_network_limits;
 mod admin_user_images;
 mod admin_username;
+mod application_deletion;
 mod human_check;
 mod mfa_lifecycle;
 mod network_bans;
@@ -15,7 +16,6 @@ mod password_reset;
 mod producer_job_linkage;
 mod registration;
 mod session_limit;
-mod tenant_deletion;
 mod webauthn_exchange;
 
 use super::{

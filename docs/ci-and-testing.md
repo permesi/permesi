@@ -11,7 +11,7 @@ Module size is treated as a review signal rather than a rigid line-count quota; 
   - Security-setting password proofs reuse the shared OPAQUE `reauthenticate` helper so admission-protected reauthentication and mutation ordering remain consistent across flows.
   - Passkey registration preparation, synchronous browser mediation inside click handlers, asynchronous completion, and credential-row confirmation are separated into focused functions.
   - Login separates password and passkey modules while sharing a single post-authentication session-application transition.
-- **Scenario runner (`tools/oauth_scenario`):** Assertions are grouped by responsibility (provisioning/discovery, authorization validation, redemption, client credentials, and hierarchy lifecycle) while preserving stable case IDs.
+- **Scenario runner (`tools/oauth_scenario`):** Assertions are grouped by responsibility (provisioning/discovery, authorization validation, redemption, client credentials, and application lifecycle) while preserving stable case IDs.
 - **Backend tests (`services/permesi`):** Large handler test suites (such as passkey self-service regressions) live in dedicated test submodules alongside their handlers.
 
 ## CI Test Structure & Caching

@@ -2,7 +2,7 @@
 
 `POST /token` supports `grant_type=refresh_token` alongside authorization-code
 exchange. Initial issuance requires `openid offline_access`, a valid nonce and
-`prompt=consent` at `/authorize`, plus the ordinary client allow-list, tenant membership
+`prompt=consent` at `/authorize`, plus the ordinary client allow-list, access rule
 and explicit saved-grant checks. The consent page explains continued offline access.
 Even previously saved consent cannot bypass this explicit prompt. Other code exchanges
 return no refresh token. This is a deliberately strict subset of the
@@ -13,13 +13,13 @@ Send `application/x-www-form-urlencoded` with `grant_type=refresh_token`, the op
 clients use the same current/retiring HTTP Basic secret authentication as code exchange.
 A body identifier must agree with Basic authentication. Session cookies confer no
 client authority. Mixed code/redirect/verifier inputs, body secrets, duplicate values
-and browser tenant overrides fail closed. S256 remains mandatory for the initial code
+and browser-supplied overrides fail closed. S256 remains mandatory for the initial code
 exchange; a refresh token is a separate single-use proof, never a PKCE downgrade.
 
 ## Storage and transaction boundary
 
 PostgreSQL stores an immutable family bound to the exact internal client, application,
-organization, user, grant, registry IDs/names, issuer, audience, original authentication
+user, grant, registry IDs/names, issuer, audience, original authentication
 time and user authorization revision. Each opaque token contains 256 OS-random bits;
 only its SHA-256 hash, predecessor hash, family, issuance/expiry and consumption time
 persist. No raw refresh token is logged or stored. Families are independent of code/request
@@ -52,13 +52,13 @@ stored token. This follows the replay defense in
 Wrong client identifiers or failed secret authentication cannot consume or revoke another
 client's family. Verified current-authority loss permanently revokes the presented family.
 
-Database constraints protect exact grant/tenant bindings, original consent provenance,
+Database constraints protect exact grant bindings, original consent provenance,
 positive/bounded lifetimes, one root and one unused token per family, unique predecessors,
 immutable family metadata and irreversible consumed/revoked transitions. Runtime grants
 permit only insertion/read and the transition columns on refresh tables; they forbid
 rewriting bindings or directly deleting/truncating replay history. Privileged cleanup removes a family's entire lineage
 seven days after its absolute expiration, retaining spent tokens while the family can live.
-Runtime tenant-parent and grant DELETE privileges are removed. Composite retained-history
+Runtime application and grant DELETE privileges are removed. Composite retained-history
 foreign keys use immediate RESTRICT, so the administrative user-delete API cannot
 cascade into a live family or retained receipt; dependent users produce a generic 409.
 Schema reapplication upgrades the constraints without deleting existing rows and resets
@@ -97,7 +97,7 @@ Family/grant revocation prevents future token issuance. `POST /revoke` accepts a
 non-authoritative `token_type_hint`. Public clients
 supply `client_id`; confidential clients use HTTP Basic. After current client
 authentication, an exact hashed refresh token from any generation irreversibly revokes
-its tenant-bound family in one transaction. Unknown, expired, already revoked and
+its family in one transaction. Unknown, expired, already revoked and
 other-client tokens all return the same empty 200 response. An exact issued access
 or ID JWT for that client receives `unsupported_token_type`, so a caller is never told that
 the already signed JWT was revoked. A distinct shared PostgreSQL revocation budget
@@ -113,7 +113,7 @@ the other client's token is never changed.
 Already signed access/ID JWTs remain valid until their short expiry under the current
 offline verifier policy. The endpoint does not revoke access JWTs or ID tokens.
 Limited UserInfo rechecks the issued access-token receipt, signing proof, current
-tenant authority and credential revision before disclosing scope-bound profile claims.
+access rule and credential revision before disclosing scope-bound profile claims.
 Immediate resource-server revocation, introspection, refresh-family management UI and
 sender-constrained tokens remain separate work.
 Apply the canonical PostgreSQL schema update, including the new `client` revocation
@@ -126,8 +126,8 @@ This implementation does not claim OIDC certification or cross-browser/multi-hos
 
 Run `cargo test --locked -p permesi --lib token::refresh` for real PostgreSQL/OpenBao HTTP
 regressions. They cover independent replicas, narrowing and scope preservation, replay
-and concurrent family revocation, wrong clients/tenant inputs, current authority and
-ancestor rejection, explicit offline consent despite saved grants, confidential secret
+and concurrent family revocation, wrong clients, current authority and
+access-rule rejection, explicit offline consent despite saved grants, confidential secret
 overlap/revocation, separate idle/absolute TTL expiry, bearer-free tracing, signing
 and password rollback, recovery/code revision invalidation, code cleanup and schema/runtime
 history protection and real SQL lock ordering against password rotation.

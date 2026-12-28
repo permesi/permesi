@@ -73,7 +73,7 @@ impl sqlx::FromRow<'_, PgRow> for Client {
 
 impl Client {
     /// Authorizes use of this client's lifecycle state only when neither disabled nor
-    /// deleted. Callers must also verify active ancestry, allowed scopes, and tenant access.
+    /// deleted. Callers must also verify the application, allowed scopes, and access.
     #[must_use]
     pub fn is_active(&self) -> bool {
         self.disabled_at.is_none() && self.deleted_at.is_none()
@@ -116,7 +116,7 @@ pub(crate) fn validate_name(value: &str) -> Result<String, ValidationError> {
     Ok(name.to_owned())
 }
 
-/// Loads a usable client by public identifier, requiring active client and ancestry.
+/// Loads a usable client by public identifier, requiring an active client and application.
 /// This proves registration status only; it does not authenticate a client or authorize
 /// any user, OAuth scope, or grant. Future protocol services must enforce those separately.
 ///
@@ -129,12 +129,8 @@ pub async fn load_active_client(
     sqlx::query_as(
         "SELECT c.* FROM oauth_clients c
          JOIN applications a ON a.id = c.application_id
-         JOIN environments e ON e.id = a.environment_id
-         JOIN projects p ON p.id = e.project_id
-         JOIN organizations o ON o.id = p.org_id
          WHERE c.client_id = $1 AND c.disabled_at IS NULL AND c.deleted_at IS NULL
-         AND a.deleted_at IS NULL AND e.deleted_at IS NULL
-         AND p.deleted_at IS NULL AND o.deleted_at IS NULL",
+         AND a.disabled_at IS NULL AND a.deleted_at IS NULL",
     )
     .bind(client_id)
     .fetch_optional(pool)

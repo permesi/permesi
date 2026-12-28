@@ -1,7 +1,7 @@
 //! Owned resource-server fixture; never part of the Permesi router or `OpenAPI`.
 //!
 //! Flow Overview: authenticate a bounded bearer JWT against fixed issuer JWKS,
-//! verify RS256/at+jwt, time and resource audience, then enforce exact tenant/app
+//! verify RS256/at+jwt, time and resource audience, then enforce the application
 //! and jobs:read. A single-flight bounded cache refreshes unknown kids at most once
 //! per cooldown. Header URLs, browser cookies and internal Principal permissions
 //! confer no authority. This stateless JWT policy deliberately retains authority
@@ -51,7 +51,6 @@ struct Claims {
     sub: Uuid,
     client_id: Uuid,
     jti: Uuid,
-    organization_id: Uuid,
     application_id: Uuid,
     grant_id: Uuid,
     scope: String,
@@ -78,20 +77,19 @@ struct Cache {
     unknown_refresh: Option<Instant>,
 }
 
-/// Verification uses only public keys and configured issuer/audience; no production token parser.
+/// Verification uses only public keys and the configured issuer; no production token parser.
+/// It stands for the API of every application, each of which accepts only its own audience.
 pub struct Verifier {
     transport: Transport,
-    audience: String,
     cache: Mutex<Cache>,
     pub fetches: AtomicU64,
 }
 
 impl Verifier {
     /// Constructs fixture policy, independent of session roles and OAuth client-supplied claims.
-    pub fn new(transport: Transport, audience: String) -> Self {
+    pub fn new(transport: Transport) -> Self {
         Self {
             transport,
-            audience,
             cache: Mutex::new(Cache::default()),
             fetches: AtomicU64::new(0),
         }
@@ -150,8 +148,8 @@ impl Verifier {
             .ok_or_else(|| Failure::assertion("Bearer signing key is unknown."))
     }
 
-    /// Verifies cryptography and resource claims before using any tenant or scope field.
-    async fn authenticate(&self, token: &str) -> Result<Claims> {
+    /// Verifies cryptography and resource claims before using any scope field.
+    async fn authenticate(&self, token: &str, application: Uuid) -> Result<Claims> {
         let (header, payload, signature) = parts(token)?;
         let decoded: Header =
             serde_json::from_slice(&decode(header)?).safe("Invalid bearer header.")?;
@@ -174,7 +172,7 @@ impl Verifier {
         validate_claims(
             &claims,
             &self.transport.issuer,
-            &self.audience,
+            application,
             jiff::Timestamp::now().as_second(),
         )?;
         Ok(claims)
@@ -263,10 +261,11 @@ fn parse_keys(document: &Value) -> Result<HashMap<String, PublicKey>> {
 }
 
 /// Exact issuer/resource audience and finite time bounds authorize bearer authentication only.
-fn validate_claims(claims: &Claims, issuer: &str, audience: &str, now: i64) -> Result<()> {
+fn validate_claims(claims: &Claims, issuer: &str, application: Uuid, now: i64) -> Result<()> {
     check(
         claims.iss == issuer
-            && claims.aud == audience
+            && claims.aud == format!("{issuer}/apps/{application}")
+            && claims.application_id == application
             && claims.iat <= now
             && claims.exp > now
             && claims.nbf.is_none_or(|nbf| nbf <= now)
@@ -278,8 +277,6 @@ fn validate_claims(claims: &Claims, issuer: &str, audience: &str, now: i64) -> R
             && !claims.sub.is_nil()
             && !claims.client_id.is_nil()
             && !claims.jti.is_nil()
-            && !claims.organization_id.is_nil()
-            && !claims.application_id.is_nil()
             && !claims.grant_id.is_nil(),
         "Bearer issuer, audience, time or identity is invalid.",
     )?;
@@ -300,11 +297,8 @@ fn validate_claims(claims: &Claims, issuer: &str, audience: &str, now: i64) -> R
     )
 }
 
-/// Tenant/app equality and jobs:read authorize fixture jobs, never internal session permissions.
-fn access(claims: &Claims, organization: Uuid, application: Uuid) -> StatusCode {
-    if claims.organization_id != organization || claims.application_id != application {
-        return StatusCode::NOT_FOUND;
-    }
+/// Only `jobs:read` authorizes fixture jobs, never internal session permissions.
+fn access(claims: &Claims) -> StatusCode {
     if !claims.scope.split(' ').any(|scope| scope == "jobs:read") {
         return StatusCode::FORBIDDEN;
     }
@@ -329,12 +323,12 @@ fn bearer(headers: &HeaderMap) -> Result<&str> {
 /// Returns only fixture data or value-free errors; malformed tokens never enter diagnostics.
 async fn jobs(
     State(verifier): State<Arc<Verifier>>,
-    Path((org, app)): Path<(Uuid, Uuid)>,
+    Path(app): Path<Uuid>,
     headers: HeaderMap,
 ) -> Response {
     let status = match bearer(&headers) {
-        Ok(token) => match verifier.authenticate(token).await {
-            Ok(claims) => access(&claims, org, app),
+        Ok(token) => match verifier.authenticate(token, app).await {
+            Ok(claims) => access(&claims),
             Err(_) => StatusCode::UNAUTHORIZED,
         },
         Err(_) => StatusCode::UNAUTHORIZED,
@@ -368,7 +362,7 @@ pub struct ResourceServer {
 
 impl ResourceServer {
     /// Reserves a loopback socket once and starts a separate HTTPS resource boundary.
-    pub async fn start(tls: &Tls, transport: Transport, audience: String) -> Result<Self> {
+    pub async fn start(tls: &Tls, transport: Transport) -> Result<Self> {
         let listener = listener()?;
         let origin = format!(
             "https://localhost:{}",
@@ -381,9 +375,9 @@ impl ResourceServer {
             .await
             .safe("Cannot configure resource TLS.")?;
         let handle = Handle::new();
-        let verifier = Arc::new(Verifier::new(transport, audience));
+        let verifier = Arc::new(Verifier::new(transport));
         let router = Router::new()
-            .route("/orgs/{org}/apps/{app}/jobs", get(jobs))
+            .route("/apps/{app}/jobs", get(jobs))
             .with_state(verifier.clone());
         let server = tokio::spawn(
             axum_server::from_tcp_rustls(listener, config)

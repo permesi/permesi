@@ -272,8 +272,7 @@ async fn sign_in(
             && one("code_challenge_method")? == "S256"
             && !one("code_challenge")?.is_empty()
             && !one("nonce")?.is_empty()
-            && !state.is_empty()
-            && one("organization_id")? == fixture.org.id.to_string(),
+            && !state.is_empty(),
         "Better Auth authorization request differs from the expected OIDC flow.",
     )?;
     Ok(SignIn { url, state })
@@ -413,7 +412,7 @@ async fn issuances(context: &Context<'_>, fixture: &Fixture) -> Result<Vec<Vec<S
     let rows = sqlx::query(
         "SELECT i.scope_names FROM oauth_token_issuances i \
          JOIN oauth_clients c ON c.id=i.client_id \
-         WHERE c.client_id=$1 AND i.user_id=$2 AND i.organization_id=$3",
+         WHERE c.client_id=$1 AND i.user_id=$2 AND i.application_id=$3",
     )
     .bind(fixture.app()?.confidential.client_id)
     .bind(
@@ -422,7 +421,7 @@ async fn issuances(context: &Context<'_>, fixture: &Fixture) -> Result<Vec<Vec<S
             .user_id
             .ok_or_else(|| Failure::harness("Missing authenticated scenario subject."))?,
     )
-    .bind(fixture.org.id)
+    .bind(fixture.app()?.resource.id)
     .fetch_all(context.pool)
     .await
     .safe("Cannot inspect Better Auth token issuances.")?;

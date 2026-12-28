@@ -8,9 +8,10 @@
 -- For a further instance use its database and owner, <instance>_permesi and
 -- openbao_<instance>_permesi. Only that instance's runtime role gets access.
 --
--- It accepts the schema of the previous release and the current one, and refuses anything
--- else before it changes something. Schema and revision are committed together, after the
--- result was checked; a failure leaves the old schema in place. Running it again, or twice at once, is safe.
+-- It accepts the schema of 0.7 and refuses anything else before it changes something. A database
+-- of 0.6 cannot be upgraded: 0.7.0 starts with a new, empty one. Schema and revision are committed
+-- together, after the result was checked; a failure leaves the old schema in place. Running it
+-- again, or twice at once, is safe.
 
 \set ON_ERROR_STOP on
 \set ECHO none
@@ -25,9 +26,8 @@ SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('permesi-schema-boot
 DO $$
 DECLARE
     -- The revision that 02_permesi.sql in this directory brings.
-    target CONSTANT INTEGER := 2;
+    target CONSTANT INTEGER := 3;
     found INTEGER;
-    missing TEXT;
     prefix TEXT := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)permesi$'),'');
     runtime TEXT := prefix||'permesi_runtime';
 BEGIN
@@ -57,30 +57,12 @@ BEGIN
 
     IF to_regclass('public.schema_revisions') IS NOT NULL THEN
         SELECT max(revision) INTO found FROM schema_revisions;
-        IF found IS DISTINCT FROM target THEN
-            RAISE EXCEPTION 'Schema revision % cannot be upgraded to %: use the release that follows it first',
-                coalesce(found::text, 'none'), target;
-        END IF;
-        RETURN;
     END IF;
-
-    -- 0.6.12 did not record a revision yet, so its schema is recognized by what it added.
-    SELECT string_agg(part, ', ') INTO missing FROM (
-        SELECT name AS part FROM unnest(ARRAY[
-            'network_bans','network_blocks','network_limits','network_limit_requests','network_limit_events',
-            'user_public_keys','public_key_audit_log','sign_in_activity','tenant_audit_log','user_profile_audit_log',
-            'avatar_moderation_events','username_withdrawal_events','user_image_switch_events'
-        ]) AS name WHERE to_regclass('public.' || name) IS NULL
-        UNION ALL
-        SELECT format('%s.%s', wanted.tab, wanted.col) FROM (VALUES
-            ('sign_in_activity','country'),('auth_rate_limits','blocked_until'),
-            ('totp_credentials','locked_until'),('totp_credentials','failures'),
-            ('user_public_profiles','ssh_keys_public'),('user_public_profiles','gpg_keys_public')
-        ) AS wanted(tab, col) WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_attribute
-            WHERE attrelid = to_regclass('public.' || wanted.tab) AND attname = wanted.col AND NOT attisdropped)
-    ) AS parts;
-    IF missing IS NOT NULL THEN
-        RAISE EXCEPTION 'This schema is older than 0.6.12 (missing: %): upgrade to 0.6.12 first', missing;
+    IF COALESCE(found, 0) < 3 THEN
+        RAISE EXCEPTION 'This database belongs to Permesi 0.6 or older: 0.7.0 starts with a new, empty database';
+    END IF;
+    IF found <> target THEN
+        RAISE EXCEPTION 'Schema revision % cannot be upgraded to %: use the release that follows it first', found, target;
     END IF;
 END $$;
 \ir 02_permesi.sql

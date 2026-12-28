@@ -213,7 +213,7 @@ async fn bootstrap_service_schemas(
     ] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {owner} WITH LOGIN PASSWORD '{owner_password}' CREATEROLE;
-                 GRANT pg_signal_backend TO {owner};
+                 ALTER ROLE {owner} SET createrole_self_grant = 'inherit';
                  CREATE ROLE {runtime} NOLOGIN;
                  GRANT {runtime} TO {owner} WITH ADMIN OPTION;"
         )))

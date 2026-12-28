@@ -46,11 +46,14 @@ BEGIN
         END IF;
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m
             JOIN pg_catalog.pg_roles granted ON granted.oid=m.roleid
-            WHERE m.member=owner_id AND m.roleid NOT IN (runtime_id,'pg_signal_backend'::regrole)
+            WHERE m.member=owner_id AND m.roleid<>runtime_id
             -- CREATEROLE gives OpenBao ADMIN-only membership in the safe runtime logins it creates.
-            AND NOT (m.admin_option AND NOT m.inherit_option AND NOT m.set_option
-                AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles grantor
-                    WHERE grantor.oid=m.grantor AND grantor.rolsuper)
+            -- With createrole_self_grant it also inherits their rights, to end their sessions.
+            AND NOT (NOT m.set_option
+                AND ((m.admin_option AND NOT m.inherit_option AND EXISTS (
+                        SELECT 1 FROM pg_catalog.pg_roles grantor
+                        WHERE grantor.oid=m.grantor AND grantor.rolsuper))
+                    OR (m.inherit_option AND NOT m.admin_option AND m.grantor=owner_id))
                 AND granted.rolcanlogin AND NOT granted.rolsuper AND NOT granted.rolcreaterole
                 AND NOT granted.rolcreatedb AND NOT granted.rolreplication AND NOT granted.rolbypassrls
                 AND EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members child

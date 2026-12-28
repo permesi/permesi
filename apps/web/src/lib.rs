@@ -1,8 +1,8 @@
-//! Browser-independent tenant/OAuth console contracts and state transitions.
+//! Browser-independent application/OAuth console contracts and state transitions.
 //!
 //! Keeping these helpers outside the wasm entrypoint makes route generation,
 //! serialization, and configuration edits testable on the host. They confer no
-//! authority; session and tenant policy remain enforced by the backend.
+//! authority; session and operator checks remain enforced by the backend.
 
 #[path = "features/oauth/domain.rs"]
 pub mod oauth;
@@ -10,8 +10,8 @@ pub mod oauth;
 #[path = "features/navigation.rs"]
 pub mod navigation;
 
-#[path = "features/orgs/types.rs"]
-pub mod orgs_types;
+#[path = "features/applications/types.rs"]
+pub mod applications_types;
 
 #[path = "features/me/types.rs"]
 pub mod me_types;

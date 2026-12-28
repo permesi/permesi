@@ -45,6 +45,10 @@ BEGIN
     IF NOT pg_has_role('openbao_' || prefix || 'permesi', prefix || 'permesi_runtime', 'MEMBER') THEN
         RAISE EXCEPTION 'Missing role membership: openbao_permesi -> permesi_runtime';
     END IF;
+    IF EXISTS (SELECT 1 FROM pg_database
+        WHERE datname IN (prefix || 'permesi', prefix || 'genesis') AND datconnlimit <= 0) THEN
+        RAISE EXCEPTION 'Missing connection limit: run 00_init.sql again';
+    END IF;
     IF NOT has_database_privilege(prefix || 'genesis_runtime', prefix || 'genesis', 'CONNECT') THEN
         RAISE EXCEPTION 'Missing grant: genesis_runtime CONNECT on genesis';
     END IF;
@@ -130,6 +134,12 @@ DO $$
 BEGIN
     IF to_regclass('public.users') IS NULL THEN
         RAISE EXCEPTION 'Missing permesi table: users';
+    END IF;
+    IF to_regclass('public.applications') IS NULL THEN
+        RAISE EXCEPTION 'Missing permesi table: applications';
+    END IF;
+    IF to_regclass('public.application_users') IS NULL THEN
+        RAISE EXCEPTION 'Missing permesi table: application_users';
     END IF;
     IF to_regclass('public.user_sessions') IS NULL THEN
         RAISE EXCEPTION 'Missing permesi table: user_sessions';

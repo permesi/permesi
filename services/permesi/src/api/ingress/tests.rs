@@ -137,7 +137,7 @@ async fn served_router_keeps_work_slots_free_of_stalled_bodies() -> Result<()> {
     let app = crate::api::build_router(&state, crate::api::test_http_limits()?)?;
     let mut stalled = tokio::task::JoinSet::new();
     for path in [
-        "/v1/orgs",
+        "/v1/applications",
         "/token",
         "/authorize/consent",
         "/v1/auth/opaque/login/start",
@@ -186,7 +186,7 @@ async fn served_router_counts_body_readers_by_the_real_peer() -> Result<()> {
     let state = crate::api::AppState::for_tests(pool)?;
     let app = crate::api::build_router(&state, crate::api::test_http_limits()?)?;
     let request = |claimed: usize, peer: &str, body: Body| -> Result<Request<Body>> {
-        let mut request = Request::post("/v1/orgs")
+        let mut request = Request::post("/v1/applications")
             .header("x-permesi-client-ip", format!("198.51.100.{claimed}"))
             .header("x-real-ip", format!("198.51.100.{claimed}"))
             .body(body)?;
@@ -241,7 +241,7 @@ async fn served_router_keeps_work_for_other_clients_during_a_flood() -> Result<(
     for (method, path) in [
         ("POST", "/v1/auth/opaque/login/start"),
         ("GET", "/v1/auth/session"),
-        ("GET", "/v1/orgs"),
+        ("GET", "/v1/applications"),
         ("GET", "/alice/profile.json"),
         ("GET", "/a/00000000-0000-0000-0000-000000000001"),
         ("PUT", "/v1/me/avatar"),

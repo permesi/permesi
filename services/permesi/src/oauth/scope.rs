@@ -4,7 +4,7 @@
 //! whitespace trimming or lowercasing can silently change delegated authority.
 //! Each application registry includes immutable protocol entries and API entries.
 //! Registration alone never grants authority: request validation requires both the
-//! configured client allow-list and independently verified tenant/user authorization.
+//! configured client allow-list and independently verified access.
 //! Application scopes conventionally name a resource and an arbitrary action with
 //! one colon. This convention is required for application tokens; protocol tokens never acquire
 //! resource/action semantics. Only the original token is persisted or authorized.
@@ -177,8 +177,8 @@ impl sqlx::FromRow<'_, PgRow> for ScopeRecord {
     }
 }
 /// Authorizes requested delegation only when every token appears in BOTH trusted
-/// server-side lists: client configuration and user authorization in the selected
-/// tenant. OIDC claim/consent policy must further restrict protocol scopes.
+/// server-side lists: client configuration and user authorization for the
+/// application. OIDC claim/consent policy must further restrict protocol scopes.
 /// Caller-supplied claims and Principal.scopes must never populate these lists.
 ///
 /// # Errors
@@ -186,13 +186,13 @@ impl sqlx::FromRow<'_, PgRow> for ScopeRecord {
 pub fn validate_requested_scopes(
     requested: &[OAuthScope],
     client_allowed: &[OAuthScope],
-    tenant_authorized: &[OAuthScope],
+    user_authorized: &[OAuthScope],
 ) -> Result<(), ValidationError> {
     let mut seen = HashSet::new();
     for scope in requested {
         if !seen.insert(scope)
             || !client_allowed.contains(scope)
-            || !tenant_authorized.contains(scope)
+            || !user_authorized.contains(scope)
         {
             return Err(ValidationError("Requested OAuth scope is not authorized."));
         }
@@ -301,8 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn oauth_scope_requests_require_client_and_tenant_authorization() -> Result<(), ValidationError>
-    {
+    fn oauth_scope_requests_require_client_and_user_authorization() -> Result<(), ValidationError> {
         let read = OAuthScope::parse("jobs:read".into())?;
         let write = OAuthScope::parse("jobs:write".into())?;
         assert!(

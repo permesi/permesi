@@ -616,82 +616,191 @@ fn public_identity_args(command: Command) -> Command {
 
 /// Defines opt-in OAuth runtime policy; dispatch independently validates every value.
 fn oauth_args(command: Command) -> Command {
+    oauth_secret_args(oauth_request_args(command))
+        .arg(
+            Arg::new("oidc-issuer")
+                .long("oidc-issuer")
+                .env("PERMESI_OIDC_ISSUER")
+                .value_parser(crate::oauth::config::parse_issuer)
+                .help(
+                    "Explicit HTTPS issuer origin; enables OAuth authorization and OIDC metadata",
+                ),
+        )
+        .arg(
+            Arg::new("oauth-audience")
+                .long("oauth-audience")
+                .env("PERMESI_OAUTH_AUDIENCE")
+                .hide(true)
+                .value_parser(crate::oauth::config::reject_audience)
+                .help("Removed in 0.7.0: every application has its own audience"),
+        )
+        .arg(
+            Arg::new("oidc-signing-key")
+                .long("oidc-signing-key")
+                .env("PERMESI_OIDC_SIGNING_KEY")
+                .default_value("oidc-signing")
+                .value_parser(crate::oauth::config::parse_key_name)
+                .help("OpenBao transit RSA-2048 key; rotation and retirement are operator-managed"),
+        )
+        .arg(
+            Arg::new("oauth-code-ttl-seconds")
+                .long("oauth-code-ttl-seconds")
+                .env("PERMESI_OAUTH_CODE_TTL_SECONDS")
+                .default_value("120")
+                .value_parser(clap::value_parser!(i64).range(1..=300)),
+        )
+        .arg(
+            Arg::new("oauth-access-token-ttl-seconds")
+                .long("oauth-access-token-ttl-seconds")
+                .env("PERMESI_OAUTH_ACCESS_TOKEN_TTL_SECONDS")
+                .default_value("300")
+                .value_parser(clap::value_parser!(i64).range(1..=3600)),
+        )
+        .arg(
+            Arg::new("oauth-refresh-absolute-ttl-seconds")
+                .long("oauth-refresh-absolute-ttl-seconds")
+                .env("PERMESI_OAUTH_REFRESH_ABSOLUTE_TTL_SECONDS")
+                .default_value("2592000")
+                .value_parser(clap::value_parser!(i64).range(1..=7_776_000))
+                .help("Non-extending refresh family lifetime, at most 90 days"),
+        )
+        .arg(
+            Arg::new("oauth-refresh-idle-ttl-seconds")
+                .long("oauth-refresh-idle-ttl-seconds")
+                .env("PERMESI_OAUTH_REFRESH_IDLE_TTL_SECONDS")
+                .default_value("604800")
+                .value_parser(clap::value_parser!(i64).range(1..=7_776_000))
+                .help("Single refresh token idle lifetime, bounded by family lifetime"),
+        )
+}
+
+/// Bounds of one token, authorization or application request.
+fn oauth_request_args(command: Command) -> Command {
     command
-        .arg(Arg::new("oidc-issuer").long("oidc-issuer").env("PERMESI_OIDC_ISSUER")
-            .requires("oauth-audience").value_parser(crate::oauth::config::parse_issuer)
-            .help("Explicit HTTPS issuer origin; enables OAuth authorization and OIDC metadata"))
-        .arg(Arg::new("oauth-audience").long("oauth-audience").env("PERMESI_OAUTH_AUDIENCE")
-            .requires("oidc-issuer").value_parser(crate::oauth::config::parse_audience)
-            .help("Explicit delegated access-token resource audience; ID token audience is the client"))
-        .arg(Arg::new("oidc-signing-key").long("oidc-signing-key").env("PERMESI_OIDC_SIGNING_KEY")
-            .default_value("oidc-signing").value_parser(crate::oauth::config::parse_key_name)
-            .help("OpenBao transit RSA-2048 key; rotation and retirement are operator-managed"))
-        .arg(Arg::new("oauth-code-ttl-seconds").long("oauth-code-ttl-seconds")
-            .env("PERMESI_OAUTH_CODE_TTL_SECONDS").default_value("120")
-            .value_parser(clap::value_parser!(i64).range(1..=300)))
-        .arg(Arg::new("oauth-access-token-ttl-seconds").long("oauth-access-token-ttl-seconds")
-            .env("PERMESI_OAUTH_ACCESS_TOKEN_TTL_SECONDS").default_value("300")
-            .value_parser(clap::value_parser!(i64).range(1..=3600)))
-        .arg(Arg::new("oauth-refresh-absolute-ttl-seconds").long("oauth-refresh-absolute-ttl-seconds")
-            .env("PERMESI_OAUTH_REFRESH_ABSOLUTE_TTL_SECONDS").default_value("2592000")
-            .value_parser(clap::value_parser!(i64).range(1..=7_776_000)).help("Non-extending refresh family lifetime, at most 90 days"))
-        .arg(Arg::new("oauth-refresh-idle-ttl-seconds").long("oauth-refresh-idle-ttl-seconds")
-            .env("PERMESI_OAUTH_REFRESH_IDLE_TTL_SECONDS").default_value("604800")
-            .value_parser(clap::value_parser!(i64).range(1..=7_776_000)).help("Single refresh token idle lifetime, bounded by family lifetime"))
-        .arg(Arg::new("oauth-token-rate-window-seconds").long("oauth-token-rate-window-seconds")
-            .env("PERMESI_OAUTH_TOKEN_RATE_WINDOW_SECONDS").default_value("60")
-            .value_parser(clap::value_parser!(i64).range(1..=3600)).help("Shared token rate window (1-3600 seconds)"))
-        .arg(Arg::new("oauth-token-rate-ip-attempts").long("oauth-token-rate-ip-attempts")
-            .env("PERMESI_OAUTH_TOKEN_RATE_IP_ATTEMPTS").default_value("120")
-            .value_parser(clap::value_parser!(i64).range(1..=100_000)).help("Token requests per IP per shared window"))
-        .arg(Arg::new("oauth-token-rate-client-ip-attempts").long("oauth-token-rate-client-ip-attempts")
-            .env("PERMESI_OAUTH_TOKEN_RATE_CLIENT_IP_ATTEMPTS").default_value("30")
-            .value_parser(clap::value_parser!(i64).range(1..=100_000)).help("Token requests per client/IP pair per shared window"))
-        .arg(Arg::new("oidc-id-token-ttl-seconds").long("oidc-id-token-ttl-seconds")
-            .env("PERMESI_OIDC_ID_TOKEN_TTL_SECONDS").default_value("300")
-            .value_parser(clap::value_parser!(i64).range(1..=3600)))
-        .arg(Arg::new("oauth-token-timeout-ms").long("oauth-token-timeout-ms")
-            .env("PERMESI_OAUTH_TOKEN_TIMEOUT_MS").default_value("5000")
-            .value_parser(clap::value_parser!(u64).range(1..=30000)))
-        .arg(Arg::new("oauth-token-max-body-bytes").long("oauth-token-max-body-bytes")
-            .env("PERMESI_OAUTH_TOKEN_MAX_BODY_BYTES").default_value("8192")
-            .value_parser(clap::value_parser!(u32).range(1024..=65536)))
-        .arg(Arg::new("oauth-request-ttl-seconds").long("oauth-request-ttl-seconds")
-            .env("PERMESI_OAUTH_REQUEST_TTL_SECONDS").default_value("600")
-            .value_parser(clap::value_parser!(i64).range(1..=1800)))
-        .arg(Arg::new("oauth-lock-timeout-ms").long("oauth-lock-timeout-ms")
-            .env("PERMESI_OAUTH_LOCK_TIMEOUT_MS").default_value("1000")
-            .value_parser(clap::value_parser!(i64).range(1..=10_000)))
-        .arg(Arg::new("tenant-lock-timeout-ms").long("tenant-lock-timeout-ms")
-            .env("PERMESI_TENANT_LOCK_TIMEOUT_MS").default_value("1000")
-            .value_parser(clap::value_parser!(i64).range(1..=10_000))
-            .help("Maximum lock wait within hierarchy mutations (milliseconds)"))
-        .arg(Arg::new("tenant-mutation-timeout-ms").long("tenant-mutation-timeout-ms")
-            .env("PERMESI_TENANT_MUTATION_TIMEOUT_MS").default_value("5000")
-            .value_parser(clap::value_parser!(u64).range(1..=30_000))
-            .help("Hierarchy mutation handler budget after input extraction (milliseconds)"))
-        .arg(Arg::new("tenant-slug-attempts").long("tenant-slug-attempts")
-            .env("PERMESI_TENANT_SLUG_ATTEMPTS").default_value("16")
-            .value_parser(clap::value_parser!(u16).range(1..=128))
-            .help("Maximum organization slug candidates per mutation, including the requested slug"))
-        .arg(Arg::new("oauth-client-secret-grace-seconds").long("oauth-client-secret-grace-seconds")
-            .env("PERMESI_OAUTH_CLIENT_SECRET_GRACE_SECONDS").default_value("900")
-            .value_parser(clap::value_parser!(i64).range(1..=3600)))
-        .arg(Arg::new("oauth-client-secret-memory-kib").long("oauth-client-secret-memory-kib")
-            .env("PERMESI_OAUTH_CLIENT_SECRET_MEMORY_KIB").default_value("19456")
-            .value_parser(clap::value_parser!(u32).range(19456..=65536)))
-        .arg(Arg::new("oauth-client-secret-iterations").long("oauth-client-secret-iterations")
-            .env("PERMESI_OAUTH_CLIENT_SECRET_ITERATIONS").default_value("2")
-            .value_parser(clap::value_parser!(u32).range(2..=6)))
-        .arg(Arg::new("oauth-client-secret-parallelism").long("oauth-client-secret-parallelism")
-            .env("PERMESI_OAUTH_CLIENT_SECRET_PARALLELISM").default_value("1")
-            .value_parser(clap::value_parser!(u32).range(1..=4)))
-        .arg(Arg::new("oauth-client-secret-hash-workers").long("oauth-client-secret-hash-workers")
-            .env("PERMESI_OAUTH_CLIENT_SECRET_HASH_WORKERS").default_value("2")
-            .value_parser(clap::value_parser!(u32).range(1..=8)))
-        .arg(Arg::new("oidc-jwks-cache-ttl-seconds").long("oidc-jwks-cache-ttl-seconds")
-            .env("PERMESI_OIDC_JWKS_CACHE_TTL_SECONDS").default_value("30")
-            .value_parser(clap::value_parser!(i64).range(1..=300)))
+        .arg(
+            Arg::new("oauth-token-rate-window-seconds")
+                .long("oauth-token-rate-window-seconds")
+                .env("PERMESI_OAUTH_TOKEN_RATE_WINDOW_SECONDS")
+                .default_value("60")
+                .value_parser(clap::value_parser!(i64).range(1..=3600))
+                .help("Shared token rate window (1-3600 seconds)"),
+        )
+        .arg(
+            Arg::new("oauth-token-rate-ip-attempts")
+                .long("oauth-token-rate-ip-attempts")
+                .env("PERMESI_OAUTH_TOKEN_RATE_IP_ATTEMPTS")
+                .default_value("120")
+                .value_parser(clap::value_parser!(i64).range(1..=100_000))
+                .help("Token requests per IP per shared window"),
+        )
+        .arg(
+            Arg::new("oauth-token-rate-client-ip-attempts")
+                .long("oauth-token-rate-client-ip-attempts")
+                .env("PERMESI_OAUTH_TOKEN_RATE_CLIENT_IP_ATTEMPTS")
+                .default_value("30")
+                .value_parser(clap::value_parser!(i64).range(1..=100_000))
+                .help("Token requests per client/IP pair per shared window"),
+        )
+        .arg(
+            Arg::new("oidc-id-token-ttl-seconds")
+                .long("oidc-id-token-ttl-seconds")
+                .env("PERMESI_OIDC_ID_TOKEN_TTL_SECONDS")
+                .default_value("300")
+                .value_parser(clap::value_parser!(i64).range(1..=3600)),
+        )
+        .arg(
+            Arg::new("oauth-token-timeout-ms")
+                .long("oauth-token-timeout-ms")
+                .env("PERMESI_OAUTH_TOKEN_TIMEOUT_MS")
+                .default_value("5000")
+                .value_parser(clap::value_parser!(u64).range(1..=30000)),
+        )
+        .arg(
+            Arg::new("oauth-token-max-body-bytes")
+                .long("oauth-token-max-body-bytes")
+                .env("PERMESI_OAUTH_TOKEN_MAX_BODY_BYTES")
+                .default_value("8192")
+                .value_parser(clap::value_parser!(u32).range(1024..=65536)),
+        )
+        .arg(
+            Arg::new("oauth-request-ttl-seconds")
+                .long("oauth-request-ttl-seconds")
+                .env("PERMESI_OAUTH_REQUEST_TTL_SECONDS")
+                .default_value("600")
+                .value_parser(clap::value_parser!(i64).range(1..=1800)),
+        )
+        .arg(
+            Arg::new("oauth-lock-timeout-ms")
+                .long("oauth-lock-timeout-ms")
+                .env("PERMESI_OAUTH_LOCK_TIMEOUT_MS")
+                .default_value("1000")
+                .value_parser(clap::value_parser!(i64).range(1..=10_000)),
+        )
+        .arg(
+            Arg::new("tenant-lock-timeout-ms")
+                .long("tenant-lock-timeout-ms")
+                .env("PERMESI_TENANT_LOCK_TIMEOUT_MS")
+                .default_value("1000")
+                .value_parser(clap::value_parser!(i64).range(1..=10_000))
+                .help("Maximum lock wait when an application is changed (milliseconds)"),
+        )
+        .arg(
+            Arg::new("tenant-mutation-timeout-ms")
+                .long("tenant-mutation-timeout-ms")
+                .env("PERMESI_TENANT_MUTATION_TIMEOUT_MS")
+                .default_value("5000")
+                .value_parser(clap::value_parser!(u64).range(1..=30_000))
+                .help(
+                    "Handler budget of an application change after input extraction (milliseconds)",
+                ),
+        )
+}
+
+/// Client secret hashing and the published signing keys.
+fn oauth_secret_args(command: Command) -> Command {
+    command
+        .arg(
+            Arg::new("oauth-client-secret-grace-seconds")
+                .long("oauth-client-secret-grace-seconds")
+                .env("PERMESI_OAUTH_CLIENT_SECRET_GRACE_SECONDS")
+                .default_value("900")
+                .value_parser(clap::value_parser!(i64).range(1..=3600)),
+        )
+        .arg(
+            Arg::new("oauth-client-secret-memory-kib")
+                .long("oauth-client-secret-memory-kib")
+                .env("PERMESI_OAUTH_CLIENT_SECRET_MEMORY_KIB")
+                .default_value("19456")
+                .value_parser(clap::value_parser!(u32).range(19456..=65536)),
+        )
+        .arg(
+            Arg::new("oauth-client-secret-iterations")
+                .long("oauth-client-secret-iterations")
+                .env("PERMESI_OAUTH_CLIENT_SECRET_ITERATIONS")
+                .default_value("2")
+                .value_parser(clap::value_parser!(u32).range(2..=6)),
+        )
+        .arg(
+            Arg::new("oauth-client-secret-parallelism")
+                .long("oauth-client-secret-parallelism")
+                .env("PERMESI_OAUTH_CLIENT_SECRET_PARALLELISM")
+                .default_value("1")
+                .value_parser(clap::value_parser!(u32).range(1..=4)),
+        )
+        .arg(
+            Arg::new("oauth-client-secret-hash-workers")
+                .long("oauth-client-secret-hash-workers")
+                .env("PERMESI_OAUTH_CLIENT_SECRET_HASH_WORKERS")
+                .default_value("2")
+                .value_parser(clap::value_parser!(u32).range(1..=8)),
+        )
+        .arg(
+            Arg::new("oidc-jwks-cache-ttl-seconds")
+                .long("oidc-jwks-cache-ttl-seconds")
+                .env("PERMESI_OIDC_JWKS_CACHE_TTL_SECONDS")
+                .default_value("30")
+                .value_parser(clap::value_parser!(i64).range(1..=300)),
+        )
 }
 
 #[cfg(test)]

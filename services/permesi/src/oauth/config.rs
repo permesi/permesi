@@ -1,8 +1,9 @@
-//! Explicit issuer/resource configuration, independent of admission-token policy.
+//! Explicit issuer configuration, independent of admission-token policy.
 //!
-//! OAuth stays disabled until both issuer and audience are supplied. Clap and dispatch
-//! validate the same policy so deployment identity cannot be inferred from Host headers.
-//! Access-token audiences represent resources; ID tokens use the public client ID.
+//! OAuth stays disabled until an issuer is supplied. Clap and dispatch validate the same
+//! policy so deployment identity cannot be inferred from Host headers. Every application has
+//! its own access-token audience, derived from the issuer when it is created; ID tokens use
+//! the public client ID.
 
 use anyhow::{Context, Result, ensure};
 use clap::ArgMatches;
@@ -12,7 +13,6 @@ use url::Url;
 #[derive(Clone, Debug)]
 pub struct OAuthConfig {
     pub issuer: Option<String>,
-    pub audience: Option<String>,
     pub signing_key: String,
     pub code_ttl: i64,
     pub request_ttl: i64,
@@ -26,17 +26,9 @@ impl OAuthConfig {
     /// Revalidates clap values at the dispatch boundary, including bounded lifetimes.
     pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Self> {
         let issuer = matches.get_one::<String>("oidc-issuer").cloned();
-        let audience = matches.get_one::<String>("oauth-audience").cloned();
-        ensure!(
-            issuer.is_some() == audience.is_some(),
-            "issuer and audience must be configured together"
-        );
         // The frontend login origin is already validated by the typed frontend argument.
         if let Some(value) = &issuer {
             parse_issuer(value)?;
-        }
-        if let Some(value) = &audience {
-            parse_audience(value)?;
         }
         let signing_key = matches
             .get_one::<String>("oidc-signing-key")
@@ -64,7 +56,6 @@ impl OAuthConfig {
         );
         Ok(Self {
             issuer,
-            audience,
             signing_key,
             code_ttl,
             request_ttl,
@@ -80,7 +71,6 @@ impl OAuthConfig {
     pub(crate) fn disabled() -> Self {
         Self {
             issuer: None,
-            audience: None,
             signing_key: "oidc-signing".into(),
             code_ttl: 120,
             request_ttl: 600,
@@ -109,15 +99,12 @@ pub(crate) fn parse_issuer(value: &str) -> Result<String> {
     Ok(value.to_owned())
 }
 
-/// Accepts one explicit audience without whitespace or controls; never defaults to admission.
-pub(crate) fn parse_audience(value: &str) -> Result<String> {
-    ensure!(
-        !value.is_empty()
-            && value.len() <= 2048
-            && !value.chars().any(|c| c.is_whitespace() || c.is_control()),
-        "invalid OAuth audience"
-    );
-    Ok(value.to_owned())
+/// Refuses the server-wide audience that applications replaced. A leftover setting would
+/// otherwise be ignored in silence while resource servers still expect its value.
+pub(crate) fn reject_audience(_: &str) -> Result<String> {
+    anyhow::bail!(
+        "--oauth-audience and PERMESI_OAUTH_AUDIENCE were removed in 0.7.0: every application has its own audience"
+    )
 }
 
 /// Prevents transit path injection by limiting the operator-selected key to one segment.
@@ -165,8 +152,6 @@ mod tests {
         ] {
             assert!(parse_issuer(value).is_ok(), "{value}");
         }
-        assert!(parse_audience("jobs-api").is_ok());
-        assert!(parse_audience("jobs api").is_err());
         assert!(parse_key_name("../other").is_err());
     }
 }
@@ -209,18 +194,17 @@ mod cli_tests {
             ],
             || -> Result<()> {
                 let mut args = arguments();
-                args.extend(["--oidc-issuer", "https://issuer.test"]);
-                assert!(
-                    crate::cli::commands::new()
-                        .try_get_matches_from(args)
-                        .is_err()
-                );
+                args.extend(["--oauth-audience", "jobs-api"]);
+                let refused = crate::cli::commands::new().try_get_matches_from(args);
+                assert!(refused.is_err_and(|e| e.to_string().contains("removed in 0.7.0")));
+                temp_env::with_var("PERMESI_OAUTH_AUDIENCE", Some("jobs-api"), || {
+                    let refused = crate::cli::commands::new().try_get_matches_from(arguments());
+                    assert!(refused.is_err_and(|e| e.to_string().contains("removed in 0.7.0")));
+                });
                 let mut args = arguments();
                 args.extend([
                     "--oidc-issuer",
                     "https://issuer.test",
-                    "--oauth-audience",
-                    "jobs-api",
                     "--oauth-code-ttl-seconds",
                     "300",
                     "--oauth-request-ttl-seconds",
@@ -275,8 +259,6 @@ mod cli_tests {
                 args.extend([
                     "--oidc-issuer",
                     "https://issuer.test",
-                    "--oauth-audience",
-                    "jobs-api",
                     "--frontend-base-url",
                     "http://frontend.test",
                 ]);

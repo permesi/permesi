@@ -34,11 +34,12 @@ Note: running `trunk serve` directly will skip CSS generation unless you also ru
 ## Routes
 
 Permesi separates two navigation contexts for the same authenticated person without
-separate account types or mandatory organization creation:
+separate account types:
 
 - **Personal Account** (default post-login experience):
   - `/account` (and legacy `/console/dashboard`): Account overview summarizing identity,
-    security & sessions, connected apps, data & privacy, and a quiet Developer console entry.
+    security & sessions, connected apps, and data & privacy as one list, plus an Administration list
+    for platform operators.
   - `/account/profile` (and legacy `/console/me`): Personal info with inline editing of
     display name and language/locale via `PATCH /v1/me` (including clearing values and
     dirty-state/unload protection), plus read-only account metadata.
@@ -47,18 +48,18 @@ separate account types or mandatory organization creation:
     marking the current browser session and allowing individual session sign-out).
   - `/account/apps` (and legacy `/console/me/connected-apps`): Connected apps authorized
     via Sign in with Permesi, showing visible plain-English scope descriptions matching
-    `/userinfo` claims, collapsible technical identifiers, revocation confirmation, and
-    server-gated Developer console links for organization owners/admins.
+    `/userinfo` claims, collapsible technical identifiers, and revocation confirmation.
   - `/account/privacy`: Data & privacy overview separating private account data, data
     shared with approved apps, and live public profile & avatar status (off by default).
   - `/account/public`: Optional **Public profile** editor with live username availability
     checks, client-side square `<canvas>` avatar cropper & upload/delete, per-attribute
     visibility controls (`FieldVisibility`), independent public profile vs. universal
     avatar publication switches, live identity card preview, and copyable share/embed URLs.
-- **Developer Console** (progressive disclosure):
-  - `/console/orgs*`: Organizations, projects, environments, applications, and OAuth clients/scopes,
-    with a one-click return path to the Personal Account.
-  - `/console/admin*`, `/console/users*`: Operator-only platform administration.
+- **Administration** (platform operators only; everybody else gets the 404 page and no request is sent):
+  - `/console/applications`: Applications, `/new` to create one, and per application the overview,
+    `/people`, `/clients`, `/clients/:client_id` and `/scopes`.
+  - `/console/admin*`, `/console/users*`: Operator-only platform administration. `/console` leads operators
+    to the applications and everybody else to `/account`.
 - **Public & Auth**:
   - `/`: Landing page featuring the canonical open-door `BrandMark` hero lockup, concise tagline,
     and semantic Sign in / Create account links (routes authenticated sessions to `/account`)
@@ -81,38 +82,20 @@ focus circle. The console follows the system color scheme until you
 choose light or dark. The choice is saved in this browser and applies across
 pages and reloads.
 
-Global Organizations shows current active owner memberships, including multiple
-owners, with links to user details; creators are not inferred to be owners.
 Administrator user metadata shows Joined, Last Updated and Last Login. Last Login
 records only successful completed interactive authentication: "Never" requires
 tracking from account creation, while legacy null history is "Not recorded".
 Refresh refetches these server-owned values without changing login history.
 
-## Environment management
+## Applications console
 
-Projects own independent sibling environments at
-`/console/orgs/:slug/projects/:project_slug`. The creation form offers both tiers
-even for an empty Project and defaults to `non_production`, matching the API.
-Names and slugs identify development, QA, staging, or other environments; tier
-classifies their security/operational use without imposing creation order.
-Each Project permits zero or one active production environment and any number of
-non-production environments. The active list disables Production when it is already
-configured, while the backend and PostgreSQL remain authoritative. Soft-deleted
-production environments do not occupy that slot. Creation uses the shared
-keyboard-accessible dialog and preserves input on API errors.
+An application has one row of pages: Overview, Who can sign in, Clients, Scopes and Activity, which is the
+platform's sign-in activity filtered by this application. What each of them does is described in
+[Applications](../../docs/applications.md#console).
 
-## OAuth configuration console
-
-Navigate through Organizations → Organization → Project → Environment → Application,
-then open **OAuth Configuration**. Environment cards now open their application list;
-an application has an Overview and OAuth Configuration navigation. The OAuth summary
-links to Clients and Scopes and shows their configured counts.
-
-The nested routes below `/console/orgs/:slug/projects/:project_slug/envs/:env_slug/apps/:app_id`
-are the application overview, `/oauth`, `/oauth/clients`, `/oauth/clients/:client_id`,
-and `/oauth/scopes`. The parent environment route lists applications and can create
-them. Application metadata comes from the existing collection endpoint; no new
-backend contract or detail GET is assumed.
+Values that must not outlive a page, such as a password or a one-time secret, are cleared with
+`forget` from `src/routes/oauth/common.rs`. It does not notify anyone: while a page is taken down, a notified
+view would read signals that are already gone, and the panic would stop the whole console.
 
 Client pages support creation, name changes, exact redirect URI allow-lists, delegated
 scope allow-lists, enable/disable, and deletion. Redirect edits are staged until Save;
@@ -132,10 +115,6 @@ Protocol scopes stay system-managed and are never parsed as resource/action. Alr
 unsupported names remain visible with removal-only controls; changes require explicit Save.
 The reserved `users:`/`platform:` namespaces cannot be used, including `users:invite`.
 
-Organization owners/admins may mutate configuration. The current API omits organization
-roles from response DTOs, so the console does not infer them from platform roles or
-internal permissions. Management controls explain the required role; the server remains
-authoritative and inaccessible-resource errors keep the backend's 404 convention.
 Confidential-client detail pages manage secrets through metadata, create, rotate and
 revoke APIs. Secrets are shown once with copy/acknowledgement; closing or navigating
 clears disclosure. A retiring secret shows its server deadline, and another rotation
@@ -170,7 +149,7 @@ files and symlinks are rejected. Browser profiles are private and removed after
 the run, and request bodies stay in memory. The shared file-isolation regression
 also rejects malformed Chromium discovery ports before any network request.
 It uses no dev session or database data; real
-tenant enforcement and database invariants stay covered by the backend integration
+access rules and database invariants stay covered by the backend integration
 tests. Node 22 or later and `chromium` in PATH are required. Set
 `PERMESI_WEB_TEST_DIST` to select an already built distribution explicitly when
 running `node apps/web/tests/oauth_console.mjs` from the repository root.
@@ -180,8 +159,9 @@ Theme verification emulates `prefers-color-scheme`, checks actual card and
 heading colors, and exercises the narrow-screen toggle and persistence on reload.
 
 The same recipe explicitly runs the normally ignored real PostgreSQL browser tests for
-authorization consent/redirects and organization deletion with OPAQUE reauthentication.
-`just web-test-browser-built dist` runs all three stages against an existing distribution
+authorization consent/redirects, application deletion with OPAQUE reauthentication, and the
+applications console (`applications_console.mjs`).
+`just web-test-browser-built dist` runs all of them against an existing distribution
 without rebuilding it; a missing `index.html` or undiscoverable exact backend test fails
 before test startup. `Test & Build` uses this helper with the frontend artifact from the
 same commit and a private Podman
@@ -194,32 +174,26 @@ Selection requires headless startup with a host-visible port file and reachable 
 DevTools endpoint, using an empty private probe profile that is stopped and removed.
 An installed browser's successful version command alone cannot satisfy this check.
 The console fixture explicitly overrides API/admission origins and fixture client/server
-identity, with a browser regression for the admission origin. All three scripts block
+identity, with a browser regression for the admission origin. All scripts block
 non-loopback hostname resolution and request reduced background networking. External
 font links remain in `index.html` but cannot resolve in these test browsers. The resolver
 rule does not act as an operating-system firewall or block literal external IP addresses;
 fixture API/callback URLs are explicitly loopback and these tests claim that narrower boundary.
 
-Application sections use primary tabs with Lucide icons and an underline for the current section. Inside OAuth Configuration, Summary, Clients and Scopes use a smaller segmented navigation; client details keep Clients selected. Both levels retain text labels, keyboard focus styles and independent active states in light and dark themes.
+Application sections use primary tabs with Lucide icons and an underline for the current section; client details keep Clients selected. They retain text labels and keyboard focus styles in light and dark themes.
 
 Shared presentation atoms are imported from `crate::components`. `BrandMark`, `BrandWordmark`, `BRAND_TAGLINE`, and `BRAND_PAGE_TITLE` in `src/components/ui/brand.rs` centralize the canonical open-door brand mark independently of Lucide updates, while user actions use semantic Lucide icons (see [Brand & Visual Identity](../../docs/branding.md)). `Icon`, `IconName` and `icon_size` wrap local decorative Lucide SVGs with a 1.5 stroke and inherited colour. Sizes are 16px metadata, 18px controls, 20px headings/navigation and 36px empty states. `EntityHeader` gives resource cards a quiet icon, title and divider; only navigable cards show a chevron. `MetaItem` uses aligned grid columns for icon, visible muted label and wrapping primary value inside a `dl`. Missing values use “Not set” or “None”; identifiers are never truncated. `DateTime` defaults to `Oct 5, 2026 · 07:04 UTC`, retaining exact ISO in `datetime` and `title`; invalid input remains visible unchanged. `CopyValue` copies the complete original value, provides named keyboard-operable controls, reserves feedback space and reports clipboard failures visibly. Repeated attempts cannot retain stale success feedback. OAuth client details retain “Copy”/“Copied.” and one-time secrets retain “Copy Secret”; the secret component is destroyed on dismissal. Whole-card links never contain copy controls. Clickable text and icon controls retain pointer, hover and visible keyboard focus affordances in both themes.
 
 Metadata sections share three CSS subgrid tracks: `1rem max-content minmax(0, 1fr)`, with an explicit 0.5rem row gap. The value starts one small gap after the longest content-sized label, not after a fixed-width spacer. Copy buttons stay inline after the value inside its `dd`, keeping the final identifier chunk and action together when text wraps. There is no independent action column. Page-level grids group sections rather than stretching individual field rows. Profile timestamps consistently use Joined and Last Updated.
 
-Admin inspector child cards use the corresponding organization, project, environment or application icon. When tenant header metadata cannot be loaded or resolved, the header shows a neutral “Unavailable” pill; errors remain owned by the body rather than duplicated in the header. Clipboard failures visibly retain “Select the value to copy it.” A hidden, accessibility-excluded copy of the longest feedback message reserves responsive space so success and failure feedback cannot move surrounding metadata.
+Clipboard failures visibly retain “Select the value to copy it.” A hidden, accessibility-excluded copy of the longest feedback message reserves responsive space so success and failure feedback cannot move surrounding metadata.
 
 The API permits credentialed PUT preflights from its existing configured frontend origins so the redirect and scope replacement editors work across origins. This preserves the origin allow-list and server authorization checks.
 
-Tenant deletion controls load `GET /v1/orgs/{org_slug}/capabilities` before showing a
-Danger Zone. Owners/admins may delete children; only owners see organization deletion.
-The flags are uncached presentation hints and every mutation still authorizes server-side.
-Opening a dialog pins the account and organization UUID; organization DELETE sends
-`X-Permesi-Expected-Organization-Id` so slug reuse cannot change the confirmed target.
-
 A `reauthentication_required` response opens password verification in the same Dialog,
 using the existing OPAQUE/admission endpoints and shared client helper also used for
-passkey removal. Success refreshes session identity, capabilities and projects, preserves
-the typed slug, and returns to confirmation with another explicit deletion confirmation required.
+passkey removal. Success refreshes the session identity, preserves
+the typed name, and returns to confirmation with another explicit deletion confirmation required.
 The form ignores auto-repeated Enter so a held password-submit key cannot trigger deletion;
 a fresh Enter press and the Delete button remain available.
 Wrong passwords, unavailable/rate-limited requests, account changes and permission loss
@@ -231,7 +205,7 @@ original session. The Web API/payloads and explicit final deletion confirmation 
 `just web-test-browser` additionally runs the compiled console against real PostgreSQL,
 OPAQUE handlers and signed admission verification through an isolated loopback fixture.
 It covers wrong/correct password proofs, explicit final confirmation, new projects, role
-loss, account switching and slug reuse. The fixture never changes production TLS policy.
+loss, account switching. The fixture never changes production TLS policy.
 
 Confirmation dialogs ignore queued close events from an earlier opening if the browser has already reopened the dialog. Pending requests remain visible until they settle; browser regressions cover immediate reopening as well as repeated Escape.
 
@@ -422,7 +396,7 @@ retains no authority in tab-local session storage and returns
 to the configured API's `/authorize/resume` after a full session exists (without letting
 layout guards hijack the transition to `/account`). Enrollment and
 recovery-driven re-enrollment wait for “I've saved my codes - Continue” before navigation;
-without a valid pending request, completion goes to the Personal Account overview (`/account`). Scopes, tenant,
+without a valid pending request, completion goes to the Personal Account overview (`/account`). Scopes, application,
 redirect, nonce and PKCE state remain in PostgreSQL and are protected by the API's
 host-only HttpOnly binding cookie; browser state confers no authority. Deploy the Web
 API base URL against the same HTTPS issuer origin. Minimal consent is rendered by

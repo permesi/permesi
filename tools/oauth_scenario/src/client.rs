@@ -251,22 +251,6 @@ impl Api {
         )
     }
 
-    /// Deletes only the reviewed immutable organization identity, using the existing race guard header.
-    pub async fn delete_org(&self, org: &Resource, expected: StatusCode) -> Result<()> {
-        let response = self
-            .client
-            .delete(format!("{}/v1/orgs/{}", self.origin, org.slug))
-            .header(reqwest::header::COOKIE, self.cookie.expose_secret())
-            .header("X-Permesi-Expected-Organization-Id", org.id.to_string())
-            .send()
-            .await
-            .safe("Organization deletion request failed.")?;
-        check(
-            response.status() == expected,
-            "Organization deletion returned an unexpected status.",
-        )
-    }
-
     /// Fetch one real Genesis token; it stays in memory and is never a diagnostic.
     pub(crate) async fn admission_token(&self) -> Result<SecretString> {
         let url = self.admission.as_ref().map_or_else(
@@ -662,8 +646,8 @@ pub struct Page<T> {
 pub struct Resource {
     pub id: Uuid,
     pub name: String,
-    #[serde(default)]
-    pub slug: String,
+    /// The `aud` of its access tokens.
+    pub audience: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -674,7 +658,7 @@ pub struct Registration {
     pub client_type: String,
 }
 
-/// A newly provisioned application with its full ancestry and custom registry.
+/// A newly provisioned application with its clients and custom scopes.
 pub struct Application {
     pub resource: Resource,
     pub path: String,
@@ -684,106 +668,103 @@ pub struct Application {
     pub confidential: Registration,
 }
 
-/// Fresh case-local tenant; setup is a fixture operation, not a dependency on another test case.
+/// Fresh case-local applications; setup is a fixture operation, not a dependency on another case.
 pub struct Fixture {
-    pub org: Resource,
-    pub project: Resource,
-    pub project_path: String,
-    pub environments: Vec<(Resource, String, Vec<Application>)>,
+    pub applications: Vec<Application>,
 }
 
 impl Fixture {
-    /// Creates manifest-owned resources through the API; every case has independent grants/clients.
+    /// Creates the manifest's applications through the API; every case has independent clients and
+    /// consent. `api` must belong to a platform operator with a recent sign-in.
     pub async fn create(api: &Api, manifest: &Manifest, seed: u64, callback: &str) -> Result<Self> {
         let identity = Uuid::new_v4().simple().to_string();
-        let org: Resource = api.json(Method::POST, "/v1/orgs", Some(json!({"name":format!("{} [{identity}]",manifest.organization),"slug":format!("scenario-{seed}-{identity}")})), StatusCode::CREATED).await?;
-        let project_path = format!("/v1/orgs/{}/projects", org.slug);
-        let project: Resource = api
-            .json(
-                Method::POST,
-                &project_path,
-                Some(json!({"name":manifest.project,"slug":"scenario-project"})),
-                StatusCode::CREATED,
-            )
-            .await?;
-        let project_path = format!("{project_path}/{}", project.slug);
-        let mut environments = Vec::new();
-        for environment in &manifest.environments {
-            let resource: Resource = api.json(Method::POST, &format!("{project_path}/envs"), Some(json!({"name":environment.name,"slug":environment.slug,"tier":environment.tier})), StatusCode::CREATED).await?;
-            let path = format!("{project_path}/envs/{}", resource.slug);
-            let mut applications = Vec::new();
-            for application in &environment.applications {
-                let app: Resource = api
+        let mut applications = Vec::new();
+        for application in &manifest.applications {
+            let created: Created = api
+                .json(
+                    Method::POST,
+                    "/v1/applications",
+                    Some(json!({
+                        "name": format!("{} [{seed}-{identity}]", application.name),
+                        "access": "everyone",
+                        "client": {
+                            "client_type": "public",
+                            "redirect_uris": [callback, format!("{callback}/alternate")],
+                            "scopes": ["openid", "profile"],
+                        },
+                    })),
+                    StatusCode::CREATED,
+                )
+                .await?;
+            check(
+                created.credential.is_none(),
+                "A public client was given a secret.",
+            )?;
+            let app = created.application;
+            let public = created.client;
+            let path = format!("/v1/applications/{}", app.id);
+            let mut scopes = Vec::new();
+            for scope in &application.scopes {
+                let _: Value = api
                     .json(
                         Method::POST,
-                        &format!("{path}/apps"),
-                        Some(json!({"name":application.name})),
+                        &format!("{path}/scopes"),
+                        Some(json!({"name":scope.name,"description":scope.description})),
                         StatusCode::CREATED,
                     )
                     .await?;
-                let path = format!("{path}/apps/{}", app.id);
-                let mut scopes = Vec::new();
-                for scope in &application.scopes {
-                    let _: Value = api
-                        .json(
-                            Method::POST,
-                            &format!("{path}/oauth/scopes"),
-                            Some(json!({"name":scope.name,"description":scope.description})),
-                            StatusCode::CREATED,
-                        )
-                        .await?;
-                    scopes.push(scope.name.clone());
-                }
-                let first = scopes
-                    .first()
-                    .ok_or_else(|| Failure::harness("Fixture omitted required scopes."))?;
-                let public = create_client(
-                    api,
-                    &path,
-                    "public",
-                    callback,
-                    &["openid".to_owned(), "profile".to_owned(), first.clone()],
-                )
-                .await?;
-                // Confidential callbacks require HTTPS, so they use the gateway-owned callback path.
-                let confidential = create_client(
-                    api,
-                    &path,
-                    "confidential",
-                    &format!("{}/client-callback", api.origin),
-                    &scopes,
-                )
-                .await?;
-                applications.push(Application {
-                    resource: app,
-                    path,
-                    scopes,
-                    descriptions: application
-                        .scopes
-                        .iter()
-                        .map(|scope| scope.description.clone())
-                        .collect(),
-                    public,
-                    confidential,
-                });
+                scopes.push(scope.name.clone());
             }
-            environments.push((resource, path, applications));
+            let first = scopes
+                .first()
+                .ok_or_else(|| Failure::harness("Fixture omitted required scopes."))?;
+            let _: Value = api
+                .json(
+                    Method::PUT,
+                    &format!("{path}/clients/{}/scopes", public.client_id),
+                    Some(json!({"scopes":["openid","profile",first]})),
+                    StatusCode::OK,
+                )
+                .await?;
+            // Confidential callbacks require HTTPS, so they use the gateway-owned callback path.
+            let confidential = create_client(
+                api,
+                &path,
+                "confidential",
+                &format!("{}/client-callback", api.origin),
+                &scopes,
+            )
+            .await?;
+            applications.push(Application {
+                resource: app,
+                path,
+                scopes,
+                descriptions: application
+                    .scopes
+                    .iter()
+                    .map(|scope| scope.description.clone())
+                    .collect(),
+                public,
+                confidential,
+            });
         }
-        Ok(Self {
-            org,
-            project,
-            project_path,
-            environments,
-        })
+        Ok(Self { applications })
     }
 
     /// Returns the first application for cases that exercise one registration; all others stay isolated.
     pub fn app(&self) -> Result<&Application> {
-        self.environments
+        self.applications
             .first()
-            .and_then(|(_, _, apps)| apps.first())
             .ok_or_else(|| Failure::harness("Fixture omitted application."))
     }
+}
+
+/// An application together with its first client. Only a confidential client gets a credential.
+#[derive(Deserialize)]
+struct Created {
+    application: Resource,
+    client: Registration,
+    credential: Option<Value>,
 }
 
 /// Creates and configures a client through separate existing management endpoints.
@@ -797,7 +778,7 @@ pub async fn create_client(
     let client: Registration = api
         .json(
             Method::POST,
-            &format!("{path}/oauth/clients"),
+            &format!("{path}/clients"),
             Some(json!({"name":format!("Scenario {kind} [{}]", Uuid::new_v4().simple()),"client_type":kind})),
             StatusCode::CREATED,
         )
@@ -810,7 +791,7 @@ pub async fn create_client(
     let _: Value = api
         .json(
             Method::PUT,
-            &format!("{path}/oauth/clients/{}/redirect-uris", client.client_id),
+            &format!("{path}/clients/{}/redirect-uris", client.client_id),
             Some(json!({"redirect_uris":redirects})),
             StatusCode::OK,
         )
@@ -818,7 +799,7 @@ pub async fn create_client(
     let _: Value = api
         .json(
             Method::PUT,
-            &format!("{path}/oauth/clients/{}/scopes", client.client_id),
+            &format!("{path}/clients/{}/scopes", client.client_id),
             Some(json!({"scopes":scopes})),
             StatusCode::OK,
         )
@@ -826,7 +807,7 @@ pub async fn create_client(
     let persisted: Vec<String> = api
         .json(
             Method::GET,
-            &format!("{path}/oauth/clients/{}/redirect-uris", client.client_id),
+            &format!("{path}/clients/{}/redirect-uris", client.client_id),
             None,
             StatusCode::OK,
         )

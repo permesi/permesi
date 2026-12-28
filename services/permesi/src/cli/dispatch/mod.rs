@@ -120,7 +120,7 @@ fn mfa_required(matches: &clap::ArgMatches) -> Result<bool> {
         .context("missing MFA requirement policy")
 }
 
-/// Revalidates tenant budgets, slug attempts and deadline ordering after clap parsing.
+/// Revalidates the budgets and deadline ordering of application changes after clap parsing.
 fn tenant_mutation_policy(
     matches: &clap::ArgMatches,
 ) -> Result<crate::api::tenant::MutationPolicy> {
@@ -131,9 +131,6 @@ fn tenant_mutation_policy(
         *matches
             .get_one::<u64>("tenant-mutation-timeout-ms")
             .context("missing tenant mutation timeout")?,
-        *matches
-            .get_one::<u16>("tenant-slug-attempts")
-            .context("missing tenant slug attempts")?,
     )
 }
 
@@ -1222,7 +1219,6 @@ mod tests {
             [
                 ("PERMESI_TENANT_LOCK_TIMEOUT_MS", None::<&str>),
                 ("PERMESI_TENANT_MUTATION_TIMEOUT_MS", None::<&str>),
-                ("PERMESI_TENANT_SLUG_ATTEMPTS", None::<&str>),
             ],
             || {
                 let base = [
@@ -1275,18 +1271,6 @@ mod tests {
                         "999",
                     ]))?;
                 assert!(handler(&matches).is_err());
-                for attempts in ["0", "129"] {
-                    let args = base.into_iter().chain(["--tenant-slug-attempts", attempts]);
-                    assert!(smtp_fixture_command().try_get_matches_from(args).is_err());
-                    let matches = smtp_fixture_command()
-                        .mut_arg("tenant-slug-attempts", |arg| {
-                            arg.value_parser(clap::value_parser!(u16))
-                        })
-                        .try_get_matches_from(
-                            base.into_iter().chain(["--tenant-slug-attempts", attempts]),
-                        )?;
-                    assert!(handler(&matches).is_err());
-                }
                 let matches = smtp_fixture_command().try_get_matches_from(base)?;
                 assert!(handler(&matches).is_ok());
                 Ok(())
@@ -1385,8 +1369,6 @@ mod tests {
             .try_get_matches_from(base.into_iter().chain([
                 "--oidc-issuer",
                 "https://auth.example.com",
-                "--oauth-audience",
-                "https://api.example.com",
                 "--frontend-base-url",
                 "https://example.com",
             ]))?;
@@ -1450,8 +1432,6 @@ mod tests {
                 .try_get_matches_from(base.into_iter().chain([
                     "--oidc-issuer",
                     "https://auth.example.com",
-                    "--oauth-audience",
-                    "https://api.example.com",
                     "--frontend-base-url",
                     "https://example.com",
                     "--public-base-url",

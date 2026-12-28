@@ -83,12 +83,12 @@ pub fn AdminPage() -> impl IntoView {
                         </div>
                     </div>
                 </A>
-                <A href={paths::ADMIN_ORGS} {..} class="cursor-pointer min-w-0 p-6 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 hover:border-gray-400 dark:hover:border-gray-500 focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors">
+                <A href={paths::APPLICATIONS} {..} class="cursor-pointer min-w-0 p-6 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 hover:border-gray-400 dark:hover:border-gray-500 focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors">
                     <div class="flex items-start gap-3">
-                        <Icon name=IconName::Organizations size=icon_size::CONTROL class="mt-1 shrink-0 text-gray-400 dark:text-gray-500" />
+                        <Icon name=IconName::AppWindow size=icon_size::CONTROL class="mt-1 shrink-0 text-gray-400 dark:text-gray-500" />
                         <div class="min-w-0">
-                            <h2 class="break-words text-lg font-medium text-gray-900 dark:text-white">"Organizations"</h2>
-                            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">"Inspect all active tenants and their resources."</p>
+                            <h2 class="break-words text-lg font-medium text-gray-900 dark:text-white">"Applications"</h2>
+                            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">"Manage the websites and apps people sign in to."</p>
                         </div>
                     </div>
                 </A>

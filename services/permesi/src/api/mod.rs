@@ -79,9 +79,8 @@ pub(crate) fn with_response_policy<S>(router: Router<S>) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    api_error::with_error_envelope(router).layer(axum::middleware::map_response(
-        handlers::orgs::admin::prevent_cache,
-    ))
+    api_error::with_error_envelope(router)
+        .layer(axum::middleware::map_response(handlers::prevent_cache))
 }
 
 /// Configuration for OpenBao KV-v2 configuration secrets.
@@ -116,19 +115,22 @@ pub struct AppConfig {
     pub database: PoolConfig,
     /// Request, header-read and shutdown-drain deadlines.
     pub http: service_utils::http_limits::HttpLimits,
-    /// Opt-in OAuth issuer, resource audience, and bounded transaction lifetimes.
+    /// Opt-in OAuth issuer and bounded transaction lifetimes.
     pub oauth: crate::oauth::config::OAuthConfig,
-    /// Bounded hierarchy mutation policy, independent of OAuth protocol configuration.
+    /// Deadlines of application changes, independent of OAuth protocol configuration.
     pub tenant_mutations: tenant::MutationPolicy,
     /// Public identity profiles and universal avatar configuration.
     pub public_identity: Arc<crate::public_identity::PublicIdentityConfig>,
 }
 
-/// Require a usable OIDC signing key before serving a configured issuer.
+/// Require a usable OIDC signing key before serving a configured issuer, and the issuer the
+/// applications in this database were created for.
 async fn init_oauth(
     config: &crate::oauth::config::OAuthConfig,
     globals: &GlobalArgs,
+    pool: &sqlx::PgPool,
 ) -> Result<Arc<crate::oauth::oidc::OAuthState>> {
+    crate::oauth::application::verify_issuer(pool, config.issuer.as_deref()).await?;
     let oauth_state = Arc::new(crate::oauth::oidc::OAuthState::new(config.clone(), globals));
     if oauth_state.config.issuer.is_some() {
         oauth_state
@@ -197,7 +199,7 @@ pub async fn new(
     let passkey_service =
         init_passkey_service(&config.auth, pool.clone(), &secrets.opaque_server_seed)?;
 
-    let oauth_state = init_oauth(&config.oauth, globals).await?;
+    let oauth_state = init_oauth(&config.oauth, globals, &pool).await?;
     let observation =
         service_utils::health::Observation::monitor(pool.clone(), shutdown_tx.clone(), || async {
             true
@@ -372,13 +374,13 @@ fn initialize_mfa(required: bool, pepper: Vec<u8>) -> Result<auth::mfa::MfaConfi
 
 /// The revision `db/sql/02_permesi.sql` records. Raise both with the first schema change after
 /// a release.
-const SCHEMA_REVISION: i32 = 2;
+const SCHEMA_REVISION: i32 = 3;
 
 /// Refuses a database that lacks what this version writes to. Otherwise the service would
-/// report ready and then fail every tenant change, user deletion and avatar upload.
+/// report ready and then fail every application change, user deletion and avatar upload.
 async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
     let current: bool = sqlx::query_scalar(
-        "SELECT COALESCE(has_table_privilege(to_regclass('public.tenant_audit_log'),'INSERT'),false)
+        "SELECT COALESCE(has_table_privilege(to_regclass('public.application_audit_log'),'INSERT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.user_deletion_audit_log'),'INSERT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.user_profile_audit_log'),'INSERT'),false)
             AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.auth_rate_limits')
@@ -486,7 +488,6 @@ fn build_router(state: &AppState, http: service_utils::http_limits::HttpLimits) 
             CONTENT_TYPE,
             AUTHORIZATION,
             HeaderName::from_static("x-permesi-zero-token"),
-            HeaderName::from_static("x-permesi-expected-organization-id"),
         ])
         .allow_methods([
             Method::GET,
@@ -639,7 +640,7 @@ async fn limit_public_work(
             "/v1/admin",
             "/v1/auth/admin",
             "/v1/me",
-            "/v1/orgs",
+            "/v1/applications",
             "/v1/users",
         ]
         .iter()
@@ -884,7 +885,12 @@ mod tests {
         for path in ["/token", "/revoke", "/userinfo", "/authorize/consent"] {
             assert!(super::is_protocol_route(path), "{path}");
         }
-        for path in ["/v1/orgs", "/v1/me", "/v1/auth/opaque/login/start", ""] {
+        for path in [
+            "/v1/applications",
+            "/v1/me",
+            "/v1/auth/opaque/login/start",
+            "",
+        ] {
             assert!(!super::is_protocol_route(path), "{path}");
         }
     }
@@ -1266,7 +1272,7 @@ mod tests {
     #[tokio::test]
     async fn served_router_forbids_caching_and_scripts_on_authorize() -> Result<()> {
         use tower::ServiceExt;
-        for (path, readable) in [("/v1/orgs", true), ("/authorize", false)] {
+        for (path, readable) in [("/v1/applications", true), ("/authorize", false)] {
             let response = served_app()?
                 .oneshot(
                     axum::http::Request::get(path)
@@ -1361,7 +1367,7 @@ mod tests {
         for (method, uri, expected) in [
             ("POST", "/v1/auth/opaque/signup/start", 429),
             ("GET", "/v1/auth/session", 204),
-            ("GET", "/v1/orgs", 401),
+            ("GET", "/v1/applications", 401),
             ("GET", "/live", 200),
         ] {
             let response = app
@@ -1378,7 +1384,11 @@ mod tests {
         let _management_busy = management
             .enter()
             .ok_or_else(|| anyhow::anyhow!("missing management fixture permit"))?;
-        for (uri, expected) in [("/v1/orgs", 429), ("/v1/auth/session", 204), ("/live", 200)] {
+        for (uri, expected) in [
+            ("/v1/applications", 429),
+            ("/v1/auth/session", 204),
+            ("/live", 200),
+        ] {
             let response = app
                 .clone()
                 .oneshot(Request::get(uri).body(Body::empty())?)
@@ -1407,52 +1417,6 @@ mod tests {
         Ok(())
     }
 
-    /// Confirmation UUID preflights retain the configured credentialed-origin boundary.
-    #[tokio::test]
-    async fn served_router_allows_organization_uuid_header_only_for_trusted_origins() -> Result<()>
-    {
-        use tower::ServiceExt;
-        for origin in ["https://permesi.dev", "https://untrusted.example"] {
-            let response = served_app()?
-                .oneshot(
-                    axum::http::Request::builder()
-                        .method("OPTIONS")
-                        .uri("/v1/orgs/tenant")
-                        .header("origin", origin)
-                        .header("access-control-request-method", "DELETE")
-                        .header(
-                            "access-control-request-headers",
-                            "x-permesi-expected-organization-id",
-                        )
-                        .body(axum::body::Body::empty())?,
-                )
-                .await?;
-            if origin == "https://permesi.dev" {
-                assert_eq!(
-                    response
-                        .headers()
-                        .get("access-control-allow-origin")
-                        .and_then(|h| h.to_str().ok()),
-                    Some(origin)
-                );
-                assert!(
-                    response
-                        .headers()
-                        .get("access-control-allow-headers")
-                        .and_then(|h| h.to_str().ok())
-                        .is_some_and(|h| h.contains("x-permesi-expected-organization-id"))
-                );
-            } else {
-                assert!(
-                    !response
-                        .headers()
-                        .contains_key("access-control-allow-origin")
-                );
-            }
-        }
-        Ok(())
-    }
-
     /// Real browser preflights must permit the existing OAuth replacement APIs
     /// only for configured origins, preserving credentialed-session boundaries.
     #[tokio::test]
@@ -1463,7 +1427,7 @@ mod tests {
                 .oneshot(
                     axum::http::Request::builder()
                         .method("OPTIONS")
-                        .uri("/v1/orgs/org/projects/project/envs/env/apps/11111111-1111-4111-8111-111111111111/oauth/clients/22222222-2222-4222-8222-222222222222/redirect-uris")
+                        .uri("/v1/applications/11111111-1111-4111-8111-111111111111/clients/22222222-2222-4222-8222-222222222222/redirect-uris")
                         .header("origin", origin)
                         .header("access-control-request-method", "PUT")
                         .header("access-control-request-headers", "content-type")

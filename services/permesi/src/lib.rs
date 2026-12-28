@@ -1,21 +1,14 @@
 //! # Permesi (Core IAM & OIDC Authority)
 //!
 //! `permesi` is the core identity and access management authority. It handles
-//! `OPAQUE`-based authentication, user session management, and organization-scoped
-//! authorization.
+//! `OPAQUE`-based authentication, user session management, and sign-in for applications.
 //!
-//! ## Tenant Model (Organizations, Projects, Environments)
+//! ## Applications
 //!
-//! Organizations are the primary tenant boundary. Each organization owns projects,
-//! which in turn own environments.
-//!
-//! - **Slug Normalization:** All identifiers (orgs, projects, envs) are normalized to
-//!   lowercase, URL-safe strings (`[a-z0-9-]`).
-//! - **Environment Tiers:** Independent sibling environments belong directly to a project.
-//!   Tiers classify resources, with zero or one active `production` environment and
-//!   any number of `non_production` environments, created in any order.
-//! - **Soft Deletes:** Deleting resources does not reserve their names or slugs; new
-//!   resources can reuse the identifiers of deleted ones.
+//! One instance serves one group of people. Its applications belong to the instance and are
+//! managed by platform operators only. Each application has its own clients, optional scopes, its
+//! own access-token audience, and a rule who may sign in: everyone, or only assigned people.
+//! People have one account, and so one user ID, for all applications of an instance.
 //!
 //! ## Authentication (`OPAQUE`)
 //!
@@ -25,11 +18,11 @@
 //! All sensitive authentication `POST` requests require a **Genesis Zero Token** for
 //! additional rate-limiting and abuse protection, verified offline via a `PASERK` keyset.
 //!
-//! ## Authorization & Membership
+//! ## Authorization
 //!
-//! Access is controlled by organization membership and roles (`owner`, `admin`, `member`, `readonly`).
-//! Unauthorized access attempts return `404 Not Found` rather than `403 Forbidden` to
-//! prevent resource enumeration by unauthenticated or unauthorized users.
+//! Managing applications requires an enabled platform operator with a full session, checked again
+//! inside every write. Whether a person may use an application is decided from the database at
+//! consent, code redemption, refresh and `UserInfo`, never from what a client sends.
 
 pub mod api;
 pub mod cli;

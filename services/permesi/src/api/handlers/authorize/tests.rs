@@ -31,6 +31,7 @@ use crate::{
 };
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+mod access;
 mod discovery;
 mod grants;
 mod lifecycle;
@@ -101,9 +102,8 @@ struct Fixture {
     client: Uuid,
     client_internal: Uuid,
     application: Uuid,
-    organization: Uuid,
-    project: Uuid,
-    environment: Uuid,
+    /// `aud` of every access token for this application.
+    audience: String,
 }
 
 struct Reply {
@@ -132,20 +132,13 @@ impl Fixture {
             .connect(&postgres.admin_dsn())
             .await?;
         let user: Uuid = sqlx::query_scalar("INSERT INTO users (email,opaque_registration_record,status) VALUES ('owner@authorization.test',$1,'active') RETURNING id").bind(vec![0u8;16]).fetch_one(&pool).await?;
-        let organization: Uuid = sqlx::query_scalar("INSERT INTO organizations (slug,name,created_by) VALUES ('authorize-org','Authorization tenant',$1) RETURNING id").bind(user).fetch_one(&pool).await?;
-        sqlx::query("INSERT INTO org_memberships (org_id,user_id,status) VALUES ($1,$2,'active')")
-            .bind(organization)
-            .bind(user)
-            .execute(&pool)
-            .await?;
-        let project = sqlx::query_scalar(
-            "INSERT INTO projects (org_id,slug,name) VALUES ($1,'project','Project') RETURNING id",
+        let (application, audience): (Uuid, String) = sqlx::query_as(
+            "INSERT INTO applications (name,access,issuer,created_by)
+             VALUES ('Jobs application','everyone','https://issuer.test',$1) RETURNING id,audience",
         )
-        .bind(organization)
+        .bind(user)
         .fetch_one(&pool)
         .await?;
-        let environment = sqlx::query_scalar("INSERT INTO environments (project_id,slug,name) VALUES ($1,'test','Test') RETURNING id").bind(project).fetch_one(&pool).await?;
-        let application = sqlx::query_scalar("INSERT INTO applications (environment_id,name) VALUES ($1,'Jobs application') RETURNING id").bind(environment).fetch_one(&pool).await?;
         let client = Uuid::new_v4();
         let client_internal: Uuid = sqlx::query_scalar("INSERT INTO oauth_clients (application_id,client_id,name,client_type) VALUES ($1,$2,'Web client','public') RETURNING id").bind(application).bind(client).fetch_one(&pool).await?;
         sqlx::query(
@@ -168,7 +161,6 @@ impl Fixture {
         let mut state = AppState::for_tests(pool.clone())?;
         let mut oauth = (*state.oauth).clone();
         oauth.config.issuer = Some("https://issuer.test".into());
-        oauth.config.audience = Some("jobs-api".into());
         state.oauth = Arc::new(oauth);
         let router = crate::api::router()
             .split_for_parts()
@@ -185,9 +177,7 @@ impl Fixture {
             client,
             client_internal,
             application,
-            organization,
-            project,
-            environment,
+            audience,
         })
     }
 
@@ -322,7 +312,6 @@ impl Fixture {
         client: Uuid,
         redirect: &str,
         verifier: &str,
-        org: Uuid,
     ) -> Result<Option<RedeemedCode>> {
         let mut tx = pool.begin().await?;
         if let Ok(code) = redeem_authorization_code(
@@ -333,7 +322,6 @@ impl Fixture {
                 client_id: client,
                 redirect_uri: redirect,
                 code_verifier: verifier,
-                organization_id: org,
             },
         )
         .await
@@ -433,28 +421,11 @@ async fn authorize_rejects_unknown_disabled_deleted_clients_and_inactive_ancesto
         .bind(f.client_internal)
         .execute(&f.pool)
         .await?;
-    for (update, restore, id) in [
-        (
-            "UPDATE applications SET deleted_at=clock_timestamp() WHERE id=$1",
-            "UPDATE applications SET deleted_at=NULL WHERE id=$1",
-            f.application,
-        ),
-        (
-            "UPDATE environments SET deleted_at=clock_timestamp() WHERE id=$1",
-            "UPDATE environments SET deleted_at=NULL WHERE id=$1",
-            f.environment,
-        ),
-        (
-            "UPDATE projects SET deleted_at=clock_timestamp() WHERE id=$1",
-            "UPDATE projects SET deleted_at=NULL WHERE id=$1",
-            f.project,
-        ),
-        (
-            "UPDATE organizations SET deleted_at=clock_timestamp() WHERE id=$1",
-            "UPDATE organizations SET deleted_at=NULL WHERE id=$1",
-            f.organization,
-        ),
-    ] {
+    for (update, restore, id) in [(
+        "UPDATE applications SET disabled_at=clock_timestamp() WHERE id=$1",
+        "UPDATE applications SET disabled_at=NULL WHERE id=$1",
+        f.application,
+    )] {
         sqlx::query(update).bind(id).execute(&f.pool).await?;
         direct_rejection(&f.start(&[]).await?);
         sqlx::query(restore).bind(id).execute(&f.pool).await?;
@@ -577,7 +548,7 @@ async fn authorize_scope_pkce_and_oidc_policy_fail_closed() -> Result<()> {
     let done = f.decide(&page, "allow", "").await?;
     let code = parameter(done.location.as_deref().context("redirect")?, "code")?;
     let redeemed = f
-        .redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER, f.organization)
+        .redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER)
         .await?
         .context("redemption")?;
     assert_eq!(redeemed.nonce.as_deref(), Some("exact-nonce"));
@@ -597,8 +568,7 @@ async fn authorize_scope_pkce_and_oidc_policy_fail_closed() -> Result<()> {
 }
 
 #[tokio::test]
-async fn authorize_tenant_membership_and_internal_permissions_never_expand_delegation() -> Result<()>
-{
+async fn authorize_internal_permissions_never_expand_delegation() -> Result<()> {
     let f = Fixture::new().await?;
     sqlx::query("INSERT INTO platform_operators (user_id) VALUES ($1)")
         .bind(f.user)
@@ -608,37 +578,11 @@ async fn authorize_tenant_membership_and_internal_permissions_never_expand_deleg
         .bind(f.user)
         .execute(&f.pool)
         .await?;
-    let foreign: Uuid=sqlx::query_scalar("INSERT INTO organizations (slug,name,created_by) VALUES ('another-org','Another',$1) RETURNING id").bind(f.user).fetch_one(&f.pool).await?;
-    sqlx::query("INSERT INTO org_memberships (org_id,user_id,status) VALUES ($1,$2,'active')")
-        .bind(foreign)
-        .bind(f.user)
-        .execute(&f.pool)
-        .await?;
-    protocol_error(
-        &f.start(&[("organization_id", Some(foreign.to_string()))])
-            .await?,
-        "access_denied",
-    )?;
-    for membership in ["suspended", "invited"] {
-        sqlx::query("UPDATE org_memberships SET status=$1::org_membership_status WHERE org_id=$2 AND user_id=$3").bind(membership).bind(f.organization).bind(f.user).execute(&f.pool).await?;
-        protocol_error(&f.start(&[]).await?, "access_denied")?;
-    }
-    sqlx::query("UPDATE org_memberships SET status='active' WHERE org_id=$1 AND user_id=$2")
-        .bind(f.organization)
-        .bind(f.user)
-        .execute(&f.pool)
-        .await?;
     let code = f.issue().await?;
-    assert!(
-        f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER, foreign)
-            .await?
-            .is_none()
-    );
     let row = f
-        .redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER, f.organization)
+        .redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER)
         .await?
         .context("redemption")?;
-    assert_eq!(row.organization_id, f.organization);
     assert_eq!(row.application_id, f.application);
     assert_eq!(row.user_id, f.user);
     assert_eq!(
@@ -649,7 +593,7 @@ async fn authorize_tenant_membership_and_internal_permissions_never_expand_deleg
         ["jobs:read", "runs:read"]
     );
     assert_eq!(row.issuer, "https://issuer.test");
-    assert_eq!(row.audience, "jobs-api");
+    assert_eq!(row.audience, f.audience);
     Ok(())
 }
 
@@ -746,11 +690,6 @@ async fn authorize_consent_is_csrf_session_bound_single_use_and_cannot_widen_sco
     )?;
     let other_user: Uuid = sqlx::query_scalar("INSERT INTO users (email,opaque_registration_record,status) VALUES ('other@authorization.test',$1,'active') RETURNING id")
         .bind(vec![0u8; 16]).fetch_one(&f.pool).await?;
-    sqlx::query("INSERT INTO org_memberships (org_id,user_id,status) VALUES ($1,$2,'active')")
-        .bind(f.organization)
-        .bind(other_user)
-        .execute(&f.pool)
-        .await?;
     let other_token = super::super::auth::generate_session_token()?;
     sqlx::query("INSERT INTO user_sessions (user_id,session_hash,expires_at) VALUES ($1,$2,clock_timestamp()+INTERVAL '1 hour')")
         .bind(other_user).bind(hash_session_token(&other_token)).execute(&f.pool).await?;
@@ -799,14 +738,7 @@ async fn authorize_consent_is_csrf_session_bound_single_use_and_cannot_widen_sco
     assert_eq!(subset.status, StatusCode::SEE_OTHER);
     let subset = parameter(subset.location.as_deref().context("redirect")?, "code")?;
     let redeemed = f
-        .redeem(
-            &f.pool,
-            &subset,
-            f.client,
-            REDIRECT,
-            VERIFIER,
-            f.organization,
-        )
+        .redeem(&f.pool, &subset, f.client, REDIRECT, VERIFIER)
         .await?
         .context("subset redemption")?;
     assert_eq!(
@@ -914,7 +846,7 @@ async fn authorize_login_resume_preserves_integrity_across_independent_service_i
         .await?;
     let code = parameter(reply.location.as_deref().context("redirect")?, "code")?;
     let redeemed = f
-        .redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER, f.organization)
+        .redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER)
         .await?
         .context("redemption A")?;
     assert_eq!(redeemed.nonce.as_deref(), Some("login-bound-nonce"));
@@ -927,16 +859,9 @@ async fn authorize_login_resume_preserves_integrity_across_independent_service_i
         ["openid", "jobs:read"]
     );
     assert!(
-        f.redeem(
-            &second_pool,
-            &code,
-            f.client,
-            REDIRECT,
-            VERIFIER,
-            f.organization
-        )
-        .await?
-        .is_none()
+        f.redeem(&second_pool, &code, f.client, REDIRECT, VERIFIER)
+            .await?
+            .is_none()
     );
     direct_rejection(
         &f.call(
@@ -979,7 +904,7 @@ async fn authorization_codes_require_exact_client_redirect_pkce_and_current_auth
     let code = f.issue().await?;
     let other:Uuid=sqlx::query_scalar("INSERT INTO oauth_clients (application_id,name,client_type) VALUES ($1,'Other','public') RETURNING client_id").bind(f.application).fetch_one(&f.pool).await?;
     assert!(
-        f.redeem(&f.pool, &code, other, REDIRECT, VERIFIER, f.organization)
+        f.redeem(&f.pool, &code, other, REDIRECT, VERIFIER)
             .await?
             .is_none()
     );
@@ -989,24 +914,16 @@ async fn authorization_codes_require_exact_client_redirect_pkce_and_current_auth
             &code,
             f.client,
             "https://client.test/callback",
-            VERIFIER,
-            f.organization
+            VERIFIER
         )
         .await?
         .is_none()
     );
     for verifier in ["bad".into(), "x".repeat(43)] {
         assert!(
-            f.redeem(
-                &f.pool,
-                &code,
-                f.client,
-                REDIRECT,
-                &verifier,
-                f.organization
-            )
-            .await?
-            .is_none()
+            f.redeem(&f.pool, &code, f.client, REDIRECT, &verifier)
+                .await?
+                .is_none()
         );
     }
     for (update, restore, id) in [
@@ -1016,8 +933,8 @@ async fn authorization_codes_require_exact_client_redirect_pkce_and_current_auth
             f.client_internal,
         ),
         (
-            "UPDATE applications SET deleted_at=clock_timestamp() WHERE id=$1",
-            "UPDATE applications SET deleted_at=NULL WHERE id=$1",
+            "UPDATE applications SET disabled_at=clock_timestamp() WHERE id=$1",
+            "UPDATE applications SET disabled_at=NULL WHERE id=$1",
             f.application,
         ),
         (
@@ -1028,33 +945,31 @@ async fn authorization_codes_require_exact_client_redirect_pkce_and_current_auth
     ] {
         sqlx::query(update).bind(id).execute(&f.pool).await?;
         assert!(
-            f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER, f.organization)
+            f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER)
                 .await?
                 .is_none()
         );
         sqlx::query(restore).bind(id).execute(&f.pool).await?;
     }
     // Status recovery never resurrects an old code. A fresh code keeps the
-    // subsequent membership and rollback assertions independent of that rejection.
+    // subsequent access and rollback assertions independent of that rejection.
     assert!(
-        f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER, f.organization)
+        f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER)
             .await?
             .is_none()
     );
     let code = f.issue().await?;
-    sqlx::query("UPDATE org_memberships SET status='suspended' WHERE org_id=$1 AND user_id=$2")
-        .bind(f.organization)
-        .bind(f.user)
+    sqlx::query("UPDATE applications SET access='assigned' WHERE id=$1")
+        .bind(f.application)
         .execute(&f.pool)
         .await?;
     assert!(
-        f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER, f.organization)
+        f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER)
             .await?
             .is_none()
     );
-    sqlx::query("UPDATE org_memberships SET status='active' WHERE org_id=$1 AND user_id=$2")
-        .bind(f.organization)
-        .bind(f.user)
+    sqlx::query("UPDATE applications SET access='everyone' WHERE id=$1")
+        .bind(f.application)
         .execute(&f.pool)
         .await?;
     // A failed future issuance rolls consumption back with its caller-owned transaction.
@@ -1067,34 +982,26 @@ async fn authorization_codes_require_exact_client_redirect_pkce_and_current_auth
             client_id: f.client,
             redirect_uri: REDIRECT,
             code_verifier: VERIFIER,
-            organization_id: f.organization,
         },
     )
     .await?;
     tx.rollback().await?;
     assert!(
-        f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER, f.organization)
+        f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER)
             .await?
             .is_some()
     );
     assert!(
-        f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER, f.organization)
+        f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER)
             .await?
             .is_none()
     );
     let revoked = f.issue().await?;
     sqlx::query("UPDATE oauth_grants SET revoked_at=clock_timestamp() WHERE client_id=$1 AND revoked_at IS NULL").bind(f.client_internal).execute(&f.pool).await?;
     assert!(
-        f.redeem(
-            &f.pool,
-            &revoked,
-            f.client,
-            REDIRECT,
-            VERIFIER,
-            f.organization
-        )
-        .await?
-        .is_none()
+        f.redeem(&f.pool, &revoked, f.client, REDIRECT, VERIFIER)
+            .await?
+            .is_none()
     );
     Ok(())
 }
@@ -1109,8 +1016,8 @@ async fn authorization_codes_concurrent_redemption_has_one_committed_winner() ->
         .await?;
     let (a, b) = timeout(Duration::from_secs(10), async {
         tokio::join!(
-            f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER, f.organization),
-            f.redeem(&second, &code, f.client, REDIRECT, VERIFIER, f.organization)
+            f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER),
+            f.redeem(&second, &code, f.client, REDIRECT, VERIFIER)
         )
     })
     .await?;
@@ -1132,7 +1039,7 @@ async fn authorization_codes_and_pending_requests_expire_using_database_time() -
     let code = f.issue().await?;
     sleep(Duration::from_millis(1150)).await;
     assert!(
-        f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER, f.organization)
+        f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER)
             .await?
             .is_none()
     );
@@ -1163,7 +1070,7 @@ async fn authorize_pending_and_codes_fail_after_scope_removal_or_configuration_r
     sqlx::query("INSERT INTO oauth_client_scopes (client_id,application_id,scope_id) SELECT $1,application_id,id FROM oauth_scopes WHERE application_id=$2 AND name='jobs:read'").bind(f.client_internal).bind(f.application).execute(&f.pool).await?;
     protocol_error(&f.decide(&pending, "allow", "").await?, "invalid_scope")?;
     assert!(
-        f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER, f.organization)
+        f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER)
             .await?
             .is_none()
     );
@@ -1177,7 +1084,7 @@ async fn authorization_database_constraints_prevent_binding_mutation_and_replay(
     let hash = SecretValue::parse(&code)?.hash();
     for query in [
         "UPDATE oauth_authorization_codes SET scope_names=ARRAY['jobs:write'] WHERE code_hash=$1",
-        "UPDATE oauth_authorization_codes SET organization_id=uuidv4() WHERE code_hash=$1",
+        "UPDATE oauth_authorization_codes SET application_id=uuidv4() WHERE code_hash=$1",
         "UPDATE oauth_authorization_codes SET code_challenge=repeat('A',43) WHERE code_hash=$1",
     ] {
         assert!(
@@ -1200,7 +1107,7 @@ async fn authorization_database_constraints_prevent_binding_mutation_and_replay(
     ] {
         assert!(sqlx::query(query).bind(id).execute(&f.pool).await.is_err());
     }
-    f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER, f.organization)
+    f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER)
         .await?
         .context("redeem")?;
     assert!(
@@ -1407,7 +1314,7 @@ async fn authorize_production_tracing_excludes_raw_codes_verifiers_and_cookies()
     );
     let code = f.issue().with_subscriber(subscriber.clone()).await?;
     assert!(
-        f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER, f.organization)
+        f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER)
             .with_subscriber(subscriber.clone())
             .await?
             .is_some()
@@ -1466,11 +1373,6 @@ async fn browser_consent_flow(callback_bind: &str) -> Result<()> {
     let callback = format!("{callback_origin}/callback?existing=%2f");
     let other_user: Uuid = sqlx::query_scalar("INSERT INTO users (email,opaque_registration_record,status) VALUES ('browser-other@authorization.test',$1,'active') RETURNING id")
         .bind(vec![0u8; 16]).fetch_one(&f.pool).await?;
-    sqlx::query("INSERT INTO org_memberships (org_id,user_id,status) VALUES ($1,$2,'active')")
-        .bind(f.organization)
-        .bind(other_user)
-        .execute(&f.pool)
-        .await?;
     let other_session = super::super::auth::generate_session_token()?;
     sqlx::query("INSERT INTO user_sessions (user_id,session_hash,expires_at) VALUES ($1,$2,clock_timestamp()+INTERVAL '1 hour')")
         .bind(other_user).bind(hash_session_token(&other_session)).execute(&f.pool).await?;
@@ -1585,7 +1487,6 @@ async fn authorize_consent_display_cannot_inject_markup_or_navigation() -> Resul
         csrf: &csrf,
         client: hostile,
         application: hostile,
-        organization: hostile,
         account: hostile,
         callback_origin: hostile,
         scopes: &[RequestedScope {
@@ -1991,8 +1892,7 @@ async fn authorize_records_each_app_sign_in_and_refuses_one_it_cannot_record() -
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
     let rows: Vec<(String, bool)> = sqlx::query_as(
         "SELECT s.method,s.user_id=c.user_id AND s.application_id=c.application_id
-                AND s.organization_id=c.organization_id
-         FROM sign_in_activity s, (SELECT DISTINCT user_id,application_id,organization_id
+         FROM sign_in_activity s, (SELECT DISTINCT user_id,application_id
             FROM oauth_authorization_codes) c
          WHERE s.kind='app_sign_in' AND s.outcome='success'",
     )
@@ -2018,4 +1918,29 @@ async fn authorize_records_each_app_sign_in_and_refuses_one_it_cannot_record() -
     let after: i64 = sqlx::query_scalar(codes).fetch_one(&f.pool).await?;
     assert_eq!(after, before);
     Ok(())
+}
+
+impl Fixture {
+    /// Saves consent of `user` for one client of this application, given by its internal ID.
+    async fn grant(&self, user: Uuid, client: Uuid) -> Result<Uuid> {
+        Ok(sqlx::query_scalar(
+            "INSERT INTO oauth_grants (user_id,client_id,application_id,audience)
+             VALUES ($1,$2,$3,$4) RETURNING id",
+        )
+        .bind(user)
+        .bind(client)
+        .bind(self.application)
+        .bind(&self.audience)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Makes an account an enabled platform operator.
+    async fn operator(&self, user: Uuid) -> Result<()> {
+        sqlx::query("INSERT INTO platform_operators (user_id) VALUES ($1)")
+            .bind(user)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 }

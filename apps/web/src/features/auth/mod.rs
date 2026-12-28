@@ -18,4 +18,4 @@ pub(crate) mod types;
 
 pub(crate) mod webauthn;
 
-pub(crate) use guards::RequireAdmin;
+pub(crate) use guards::{RequireAdmin, RequireOperator};

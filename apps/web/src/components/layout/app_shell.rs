@@ -267,7 +267,7 @@ fn HeaderNavigation(
     }
 }
 
-/// Mobile-only primary navigation mirroring the Personal Account and Developer Console sidebar.
+/// Mobile-only primary navigation mirroring the sidebar.
 #[component]
 fn MobileMenuLinks(set_menu_open: WriteSignal<bool>) -> impl IntoView {
     let auth = use_auth();
@@ -280,16 +280,13 @@ fn MobileMenuLinks(set_menu_open: WriteSignal<bool>) -> impl IntoView {
             <MobilePersonalLink section=PersonalSection::Security href=paths::ACCOUNT_SECURITY icon=IconName::Security label="Security" set_menu_open=set_menu_open />
             <MobilePersonalLink section=PersonalSection::ConnectedApps href=paths::ACCOUNT_APPS icon=IconName::ConnectedApps label="Connected apps" set_menu_open=set_menu_open />
             <MobilePersonalLink section=PersonalSection::DataPrivacy href=paths::ACCOUNT_PRIVACY icon=IconName::Shield label="Data & privacy" set_menu_open=set_menu_open />
-            <div class="mt-2 border-t border-gray-200 pt-2 dark:border-gray-700">
-                <p class="px-2 pt-1 text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">"Developer"</p>
-                <MobileSectionLink href=paths::ORGS icon=IconName::Organizations label="Developer console" set_menu_open=set_menu_open />
-            </div>
             <Show when=move || auth.is_operator.get()>
                 <div class="mt-2 border-t border-gray-200 pt-2 dark:border-gray-700">
                     <p class="px-2 pt-1 text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">"Platform Admin"</p>
                     <MobileSectionLink href=paths::ADMIN icon=IconName::AdminPanel label="Admin Overview" set_menu_open=set_menu_open />
-                    <MobileSectionLink href=paths::ADMIN_ORGS icon=IconName::Organizations label="Global Organizations" set_menu_open=set_menu_open />
-                    <MobileSectionLink href=paths::USERS icon=IconName::Users label="Global Users" set_menu_open=set_menu_open />
+                    <MobileSectionLink href=paths::APPLICATIONS icon=IconName::AppWindow label="Applications" set_menu_open=set_menu_open />
+                    <MobileSectionLink href=paths::USERS icon=IconName::Users label="Users" set_menu_open=set_menu_open />
+                    <MobileSectionLink href=paths::ADMIN_ACTIVITY icon=IconName::Health label="Sign-in Activity" set_menu_open=set_menu_open />
                     <MobileSectionLink href=paths::ADMIN_NETWORK_LIMITS icon=IconName::Waiting label="Network Limits" set_menu_open=set_menu_open />
                 </div>
             </Show>
@@ -331,7 +328,7 @@ fn MobilePersonalLink(
     }
 }
 
-/// Mobile Developer Console or Platform Admin link with exact-section `aria-current="page"`.
+/// Mobile Platform Admin link with exact-section `aria-current="page"`.
 #[component]
 fn MobileSectionLink(
     href: &'static str,

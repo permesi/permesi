@@ -2,10 +2,10 @@
 //!
 //! Shared client locks precede request/grant/code locks, allowing independent users
 //! while excluding configuration writes. Grant insertion handles unique-index races;
-//! configured lock waits are bounded. Shared ancestry, membership, user,
+//! configured lock waits are bounded. Shared application, user,
 //! session, registry and allow-list locks prevent lifecycle changes during issuance.
 //! Request handles and browser cookies alone authorize nothing; full sessions and
-//! current tenant authority are independently required before consent or code issuance.
+//! current access to the application are independently required before consent or code issuance.
 
 use crate::api::handlers::auth::Client;
 use jiff_sqlx::Timestamp;
@@ -21,15 +21,15 @@ use super::{
 use crate::api::handlers::auth::activity;
 use crate::oauth::{client::ClientType, config::OAuthConfig, redirect_uri::RedirectUri};
 
-/// Exact active ancestry resolved from PostgreSQL, never a browser-selected resource.
+/// Active client and application resolved from PostgreSQL, never a browser-selected resource.
 pub(crate) struct ClientContext {
     pub id: Uuid,
     pub application_id: Uuid,
-    pub organization_id: Uuid,
+    /// Audience of every access token for this application.
+    pub audience: String,
     pub client_type: ClientType,
     pub client_name: String,
     pub application_name: String,
-    pub organization_name: String,
 }
 
 /// Existing full session identity and its hash; the transaction rechecks active state.
@@ -58,7 +58,6 @@ pub(crate) enum Outcome {
         csrf: SecretValue,
         client: String,
         application: String,
-        organization: String,
         account: String,
         callback_origin: String,
         scopes: Vec<RequestedScope>,
@@ -86,7 +85,7 @@ pub(super) struct RequestRecord {
     pub public_id: Uuid,
     pub client_id: Uuid,
     pub application_id: Uuid,
-    pub organization_id: Uuid,
+    pub audience: String,
     pub redirect: String,
     pub scope_ids: Vec<Uuid>,
     pub scope_names: Vec<String>,
@@ -108,7 +107,7 @@ impl RequestRecord {
             public_id: row.try_get("public_id")?,
             client_id: row.try_get("client_id")?,
             application_id: row.try_get("application_id")?,
-            organization_id: row.try_get("organization_id")?,
+            audience: row.try_get("audience")?,
             redirect: row.try_get("redirect_uri")?,
             scope_ids: row.try_get("scope_ids")?,
             scope_names: row.try_get("scope_names")?,
@@ -140,7 +139,7 @@ impl AuthorizationService<'_> {
         Ok(id)
     }
 
-    /// Persists only validated redirect/scope/PKCE/tenant inputs with configured TTL.
+    /// Persists only validated redirect/scope/PKCE inputs with configured TTL.
     async fn persist_request(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -149,10 +148,10 @@ impl AuthorizationService<'_> {
     ) -> Result<Uuid, Error> {
         let ids: Vec<_> = request.scopes.iter().map(|s| s.id).collect();
         let names: Vec<_> = request.scopes.iter().map(|s| s.name.as_str()).collect();
-        Ok(sqlx::query_scalar("INSERT INTO oauth_authorization_requests (client_id,application_id,organization_id,redirect_uri,scope_ids,scope_names,code_challenge,state,nonce,prompt,issuer,audience,browser_hash,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,statement_timestamp()+($14::bigint * INTERVAL '1 second')) RETURNING id")
-            .bind(request.context.id).bind(request.context.application_id).bind(request.context.organization_id).bind(request.redirect.as_str())
+        Ok(sqlx::query_scalar("INSERT INTO oauth_authorization_requests (client_id,application_id,redirect_uri,scope_ids,scope_names,code_challenge,state,nonce,prompt,issuer,audience,browser_hash,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,statement_timestamp()+($13::bigint * INTERVAL '1 second')) RETURNING id")
+            .bind(request.context.id).bind(request.context.application_id).bind(request.redirect.as_str())
             .bind(ids).bind(names).bind(request.challenge.as_str()).bind(&request.state).bind(&request.nonce).bind(&request.prompt)
-            .bind(&self.config.issuer).bind(&self.config.audience).bind(browser.hash()).bind(self.config.request_ttl)
+            .bind(&self.config.issuer).bind(&request.context.audience).bind(browser.hash()).bind(self.config.request_ttl)
             .fetch_one(&mut **tx).await?)
     }
 
@@ -174,7 +173,7 @@ impl AuthorizationService<'_> {
             .map_err(|_| Error::protocol(ProtocolError::InvalidRequest))?;
         if request.client_id != context.id
             || request.application_id != context.application_id
-            || request.organization_id != context.organization_id
+            || request.audience != context.audience
             || !registered_redirect(&mut tx, &context, redirect.as_str()).await?
         {
             return Err(Error::protocol(ProtocolError::InvalidRequest));
@@ -196,22 +195,21 @@ impl AuthorizationService<'_> {
         lock: bool,
     ) -> Result<RequestRecord, Error> {
         let query = if lock {
-            "SELECT r.*, c.client_id AS public_id FROM oauth_authorization_requests r JOIN oauth_clients c ON c.id=r.client_id WHERE r.id=$1 AND r.browser_hash=$2 AND r.completed_at IS NULL AND r.expires_at>clock_timestamp() AND r.issuer=$3 AND r.audience=$4 FOR UPDATE OF r"
+            "SELECT r.*, c.client_id AS public_id FROM oauth_authorization_requests r JOIN oauth_clients c ON c.id=r.client_id WHERE r.id=$1 AND r.browser_hash=$2 AND r.completed_at IS NULL AND r.expires_at>clock_timestamp() AND r.issuer=$3 FOR UPDATE OF r"
         } else {
-            "SELECT r.*, c.client_id AS public_id FROM oauth_authorization_requests r JOIN oauth_clients c ON c.id=r.client_id WHERE r.id=$1 AND r.browser_hash=$2 AND r.completed_at IS NULL AND r.expires_at>clock_timestamp() AND r.issuer=$3 AND r.audience=$4"
+            "SELECT r.*, c.client_id AS public_id FROM oauth_authorization_requests r JOIN oauth_clients c ON c.id=r.client_id WHERE r.id=$1 AND r.browser_hash=$2 AND r.completed_at IS NULL AND r.expires_at>clock_timestamp() AND r.issuer=$3"
         };
         let row = sqlx::query(query)
             .bind(id)
             .bind(browser.hash())
             .bind(&self.config.issuer)
-            .bind(&self.config.audience)
             .fetch_optional(&mut **tx)
             .await?
             .ok_or_else(|| Error::protocol(ProtocolError::InvalidRequest))?;
         Ok(RequestRecord::decode(&row)?)
     }
 
-    /// Rechecks registry snapshots and active tenant/session authority before considering
+    /// Rechecks registry snapshots and session and access before considering
     /// saved consent. Existing consent only skips UI when it covers every requested ID.
     async fn advance_locked(
         &self,
@@ -243,14 +241,16 @@ impl AuthorizationService<'_> {
                 })
             };
         };
-        let (auth_time, account) =
-            lock_session_membership(tx, context.organization_id, session).await?;
+        let (auth_time, account) = lock_session(tx, session).await?;
         if request.user_id.is_some_and(|id| id != session.user_id)
             || request
                 .session_hash
                 .as_ref()
                 .is_some_and(|hash| !bool::from(hash.ct_eq(&session.hash)))
         {
+            return Err(Error::protocol(ProtocolError::AccessDenied));
+        }
+        if !access_allowed(tx, context.application_id, session.user_id).await? {
             return Err(Error::protocol(ProtocolError::AccessDenied));
         }
         bind_session(tx, request.id, session).await?;
@@ -292,7 +292,6 @@ impl AuthorizationService<'_> {
                 csrf,
                 client: context.client_name.clone(),
                 application: context.application_name.clone(),
-                organization: context.organization_name.clone(),
                 account,
                 callback_origin: url::Url::parse(redirect.as_str())
                     .map_err(|_| Error::protocol(ProtocolError::InvalidRequest))?
@@ -323,16 +322,13 @@ impl AuthorizationService<'_> {
     ) -> Result<Outcome, Error> {
         let user_id = session.user_id;
         let code = SecretValue::generate()?;
-        sqlx::query("INSERT INTO oauth_authorization_codes (code_hash,request_id,grant_id,client_id,application_id,organization_id,user_id,redirect_uri,scope_ids,scope_names,code_challenge,nonce,issuer,audience,auth_time,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,statement_timestamp()+($16::bigint * INTERVAL '1 second'))")
-            .bind(code.hash()).bind(request.id).bind(grant_id).bind(request.client_id).bind(request.application_id).bind(request.organization_id).bind(user_id).bind(&request.redirect).bind(&request.scope_ids).bind(&request.scope_names).bind(&request.challenge).bind(&request.nonce).bind(&self.config.issuer).bind(&self.config.audience).bind(auth_time).bind(self.config.code_ttl)
+        sqlx::query("INSERT INTO oauth_authorization_codes (code_hash,request_id,grant_id,client_id,application_id,user_id,redirect_uri,scope_ids,scope_names,code_challenge,nonce,issuer,audience,auth_time,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,statement_timestamp()+($15::bigint * INTERVAL '1 second'))")
+            .bind(code.hash()).bind(request.id).bind(grant_id).bind(request.client_id).bind(request.application_id).bind(user_id).bind(&request.redirect).bind(&request.scope_ids).bind(&request.scope_names).bind(&request.challenge).bind(&request.nonce).bind(&self.config.issuer).bind(&request.audience).bind(auth_time).bind(self.config.code_ttl)
             .execute(&mut **tx).await?;
         activity::app_signed_in(
             tx,
             user_id,
-            activity::Application {
-                id: request.application_id,
-                organization: request.organization_id,
-            },
+            request.application_id,
             request.id,
             auth_time,
             &session.client,
@@ -347,29 +343,67 @@ impl AuthorizationService<'_> {
     }
 }
 
-/// Locks active client and all ancestors against management/lifecycle mutations.
-/// These locks prove registration status, not membership or delegated scope authority.
+/// Locks an active application, then its active client, against management changes. Each lock is
+/// a statement of its own, so a later read of the access rule sees what it waited for.
+/// This proves registration only: neither access nor delegated scope authority.
 pub(crate) async fn lock_client(
     tx: &mut Transaction<'_, Postgres>,
     public_id: Uuid,
 ) -> Result<ClientContext, Error> {
+    let unknown = || Error::protocol(ProtocolError::InvalidRequest);
     crate::oauth::locking::client(tx, public_id, false).await?;
-    let row = sqlx::query("SELECT c.id,c.application_id,c.client_type,c.name AS client_name,a.name AS application_name,o.name AS organization_name,o.id AS organization_id FROM oauth_clients c JOIN applications a ON a.id=c.application_id JOIN environments e ON e.id=a.environment_id JOIN projects p ON p.id=e.project_id JOIN organizations o ON o.id=p.org_id WHERE c.client_id=$1 AND c.disabled_at IS NULL AND c.deleted_at IS NULL AND a.deleted_at IS NULL AND e.deleted_at IS NULL AND p.deleted_at IS NULL AND o.deleted_at IS NULL FOR SHARE OF c,a,e,p,o")
-        .bind(public_id).fetch_optional(&mut **tx).await?.ok_or_else(|| Error::protocol(ProtocolError::InvalidRequest))?;
-    let client_type = match row.try_get::<&str, _>("client_type")? {
+    // A client never moves to another application, so this needs no lock.
+    let application_id: Uuid =
+        sqlx::query_scalar("SELECT application_id FROM oauth_clients WHERE client_id=$1")
+            .bind(public_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or_else(unknown)?;
+    let (application_name, audience): (String, String) = sqlx::query_as(
+        "SELECT name,audience FROM applications
+         WHERE id=$1 AND disabled_at IS NULL AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(application_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(unknown)?;
+    let (id, client_type, client_name): (Uuid, String, String) = sqlx::query_as(
+        "SELECT id,client_type,name FROM oauth_clients WHERE client_id=$1 AND application_id=$2
+         AND disabled_at IS NULL AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(public_id)
+    .bind(application_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(unknown)?;
+    let client_type = match client_type.as_str() {
         "public" => ClientType::Public,
         "confidential" => ClientType::Confidential,
-        _ => return Err(Error::protocol(ProtocolError::InvalidRequest)),
+        _ => return Err(unknown()),
     };
     Ok(ClientContext {
-        id: row.try_get("id")?,
-        application_id: row.try_get("application_id")?,
-        organization_id: row.try_get("organization_id")?,
+        id,
+        application_id,
+        audience,
         client_type,
-        client_name: row.try_get("client_name")?,
-        application_name: row.try_get("application_name")?,
-        organization_name: row.try_get("organization_name")?,
+        client_name,
+        application_name,
     })
+}
+
+/// Whether this person may sign in to the application now. Decides access only, never scopes.
+/// The caller must hold the application (see [`lock_client`]) and the user row from earlier
+/// statements and keep both until commit; otherwise the answer can already be outdated.
+pub(crate) async fn access_allowed(
+    tx: &mut Transaction<'_, Postgres>,
+    application: Uuid,
+    user: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT application_access_allowed($1,$2)")
+        .bind(application)
+        .bind(user)
+        .fetch_one(&mut **tx)
+        .await
 }
 
 /// Authorizes a redirect only by exact bytes in this locked client's registration.
@@ -383,7 +417,7 @@ pub(super) async fn registered_redirect(
 }
 
 /// Rechecks all scope IDs/names and locks registry and client edges against removal.
-/// This verifies configured authority only; consent and membership are separate checks.
+/// This verifies configured authority only; consent and access are separate checks.
 pub(crate) async fn current_scopes(
     tx: &mut Transaction<'_, Postgres>,
     client_id: Uuid,
@@ -414,25 +448,24 @@ pub(crate) async fn current_scopes(
     Ok(result)
 }
 
-/// Authorizes only an active full session/user with active membership in the client's
-/// owning org. No platform role bypass or cross-org membership expansion is allowed.
-async fn lock_session_membership(
+/// Accepts only a live full session of an active account and holds both rows. It says who is
+/// asking; whether they may use the application is [`access_allowed`].
+async fn lock_session(
     tx: &mut Transaction<'_, Postgres>,
-    org: Uuid,
     session: &SessionBinding,
 ) -> Result<(Timestamp, String), Error> {
-    sqlx::query_as("SELECT s.auth_time,u.email::text FROM user_sessions s JOIN users u ON u.id=s.user_id JOIN org_memberships m ON m.user_id=u.id WHERE s.session_hash=$1 AND s.user_id=$2 AND m.org_id=$3 AND s.expires_at>clock_timestamp() AND u.status='active' AND m.status='active' FOR SHARE OF s,u,m")
-        .bind(&session.hash).bind(session.user_id).bind(org).fetch_optional(&mut **tx).await?.ok_or_else(|| Error::protocol(ProtocolError::AccessDenied))
+    sqlx::query_as("SELECT s.auth_time,u.email::text FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_hash=$1 AND s.user_id=$2 AND s.expires_at>clock_timestamp() AND u.status='active' FOR SHARE OF s,u")
+        .bind(&session.hash).bind(session.user_id).fetch_optional(&mut **tx).await?.ok_or_else(|| Error::protocol(ProtocolError::AccessDenied))
 }
 
-/// Locks current consent in the exact user/client/application/organization context.
+/// Locks current consent in the exact user/client/application/audience context.
 async fn active_grant(
     tx: &mut Transaction<'_, Postgres>,
     request: &RequestRecord,
     user: Uuid,
 ) -> Result<Option<Uuid>, Error> {
-    Ok(sqlx::query_scalar("SELECT id FROM oauth_grants WHERE client_id=$1 AND application_id=$2 AND organization_id=$3 AND user_id=$4 AND revoked_at IS NULL FOR UPDATE")
-        .bind(request.client_id).bind(request.application_id).bind(request.organization_id).bind(user).fetch_optional(&mut **tx).await?)
+    Ok(sqlx::query_scalar("SELECT id FROM oauth_grants WHERE client_id=$1 AND application_id=$2 AND audience=$3 AND user_id=$4 AND revoked_at IS NULL FOR UPDATE")
+        .bind(request.client_id).bind(request.application_id).bind(&request.audience).bind(user).fetch_optional(&mut **tx).await?)
 }
 
 /// Authorizes skipping consent only when the locked saved grant covers every requested
@@ -463,8 +496,8 @@ async fn save_grant(
     let grant = if let Some(id) = existing {
         id
     } else {
-        let inserted = sqlx::query_scalar("INSERT INTO oauth_grants (user_id,client_id,application_id,organization_id) VALUES ($1,$2,$3,$4) ON CONFLICT (user_id,client_id,organization_id) WHERE revoked_at IS NULL DO NOTHING RETURNING id")
-                .bind(user).bind(request.client_id).bind(request.application_id).bind(request.organization_id).fetch_optional(&mut **tx).await?;
+        let inserted = sqlx::query_scalar("INSERT INTO oauth_grants (user_id,client_id,application_id,audience) VALUES ($1,$2,$3,$4) ON CONFLICT (user_id,client_id,audience) WHERE revoked_at IS NULL DO NOTHING RETURNING id")
+                .bind(user).bind(request.client_id).bind(request.application_id).bind(&request.audience).fetch_optional(&mut **tx).await?;
         match inserted {
             Some(id) => id,
             None => active_grant(tx, request, user)

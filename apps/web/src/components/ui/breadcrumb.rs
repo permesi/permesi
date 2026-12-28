@@ -1,4 +1,4 @@
-//! Accessible in-page breadcrumb navigation shared across tenant and admin routes.
+//! Accessible in-page breadcrumb navigation shared across console routes.
 //!
 //! Renders semantic `<nav aria-label="Breadcrumb"><ol>` markup with clickable ancestor
 //! links and an explicit `aria-current="page"` terminal item. Navigation stays

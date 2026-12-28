@@ -1,5 +1,5 @@
 use super::handlers::{
-    MAX_WEBAUTHN_JSON_BYTES, activity, auth, authorize, health, me, me_webauthn, orgs,
+    MAX_WEBAUTHN_JSON_BYTES, activity, applications, auth, authorize, health, me, me_webauthn,
     public_profile, token, userinfo, users,
 };
 use super::state::AppState;
@@ -120,21 +120,7 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
         .routes(routes!(users::delete_user))
         .routes(routes!(users::set_user_role))
         .merge(user_lifecycle_routes())
-        .merge(tenant_routes())
-        .merge(admin_tenant_routes())
-        .routes(routes!(orgs::oauth::clients::create_client))
-        .routes(routes!(orgs::oauth::clients::list_clients))
-        .routes(routes!(orgs::oauth::clients::get_client))
-        .routes(routes!(orgs::oauth::clients::patch_client))
-        .routes(routes!(orgs::oauth::clients::delete_client))
-        .routes(routes!(orgs::oauth::clients::get_redirects))
-        .routes(routes!(orgs::oauth::clients::replace_redirects))
-        .routes(routes!(orgs::oauth::clients::get_client_scopes))
-        .routes(routes!(orgs::oauth::clients::replace_client_scopes))
-        .routes(routes!(orgs::oauth::scopes::create_scope))
-        .routes(routes!(orgs::oauth::scopes::list_scopes))
-        .routes(routes!(orgs::oauth::scopes::patch_scope))
-        .routes(routes!(orgs::oauth::scopes::delete_scope));
+        .merge(application_routes());
 
     router.get_openapi_mut().tags = Some(openapi_tags());
     register_access_token_scheme(&mut router);
@@ -158,10 +144,7 @@ fn openapi_tags() -> Vec<Tag> {
             "Optional public profiles and universal avatar endpoints",
         ),
         tagged("users", "Global user management"),
-        tagged("orgs", "Organization endpoints"),
-        tagged("projects", "Project endpoints"),
-        tagged("environments", "Environment endpoints"),
-        tagged("applications", "Application endpoints"),
+        tagged("applications", "Applications and who may sign in to them"),
         Tag::new("oauth-clients"),
         Tag::new("oauth-scopes"),
     ]
@@ -348,12 +331,12 @@ fn oauth_router() -> OpenApiRouter<AppState> {
                 .routes(routes!(userinfo::post))
                 .layer(axum::middleware::map_response(userinfo::prevent_cache)),
         )
-        .routes(routes!(orgs::oauth::credentials::list_secrets))
-        .routes(routes!(orgs::oauth::credentials::create_secret))
-        .routes(routes!(orgs::oauth::credentials::rotate_secret))
-        .routes(routes!(orgs::oauth::credentials::revoke_secret))
+        .routes(routes!(applications::credentials::list_secrets))
+        .routes(routes!(applications::credentials::create_secret))
+        .routes(routes!(applications::credentials::rotate_secret))
+        .routes(routes!(applications::credentials::revoke_secret))
         .layer(axum::middleware::map_response(
-            orgs::oauth::credentials::prevent_cache,
+            applications::credentials::prevent_cache,
         ))
         .routes(routes!(authorize::discovery))
         .routes(routes!(authorize::authorization_server_metadata))
@@ -426,50 +409,39 @@ fn parse_author(author: &str) -> (Option<&str>, Option<&str>) {
     }
 }
 
-/// Registers the three views of sign-in activity; errors are not cacheable either.
+/// Registers the two views of sign-in activity; errors are not cacheable either.
 fn activity_routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(activity::list_my_activity))
         .routes(routes!(activity::list_platform_activity))
-        .routes(routes!(orgs::activity::list_organization_activity))
         .layer(axum::middleware::map_response(me::grants::prevent_cache))
 }
 
-/// Registers tenant management and its explicit bottom-up deletion endpoints.
-/// Each handler enforces current session/tenant authority and soft-delete invariants.
-fn tenant_routes() -> OpenApiRouter<AppState> {
+/// Registers application management. Every handler requires an enabled platform operator.
+fn application_routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
-        .routes(routes!(orgs::capabilities::get_capabilities))
-        .routes(routes!(orgs::organizations::create_org))
-        .routes(routes!(orgs::organizations::list_orgs))
-        .routes(routes!(orgs::organizations::get_org))
-        .routes(routes!(orgs::organizations::patch_org))
-        .routes(routes!(orgs::projects::create_project))
-        .routes(routes!(orgs::projects::list_projects))
-        .routes(routes!(orgs::projects::get_project))
-        .routes(routes!(orgs::environments::create_environment))
-        .routes(routes!(orgs::environments::list_environments))
-        .routes(routes!(orgs::environments::get_environment))
-        .routes(routes!(orgs::applications::create_application))
-        .routes(routes!(orgs::applications::list_applications))
-        .routes(routes!(orgs::applications::get_application))
-        .routes(routes!(orgs::organizations::delete_org))
-        .routes(routes!(orgs::projects::delete_project))
-        .routes(routes!(orgs::environments::delete_environment))
-        .routes(routes!(orgs::applications::delete_application))
-}
-
-/// Registers only read operations; tenant-management routes retain their membership boundary.
-fn admin_tenant_routes() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(orgs::admin::list_organizations))
-        .routes(routes!(orgs::admin::get_organization))
-        .routes(routes!(orgs::admin::list_projects))
-        .routes(routes!(orgs::admin::get_project))
-        .routes(routes!(orgs::admin::list_environments))
-        .routes(routes!(orgs::admin::get_environment))
-        .routes(routes!(orgs::admin::list_applications))
-        .routes(routes!(orgs::admin::get_application))
+        .routes(routes!(applications::registry::create_application))
+        .routes(routes!(applications::registry::list_applications))
+        .routes(routes!(applications::registry::get_application))
+        .routes(routes!(applications::registry::patch_application))
+        .routes(routes!(applications::registry::delete_application))
+        .routes(routes!(applications::people::list_application_users))
+        .routes(routes!(applications::people::add_application_user))
+        .routes(routes!(applications::people::put_application_user))
+        .routes(routes!(applications::people::delete_application_user))
+        .routes(routes!(applications::clients::create_client))
+        .routes(routes!(applications::clients::list_clients))
+        .routes(routes!(applications::clients::get_client))
+        .routes(routes!(applications::clients::patch_client))
+        .routes(routes!(applications::clients::delete_client))
+        .routes(routes!(applications::clients::get_redirects))
+        .routes(routes!(applications::clients::replace_redirects))
+        .routes(routes!(applications::clients::get_client_scopes))
+        .routes(routes!(applications::clients::replace_client_scopes))
+        .routes(routes!(applications::scopes::create_scope))
+        .routes(routes!(applications::scopes::list_scopes))
+        .routes(routes!(applications::scopes::patch_scope))
+        .routes(routes!(applications::scopes::delete_scope))
 }
 
 #[cfg(test)]
@@ -481,27 +453,6 @@ mod tests {
         http::{Request, StatusCode},
     };
     use tower::ServiceExt;
-
-    /// Generated clients name their functions after the operation ID.
-    #[test]
-    fn operation_ids_are_unique() -> Result<()> {
-        let document = serde_json::to_value(openapi())?;
-        let mut seen = std::collections::HashSet::new();
-        for (path, item) in document
-            .get("paths")
-            .and_then(serde_json::Value::as_object)
-            .context("OpenAPI paths")?
-        {
-            for operation in item.as_object().context("path item")?.values() {
-                let id = operation
-                    .get("operationId")
-                    .and_then(serde_json::Value::as_str)
-                    .context("operation ID")?;
-                assert!(seen.insert(id.to_owned()), "{path} reuses {id}");
-            }
-        }
-        Ok(())
-    }
 
     /// The documented requirement matches the served router: without a cookie, operations
     /// that need no other valid input answer 401 exactly when the cookie is documented.
@@ -571,61 +522,22 @@ mod tests {
         Ok(())
     }
 
-    /// New inspection operations must not shadow identifiers used by existing generated clients.
+    /// Generated clients name their functions after these identifiers.
     #[test]
-    fn admin_inspection_operation_ids_do_not_shadow_tenant_operations() -> Result<()> {
+    fn operation_ids_are_unique() -> Result<()> {
         let document = serde_json::to_value(openapi())?;
         let paths = document
             .get("paths")
             .and_then(serde_json::Value::as_object)
             .context("OpenAPI paths")?;
-        let mut identifiers = std::collections::HashMap::<&str, Vec<&str>>::new();
+        let mut seen = std::collections::HashSet::new();
         for (path, item) in paths {
             for operation in item.as_object().context("path item")?.values() {
-                if let Some(id) = operation
-                    .get("operationId")
-                    .and_then(serde_json::Value::as_str)
-                {
-                    identifiers.entry(id).or_default().push(path);
+                let id = operation.get("operationId").and_then(|id| id.as_str());
+                if let Some(id) = id {
+                    assert!(seen.insert(id.to_owned()), "{path} repeats {id}");
                 }
             }
-        }
-        let inspection = paths
-            .iter()
-            .filter(|(path, _)| path.starts_with("/v1/admin/orgs"))
-            .collect::<Vec<_>>();
-        assert_eq!(inspection.len(), 8);
-        for (path, item) in inspection {
-            let id = item
-                .get("get")
-                .and_then(|operation| operation.get("operationId"))
-                .and_then(serde_json::Value::as_str)
-                .context("inspection operation ID")?;
-            assert_eq!(
-                identifiers.get(id).map(Vec::len),
-                Some(1),
-                "inspection operation {path} shadows {id}"
-            );
-        }
-        for (path, expected) in [
-            ("/v1/orgs/{org_slug}/projects", "list_projects"),
-            (
-                "/v1/orgs/{org_slug}/projects/{project_slug}/envs",
-                "list_environments",
-            ),
-            (
-                "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps",
-                "list_applications",
-            ),
-        ] {
-            assert_eq!(
-                paths
-                    .get(path)
-                    .and_then(|item| item.get("get"))
-                    .and_then(|operation| operation.get("operationId"))
-                    .and_then(serde_json::Value::as_str),
-                Some(expected)
-            );
         }
         Ok(())
     }
@@ -655,80 +567,32 @@ mod tests {
         }
     }
 
-    /// Every actual lifecycle endpoint advertises success, session, isolation and conflict outcomes.
+    /// Every application write says who may call it and that a deadline can cut it short.
     #[test]
-    fn tenant_deletion_openapi_describes_bottom_up_conflicts() -> Result<()> {
-        let document = serde_json::to_value(openapi())?;
-        for path in [
-            "/v1/orgs/{org_slug}",
-            "/v1/orgs/{org_slug}/projects/{project_slug}",
-            "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}",
-            "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}",
-        ] {
-            let deletion = document
-                .get("paths")
-                .and_then(|paths| paths.get(path))
-                .and_then(|operations| operations.get("delete"))
-                .context("Missing DELETE endpoint")?;
-            let responses = deletion.get("responses").context("Missing responses")?;
-            for status in ["204", "401", "404", "409"] {
-                assert!(responses.get(status).is_some(), "{path}: {status}");
-            }
-            assert!(
-                deletion.get("requestBody").is_none(),
-                "Deletion accepts no recursive options"
-            );
-        }
-        Ok(())
-    }
-
-    /// Every implemented hierarchy write documents the actual generic transient error envelope.
-    #[test]
-    fn tenant_mutation_openapi_describes_deadlines_and_organization_conflicts() -> Result<()> {
+    fn application_writes_document_authority_and_deadlines() -> Result<()> {
         let document = serde_json::to_value(openapi())?;
         for (path, method) in [
-            ("/v1/orgs", "post"),
-            ("/v1/orgs/{org_slug}", "patch"),
-            ("/v1/orgs/{org_slug}", "delete"),
-            ("/v1/orgs/{org_slug}/projects", "post"),
-            ("/v1/orgs/{org_slug}/projects/{project_slug}", "delete"),
-            ("/v1/orgs/{org_slug}/projects/{project_slug}/envs", "post"),
-            (
-                "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}",
-                "delete",
-            ),
-            (
-                "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps",
-                "post",
-            ),
-            (
-                "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}",
-                "delete",
-            ),
+            ("/v1/applications", "post"),
+            ("/v1/applications/{app_id}", "patch"),
+            ("/v1/applications/{app_id}", "delete"),
+            ("/v1/applications/{app_id}/users", "post"),
+            ("/v1/applications/{app_id}/users/{user_id}", "put"),
+            ("/v1/applications/{app_id}/users/{user_id}", "delete"),
         ] {
             let responses = document
                 .get("paths")
                 .and_then(|paths| paths.get(path))
                 .and_then(|operations| operations.get(method))
                 .and_then(|operation| operation.get("responses"))
-                .context("Missing hierarchy mutation responses")?;
-            let transient = responses.get("503").context("Missing transient response")?;
-            assert_eq!(
-                transient
-                    .pointer("/content/application~1json/schema/$ref")
-                    .and_then(serde_json::Value::as_str),
-                Some("#/components/schemas/ErrorEnvelope"),
-                "{method} {path}"
-            );
-            if method == "patch" || (method == "post" && path == "/v1/orgs") {
-                let conflict = responses
-                    .get("409")
-                    .context("Missing organization conflict")?;
+                .context("Missing application write")?;
+            for status in ["401", "403", "503"] {
                 assert_eq!(
-                    conflict
-                        .pointer("/content/application~1json/schema/$ref")
+                    responses
+                        .get(status)
+                        .and_then(|r| r.pointer("/content/application~1json/schema/$ref"))
                         .and_then(serde_json::Value::as_str),
-                    Some("#/components/schemas/ErrorEnvelope")
+                    Some("#/components/schemas/ErrorEnvelope"),
+                    "{method} {path} {status}"
                 );
             }
         }
@@ -777,23 +641,9 @@ mod tests {
         assert!(spec.paths.paths.contains_key("/v1/me/sessions"));
         assert!(spec.paths.paths.contains_key("/v1/me/sessions/{sid}"));
         assert!(spec.paths.paths.contains_key("/v1/me/mfa/recovery-codes"));
-        assert!(spec.paths.paths.contains_key("/v1/orgs"));
-        assert!(spec.paths.paths.contains_key("/v1/orgs/{org_slug}"));
-        assert!(
-            spec.paths
-                .paths
-                .contains_key("/v1/orgs/{org_slug}/projects")
-        );
-        assert!(
-            spec.paths
-                .paths
-                .contains_key("/v1/orgs/{org_slug}/projects/{project_slug}/envs")
-        );
-        assert!(
-            spec.paths
-                .paths
-                .contains_key("/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps")
-        );
+        assert!(spec.paths.paths.contains_key("/v1/applications"));
+        // Removed in 0.7.0: no route may bring the old hierarchy back.
+        assert!(!spec.paths.paths.keys().any(|path| path.contains("/orgs")));
 
         let document = serde_json::to_string(&spec)?;
         assert!(!document.contains("\"UserLogin\""));
@@ -823,8 +673,7 @@ mod tests {
     #[test]
     fn oauth_openapi_registers_only_implemented_protocol_endpoints() -> Result<()> {
         let spec = openapi();
-        let base =
-            "/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}/oauth";
+        let base = "/v1/applications/{app_id}";
         for suffix in [
             "/clients",
             "/clients/{client_id}",

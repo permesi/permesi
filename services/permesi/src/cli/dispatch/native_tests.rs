@@ -28,15 +28,12 @@ fn frontend_prefix_dispatches_with_oidc_and_origin_only_passkeys() -> Result<()>
             &[
                 "--oidc-issuer",
                 "https://issuer.test",
-                "--oauth-audience",
-                "jobs-api",
                 "--frontend-base-url",
                 base,
             ],
         )?;
         let Action::Server(args) = handler(&parsed)?;
         assert_eq!(args.oauth.issuer.as_deref(), Some("https://issuer.test"));
-        assert_eq!(args.oauth.audience.as_deref(), Some("jobs-api"));
         assert_eq!(args.passkeys.rp_id(), "frontend.test");
         assert_eq!(
             args.passkeys.allowed_origins(),

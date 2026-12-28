@@ -6,7 +6,7 @@
 //! OpenBao owns private material and rotation. No process-local key/version confers authority.
 //! Unknown-kid refresh is explicitly rate limited; retirement is operator-only after all
 //! token lifetimes and downstream caches expire. `UserInfo` uses exact issuance receipts;
-//! signing keys are not a second source of tenant or scope authority.
+//! signing keys are not a second source of scope authority.
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};

@@ -132,7 +132,7 @@ pub(super) fn OperatorManager(user_id: String, email: String) -> impl IntoView {
                 <h2 class="text-sm font-semibold text-gray-900 dark:text-white">"Platform Operator"</h2>
             </div>
             <div class="space-y-3 p-6">
-                <p class="text-sm text-gray-600 dark:text-gray-300">"This designation is separate from platform roles, organization membership and OAuth scopes."</p>
+                <p class="text-sm text-gray-600 dark:text-gray-300">"This designation is separate from platform roles and OAuth scopes. Operators manage every application."</p>
                 {status_controls(status, selected, typed, password, error, open)}
             </div>
         </section>

@@ -1,4 +1,4 @@
-//! Valid signatures isolate resource claim, tenant, scope and JOSE rejection paths.
+//! Valid signatures isolate resource claim, application, scope and JOSE rejection paths.
 
 #![allow(clippy::indexing_slicing)]
 
@@ -8,20 +8,17 @@ use crate::test_tokens;
 #[tokio::test]
 async fn cache_cancellation_cannot_extend_stale_key_authority() -> Result<()> {
     let listener = listener()?; // Deliberately never accept: verified TLS cannot finish.
-    let verifier = Verifier::new(
-        Transport {
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(2))
-                .build()
-                .safe("Cannot build test transport.")?,
-            issuer: format!(
-                "https://localhost:{}",
-                listener.local_addr().safe("Test port unavailable.")?.port()
-            ),
-        },
-        "jobs-api".into(),
-    );
+    let verifier = Verifier::new(Transport {
+        client: reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .safe("Cannot build test transport.")?,
+        issuer: format!(
+            "https://localhost:{}",
+            listener.local_addr().safe("Test port unavailable.")?.port()
+        ),
+    });
     *verifier.cache.lock().await = Cache {
         keys: parse_keys(&test_tokens::jwks()?)?,
         loaded: Instant::now().checked_sub(Duration::from_secs(61)),
@@ -43,7 +40,7 @@ async fn cache_coalesces_unknown_kids_and_failed_initial_fetches() -> Result<()>
     for status in [StatusCode::OK, StatusCode::SERVICE_UNAVAILABLE] {
         let issuer =
             crate::test_http::Issuer::start(test_tokens::jwks()?.to_string(), status).await?;
-        let verifier = Arc::new(Verifier::new(issuer.transport.clone(), "jobs-api".into()));
+        let verifier = Arc::new(Verifier::new(issuer.transport.clone()));
         if status == StatusCode::OK {
             verifier.key("test-key").await?;
         }
@@ -71,13 +68,8 @@ async fn resource_listener_closes_after_explicit_shutdown_and_drop() -> Result<(
             client: tls.client(2)?,
             issuer: "https://localhost:1234".into(),
         };
-        let mut server = ResourceServer::start(&tls, transport, "jobs-api".into()).await?;
-        let url = format!(
-            "{}/orgs/{}/apps/{}/jobs",
-            server.origin,
-            Uuid::new_v4(),
-            Uuid::new_v4()
-        );
+        let mut server = ResourceServer::start(&tls, transport).await?;
+        let url = format!("{}/apps/{}/jobs", server.origin, Uuid::new_v4());
         assert_eq!(
             tls.client(2)?
                 .get(&url)
@@ -97,20 +89,21 @@ async fn resource_listener_closes_after_explicit_shutdown_and_drop() -> Result<(
     Ok(())
 }
 
+/// The application whose API the verifier stands for in these tests.
+const APPLICATION: Uuid = Uuid::from_u128(7);
+const AUDIENCE: &str = "https://localhost:1234/apps/00000000-0000-0000-0000-000000000007";
+
 /// Constructs canonical fixture claims; every mutation starts from a working control.
 fn claims(now: i64) -> Value {
-    json!({"iss":"https://localhost:1234","aud":"jobs-api","sub":Uuid::new_v4(),"client_id":Uuid::new_v4(),"jti":Uuid::new_v4(),"grant_id":Uuid::new_v4(),"organization_id":Uuid::new_v4(),"application_id":Uuid::new_v4(),"scope":"openid jobs:read","iat":now,"exp":now+60})
+    json!({"iss":"https://localhost:1234","aud":AUDIENCE,"sub":Uuid::new_v4(),"client_id":Uuid::new_v4(),"jti":Uuid::new_v4(),"grant_id":Uuid::new_v4(),"application_id":APPLICATION,"scope":"openid jobs:read","iat":now,"exp":now+60})
 }
 
 /// Supplies only public cached keys; a known-kid signature failure must not fetch or refresh.
 async fn verifier() -> Result<Verifier> {
-    let verifier = Verifier::new(
-        Transport {
-            client: reqwest::Client::new(),
-            issuer: "https://localhost:1234".into(),
-        },
-        "jobs-api".into(),
-    );
+    let verifier = Verifier::new(Transport {
+        client: reqwest::Client::new(),
+        issuer: "https://localhost:1234".into(),
+    });
     *verifier.cache.lock().await = Cache {
         keys: parse_keys(&test_tokens::jwks()?)?,
         loaded: Some(Instant::now()),
@@ -126,11 +119,17 @@ async fn bearer_rejects_correctly_signed_invalid_claims() -> Result<()> {
     let good = claims(now);
     let header = json!({"alg":"RS256","typ":"at+jwt","kid":"test-key"});
     verifier
-        .authenticate(&test_tokens::sign(&header, &good)?)
+        .authenticate(&test_tokens::sign(&header, &good)?, APPLICATION)
         .await?;
     for (field, value) in [
         ("iss", json!("https://attacker.invalid")),
         ("aud", json!("another-api")),
+        // The audience of another application, and the right audience with another application.
+        (
+            "aud",
+            json!(format!("https://localhost:1234/apps/{}", Uuid::new_v4())),
+        ),
+        ("application_id", json!(Uuid::new_v4())),
         ("exp", json!(now)),
         ("iat", json!(now + 10)),
         ("nbf", json!(now + 10)),
@@ -146,7 +145,7 @@ async fn bearer_rejects_correctly_signed_invalid_claims() -> Result<()> {
         bad[field] = value;
         assert!(
             verifier
-                .authenticate(&test_tokens::sign(&header, &bad)?)
+                .authenticate(&test_tokens::sign(&header, &bad)?, APPLICATION)
                 .await
                 .is_err()
         );
@@ -161,7 +160,7 @@ async fn bearer_rejects_type_algorithm_header_and_signature_substitution() -> Re
     let claims = claims(jiff::Timestamp::now().as_second());
     let header = json!({"alg":"RS256","typ":"at+jwt","kid":"test-key"});
     let good = test_tokens::sign(&header, &claims)?;
-    verifier.authenticate(&good).await?;
+    verifier.authenticate(&good, APPLICATION).await?;
     for (field, value) in [
         ("alg", json!("none")),
         ("alg", json!("HS256")),
@@ -173,7 +172,7 @@ async fn bearer_rejects_type_algorithm_header_and_signature_substitution() -> Re
         bad[field] = value;
         assert!(
             verifier
-                .authenticate(&test_tokens::sign(&bad, &claims)?)
+                .authenticate(&test_tokens::sign(&bad, &claims)?, APPLICATION)
                 .await
                 .is_err()
         );
@@ -187,26 +186,26 @@ async fn bearer_rejects_type_algorithm_header_and_signature_substitution() -> Re
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(&tampered).safe("Test encoding failed.")?),
         signature
     );
-    assert!(verifier.authenticate(&forged).await.is_err());
+    assert!(verifier.authenticate(&forged, APPLICATION).await.is_err());
     assert_eq!(verifier.fetches.load(Ordering::SeqCst), 0);
     Ok(())
 }
 
+/// A correctly signed token of one application is worth nothing at the API of another one.
+#[tokio::test]
+async fn bearer_of_one_application_is_refused_by_another() -> Result<()> {
+    let verifier = verifier().await?;
+    let header = json!({"alg":"RS256","typ":"at+jwt","kid":"test-key"});
+    let token = test_tokens::sign(&header, &claims(jiff::Timestamp::now().as_second()))?;
+    verifier.authenticate(&token, APPLICATION).await?;
+    assert!(verifier.authenticate(&token, Uuid::new_v4()).await.is_err());
+    Ok(())
+}
+
 #[test]
-fn resource_access_requires_exact_tenant_application_and_delegated_scope() -> Result<()> {
+fn resource_access_requires_the_delegated_scope() -> Result<()> {
     let mut claims: Claims = serde_json::from_value(claims(100)).safe("Invalid test claims.")?;
-    assert_eq!(
-        access(&claims, claims.organization_id, claims.application_id),
-        StatusCode::OK
-    );
-    assert_eq!(
-        access(&claims, Uuid::new_v4(), claims.application_id),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        access(&claims, claims.organization_id, Uuid::new_v4()),
-        StatusCode::NOT_FOUND
-    );
+    assert_eq!(access(&claims), StatusCode::OK);
     for scope in [
         "openid",
         "platform:admin users:write",
@@ -214,14 +213,7 @@ fn resource_access_requires_exact_tenant_application_and_delegated_scope() -> Re
         "jobs:write",
     ] {
         claims.scope = scope.into();
-        assert_eq!(
-            access(&claims, claims.organization_id, claims.application_id),
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(
-            access(&claims, Uuid::new_v4(), claims.application_id),
-            StatusCode::NOT_FOUND
-        );
+        assert_eq!(access(&claims), StatusCode::FORBIDDEN);
     }
     Ok(())
 }
@@ -232,39 +224,39 @@ async fn bearer_rejects_duplicate_json_members_and_array_audience() -> Result<()
     let claims = claims(jiff::Timestamp::now().as_second());
     let header = json!({"alg":"RS256","typ":"at+jwt","kid":"test-key"});
     verifier
-        .authenticate(&test_tokens::sign(&header, &claims)?)
+        .authenticate(&test_tokens::sign(&header, &claims)?, APPLICATION)
         .await?;
     let duplicate_header = format!(
         "{},\"kid\":\"test-key\"}}",
         header.to_string().trim_end_matches('}')
     );
     let duplicate_claims = format!(
-        "{},\"aud\":\"jobs-api\"}}",
+        "{},\"aud\":\"{AUDIENCE}\"}}",
         claims.to_string().trim_end_matches('}')
     );
     assert!(
         verifier
-            .authenticate(&test_tokens::sign_raw(
-                &duplicate_header,
-                &claims.to_string()
-            )?)
+            .authenticate(
+                &test_tokens::sign_raw(&duplicate_header, &claims.to_string())?,
+                APPLICATION
+            )
             .await
             .is_err()
     );
     assert!(
         verifier
-            .authenticate(&test_tokens::sign_raw(
-                &header.to_string(),
-                &duplicate_claims
-            )?)
+            .authenticate(
+                &test_tokens::sign_raw(&header.to_string(), &duplicate_claims)?,
+                APPLICATION
+            )
             .await
             .is_err()
     );
     let mut array = claims.clone();
-    array["aud"] = json!(["jobs-api"]);
+    array["aud"] = json!([AUDIENCE]);
     assert!(
         verifier
-            .authenticate(&test_tokens::sign(&header, &array)?)
+            .authenticate(&test_tokens::sign(&header, &array)?, APPLICATION)
             .await
             .is_err()
     );

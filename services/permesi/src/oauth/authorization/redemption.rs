@@ -1,8 +1,8 @@
 //! Transaction-owned code redemption for the token service and security tests.
 //!
-//! Flow Overview: hash external code, lock active client/ancestry, lock the matching
+//! Flow Overview: hash external code, lock active application/client, lock the matching
 //! unused code, verify exact context/redirect/S256, lock current user before consent,
-//! recheck membership and grant revision,
+//! recheck access and grant revision,
 //! then atomically mark consumed. The caller owns the transaction and must commit
 //! consumption with token issuance; rollback restores usability after failed issuance.
 //! This API does not authenticate confidential clients and is not an HTTP endpoint.
@@ -14,18 +14,19 @@ use uuid::Uuid;
 
 use super::{
     crypto::{CodeVerifier, PkceChallenge, SecretValue},
-    storage::{current_scopes, grant_covers, lock_client, registered_redirect, set_lock_timeout},
+    storage::{
+        access_allowed, current_scopes, grant_covers, lock_client, registered_redirect,
+        set_lock_timeout,
+    },
 };
 use crate::oauth::{config::OAuthConfig, scope::OAuthScope};
 
 /// Client/resource binding supplied by the authenticated token adapter.
-/// The organization must be resolved from this client's server-side application ancestry.
 pub struct RedemptionInput<'a> {
     pub code: &'a str,
     pub client_id: Uuid,
     pub redirect_uri: &'a str,
     pub code_verifier: &'a str,
-    pub organization_id: Uuid,
 }
 
 /// Verified code snapshot, usable only when consumption and token issuance commit together.
@@ -34,7 +35,6 @@ pub struct RedeemedCode {
     pub client_id: Uuid,
     pub user_id: Uuid,
     pub application_id: Uuid,
-    pub organization_id: Uuid,
     pub grant_id: Uuid,
     pub scopes: Vec<OAuthScope>,
     pub nonce: Option<String>,
@@ -76,13 +76,11 @@ async fn redeem(
     let code = SecretValue::parse(input.code).map_err(|_| invalid())?;
     let verifier = CodeVerifier::parse(input.code_verifier).map_err(|_| invalid())?;
     let context = lock_client(tx, input.client_id).await?;
-    if context.organization_id != input.organization_id
-        || !registered_redirect(tx, &context, input.redirect_uri).await?
-    {
+    if !registered_redirect(tx, &context, input.redirect_uri).await? {
         return Err(invalid());
     }
-    let row = sqlx::query("SELECT * FROM oauth_authorization_codes WHERE code_hash=$1 AND client_id=$2 AND application_id=$3 AND organization_id=$4 AND redirect_uri=$5 AND issuer=$6 AND audience=$7 AND consumed_at IS NULL AND expires_at>clock_timestamp() FOR UPDATE")
-        .bind(code.hash()).bind(context.id).bind(context.application_id).bind(context.organization_id).bind(input.redirect_uri).bind(&config.issuer).bind(&config.audience)
+    let row = sqlx::query("SELECT * FROM oauth_authorization_codes WHERE code_hash=$1 AND client_id=$2 AND application_id=$3 AND redirect_uri=$4 AND issuer=$5 AND audience=$6 AND consumed_at IS NULL AND expires_at>clock_timestamp() FOR UPDATE")
+        .bind(code.hash()).bind(context.id).bind(context.application_id).bind(input.redirect_uri).bind(&config.issuer).bind(&context.audience)
         .fetch_optional(&mut **tx).await?.ok_or_else(invalid)?;
     let challenge = PkceChallenge::parse(
         row.try_get("code_challenge")?,
@@ -95,13 +93,13 @@ async fn redeem(
     let user_id: Uuid = row.try_get("user_id")?;
     let grant_id: Uuid = row.try_get("grant_id")?;
     let active: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE id=$1 AND status='active' AND authorization_revision=$2 FOR SHARE")
-        .bind(user_id).bind(row.try_get::<Option<Uuid>,_>("authorization_revision")?)
+        .bind(user_id).bind(row.try_get::<Uuid,_>("authorization_revision")?)
         .fetch_optional(&mut **tx).await?;
-    if active.is_none() {
+    if active.is_none() || !access_allowed(tx, context.application_id, user_id).await? {
         return Err(invalid());
     }
-    let grant = sqlx::query_scalar::<_, Uuid>("SELECT g.id FROM oauth_grants g JOIN users u ON u.id=g.user_id JOIN org_memberships m ON m.user_id=g.user_id AND m.org_id=g.organization_id WHERE g.id=$1 AND g.user_id=$2 AND g.client_id=$3 AND g.application_id=$4 AND g.organization_id=$5 AND g.revoked_at IS NULL AND u.status='active' AND m.status='active' AND u.authorization_revision=$6 FOR SHARE OF g,u,m")
-        .bind(grant_id).bind(user_id).bind(context.id).bind(context.application_id).bind(context.organization_id).bind(row.try_get::<Option<Uuid>,_>("authorization_revision")?)
+    let grant = sqlx::query_scalar::<_, Uuid>("SELECT id FROM oauth_grants WHERE id=$1 AND user_id=$2 AND client_id=$3 AND application_id=$4 AND audience=$5 AND revoked_at IS NULL FOR SHARE")
+        .bind(grant_id).bind(user_id).bind(context.id).bind(context.application_id).bind(&context.audience)
         .fetch_optional(&mut **tx).await?;
     if grant.is_none() {
         return Err(invalid());
@@ -126,7 +124,6 @@ async fn redeem(
         client_id: input.client_id,
         user_id,
         application_id: context.application_id,
-        organization_id: context.organization_id,
         grant_id,
         scopes,
         nonce: row.try_get("nonce")?,

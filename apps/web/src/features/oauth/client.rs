@@ -32,7 +32,7 @@ pub async fn create_client(
     post_json_with_headers_with_credentials_response(&context.clients_api(), request, &[]).await
 }
 
-/// Loads a client by its public OAuth identifier, preserving full ancestry.
+/// Loads a client by its public OAuth identifier.
 pub async fn get_client(context: &ApplicationPaths, id: &str) -> Result<ClientResponse, AppError> {
     get_json_with_credentials(&context.client_api(id)).await
 }

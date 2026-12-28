@@ -1,17 +1,17 @@
 # Public Identity & Universal Avatars
 
-Permesi is an identity provider first. Every user can register and authenticate without publishing anything publicly, or optionally publish a portable public identity card and universal avatar that any website can consume without registering an OAuth client, creating an organization, or managing API keys.
+Permesi is an identity provider first. Every user can register and authenticate without publishing anything publicly, or optionally publish a portable public identity card and universal avatar that any website can consume without registering an OAuth client or managing API keys.
 
 ## Four Distinct Identity Layers
 
-Permesi keeps four capabilities strictly separated so publishing an avatar or profile never weakens OAuth consent or organizational isolation:
+Permesi keeps four capabilities strictly separated so publishing an avatar or profile never weakens OAuth consent:
 
 | Layer | Authentication | Purpose | Data Exposed |
 | --- | --- | --- | --- |
 | **Public identity & avatars** | None (public HTTP GET) | Portable digital identity card (`/{public_id}`, or a claimed username) and Gravatar-alternative avatar delivery (`/a/{public_id}`). | Only attributes the user explicitly enabled for public visibility. Never email, internal user IDs, auth methods, or org memberships. |
 | **Sign in with Permesi (OIDC)** | OAuth 2.0 Authorization Code + PKCE (`GET /userinfo`, ID token) | Authenticated sign-in for third-party applications. | Only `sub` plus claims authorized by the user's granted scopes (`profile`, `email`). |
 | **Identity brokering** | External upstream provider linked to a Permesi account | Complementary sign-in convenience (e.g., Google, Apple, GitHub). | Managed under account security; never automatically published to the public profile. |
-| **Organizational IAM** | Authenticated org owner/admin in the Developer Console (`/console`) | Managing organizations, projects, environments, applications, OAuth clients, and API scopes. | Isolated by tenant role; invisible to ordinary personal account workflows. |
+| **Applications** | Platform operator in the console (`/console/applications`) | Managing applications, who can sign in, OAuth clients, and API scopes. | Operators only; invisible to ordinary accounts. |
 
 ## Privacy Model & Defaults
 
@@ -129,7 +129,7 @@ An elevated platform operator can take a username away from an account, for exam
 { "username": "alice", "profile_version": 4, "reason": "impersonation", "hold_days": 90, "held_for": "nobody" }
 ```
 
-1. The username is removed at once. The profile stays published at its public ID, and sign-in, sessions, grants and organizations are not touched. Shared caches can show the old page for up to 60 seconds.
+1. The username is removed at once. The profile stays published at its public ID, and sign-in, sessions and grants are not touched. Shared caches can show the old page for up to 60 seconds.
 2. For `hold_days` (0 to 365) nobody else can claim the name. With `"held_for": "previous_holder"` the same account may claim it again during that time; with `"nobody"` it may not.
 3. After the hold, or at once with 0, anyone can claim the name under the ordinary rules, the previous holder included.
 
@@ -146,7 +146,7 @@ Every withdrawal is one row in the append-only table `username_withdrawal_events
 The public ID works like an IP address and a username like a hostname. Every public identity has one random `public_id` that never changes and is never reused. A username is an optional, memorable alias that leads to the profile of whoever holds it now.
 
 - **Store the ID, not the username.** Websites and applications that save a link, a picture address or an account reference should save the one with the ID. After a username changes hands, everything saved by ID still belongs to the same account.
-- **A username opens nothing.** Sign-in uses the account email, and grants, organizations and sessions belong to the internal account ID. A new holder of a username receives none of them.
+- **A username opens nothing.** Sign-in uses the account email, and grants and sessions belong to the internal account ID. A new holder of a username receives none of them.
 - **Sign-in does not disclose the username.** `/userinfo` has no `preferred_username`, and its `profile` claim is the address by public ID. A published profile still shows the username to anyone, for display. Recognize people by `sub` only.
 - **They cannot be confused.** A public ID in its hyphenated form has 36 characters and a username at most 32. Other spellings of an ID, such as one without hyphens, are not accepted.
 

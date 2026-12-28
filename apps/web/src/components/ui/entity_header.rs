@@ -1,4 +1,4 @@
-//! Quiet, recognizable card headers shared by tenant and identity resources.
+//! Quiet, recognizable card headers shared by application and identity resources.
 //! The chevron is reserved for cards whose entire surface navigates; action cards
 //! remain plain headings so decorative cues do not imply a nonexistent link.
 

@@ -59,8 +59,8 @@ async fn schema_check_refuses_an_older_database() -> Result<()> {
     crate::api::check_schema(&pool).await?;
     for (change, undo) in [
         (
-            "ALTER TABLE tenant_audit_log RENAME TO old_name",
-            "ALTER TABLE old_name RENAME TO tenant_audit_log",
+            "ALTER TABLE application_audit_log RENAME TO old_name",
+            "ALTER TABLE old_name RENAME TO application_audit_log",
         ),
         (
             "ALTER TABLE user_deletion_audit_log RENAME TO old_name",
@@ -100,21 +100,28 @@ async fn schema_check_refuses_an_older_database() -> Result<()> {
         refusal.is_err_and(|error| error.to_string().contains("has revision 1")),
         "an older revision names itself"
     );
-    // Reapplying the schema records its revision again, and lifts a cap that older versions
-    // accepted and this one refuses.
+    // The schema itself refuses that older database too, before it changes anything.
+    let schema = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../db/sql/02_permesi.sql"
+    ));
+    let mut connection = pool.acquire().await?;
+    let refusal =
+        test_support::sql::execute_script(&mut connection, "02_permesi.sql", schema).await;
+    assert!(
+        refusal.is_err_and(|error| format!("{error:#}").contains("belongs to Permesi 0.6")),
+        "the schema must refuse an older database"
+    );
+    sqlx::query("ROLLBACK").execute(&mut *connection).await?;
+    sqlx::query("UPDATE schema_revisions SET revision = $1")
+        .bind(crate::api::SCHEMA_REVISION)
+        .execute(&mut *connection)
+        .await?;
+    // Reapplying the current schema lifts a cap that older versions accepted and this one refuses.
     sqlx::query("UPDATE email_outbox_policy SET pending_cap=1,retained_cap=1")
         .execute(&pool)
         .await?;
-    let mut connection = pool.acquire().await?;
-    test_support::sql::execute_script(
-        &mut connection,
-        "02_permesi.sql",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../db/sql/02_permesi.sql"
-        )),
-    )
-    .await?;
+    test_support::sql::execute_script(&mut connection, "02_permesi.sql", schema).await?;
     let caps: (i32, i32) =
         sqlx::query_as("SELECT pending_cap,retained_cap FROM email_outbox_policy")
             .fetch_one(&mut *connection)

@@ -1,5 +1,5 @@
-//! Upgrades a used database of the previous release with the shipped command and starts the
-//! real service on it with runtime credentials.
+//! Runs the shipped upgrade on a used database and starts the real service on it with runtime
+//! credentials. A database of 0.6 is refused and stays as it is.
 
 use super::{
     API_HOST, OIDC_SIGNING_KEY, TestContext, prepare_tls_assets, spawn_permesi, test_https_client,
@@ -13,12 +13,22 @@ use test_support::{
     postgres::{PostgresConfig, PostgresContainer},
 };
 
-/// The release the upgrade starts from. CI fetches this tag.
-const PREVIOUS_RELEASE: &str = "0.6.12";
+/// The last release with organizations. CI fetches this tag.
+const PREVIOUS_RELEASE: &str = "0.6.13";
+/// What the same people leave behind in 0.6.
+const USED_BEFORE: &str = "
+WITH alice AS (
+    INSERT INTO users (email, opaque_registration_record, status)
+    VALUES ('alice@example.com', '\\x01', 'active') RETURNING id
+), organization AS (
+    INSERT INTO organizations (slug, name, created_by) SELECT 'acme', 'Acme', id FROM alice
+    RETURNING id
+)
+INSERT INTO projects (org_id, slug, name) SELECT id, 'shop', 'Shop' FROM organization";
 const PREVIOUS_SCRIPTS: &str = "/tmp/permesi-previous";
 const OWNER: &str = "openbao_permesi";
 
-/// What an account, a tenant and an operator leave behind.
+/// What an account, an application and an operator leave behind.
 const USED: &str = "
 WITH account AS (
     INSERT INTO users (email, opaque_registration_record, status)
@@ -31,11 +41,12 @@ session AS (
 ), ban AS (
     INSERT INTO network_bans (network, reason, created_by, expires_at)
     SELECT '192.0.2.0/24', 'test', id, now() + INTERVAL '1 day' FROM alice
-), organization AS (
-    INSERT INTO organizations (slug, name, created_by) SELECT 'acme', 'Acme', id FROM alice
-    RETURNING id
+), application AS (
+    INSERT INTO applications (name, access, issuer, created_by)
+    SELECT 'Example shop', 'assigned', 'https://issuer.example', id FROM alice RETURNING id
 )
-INSERT INTO projects (org_id, slug, name) SELECT id, 'shop', 'Shop' FROM organization";
+INSERT INTO application_users (application_id, user_id, status, assigned_by)
+SELECT application.id, alice.id, 'allowed', alice.id FROM application, alice";
 
 /// The rows of every table that existed before, without the order they are stored in.
 const CONTENT: &str = "
@@ -90,6 +101,7 @@ fn previous_scripts() -> Result<Vec<(String, String)>> {
         "01_genesis.sql",
         "02_permesi.sql",
         "bootstrap_ownership.sql",
+        "instance.sql",
         "partitioning.sql",
         "verify_permesi.sql",
     ]
@@ -128,18 +140,54 @@ async fn refused(postgres: &PostgresContainer, reason: &str) -> Result<()> {
     Ok(())
 }
 
+/// 0.7.0 starts empty. Neither command may touch a database that still has organizations.
 #[tokio::test]
-async fn upgrade_from_the_previous_release_matches_a_fresh_install_and_serves() -> Result<()> {
-    let network = TestNetwork::new("permesi-upgrade");
+async fn a_database_of_0_6_is_refused_and_left_unchanged() -> Result<()> {
+    let network = TestNetwork::new("permesi-refused");
     let previous = PostgresConfig::new().with_files(previous_scripts()?);
-    let (postgres, fresh) = tokio::try_join!(
-        started(network.name(), previous),
-        started(network.name(), PostgresConfig::new())
-    )?;
-    tokio::try_join!(postgres.bootstrap_from(PREVIOUS_SCRIPTS), fresh.bootstrap())?;
+    let postgres = started(network.name(), previous).await?;
+    postgres.bootstrap_from(PREVIOUS_SCRIPTS).await?;
+    let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
+    sqlx::raw_sql(USED_BEFORE).execute(&mut admin).await?;
+    let rows: String = sqlx::query_scalar(CONTENT).fetch_one(&mut admin).await?;
+    let schema: Vec<String> = sqlx::query_scalar(DEFINITIONS)
+        .fetch_all(&mut admin)
+        .await?;
+
+    let reason = "0.7.0 starts with a new, empty database";
+    refused(&postgres, reason).await?;
+    let (owner_password, _) = postgres.bootstrap_owner_passwords();
+    let (status, messages) = postgres
+        .run_script("02_permesi.sql", "permesi", OWNER, owner_password)
+        .await?;
+    ensure!(status == 3 && messages.contains(reason), "{messages}");
+    let bootstrap = postgres.bootstrap().await;
+    ensure!(
+        bootstrap.is_err_and(|error| error.to_string().contains("00_init.sql")),
+        "the bootstrap must stop before it changes roles or ownership"
+    );
+
+    let after: String = sqlx::query_scalar(CONTENT).fetch_one(&mut admin).await?;
+    assert_eq!(after, rows);
+    let after: Vec<String> = sqlx::query_scalar(DEFINITIONS)
+        .fetch_all(&mut admin)
+        .await?;
+    assert_eq!(after, schema);
+    Ok(())
+}
+
+#[tokio::test]
+async fn upgrade_keeps_a_used_database_and_it_serves() -> Result<()> {
+    let network = TestNetwork::new("permesi-upgrade");
+    let postgres = started(network.name(), PostgresConfig::new()).await?;
+    postgres.bootstrap().await?;
     let (owner_password, _) = postgres.bootstrap_owner_passwords();
     let owner_password = owner_password.to_owned();
     let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
+    let installed: Vec<String> = sqlx::query_scalar(DEFINITIONS)
+        .fetch_all(&mut admin)
+        .await?;
+    assert!(installed.len() > 1000, "the comparison sees the schema");
     sqlx::raw_sql(USED).execute(&mut admin).await?;
     let before: String = sqlx::query_scalar(CONTENT).fetch_one(&mut admin).await?;
 
@@ -156,40 +204,11 @@ async fn upgrade_from_the_previous_release_matches_a_fresh_install_and_serves() 
     }
 
     let after: String = sqlx::query_scalar(CONTENT).fetch_one(&mut admin).await?;
-    // A table the upgrade adds has no line before it, and must start empty.
-    let kept = after
-        .lines()
-        .filter(|line| !line.ends_with(" -") || before.lines().any(|old| old == *line))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        kept,
-        before.lines().collect::<Vec<_>>(),
-        "the upgrade changed stored data"
-    );
-    let mut fresh_admin = PgConnection::connect(&fresh.admin_dsn_for_db("permesi")).await?;
+    assert_eq!(after, before, "the upgrade changed stored data");
     let upgraded: Vec<String> = sqlx::query_scalar(DEFINITIONS)
         .fetch_all(&mut admin)
         .await?;
-    let installed: Vec<String> = sqlx::query_scalar(DEFINITIONS)
-        .fetch_all(&mut fresh_admin)
-        .await?;
-    assert!(installed.len() > 1000, "the comparison sees the schema");
-    assert_eq!(
-        upgraded
-            .iter()
-            .filter(|fact| !installed.contains(fact))
-            .collect::<Vec<_>>(),
-        Vec::<&String>::new(),
-        "only after the upgrade"
-    );
-    assert_eq!(
-        installed
-            .iter()
-            .filter(|fact| !upgraded.contains(fact))
-            .collect::<Vec<_>>(),
-        Vec::<&String>::new(),
-        "only in a fresh install"
-    );
+    assert_eq!(upgraded, installed);
 
     let ctx = TestContext::on(
         network.name(),
@@ -199,6 +218,12 @@ async fn upgrade_from_the_previous_release_matches_a_fresh_install_and_serves() 
         true,
     )
     .await?;
+    // The service only starts with the issuer its applications were created for, and this test
+    // learns its own address only now.
+    sqlx::query("UPDATE applications SET issuer = $1")
+        .bind(format!("https://{API_HOST}:{}", ctx.port))
+        .execute(&mut admin)
+        .await?;
     let client = test_https_client(&ctx.tls.ca, API_HOST, ctx.port)?;
     let service = spawn_permesi(&ctx, OIDC_SIGNING_KEY, "error", Stdio::inherit())?;
     wait_for_ready(&client, &format!("https://{API_HOST}:{}", ctx.port)).await?;
@@ -235,15 +260,7 @@ async fn refusals_change_nothing(
         "only the owner may upgrade, got {status}: {messages}"
     );
 
-    sqlx::query("ALTER TABLE network_bans RENAME TO other")
-        .execute(&mut *admin)
-        .await?;
-    refused(postgres, "older than 0.6.12 (missing: network_bans)").await?;
-    sqlx::query("ALTER TABLE other RENAME TO network_bans")
-        .execute(&mut *admin)
-        .await?;
-
-    // Fails after the upgrade already created something.
+    // Fails in the middle of the schema file.
     let mut busy = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
     let mut held = busy.begin().await?;
     sqlx::query("LOCK TABLE webauthn_exchanges IN ACCESS SHARE MODE")

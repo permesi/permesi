@@ -95,6 +95,118 @@ async fn second_instance_shares_the_cluster_and_nothing_else() -> Result<()> {
     Ok(())
 }
 
+/// How an owner's attempt to end every session of `user` ends.
+async fn terminate(owner: &mut PgConnection, user: &str) -> Result<bool> {
+    let ended = sqlx::query_scalar::<_, bool>(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1",
+    )
+    .bind(user)
+    .fetch_all(owner)
+    .await;
+    match ended {
+        Ok(ended) => Ok(!ended.is_empty() && ended.iter().all(|ended| *ended)),
+        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("42501") => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// `OpenBao` revokes a login by ending its sessions and dropping it. An owner can do that to the
+/// logins it created and to nothing else of the cluster.
+#[tokio::test]
+async fn an_owner_ends_only_the_sessions_of_its_own_instance() -> Result<()> {
+    let (postgres, _admin) = cluster().await?;
+    postgres.bootstrap_instance("shop").await?;
+    let (password, _) = postgres.bootstrap_owner_passwords();
+    let mut first = login(&postgres, "openbao_permesi", password, "postgres").await?;
+    let mut shop = login(&postgres, "openbao_shop_permesi", password, "postgres").await?;
+    for (owner, prefix) in [(&mut first, ""), (&mut shop, "shop_")] {
+        // The statements of openbao/contrib/opentofu/databases.tf.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE {prefix}lease WITH LOGIN PASSWORD 'fixture' VALID UNTIL 'infinity';
+             GRANT {prefix}permesi_runtime TO {prefix}lease;"
+        )))
+        .execute(&mut *owner)
+        .await?;
+    }
+    let mut first_session = login(&postgres, "lease", "fixture", "permesi").await?;
+    let mut shop_session = login(&postgres, "shop_lease", "fixture", "shop_permesi").await?;
+
+    // Neither the other instance nor the administrator.
+    for foreign in ["shop_lease", "openbao_shop_permesi", postgres.user()] {
+        ensure!(!terminate(&mut first, foreign).await?, "ended {foreign}");
+    }
+    ensure!(!terminate(&mut shop, "lease").await?, "ended the first");
+    for session in [&mut first_session, &mut shop_session] {
+        sqlx::query("SELECT 1").execute(session).await?;
+    }
+    // Inheriting the rights of a login does not allow becoming it.
+    let become_it = sqlx::raw_sql("SET ROLE lease").execute(&mut first).await;
+    ensure!(become_it.is_err(), "the owner became a service login");
+
+    ensure!(terminate(&mut first, "lease").await?, "own session kept");
+    let ended = sqlx::query("SELECT 1").execute(&mut first_session).await;
+    ensure!(ended.is_err(), "the revoked session still works");
+    sqlx::raw_sql("REVOKE permesi_runtime FROM lease; DROP ROLE lease")
+        .execute(&mut first)
+        .await?;
+    sqlx::query("SELECT 1").execute(&mut shop_session).await?;
+    // Leases of a running service do not stop a repeated bootstrap.
+    postgres.bootstrap_instance("shop").await?;
+    Ok(())
+}
+
+/// An instance that uses up its connections must leave the others alone, and may not raise its
+/// own limit through the credentials its service has.
+#[tokio::test]
+async fn a_full_instance_leaves_the_other_one_working() -> Result<()> {
+    let (postgres, mut admin) = cluster().await?;
+    postgres.bootstrap_instance("shop").await?;
+    let limits: Vec<(String, i32)> = sqlx::query_as(
+        "SELECT datname::text, datconnlimit FROM pg_database WHERE datname ~ '(permesi|genesis)$' ORDER BY 1",
+    )
+    .fetch_all(&mut admin)
+    .await?;
+    let expected = [
+        ("genesis", 32),
+        ("permesi", 48),
+        ("shop_genesis", 32),
+        ("shop_permesi", 48),
+    ];
+    ensure!(
+        limits == expected.map(|(name, limit)| (name.to_owned(), limit)),
+        "{limits:?}"
+    );
+    sqlx::raw_sql(
+        "ALTER DATABASE shop_permesi CONNECTION LIMIT 3;
+         CREATE ROLE first_login LOGIN PASSWORD 'fixture'; GRANT permesi_runtime TO first_login;
+         CREATE ROLE shop_login LOGIN PASSWORD 'fixture'; GRANT shop_permesi_runtime TO shop_login",
+    )
+    .execute(&mut admin)
+    .await?;
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        held.push(login(&postgres, "shop_login", "fixture", "shop_permesi").await?);
+    }
+    let refused = login(&postgres, "shop_login", "fixture", "shop_permesi")
+        .await
+        .err()
+        .context("the limit did not hold")?
+        .downcast::<sqlx::Error>()?;
+    let code = refused
+        .as_database_error()
+        .and_then(sqlx::error::DatabaseError::code);
+    ensure!(code.as_deref() == Some("53300"), "{refused}");
+    let raised = sqlx::raw_sql("ALTER DATABASE shop_permesi CONNECTION LIMIT -1")
+        .execute(held.first_mut().context("session")?)
+        .await;
+    ensure!(raised.is_err(), "a service login raised its limit");
+    let mut other = login(&postgres, "first_login", "fixture", "permesi").await?;
+    sqlx::query("SELECT count(*) FROM users")
+        .execute(&mut other)
+        .await?;
+    Ok(())
+}
+
 /// The schema grants access to the runtime role the database is named after. In a renamed
 /// database that would be the first instance's, so it is refused and nothing is granted.
 #[tokio::test]

@@ -1,19 +1,25 @@
 //! OAuth registration and delegated-authority foundation, independent of session permissions.
 //!
-//! Applications remain tenant resources; each owns multiple OAuth clients and a scope
+//! Applications belong to the instance; each owns multiple OAuth clients and a scope
 //! registry. Client configuration is an upper bound on future delegation, never proof
 //! that a user may access a resource. Protocol scopes have fixed server semantics.
 //! Authorization Code + S256 PKCE, transaction-owned token issuance and rotating refresh
 //! families use PostgreSQL state and OpenBao signing. OIDC metadata and shared OpenBao public keys are opt-in.
 //!
 //! Flow Overview:
-//! Session-authenticated management resolves active organization membership and the
-//! complete application ancestry before calling the service. The service validates
-//! configuration, commits allow-lists atomically, and returns registration records without
-//! credentials. Separate credential issuance returns plaintext once after owner/admin
-//! authorization; PostgreSQL serializes rotation and revocation across replicas. Authorization independently reloads active client ancestry, exact
-//! redirects, tenant membership, registry allow-lists and saved/explicit consent.
+//! Session-authenticated management requires an enabled platform operator before calling the
+//! service. The service validates configuration, commits allow-lists atomically, and returns
+//! registration records without credentials. Separate credential issuance returns plaintext
+//! once; PostgreSQL serializes rotation and revocation across replicas. Authorization
+//! independently reloads the active application and client, exact redirects, the person's
+//! access, registry allow-lists and saved or explicit consent.
+//!
+//! Lock order of every transaction: client advisory lock, application, client and its
+//! credentials, accounts, session and operator designation, request or code, scopes, then
+//! refresh families, refresh tokens and grants. Whoever changes who may sign in takes the
+//! application exclusively and never a client advisory lock.
 
+pub(crate) mod application;
 pub mod authorization;
 pub mod client;
 pub mod config;

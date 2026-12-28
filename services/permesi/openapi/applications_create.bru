@@ -1,0 +1,27 @@
+meta {
+  name: Create Application
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/v1/applications
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: __Host-permesi_session={{sessionCookie}}
+}
+
+body:json {
+  {
+    "name": "Shop",
+    "access": "everyone",
+    "client": {
+      "client_type": "public",
+      "redirect_uris": ["https://shop.example/callback"],
+      "scopes": ["openid"]
+    }
+  }
+}

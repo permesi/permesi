@@ -1,0 +1,42 @@
+# Applications of one instance and the three kinds of authority around them.
+# Render with: d2 --pad 20 application-authorization-model.d2 application-authorization-model.svg
+
+direction: right
+
+instance: One Permesi instance {
+  style: {fill: "#eff6ff"; stroke: "#2563eb"; stroke-dash: 4; border-radius: 8}
+
+  app: "Application\nName, access rule: everyone or assigned\nAudience: <issuer>/apps/<application ID>" {
+    style: {fill: "#dbeafe"; stroke: "#1d4ed8"; border-radius: 6}
+  }
+  people: "People\nallowed or blocked, one entry each\nException to the access rule" {
+    style: {fill: "#ffffff"; stroke: "#2563eb"; border-radius: 6}
+  }
+  clients: "OAuth clients (public or confidential)\nExact redirect URIs, scope allow-lists\nArgon2id secrets (confidential only)" {
+    style: {fill: "#ffffff"; stroke: "#2563eb"; border-radius: 6}
+  }
+  scopes: "Scopes\nAPI: <resource>:<action>\nOIDC: openid, profile, email, address, phone, offline_access" {
+    style: {fill: "#ffffff"; stroke: "#2563eb"; border-radius: 6}
+  }
+  app -> people: has
+  app -> clients: owns
+  app -> scopes: defines
+}
+
+authority: Who decides what (none of them includes another) {
+  style: {fill: "#ecfdf5"; stroke: "#059669"; stroke-dash: 4; border-radius: 8}
+
+  operator: "Platform operator\nManages every application, suspends accounts,\nreads sign-in activity. Risky changes need a recent sign-in.\nDoes not get into an assigned application by managing it" {
+    style: {fill: "#fef3c7"; stroke: "#d97706"; border-radius: 6}
+  }
+  rule: "Access rule\nWho may sign in to one application\nChecked at consent, code exchange, refresh and UserInfo" {
+    style: {fill: "#d1fae5"; stroke: "#047857"; border-radius: 6}
+  }
+  grant: "Delegated OAuth grant\nOne user, one client, one application\nScopes the client may ask for and the user agreed to" {
+    style: {fill: "#eef2ff"; stroke: "#4f46e5"; border-radius: 6}
+  }
+}
+
+authority.operator -> instance.app: manages {style.stroke: "#d97706"}
+authority.rule -> instance.people: "looks up" {style.stroke: "#047857"}
+authority.grant -> instance.clients: "is bound to" {style.stroke: "#4f46e5"}

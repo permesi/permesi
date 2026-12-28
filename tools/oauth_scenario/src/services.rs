@@ -208,8 +208,6 @@ impl Services {
                     origin.into(),
                     "--oidc-jwks-cache-ttl-seconds".into(),
                     crate::infrastructure::JWKS_CACHE_SECONDS.to_string(),
-                    "--oauth-audience".into(),
-                    "scenario-api".into(),
                     "--oauth-access-token-ttl-seconds".into(),
                     options.access_token_ttl_seconds.to_string(),
                     "--auth-rate-limit-ip-attempts".into(),

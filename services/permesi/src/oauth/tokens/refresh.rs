@@ -1,8 +1,8 @@
-//! Durable tenant-bound refresh families with strict single-use rotation and replay revocation.
+//! Durable refresh families with strict single-use rotation and replay revocation.
 //!
 //! Flow Overview: explicit offline consent at code exchange creates one immutable family
 //! and a hashed 256-bit root token. Each refresh authenticates the client first, locks the
-//! user before the family (matching password/recovery revocation), rechecks current tenant,
+//! user before the family (matching password/recovery revocation), rechecks current access,
 //! grant and every originally consented registry edge, consumes the old token and stores a
 //! hashed successor. Signing and immutable receipts commit with rotation. Reuse commits
 //! family revocation before returning `invalid_grant`, including a concurrent loser's reuse.
@@ -27,7 +27,7 @@ use crate::oauth::{
     authorization::{
         crypto::{CodeVerifier, PkceChallenge, SecretValue},
         redemption::RedeemedCode,
-        storage::{current_scopes, grant_covers, lock_client},
+        storage::{access_allowed, current_scopes, grant_covers, lock_client},
     },
     oidc::OAuthState,
     scope::OAuthScope,
@@ -51,9 +51,9 @@ pub(super) async fn create(
     let code =
         SecretValue::parse(request.code.expose_secret()).map_err(|_| TokenError::InvalidGrant)?;
     let family: Uuid = sqlx::query_scalar("INSERT INTO oauth_refresh_families
-        (source_code_hash,client_id,application_id,organization_id,user_id,grant_id,authorization_revision,
+        (source_code_hash,client_id,application_id,user_id,grant_id,authorization_revision,
          scope_ids,scope_names,issuer,audience,auth_time,issued_at,expires_at,idle_ttl_seconds)
-        SELECT c.code_hash,c.client_id,c.application_id,c.organization_id,c.user_id,c.grant_id,c.authorization_revision,
+        SELECT c.code_hash,c.client_id,c.application_id,c.user_id,c.grant_id,c.authorization_revision,
          c.scope_ids,c.scope_names,c.issuer,c.audience,c.auth_time,statement_timestamp(),statement_timestamp()+$2*INTERVAL '1 second',$3
         FROM oauth_authorization_codes c WHERE c.code_hash=$1 AND c.consumed_at IS NOT NULL RETURNING id")
         .bind(code.hash()).bind(oauth.config.tokens.refresh_absolute_ttl).bind(oauth.config.tokens.refresh_idle_ttl)
@@ -146,8 +146,8 @@ pub(super) async fn rotate(
             TokenError::InvalidClient
         }
     })?;
-    let identity: Option<(Uuid,Uuid)> = sqlx::query_as("SELECT f.id,f.user_id FROM oauth_refresh_tokens t JOIN oauth_refresh_families f ON f.id=t.family_id WHERE t.token_hash=$1 AND f.client_id=$2 AND f.application_id=$3 AND f.organization_id=$4")
-        .bind(token.hash()).bind(context.id).bind(context.application_id).bind(context.organization_id)
+    let identity: Option<(Uuid,Uuid)> = sqlx::query_as("SELECT f.id,f.user_id FROM oauth_refresh_tokens t JOIN oauth_refresh_families f ON f.id=t.family_id WHERE t.token_hash=$1 AND f.client_id=$2 AND f.application_id=$3")
+        .bind(token.hash()).bind(context.id).bind(context.application_id)
         .fetch_optional(&mut **tx).await?;
     let (family, user) = identity.ok_or(TokenError::InvalidGrant)?;
     let current: Option<(String, Uuid)> = sqlx::query_as(
@@ -185,12 +185,8 @@ pub(super) async fn rotate(
                 .issuer
                 .as_deref()
                 .ok_or(TokenError::Unavailable)?
-        || row.try_get::<String, _>("audience")?
-            != oauth
-                .config
-                .audience
-                .as_deref()
-                .ok_or(TokenError::Unavailable)?
+        || row.try_get::<String, _>("audience")? != context.audience
+        || !access_allowed(tx, context.application_id, user).await?
     {
         revoke(tx, family, "authority").await?;
         return Ok(Outcome::Revoked);
@@ -220,7 +216,7 @@ pub(super) async fn rotate(
     })
 }
 
-/// Rechecks all original consent, registry identities and current membership without internal roles.
+/// Rechecks all original consent, registry identities and consent; the caller has checked access.
 async fn current_authority(
     tx: &mut Transaction<'_, Postgres>,
     row: &PgRow,
@@ -229,10 +225,9 @@ async fn current_authority(
     let grant: Uuid = row.try_get("grant_id")?;
     let client: Uuid = row.try_get("client_id")?;
     let app: Uuid = row.try_get("application_id")?;
-    let org: Uuid = row.try_get("organization_id")?;
     let user: Uuid = row.try_get("user_id")?;
-    let valid: Option<Uuid> = sqlx::query_scalar("SELECT g.id FROM oauth_grants g JOIN org_memberships m ON m.user_id=g.user_id AND m.org_id=g.organization_id WHERE g.id=$1 AND g.client_id=$2 AND g.application_id=$3 AND g.organization_id=$4 AND g.user_id=$5 AND g.revoked_at IS NULL AND m.status='active' FOR SHARE OF g,m")
-        .bind(grant).bind(client).bind(app).bind(org).bind(user).fetch_optional(&mut **tx).await?;
+    let valid: Option<Uuid> = sqlx::query_scalar("SELECT id FROM oauth_grants WHERE id=$1 AND client_id=$2 AND application_id=$3 AND audience=$4 AND user_id=$5 AND revoked_at IS NULL FOR SHARE")
+        .bind(grant).bind(client).bind(app).bind(row.try_get::<String, _>("audience")?).bind(user).fetch_optional(&mut **tx).await?;
     if valid.is_none() {
         return Ok(None);
     }
@@ -260,7 +255,6 @@ async fn current_authority(
         client_id: public_client,
         user_id: user,
         application_id: app,
-        organization_id: org,
         grant_id: grant,
         scopes,
         nonce: None,
@@ -294,30 +288,28 @@ async fn revoke(
     family: Uuid,
     reason: &str,
 ) -> Result<(), TokenError> {
-    let revoked: Option<(Uuid, Uuid, Uuid, bool)> = sqlx::query_as("UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE id=$1 AND revoked_at IS NULL RETURNING user_id,application_id,organization_id,(SELECT revoked_at IS NULL FROM oauth_grants g WHERE g.id=grant_id)")
+    let revoked: Option<(Uuid, Uuid, bool)> = sqlx::query_as("UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE id=$1 AND revoked_at IS NULL RETURNING user_id,application_id,(SELECT revoked_at IS NULL FROM oauth_grants g WHERE g.id=grant_id)")
         .bind(family).bind(reason).fetch_optional(&mut **tx).await?;
     // A withdrawn grant was recorded when it was withdrawn; this only catches up with it.
-    if let Some((user, id, organization, true)) = revoked {
+    if let Some((user, application, true)) = revoked {
         let cause = if reason == "client" {
             activity::Cause::Application
         } else {
             activity::Cause::System
         };
         // The caller is the application's server, so its address says nothing about the user.
-        let application = activity::Application { id, organization };
         activity::app_access_revoked(tx, user, cause, Some(application), &Client::default()).await;
     }
     Ok(())
 }
 
 /// Revokes the presented client's entire lineage, including a rotated successor.
-/// Lookup is hash-only and tenant-bound; unknown, expired and foreign tokens are indistinguishable.
+/// Lookup is hash-only and bound to the client; unknown, expired and foreign tokens are indistinguishable.
 /// The client lock precedes user and family locks, matching rotation on every replica.
 pub(super) async fn revoke_presented(
     tx: &mut Transaction<'_, Postgres>,
     client: Uuid,
     application: Uuid,
-    organization: Uuid,
     request: &RevocationRequest,
 ) -> Result<(), TokenError> {
     let context = lock_client(tx, client).await.map_err(|error| {
@@ -327,7 +319,7 @@ pub(super) async fn revoke_presented(
             TokenError::InvalidClient
         }
     })?;
-    if context.application_id != application || context.organization_id != organization {
+    if context.application_id != application {
         return Err(TokenError::InvalidClient);
     }
     let raw = request.token.expose_secret();
@@ -335,12 +327,11 @@ pub(super) async fn revoke_presented(
         let issued: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM oauth_token_issuances
              WHERE (access_token_hash=$1 OR id_token_hash=$1)
-               AND client_id=$2 AND application_id=$3 AND organization_id=$4)",
+               AND client_id=$2 AND application_id=$3)",
         )
         .bind(Sha256::digest(raw.as_bytes()).to_vec())
         .bind(context.id)
         .bind(application)
-        .bind(organization)
         .fetch_one(&mut **tx)
         .await?;
         return if issued {
@@ -352,12 +343,11 @@ pub(super) async fn revoke_presented(
     let identity: Option<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT f.id,f.user_id FROM oauth_refresh_tokens t
          JOIN oauth_refresh_families f ON f.id=t.family_id
-         WHERE t.token_hash=$1 AND f.client_id=$2 AND f.application_id=$3 AND f.organization_id=$4",
+         WHERE t.token_hash=$1 AND f.client_id=$2 AND f.application_id=$3",
     )
     .bind(token.hash())
     .bind(context.id)
     .bind(application)
-    .bind(organization)
     .fetch_optional(&mut **tx)
     .await?;
     let Some((family, user)) = identity else {

@@ -39,6 +39,10 @@ DO $$ BEGIN
     ) THEN
         RAISE EXCEPTION 'Unsupported email outbox layout: provision a fresh database';
     END IF;
+    -- 02_permesi.sql refuses this as well, but only after ownership and grants were changed.
+    IF to_regclass('public.users') IS NOT NULL AND to_regclass('public.application_users') IS NULL THEN
+        RAISE EXCEPTION 'This database belongs to Permesi 0.6 or older: 0.7.0 starts with a new, empty database';
+    END IF;
 END $$;
 \connect postgres :bootstrap_admin
 SET search_path = pg_catalog, pg_temp;
@@ -160,11 +164,18 @@ SELECT pg_catalog.format('CREATE ROLE %I NOLOGIN', :'genesis_runtime')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'genesis_runtime')\gexec
 SELECT pg_catalog.format('CREATE ROLE %I NOLOGIN', :'permesi_runtime')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'permesi_runtime')\gexec
+-- Up to 0.6 the owners could end every session of the cluster, also those of other instances.
+SELECT pg_catalog.format('REVOKE pg_signal_backend FROM %I', holder.rolname)
+FROM pg_catalog.pg_auth_members AS held JOIN pg_catalog.pg_roles AS holder ON holder.oid = held.member
+WHERE held.roleid = 'pg_signal_backend'::regrole
+    AND holder.rolname IN (:'permesi_owner', :'genesis_owner')\gexec
 \ir bootstrap_ownership.sql
 
--- Allow OpenBao to terminate sessions during lease revocation (non-superuser).
-GRANT pg_signal_backend TO :"permesi_owner";
-GRANT pg_signal_backend TO :"genesis_owner";
+-- OpenBao ends the sessions of a login when it revokes the lease. The owner may do that for the
+-- logins it created itself, because it inherits their rights, which are those of its own runtime
+-- role. It cannot become one of them (no SET).
+ALTER ROLE :"permesi_owner" SET createrole_self_grant = 'inherit';
+ALTER ROLE :"genesis_owner" SET createrole_self_grant = 'inherit';
 
 SELECT pg_catalog.format('CREATE DATABASE %I OWNER %I', :'genesis_db', :'genesis_owner')
 WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'genesis_db')\gexec
@@ -183,19 +194,22 @@ REVOKE ALL ON DATABASE :"permesi_db" FROM PUBLIC;
 -- Role creation and revocation connect to postgres, outside the edge database cap.
 REVOKE CONNECT ON DATABASE postgres, template1 FROM PUBLIC;
 GRANT CONNECT ON DATABASE postgres TO :"genesis_owner", :"permesi_owner";
+-- One instance must not take the connections of the whole cluster. Each limit covers all replicas
+-- together, with room for the old ones during an update, and for OpenBao and the scheduled jobs.
 \if :{?genesis_connection_limit}
 \else
 \set genesis_connection_limit 32
 \endif
-CREATE TEMP TABLE genesis_capacity (cap integer NOT NULL CHECK (cap > 0));
-INSERT INTO pg_temp.genesis_capacity VALUES (:'genesis_connection_limit'::integer);
-SELECT pg_catalog.format('ALTER DATABASE %I CONNECTION LIMIT %s', :'genesis_db', cap) FROM pg_temp.genesis_capacity\gexec
-DROP TABLE pg_temp.genesis_capacity;
-DO $$ BEGIN
-    IF (SELECT datconnlimit FROM pg_database WHERE datname=CASE WHEN pg_catalog.current_setting('permesi_bootstrap.instance') = '' THEN '' ELSE pg_catalog.current_setting('permesi_bootstrap.instance') || '_' END || 'genesis') <= 0 THEN
-        RAISE EXCEPTION 'Genesis requires a positive aggregate connection limit';
-    END IF;
-END $$;
+\if :{?permesi_connection_limit}
+\else
+\set permesi_connection_limit 48
+\endif
+CREATE TEMP TABLE capacity (datname name NOT NULL, cap integer NOT NULL CHECK (cap > 0));
+INSERT INTO pg_temp.capacity VALUES
+    (:'genesis_db', :'genesis_connection_limit'::integer),
+    (:'permesi_db', :'permesi_connection_limit'::integer);
+SELECT pg_catalog.format('ALTER DATABASE %I CONNECTION LIMIT %s', datname, cap) FROM pg_temp.capacity\gexec
+DROP TABLE pg_temp.capacity;
 GRANT CONNECT ON DATABASE :"genesis_db" TO :"genesis_owner";
 GRANT CONNECT ON DATABASE :"permesi_db" TO :"permesi_owner";
 

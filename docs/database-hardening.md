@@ -18,8 +18,9 @@ enum/domain types in the dedicated database's `public` schema and verifies the o
 An unexpected object owner aborts the transaction. Extension members retain their
 extension-managed ownership; PostgreSQL catalogs and shared objects are excluded.
 There is no database-wide `REASSIGN OWNED BY postgres` or swallowed ownership error.
-Owner membership is limited to its runtime group and `pg_signal_backend`. The only
-additional exception is PostgreSQL's ADMIN-only grant for safe login roles that belong
+Owner membership is limited to its runtime group. A `pg_signal_backend` membership from an
+earlier release is taken away, because PostgreSQL grants it for the whole server. The only
+exception is PostgreSQL's ADMIN-only grant for safe login roles that belong
 solely to that owner's runtime group; a live OpenBao lease must not prevent reapplication.
 Unexpected inherited/settable or administrative memberships fail closed.
 
@@ -30,7 +31,7 @@ Older sealed-format workers can finish their claims during this rollout.
 The canonical runtime policy lives at the end of each service schema. Reapplication
 revokes legacy table and column privileges before granting actual service operations.
 Runtime roles have no table TRUNCATE, REFERENCES, TRIGGER or MAINTAIN privileges and
-cannot create persistent schemas or tables. Tenant parents and OAuth grants allow
+cannot create persistent schemas or tables. Applications and OAuth grants allow
 revocation/soft deletion, not physical runtime deletion. Audit tables allow direct runtime
 reads and inserts only; existing user-deletion cascades are not an audit-retention policy.
 The fixed global role registry is read-only. Session/factor removal, authorization
@@ -46,8 +47,8 @@ actual rewrites, including substitution with another registered, client-allowed 
 It has no direct DELETE privilege on those rows. Explicit consent can still append
 bindings, and existing client/scope retirement cascades still remove them.
 
-These are service-role privileges, not tenant-specific database credentials or RLS.
-Application handlers continue enforcing identity, tenant membership and delegated
+These are service-role privileges, not database credentials per application or RLS.
+Handlers continue enforcing identity, access to applications and delegated
 authority. The trusted bootstrap/OpenBao owner credentials remain outside runtime
 configuration and must be protected separately.
 
@@ -59,7 +60,7 @@ Reapplying the schema upgrades existing cascading constraints without removing r
 Even a user deletion that would otherwise cascade through membership and grants
 cannot erase retained refresh lineage or receipts. Administrative user deletion
 continues to work for unreferenced users; dependent records produce a generic HTTP
-409 with no tenant, grant or token identifiers. Deleting a user or
+409 with no application, grant or token identifiers. Deleting a user or
 assigning a global role needs a recent sign-in. A role record in `role_audit_log` stays when the
 account that got or gave the role is deleted, and prevents neither deletion. A deletion writes who deleted whom to `user_deletion_audit_log`, which keeps IDs only, for one year. A profile change made through user management is recorded the same way in
 `user_profile_audit_log`: who changed which field of whom, without the values. This is not a new account-erasure
@@ -145,8 +146,9 @@ Database setup errors are failures and never count as skipped security coverage.
 Genesis runtime can read the lookup columns `clients.id`, `uuid` and
 `is_reserved`, insert four receipt columns through `tokens`, and read the
 returned receipt ID. Maintenance owns the partitions. On the dedicated cluster
-bootstrap, `genesis_connection_limit` (psql variable, default 32) bounds aggregate
-connections to the Genesis database. New dynamic logins default to ten connections
+bootstrap, `genesis_connection_limit` (psql variable, default 32) and
+`permesi_connection_limit` (default 48) bound the connections of all replicas together to
+each database, so one instance cannot use up a shared server. New dynamic logins default to ten connections
 each. Credential management connects to `postgres` so a full Genesis database
 still permits revocation. Reserve cluster-wide connection capacity for the core
 and management roles when sizing these limits. Restrict additional databases

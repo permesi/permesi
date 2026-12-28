@@ -175,23 +175,17 @@ Endpoints:
 - `POST /v1/me/webauthn/register/finish`
 - `GET /v1/me/webauthn/credentials`
 - `DELETE /v1/me/webauthn/credentials/{credential_id}`
-- `POST /v1/orgs`
-- `GET /v1/orgs`
-- `GET /v1/orgs/{org_slug}`
-- `PATCH /v1/orgs/{org_slug}`
-- `POST /v1/orgs/{org_slug}/projects`
-- `GET /v1/orgs/{org_slug}/projects`
-- `POST /v1/orgs/{org_slug}/projects/{project_slug}/envs`
-- `GET /v1/orgs/{org_slug}/projects/{project_slug}/envs`
-- `POST /v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps`
-- `GET /v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps`
+- `GET`/`POST /v1/applications`
+- `GET`/`PATCH`/`DELETE /v1/applications/{app_id}`
+- `GET`/`POST /v1/applications/{app_id}/users`, `PUT`/`DELETE …/users/{user_id}`
+- `…/clients` and `…/scopes` below an application, see [OAuth foundation](../../docs/oauth-foundation.md#management-api)
 
 For API testing workflows, this service keeps request collections in `services/permesi/openapi/` and Schemathesis contract-test configuration in `services/permesi/openapi/schemathesis/`. The workspace recipe `just schemathesis-permesi` runs OpenAPI-driven checks against `docs/openapi/permesi.json` and supports optional authenticated headers via environment variables.
 
 Zero tokens (`X-Permesi-Zero-Token`, minted by `genesis`) are required on abuse-sensitive auth
 entrypoints such as OPAQUE start/finish, passkey login start/finish, and email
 verify/resend and mailbox reset flows. Tokens are validated locally against the current core OpenBao snapshot. Session-bound routes (for example `/v1/auth/session`, `/v1/auth/logout`, `/v1/auth/admin/*`,
-`/v1/me/*`, and `/v1/orgs/*`) use the session cookie instead. Authenticated password changes require a recent
+`/v1/me/*`, and `/v1/applications/*`) use the session cookie instead. Authenticated password changes require a recent
 re-auth (default 10 minutes) and revoke all sessions once the new registration record is stored.
 
 ### Session and Admin Step-up Flow
@@ -217,113 +211,45 @@ without widening the RP trust boundary to unrelated origins.
 Set `PERMESI_PASSKEYS_PREVIEW_MODE=true` to disable persistence and login while still allowing
 registration verification (useful for staged rollouts).
 
-### Organization endpoints and authorization
+### Applications and authorization
 
 Self-service user operations must use `/v1/me/*` and resolve the user from the session cookie.
 Session authentication is cookie-based for browser flows, including the operator step-up.
 `Authorization: Bearer` is used for OAuth access tokens (`/userinfo`), never for a user session
 or an operator elevation.
-Organization, project, environment, and application routes are scoped by org slug and require
-active membership. Org roles (`owner`, `admin`, `member`, `readonly`) are enforced server-side:
-owner/admin can mutate org resources; member/readonly are read-only. Unauthorized access is
-returned as 404 to avoid resource enumeration.
 
-Environments are independent siblings owned directly by a Project. Their tier
-(`production` or `non_production`) is a security/operational classification, not an
-identity or creation prerequisite. Names and slugs identify development, QA, staging,
-or other environments. Each Project may have zero or one active production environment
-and any number of non-production environments, created in either order. The PostgreSQL
-partial unique index on `environments(project_id)` where `tier = 'production'` and
-`deleted_at IS NULL` enforces the production limit, including concurrent inserts.
-Soft-deleting production releases the slot; non-production never depends on it.
+Applications belong to the instance and are managed by enabled platform operators; everybody else gets
+`403` for every address below `/v1/applications`. Who may sign in to one is its access rule, `everyone` or
+`assigned`, with one exception per person. See [Applications](../../docs/applications.md) for the API, the rules
+and what pausing and deleting do.
 
-Organization slugs are normalized to lowercase, URL-safe identifiers and must be 3–63
-characters (`[a-z0-9-]`, no leading/trailing hyphen). If omitted, the slug is derived from the
-name and auto-suffixed (`-2`, `-3`, …) on conflict. Project slugs follow the same rules but are
-unique per org and return conflicts instead of auto-suffixing. Environment slugs are 2–32
-characters with the same URL-safe rules and are unique per project.
-
-Membership status gates authorization: only `active` members may read or mutate org resources.
-Invited or suspended memberships behave as unauthorized for all org/project/env/app routes and
-return 404s to avoid leaking resource existence.
-Soft deletes do not reserve slugs or names: uniqueness is enforced only for rows where
-`deleted_at` is null, so deleted orgs/projects/environments/apps can reuse identifiers.
-
-Hierarchy mutations use `PERMESI_TENANT_LOCK_TIMEOUT_MS` (default 1000 ms, 1–10000)
+Changes use `PERMESI_TENANT_LOCK_TIMEOUT_MS` (default 1000 ms, 1–10000)
 and `PERMESI_TENANT_MUTATION_TIMEOUT_MS` (default 5000 ms, 1–30000); the lock budget
-cannot exceed the handler budget. `PERMESI_TENANT_SLUG_ATTEMPTS` defaults to 16
-organization slug candidates (1–128), with exhausted collisions returning 409.
-PostgreSQL limits are transaction-local and preserve
+cannot exceed the handler budget. PostgreSQL limits are transaction-local and preserve
 stricter existing database limits. Exhaustion returns generic 503; reconcile ambiguous
-outcomes before deliberate retry. See [mutation deadlines](../../docs/tenant-mutation-deadlines.md)
+outcomes before deliberate retry. See [mutation deadlines](../../docs/mutation-deadlines.md)
 for coverage, cancellation and sustained-load limits.
-
-Tenant model overview:
-
-```mermaid
-flowchart TD
-  Org["Organization (tenant boundary)"]
-  Project["Project"]
-  Dev["Development (dev, non_production)"]
-  Stage["Staging (staging, non_production)"]
-  Prod["Production (production, production)"]
-  DevApp["Application"]
-  StageApp["Application"]
-  ProdApp["Application"]
-
-  Org --> Project
-  Project --> Dev
-  Project --> Stage
-  Project --> Prod
-  Dev --> DevApp
-  Stage --> StageApp
-  Prod --> ProdApp
-```
-
-Database hierarchy (core tables + membership):
 
 ```mermaid
 erDiagram
-  organizations ||--o{ org_memberships : has
-  users ||--o{ org_memberships : joins
-  organizations ||--o{ org_roles : defines
-  org_memberships ||--o{ org_member_roles : assigns
-  org_roles ||--o{ org_member_roles : grants
-  organizations ||--o{ projects : owns
-  projects ||--o{ environments : contains
-  environments ||--o{ applications : hosts
+  applications ||--o{ application_users : "allows or blocks"
+  users ||--o{ application_users : "is allowed or blocked"
+  applications ||--o{ oauth_clients : owns
+  applications ||--o{ oauth_scopes : defines
+  oauth_clients ||--o{ oauth_grants : "receives consent"
+  users ||--o{ oauth_grants : gives
 ```
 
-### How to create an org → project → env → app
+### How to create an application
 
-1) Authenticate and obtain a session cookie via the OPAQUE login flow.
-2) Create an organization (owner/admin only once created):
+1) Sign in as an enabled [platform operator](../../docs/operator-designation.md); the sign-in must not be older
+   than ten minutes.
+2) Create the application with its first client. `access` has no default:
 
-   `POST /v1/orgs` with `{ "name": "Acme", "slug": "acme" }`
+   `POST /v1/applications` with
+   `{ "name": "Shop", "access": "everyone", "client": { "client_type": "public", "redirect_uris": ["https://shop.example/callback"], "scopes": ["openid"] } }`
 
-3) Create a project inside the org (owner/admin required):
-
-   `POST /v1/orgs/acme/projects` with `{ "name": "Payments", "slug": "payments" }`
-
-4) Create a development environment; production does not need to exist:
-
-   `POST /v1/orgs/acme/projects/payments/envs` with
-   `{ "name": "Development", "slug": "dev", "tier": "non_production" }`
-
-5) Add sibling environments in any order. For example, staging and then production:
-
-   `POST /v1/orgs/acme/projects/payments/envs` with
-   `{ "name": "Staging", "slug": "stage", "tier": "non_production" }`
-
-   `POST /v1/orgs/acme/projects/payments/envs` with
-   `{ "name": "Production", "slug": "prod", "tier": "production" }`
-
-   Creating production first is equally valid; only a second active production
-   environment conflicts.
-
-6) Create an application under an environment:
-
-   `POST /v1/orgs/acme/projects/payments/envs/dev/apps` with `{ "name": "payments-api" }`
+3) Configure your OpenID Connect library with the issuer and the `client_id` of the answer.
 
 Always use opaque user IDs in paths. Avoid putting emails in URLs because they leak PII into logs
 and proxies, complicate normalization (case/encoding), and make enumeration easier. If a flow
@@ -463,12 +389,11 @@ Endpoints under `/v1/auth/admin/*` (bootstrap and elevation) are strictly rate-l
 
 ## OAuth 2.0 & OIDC
 
-Applications own OAuth clients and a delegated `<resource>:<action>` scope registry
-beneath the org/project/environment hierarchy. Management uses full sessions and
-org roles (`owner`/`admin` mutate, active members read, unauthorized requests
-return `404`). OAuth scopes are completely separate from internal `Principal.scopes`.
+Applications own OAuth clients and a delegated `<resource>:<action>` scope registry,
+managed by platform operators. OAuth scopes are completely separate from internal
+`Principal.scopes`.
 
-When `PERMESI_OIDC_ISSUER` and `PERMESI_OAUTH_AUDIENCE` are configured, Permesi
+When `PERMESI_OIDC_ISSUER` is configured, Permesi
 exposes `/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server`,
 `/.well-known/jwks.json` (alias `/jwks.json`), `/authorize`
 (Authorization Code + mandatory S256 PKCE), `/token` (OpenBao-signed RS256 access

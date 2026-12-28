@@ -13,6 +13,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 use test_support::openbao::OpenBaoContainer;
 
+mod access;
 /// Combines a production-router fixture with real nonexportable transit signing.
 mod containment;
 mod refresh;
@@ -190,10 +191,10 @@ async fn token_rotation_keeps_warmed_jwks_usable_until_new_key_is_published() ->
 async fn token_exchange_refuses_a_token_no_reader_accepts() -> Result<()> {
     let mut fixture = TokenFixture::new().await?;
     let f = &mut fixture.f;
-    let mut oauth = (*f.state.oauth).clone();
-    oauth.config.audience = Some("a".repeat(6200));
-    f.state.oauth = Arc::new(oauth);
-    f.router = router(&f.state);
+    // The schema bounds an audience well below this, so the bound has to go first.
+    sqlx::raw_sql("DO $$ DECLARE c TEXT; BEGIN FOR c IN SELECT conname FROM pg_constraint WHERE conrelid='applications'::regclass AND contype='c' LOOP EXECUTE format('ALTER TABLE applications DROP CONSTRAINT %I',c); END LOOP; END $$; UPDATE applications SET issuer=repeat('a',6200)")
+        .execute(&f.pool)
+        .await?;
     let code = f.issue().await?;
     let client = f.client.to_string();
     let (status, body) =
@@ -361,7 +362,7 @@ async fn token_exchange_runtime_login_preserves_authority_and_replay() -> Result
         claims["scope"] == "jobs:read runs:read"
             && claims["sub"] == t.f.user.to_string()
             && claims["client_id"] == client
-            && claims["organization_id"] == t.f.organization.to_string()
+            && claims["aud"] == t.f.audience
             && claims["application_id"] == t.f.application.to_string(),
         "Runtime exchange changed authority"
     );
@@ -550,10 +551,10 @@ async fn token_exchange_public_claims_receipt_replay_and_internal_boundary() -> 
     let claims = verify(access, &keys, "at+jwt")?;
     ensure!(
         claims["iss"] == "https://issuer.test"
-            && claims["aud"] == "jobs-api"
+            && claims["aud"] == f.audience
             && claims["sub"] == f.user.to_string()
             && claims["client_id"] == client
-            && claims["organization_id"] == f.organization.to_string()
+            && claims["principal_kind"] == "user"
             && claims["application_id"] == f.application.to_string()
             && claims["scope"] == "openid jobs:read"
             && claims["exp"].as_i64().context("exp")? - claims["iat"].as_i64().context("iat")?
@@ -580,9 +581,9 @@ async fn token_exchange_public_claims_receipt_replay_and_internal_boundary() -> 
         identity["auth_time"] == bound.to_jiff().as_second(),
         "auth time widened"
     );
-    let recorded: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM oauth_token_issuances WHERE code_hash=$1 AND access_token_hash=$2 AND id_token_hash=$3 AND access_jti=$4 AND user_id=$5 AND organization_id=$6)")
+    let recorded: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM oauth_token_issuances WHERE code_hash=$1 AND access_token_hash=$2 AND id_token_hash=$3 AND access_jti=$4 AND user_id=$5 AND audience=$6)")
         .bind(Sha256::digest(code.as_bytes()).to_vec()).bind(Sha256::digest(access.as_bytes()).to_vec()).bind(Sha256::digest(id.as_bytes()).to_vec())
-        .bind(Uuid::parse_str(claims["jti"].as_str().context("jti")?)?).bind(f.user).bind(f.organization).fetch_one(&f.pool).await?;
+        .bind(Uuid::parse_str(claims["jti"].as_str().context("jti")?)?).bind(f.user).bind(&f.audience).fetch_one(&f.pool).await?;
     ensure!(recorded, "hash-only receipt missing");
     let (status, error) =
         exchange(&f.router, &fields(&code, &client, REDIRECT, VERIFIER), None).await?;
@@ -596,7 +597,7 @@ async fn token_exchange_public_claims_receipt_replay_and_internal_boundary() -> 
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/v1/orgs")
+                .uri("/v1/applications")
                 .header("authorization", format!("Bearer {access}"))
                 .body(Body::empty())?,
         )
@@ -700,7 +701,7 @@ async fn token_exchange_rejects_wrong_bindings_without_consumption_and_omits_id(
 }
 
 #[tokio::test]
-async fn token_exchange_expired_codes_and_inactive_membership_fail_closed() -> Result<()> {
+async fn token_exchange_expired_codes_and_lost_access_fail_closed() -> Result<()> {
     let mut t = TokenFixture::new().await?;
     t.f.ttl(1, 600);
     let f = &t.f;
@@ -717,9 +718,8 @@ async fn token_exchange_expired_codes_and_inactive_membership_fail_closed() -> R
     t.f.ttl(120, 600);
     let f = &t.f;
     let code = f.issue().await?;
-    sqlx::query("UPDATE org_memberships SET status='suspended' WHERE org_id=$1 AND user_id=$2")
-        .bind(f.organization)
-        .bind(f.user)
+    sqlx::query("UPDATE applications SET access='assigned' WHERE id=$1")
+        .bind(f.application)
         .execute(&f.pool)
         .await?;
     let (status, error) =
@@ -727,10 +727,10 @@ async fn token_exchange_expired_codes_and_inactive_membership_fail_closed() -> R
     assert_eq!(status, StatusCode::BAD_REQUEST);
     ensure!(
         error == json!({"error":"invalid_grant"}),
-        "inactive membership accepted"
+        "code accepted after access was lost"
     );
     let unexpired:bool=sqlx::query_scalar("SELECT consumed_at IS NULL AND expires_at>clock_timestamp() FROM oauth_authorization_codes WHERE code_hash=$1").bind(Sha256::digest(code.as_bytes()).to_vec()).fetch_one(&f.pool).await?;
-    ensure!(unexpired, "membership rejection masked by expiry");
+    ensure!(unexpired, "access rejection masked by expiry");
     Ok(())
 }
 
@@ -795,15 +795,7 @@ async fn token_exchange_confidential_current_retiring_revoked_and_no_downgrade()
         .await?;
     sqlx::query("INSERT INTO oauth_client_scopes (client_id,application_id,scope_id) SELECT $1,application_id,id FROM oauth_scopes WHERE application_id=$2").bind(internal).bind(f.application).execute(&f.pool).await?;
     // Credential management authorizes managers, not the resource owner's delegated scopes.
-    sqlx::query("INSERT INTO org_roles (org_id,name) VALUES ($1,'owner')")
-        .bind(f.organization)
-        .execute(&f.pool)
-        .await?;
-    sqlx::query("INSERT INTO org_member_roles (org_id,user_id,role_name) VALUES ($1,$2,'owner')")
-        .bind(f.organization)
-        .bind(f.user)
-        .execute(&f.pool)
-        .await?;
+    f.operator(f.user).await?;
     f.client = client;
     f.client_internal = internal;
     let context = crate::oauth::service::ApplicationContext::resolved(f.application, f.user);

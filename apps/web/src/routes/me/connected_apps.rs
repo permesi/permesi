@@ -1,10 +1,9 @@
 //! Self-service view of third-party applications connected to the user's Permesi Account.
 //!
-//! Flow Overview: Fetch server-filtered, tenant-bound grants in bounded pages.
+//! Flow Overview: Fetch the caller's own grants in bounded pages.
 //! Primary copy uses plain language for individuals ("What this app can access",
-//! "Connected on"), while technical identifiers remain tucked behind a disclosure
-//! and developer management links appear only when the server includes owner/admin
-//! coordinates for that organization. Revocation uses a confirmation dialog and the
+//! "Connected on"), while technical identifiers remain tucked behind a disclosure.
+//! Revocation uses a confirmation dialog and the
 //! server rechecks session identity before permanently revoking the grant.
 
 use crate::{
@@ -20,12 +19,9 @@ use crate::{
             types::{SavedGrant, SavedGrantPage},
         },
         navigation::human_scope_label,
-        oauth::paths::GrantManagementLinks,
     },
-    routes::oauth::common::LINK,
 };
 use leptos::prelude::*;
-use leptos_router::components::A;
 
 /// Shows connected applications and lets the signed-in user revoke access one at a time.
 #[component]
@@ -134,7 +130,7 @@ pub fn ConnectedAppsPage() -> impl IntoView {
 }
 
 /// Displays one connected app with plain-language permissions, a collapsible technical
-/// identifier section, optional developer links when authorized, and revoke confirmation.
+/// identifier section, and revoke confirmation.
 #[component]
 fn GrantCard(
     grant: SavedGrant,
@@ -147,15 +143,6 @@ fn GrantCard(
     let id = StoredValue::new(grant.id.clone());
     let client_name = grant.client_name.clone();
     let notice_name = StoredValue::new(grant.client_name.clone());
-    let links = grant.management.as_ref().and_then(|mgmt| {
-        GrantManagementLinks::from_ancestry(
-            &grant.organization_slug,
-            &mgmt.project_slug,
-            &mgmt.environment_slug,
-            &mgmt.application_id,
-            &grant.client_id,
-        )
-    });
     let revoke = Action::new_local(move |(): &()| {
         let id = id.get_value();
         async move { client::revoke_oauth_grant(&id).await }
@@ -181,24 +168,7 @@ fn GrantCard(
             }
         }
     });
-    let org_label = format!("{} ({})", grant.organization_name, grant.organization_slug);
-    let application_name = grant.application_name.clone();
-    let management = grant.management;
-    let client_href = links.as_ref().map(|item| item.client.clone());
-    let app_href = links.as_ref().map(|item| item.application.clone());
-    let org_href = links.as_ref().map(|item| item.organization.clone());
-    let project_entry = management.as_ref().zip(links.as_ref()).map(|(m, l)| {
-        (
-            format!("{} ({})", m.project_name, m.project_slug),
-            l.project.clone(),
-        )
-    });
-    let env_entry = management.as_ref().zip(links.as_ref()).map(|(m, l)| {
-        (
-            format!("{} ({})", m.environment_name, m.environment_slug),
-            l.environment.clone(),
-        )
-    });
+    let application_name = grant.application_name;
     let scopes_empty = grant.scopes.is_empty();
     let client_id_for_details = grant.client_id;
     view! {
@@ -211,44 +181,14 @@ fn GrantCard(
                     </p>
                     <dl class="mt-3 min-w-0">
                         <MetaItem icon=IconName::Overview label="Application">
-                            {match app_href {
-                                Some(href) => view! {
-                                    <A href=href attr:class=LINK>{application_name}</A>
-                                }.into_any(),
-                                None => view! { <span>{application_name}</span> }.into_any(),
-                            }}
+                            <span>{application_name}</span>
                         </MetaItem>
-                        <MetaItem icon=IconName::Organizations label="Organization">
-                            {match org_href {
-                                Some(href) => view! {
-                                    <A href=href attr:class=LINK>{org_label}</A>
-                                }.into_any(),
-                                None => view! { <span>{org_label}</span> }.into_any(),
-                            }}
-                        </MetaItem>
-                        {project_entry.map(|(label, href)| view! {
-                            <MetaItem icon=IconName::Projects label="Project">
-                                <A href=href attr:class=LINK>{label}</A>
-                            </MetaItem>
-                        })}
-                        {env_entry.map(|(label, href)| view! {
-                            <MetaItem icon=IconName::Environments label="Environment">
-                                <A href=href attr:class=LINK>{label}</A>
-                            </MetaItem>
-                        })}
                         <MetaItem icon=IconName::Calendar label="Connected">
                             <DateTime value=grant.created_at with_time=true />
                         </MetaItem>
                     </dl>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
-                    {client_href.map(|href| view! {
-                        <A href=href
-                            attr:class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700">
-                            <Icon name=IconName::Settings size=icon_size::INLINE />
-                            "Manage OAuth client"
-                        </A>
-                    })}
                     <button type="button"
                         class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-red-300 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 focus:ring-2 focus:ring-red-500 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-900/20"
                         on:click=move |_| { error.set(String::new()); open.set(true); }>

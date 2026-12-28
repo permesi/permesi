@@ -19,6 +19,7 @@ use tracing::error;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use super::applications::types::{Page, PageQuery};
 use super::auth::{
     AuthState, Client, RateLimitAction, Refusal, activity,
     authority_guard::{AuthorityGuard, Policy},
@@ -27,7 +28,6 @@ use super::auth::{
     operations::factor_admission,
     principal::require_auth,
 };
-use super::orgs::types::{Page, PageQuery};
 
 const RECOVERY_RECENT_AUTH_SECONDS: i64 = super::auth::authority_guard::FACTOR_RECENT_AUTH_SECONDS;
 const SESSION_PAGE_SIZE: usize = 50;

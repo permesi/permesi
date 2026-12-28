@@ -450,7 +450,7 @@ async fn fetch_user_detail_for_principal(
     user_id: Uuid,
 ) -> Result<Option<UserDetail>, ServiceError> {
     ensure_permission(principal, Permission::Read)?;
-    fetch_user_detail(pool, user_id, principal.allows(Permission::InspectTenants))
+    fetch_user_detail(pool, user_id, principal.allows(Permission::InspectActivity))
         .await
         .map_err(ServiceError::Database)
 }
@@ -829,59 +829,6 @@ mod tests {
                 .fetch_one(&admin)
                 .await?;
         assert_eq!(recorded, (user, other), "the record went with the account");
-        Ok(())
-    }
-
-    /// Whoever gave a member a role in an organization can go; the member keeps the role.
-    #[tokio::test]
-    async fn organization_role_outlives_the_account_that_gave_it() -> Result<()> {
-        let f = stale_admin().await?;
-        let (owner, org) = (Uuid::new_v4(), Uuid::new_v4());
-        for (statement, first, second) in [
-            (
-                "INSERT INTO users(id,email,opaque_registration_record,status) SELECT $1,'owner@example.test','\\x01','active' WHERE $2::uuid IS NOT NULL",
-                owner,
-                org,
-            ),
-            (
-                "INSERT INTO organizations(id,slug,name,created_by) VALUES($2,'acme','Acme',$1)",
-                owner,
-                org,
-            ),
-            (
-                "INSERT INTO org_memberships(user_id,org_id,status) VALUES($1,$2,'active')",
-                owner,
-                org,
-            ),
-            (
-                "WITH role AS (INSERT INTO org_roles(org_id,name) VALUES($1,'helper'))
-                 SELECT $2::uuid",
-                org,
-                owner,
-            ),
-            (
-                "INSERT INTO org_member_roles(org_id,user_id,role_name,assigned_by)
-                 SELECT org_id,user_id,'helper',$1 FROM org_memberships WHERE org_id=$2",
-                f.user,
-                org,
-            ),
-            (
-                "DELETE FROM users WHERE id=$1 AND $2::uuid IS NOT NULL",
-                f.user,
-                org,
-            ),
-        ] {
-            sqlx::query(statement)
-                .bind(first)
-                .bind(second)
-                .execute(&f.admin)
-                .await?;
-        }
-        let kept: Vec<(Uuid, Option<Uuid>)> =
-            sqlx::query_as("SELECT user_id,assigned_by FROM org_member_roles")
-                .fetch_all(&f.admin)
-                .await?;
-        assert_eq!(kept, [(owner, None)]);
         Ok(())
     }
 

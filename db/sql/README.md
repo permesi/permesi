@@ -7,7 +7,7 @@
 - `00_init.sql` — creates databases, roles, grants, and loads service schemas.
 - `01_genesis.sql` — Genesis schema (includes `partitioning.sql`).
 - `02_permesi.sql` — Permesi schema, retained-history constraints and canonical runtime privilege policy.
-- `upgrade_permesi.sql` — offline upgrade from the previous release; see
+- `upgrade_permesi.sql` — offline upgrade from the previous release, but not from 0.6; see
   [SETUP.md](../../SETUP.md#upgrading-the-database). The first schema change after a release raises
   the revision in `02_permesi.sql` (twice), in this file and in `SCHEMA_REVISION`, lets this file
   accept the revision before it, and moves `PREVIOUS_RELEASE` in the upgrade test.
@@ -69,7 +69,7 @@ imports must already satisfy the one-current invariant to create the new index.
 Credential APIs neither automatically delete history nor issue tokens. The schema also adds
 independent credential-management and revocation actions to the existing shared rate-limit table.
 Both schema reapplication and bootstrap revoke DELETE/TRUNCATE on credential history
-from the runtime role. Tenant parents and grants do not have runtime DELETE authority;
+from the runtime role. Applications and grants do not have runtime DELETE authority;
 retained issuance/refresh foreign keys restrict indirect parent deletion.
 Integration tests reapply the canonical script with an issued credential present,
 run `verify_permesi.sql`, and verify that authentication still works afterward.
@@ -82,8 +82,8 @@ consume tokens, but cannot rewrite bindings or directly erase replay history. Se
 [refresh policy](../../docs/oauth-refresh-tokens.md) for rotation, consent and revision invalidation.
 Retained-family and issuance foreign keys now reject grant deletion, including cascades
 from a user's physical deletion. The existing administrative user-delete endpoint returns
-409 for dependent records and still deletes unreferenced users. Tenant lifecycle remains
-explicit bottom-up soft deletion. See [database hardening](../../docs/database-hardening.md)
+409 for dependent records and still deletes unreferenced users. Deleting an
+application keeps its rows. See [database hardening](../../docs/database-hardening.md)
 for the privilege matrix, migration boundary and completed validation evidence.
 
 Both `cleanup_expired_tokens()` and `genesis_tokens_rollover()` explicitly search trusted

@@ -109,11 +109,11 @@ async fn refresh_public_rotation_preserves_family_scope_and_revokes_on_reuse() -
         "at+jwt",
     )?;
     ensure!(
-        claims["organization_id"] == t.f.organization.to_string()
+        claims["aud"] == t.f.audience
             && claims["application_id"] == t.f.application.to_string()
             && claims["sub"] == t.f.user.to_string()
             && claims["scope"] == "jobs:read",
-        "tenant or scope changed"
+        "audience or scope changed"
     );
     let next = narrow["refresh_token"].as_str().context("successor")?;
     ensure!(next != original, "refresh reused bearer");
@@ -314,7 +314,7 @@ async fn refresh_concurrent_replicas_have_one_winner_then_revoke_the_winner_fami
 }
 
 #[tokio::test]
-async fn refresh_wrong_client_or_tenant_input_cannot_burn_another_family() -> Result<()> {
+async fn refresh_wrong_client_cannot_burn_another_family() -> Result<()> {
     let t = TokenFixture::new().await?;
     let first = issue(&t).await?;
     let token = first["refresh_token"].as_str().context("refresh")?;
@@ -323,16 +323,6 @@ async fn refresh_wrong_client_or_tenant_input_cannot_burn_another_family() -> Re
     let (status, error) = refresh(&t.f.router, other, token, None).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(error, json!({"error":"invalid_grant"}));
-    let fields = [
-        ("grant_type", "refresh_token"),
-        ("client_id", &t.f.client.to_string()),
-        ("refresh_token", token),
-        ("organization_id", &Uuid::new_v4().to_string()),
-    ];
-    assert_eq!(
-        exchange(&t.f.router, &fields, None).await?.1,
-        json!({"error":"invalid_request"})
-    );
     assert_eq!(
         refresh(&t.f.router, t.f.client, token, None).await?.0,
         StatusCode::OK
@@ -340,11 +330,11 @@ async fn refresh_wrong_client_or_tenant_input_cannot_burn_another_family() -> Re
     Ok(())
 }
 
-/// Every family use requires current tenant membership, exact grant, user and registry/allow-list edges.
+/// Every family use requires current access, exact grant, user and registry/allow-list edges.
 #[tokio::test]
 async fn refresh_current_authority_loss_revokes_permanently_without_consuming() -> Result<()> {
     let t = TokenFixture::new().await?;
-    for mutation in ["user", "membership", "grant", "scope"] {
+    for mutation in ["user", "rule", "blocked", "grant", "scope"] {
         let first = issue(&t).await?;
         let token = first["refresh_token"].as_str().context("refresh")?;
         let hash = Sha256::digest(token.as_bytes()).to_vec();
@@ -355,7 +345,10 @@ async fn refresh_current_authority_loss_revokes_permanently_without_consuming() 
                 .await?;
         let query = match mutation {
             "user" => "UPDATE users SET status='disabled' WHERE id=$1",
-            "membership" => "UPDATE org_memberships SET status='suspended' WHERE user_id=$1",
+            "rule" => "UPDATE applications SET access='assigned' WHERE $1::uuid IS NOT NULL",
+            "blocked" => {
+                "INSERT INTO application_users (application_id,user_id,status,assigned_by) SELECT id,$1,'blocked',$1 FROM applications"
+            }
             "grant" => {
                 "UPDATE oauth_grants SET revoked_at=clock_timestamp() WHERE user_id=$1 AND revoked_at IS NULL"
             }
@@ -382,8 +375,7 @@ async fn refresh_current_authority_loss_revokes_permanently_without_consuming() 
             .bind(t.f.user)
             .execute(&t.f.pool)
             .await?;
-        sqlx::query("UPDATE org_memberships SET status='active' WHERE user_id=$1")
-            .bind(t.f.user)
+        sqlx::raw_sql("UPDATE applications SET access='everyone'; DELETE FROM application_users")
             .execute(&t.f.pool)
             .await?;
         sqlx::query("INSERT INTO oauth_client_scopes (client_id,application_id,scope_id) SELECT $1,application_id,id FROM oauth_scopes WHERE application_id=$2 ON CONFLICT DO NOTHING").bind(t.f.client_internal).bind(t.f.application).execute(&t.f.pool).await?;
@@ -650,15 +642,7 @@ async fn refresh_confidential_proof_rotation_and_revocation_cannot_burn_without_
         .execute(&t.f.pool)
         .await?;
     sqlx::query("INSERT INTO oauth_client_scopes (client_id,application_id,scope_id) SELECT $1,application_id,id FROM oauth_scopes WHERE application_id=$2").bind(internal).bind(t.f.application).execute(&t.f.pool).await?;
-    sqlx::query("INSERT INTO org_roles (org_id,name) VALUES ($1,'owner')")
-        .bind(t.f.organization)
-        .execute(&t.f.pool)
-        .await?;
-    sqlx::query("INSERT INTO org_member_roles (org_id,user_id,role_name) VALUES ($1,$2,'owner')")
-        .bind(t.f.organization)
-        .bind(t.f.user)
-        .execute(&t.f.pool)
-        .await?;
+    t.f.operator(t.f.user).await?;
     t.f.client = client;
     t.f.client_internal = internal;
     let context = crate::oauth::service::ApplicationContext::resolved(t.f.application, t.f.user);
@@ -841,42 +825,16 @@ async fn refresh_password_revocation_failure_rolls_back_revision_password_and_au
 }
 
 #[tokio::test]
-async fn refresh_rejects_every_inactive_ancestor_before_token_authority() -> Result<()> {
+async fn refresh_rejects_a_disabled_application_before_token_authority() -> Result<()> {
     let t = TokenFixture::new().await?;
     let first = issue(&t).await?;
     let token = first["refresh_token"].as_str().context("refresh")?;
-    for (deactivate, restore, id) in [
-        (
-            "UPDATE applications SET deleted_at=clock_timestamp() WHERE id=$1",
-            "UPDATE applications SET deleted_at=NULL WHERE id=$1",
-            t.f.application,
-        ),
-        (
-            "UPDATE environments SET deleted_at=clock_timestamp() WHERE id=$1",
-            "UPDATE environments SET deleted_at=NULL WHERE id=$1",
-            t.f.environment,
-        ),
-        (
-            "UPDATE projects SET deleted_at=clock_timestamp() WHERE id=$1",
-            "UPDATE projects SET deleted_at=NULL WHERE id=$1",
-            t.f.project,
-        ),
-        (
-            "UPDATE organizations SET deleted_at=clock_timestamp() WHERE id=$1",
-            "UPDATE organizations SET deleted_at=NULL WHERE id=$1",
-            t.f.organization,
-        ),
-    ] {
-        sqlx::query(deactivate).bind(id).execute(&t.f.pool).await?;
-        assert_eq!(
-            refresh(&t.f.router, t.f.client, token, None).await?.1,
-            json!({"error":"invalid_client"})
-        );
-        sqlx::query(restore).bind(id).execute(&t.f.pool).await?;
-    }
+    sqlx::query("UPDATE applications SET disabled_at=clock_timestamp()")
+        .execute(&t.f.pool)
+        .await?;
     assert_eq!(
-        refresh(&t.f.router, t.f.client, token, None).await?.0,
-        StatusCode::OK
+        refresh(&t.f.router, t.f.client, token, None).await?.1,
+        json!({"error":"invalid_client"})
     );
     Ok(())
 }

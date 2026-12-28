@@ -354,7 +354,7 @@ async fn maintenance_deletes_only_old_accounts_nobody_confirmed() -> Result<()> 
          INSERT INTO email_verification_tokens(user_id,token_hash,expires_at)
             SELECT id,decode(repeat('ab',32),'hex'),now()+interval '1 hour' FROM users WHERE email='linked@example.test';
          INSERT INTO platform_operators(user_id) SELECT id FROM users WHERE email='operator@example.test';
-         INSERT INTO organizations(slug,name,created_by) SELECT 'kept-org','Kept',id FROM users WHERE email='blocked@example.test';
+         INSERT INTO network_bans(network,reason,created_by,expires_at) SELECT '192.0.2.0/24','kept',id,now()+interval '1 day' FROM users WHERE email='blocked@example.test';
          INSERT INTO username_reservations(username,reserved_at,reserved_until) VALUES
             ('expired-name',now()-interval '2 days',now()-interval '1 day'),
             ('held-name',now(),now()+interval '1 day');

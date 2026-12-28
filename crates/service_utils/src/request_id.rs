@@ -87,7 +87,7 @@ pub async fn assign(mut request: Request, next: Next) -> Response {
 
 /// Build the per-request trace span.
 ///
-/// The route comes from [`MatchedPath`] (for example `/v1/orgs/{org_id}`) rather
+/// The route comes from [`MatchedPath`] (for example `/v1/applications/{app_id}`) rather
 /// than the raw URI, so resource IDs, tokens in paths, and query strings stay out
 /// of the field, and unmatched scanner traffic leaves it empty instead of adding
 /// one value per probed path.

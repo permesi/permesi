@@ -15,8 +15,8 @@ as specified by [RFC 6749](https://www.rfc-editor.org/rfc/rfc6749.html#section-2
 A repeated nonempty body ID must match the Basic ID. Empty parameters are absent;
 unrecognized extensions are ignored as RFC 6749 requires. Body client secrets,
 duplicate parameters, multiple authentication headers, ambiguous encoding, scope on code exchange,
-and tenant overrides are rejected. Unimplemented resource/audience extensions are ignored;
-the issuer's configured resource audience always applies. Ignored extensions never affect
+are rejected. Unimplemented resource/audience extensions are ignored;
+the audience of the client's application always applies. Ignored extensions never affect
 the code's saved authority. Session cookies and internal Principal permissions confer no token authority.
 S256 remains mandatory for both client types; neither secrets nor rotation bypass PKCE.
 Native/back-channel clients use this endpoint independently of browser sessions. Browser
@@ -26,9 +26,9 @@ The service owns one PostgreSQL transaction from current client authentication t
 redemption, signing, hash-only receipt insertion and commit. Current/retiring secret
 verification is bounded Argon2id, followed by shared client/credential/ancestor locks
 and an expiration check. The code redeemer locks its hash row, verifies exact client,
-redirect, S256, expiry, unused state, configured issuer/audience, active user/membership,
-tenant ancestry, original grant, current user authorization revision and scope edges. The HTTP form never selects
-the organization. Those locks remain held through signing and commit, coordinating
+redirect, S256, expiry, unused state, configured issuer/audience, active user,
+the application and its access rule, original grant, current user authorization revision and scope edges. The HTTP form never selects
+the application. Those locks remain held through signing and commit, coordinating
 with management revocation and lifecycle changes across replicas. A private transaction
 guard prevents detaching or substituting authentication proofs.
 
@@ -58,8 +58,8 @@ supplies authority.
 Access tokens follow the [RFC 9068](https://www.rfc-editor.org/rfc/rfc9068.html) shape:
 `typ=at+jwt`, fixed `alg=RS256`, public `kid`, `iss`, user `sub`, resource `aud`, `iat`,
 `exp`, random `jti`, public `client_id`, exact space-delimited granted `scope`, and one
-`organization_id`, `application_id` and `grant_id`. Resource servers must verify the
-signature, fixed algorithm/type, exact issuer/resource audience, expiry, tenant/resource
+`application_id` and `grant_id`. Resource servers must verify the
+signature, fixed algorithm/type, exact issuer/resource audience, expiry, application
 context and required delegated scopes. These JWTs never authenticate internal Permesi
 management APIs. They contain pseudonymous identifiers, not profile/email attributes.
 
@@ -72,7 +72,7 @@ receipt. Permesi also verifies the fixed RS256 access-token signature, issuer, a
 type, lifetime against the database clock and every authority claim against the receipt
 before disclosure, so replica clock skew cannot reject freshly issued tokens.
 That receipt records the scopes and credential revision actually issued, including narrowed refresh
-exchanges; its current user, credential revision, grant, membership, client and tenant ancestry must still
+exchanges; its current user, credential revision, grant, client, application and access rule must still
 be active. The response always contains the ID token's public `sub` and adds current
 `name` only for `profile`, and current `email`/`email_verified` only for `email`. Address
 and phone claims are not stored and are omitted. Query/form bearer credentials and ID
@@ -113,7 +113,7 @@ as specified by [RFC 9207](https://www.rfc-editor.org/rfc/rfc9207.html). Untrust
 redirects still receive direct errors. Registrations containing reserved response query
 keys (`code`, `state`, `error`, `error_description`, `error_uri`, `iss`), including
 encoded equivalents, are rejected; pre-existing conflicting rows fail authorization
-directly without redirecting. Response parameters never carry tenant/scopes/user
+directly without redirecting. Response parameters never carry application/scopes/user
 metadata. Treat duplicate callback protocol parameters as invalid and remove code/state
 from client URLs promptly; application/proxy logs must exclude bearer material.
 

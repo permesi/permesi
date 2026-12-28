@@ -282,17 +282,13 @@ async fn bootstrap_rejects_privileged_runtime_roles_and_foreign_objects() -> Res
             BootstrapPolicyViolation::OwnerMemberships,
         ),
     ] {
-        sqlx::query("REVOKE pg_signal_backend FROM openbao_permesi")
-            .execute(&mut admin)
-            .await?;
         sqlx::query(mutation).execute(&mut admin).await?;
         policy_rejected(postgres.bootstrap().await, expected)?;
-        owner_lacks_role(&mut admin, "pg_signal_backend").await?;
         sqlx::query(restore).execute(&mut admin).await?;
         postgres.bootstrap().await?;
     }
     sqlx::raw_sql(
-        "REVOKE permesi_runtime,pg_signal_backend FROM openbao_permesi;
+        "REVOKE permesi_runtime FROM openbao_permesi;
         ALTER ROLE permesi_runtime CREATEROLE;",
     )
     .execute(&mut admin)
@@ -302,11 +298,14 @@ async fn bootstrap_rejects_privileged_runtime_roles_and_foreign_objects() -> Res
         BootstrapPolicyViolation::RuntimeRole,
     )?;
     owner_lacks_role(&mut admin, "permesi_runtime").await?;
-    owner_lacks_role(&mut admin, "pg_signal_backend").await?;
-    sqlx::query("ALTER ROLE permesi_runtime NOCREATEROLE")
-        .execute(&mut admin)
-        .await?;
+    // Bootstraps up to 0.6 gave the owner the right to end every session of the cluster.
+    sqlx::raw_sql(
+        "ALTER ROLE permesi_runtime NOCREATEROLE; GRANT pg_signal_backend TO openbao_permesi",
+    )
+    .execute(&mut admin)
+    .await?;
     postgres.bootstrap().await?;
+    owner_lacks_role(&mut admin, "pg_signal_backend").await?;
     Ok(())
 }
 
@@ -349,7 +348,7 @@ async fn bootstrap_reapplication_never_executes_owner_code_as_administrator() ->
     Ok(())
 }
 
-/// Runtime sessions can soft-delete tenants, but cannot physically delete their parent resources.
+/// Runtime sessions can mark applications deleted, but cannot physically delete them.
 #[tokio::test]
 async fn runtime_parent_deletion_and_ddl_are_denied_for_independent_identities() -> Result<()> {
     let (postgres, mut admin) = database().await?;
@@ -357,9 +356,6 @@ async fn runtime_parent_deletion_and_ddl_are_denied_for_independent_identities()
         let mut runtime =
             PgConnection::connect_with(&runtime_options(&postgres, &mut admin).await?).await?;
         for relation in [
-            "organizations",
-            "projects",
-            "environments",
             "applications",
             "oauth_clients",
             "oauth_grants",
@@ -439,31 +435,25 @@ async fn runtime_parent_deletion_and_ddl_are_denied_for_independent_identities()
 
 /// Creates a real consumed OIDC code and validated receipt, without disabling constraints or triggers.
 async fn receipt_fixture(admin: &mut PgConnection) -> Result<(Uuid, Uuid)> {
-    // The organization creator differs from the subject, so the existing creator FK cannot mask this test.
     let user = Uuid::new_v4();
-    let creator = Uuid::new_v4();
-    for id in [user, creator] {
-        sqlx::query("INSERT INTO users(id,email,opaque_registration_record,status) VALUES($1,$2,$3,'active')")
-            .bind(id).bind(format!("subject-{id}@example.test")).bind(vec![1_u8]).execute(&mut *admin).await?;
-    }
-    let org:Uuid=sqlx::query_scalar("INSERT INTO organizations(slug,name,created_by) VALUES('history-org','History',$1) RETURNING id")
-        .bind(creator).fetch_one(&mut *admin).await?;
-    sqlx::query("INSERT INTO org_memberships(org_id,user_id,status) VALUES($1,$2,'active')")
-        .bind(org)
-        .bind(user)
-        .execute(&mut *admin)
-        .await?;
-    let project:Uuid=sqlx::query_scalar("INSERT INTO projects(org_id,slug,name) VALUES($1,'history-project','History') RETURNING id").bind(org).fetch_one(&mut *admin).await?;
-    let environment:Uuid=sqlx::query_scalar("INSERT INTO environments(project_id,slug,name) VALUES($1,'history-env','History') RETURNING id").bind(project).fetch_one(&mut *admin).await?;
-    let app: Uuid = sqlx::query_scalar(
-        "INSERT INTO applications(environment_id,name) VALUES($1,'History') RETURNING id",
+    sqlx::query(
+        "INSERT INTO users(id,email,opaque_registration_record,status) VALUES($1,$2,$3,'active')",
     )
-    .bind(environment)
+    .bind(user)
+    .bind(format!("subject-{user}@example.test"))
+    .bind(vec![1_u8])
+    .execute(&mut *admin)
+    .await?;
+    let (app, audience): (Uuid, String) = sqlx::query_as(
+        "INSERT INTO applications(name,access,issuer,created_by)
+         VALUES('History','everyone','https://issuer.example',$1) RETURNING id,audience",
+    )
+    .bind(user)
     .fetch_one(&mut *admin)
     .await?;
     let client:Uuid=sqlx::query_scalar("INSERT INTO oauth_clients(application_id,name,client_type) VALUES($1,'History','public') RETURNING id").bind(app).fetch_one(&mut *admin).await?;
     sqlx::query("INSERT INTO oauth_client_redirect_uris(client_id,redirect_uri) VALUES($1,'https://client.example/callback')").bind(client).execute(&mut *admin).await?;
-    let grant:Uuid=sqlx::query_scalar("INSERT INTO oauth_grants(user_id,client_id,application_id,organization_id) VALUES($1,$2,$3,$4) RETURNING id").bind(user).bind(client).bind(app).bind(org).fetch_one(&mut *admin).await?;
+    let grant:Uuid=sqlx::query_scalar("INSERT INTO oauth_grants(user_id,client_id,application_id,audience) VALUES($1,$2,$3,$4) RETURNING id").bind(user).bind(client).bind(app).bind(&audience).fetch_one(&mut *admin).await?;
     let scope: Uuid =
         sqlx::query_scalar("SELECT id FROM oauth_scopes WHERE application_id=$1 AND name='openid'")
             .bind(app)
@@ -475,15 +465,15 @@ async fn receipt_fixture(admin: &mut PgConnection) -> Result<(Uuid, Uuid)> {
     .bind(app)
     .fetch_one(&mut *admin)
     .await?;
-    let request:Uuid=sqlx::query_scalar("INSERT INTO oauth_authorization_requests(client_id,application_id,organization_id,user_id,session_hash,redirect_uri,scope_ids,scope_names,code_challenge,prompt,nonce,issuer,audience,browser_hash,expires_at) VALUES($1,$2,$3,$4,decode(repeat('11',32),'hex'),'https://client.example/callback',ARRAY[$5,$6],ARRAY['openid','offline_access'],repeat('A',43),'consent','nonce','https://issuer.example','resource',decode(repeat('22',32),'hex'),statement_timestamp()+INTERVAL '5 minutes') RETURNING id")
-        .bind(client).bind(app).bind(org).bind(user).bind(scope).bind(offline).fetch_one(&mut *admin).await?;
-    sqlx::query("INSERT INTO oauth_authorization_codes(code_hash,request_id,grant_id,client_id,application_id,organization_id,user_id,redirect_uri,scope_ids,scope_names,code_challenge,nonce,issuer,audience,auth_time,expires_at) VALUES(decode(repeat('33',32),'hex'),$1,$2,$3,$4,$5,$6,'https://client.example/callback',ARRAY[$7,$8],ARRAY['openid','offline_access'],repeat('A',43),'nonce','https://issuer.example','resource',clock_timestamp(),statement_timestamp()+INTERVAL '2 minutes')")
-        .bind(request).bind(grant).bind(client).bind(app).bind(org).bind(user).bind(scope).bind(offline).execute(&mut *admin).await?;
+    let request:Uuid=sqlx::query_scalar("INSERT INTO oauth_authorization_requests(client_id,application_id,audience,user_id,session_hash,redirect_uri,scope_ids,scope_names,code_challenge,prompt,nonce,issuer,browser_hash,expires_at) VALUES($1,$2,$3,$4,decode(repeat('11',32),'hex'),'https://client.example/callback',ARRAY[$5,$6],ARRAY['openid','offline_access'],repeat('A',43),'consent','nonce','https://issuer.example',decode(repeat('22',32),'hex'),statement_timestamp()+INTERVAL '5 minutes') RETURNING id")
+        .bind(client).bind(app).bind(&audience).bind(user).bind(scope).bind(offline).fetch_one(&mut *admin).await?;
+    sqlx::query("INSERT INTO oauth_authorization_codes(code_hash,request_id,grant_id,client_id,application_id,audience,user_id,redirect_uri,scope_ids,scope_names,code_challenge,nonce,issuer,auth_time,expires_at) VALUES(decode(repeat('33',32),'hex'),$1,$2,$3,$4,$5,$6,'https://client.example/callback',ARRAY[$7,$8],ARRAY['openid','offline_access'],repeat('A',43),'nonce','https://issuer.example',clock_timestamp(),statement_timestamp()+INTERVAL '2 minutes')")
+        .bind(request).bind(grant).bind(client).bind(app).bind(&audience).bind(user).bind(scope).bind(offline).execute(&mut *admin).await?;
     sqlx::query("UPDATE oauth_authorization_codes SET consumed_at=clock_timestamp()")
         .execute(&mut *admin)
         .await?;
-    sqlx::query("INSERT INTO oauth_token_issuances(access_jti,code_hash,access_token_hash,id_token_hash,grant_id,client_id,application_id,organization_id,user_id,issuer,audience,issued_at,access_expires_at,id_expires_at,scope_names,authorization_revision) SELECT uuidv4(),c.code_hash,decode(repeat('44',32),'hex'),decode(repeat('55',32),'hex'),$1,$2,$3,$4,$5,'https://issuer.example','resource',clock_timestamp(),clock_timestamp()+INTERVAL '5 minutes',clock_timestamp()+INTERVAL '5 minutes',ARRAY['openid','offline_access'],c.authorization_revision FROM oauth_authorization_codes c WHERE c.code_hash=decode(repeat('33',32),'hex')")
-        .bind(grant).bind(client).bind(app).bind(org).bind(user).execute(&mut *admin).await?;
+    sqlx::query("INSERT INTO oauth_token_issuances(access_jti,code_hash,access_token_hash,id_token_hash,grant_id,client_id,application_id,audience,user_id,issuer,issued_at,access_expires_at,id_expires_at,scope_names,authorization_revision) SELECT uuidv4(),c.code_hash,decode(repeat('44',32),'hex'),decode(repeat('55',32),'hex'),$1,$2,$3,$4,$5,'https://issuer.example',clock_timestamp(),clock_timestamp()+INTERVAL '5 minutes',clock_timestamp()+INTERVAL '5 minutes',ARRAY['openid','offline_access'],c.authorization_revision FROM oauth_authorization_codes c WHERE c.code_hash=decode(repeat('33',32),'hex')")
+        .bind(grant).bind(client).bind(app).bind(&audience).bind(user).execute(&mut *admin).await?;
     Ok((user, grant))
 }
 
@@ -566,22 +556,8 @@ async fn runtime_consent_locks_preserve_immutable_scope_bindings() -> Result<()>
 /// A grant-bound receipt prevents a user cascade even when the caller has legitimate users DELETE.
 #[tokio::test]
 async fn runtime_user_deletion_preserves_retained_issuance_history() -> Result<()> {
-    let (postgres, mut admin) = database().await?;
+    let (_postgres, mut admin) = database().await?;
     let (user, grant) = receipt_fixture(&mut admin).await?;
-    // Recreate the previous release's cascading FKs with live data, then run the actual upgrade.
-    for relation in ["oauth_token_issuances", "oauth_refresh_families"] {
-        let constraint:String=sqlx::query_scalar("SELECT conname FROM pg_catalog.pg_constraint WHERE conrelid=$1::regclass AND confrelid='public.oauth_grants'::regclass AND contype='f'")
-            .bind(relation).fetch_one(&mut admin).await?;
-        ensure!(
-            constraint
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
-            "Unexpected fixture constraint name"
-        );
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {relation} DROP CONSTRAINT {constraint}; ALTER TABLE {relation} ADD CONSTRAINT {constraint} FOREIGN KEY(grant_id,client_id,application_id,organization_id,user_id) REFERENCES oauth_grants(id,client_id,application_id,organization_id,user_id) ON DELETE CASCADE;")))
-            .execute(&mut admin).await?;
-    }
-    postgres.bootstrap().await?;
     sqlx::query("SET ROLE permesi_runtime")
         .execute(&mut admin)
         .await?;
@@ -612,7 +588,7 @@ async fn runtime_user_deletion_preserves_retained_issuance_history() -> Result<(
         .bind(grant)
         .execute(&mut admin)
         .await?;
-    let family:Uuid=sqlx::query_scalar("INSERT INTO oauth_refresh_families(source_code_hash,client_id,application_id,organization_id,user_id,grant_id,authorization_revision,scope_ids,scope_names,issuer,audience,auth_time,issued_at,expires_at,idle_ttl_seconds) SELECT code_hash,client_id,application_id,organization_id,user_id,grant_id,authorization_revision,scope_ids,scope_names,issuer,audience,auth_time,statement_timestamp(),statement_timestamp()+INTERVAL '7 days',3600 FROM oauth_authorization_codes WHERE grant_id=$1 RETURNING id")
+    let family:Uuid=sqlx::query_scalar("INSERT INTO oauth_refresh_families(source_code_hash,client_id,application_id,user_id,grant_id,authorization_revision,scope_ids,scope_names,issuer,audience,auth_time,issued_at,expires_at,idle_ttl_seconds) SELECT code_hash,client_id,application_id,user_id,grant_id,authorization_revision,scope_ids,scope_names,issuer,audience,auth_time,statement_timestamp(),statement_timestamp()+INTERVAL '7 days',3600 FROM oauth_authorization_codes WHERE grant_id=$1 RETURNING id")
         .bind(grant).fetch_one(&mut admin).await?;
     sqlx::query("INSERT INTO oauth_refresh_tokens(token_hash,family_id,issued_at,expires_at) VALUES(decode(repeat('66',32),'hex'),$1,statement_timestamp(),statement_timestamp()+INTERVAL '1 hour')").bind(family).execute(&mut admin).await?;
     sqlx::query("UPDATE oauth_refresh_tokens SET consumed_at=clock_timestamp() WHERE family_id=$1")

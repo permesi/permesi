@@ -14,7 +14,7 @@ fn value(object: &Value, key: &str) -> Value {
     object.get(key).cloned().unwrap_or(Value::Null)
 }
 
-/// Builds the entire supported form; tenant and scope authority are never submitted.
+/// Builds the entire supported form; application and scope authority are never submitted.
 pub(super) fn fields<'a>(
     code: &'a str,
     client: &'a str,
@@ -203,7 +203,7 @@ pub(super) async fn public_claims(context: &mut Context<'_>, fixture: &Fixture) 
     .await
 }
 
-/// Independently validates time/audiences/nonce/tenant/exact scopes and hash-only committed receipt.
+/// Independently validates time/audiences/nonce/application/exact scopes and hash-only committed receipt.
 pub(super) async fn claims(
     context: &Context<'_>,
     fixture: &Fixture,
@@ -230,10 +230,9 @@ pub(super) async fn claims(
     )?;
     check(
         value(&claims, "iss") == context.api.origin
-            && value(&claims, "aud") == "scenario-api"
+            && value(&claims, "aud") == fixture.app()?.resource.audience.as_str()
             && value(&claims, "sub") == user
             && value(&claims, "client_id") == client
-            && value(&claims, "organization_id") == fixture.org.id.to_string()
             && value(&claims, "application_id") == fixture.app()?.resource.id.to_string()
             && value(&claims, "scope") == request.scopes.join(" "),
         "Access authority differs from consent.",
@@ -283,14 +282,14 @@ pub(super) async fn claims(
         value(&identity, "auth_time") == auth_time.to_jiff().as_second(),
         "OIDC auth time changed.",
     )?;
-    let receipt:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM oauth_token_issuances WHERE code_hash=$1 AND access_token_hash=$2 AND id_token_hash=$3 AND access_jti=$4 AND organization_id=$5 AND user_id=$6)")
+    let receipt:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM oauth_token_issuances WHERE code_hash=$1 AND access_token_hash=$2 AND id_token_hash=$3 AND access_jti=$4 AND application_id=$5 AND user_id=$6)")
         .bind(hash).bind(Sha256::digest(access.as_bytes()).to_vec()).bind(Sha256::digest(id.as_bytes()).to_vec())
-        .bind(Uuid::parse_str(&text_field(&claims,"jti")?).safe("Invalid token identifier.")?).bind(fixture.org.id).bind(context.api.user_id).fetch_one(context.pool).await.safe("Cannot inspect token receipt.")?;
+        .bind(Uuid::parse_str(&text_field(&claims,"jti")?).safe("Invalid token identifier.")?).bind(fixture.app()?.resource.id).bind(context.api.user_id).fetch_one(context.pool).await.safe("Cannot inspect token receipt.")?;
     check(receipt, "Token hashes/context not durably committed.")?;
     let response = context
         .api
         .client
-        .get(format!("{}/v1/orgs", context.api.origin))
+        .get(format!("{}/v1/applications", context.api.origin))
         .bearer_auth(&access)
         .send()
         .await
@@ -343,7 +342,6 @@ pub(super) async fn validation(context: &mut Context<'_>, fixture: &Fixture) -> 
     .await?;
     for extra in [
         ("scope", "platform:admin"),
-        ("organization_id", "foreign"),
         ("code", "duplicate"),
         ("client_secret", "unsafe"),
     ] {
@@ -371,24 +369,28 @@ pub(super) async fn validation(context: &mut Context<'_>, fixture: &Fixture) -> 
     )
     .await?;
     foreign_code_rejected(context, &request, &code).await?;
-    let _ = response(
-        context
-            .api
-            .token(
-                &fields(&code, &client, &context.gateway.callback, &request.verifier),
-                None,
-            )
-            .await?,
-        StatusCode::OK,
-    )
-    .await?;
+    // Unknown fields are ignored as OAuth requires, so they cannot choose the application.
+    let foreign = Uuid::new_v4().to_string();
+    let mut input = fields(&code, &client, &context.gateway.callback, &request.verifier).to_vec();
+    input.extend([
+        ("application_id", foreign.as_str()),
+        ("organization_id", foreign.as_str()),
+        ("audience", foreign.as_str()),
+    ]);
+    let body = response(context.api.token(&input, None).await?, StatusCode::OK).await?;
+    claims(context, fixture, &request, &code, &body).await?;
     without_identity(context, fixture, &client).await
 }
 
-/// Another active public client in a fresh organization cannot redeem the original tenant's code.
+/// A public client of another application cannot redeem this application's code.
 async fn foreign_code_rejected(context: &Context<'_>, request: &Request, code: &str) -> Result<()> {
-    let foreign =
-        Fixture::create(context.api, context.manifest, 2, &context.gateway.callback).await?;
+    let foreign = Fixture::create(
+        context.manager,
+        context.manifest,
+        2,
+        &context.gateway.callback,
+    )
+    .await?;
     let client = foreign.app()?.public.client_id.to_string();
     failure(
         context
@@ -499,9 +501,9 @@ pub(super) async fn confidential(context: &mut Context<'_>, fixture: &Fixture) -
     let app = fixture.app()?;
     let client = app.confidential.client_id.to_string();
     let redirect = format!("{}/client-callback", context.api.origin);
-    let path = format!("{}/oauth/clients/{client}/secrets", app.path);
+    let path = format!("{}/clients/{client}/secrets", app.path);
     let first: Value = context
-        .api
+        .manager
         .json(Method::POST, &path, Some(json!({})), StatusCode::CREATED)
         .await?;
     let secret = text_field(&first, "client_secret")?;
@@ -514,7 +516,7 @@ pub(super) async fn confidential(context: &mut Context<'_>, fixture: &Fixture) -
     context.gateway.replica_b();
     authentication_negatives(context, &code, &client, &redirect, &request.verifier).await?;
     let current: Value = context
-        .api
+        .manager
         .json(
             Method::POST,
             &format!("{path}/rotate"),
@@ -545,7 +547,7 @@ pub(super) async fn confidential(context: &mut Context<'_>, fixture: &Fixture) -
     .await?;
     let code = issue_for(context, &request, &redirect).await?;
     context
-        .api
+        .manager
         .status(
             Method::DELETE,
             &format!("{path}/{id}"),

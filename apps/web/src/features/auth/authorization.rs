@@ -3,7 +3,7 @@
 //! The server stores and validates all authority. This module retains only a UUID
 //! locator across the existing login/MFA routes; the API also requires its `HttpOnly`
 //! browser-binding cookie. Browser tampering can select an invalid handle, never
-//! change client, tenant, redirect, scopes, nonce or PKCE challenge.
+//! change client, application, redirect, scopes, nonce or PKCE challenge.
 
 /// Validates a canonical UUID locator before persisting or building a resume URL.
 #[must_use]

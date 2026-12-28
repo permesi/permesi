@@ -33,8 +33,6 @@ pub(crate) struct AuthorizationInput {
     #[param(required = true)]
     pub code_challenge_method: Option<String>,
     pub nonce: Option<String>,
-    #[param(value_type=Option<String>, format="uuid")]
-    pub organization_id: Option<Uuid>,
     pub prompt: Option<String>,
     pub response_mode: Option<String>,
     pub request: Option<String>,
@@ -100,7 +98,7 @@ impl AuthorizationInput {
         result.map_err(|error| error.with_redirect(redirect, self.state.clone()))
     }
 
-    /// Checks protocol semantics and client allow-list. Tenant/user authority and
+    /// Checks protocol semantics and client allow-list. Access and
     /// consent are independently required later under row locks, never inferred here.
     async fn validate_protocol(
         &self,
@@ -114,12 +112,6 @@ impl AuthorizationInput {
             } else {
                 ProtocolError::InvalidRequest
             }));
-        }
-        if self
-            .organization_id
-            .is_some_and(|id| id != context.organization_id)
-        {
-            return Err(Error::protocol(ProtocolError::AccessDenied));
         }
         // Discovery advertises only the default `query` mode; naming it explicitly
         // is valid, any other mode is not.

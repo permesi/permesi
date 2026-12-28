@@ -18,7 +18,6 @@ fn oauth_state(issuer: Option<&str>) -> Result<Arc<OAuthState>> {
     let globals = crate::cli::globals::GlobalArgs::new(target.into(), transport);
     let mut config = OAuthConfig::disabled();
     config.issuer = issuer.map(str::to_owned);
-    config.audience = issuer.map(|_| "jobs-api".to_owned());
     Ok(Arc::new(OAuthState::new(config, &globals)))
 }
 

@@ -8,7 +8,7 @@
 //! retries still cannot issue twice. A second redemption with the code's own redirect and
 //! verifier revokes the refresh family of the first. Authentication proofs cannot escape into a different transaction.
 //! The same client proof can revoke only its own hash-matched refresh lineage under
-//! client, user and family locks. JWTs carry delegated tenant authority; they never
+//! client, user and family locks. JWTs carry delegated authority for one application; they never
 //! authenticate Permesi sessions or become immediately retractable through `/revoke`.
 
 mod claims;
@@ -33,7 +33,7 @@ use super::{
     credentials::CredentialError,
     oidc::OAuthState,
 };
-pub(crate) use claims::TokenResponse;
+pub(crate) use claims::{PRINCIPAL_USER, TokenResponse};
 use request::{ClientAuthentication, CodeRequest, RevocationRequest, TokenRequest};
 
 /// Dispatch-validated token lifetimes and complete-request resource limits.
@@ -160,12 +160,11 @@ struct AuthenticatedExchange<'a> {
     tx: Transaction<'a, Postgres>,
     client: Uuid,
     application: Uuid,
-    organization: Uuid,
 }
 
 impl<'a> AuthenticatedExchange<'a> {
     /// Authenticates confidential Basic credentials or verifies an active public registration.
-    /// Session cookies and browser-supplied tenant/role values are never authority inputs.
+    /// Session cookies and browser-supplied application/role values are never authority inputs.
     async fn authenticate(
         pool: &'a PgPool,
         oauth: &OAuthState,
@@ -173,7 +172,7 @@ impl<'a> AuthenticatedExchange<'a> {
     ) -> std::result::Result<Self, TokenError> {
         let mut tx = service_utils::database::begin(pool).await?;
         super::locking::deadline(&mut tx, oauth.config.lock_timeout_ms).await?;
-        let (client, application, organization) = match auth {
+        let (client, application) = match auth {
             ClientAuthentication::Basic { client, secret } => {
                 let proof = oauth
                     .credentials
@@ -185,11 +184,7 @@ impl<'a> AuthenticatedExchange<'a> {
                         }
                         _ => TokenError::InvalidClient,
                     })?;
-                (
-                    proof.client_id(),
-                    proof.application_id(),
-                    proof.organization_id(),
-                )
+                (proof.client_id(), proof.application_id())
             }
             ClientAuthentication::Public(client) => {
                 let context = lock_client(&mut tx, client).await.map_err(|error| {
@@ -202,18 +197,17 @@ impl<'a> AuthenticatedExchange<'a> {
                 if context.client_type != ClientType::Public {
                     return Err(TokenError::InvalidClient);
                 }
-                (client, context.application_id, context.organization_id)
+                (client, context.application_id)
             }
         };
         Ok(Self {
             tx,
             client,
             application,
-            organization,
         })
     }
 
-    /// Redeems only this authenticated client and its server-resolved tenant in the owned transaction.
+    /// Redeems only this authenticated client and its server-resolved application in the owned transaction.
     async fn redeem(
         &mut self,
         oauth: &OAuthState,
@@ -227,15 +221,11 @@ impl<'a> AuthenticatedExchange<'a> {
                 client_id: self.client,
                 redirect_uri: &request.redirect_uri,
                 code_verifier: request.verifier.expose_secret(),
-                organization_id: self.organization,
             },
         )
         .await
         .map_err(|_| TokenError::InvalidGrant)?;
-        if code.client_id != self.client
-            || code.application_id != self.application
-            || code.organization_id != self.organization
-        {
+        if code.client_id != self.client || code.application_id != self.application {
             return Err(TokenError::InvalidGrant);
         }
         Ok(code)
@@ -296,7 +286,7 @@ pub(crate) async fn exchange(
     Ok(issued.response)
 }
 
-/// Authenticates the client and commits a hash-only, tenant-bound refresh-family revocation.
+/// Authenticates the client and commits a hash-only refresh-family revocation.
 /// Unknown or already revoked bearers produce the same success as a live bearer.
 pub(crate) async fn revoke_refresh(
     pool: &PgPool,
@@ -305,14 +295,7 @@ pub(crate) async fn revoke_refresh(
     auth: ClientAuthentication,
 ) -> std::result::Result<(), TokenError> {
     let mut guard = AuthenticatedExchange::authenticate(pool, oauth, auth).await?;
-    refresh::revoke_presented(
-        &mut guard.tx,
-        guard.client,
-        guard.application,
-        guard.organization,
-        &request,
-    )
-    .await?;
+    refresh::revoke_presented(&mut guard.tx, guard.client, guard.application, &request).await?;
     guard.tx.commit().await?;
     Ok(())
 }
@@ -380,7 +363,7 @@ pub(crate) async fn revoke_user_authority(
         UserRevocation::Suspension => ("suspension", activity::Cause::Operator),
     };
     let cancelled = crate::api::email::producer::retire_reset(connection, user).await?;
-    let ended_live_family: bool = sqlx::query_scalar("WITH ended AS (UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE user_id=$1 AND revoked_at IS NULL RETURNING expires_at>clock_timestamp() AS live) SELECT COALESCE(bool_or(live),FALSE) FROM ended")
+    let ended_live_family: bool = sqlx::query_scalar("WITH live AS MATERIALIZED (SELECT id FROM oauth_refresh_families WHERE user_id=$1 AND revoked_at IS NULL ORDER BY id FOR UPDATE), ended AS (UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE id IN (SELECT id FROM live) RETURNING expires_at>clock_timestamp() AS live) SELECT COALESCE(bool_or(live),FALSE) FROM ended")
         .bind(user).bind(reason).fetch_one(&mut *connection).await?;
     let ends_access =
         match cause {

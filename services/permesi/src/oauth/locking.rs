@@ -26,8 +26,8 @@ pub(crate) async fn deadline(
 }
 
 /// Checks immutable application ownership before joining a client's exclusive queue.
-/// The caller must resolve session/tenant permissions and recheck the locked row afterward.
-/// Foreign or deleted registrations return false without touching another tenant's lock.
+/// The caller must resolve the operator's permissions and recheck the locked row afterward.
+/// Foreign or deleted registrations return false without touching another application's lock.
 pub(crate) async fn lock_owned_client(
     tx: &mut Transaction<'_, Postgres>,
     application: Uuid,
@@ -42,7 +42,7 @@ pub(crate) async fn lock_owned_client(
 }
 
 /// Coordinates current-client authority until the caller's transaction finishes.
-/// This lock grants no permission; all client/tenant predicates must still be checked.
+/// This lock grants no permission; all client and application predicates must still be checked.
 pub(crate) async fn client(
     tx: &mut Transaction<'_, Postgres>,
     public_id: Uuid,

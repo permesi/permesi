@@ -12,8 +12,8 @@ This directory holds the engineering, security, protocol, and operational docume
 ## Architecture & Data Model
 
 - [System Architecture](architecture.md) — Split-trust design (`genesis` edge mint + `permesi` core authority), local PASERK verification, cryptography, multi-replica state, and authority boundaries.
-- [Tenant Resource Lifecycle](resource-lifecycle.md) — Organization → Project → Environment → Application hierarchy, explicit bottom-up soft deletion, role capabilities, and console behavior.
-- [Bounded Tenant Mutations](tenant-mutation-deadlines.md) — Configurable handler/lock deadlines, cancellation-safe PostgreSQL transaction startup, and organization slug candidate caps.
+- [Applications](applications.md) — Who can sign in, pausing and deleting, people, API, listings and size limits, console, and the audit log.
+- [Deadlines for Changes to Applications](mutation-deadlines.md) — Configurable handler/lock deadlines and cancellation-safe PostgreSQL transaction startup.
 - [A Second Instance on the Same Servers](second-instance.md) — Another Permesi and Genesis on one PostgreSQL cluster and one OpenBao, with its own database names, OpenBao namespace and state, and what the two still share.
 - [Backup and Recovery](backup-recovery.md) — What to back up from PostgreSQL and OpenBao, how to restore both on new servers, what to watch, and `just rehearse-recovery`, which proves it.
 - [Database Ownership & Runtime Authority](database-hardening.md) — Non-superuser service ownership, explicit least-privilege runtime grants, retained authorization history (`ON DELETE RESTRICT`), and rollout requirements.
@@ -41,7 +41,7 @@ This directory holds the engineering, security, protocol, and operational docume
 
 - [Account Suspension & Containment](account-containment.md) — Operator account suspension and reactivation, atomic authority retirement, database-clock proof cutoffs, and append-only lifecycle auditing.
 - [Platform-Operator Designation](operator-designation.md) — Two-operator request/approval lifecycle, sole-bootstrap exception, immediate disable, and session-bound admin elevation with revision checks.
-- [Read-Only Platform Tenant Inspection](admin-tenant-inspection.md) — Global `/v1/admin/orgs` hierarchy browsing for enabled platform operators without widening tenant write authority.
+
 
 ## Testing, Scenarios & CI
 
@@ -50,9 +50,9 @@ This directory holds the engineering, security, protocol, and operational docume
 
 ## Component Guides & API Contracts
 
-- [Permesi Service](../services/permesi/README.md) — Core IAM/OIDC CLI flags, OpenBao modes, API conventions, tenant creation flow, and Schemathesis setup.
+- [Permesi Service](../services/permesi/README.md) — Core IAM/OIDC CLI flags, OpenBao modes, API conventions, creating an application, and Schemathesis setup.
 - [Genesis Service](../services/genesis/README.md) — Edge admission mint CLI flags, `/token` and `/paserk.json` routes, header capture, and daily partition rollover.
-- [Web Console](../apps/web/README.md) — Leptos CSR frontend layout, routes, OAuth/tenant UI conventions, Tailwind build, and Chromium browser tests.
+- [Web Console](../apps/web/README.md) — Leptos CSR frontend layout, routes, OAuth UI conventions, Tailwind build, and Chromium browser tests.
 - [SQL Schemas & Bootstrap](../db/sql/README.md) — Canonical PostgreSQL 19 scripts, bootstrap order, and grant verification queries.
 - [OpenBao Operations](../openbao/README.md) — Local dev/persistent OpenBao setup, OpenTofu-provisioned resources, AppRole/Agent/Kubernetes auth, and transit key pruning.
 - [OpenBao OpenTofu Module](../openbao/contrib/opentofu/README.md) — Production OpenBao provisioning, encrypted state, PKI/Agent templates, and systemd unit examples.

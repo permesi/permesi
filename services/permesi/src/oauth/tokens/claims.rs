@@ -1,6 +1,6 @@
 //! Minimal delegated access claims and OIDC authentication claims, signed before commit.
 //!
-//! PostgreSQL supplies time; exact redeemed scopes/tenant/user/nonce supply authority.
+//! PostgreSQL supplies time; exact redeemed scopes/application/user/nonce supply authority.
 //! Access and ID tokens use distinct typ/audience boundaries. No internal Principal scopes,
 //! profile attributes, refresh tokens or browser-submitted authority enter these claims.
 
@@ -66,7 +66,10 @@ pub(super) struct Issued {
     pub id_expires_at: Option<Timestamp>,
 }
 
-/// RFC 9068 access token with an explicit single tenant/application/grant boundary.
+/// `principal_kind` of a token issued to a person.
+pub(crate) const PRINCIPAL_USER: &str = "user";
+
+/// RFC 9068 access token with an explicit single application/grant boundary.
 #[derive(Serialize)]
 struct AccessClaims<'a> {
     iss: &'a str,
@@ -77,7 +80,8 @@ struct AccessClaims<'a> {
     jti: Uuid,
     client_id: Uuid,
     scope: &'a str,
-    organization_id: Uuid,
+    /// Who acts. Only people today; a later kind must not be mistaken for one.
+    principal_kind: &'a str,
     application_id: Uuid,
     grant_id: Uuid,
 }
@@ -132,7 +136,7 @@ pub(super) async fn issue(
                 jti,
                 client_id: code.client_id,
                 scope: &scope,
-                organization_id: code.organization_id,
+                principal_kind: PRINCIPAL_USER,
                 application_id: code.application_id,
                 grant_id: code.grant_id,
             },

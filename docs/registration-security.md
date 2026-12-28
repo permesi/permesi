@@ -57,7 +57,7 @@ apply policy independently, including a direct finish request, and persistence c
 it again before inserting a user. Disallowed registration returns generic 403;
 malformed protocol requests retain 400. Accepted and existing-user signup responses
 remain indistinguishable. Browser-supplied status, roles and verification claims
-are rejected, and registration never creates tenant membership or delegated consent.
+are rejected, and registration never creates an entry of an application or delegated consent.
 
 For isolated development only, `--signup-development-domain example.test`
 (`PERMESI_SIGNUP_DEVELOPMENT_DOMAINS`) permits that exact reserved domain and limits
@@ -378,7 +378,7 @@ start every replica with identical mail settings.
 ## Application responsibilities
 
 Consuming APIs must validate access-token signature, algorithm, issuer, audience,
-type and expiration, then enforce the current operation's tenant/resource authority.
+type and expiration, then enforce the current operation's resource authority.
 An ID token is not an API access token, a client allow-list is not user consent, and
 email or browser-submitted metadata must not become ownership or administrator
 permissions. Internal Permesi permissions remain separate from OAuth scopes.

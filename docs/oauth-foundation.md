@@ -1,37 +1,34 @@
 # OAuth/OIDC foundation
 
 The standalone [OAuth scenario runner](oauth-scenarios.md) exercises real services,
-Web login/consent, shared PostgreSQL code state and tenant/credential lifecycles on a
+Web login/consent, shared PostgreSQL code state and application/credential lifecycles on a
 disposable stack. Its coverage matrix distinguishes browser/HTTP checks from internal
 redemption, runtime-role HTTP issuance and rotating refresh families; broader token services remain deferred.
 
-Permesi implements identity/authentication, sessions, organization authorization,
-OAuth registration management, Authorization Code + S256 PKCE, and [transactional
-token exchange](oauth-token-exchange.md) with signed access/OIDC ID tokens. Applications retain their existing logical-tenant meaning and
-own multiple clients, each with an immutable public/confidential classification.
-For example one production Crono application can own crono-web, crono-cli, and
+Permesi implements identity/authentication, sessions, [applications](applications.md) with an access
+rule, OAuth registration management, Authorization Code + S256 PKCE, and [transactional
+token exchange](oauth-token-exchange.md) with signed access/OIDC ID tokens. An application owns
+multiple clients, each with an immutable public/confidential classification.
+For example one Crono application can own crono-web, crono-cli, and
 crono-worker with independent configuration. Classification alone enables no flow;
 a confidential worker still needs a separately defined client-credentials policy
 before it can obtain machine-grant tokens.
 
-The Rust `oauth` module owns client types, scope tokens, redirect validation, grant
-context, and transactional persistence. HTTP adapters require a full session,
-resolve active organization membership using existing policy, check owner/admin
-for writes, and resolve the complete active application ancestry before invoking
-that layer. Global platform capabilities do not bypass org checks. Non-members,
-inactive memberships, unauthorized writes, wrong ancestry, and foreign-client IDs
-return 404; missing/partial sessions return 401. Database details and submitted
+The Rust `oauth` module owns applications, client types, scope tokens, redirect validation, grant
+context, and transactional persistence. HTTP adapters require a full session of an enabled
+platform operator and resolve the application from the path before invoking
+that layer, which checks the operator again after taking its locks. Everybody else gets `403`, whether or
+not the application exists. A client or scope ID of another application returns 404;
+missing/partial sessions return 401. Database details and submitted
 security configuration are excluded from error logs.
 
 ## Try a first authorization-code flow
 
-1. Start the [local stack](../README.md#quick-start-full-local-stack), sign in as
-   an organization owner or administrator, and open your application's
-   **OAuth Configuration** in the console. If your integration supplies an
-   explicit organization ID, copy it from the application header next to the
-   environment.
-2. Register a public client. Add your test app's exact callback URL to its
-   redirect allow-list and assign the `openid` scope.
+1. Start the [local stack](../README.md#quick-start-full-local-stack), sign in as a
+   [platform operator](operator-designation.md), and choose **New application** under
+   Platform admin → Applications. Give it a name and decide who can sign in.
+2. Choose a public client, enter your test app's exact callback URL and keep the `openid` scope.
+   The next page shows the client ID, issuer and audience.
 3. Set your OIDC library's issuer to the configured HTTPS Permesi API origin.
    The local default is `https://auth.permesi.localhost`, with the same port
    override as the local stack. Load the issuer's OpenID discovery document.
@@ -50,7 +47,7 @@ and remains globally unique after deletion; it is never a credential. Names are
 unique among non-deleted clients in an application. Client type, identifiers, and
 application binding cannot change through the API. Disabled clients remain visible
 to managers for remediation; deleted clients are hidden. The reusable active-client
-loader rejects disabled/deleted clients and any deleted ancestor.
+loader rejects disabled/deleted clients and clients of a paused or deleted application.
 
 `oauth_client_redirect_uris` stores exact URI strings with per-client uniqueness.
 Reserved OAuth/OIDC response query keys, including encoded equivalents, are rejected
@@ -71,28 +68,22 @@ A supplied value cannot upgrade a public client to confidential. Client authenti
 method policy is enforced by `/token`: Basic for confidential clients and public `none`,
 both with S256 and an existing user authorization code. The machine grant is separate.
 
-`oauth_grants` binds one user, client, application, and explicit owning organization.
-A membership foreign key and ancestry/lifecycle trigger reject an unrelated tenant
-context at grant creation. The trigger share-locks the client, all ancestors, and
-membership before accepting the grant, serializing consent with lifecycle and
-membership mutations while allowing concurrent consent writers. Keep consent
-transactions short; future parent lifecycle operations that also lock clients must
-lock top-down. `oauth_grant_scopes` references both the grant context and
+`oauth_grants` binds one user, client, application and that application's audience. Consent first
+share-locks the application and then checks its access rule in a later statement, so it sees the
+state before or after a change of access and never a mixture. Keep consent transactions short.
+`oauth_grant_scopes` references both the grant context and
 the client's configured scope edges, preventing arbitrary or foreign scopes. One
-non-revoked grant per user/client/organization is permitted. Revocation is permanent;
-reauthorization must create a new grant. Revoking still succeeds after membership
-suspension or lifecycle changes. Registration management still creates no implicit grants. The authorization
+non-revoked grant per user and client is permitted. Revocation is permanent;
+reauthorization must create a new grant. Revoking still succeeds after a lost access
+or lifecycle changes. Registration management still creates no implicit grants. The authorization
 flow records consent only after a bound full session explicitly allows the exact
 validated request; saved grants may skip that minimal screen.
 
-Identity and organization authorization are separate trust boundaries. A user's
-membership in several organizations never expands one grant to all of them. The
-chosen resource context is the exact client application within its owning organization;
-cross-organization/resource delegation is intentionally unsupported by this phase.
-Authorization and transactional code redemption recheck active membership,
-resource ancestry, all lifecycle states, and consent. Code and refresh-token issuance preserve those checks. Parent resources have no move API;
-any future hierarchy move must invalidate grants and enforce their tenant context.
-Persisted membership or consent alone never proves current authorization.
+Identity and access to an application are separate trust boundaries. The chosen resource
+context is the exact client application; delegation across applications is not supported.
+Authorization, transactional code redemption, refresh and UserInfo recheck the access rule, all
+lifecycle states and consent. An application has no move API and its audience never changes.
+Persisted consent alone never proves current authorization.
 
 Disabling/deleting a client revokes its credentials and saved grants. Re-enabling
 does not restore either. Replacing redirect or scope allow-lists revokes saved
@@ -100,38 +91,28 @@ consent conservatively and commits atomically under a client lock. Failed valida
 rolls back every change, including revocation. An empty scope allow-list delegates
 no authority, and an empty redirect allow-list permits no interactive redirect flow.
 
-Tenant resources now support explicit [bottom-up soft deletion](resource-lifecycle.md).
-An application requires all its OAuth clients to be explicitly deleted first, including
-disabled registrations. This preserves the existing atomic client/credential/consent
-revocation service. Scope registry metadata never prevents application deletion. Empty
-environments, projects and organizations can then be removed without recursive cascades;
-organization deletion requires its owner and the existing recent-authentication policy.
-The console uses server-issued role capabilities and a UUID-pinned confirmation. Inline
-OPAQUE password verification returns to confirmation after refreshing identity, authority
-and children; it never deletes automatically. This reuses current authentication semantics.
-OPAQUE login/reauthentication now uses shared encrypted PostgreSQL state, independently
+Deleting an [application](applications.md#pausing-and-deleting) takes its clients, secrets and
+everybody's access along in one transaction. Creating a client or scope share-locks the application, so
+either the creation or the deletion comes first and the other one sees it.
+A deleted application cannot authorize outstanding requests or redeem old codes.
+OPAQUE login/reauthentication uses shared encrypted PostgreSQL state, independently
 of OAuth request/code persistence. Reauthentication binds the exact original full session;
 see [shared authentication exchanges](opaque-exchanges.md).
-Creation and deletion coordinate through transaction-owned PostgreSQL parent locks.
-Deleted ancestry cannot authorize outstanding requests or redeem old codes.
 Future immediate JWT revocation and cache policy must account for these configuration changes;
-signed-token revocation limits are documented in [token exchange](oauth-token-exchange.md); refresh uses [rotating tenant-bound families](oauth-refresh-tokens.md).
+signed-token revocation limits are documented in [token exchange](oauth-token-exchange.md); refresh uses [rotating families](oauth-refresh-tokens.md).
 
-Apply the additive canonical `db/sql/02_permesi.sql` script to an existing database
-as the role that owns its existing tables with `ON_ERROR_STOP=1` before deploying the
-new binary. The owner of the public schema alone may not own those tables. Reapplication
-seeds missing protocol scopes and preserves existing registrations. No RLS is added.
+The schema is `db/sql/02_permesi.sql`. 0.7.0 starts on an empty database: setup, upgrade and the
+service all refuse one that a 0.6 release created and leave it unchanged. No RLS is added.
 
 ## Management API
 
-The base is
-`/v1/orgs/{org_slug}/projects/{project_slug}/envs/{env_slug}/apps/{app_id}/oauth`.
-Applications currently have no slug, so `app_id` is the existing application UUID.
-Client paths use the public `client_id`; scope paths use registry UUIDs.
+The base is `/v1/applications/{app_id}`. The application itself is described in
+[Applications](applications.md#api). Client paths use the public `client_id`; scope paths use registry
+UUIDs. All of them need a full session of an enabled platform operator.
 
 | Method | Suffix | Behavior |
 | --- | --- | --- |
-| POST, GET | `/clients` | Create a client registration or list them, [50 at a time](resource-lifecycle.md#listings-and-size-limits) |
+| POST, GET | `/clients` | Create a client registration or list them, [50 at a time](applications.md#listings-and-size-limits) |
 | GET, PATCH, DELETE | `/clients/{client_id}` | Inspect, update name/disabled state, or soft-delete |
 | GET, PUT | `/clients/{client_id}/redirect-uris` | Inspect or atomically replace exact redirects |
 | GET, PUT | `/clients/{client_id}/scopes` | Inspect or atomically replace delegated scope names |
@@ -216,12 +197,12 @@ policy; an application-specific resource such as `members:invite` is allowed.
 These are OAuth delegated scopes, completely separate from Permesi internal
 permissions such as `platform:admin` and `users:write`. Client assignment establishes
 only the maximum scopes a client may request; it does not grant those permissions
-to a user or prove tenant authorization.
+to a user or prove that they may sign in.
 
 `Principal.scopes` remains the existing internal permission field. OAuth tokens
 are distinct `OAuthScope` values with no Principal conversion. The pure requested-scope
 helper fails unless every requested token belongs to both the configured client
-allow-list and the independently verified tenant/user authority set. Protocol scopes
+allow-list and the independently verified user authority set. Protocol scopes
 require additional OIDC policy: for example
 [`offline_access` consent rules](https://openid.net/specs/openid-connect-core-1_0.html#OfflineAccess).
 The helper alone does not authorize claims, issue tokens, or validate consent.
@@ -232,9 +213,8 @@ The helper alone does not authorize claims, issue tokens, or validate consent.
 
 *Source: [diagrams/oauth-oidc-flow.d2](diagrams/oauth-oidc-flow.d2)*
 
-`GET /authorize` validates an active public client identifier, the complete active
-application/environment/project/organization ancestry and the exact registered
-redirect before it trusts any redirect destination. It supports `response_type=code`
+`GET /authorize` validates an active public client identifier, its active application and the exact
+registered redirect before it trusts any redirect destination. It supports `response_type=code`
 and query responses. Scopes are explicit, space-delimited, case-sensitive registry
 names; empty tokens and duplicates fail. Each requested token must be in the client's
 allow-list. OIDC claim scopes require `openid`; this phase requires a nonempty nonce
@@ -245,19 +225,16 @@ There is no plain fallback or omitted-method downgrade. Verifiers must have 43�
 ASCII unreserved characters and their S256 result is compared in constant time,
 following [RFC 7636](https://www.rfc-editor.org/rfc/rfc7636.html).
 
-A request can optionally supply `organization_id`; it must equal the organization
-resolved from the client's application hierarchy. Without it, the same exact owning
-organization is resolved and persisted server-side. Active organization membership
-is the current application-resource access policy, matching existing organization
-reads. It permits consent only within that application and organization, never across
-all of a user's memberships. There is no role-to-OAuth-scope mapping: platform operators
+The client alone decides which application a request is for. Its [access rule](applications.md#who-can-sign-in)
+decides whether this person may sign in. Someone who may not is sent back to the client with
+`access_denied`. There is no role-to-OAuth-scope mapping: platform operators
 and internal `Principal.scopes` confer no delegated authority. Application APIs remain
-responsible for their object/operation authorization; future finer application policy
+responsible for their object/operation authorization; a future finer application policy
 must be checked here and during redemption instead of inventing delegation from
 internal permissions.
 
 `oauth_authorization_requests` snapshots registry IDs and names, exact redirect,
-PKCE, state, nonce, application/organization and issuer/resource audience in PostgreSQL.
+PKCE, state, nonce, application and issuer/resource audience in PostgreSQL.
 A random host-only Secure/HttpOnly/SameSite=Lax `__Host-permesi_oauth` cookie binds the
 browser to its stored request using a SHA-256 hash. Without a full session the backend
 redirects to the existing Web `/login?oauth_request=<opaque UUID>&oauth_expires=<milliseconds>`
@@ -273,15 +250,15 @@ authorization request and PKCE verifier; no browser-provided callback becomes a 
 Changing the browser deadline never changes PostgreSQL expiry. The cookie and
 server snapshot enforce integrity; modifying the locator cannot change authority.
 Deploy the Web API base URL against the same issuer origin, over HTTPS. All replicas
-must share PostgreSQL, session/OPAQUE configuration and issuer/resource audience.
+must share PostgreSQL, session/OPAQUE configuration and issuer.
 OPAQUE password login/reauthentication exchanges use shared encrypted PostgreSQL state;
 WebAuthn/passkey ceremonies also use [shared sealed PostgreSQL state](webauthn-exchanges.md).
 No OAuth request/code state depends on process-local state or requires sticky routing.
 
 The first authorized full session is bound permanently by user and session hash.
-Resume and consent recheck an active user/session, active membership, every ancestor,
+Resume and consent recheck an active user/session, the application and its access rule,
 redirect and every original registry ID. Deleting/recreating a scope cannot revive the
-snapshot. The minimal backend consent page shows the application/client, organization,
+snapshot. The minimal backend consent page shows the application/client,
 current account email and registered callback origin alongside registry descriptions
 and readable system OIDC labels. The email comes from the active session/user lock;
 the origin comes from the exact registered redirect. Its scope set is read-only.
@@ -309,42 +286,36 @@ Other prompt values, response modes, Request Objects/URIs, claims requests, reso
 audience overrides, max_age, ID-token hints and ACR selection are rejected in this phase.
 Unknown extensions are ignored, but known duplicate parameters fail without redirect.
 
-Saved `oauth_grants` remain tenant-bound. An active grant can skip consent only when
+Saved `oauth_grants` belong to one application. An active grant can skip consent only when
 it covers all requested registry IDs. Explicit Allow adds exactly those IDs to saved
 consent; prior saved authority never enlarges a new code. Cancel permanently completes
 the request and returns `access_denied`. Client allow-lists are always maximum authority,
 never consent. Configuration changes revoke saved grants under existing client locks.
-Client/ancestry/membership and scope checks run independently of the saved grant.
+Client, application, access-rule and scope checks run independently of the saved grant.
 The Connected apps console lists the signed-in user's current grants in pages of 50,
-showing the exact client, application, organization and delegated scopes. When the
-authenticated user currently holds an active organization `owner` or `admin` role in
-that grant's organization, the response also includes an optional `management` target
-(`project_slug`, `project_name`, `environment_slug`, `environment_name`, `application_id`)
-so the console can offer contextual navigation to the application and OAuth client pages;
-ordinary members receive no management coordinates, and every management route rechecks
-session and tenant authority independently. The
-session-authenticated `/v1/me/oauth/grants` API never accepts a user or tenant selector;
+showing the exact client, application and delegated scopes. It contains no link to managing
+the application. The session-authenticated `/v1/me/oauth/grants` API never accepts a user selector;
 the delete route revokes only a grant owned by that user, returning the same 404 for
 foreign, unknown and already-revoked IDs. Both responses prohibit caching. Revocation
 is permanent and serialized against code redemption and refresh through PostgreSQL
 grant row locks. It stops future issuance under that grant, including on other replicas,
-but cannot retract a JWT already issued to a resource server. Client, scope and tenant
+but cannot retract a JWT already issued to a resource server. Client, scope and application
 configuration management remain separate from this user self-service page.
 
 Issuance generates 256 OS-random bits encoded as unpadded base64url and persists only
 SHA-256 in `oauth_authorization_codes`. Code rows bind the exact user, client, application,
-organization, grant, redirect, scope IDs/names, PKCE, nonce, issuer/resource audience and
+grant, redirect, scope IDs/names, PKCE, nonce, issuer/resource audience and
 session authentication time. Request completion and code insertion commit together;
 a unique request key prevents issuing twice. Composite grant foreign keys and snapshot
-validation triggers prevent tenant/binding/scope mutation, and consumption is irreversible.
+validation triggers prevent binding/scope mutation, and consumption is irreversible.
 Database timestamps enforce expiry. Defaults are 120 seconds for codes and 600 seconds
 for requests, configurable within 1–300 and 1–1800 seconds respectively. Expired requests
 and codes are removed by the existing cleanup job after seven days.
 
 `redeem_authorization_code` is a transaction-owned domain helper, not an HTTP endpoint.
-It requires the caller's exact public client, redirect, organization and typed verifier,
-locks current client/ancestry and code state, verifies issuer/audience, expiry, unused state,
-S256, active user/membership and current consent/scope edges, then performs a guarded
+It requires the caller's exact public client, redirect and typed verifier,
+locks the current application, client and code state, verifies issuer/audience, expiry, unused state,
+S256, active user, access rule and current consent/scope edges, then performs a guarded
 consumption UPDATE. The token service owns the transaction and commits
 consumption and token persistence/issuance together; rollback restores the code after
 failed issuance. Two service instances with separate pools can issue/resume/redeem against
@@ -356,7 +327,7 @@ Start, resume and consent share the PostgreSQL-backed IP limiter's independent
 a keyed request-locator/browser-digest counter with the existing account/window budget. Counters contain
 HMAC tags, not raw locators or IPs; failures return direct 429 and consume no login budget.
 Existing trusted-proxy IP extraction policy is unchanged; without sanitized forwarding
-headers all traffic shares the existing sentinel bucket. Shared client/ancestor locks
+headers all traffic shares the existing sentinel bucket. Shared client/application locks
 permit independent users to proceed concurrently while excluding management writes.
 Race-safe grant insertion and row locks serialize consent only for the relevant grant;
 configured transaction-local lock and statement timeouts bound PostgreSQL waits. The
@@ -366,7 +337,7 @@ Unknown/inactive clients and unregistered redirects receive direct errors with n
 After redirect trust is established, supported protocol errors return through that exact
 registered URI with `error`, unchanged `state` and configured `iss`. Successful redirects add `code`,
 unchanged `state` and RFC 9207 `iss`, preserving the original URI/query bytes. No scopes, user IDs,
-organization IDs, nonce or raw metadata are returned. SQL failures return generic direct
+nonce or raw metadata are returned. SQL failures return generic direct
 500 responses. Diagnostics log only SQLSTATE class under the existing request route/span,
 never SQL/error text, parameters, raw codes, verifiers, cookies or submitted authorization
 values. Client callback handlers must immediately remove codes from URLs and protect
@@ -375,11 +346,12 @@ their own referrers/logs. Proxy/access logs must also exclude sensitive query/Lo
 ## OIDC configuration and key lifecycle
 
 `PERMESI_OIDC_ISSUER` / `--oidc-issuer` accepts one explicit canonical HTTPS origin,
-without path, trailing slash, userinfo, query or fragment. `PERMESI_OAUTH_AUDIENCE` /
-`--oauth-audience` is the explicit delegated access-token resource audience; ID
-tokens use the requesting public client ID as `aud`, not this resource audience. Both
-must be configured together; without them protocol routes return 503 while management
-remains available. Clap validates values and dispatch validates them again.
+without path, trailing slash, userinfo, query or fragment. Without it protocol routes return 503 and
+applications cannot be created. The access tokens of an application carry its own audience,
+`<issuer>/apps/<application ID>`, shown in the console and by the API; ID
+tokens use the requesting public client ID as `aud`, not this resource audience.
+`PERMESI_OAUTH_AUDIENCE` / `--oauth-audience`, one audience for everything, was removed in 0.7.0, and the
+server refuses to start while it is set. Clap validates values and dispatch validates them again.
 The issuer must be the public origin that serves Permesi itself (production:
 `https://auth.permesi.com`), not the frontend: every advertised endpoint is derived
 from it, and `/authorize` reads the host-only `__Host-permesi_session` cookie set by that
@@ -495,51 +467,46 @@ SPA fallback. A previous issuer hostname can remain as a temporary alias to the 
 backend; it serves the same routes, but discovery and tokens always name the
 configured issuer.
 
-Changing the issuer of a live deployment has these effects:
+The issuer of a live deployment cannot be changed. The audience of every application contains it and
+never changes, so the server refuses to start with another issuer while applications exist, and names
+the original one. Choose the final host before creating the first application. Changing it later means
+deleting the applications, starting with the new issuer and creating them again: every client gets a new
+ID, and everyone has to give consent again.
 
-1. Relying parties must be reconfigured with the new issuer and rediscover it.
-2. Access tokens issued under the old issuer fail `UserInfo` and any resource-server
-   `iss` check. Refresh families record their issuer and stop rotating, so clients must
-   authorize again. Pending authorization requests and codes also bind the old issuer.
-3. Console sessions are host-only, so users sign in again on the new host.
-4. Registered redirect URIs, client credentials, consent grants and scope registries
-   are unaffected.
-5. `PERMESI_OPAQUE_SERVER_ID` is bound into every password registration. Changing it
-   with the host invalidates existing passwords, and users must reset them. Frontend
-   and backend must change it in the same deployment. Passkeys are unaffected because
-   their RP ID follows the frontend origin.
+`PERMESI_OPAQUE_SERVER_ID` is bound into every password registration. Changing it, for example with the
+host, invalidates existing passwords, and users must reset them. Frontend and backend must change it in
+the same deployment. Passkeys are unaffected because their RP ID follows the frontend origin.
 
 ## Confidential-client credentials
 
-Let `C` denote the existing application-scoped client path ending in
-`/oauth/clients/{client_id}`. `GET C/secrets` lists current and unexpired retiring
+Let `C` denote `/v1/applications/{app_id}/clients/{client_id}`. `GET C/secrets` lists current and unexpired retiring
 metadata (`id`, `created_at`, `expires_at`). `POST C/secrets` accepts strictly `{}`
 and creates an initial credential. `POST C/secrets/rotate` accepts only
 `{"current_secret_id":"<uuid>"}`; both issuance routes return 201 with `credential`,
 one-time `client_secret`, and optional `previous` metadata. `DELETE C/secrets/{secret_id}`
 soft-revokes an owned credential at transaction commit and returns 204, including repeated
-revocation. Wrong tenant/client IDs return 404. All credential responses use `no-store`.
+revocation. Wrong application/client IDs return 404. All credential responses use `no-store`.
 
-Reads require the existing full session and active organization membership; writes
-require owner/admin. Creating and rotating also need a sign-in within the last ten minutes,
+Reads and writes require a full session of an enabled platform operator. Creating and rotating also
+need a sign-in within the last ten minutes,
 otherwise the answer is 401 `reauthentication_required`; revoking does not, so an emergency
-revocation never waits for a password. The service rechecks active user/membership, organization roles
-and complete client ancestry inside its transaction. Platform permissions provide no
+revocation never waits for a password. The service rechecks the operator, the application
+and the client inside its transaction. Global user roles provide no
 bypass. Public clients cannot receive credentials; disabled clients cannot create or
 rotate, but owned records remain revocable. Existing disable/delete operations revoke
 all credentials; re-enabling restores none. Mutations reject untrusted browser Origins
 and use shared PostgreSQL per-user/client counters with HMAC subjects and the existing
 configured account-attempt/window limits. Revocation has an independent counter, so
 exhausting issuance/rotation attempts does not block emergency revocation. Client
-existence and tenant authorization are checked before consuming counters. These budgets
+existence and authorization are checked before consuming counters. These budgets
 do not substitute for the independent token-endpoint authentication budgets.
 
 Transaction-scoped PostgreSQL advisory locks coordinate each public client across
 replicas: authorization/authentication readers take shared locks and mutations take
 exclusive locks before authority row locks. Mutations first resolve immutable ownership
-inside the selected application, so a foreign client ID cannot join another tenant's
-exclusive queue. They reload authority after acquiring the lock. Queued writers prevent new readers from
-bypassing revocation. Row locks still protect current authority and ancestry. Metadata
+inside the selected application, so the client ID of another application cannot join
+an exclusive queue. They reload authority after acquiring the lock. Queued writers prevent new readers from
+bypassing revocation. Row locks still protect current authority and the application. Metadata
 reads do not lock client or credential rows. A partial unique index permits
 one non-revoked current credential; an overlap trigger permits one unexpired retiring
 credential. Rotation atomically sets the old deadline and inserts the replacement.
@@ -550,12 +517,12 @@ fields are immutable under updates, revocation cannot be undone by updates, and 
 existing deadline may only shorten. New records start live with database-assigned creation
 time; the first retirement cannot exceed the 3600-second policy ceiling. Runtime roles
 cannot directly delete or truncate credential history, or physically delete its client
-and tenant parents. Parent-row foreign keys retain their physical-deletion semantics
+and application. Parent-row foreign keys retain their physical-deletion semantics
 for privileged maintenance. The [database hardening phase](database-hardening.md)
 defines the canonical service-role privileges and their validation status.
 These controls do not protect against a compromised schema owner or turn shared
-service credentials into tenant-specific authority. Tenant RLS remains separate work;
-handlers must still enforce current user, role and tenant authorization.
+service credentials into authority for one application; handlers must still enforce current
+user and operator authorization.
 
 The overlap default is 900 seconds, configurable from 1 to 3600 with
 `--oauth-client-secret-grace-seconds` / `PERMESI_OAUTH_CLIENT_SECRET_GRACE_SECONDS`.
@@ -585,12 +552,12 @@ If an unreceived current credential exists, revoke it and create another; the pr
 retiring credential retains its original deadline. This explicit recovery does not
 recover or silently reissue the lost plaintext.
 
-The internal verification helper returns client/application/organization authentication
+The internal verification helper returns client/application authentication
 proof only. It hashes before taking authority locks, then reloads and share-locks the
-active client, ancestors and credential and checks expiration after acquiring locks.
+active client, application and credential and checks expiration after acquiring locks.
 The low-level proof itself carries no transaction lifetime; `/token` wraps authentication
-and redemption in a private transaction-owning guard and verifies matching client/application/
-organization fields before signing and commit. Direct helper callers must still retain their
+and redemption in a private transaction-owning guard and verifies matching client/application
+fields before signing and commit. Direct helper callers must still retain their
 transaction until their operation completes. Credentials establish no user consent or scopes.
 
 ## Roadmap
@@ -600,16 +567,16 @@ See the [controlled beta tracker](https://github.com/permesi/permesi/issues/22) 
 ### Implemented
 
 - **Client & scope management:** Application-owned public and confidential clients, exact redirect URI allow-lists, `<resource>:<action>` API scopes, immutable OIDC system scopes, and confidential-client secret creation/rotation/revocation.
-- **Authorization Code + S256 PKCE:** Durable PostgreSQL authorization requests across login/MFA, explicit tenant/resource binding, minimal consent and saved grants, hashed single-use codes, RFC 9207 `iss` callback parameters, and Connected apps user self-service grant review/revocation (`/v1/me/oauth/grants`).
+- **Authorization Code + S256 PKCE:** Durable PostgreSQL authorization requests across login/MFA, binding to one application and its audience, minimal consent and saved grants, hashed single-use codes, RFC 9207 `iss` callback parameters, and Connected apps user self-service grant review/revocation (`/v1/me/oauth/grants`).
 - **Token exchange & OIDC:** Transactional `POST /token` with OpenBao-signed RS256 access tokens (`at+jwt`) and OIDC ID tokens, `/.well-known/jwks.json` (alias `/jwks.json`) with single-flight caching and forced refresh, accurate OIDC and RFC 8414 discovery, [rotating refresh-token families](oauth-refresh-tokens.md), `POST /revoke` for refresh families, and header-only `GET`/`POST /userinfo`.
-- **Shared multi-replica state & governance:** AEAD-sealed PostgreSQL [OPAQUE](opaque-exchanges.md) and [WebAuthn](webauthn-exchanges.md) ceremonies, [MFA lifecycle](mfa-lifecycle.md), [shared admission quotas](authentication-operations.md), [bottom-up resource deletion](resource-lifecycle.md) with [bounded mutation deadlines](tenant-mutation-deadlines.md), [database least privilege](database-hardening.md), [account containment](account-containment.md), and the [isolated multi-replica OAuth scenario suite](oauth-scenarios.md) (including `openidconnect-rs` and Better Auth fixtures).
+- **Shared multi-replica state & governance:** AEAD-sealed PostgreSQL [OPAQUE](opaque-exchanges.md) and [WebAuthn](webauthn-exchanges.md) ceremonies, [MFA lifecycle](mfa-lifecycle.md), [shared admission quotas](authentication-operations.md), [applications with an access rule](applications.md) and [bounded mutation deadlines](mutation-deadlines.md), [database least privilege](database-hardening.md), [account containment](account-containment.md), and the [isolated multi-replica OAuth scenario suite](oauth-scenarios.md) (including `openidconnect-rs` and Better Auth fixtures).
 
 ### Planned
 
 - **Introspection & immediate access-token revocation:** Authenticated resource-server policy for revoking or introspecting already-issued JWTs before expiration.
 - **Additional grant types:** `client_credentials` (M2M, requiring explicit service-principal and resource policy) and Device Authorization flow.
 - **Broader governance & UX:** Administrator grant/family management views and consent history without widening consent.
-- **Operations & conformance:** Formal OIDC certification/conformance testing, Firefox/Safari browser coverage, multi-host load/fault testing (including PostgreSQL MultiXact churn under shared ancestor locks and fair ancestor-writer coordination), and tenant-level PostgreSQL RLS evaluation.
+- **Operations & conformance:** Formal OIDC certification/conformance testing, Firefox/Safari browser coverage, multi-host load/fault testing (including PostgreSQL MultiXact churn under shared application locks and fair writer coordination).
 
 ## Operational & Security Trade-Offs
 
@@ -618,4 +585,4 @@ See the [controlled beta tracker](https://github.com/permesi/permesi/issues/22) 
 - **Reverse-proxy log hygiene:** Consent's `Referrer-Policy: same-origin` preserves incoming query parameters on same-origin POSTs (without carrying authorization codes); configure reverse-proxy access logs to strip query strings and `Referer` headers.
 - **Ambiguous commit acknowledgements:** If a connection drops during a credential-issuance or token-exchange `COMMIT`, the server may have committed without delivering the response. Clients must not blindly retry issuance; refresh credential metadata (or start a fresh authorization flow) to reconcile state.
 - **Key retirement:** Never trim or retire previous `oidc-signing` versions in OpenBao until all issued token lifetimes, downstream JWKS caches, and rollback windows have elapsed.
-- **Ancestor lock contention:** Ancestor rows use ordinary `SHARE` locks during authorization/redemption; sustained overlapping readers can starve hierarchy writes until `--tenant-lock-timeout-ms` returns `503`. Fair hierarchical coordination remains planned.
+- **Application lock contention:** Authorization and redemption take the application row with a `SHARE` lock; sustained overlapping readers can hold back a change to that application until `--tenant-lock-timeout-ms` returns `503`. Fair coordination remains planned.

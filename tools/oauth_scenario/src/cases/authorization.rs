@@ -1,11 +1,11 @@
-//! Authorization validation, saved consent and tenant-boundary assertions.
-//! Each case retains its own tenant fixture and verifies the real service boundary.
+//! Authorization validation, saved consent and application access assertions.
+//! Each case has its own applications and verifies the real service boundary.
 
 use crate::error::Safe;
 
 use super::{
-    Api, Context, Failure, Fixture, Method, Request, Resource, Result, StatusCode, Url, Uuid,
-    Value, begin, callback, check, issue, json, snapshot,
+    Api, Context, Failure, Fixture, Method, Request, Result, StatusCode, Url, Uuid, Value, begin,
+    callback, check, issue, json, snapshot,
 };
 use secrecy::ExposeSecret as _;
 
@@ -221,9 +221,9 @@ pub(super) async fn validation(context: &mut Context<'_>, fixture: &Fixture) -> 
         .await?;
     }
     let app = fixture.app()?;
-    let path = format!("{}/oauth/clients/{}", app.path, app.public.client_id);
+    let path = format!("{}/clients/{}", app.path, app.public.client_id);
     let _: Value = context
-        .api
+        .manager
         .json(
             Method::PATCH,
             &path,
@@ -241,7 +241,7 @@ pub(super) async fn validation(context: &mut Context<'_>, fixture: &Fixture) -> 
     )
     .await?;
     context
-        .api
+        .manager
         .status(Method::DELETE, &path, None, StatusCode::NO_CONTENT)
         .await?;
     protocol_error(
@@ -255,51 +255,84 @@ pub(super) async fn validation(context: &mut Context<'_>, fixture: &Fixture) -> 
     .await
 }
 
-/// Non-member management fails without enumeration and a browser-supplied foreign tenant cannot override ancestry.
-pub(super) async fn tenant_isolation(context: &mut Context<'_>, fixture: &Fixture) -> Result<()> {
+/// Only operators manage applications, and an assigned application lets only listed people in.
+pub(super) async fn application_access(context: &mut Context<'_>, fixture: &Fixture) -> Result<()> {
     let app = fixture.app()?;
-    context
-        .outsider
-        .status(
-            Method::GET,
-            &format!("{}/oauth/clients", app.path),
-            None,
-            StatusCode::NOT_FOUND,
-        )
-        .await?;
-    context
-        .outsider
-        .status(Method::DELETE, &app.path, None, StatusCode::NOT_FOUND)
-        .await?;
-    let foreign: Resource = context
-        .outsider
-        .json(
-            Method::POST,
-            "/v1/orgs",
-            Some(
-                json!({"name":"Other tenant","slug":format!("foreign-{}",Uuid::new_v4().simple())}),
-            ),
-            StatusCode::CREATED,
-        )
-        .await?;
+    for (method, path) in [
+        (Method::GET, "/v1/applications".to_owned()),
+        (Method::GET, app.path.clone()),
+        (Method::GET, format!("{}/clients", app.path)),
+        (Method::DELETE, app.path.clone()),
+        // The same answer as for a real one, so nobody learns which applications exist.
+        (Method::GET, format!("/v1/applications/{}", Uuid::new_v4())),
+    ] {
+        context
+            .outsider
+            .status(method, &path, None, StatusCode::FORBIDDEN)
+            .await?;
+    }
+    // Everyone may sign in at first, so a request leads to consent and not back to the client.
     let request = Request::new(context, fixture)?;
-    protocol_error(
-        context.api,
-        &request.changed("organization_id", Some(&foreign.id.to_string())),
-        "access_denied",
-        true,
-        &context.gateway.callback,
-        &request.state,
+    signs_in(context.outsider, &request).await?;
+    let _: Value = context
+        .manager
+        .json(
+            Method::PATCH,
+            &app.path,
+            Some(json!({"access":"assigned"})),
+            StatusCode::OK,
+        )
+        .await?;
+    // Managing an application does not let its operator in.
+    for refused in [context.api, context.outsider] {
+        is_refused(context, refused, &request).await?;
+    }
+    let person = context
+        .outsider
+        .user_id
+        .ok_or_else(|| Failure::harness("Missing outsider identity."))?;
+    let entry = format!("{}/users/{person}", app.path);
+    for (status, allowed) in [("allowed", true), ("blocked", false)] {
+        let _: Value = context
+            .manager
+            .json(
+                Method::PUT,
+                &entry,
+                Some(json!({"status":status})),
+                StatusCode::OK,
+            )
+            .await?;
+        if allowed {
+            signs_in(context.outsider, &request).await?;
+        } else {
+            is_refused(context, context.outsider, &request).await?;
+        }
+        is_refused(context, context.api, &request).await?;
+    }
+    Ok(())
+}
+
+/// The request is accepted: the person is shown a page instead of being sent to the client.
+async fn signs_in(api: &Api, request: &Request) -> Result<()> {
+    let path = format!(
+        "{}?{}",
+        request.url.path(),
+        request.url.query().unwrap_or("")
+    );
+    check(
+        api.response(Method::GET, &path, None).await?.status() == StatusCode::OK,
+        "A person who may sign in was not asked for consent.",
     )
-    .await?;
+}
+
+async fn is_refused(context: &Context<'_>, api: &Api, request: &Request) -> Result<()> {
     protocol_error(
-        context.outsider,
+        api,
         &request.url,
         "access_denied",
         true,
         &context.gateway.callback,
         &request.state,
     )
-    .await?;
-    Ok(())
+    .await
 }

@@ -1,6 +1,6 @@
 //! OAuth configuration contracts shared by the browser and native tests.
 //!
-//! Paths bind every request to an application ancestry. DTOs mirror the committed
+//! Paths bind every request to one application. DTOs mirror the committed
 //! API, and edit helpers preserve exact scope and URI values without interpreting
 //! them as internal administrator permissions or user grants.
 

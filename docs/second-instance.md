@@ -21,11 +21,10 @@ This guide uses `shop`.
 Neither pair's services can read the other's databases, credentials, keys or secrets. The pairs are
 not independent of each other, though, and they belong to **one operator**:
 
-- CPU, memory, disk and `max_connections` of PostgreSQL. Only Genesis has a connection limit per
-  database. Raise `max_connections` for the second pair.
-- The database owner roles have `pg_signal_backend`, which PostgreSQL grants for the whole cluster.
-  With an owner's password one could end sessions of the other pair, but not read its data. OpenBao
-  uses these logins; the services never get them.
+- CPU, memory, disk and `max_connections` of PostgreSQL. Each database has a connection limit, 48 for
+  Permesi and 32 for Genesis unless `permesi_connection_limit` or `genesis_connection_limit` says
+  otherwise. One pair cannot take all connections, but the limits of all pairs together must fit into
+  `max_connections`.
 - Backups, upgrades and outages of PostgreSQL and OpenBao.
 - An OpenBao operator with a token of the root namespace manages both.
 

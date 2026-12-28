@@ -1,7 +1,7 @@
 //! Session-authenticated OAuth management client and shared console models.
 //!
 //! Flow Overview: routes collect configuration, this client calls the existing
-//! cookie-authenticated helpers, and the server validates tenant membership and
+//! cookie-authenticated helpers, and the server checks the operator and
 //! allow-lists. Credential APIs return plaintext once for ephemeral disclosure; internal
 //! scopes never become delegated authority. Token issuance remains deferred.
 

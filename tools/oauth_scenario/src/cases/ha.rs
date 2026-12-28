@@ -195,7 +195,7 @@ async fn unavailable(context: &Context<'_>) -> Result<()> {
 /// Server-side session identity/kind must remain unchanged while a different backend handles the request.
 async fn original_session(context: &Context<'_>) -> Result<()> {
     let current: Value = context
-        .api
+        .manager
         .json(Method::GET, "/v1/auth/session", None, StatusCode::OK)
         .await?;
     check(

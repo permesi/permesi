@@ -47,7 +47,7 @@
   <text x="134.0" y="141.5" text-anchor="middle" class="node-title">Browser / Web Console</text>
   <text x="134.0" y="158.5" text-anchor="middle" class="node-body">Leptos CSR (static WASM)</text>
   <text x="134.0" y="173.5" text-anchor="middle" class="node-body">OPAQUE, Passkeys, MFA,</text>
-  <text x="134.0" y="188.5" text-anchor="middle" class="node-body">Org &amp; OAuth Console</text>
+  <text x="134.0" y="188.5" text-anchor="middle" class="node-body">Applications Console</text>
   <rect x="42" y="316" width="184" height="92" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5" filter="url(#shadow)"/>
   <text x="134.0" y="343.5" text-anchor="middle" class="node-title">OAuth / OIDC Client</text>
   <text x="134.0" y="360.5" text-anchor="middle" class="node-body">Public or Confidential</text>
@@ -64,7 +64,7 @@
   <text x="399.0" y="354.5" text-anchor="middle" class="node-body">Core IAM &amp; OIDC Authority</text>
   <text x="399.0" y="369.5" text-anchor="middle" class="node-body">Local PASERK verify</text>
   <text x="399.0" y="384.5" text-anchor="middle" class="node-body">OPAQUE · WebAuthn · MFA</text>
-  <text x="399.0" y="399.5" text-anchor="middle" class="node-body">Tenants · /authorize · /token</text>
+  <text x="399.0" y="399.5" text-anchor="middle" class="node-body">Applications · /authorize · /token</text>
   <text x="399.0" y="414.5" text-anchor="middle" class="node-body">/userinfo · /revoke · /.well-known</text>
   <text x="399.0" y="429.5" text-anchor="middle" class="node-body">In-process email outbox</text>
   <text x="399.0" y="444.5" text-anchor="middle" class="node-body">worker per replica</text>
@@ -87,7 +87,7 @@
   <text x="953.0" y="322.5" text-anchor="middle" class="node-title">PostgreSQL 19</text>
   <text x="953.0" y="339.5" text-anchor="middle" class="node-body">genesis DB: clients, partitioned tokens</text>
   <text x="953.0" y="354.5" text-anchor="middle" class="node-body">permesi DB: users, sessions, sealed</text>
-  <text x="953.0" y="369.5" text-anchor="middle" class="node-body">OPAQUE/WebAuthn exchanges, tenants,</text>
+  <text x="953.0" y="369.5" text-anchor="middle" class="node-body">OPAQUE/WebAuthn exchanges, applications,</text>
   <text x="953.0" y="384.5" text-anchor="middle" class="node-body">OAuth grants, hashed codes, refresh</text>
   <text x="953.0" y="399.5" text-anchor="middle" class="node-body">families &amp; issuance receipts</text>
   <text x="953.0" y="414.5" text-anchor="middle" class="node-body">Bounded email outbox of sealed mail links</text>

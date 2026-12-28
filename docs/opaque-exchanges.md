@@ -94,7 +94,7 @@ A misconfigured replica fails to decrypt and consumes the attempted row rather t
 falling back to a local cache or a different identifier.
 
 Completed exchanges are physically removed because they are transient protocol state,
-not tenant resources. New starts prune expired rows, and the existing scheduled/manual
+not lasting records. New starts prune expired rows, and the existing scheduled/manual
 `cleanup_expired_tokens()` maintenance also removes them. Expiration rejects use even
 before cleanup runs. Ciphertext may remain in backups, WAL or replicas until normal
 retention removes it. Encryption under a long-lived OpenBao seed does not provide

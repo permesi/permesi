@@ -210,8 +210,6 @@ pub(crate) async fn password_proven(
 pub(crate) enum Cause {
     User,
     Operator,
-    /// Someone who manages the application changed or removed its client.
-    Organization,
     Application,
     PasswordChange,
     RecoveryCode,
@@ -224,7 +222,6 @@ impl Cause {
         match self {
             Self::User => "user",
             Self::Operator => "operator",
-            Self::Organization => "organization",
             Self::Application => "application",
             Self::PasswordChange => "password_change",
             Self::RecoveryCode => "recovery_code",
@@ -233,35 +230,27 @@ impl Cause {
     }
 }
 
-/// An application and the organization that owns it, from locked server records.
-#[derive(Clone, Copy)]
-pub(crate) struct Application {
-    pub(crate) id: Uuid,
-    pub(crate) organization: Uuid,
-}
-
 /// Records a sign-in to an application on the transaction that issues its authorization code.
 /// Like a login, it is refused when the record cannot be stored. `request` tells a session
 /// that already existed from one created for this sign-in.
 pub(crate) async fn app_signed_in(
     connection: &mut PgConnection,
     user: Uuid,
-    application: Application,
+    application: Uuid,
     request: Uuid,
     auth_time: jiff_sqlx::Timestamp,
     client: &Client,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO sign_in_activity
-            (kind,outcome,method,user_id,organization_id,application_id,ip_address,country)
+            (kind,outcome,method,user_id,application_id,ip_address,country)
          SELECT 'app_sign_in','success',
-            CASE WHEN $5<created_at THEN 'existing_session' ELSE 'new_session' END,
-            $1,$2,$3,$6::inet,$7
-         FROM oauth_authorization_requests WHERE id=$4",
+            CASE WHEN $4<created_at THEN 'existing_session' ELSE 'new_session' END,
+            $1,$2,$5::inet,$6
+         FROM oauth_authorization_requests WHERE id=$3",
     )
     .bind(user)
-    .bind(application.organization)
-    .bind(application.id)
+    .bind(application)
     .bind(request)
     .bind(auth_time)
     .bind(client.ip())
@@ -314,19 +303,19 @@ pub(crate) async fn app_access_revoked(
     connection: &mut PgConnection,
     user: Uuid,
     cause: Cause,
-    application: Option<Application>,
+    application: Option<Uuid>,
     client: &Client,
 ) {
     let kind = "app_access_revoked";
     best_effort(connection, kind, cause.name(), user, application, client).await;
 }
 
-/// Records, for each affected account, that a change to an application's client revoked the
-/// access they had granted.
+/// Records, for each affected account, that an operator's change to an application or its client
+/// ended the access they had granted.
 pub(crate) async fn client_access_revoked(
     connection: &mut PgConnection,
     users: &[Uuid],
-    application: Application,
+    application: Uuid,
 ) {
     if !users.is_empty() {
         let started = std::time::Instant::now();
@@ -337,7 +326,7 @@ pub(crate) async fn client_access_revoked(
                 error!("Could not record revoked access for every account in time");
                 break;
             }
-            let cause = Cause::Organization.name();
+            let cause = Cause::Operator.name();
             let kind = "app_access_revoked";
             best_effort_all(
                 connection,
@@ -357,7 +346,7 @@ async fn best_effort(
     kind: &str,
     method: &str,
     user: Uuid,
-    application: Option<Application>,
+    application: Option<Uuid>,
     client: &Client,
 ) {
     best_effort_all(connection, kind, method, &[user], application, client).await;
@@ -372,17 +361,16 @@ async fn best_effort_all(
     kind: &str,
     method: &str,
     users: &[Uuid],
-    application: Option<Application>,
+    application: Option<Uuid>,
     client: &Client,
 ) {
     let recorded = async {
         let mut savepoint = connection.begin().await?;
-        sqlx::query("SELECT record_sign_in_event($1,$2,$3,$4,$5,$6::inet,$7)")
+        sqlx::query("SELECT record_sign_in_event($1,$2,$3,$4,$5::inet,$6)")
             .bind(kind)
             .bind(method)
             .bind(users)
-            .bind(application.map(|value| value.organization))
-            .bind(application.map(|value| value.id))
+            .bind(application)
             .bind(client.ip())
             .bind(client.country())
             .execute(&mut *savepoint)
@@ -415,7 +403,7 @@ pub(crate) async fn verify_schema(pool: &PgPool) -> Result<()> {
                 WHERE tgrelid=to_regclass('public.sign_in_activity')
                     AND tgname='protect_sign_in_activity' AND tgenabled IN ('O','A'))
             AND COALESCE(has_function_privilege(to_regprocedure(
-                'public.record_sign_in_event(text,text,uuid[],uuid,uuid,inet,text)'),'EXECUTE'),FALSE)
+                'public.record_sign_in_event(text,text,uuid[],uuid,inet,text)'),'EXECUTE'),FALSE)
             AND COALESCE(has_function_privilege(
                 to_regprocedure('public.purge_sign_in_activity(integer,integer)'),'EXECUTE'),FALSE)",
     )
@@ -478,18 +466,14 @@ pub(crate) mod fixtures {
     use super::{Context as _, PgPool, Result, Uuid};
 
     /// Everything recorded about one account, sorted, as `outcome method xCOUNT address`, plus
-    /// ` app` when an application is named, checked against the organization that owns it.
+    /// ` app` when an application is named.
     /// Attempts that were cleared are left out, as readers do.
     pub(crate) async fn recorded(pool: &PgPool, user: Uuid, kind: &str) -> Result<Vec<String>> {
         sqlx::query_scalar(
             "SELECT format('%s %s x%s %s%s',outcome,method,attempts,
                 COALESCE(host(ip_address),'-'),
                 CASE WHEN application_id IS NULL THEN ''
-                    WHEN EXISTS(SELECT 1 FROM applications a
-                        JOIN environments e ON e.id=a.environment_id
-                        JOIN projects p ON p.id=e.project_id
-                        WHERE a.id=s.application_id AND p.org_id=s.organization_id) THEN ' app'
-                    ELSE ' foreign app' END)
+                    ELSE ' app' END)
              FROM sign_in_activity s WHERE user_id=$1 AND kind=$2 AND attempts>0 ORDER BY 1",
         )
         .bind(user)

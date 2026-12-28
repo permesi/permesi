@@ -63,12 +63,7 @@ pub fn DataPrivacyPage() -> impl IntoView {
                     "Your Permesi identity belongs to you"
                 </h2>
                 <p class="text-sm text-gray-600 dark:text-gray-300">
-                    "Your Permesi Account is your primary digital identity. Third-party apps you sign in to are separate from your account and cannot change your password, security methods, or organization memberships."
-                </p>
-                <p class="text-sm text-gray-600 dark:text-gray-300">
-                    "If you also build software with Permesi, the applications and organizations you administer live separately inside the "
-                    <A href=paths::ORGS attr:class=LINK>"Developer console"</A>
-                    "."
+                    "Your Permesi Account is your primary digital identity. Third-party apps you sign in to are separate from your account and cannot change your password, or security methods."
                 </p>
             </section>
         </div>

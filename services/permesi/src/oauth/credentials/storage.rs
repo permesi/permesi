@@ -4,7 +4,10 @@ use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::{AuthenticatedClient, CredentialError, SecretMetadata};
-use crate::oauth::service::ApplicationContext;
+use crate::api::tenant::{lock_application, lock_operator};
+use crate::oauth::{
+    authorization::storage::lock_client, client::ClientType, service::ApplicationContext,
+};
 
 /// Bounds individual lock attempts and whole statements with the configured OAuth limit.
 pub(super) async fn timeout(
@@ -15,8 +18,9 @@ pub(super) async fn timeout(
     Ok(())
 }
 
-/// Rechecks tenant ancestry and current owner/admin writes; caller-supplied roles never count.
-/// Client locks serialize mutations with lifecycle changes, while parent locks prevent deletion.
+/// Resolves a confidential client for a platform operator, whom every read and write rechecks.
+/// Writes hold the application and the client, so they run one after the other and never beside
+/// a lifecycle change.
 pub(super) async fn management_client(
     tx: &mut Transaction<'_, Postgres>,
     context: &ApplicationContext,
@@ -29,10 +33,13 @@ pub(super) async fn management_client(
     {
         return Err(CredentialError::NotFound);
     }
+    if !lock_application(tx, context.application_id).await? {
+        return Err(CredentialError::NotFound);
+    }
     let query = if write {
-        "SELECT c.id,c.client_type,c.disabled_at,o.id AS organization_id FROM oauth_clients c JOIN applications a ON a.id=c.application_id JOIN environments e ON e.id=a.environment_id JOIN projects p ON p.id=e.project_id JOIN organizations o ON o.id=p.org_id WHERE c.application_id=$1 AND c.client_id=$2 AND c.deleted_at IS NULL AND a.deleted_at IS NULL AND e.deleted_at IS NULL AND p.deleted_at IS NULL AND o.deleted_at IS NULL FOR UPDATE OF c FOR SHARE OF a,e,p,o"
+        "SELECT id,client_type,disabled_at FROM oauth_clients WHERE application_id=$1 AND client_id=$2 AND deleted_at IS NULL FOR UPDATE"
     } else {
-        "SELECT c.id,c.client_type,c.disabled_at,o.id AS organization_id FROM oauth_clients c JOIN applications a ON a.id=c.application_id JOIN environments e ON e.id=a.environment_id JOIN projects p ON p.id=e.project_id JOIN organizations o ON o.id=p.org_id WHERE c.application_id=$1 AND c.client_id=$2 AND c.deleted_at IS NULL AND a.deleted_at IS NULL AND e.deleted_at IS NULL AND p.deleted_at IS NULL AND o.deleted_at IS NULL"
+        "SELECT id,client_type,disabled_at FROM oauth_clients WHERE application_id=$1 AND client_id=$2 AND deleted_at IS NULL"
     };
     let row = sqlx::query(query)
         .bind(context.application_id)
@@ -40,23 +47,11 @@ pub(super) async fn management_client(
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(CredentialError::NotFound)?;
-    let org: Uuid = row.try_get("organization_id")?;
-    let member = sqlx::query_scalar::<_, Uuid>("SELECT m.user_id FROM org_memberships m JOIN users u ON u.id=m.user_id
-        WHERE m.org_id=$1 AND m.user_id=$2 AND m.status='active' AND u.status='active' FOR SHARE OF m,u")
-        .bind(org).bind(context.user_id).fetch_optional(&mut **tx).await?.ok_or(CredentialError::NotFound)?;
-    if write {
-        sqlx::query_scalar::<_, Uuid>(
-            "SELECT user_id FROM org_member_roles WHERE user_id=$1
-            AND org_id=$2 AND role_name IN ('owner','admin') ORDER BY role_name LIMIT 1 FOR SHARE",
-        )
-        .bind(member)
-        .bind(org)
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(CredentialError::NotFound)?;
-        if !context.recent_session_holds(tx).await? {
-            return Err(CredentialError::StaleSession);
-        }
+    if !lock_operator(tx, context.user_id).await? {
+        return Err(CredentialError::Forbidden);
+    }
+    if write && !context.recent_session_holds(tx).await? {
+        return Err(CredentialError::StaleSession);
     }
     if row.try_get::<&str, _>("client_type")? != "confidential"
         || (active
@@ -134,16 +129,18 @@ pub(super) async fn verified_client(
     secret: Uuid,
     hash: &str,
 ) -> Result<AuthenticatedClient, CredentialError> {
-    crate::oauth::locking::client(tx, client, false).await?;
-    let row = sqlx::query("SELECT c.id,c.application_id,o.id AS organization_id FROM oauth_clients c
-        JOIN applications a ON a.id=c.application_id JOIN environments e ON e.id=a.environment_id
-        JOIN projects p ON p.id=e.project_id JOIN organizations o ON o.id=p.org_id
-        WHERE c.client_id=$1 AND c.client_type='confidential' AND c.disabled_at IS NULL AND c.deleted_at IS NULL
-        AND a.deleted_at IS NULL AND e.deleted_at IS NULL AND p.deleted_at IS NULL AND o.deleted_at IS NULL FOR SHARE OF c,a,e,p,o")
-        .bind(client).fetch_optional(&mut **tx).await?.ok_or(CredentialError::InvalidCredentials)?;
-    let internal_id: Uuid = row.try_get("id")?;
+    let context = lock_client(tx, client).await.map_err(|error| {
+        if error.database {
+            CredentialError::Unavailable
+        } else {
+            CredentialError::InvalidCredentials
+        }
+    })?;
+    if context.client_type != ClientType::Confidential {
+        return Err(CredentialError::InvalidCredentials);
+    }
     sqlx::query_scalar::<_, Uuid>("SELECT id FROM oauth_client_secrets WHERE id=$1 AND client_id=$2 AND secret_hash=$3 FOR SHARE")
-        .bind(secret).bind(internal_id).bind(hash).fetch_optional(&mut **tx).await?.ok_or(CredentialError::InvalidCredentials)?;
+        .bind(secret).bind(context.id).bind(hash).fetch_optional(&mut **tx).await?.ok_or(CredentialError::InvalidCredentials)?;
     let valid: bool = sqlx::query_scalar(
         "SELECT revoked_at IS NULL AND (expires_at IS NULL OR expires_at>clock_timestamp())
         FROM oauth_client_secrets WHERE id=$1",
@@ -156,7 +153,6 @@ pub(super) async fn verified_client(
     }
     Ok(AuthenticatedClient {
         client,
-        application: row.try_get("application_id")?,
-        organization: row.try_get("organization_id")?,
+        application: context.application_id,
     })
 }

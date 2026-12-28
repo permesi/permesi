@@ -535,7 +535,6 @@ dev-env:
     "export PERMESI_TOKEN_BASE_URL=\"https://genesis.permesi.localhost{{https_suffix}}\"" \
     "export PERMESI_PASSKEYS_ALLOWED_ORIGINS=\"https://permesi.localhost{{https_suffix}}\"" \
     "export PERMESI_OIDC_ISSUER=\"https://auth.permesi.localhost{{https_suffix}}\"" \
-    "export PERMESI_OAUTH_AUDIENCE=\"https://auth.permesi.localhost{{https_suffix}}\"" \
     'export PERMESI_PASSWORD_RESET_ENABLED=true' \
     'export PERMESI_SMTP_HOST=127.0.0.1' \
     'export PERMESI_SMTP_PORT=1025' \

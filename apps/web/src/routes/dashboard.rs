@@ -1,13 +1,13 @@
 //! Personal Account overview—the default post-login experience for every Permesi user.
 //!
 //! Designed for individuals first: summarizes identity details, account security,
-//! connected applications, active sessions, and privacy boundaries using plain language.
-//! Developer tools are progressively disclosed in a quiet footer section without
-//! crowding ordinary account workflows or requiring organizations.
+//! connected applications, public profile visibility, and privacy boundaries in one
+//! scannable settings list using plain language. Platform operators
+//! get a second list for administration below it.
 
 use crate::{
     app_lib::{AppError, Page},
-    components::{EntityHeader, Icon, IconName, StatusBadge, StatusTone, icon_size},
+    components::{Icon, IconName, StatusBadge, StatusTone, icon_size},
     features::{
         auth::state::use_auth,
         me::{
@@ -20,7 +20,16 @@ use crate::{
 use leptos::prelude::*;
 use leptos_router::components::A;
 
-const CARD_LINK: &str = "flex min-w-0 flex-col justify-between cursor-pointer rounded-lg border border-gray-200 bg-white p-5 transition-colors hover:border-gray-400 hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-700 dark:bg-gray-800 dark:hover:border-gray-500 dark:hover:bg-gray-700/50";
+const ROW_LINK: &str = "group flex min-h-[56px] w-full min-w-0 cursor-pointer items-center gap-3.5 rounded-[inherit] px-4 py-3.5 transition-colors hover:bg-gray-50 focus-visible:relative focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none sm:px-5 dark:hover:bg-gray-700/50 dark:focus-visible:ring-blue-400";
+
+const LIST: &str = "divide-y divide-gray-200 rounded-xl border border-gray-200 bg-white dark:divide-gray-700 dark:border-gray-700 dark:bg-gray-800";
+
+/// Optional status pill paired with an account overview row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SectionBadge {
+    tone: StatusTone,
+    label: &'static str,
+}
 
 /// Renders the personal account home screen at `/account` (and legacy `/console/dashboard`).
 #[component]
@@ -72,276 +81,284 @@ pub fn DashboardPage() -> impl IntoView {
     };
 
     view! {
-        <div class="space-y-8">
-            <header class="rounded-xl border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800">
-                <div class="flex flex-wrap items-start justify-between gap-4">
-                    <div class="flex min-w-0 items-start gap-4">
-                        <div class="flex size-12 shrink-0 items-center justify-center rounded-full bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
-                            <Icon name=IconName::Account size=28 />
-                        </div>
-                        <div class="min-w-0 space-y-1">
-                            <h1 class="break-words text-2xl font-semibold text-gray-900 dark:text-white">
-                                {greeting}
-                            </h1>
-                            <p class="break-all text-sm font-medium text-gray-700 dark:text-gray-200">
-                                {account_email}
-                            </p>
-                            <p class="pt-1 text-sm text-gray-500 dark:text-gray-400">
-                                "Manage your personal information, account security, and the apps you sign in to with Permesi."
-                            </p>
-                        </div>
-                    </div>
-                    <StatusBadge tone=StatusTone::Neutral label="Private by default" />
-                </div>
+        <div class="mx-auto w-full max-w-3xl space-y-6">
+            <header class="min-w-0 space-y-1">
+                <h1 class="break-words text-2xl font-semibold text-gray-900 dark:text-white">
+                    {greeting}
+                </h1>
+                <p class="break-all text-sm text-gray-600 dark:text-gray-300">
+                    {account_email}
+                </p>
             </header>
 
-            <section aria-label="Account sections" class="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <PersonalInfoCard profile=profile />
-                <PublicProfileSummaryCard public_profile=public_profile />
-                <SecuritySummaryCard profile=profile sessions=sessions />
-                <ConnectedAppsCard grants=grants />
-                <PrivacySummaryCard grants=grants public_profile=public_profile />
+            <section aria-label="Account sections">
+                <ul class=LIST>
+                    <AccountSectionRow
+                        href=paths::ACCOUNT_PROFILE
+                        icon=IconName::Identity
+                        title="Personal info"
+                        status=personal_info_status(profile)
+                    />
+                    <AccountSectionRow
+                        href=paths::ACCOUNT_SECURITY
+                        icon=IconName::Security
+                        title="Security"
+                        status=security_status(sessions)
+                        badge=security_badge(profile)
+                    />
+                    <AccountSectionRow
+                        href=paths::ACCOUNT_APPS
+                        icon=IconName::ConnectedApps
+                        title="Connected apps"
+                        status=connected_apps_status(grants)
+                    />
+                    <AccountSectionRow
+                        href=paths::ACCOUNT_PUBLIC
+                        icon=IconName::Globe
+                        title="Public profile"
+                        status=public_profile_status(public_profile)
+                        badge=public_profile_badge(public_profile)
+                    />
+                    <AccountSectionRow
+                        href=paths::ACCOUNT_PRIVACY
+                        icon=IconName::Shield
+                        title="Data & privacy"
+                        status=privacy_status(grants, public_profile)
+                    />
+                </ul>
             </section>
 
-            <DeveloperEntryCard is_operator=auth.is_operator />
+            <Show when=move || auth.is_operator.get()><AdministrationList /></Show>
         </div>
     }
 }
 
-/// Summarizes editable identity attributes with a direct path to Personal info.
+/// Renders one full-row navigation link inside the account overview list.
 #[component]
-fn PersonalInfoCard(profile: LocalResource<Result<MeProfile, AppError>>) -> impl IntoView {
+fn AccountSectionRow(
+    href: &'static str,
+    icon: IconName,
+    title: &'static str,
+    status: Signal<String>,
+    #[prop(optional)] badge: Option<Signal<Option<SectionBadge>>>,
+) -> impl IntoView {
     view! {
-        <A href=paths::ACCOUNT_PROFILE attr:class=CARD_LINK>
-            <div class="min-w-0">
-                <EntityHeader icon=IconName::Identity navigable=true>"Personal info"</EntityHeader>
-                <p class="mt-3 break-words text-sm text-gray-600 dark:text-gray-300">
-                    {move || match profile.get() {
-                        Some(Ok(me)) => {
-                            let name = me
-                                .display_name
-                                .filter(|value| !value.trim().is_empty())
-                                .unwrap_or_else(|| "No display name added yet".to_owned());
-                            let locale = me
-                                .locale
-                                .filter(|value| !value.trim().is_empty())
-                                .map_or_else(String::new, |value| format!(" · {value}"));
-                            format!("{name}{locale}")
+        <li class="min-w-0 first:rounded-t-xl last:rounded-b-xl">
+            <A href=href attr:class=ROW_LINK>
+                <span class="flex size-10 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-700 transition-colors group-hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300 dark:group-hover:bg-blue-900/50">
+                    <Icon name=icon size=icon_size::CARD />
+                </span>
+                <span class="flex min-w-0 flex-1 flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                    <span class="w-full min-w-0 sm:flex-1">
+                        <span class="block break-words text-base font-medium text-gray-900 dark:text-white">
+                            {title}
+                        </span>
+                        <span class="mt-0.5 block break-words text-sm text-gray-600 dark:text-gray-300">
+                            {move || status.get()}
+                        </span>
+                    </span>
+                    {badge.map(|signal| {
+                        move || {
+                            signal.get().map(|item| {
+                                view! {
+                                    <span class="max-w-full shrink-0">
+                                        <StatusBadge tone=item.tone label=item.label />
+                                    </span>
+                                }
+                            })
                         }
-                        Some(Err(_)) => "View and update your name, email, and language preference.".to_owned(),
-                        None => "Loading your personal information…".to_owned(),
-                    }}
-                </p>
-            </div>
-            <p class="mt-4 text-xs font-medium text-blue-600 dark:text-blue-400">
-                "Manage personal info →"
-            </p>
-        </A>
+                    })}
+                </span>
+                <Icon
+                    name=IconName::ChevronRight
+                    size=icon_size::CONTROL
+                    class="text-gray-400 transition-colors group-hover:text-gray-600 dark:text-gray-500 dark:group-hover:text-gray-300"
+                />
+            </A>
+        </li>
     }
 }
 
-/// Summarizes two-factor protection and active sessions with a path to Security.
-#[component]
-fn SecuritySummaryCard(
-    profile: LocalResource<Result<MeProfile, AppError>>,
+/// Summarizes display name and language preference with loading and error fallbacks.
+fn personal_info_status(profile: LocalResource<Result<MeProfile, AppError>>) -> Signal<String> {
+    Signal::derive(move || match profile.get() {
+        Some(Ok(me)) => {
+            let name = me
+                .display_name
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| "No display name added yet".to_owned());
+            let locale = me
+                .locale
+                .filter(|value| !value.trim().is_empty())
+                .map_or_else(String::new, |value| format!(" · {value}"));
+            format!("{name}{locale}")
+        }
+        Some(Err(_)) => "View and update your name, email, and language preference.".to_owned(),
+        None => "Loading your personal information…".to_owned(),
+    })
+}
+
+/// Summarizes active session count and sign-in method controls.
+fn security_status(
     sessions: LocalResource<Result<Page<SessionSummary>, AppError>>,
-) -> impl IntoView {
-    view! {
-        <A href=paths::ACCOUNT_SECURITY attr:class=CARD_LINK>
-            <div>
-                <EntityHeader icon=IconName::Security navigable=true>"Security"</EntityHeader>
-                <div class="mt-3 flex flex-wrap items-center gap-2">
-                    {move || match profile.get() {
-                        Some(Ok(me)) if me.mfa_enabled => view! {
-                            <StatusBadge tone=StatusTone::Positive label="Two-factor enabled" />
-                        }.into_any(),
-                        Some(Ok(_)) => view! {
-                            <StatusBadge tone=StatusTone::Warning label="Add two-factor protection" />
-                        }.into_any(),
-                        _ => ().into_any(),
-                    }}
-                </div>
-                <p class="mt-2 text-sm text-gray-600 dark:text-gray-300">
-                    {move || match sessions.get() {
-                        Some(Ok(list)) if list.items.len() == 1 => {
-                            "1 active session. Manage your password, passkeys, and sign-in methods.".to_owned()
-                        }
-                        Some(Ok(list)) if !list.items.is_empty() => {
-                            format!("{} active sessions. Manage your password, passkeys, and sign-in methods.", list.count_label())
-                        }
-                        _ => "Manage your password, passkeys, two-factor authentication, and active sessions.".to_owned(),
-                    }}
-                </p>
-            </div>
-            <p class="mt-4 text-xs font-medium text-blue-600 dark:text-blue-400">
-                "Review security & sessions →"
-            </p>
-        </A>
-    }
+) -> Signal<String> {
+    Signal::derive(move || match sessions.get() {
+        Some(Ok(list)) if list.items.len() == 1 => {
+            "1 active session · Password, passkeys, and sign-in methods".to_owned()
+        }
+        Some(Ok(list)) if !list.items.is_empty() => {
+            let count = list.count_label();
+            format!("{count} active sessions · Password, passkeys, and sign-in methods")
+        }
+        Some(Ok(_) | Err(_)) => {
+            "Password, passkeys, two-factor authentication, and sessions".to_owned()
+        }
+        None => "Checking active sessions…".to_owned(),
+    })
 }
 
-/// Summarizes connected applications without exposing developer OAuth jargon.
-#[component]
-fn ConnectedAppsCard(grants: LocalResource<Result<SavedGrantPage, AppError>>) -> impl IntoView {
-    view! {
-        <A href=paths::ACCOUNT_APPS attr:class=CARD_LINK>
-            <div class="min-w-0">
-                <EntityHeader icon=IconName::ConnectedApps navigable=true>"Connected apps"</EntityHeader>
-                <p class="mt-3 break-words text-sm text-gray-600 dark:text-gray-300">
-                    {move || match grants.get() {
-                        Some(Ok(page)) if page.grants.is_empty() => {
-                            "No apps connected yet. When you use Sign in with Permesi, approved apps appear here.".to_owned()
-                        }
-                        Some(Ok(page)) => {
-                            let count = page.grants.len();
-                            let suffix = if page.next_cursor.is_some() { "+" } else { "" };
-                            let noun = if count == 1 && page.next_cursor.is_none() {
-                                "active connection"
-                            } else {
-                                "active connections"
-                            };
-                            let names = page
-                                .grants
-                                .iter()
-                                .take(2)
-                                .map(|grant| grant.client_name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            format!("{count}{suffix} {noun} ({names}).")
-                        }
-                        Some(Err(_)) => "Review which applications can access your account or remove access anytime.".to_owned(),
-                        None => "Checking connected apps…".to_owned(),
-                    }}
-                </p>
-            </div>
-            <p class="mt-4 text-xs font-medium text-blue-600 dark:text-blue-400">
-                "Manage connected apps →"
-            </p>
-        </A>
-    }
+/// Reports whether multi-factor authentication is enabled once the profile loads.
+fn security_badge(
+    profile: LocalResource<Result<MeProfile, AppError>>,
+) -> Signal<Option<SectionBadge>> {
+    Signal::derive(move || match profile.get() {
+        Some(Ok(me)) if me.mfa_enabled => Some(SectionBadge {
+            tone: StatusTone::Positive,
+            label: "Two-factor enabled",
+        }),
+        Some(Ok(_)) => Some(SectionBadge {
+            tone: StatusTone::Warning,
+            label: "Add two-factor protection",
+        }),
+        Some(Err(_)) | None => None,
+    })
 }
 
-/// Summarizes optional public profile and universal avatar status.
-#[component]
-fn PublicProfileSummaryCard(
+/// Summarizes approved third-party applications without OAuth protocol jargon.
+fn connected_apps_status(
+    grants: LocalResource<Result<SavedGrantPage, AppError>>,
+) -> Signal<String> {
+    Signal::derive(move || match grants.get() {
+        Some(Ok(page)) if page.grants.is_empty() => {
+            "No apps connected yet. Approved Sign in with Permesi apps appear here.".to_owned()
+        }
+        Some(Ok(page)) => {
+            let count = page.grants.len();
+            let suffix = if page.next_cursor.is_some() { "+" } else { "" };
+            let noun = if count == 1 && page.next_cursor.is_none() {
+                "active connection"
+            } else {
+                "active connections"
+            };
+            let names = page
+                .grants
+                .iter()
+                .take(2)
+                .map(|grant| grant.client_name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{count}{suffix} {noun} ({names}).")
+        }
+        Some(Err(_)) => {
+            "Review which apps can access your account or remove access anytime.".to_owned()
+        }
+        None => "Checking connected apps…".to_owned(),
+    })
+}
+
+/// Summarizes public profile card and universal avatar visibility.
+fn public_profile_status(
     public_profile: LocalResource<Result<MePublicProfileResponse, AppError>>,
-) -> impl IntoView {
-    view! {
-        <A href=paths::ACCOUNT_PUBLIC attr:class=CARD_LINK>
-            <div class="min-w-0">
-                <EntityHeader icon=IconName::Globe navigable=true>"Public profile"</EntityHeader>
-                <div class="mt-3 flex flex-wrap items-center gap-2">
-                    {move || match public_profile.get() {
-                        Some(Ok(p)) if p.profile_public => view! {
-                            <StatusBadge tone=StatusTone::Positive label="Published" />
-                        }.into_any(),
-                        Some(Ok(p)) if p.avatar_public => view! {
-                            <StatusBadge tone=StatusTone::Neutral label="Avatar published" />
-                        }.into_any(),
-                        Some(Ok(_)) => view! {
-                            <StatusBadge tone=StatusTone::Neutral label="Private" />
-                        }.into_any(),
-                        _ => ().into_any(),
-                    }}
-                </div>
-                <p class="mt-2 break-words text-sm text-gray-600 dark:text-gray-300">
-                    {move || match public_profile.get() {
-                        Some(Ok(p)) if p.profile_public => {
-                            let handle = p.username.unwrap_or_default();
-                            format!("Your public identity card is live at /{handle}.")
-                        }
-                        Some(Ok(p)) if p.avatar_public => {
-                            "Your universal avatar is published while your profile page stays private.".to_owned()
-                        }
-                        Some(Ok(_)) => {
-                            "Optional public profile card and universal avatar for the web. Off by default.".to_owned()
-                        }
-                        Some(Err(_)) => "Claim a public username, upload a universal avatar, and choose what you publish.".to_owned(),
-                        None => "Checking public profile settings…".to_owned(),
-                    }}
-                </p>
-            </div>
-            <p class="mt-4 text-xs font-medium text-blue-600 dark:text-blue-400">
-                "Manage public profile & avatar →"
-            </p>
-        </A>
-    }
+) -> Signal<String> {
+    Signal::derive(move || match public_profile.get() {
+        Some(Ok(p)) if p.profile_public => {
+            let handle = p.username.or(p.public_id).unwrap_or_default();
+            format!("Your public identity card is live at /{handle}.")
+        }
+        Some(Ok(p)) if p.avatar_public => {
+            "Universal avatar is published; profile page stays private.".to_owned()
+        }
+        Some(Ok(_)) => {
+            "Optional public profile card and universal avatar, off by default.".to_owned()
+        }
+        Some(Err(_)) => {
+            "Claim a username, upload a universal avatar, and choose what you publish.".to_owned()
+        }
+        None => "Checking public profile settings…".to_owned(),
+    })
 }
 
-/// Summarizes default privacy posture and links to Data & privacy.
-#[component]
-fn PrivacySummaryCard(
+/// Reports the publication state pill for the account's public profile.
+fn public_profile_badge(
+    public_profile: LocalResource<Result<MePublicProfileResponse, AppError>>,
+) -> Signal<Option<SectionBadge>> {
+    Signal::derive(move || match public_profile.get() {
+        Some(Ok(p)) if p.profile_public => Some(SectionBadge {
+            tone: StatusTone::Positive,
+            label: "Published",
+        }),
+        Some(Ok(p)) if p.avatar_public => Some(SectionBadge {
+            tone: StatusTone::Neutral,
+            label: "Avatar published",
+        }),
+        Some(Ok(_)) => Some(SectionBadge {
+            tone: StatusTone::Neutral,
+            label: "Private",
+        }),
+        Some(Err(_)) | None => None,
+    })
+}
+
+/// Summarizes app-sharing posture alongside public profile visibility.
+fn privacy_status(
     grants: LocalResource<Result<SavedGrantPage, AppError>>,
     public_profile: LocalResource<Result<MePublicProfileResponse, AppError>>,
-) -> impl IntoView {
-    view! {
-        <A href=paths::ACCOUNT_PRIVACY attr:class=CARD_LINK>
-            <div>
-                <EntityHeader icon=IconName::Shield navigable=true>"Data & privacy"</EntityHeader>
-                <p class="mt-3 text-sm text-gray-600 dark:text-gray-300">
-                    {move || {
-                        let public_note = match public_profile.get() {
-                            Some(Ok(p)) if p.profile_public => "Public profile is on.",
-                            Some(Ok(p)) if p.avatar_public => "Public profile is off (avatar published).",
-                            Some(Ok(_)) => "Public profile is off.",
-                            Some(Err(_)) => "Public profile status could not be loaded.",
-                            None => "Checking public profile status…",
-                        };
-                        match grants.get() {
-                            Some(Ok(page)) if page.grants.is_empty() => {
-                                format!("No saved app connections right now. {public_note}")
-                            }
-                            Some(Ok(_)) => {
-                                format!("Only information you approved is shared with connected apps. {public_note}")
-                            }
-                            _ => "See what stays private, what you share with apps, and how Permesi protects your identity.".to_owned(),
-                        }
-                    }}
-                </p>
-            </div>
-            <p class="mt-4 text-xs font-medium text-blue-600 dark:text-blue-400">
-                "Review data & privacy →"
-            </p>
-        </A>
-    }
+) -> Signal<String> {
+    Signal::derive(move || {
+        let public_note = match public_profile.get() {
+            Some(Ok(p)) if p.profile_public => "Public profile is on.",
+            Some(Ok(p)) if p.avatar_public => "Public profile is off (avatar published).",
+            Some(Ok(_)) => "Public profile is off.",
+            Some(Err(_)) => "Public profile status could not be loaded.",
+            None => "Checking public profile status…",
+        };
+        match grants.get() {
+            Some(Ok(page)) if page.grants.is_empty() => {
+                format!("No saved app connections right now. {public_note}")
+            }
+            Some(Ok(_)) => {
+                format!("Only information you approved is shared with apps. {public_note}")
+            }
+            Some(Err(_)) => {
+                "See what stays private, what you share, and how Permesi protects you.".to_owned()
+            }
+            None => format!("Checking privacy and app-sharing status. {public_note}"),
+        }
+    })
 }
 
-/// Quiet, progressive-disclosure entry point to the Developer Console and operator tools.
+/// The same kind of list for platform operators, below their own account.
 #[component]
-fn DeveloperEntryCard(is_operator: Signal<bool>) -> impl IntoView {
+fn AdministrationList() -> impl IntoView {
     view! {
-        <section
-            aria-labelledby="developer-tools-heading"
-            class="rounded-xl border border-gray-200 bg-gray-50/70 p-5 dark:border-gray-700 dark:bg-gray-800/50"
-        >
-            <div class="flex flex-wrap items-center justify-between gap-4">
-                <div class="min-w-0 flex-1 space-y-1">
-                    <h2 id="developer-tools-heading" class="text-base font-semibold text-gray-900 dark:text-white">
-                        "Building applications with Permesi?"
-                    </h2>
-                    <p class="text-sm text-gray-600 dark:text-gray-300">
-                        "Use the Developer console to create organizations, register applications, and integrate Sign in with Permesi—using this same account."
-                    </p>
-                </div>
-                <div class="flex flex-wrap items-center gap-3">
-                    <A
-                        href=paths::ORGS
-                        attr:class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-800 hover:bg-gray-100 focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 dark:hover:bg-gray-700"
-                    >
-                        <Icon name=IconName::Organizations size=icon_size::INLINE />
-                        "Open Developer console"
-                    </A>
-                    <Show when=move || is_operator.get()>
-                        <A
-                            href=paths::ADMIN
-                            attr:class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-800 hover:bg-gray-100 focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 dark:hover:bg-gray-700"
-                        >
-                            <Icon name=IconName::AdminPanel size=icon_size::INLINE />
-                            "Platform admin"
-                        </A>
-                    </Show>
-                </div>
-            </div>
+        <section aria-labelledby="administration-heading" class="space-y-3">
+            <h2 id="administration-heading" class="px-1 text-sm font-semibold text-gray-600 dark:text-gray-300">
+                "Administration"
+            </h2>
+            <ul class=LIST>
+                <AccountSectionRow
+                    href=paths::APPLICATIONS
+                    icon=IconName::AppWindow
+                    title="Applications"
+                    status=Signal::stored("Websites and apps people sign in to".to_owned())
+                />
+                <AccountSectionRow
+                    href=paths::ADMIN
+                    icon=IconName::AdminPanel
+                    title="Platform admin"
+                    status=Signal::stored("System status, users, and sign-in activity".to_owned())
+                />
+            </ul>
         </section>
     }
 }

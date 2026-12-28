@@ -19,7 +19,6 @@ struct RefreshAuthority {
     audience: String,
     user: Uuid,
     client: Uuid,
-    organization: Uuid,
     application: Uuid,
     scope: String,
     ttl: i64,
@@ -27,15 +26,15 @@ struct RefreshAuthority {
 
 impl RefreshAuthority {
     /// Resolves the public protocol ID through its registration before checking retained family history.
-    /// PostgreSQL families bind the internal client row ID; all tenant and reuse predicates stay exact.
+    /// PostgreSQL families bind the internal client row ID; all application and reuse predicates stay exact.
     async fn revoked_lineage(
         &self,
         pool: &sqlx::PgPool,
         successor: &[u8],
         previous: &[u8],
     ) -> Result<bool> {
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM oauth_refresh_tokens t JOIN oauth_refresh_families f ON f.id=t.family_id JOIN oauth_clients c ON c.id=f.client_id WHERE t.token_hash=$1 AND t.previous_hash=$2 AND f.organization_id=$3 AND f.application_id=$4 AND f.user_id=$5 AND c.client_id=$6 AND f.revoked_at IS NOT NULL AND f.revocation_reason='reuse')")
-            .bind(successor).bind(previous).bind(self.organization).bind(self.application).bind(self.user).bind(self.client)
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM oauth_refresh_tokens t JOIN oauth_refresh_families f ON f.id=t.family_id JOIN oauth_clients c ON c.id=f.client_id WHERE t.token_hash=$1 AND t.previous_hash=$2 AND f.application_id=$3 AND f.user_id=$4 AND c.client_id=$5 AND f.revoked_at IS NOT NULL AND f.revocation_reason='reuse')")
+            .bind(successor).bind(previous).bind(self.application).bind(self.user).bind(self.client)
             .fetch_one(pool).await.safe("Cannot inspect refresh race lineage and revocation.")
     }
 
@@ -46,7 +45,6 @@ impl RefreshAuthority {
                 && claims.get("aud") == Some(&json!(self.audience))
                 && claims.get("sub") == Some(&json!(self.user))
                 && claims.get("client_id") == Some(&json!(self.client))
-                && claims.get("organization_id") == Some(&json!(self.organization))
                 && claims.get("application_id") == Some(&json!(self.application))
                 && claims.get("scope") == Some(&json!(self.scope))
                 && body.get("scope") == Some(&json!(self.scope))
@@ -77,17 +75,12 @@ pub(super) async fn race_authority(
     let app = fixture.app()?;
     let expected = RefreshAuthority {
         issuer: context.api.origin.clone(),
-        audience: context
-            .policy
-            .audience
-            .clone()
-            .ok_or_else(|| Failure::harness("Missing resource audience."))?,
+        audience: app.resource.audience.clone(),
         user: context
             .api
             .user_id
             .ok_or_else(|| Failure::harness("Missing fixture user."))?,
         client: app.public.client_id,
-        organization: fixture.org.id,
         application: app.resource.id,
         scope: format!(
             "openid {} offline_access",
@@ -124,10 +117,10 @@ pub(super) async fn root(context: &mut Context<'_>, fixture: &Fixture) -> Result
         .labels
         .push("Maintain access while you are offline".into());
     let _: Value = context
-        .api
+        .manager
         .json(
             Method::PUT,
-            &format!("{}/oauth/clients/{}/scopes", app.path, app.public.client_id),
+            &format!("{}/clients/{}/scopes", app.path, app.public.client_id),
             Some(json!({"scopes":request.scopes})),
             StatusCode::OK,
         )
@@ -153,7 +146,7 @@ pub(super) async fn root(context: &mut Context<'_>, fixture: &Fixture) -> Result
     Ok(body)
 }
 
-/// Refresh input cannot carry organization, grant, resource or internal permissions.
+/// Refresh input cannot carry application, grant, resource or internal permissions.
 pub(super) fn fields<'a>(client: &'a str, token: &'a str) -> [(&'a str, &'a str); 3] {
     [
         ("grant_type", "refresh_token"),
@@ -185,16 +178,16 @@ pub(super) async fn rotation(context: &mut Context<'_>, fixture: &Fixture) -> Re
     let (_, claims) = token::verify(&access, &keys, "at+jwt")?;
     check(
         claims.get("scope") == Some(&json!(scope))
-            && claims.get("organization_id") == Some(&json!(fixture.org.id))
+            && claims.get("aud") == Some(&json!(fixture.app()?.resource.audience))
             && claims.get("application_id") == Some(&json!(fixture.app()?.resource.id))
             && claims.get("sub") == Some(&json!(context.api.user_id))
             && rotated.get("id_token").is_none(),
-        "Refresh changed tenant, user, scope or fabricated an ID token.",
+        "Refresh changed application, user, scope or fabricated an ID token.",
     )?;
     let next = text_field(&rotated, "refresh_token")?;
     check(next != original, "Refresh did not rotate bearer material.")?;
-    let stored:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM oauth_refresh_tokens t JOIN oauth_refresh_families f ON f.id=t.family_id WHERE t.token_hash=$1 AND t.previous_hash=$2 AND f.organization_id=$3 AND f.application_id=$4 AND f.user_id=$5 AND f.revoked_at IS NULL)")
-        .bind(Sha256::digest(next.as_bytes()).to_vec()).bind(Sha256::digest(original.as_bytes()).to_vec()).bind(fixture.org.id).bind(fixture.app()?.resource.id).bind(context.api.user_id).fetch_one(context.pool).await.safe("Cannot inspect refresh lineage.")?;
+    let stored:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM oauth_refresh_tokens t JOIN oauth_refresh_families f ON f.id=t.family_id WHERE t.token_hash=$1 AND t.previous_hash=$2 AND f.application_id=$3 AND f.user_id=$4 AND f.revoked_at IS NULL)")
+        .bind(Sha256::digest(next.as_bytes()).to_vec()).bind(Sha256::digest(original.as_bytes()).to_vec()).bind(fixture.app()?.resource.id).bind(context.api.user_id).fetch_one(context.pool).await.safe("Cannot inspect refresh lineage.")?;
     check(stored, "Refresh lineage was not durably bound.")?;
     token::failure(
         context
@@ -255,9 +248,9 @@ pub(super) async fn lifecycle(context: &mut Context<'_>, fixture: &Fixture) -> R
     let original = text_field(&body, "refresh_token")?;
     let app = fixture.app()?;
     let client = app.public.client_id.to_string();
-    let path = format!("{}/oauth/clients/{client}/scopes", app.path);
+    let path = format!("{}/clients/{client}/scopes", app.path);
     let _: Value = context
-        .api
+        .manager
         .json(
             Method::PUT,
             &path,
@@ -274,7 +267,7 @@ pub(super) async fn lifecycle(context: &mut Context<'_>, fixture: &Fixture) -> R
         "invalid_grant",
     )
     .await?;
-    let _:Value=context.api.json(Method::PUT,&path,Some(json!({"scopes":["openid","offline_access",app.scopes.first().ok_or_else(||Failure::harness("Missing scope."))?]})),StatusCode::OK).await?;
+    let _:Value=context.manager.json(Method::PUT,&path,Some(json!({"scopes":["openid","offline_access",app.scopes.first().ok_or_else(||Failure::harness("Missing scope."))?]})),StatusCode::OK).await?;
     token::failure(
         context
             .gateway
@@ -359,13 +352,12 @@ pub(super) async fn client_revocation(context: &mut Context<'_>, fixture: &Fixtu
          JOIN oauth_refresh_families f ON f.id=t.family_id
          JOIN oauth_clients c ON c.id=f.client_id
          WHERE t.token_hash=$1 AND t.previous_hash=$2 AND c.client_id=$3
-           AND f.organization_id=$4 AND f.application_id=$5 AND f.user_id=$6
+           AND f.application_id=$4 AND f.user_id=$5
            AND f.revoked_at IS NOT NULL AND f.revocation_reason='client')",
     )
     .bind(Sha256::digest(successor.as_bytes()).to_vec())
     .bind(Sha256::digest(original.as_bytes()).to_vec())
     .bind(fixture.app()?.public.client_id)
-    .bind(fixture.org.id)
     .bind(fixture.app()?.resource.id)
     .bind(context.api.user_id)
     .fetch_one(context.pool)
@@ -373,7 +365,7 @@ pub(super) async fn client_revocation(context: &mut Context<'_>, fixture: &Fixtu
     .safe("Cannot inspect exact client revocation lineage.")?;
     check(
         revoked,
-        "Refresh revocation did not commit exact tenant lineage.",
+        "Refresh revocation did not commit exact application lineage.",
     )?;
     context.gateway.replica_b();
     token::failure(
@@ -398,7 +390,6 @@ mod tests {
             audience: "jobs-api".into(),
             user: Uuid::from_u128(1),
             client: Uuid::from_u128(2),
-            organization: Uuid::from_u128(3),
             application: Uuid::from_u128(4),
             scope: "openid jobs:read offline_access".into(),
             ttl: 10,
@@ -427,7 +418,7 @@ mod tests {
             .safe("Cannot connect oracle database.")?;
         for statement in [
             "CREATE TEMP TABLE oauth_clients(id uuid PRIMARY KEY,client_id uuid UNIQUE)",
-            "CREATE TEMP TABLE oauth_refresh_families(id uuid PRIMARY KEY,client_id uuid,organization_id uuid,application_id uuid,user_id uuid,revoked_at timestamptz,revocation_reason text)",
+            "CREATE TEMP TABLE oauth_refresh_families(id uuid PRIMARY KEY,client_id uuid,application_id uuid,user_id uuid,revoked_at timestamptz,revocation_reason text)",
             "CREATE TEMP TABLE oauth_refresh_tokens(token_hash bytea,previous_hash bytea,family_id uuid)",
         ] {
             sqlx::query(statement)
@@ -445,10 +436,9 @@ mod tests {
             .execute(&pool)
             .await
             .safe("Cannot insert oracle registration.")?;
-        sqlx::query("INSERT INTO oauth_refresh_families VALUES($1,$2,$3,$4,$5,NOW(),'reuse')")
+        sqlx::query("INSERT INTO oauth_refresh_families VALUES($1,$2,$3,$4,NOW(),'reuse')")
             .bind(family)
             .bind(registration)
-            .bind(expected.organization)
             .bind(expected.application)
             .bind(expected.user)
             .execute(&pool)
@@ -470,10 +460,9 @@ mod tests {
         );
         assert!(!expected.revoked_lineage(&pool, &wrong, &previous).await?);
         assert!(!expected.revoked_lineage(&pool, &next, &wrong).await?);
-        for field in ["client", "organization", "application", "user"] {
+        for field in ["client", "application", "user"] {
             let original = match field {
                 "client" => &mut expected.client,
-                "organization" => &mut expected.organization,
                 "application" => &mut expected.application,
                 _ => &mut expected.user,
             };
@@ -485,7 +474,6 @@ mod tests {
             );
             let original = match field {
                 "client" => &mut expected.client,
-                "organization" => &mut expected.organization,
                 "application" => &mut expected.application,
                 _ => &mut expected.user,
             };
@@ -506,13 +494,13 @@ mod tests {
         Ok(())
     }
 
-    /// Signature validity alone cannot accept a changed issuer/client/tenant/scope or expired refresh result.
+    /// Signature validity alone cannot accept a changed issuer/client/application/scope or expired refresh result.
     #[test]
     fn race_authority_rejects_substitution_widening_and_invalid_lifetimes() -> Result<()> {
         let expected = example_authority();
         let claims = json!({"iss":"https://issuer.example","aud":"jobs-api",
             "sub":Uuid::from_u128(1),"client_id":Uuid::from_u128(2),
-            "organization_id":Uuid::from_u128(3),"application_id":Uuid::from_u128(4),
+            "application_id":Uuid::from_u128(4),
             "scope":"openid jobs:read offline_access","iat":100,"exp":110});
         let body = json!({"token_type":"Bearer","scope":"openid jobs:read offline_access","expires_in":10});
         expected.validate(&claims, &body, 100)?;
@@ -521,7 +509,6 @@ mod tests {
             ("aud", json!(["jobs-api"])),
             ("sub", json!(Uuid::from_u128(5))),
             ("client_id", json!(Uuid::from_u128(5))),
-            ("organization_id", json!(Uuid::from_u128(5))),
             ("application_id", json!(Uuid::from_u128(5))),
             ("scope", json!("platform:admin")),
             ("iat", json!(101)),

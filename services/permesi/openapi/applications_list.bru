@@ -1,0 +1,15 @@
+meta {
+  name: List Applications
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/v1/applications
+  body: none
+  auth: none
+}
+
+headers {
+  Cookie: __Host-permesi_session={{sessionCookie}}
+}

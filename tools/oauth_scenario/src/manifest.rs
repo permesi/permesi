@@ -8,31 +8,12 @@ use crate::error::{Failure, Result, Safe, check};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, io::Read as _, path::Path};
 
-/// Version-one fixture topology; actors, clients and callback addresses are runner-owned.
+/// Version-two fixture topology; actors, clients and callback addresses are runner-owned.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub schema_version: u32,
-    pub organization: String,
-    pub project: String,
-    pub environments: Vec<Environment>,
-}
-
-/// An explicit sibling environment with classification independent of its name.
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Environment {
-    pub name: String,
-    pub slug: String,
-    pub tier: Tier,
     pub applications: Vec<Application>,
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Tier {
-    Production,
-    NonProduction,
 }
 
 /// Application-owned delegated scopes, separate from immutable OIDC and internal permissions.
@@ -81,42 +62,16 @@ impl Manifest {
     /// Rejects ambiguous fixture inputs independently; negative API cases bypass this input layer.
     pub fn validate(&self) -> Result<()> {
         check(
-            self.schema_version == 1,
+            self.schema_version == 2,
             "Unsupported fixture schema version.",
         )?;
         check(
-            valid_name(&self.organization) && valid_name(&self.project),
-            "Invalid fixture resource name.",
+            (1..=8).contains(&self.applications.len()),
+            "Fixtures require one to eight applications.",
         )?;
-        check(
-            (1..=8).contains(&self.environments.len()),
-            "Fixtures require one to eight environments.",
-        )?;
-        check(
-            self.environments
-                .iter()
-                .filter(|e| e.tier == Tier::Production)
-                .count()
-                <= 1,
-            "Only one production environment is permitted.",
-        )?;
-        let mut names = HashSet::new();
-        let mut slugs = HashSet::new();
-        for environment in &self.environments {
-            check(
-                valid_name(&environment.name) && valid_slug(&environment.slug),
-                "Invalid environment name or slug.",
-            )?;
-            check(
-                names.insert(&environment.name) && slugs.insert(&environment.slug),
-                "Duplicate environment name or slug.",
-            )?;
-            check(
-                (1..=4).contains(&environment.applications.len()),
-                "Environments require one to four applications.",
-            )?;
+        {
             let mut applications = HashSet::new();
-            for application in &environment.applications {
+            for application in &self.applications {
                 check(
                     valid_name(&application.name) && applications.insert(&application.name),
                     "Invalid or duplicate application name.",
@@ -152,17 +107,6 @@ fn valid_name(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
-/// Requires already canonical slugs so fixture paths need no normalization.
-fn valid_slug(value: &str) -> bool {
-    (2..=32).contains(&value.len())
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-        && !value.contains("--")
-        && !value.starts_with('-')
-        && !value.ends_with('-')
-}
-
 /// Validates only positive fixture scopes; independent protocol cases test server rejection.
 fn valid_scope(value: &str) -> bool {
     let Some((resource, action)) = value.split_once(':') else {
@@ -176,33 +120,13 @@ fn valid_scope(value: &str) -> bool {
     value.len() <= 64
         && part(resource)
         && part(action)
-        && ![
-            "platform",
-            "users",
-            "orgs",
-            "projects",
-            "environments",
-            "applications",
-            "oauth",
-        ]
-        .contains(&resource.to_ascii_lowercase().as_str())
+        && !["platform", "users", "applications", "oauth"]
+            .contains(&resource.to_ascii_lowercase().as_str())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn environment_slug_matches_api_bounds() {
-        assert!(!valid_slug("a"));
-        assert!(valid_slug("ab"));
-        assert!(valid_slug(&"a".repeat(32)));
-        assert!(!valid_slug(&"a".repeat(33)));
-        assert!(!valid_slug("-ab"));
-        assert!(!valid_slug("ab-"));
-        assert!(!valid_slug("Ab"));
-        assert!(!valid_slug("dev--env"));
-    }
 
     #[test]
     fn manifest_rejects_unknown_fields_versions_and_unsafe_topology() -> Result<()> {
@@ -213,20 +137,18 @@ mod tests {
             .insert("endpoint".into(), "https://foreign.test".into());
         assert!(serde_json::from_value::<Manifest>(json).is_err());
         let mut bad = manifest.clone();
-        bad.schema_version = 2;
+        bad.schema_version = 1;
         assert!(bad.validate().is_err());
         bad = manifest.clone();
-        bad.environments.push(
-            bad.environments
+        bad.applications.push(
+            bad.applications
                 .first()
-                .ok_or_else(|| Failure::harness("Fixture environment."))?
+                .ok_or_else(|| Failure::harness("Fixture application."))?
                 .clone(),
         );
         assert!(bad.validate().is_err());
         bad = manifest;
-        for e in &mut bad.environments {
-            e.tier = Tier::Production;
-        }
+        bad.applications.clear();
         assert!(bad.validate().is_err());
         for scope in [
             "openid",

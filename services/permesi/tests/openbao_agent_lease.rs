@@ -16,8 +16,6 @@ fn permesi() -> Service {
             "https://auth.example.test",
             "--frontend-base-url",
             "https://auth.example.test",
-            "--oauth-audience",
-            "api",
             "--smtp-host",
             "127.0.0.1",
             "--smtp-port",

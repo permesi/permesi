@@ -1,6 +1,6 @@
 //! Independent assertions against real HTTP, browser and PostgreSQL behavior.
 //!
-//! Each case provisions its own tenant hierarchy. Positive requests use fresh OS
+//! Each case provisions its own applications. Positive requests use fresh OS
 //! entropy, and negative requests intentionally bypass manifest validation. Code
 //! redemption cases call the transaction-owned domain interface on separate pools.
 //! Token cases exercise real runtime-role HTTP exchange and independently verify JWTs.
@@ -28,7 +28,7 @@ mod foundation;
 use foundation::foundation;
 
 mod authorization;
-use authorization::{cancel_saved, login_resume, tenant_isolation, validation};
+use authorization::{application_access, cancel_saved, login_resume, validation};
 
 mod redemption;
 use redemption::{bindings, expiration_race};
@@ -36,8 +36,8 @@ use redemption::{bindings, expiration_race};
 mod credentials;
 use credentials::credentials;
 
-mod hierarchy;
-use hierarchy::{deletion, failover};
+mod application;
+use application::{deletion, failover};
 
 mod authentication;
 mod better_auth;
@@ -49,13 +49,16 @@ mod refresh;
 mod registration;
 mod token;
 
-/// Already authenticated actors and owned infrastructure; no case shares another case's tenant.
+/// Already authenticated actors and owned infrastructure; no case shares another case's applications.
 pub struct Context<'a> {
     pub browser: &'a mut Browser,
     pub services: &'a mut Services,
     pub gateway: &'a Gateway,
     pub owner: &'a Actor,
+    /// The person who signs in; the browser actor `owner`.
     pub api: &'a Api,
+    /// The platform operator who manages the fixture's applications.
+    pub manager: &'a Api,
     pub outsider: &'a Api,
     pub pool: &'a PgPool,
     pub admin_dsn: &'a str,
@@ -107,7 +110,6 @@ impl Request {
             ("nonce", &nonce),
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
-            ("organization_id", &fixture.org.id.to_string()),
         ]);
         Ok(Self {
             url,
@@ -153,7 +155,7 @@ pub async fn execute(id: &str, context: &mut Context<'_>, fixture: &Fixture) -> 
         "interop.public_client" => interop::public(context, fixture).await,
         "interop.confidential_client" => interop::confidential(context, fixture).await,
         "interop.callback_identity_rejection" => interop::rejection(context, fixture).await,
-        "interop.resource_scope_tenant" => interop::resource(context, fixture).await,
+        "interop.resource_scope_application" => interop::resource(context, fixture).await,
         "interop.invalid_access_tokens" => interop::invalid_access(context, fixture).await,
         "interop.signing_key_rotation" => interop::rotation(context, fixture).await,
         "interop.userinfo_cross_replica" => interop::userinfo_cross_replica(context, fixture).await,
@@ -177,12 +179,12 @@ pub async fn execute(id: &str, context: &mut Context<'_>, fixture: &Fixture) -> 
         "authorization.login_resume" => login_resume(context, fixture).await,
         "authorization.cancel_saved" => cancel_saved(context, fixture).await,
         "authorization.validation" => validation(context, fixture).await,
-        "authorization.tenant_isolation" => tenant_isolation(context, fixture).await,
+        "authorization.application_access" => application_access(context, fixture).await,
         "redemption.bindings" => bindings(context, fixture).await,
         "redemption.expiration_race" => expiration_race(context, fixture).await,
         "credentials.lifecycle" => credentials(context, fixture).await,
         "authorization.replica_failover" => failover(context, fixture).await,
-        "tenant.bottom_up_deletion" => deletion(context, fixture).await,
+        "application.deletion" => deletion(context, fixture).await,
         "authorization.client_disabled_during_consent" => {
             lifecycle::pending_consent(context, fixture, lifecycle::Mutation::Client).await
         }
@@ -357,15 +359,11 @@ async fn snapshot(
                 .try_get::<Uuid, _>("application_id")
                 .safe("Missing code application.")?
                 == app.resource.id
-            && row
-                .try_get::<Uuid, _>("organization_id")
-                .safe("Missing code tenant.")?
-                == fixture.org.id
             && Some(
                 row.try_get::<Uuid, _>("user_id")
                     .safe("Missing code user.")?,
             ) == context.api.user_id,
-        "Code user/tenant/client/application binding is incorrect.",
+        "Code user/client/application binding is incorrect.",
     )?;
     let consented: Vec<String> = sqlx::query_scalar("SELECT s.name FROM oauth_grant_scopes gs JOIN oauth_scopes s ON s.id=gs.scope_id WHERE gs.grant_id=$1 ORDER BY s.name")
         .bind(row.try_get::<Uuid, _>("grant_id").safe("Missing code grant.")?).fetch_all(context.pool).await.safe("Cannot inspect saved consent scopes.")?;
@@ -422,7 +420,6 @@ async fn redeem(
             client_id: fixture.app()?.public.client_id,
             redirect_uri: callback,
             code_verifier: &request.verifier,
-            organization_id: fixture.org.id,
         },
     )
     .await;
@@ -439,10 +436,9 @@ async fn redeem(
             scopes == expected
                 && redeemed.client_id == fixture.app()?.public.client_id
                 && redeemed.nonce.as_deref() == Some(request.nonce.as_str())
-                && redeemed.organization_id == fixture.org.id
                 && redeemed.application_id == fixture.app()?.resource.id
                 && redeemed.issuer == pool_issuer(policy)?
-                && Some(redeemed.audience.as_str()) == policy.audience.as_deref(),
+                && redeemed.audience == fixture.app()?.resource.audience,
             "Redeemed code snapshot was widened or incorrectly bound.",
         )?;
     }

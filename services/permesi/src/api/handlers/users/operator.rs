@@ -254,7 +254,7 @@ pub async fn enable(
         (status = 503, description = "Database unavailable; no partial transition.")
     ), tag = "users"
 )]
-/// Removes another operator's live authority without changing tenant or OAuth scopes.
+/// Removes another operator's live authority without changing applications or OAuth scopes.
 pub async fn disable(
     headers: HeaderMap,
     Path(id): Path<String>,

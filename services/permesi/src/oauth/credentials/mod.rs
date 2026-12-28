@@ -1,6 +1,6 @@
 //! Confidential-client credential lifecycle, separate from user consent and token issuance.
 //!
-//! Flow Overview: session management resolves a tenant application, hashing runs in
+//! Flow Overview: session management resolves an application, hashing runs in
 //! bounded blocking workers without database locks after a short preflight, then a PostgreSQL transaction rechecks
 //! membership/ancestry and serializes one current plus one retiring credential. Only
 //! issuance returns plaintext. Verification reloads and locks current shared authority
@@ -86,6 +86,8 @@ impl CredentialConfig {
 pub enum CredentialError {
     #[error("Credential resource inaccessible.")]
     NotFound,
+    #[error("Platform operator required.")]
+    Forbidden,
     #[error("Recent authentication required.")]
     StaleSession,
     #[error("Credential operation is not permitted for this client.")]
@@ -127,12 +129,34 @@ pub(crate) struct IssuedSecret {
     pub previous: Option<SecretMetadata>,
 }
 
+/// A fresh secret that is not saved yet; no Debug implementation.
+pub(crate) struct PreparedSecret {
+    id: Uuid,
+    raw: SecretString,
+    hash: String,
+}
+
+impl PreparedSecret {
+    /// Saves the hash for a client the caller created or holds in this transaction. The
+    /// plaintext may be shown only after the commit.
+    pub(crate) async fn store(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        client: Uuid,
+    ) -> std::result::Result<IssuedSecret, CredentialError> {
+        Ok(IssuedSecret {
+            credential: storage::insert(tx, client, self.id, &self.hash).await?,
+            client_secret: self.raw,
+            previous: None,
+        })
+    }
+}
+
 /// Proof of client authentication only, with no user, consent, or OAuth scope authority.
 /// The issuing transaction must remain open through redemption and token issuance.
 pub struct AuthenticatedClient {
     client: Uuid,
     application: Uuid,
-    organization: Uuid,
 }
 
 impl AuthenticatedClient {
@@ -145,11 +169,6 @@ impl AuthenticatedClient {
     #[must_use]
     pub const fn application_id(&self) -> Uuid {
         self.application
-    }
-    /// Returns the verified owning organization, not a user-wide tenant grant.
-    #[must_use]
-    pub const fn organization_id(&self) -> Uuid {
-        self.organization
     }
 }
 
@@ -205,7 +224,7 @@ impl CredentialService {
             .map_err(|_| CredentialError::Unavailable)
     }
 
-    /// Lists only current/unexpired retiring metadata for an active tenant member.
+    /// Lists only current/unexpired retiring metadata for a platform operator.
     pub(crate) async fn list(
         &self,
         pool: &PgPool,
@@ -242,14 +261,7 @@ impl CredentialService {
             barrier.wait().await;
             barrier.wait().await;
         }
-        let permit = self.permit()?;
-        let policy = self.config.clone();
-        let (id, raw, hash) = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            hash_secret(&policy)
-        })
-        .await
-        .map_err(|_| CredentialError::Unavailable)??;
+        let prepared = self.prepare().await?;
         let mut tx = service_utils::database::begin(pool).await?;
         storage::timeout(&mut tx, self.config.lock_timeout_ms).await?;
         let client_id = storage::management_client(&mut tx, context, client, true, true).await?;
@@ -260,8 +272,9 @@ impl CredentialService {
             }
             None => None,
         };
-        let credential = storage::insert(&mut tx, client_id, id, &hash).await?;
-        let action = if previous.is_some() {
+        let mut issued = prepared.store(&mut tx, client_id).await?;
+        issued.previous = previous;
+        let action = if issued.previous.is_some() {
             "secret_rotate"
         } else {
             "secret_create"
@@ -275,11 +288,22 @@ impl CredentialService {
         )
         .await?;
         tx.commit().await?;
-        Ok(IssuedSecret {
-            credential,
-            client_secret: raw,
-            previous,
+        Ok(issued)
+    }
+
+    /// Creates and hashes a secret for a client that does not exist yet, without holding locks.
+    /// Nothing is valid until [`PreparedSecret::store`] commits. Callers must authorize and
+    /// throttle first, because hashing is expensive.
+    pub(crate) async fn prepare(&self) -> std::result::Result<PreparedSecret, CredentialError> {
+        let permit = self.permit()?;
+        let policy = self.config.clone();
+        let (id, raw, hash) = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            hash_secret(&policy)
         })
+        .await
+        .map_err(|_| CredentialError::Unavailable)??;
+        Ok(PreparedSecret { id, raw, hash })
     }
 
     /// Revokes an owned credential at commit; repeated revocation succeeds.
@@ -306,7 +330,7 @@ impl CredentialService {
         Ok(())
     }
 
-    /// Verifies a confidential credential and locks client, ancestry and credential authority.
+    /// Verifies a confidential credential and locks application, client and credential authority.
     /// Callers must throttle before this helper and retain the SAME transaction through code
     /// redemption/token issuance. This does not authorize any user, grant or delegated scope.
     ///
@@ -339,7 +363,7 @@ impl CredentialService {
     }
 }
 
-/// Checks only expected credential state, never tenant authorization or secret possession.
+/// Checks only expected credential state, never authorization or secret possession.
 /// Creation may preserve one retiring credential; rotation may not widen or extend overlap.
 fn reviewed_current(
     rows: &[SecretMetadata],

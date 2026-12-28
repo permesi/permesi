@@ -381,7 +381,6 @@ async fn advance(
             csrf,
             client,
             application,
-            organization,
             account,
             callback_origin,
             scopes,
@@ -390,7 +389,6 @@ async fn advance(
             csrf: &csrf,
             client: &client,
             application: &application,
-            organization: &organization,
             account: &account,
             callback_origin: &callback_origin,
             scopes: &scopes,
@@ -493,7 +491,6 @@ struct ConsentPage<'a> {
     csrf: &'a SecretValue,
     client: &'a str,
     application: &'a str,
-    organization: &'a str,
     account: &'a str,
     callback_origin: &'a str,
     scopes: &'a [RequestedScope],
@@ -522,7 +519,7 @@ fn consent_page(page: &ConsentPage<'_>) -> Response {
         };
         let _ = write!(items, "<li>{}</li>", escape_html(label));
     }
-    let mut response = secured(Html(format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Authorize access · Permesi</title><style>body{{font:18px system-ui;max-width:38rem;margin:4rem auto;padding:1rem;color:#0f172a;background:#fff}}.brand{{display:inline-flex;align-items:center;gap:.5rem;font-weight:600;margin-bottom:1.5rem}}button{{cursor:pointer;padding:.7rem 1.2rem;margin:.5rem}}button:hover{{background:#ddd}}button:focus-visible{{outline:3px solid #345}}@media(prefers-color-scheme:dark){{body{{color:#f8fafc;background:#0f172a}}button{{color:#f8fafc;background:#1e293b;border:1px solid #475569}}button:hover{{background:#334155}}}}</style></head><body><div class=\"brand\">{BRAND_MARK_SVG}<span>Permesi</span></div><h1>Authorize access</h1><p>{} / {}</p><p>Organization: {}</p><p>Signed in as: <strong>{}</strong></p><p>Return to: <strong>{}</strong></p><p>To use another account, cancel, sign out of Permesi, then start again from the application. This request cannot be transferred between accounts.</p><h2>Requesting access to</h2><ul>{items}</ul><form method=\"post\" action=\"/authorize/consent\"><input type=\"hidden\" name=\"request_id\" value=\"{}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button class=\"cursor-pointer\" name=\"decision\" value=\"allow\">Allow</button><button class=\"cursor-pointer\" name=\"decision\" value=\"cancel\">Cancel</button></form></body></html>", escape_html(page.application), escape_html(page.client), escape_html(page.organization), escape_html(page.account), escape_html(page.callback_origin), page.id, page.csrf.expose())).into_response());
+    let mut response = secured(Html(format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Authorize access · Permesi</title><style>body{{font:18px system-ui;max-width:38rem;margin:4rem auto;padding:1rem;color:#0f172a;background:#fff}}.brand{{display:inline-flex;align-items:center;gap:.5rem;font-weight:600;margin-bottom:1.5rem}}button{{cursor:pointer;padding:.7rem 1.2rem;margin:.5rem}}button:hover{{background:#ddd}}button:focus-visible{{outline:3px solid #345}}@media(prefers-color-scheme:dark){{body{{color:#f8fafc;background:#0f172a}}button{{color:#f8fafc;background:#1e293b;border:1px solid #475569}}button:hover{{background:#334155}}}}</style></head><body><div class=\"brand\">{BRAND_MARK_SVG}<span>Permesi</span></div><h1>Authorize access</h1><p>{} / {}</p><p>Signed in as: <strong>{}</strong></p><p>Return to: <strong>{}</strong></p><p>To use another account, cancel, sign out of Permesi, then start again from the application. This request cannot be transferred between accounts.</p><h2>Requesting access to</h2><ul>{items}</ul><form method=\"post\" action=\"/authorize/consent\"><input type=\"hidden\" name=\"request_id\" value=\"{}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button class=\"cursor-pointer\" name=\"decision\" value=\"allow\">Allow</button><button class=\"cursor-pointer\" name=\"decision\" value=\"cancel\">Cancel</button></form></body></html>", escape_html(page.application), escape_html(page.client), escape_html(page.account), escape_html(page.callback_origin), page.id, page.csrf.expose())).into_response());
     response
         .headers_mut()
         .insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"));

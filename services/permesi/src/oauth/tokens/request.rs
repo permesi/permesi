@@ -2,7 +2,7 @@
 //!
 //! Flow Overview: reject duplicates, ambiguous encoding and unsupported authority inputs,
 //! ignore unknown extensions, select one authentication method, and retain bearer material in redacted
-//! secret types. Tenant, scope and session claims are never accepted from this form.
+//! secret types. Application, scope and session claims are never accepted from this form.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{
@@ -28,7 +28,7 @@ pub(crate) struct CodeRequest {
     pub verifier: SecretString,
 }
 
-/// Refresh scope may only narrow the server-stored family; no tenant inputs are accepted.
+/// Refresh scope may only narrow the server-stored family; no application input is accepted.
 pub(crate) struct RefreshRequest {
     pub token: SecretString,
     pub scopes: Option<Vec<crate::oauth::scope::OAuthScope>>,
@@ -122,9 +122,9 @@ fn parse_fields(headers: &HeaderMap, body: &[u8]) -> Result<BTreeMap<String, Str
             return Err(TokenError::InvalidRequest);
         }
     }
-    if ["client_secret", "organization_id"]
-        .iter()
-        .any(|key| fields.get(*key).is_some_and(|value| !value.is_empty()))
+    if fields
+        .get("client_secret")
+        .is_some_and(|value| !value.is_empty())
     {
         return Err(TokenError::InvalidRequest);
     }
@@ -343,7 +343,7 @@ mod tests {
             format!("client_id={id}&token=one&token=two"),
             format!("client_id={id}&token=%ZZ"),
             format!("client_id={id}&token="),
-            format!("client_id={id}&token=opaque&organization_id=other"),
+            format!("client_id={id}&token=opaque&client_secret=other"),
         ] {
             assert!(matches!(
                 parse_revocation(&headers(), body.as_bytes()),
@@ -386,7 +386,6 @@ mod tests {
         for extra in [
             "code=second",
             "scope=platform%3Aadmin",
-            "organization_id=tenant",
             "client_secret=secret",
             "code_verifier=%xy",
             "client_id=%ff",
@@ -466,7 +465,6 @@ mod tests {
             "redirect_uri=https%3A%2F%2Fclient.example",
             "code_verifier=verifier",
             "refresh_token=second",
-            "organization_id=tenant",
         ] {
             assert!(parse(&headers(), format!("{base}&{extra}").as_bytes()).is_err());
         }

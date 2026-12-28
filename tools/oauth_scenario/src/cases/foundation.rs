@@ -1,5 +1,5 @@
-//! Tenant provisioning, scope-registry and discovery assertions.
-//! Each case retains its own tenant fixture and verifies the real service boundary.
+//! Application provisioning, scope-registry and discovery assertions.
+//! Each case has its own applications and verifies the real service boundary.
 
 use crate::error::Safe;
 
@@ -17,50 +17,22 @@ pub(super) async fn foundation(context: &mut Context<'_>, fixture: &Fixture) -> 
             >= i64::try_from(context.services.replica_count()).safe("Invalid replica count.")?,
         "Every configured replica requires an independent runtime database identity.",
     )?;
-    let orgs: Page<Resource> = context
-        .api
-        .json(Method::GET, "/v1/orgs", None, StatusCode::OK)
+    let listed: Page<Resource> = context
+        .manager
+        .json(Method::GET, "/v1/applications", None, StatusCode::OK)
         .await?;
-    check(
-        orgs.items.iter().any(|org| org.id == fixture.org.id),
-        "Created organization missing from active list.",
-    )?;
-    let projects: Page<Resource> = context
-        .api
-        .json(
-            Method::GET,
-            &format!("/v1/orgs/{}/projects", fixture.org.slug),
-            None,
-            StatusCode::OK,
-        )
-        .await?;
-    check(
-        projects.items.iter().any(|project| {
-            project.id == fixture.project.id && project.name == fixture.project.name
-        }),
-        "Project identity/name did not round-trip.",
-    )?;
-    let envs: Page<Resource> = context
-        .api
-        .json(
-            Method::GET,
-            &format!("{}/envs", fixture.project_path),
-            None,
-            StatusCode::OK,
-        )
-        .await?;
-    check(
-        envs.items.len() == fixture.environments.len(),
-        "Environment manifest did not round-trip.",
-    )?;
-    for (expected, _, _) in &fixture.environments {
+    for expected in &fixture.applications {
+        let resource = &expected.resource;
         check(
-            envs.items.iter().any(|actual| {
-                actual.id == expected.id
-                    && actual.slug == expected.slug
-                    && actual.name == expected.name
-            }),
-            "Environment identity/slug/name changed in the API.",
+            listed
+                .items
+                .iter()
+                .any(|item| item.id == resource.id && item.name == resource.name),
+            "Application identity or name did not round-trip.",
+        )?;
+        check(
+            resource.audience == format!("{}/apps/{}", context.api.origin, resource.id),
+            "Application audience differs from issuer and identity.",
         )?;
     }
     let app = fixture.app()?;
@@ -71,10 +43,10 @@ pub(super) async fn foundation(context: &mut Context<'_>, fixture: &Fixture) -> 
         "Client classification/application binding is incorrect.",
     )?;
     let registry: Vec<Value> = context
-        .api
+        .manager
         .json(
             Method::GET,
-            &format!("{}/oauth/scopes", app.path),
+            &format!("{}/scopes", app.path),
             None,
             StatusCode::OK,
         )
@@ -89,19 +61,19 @@ pub(super) async fn foundation(context: &mut Context<'_>, fixture: &Fixture) -> 
     )?;
     immutable_protocol_scopes(context.api, &app.path, &registry).await?;
     // A successful custom DELETE proves the immutable-scope 404s came from an implemented route.
-    let probe: Value = context.api.json(Method::POST, &format!("{}/oauth/scopes", app.path), Some(json!({"name":format!("probe-{}:read", Uuid::new_v4().simple()), "description":"Disposable deletion probe"})), StatusCode::CREATED).await?;
+    let probe: Value = context.manager.json(Method::POST, &format!("{}/scopes", app.path), Some(json!({"name":format!("probe-{}:read", Uuid::new_v4().simple()), "description":"Disposable deletion probe"})), StatusCode::CREATED).await?;
     context
-        .api
+        .manager
         .status(
             Method::DELETE,
-            &format!("{}/oauth/scopes/{}", app.path, text_field(&probe, "id")?),
+            &format!("{}/scopes/{}", app.path, text_field(&probe, "id")?),
             None,
             StatusCode::NO_CONTENT,
         )
         .await?;
     oidc_metadata(context.api).await?;
     let console = app.path.replacen("/v1/", "/console/", 1);
-    context.browser.call(json!({"action":"inspect","actor":"owner","path":format!("{console}/oauth/scopes"),"labels":app.scopes})).await?;
+    context.browser.call(json!({"action":"inspect","actor":"owner","path":format!("{console}/scopes"),"labels":app.scopes})).await?;
     Ok(())
 }
 
@@ -135,7 +107,7 @@ async fn immutable_protocol_scopes(api: &Api, app_path: &str, registry: &[Value]
             .safe("Invalid protocol scope identity.")?;
         api.status(
             Method::DELETE,
-            &format!("{app_path}/oauth/scopes/{id}"),
+            &format!("{app_path}/scopes/{id}"),
             None,
             StatusCode::NOT_FOUND,
         )
