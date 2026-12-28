@@ -760,6 +760,18 @@ def main():
         st, q = bao.call("GET", "sys/quotas/rate-limit/genesis-approle")
         check("genesis AppRole quota is in place", st == 200 and q["data"]["role"] == "genesis")
 
+        # An operator withdraws every key version that may have leaked. No later apply brings it back.
+        keys = ("permesi/keys/oidc-signing", "permesi/keys/totp", "permesi/keys/identity-providers", "genesis/keys/genesis-signing")
+        for key in keys:
+            bao.call("POST", f"transit/{key}/rotate")
+            latest = bao.call("GET", f"transit/{key}")[1]["data"]["latest_version"]
+            bao.call("POST", f"transit/{key}/config", body={"min_decryption_version": latest, "min_encryption_version": latest})
+        r = tofu("apply", "-auto-approve", "-input=false")
+        kept = [bao.call("GET", f"transit/{key}")[1]["data"] for key in keys]
+        check("an apply does not bring withdrawn key versions back",
+              r.returncode == 0 and all(data["latest_version"] > 1 and list(data["keys"]) == [str(data["latest_version"])] for data in kept),
+              str([list(data["keys"]) for data in kept]))
+
         for svc in ("permesi", "genesis"):
             st, _ = bao.call("POST", f"database/rotate-root/{svc}")
             check(f"OpenBao rotates the {svc} root password", st in (200, 204), str(st))
