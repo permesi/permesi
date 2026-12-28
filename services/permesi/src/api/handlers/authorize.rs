@@ -160,7 +160,7 @@ fn requests_jwks_refresh(headers: &HeaderMap) -> bool {
         })
 }
 
-#[utoipa::path(get,path="/authorize",params(AuthorizationInput),responses((status=200,description="Minimal consent page",body=String,content_type="text/html"),(status=303,description="Validated client redirect or existing Web login",headers(("Location"=String,description="Exact registered redirect with code/state or protocol error, or configured login"))),(status=400,description="Invalid request without a trusted redirect"),(status=429,description="Shared authorization request rate limit exceeded")),tag="oauth")]
+#[utoipa::path(get,path="/authorize",params(AuthorizationInput),responses((status=200,description="Minimal consent page",body=String,content_type="text/html"),(status=303,description="Validated client redirect or existing Web login",headers(("Location"=String,description="Exact registered redirect with code/state or protocol error, or configured login"))),(status=400,description="Invalid request without a trusted redirect"),(status=429,description="Shared authorization request rate limit exceeded"),(status=503,description="The database did not answer in time")),tag="oauth")]
 /// Persists validated requests before login; raw code plaintext exists only in a client redirect.
 pub(crate) async fn authorize(
     State(pool): State<PgPool>,
@@ -206,7 +206,7 @@ pub(crate) struct ResumeInput {
     pub request_id: Uuid,
 }
 
-#[utoipa::path(get,path="/authorize/resume",params(ResumeInput),responses((status=200,description="Minimal consent page",body=String,content_type="text/html"),(status=303,description="Client or login redirect"),(status=400,description="Invalid, expired or browser-mismatched request"),(status=429,description="Shared OAuth rate limit exceeded")),tag="oauth")]
+#[utoipa::path(get,path="/authorize/resume",params(ResumeInput),responses((status=200,description="Minimal consent page",body=String,content_type="text/html"),(status=303,description="Client or login redirect"),(status=400,description="Invalid, expired or browser-mismatched request"),(status=429,description="Shared OAuth rate limit exceeded"),(status=503,description="The database did not answer in time")),tag="oauth")]
 /// Resumes stored authority after login/MFA on any replica, requiring the binding cookie.
 pub(crate) async fn resume(
     State(pool): State<PgPool>,
@@ -249,7 +249,7 @@ pub(crate) struct ConsentInput {
     decision: String,
 }
 
-#[utoipa::path(post,path="/authorize/consent",request_body(content=ConsentInput,content_type="application/x-www-form-urlencoded"),responses((status=303,description="Validated redirect with code or access_denied"),(status=400,description="Invalid consent form or binding"),(status=429,description="Shared OAuth rate limit exceeded")),tag="oauth")]
+#[utoipa::path(post,path="/authorize/consent",request_body(content=ConsentInput,content_type="application/x-www-form-urlencoded"),responses((status=303,description="Validated redirect with code or access_denied"),(status=400,description="Invalid consent form or binding"),(status=429,description="Shared OAuth rate limit exceeded"),(status=503,description="The database did not answer in time")),tag="oauth")]
 /// Requires server-generated CSRF plus bound browser/full session; scope additions are rejected.
 pub(crate) async fn consent(
     State(pool): State<PgPool>,
@@ -417,7 +417,7 @@ fn browser_token(headers: &HeaderMap) -> Option<SecretValue> {
 /// Returns errors directly unless a validated exact redirect was explicitly attached.
 fn error_response(error: Error, issuer: &str) -> Response {
     if error.database {
-        return secured(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        return secured(StatusCode::SERVICE_UNAVAILABLE.into_response());
     }
     match error.redirect {
         Some(redirect) => protocol_redirect(

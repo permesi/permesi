@@ -93,7 +93,9 @@ pub(crate) async fn introspect(
     match userinfo::check_receipt(&row, &claims) {
         Ok(_) => {}
         Err(UserInfoError::InvalidToken) => return Ok(INACTIVE),
-        Err(UserInfoError::Limited | UserInfoError::Unavailable) => {
+        Err(
+            UserInfoError::InsufficientScope | UserInfoError::Limited | UserInfoError::Unavailable,
+        ) => {
             return Err(TokenError::Unavailable);
         }
     }

@@ -122,9 +122,13 @@ impl AuthorizationInput {
         {
             return Err(Error::protocol(ProtocolError::InvalidRequest));
         }
+        if self.request.is_some() {
+            return Err(Error::protocol(ProtocolError::RequestNotSupported));
+        }
+        if self.request_uri.is_some() {
+            return Err(Error::protocol(ProtocolError::RequestUriNotSupported));
+        }
         if [
-            self.request.as_ref(),
-            self.request_uri.as_ref(),
             self.claims.as_ref(),
             self.resource.as_ref(),
             self.audience.as_ref(),

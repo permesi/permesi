@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use super::{
     authorization::{
-        redemption::{RedeemedCode, RedemptionInput, redeem_authorization_code},
+        redemption::{RedeemedCode, RedemptionError, RedemptionInput, redeem_authorization_code},
         storage::lock_client,
     },
     client::ClientType,
@@ -238,7 +238,10 @@ impl<'a> AuthenticatedExchange<'a> {
             },
         )
         .await
-        .map_err(|_| TokenError::InvalidGrant)?;
+        .map_err(|error| match error {
+            RedemptionError::Refused => TokenError::InvalidGrant,
+            RedemptionError::Unavailable => TokenError::Unavailable,
+        })?;
         if code.client_id != self.client || code.application_id != self.application {
             return Err(TokenError::InvalidGrant);
         }

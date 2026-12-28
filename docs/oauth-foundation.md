@@ -418,9 +418,12 @@ The document advertises only implemented behavior:
 - Scopes: `openid`, `profile`, `email` and `offline_access`. Application scopes are
   registered per application and are not listed. `address` and `phone` are accepted
   scope names but release no claims, so they are not advertised.
+- UserInfo needs a token with `openid`. Another valid token gets 403 `insufficient_scope`, and a
+  request without a token gets a plain `Bearer` challenge.
 - Claims: `sub`, `iss`, `aud`, `exp`, `iat`, `auth_time`, `nonce`, `at_hash`, `name`,
   `profile`, `picture`, `website`, `email` and `email_verified`.
-- `request`, `request_uri` and `claims` parameters are explicitly unsupported. There is
+- `request`, `request_uri` and `claims` parameters are explicitly unsupported; the first two are
+  refused with `request_not_supported` and `request_uri_not_supported`. There is
   no end-session, registration, device or PAR endpoint.
 
 OIDC conformance and additional claim disclosure remain separately tracked; protocol

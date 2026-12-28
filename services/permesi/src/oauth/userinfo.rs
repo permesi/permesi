@@ -37,6 +37,8 @@ pub(crate) struct UserInfo {
 /// Distinguishes a denied token from a storage failure without reflecting token contents.
 pub(crate) enum UserInfoError {
     InvalidToken,
+    /// The token is good, but was issued without `openid`.
+    InsufficientScope,
     Limited,
     Unavailable,
 }
@@ -72,6 +74,9 @@ pub(crate) async fn resolve(
             AccessVerifyError::Unavailable => UserInfoError::Unavailable,
         })?;
     let scopes = check_receipt(&row, &claims)?;
+    if !scopes.iter().any(|scope| scope == "openid") {
+        return Err(UserInfoError::InsufficientScope);
+    }
     let email: String = row
         .try_get("email")
         .map_err(|_| UserInfoError::Unavailable)?;
@@ -206,7 +211,6 @@ async fn load_receipt(pool: &PgPool, issuer: &str, hash: &[u8]) -> Result<PgRow,
          JOIN oauth_clients c ON c.id=i.client_id
          WHERE i.access_token_hash=$1 AND i.issuer=$2
            AND oauth_access_token_live(i.access_jti)
-           AND 'openid'=ANY(i.scope_names)
          LIMIT 1",
     )
     .bind(hash)

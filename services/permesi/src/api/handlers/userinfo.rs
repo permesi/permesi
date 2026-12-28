@@ -22,7 +22,7 @@ use crate::oauth::{
 use service_utils::api_error::ApiError;
 
 /// Returns the token subject and only profile claims allowed by issued OIDC scopes.
-#[utoipa::path(get,path="/userinfo",responses((status=200,description="Current OIDC subject and authorized profile claims",body=userinfo::UserInfo),(status=401,description="Missing, invalid, expired or unauthorized access token"),(status=429,description="Shared UserInfo budget exhausted"),(status=503,description="UserInfo dependency unavailable")),security(("oidc_access_token"=[])),tag="oauth")]
+#[utoipa::path(get,path="/userinfo",responses((status=200,description="Current OIDC subject and authorized profile claims",body=userinfo::UserInfo),(status=401,description="Missing, invalid, expired or unauthorized access token"),(status=403,description="The access token was issued without the openid scope"),(status=429,description="Shared UserInfo budget exhausted"),(status=503,description="UserInfo dependency unavailable")),security(("oidc_access_token"=[])),tag="oauth")]
 pub(crate) async fn get(
     State(pool): State<PgPool>,
     State(oauth): State<Arc<OAuthState>>,
@@ -34,7 +34,7 @@ pub(crate) async fn get(
 }
 
 /// Supports OIDC POST with header-carried Bearer credentials, without form or URL tokens.
-#[utoipa::path(post,path="/userinfo",responses((status=200,description="Current OIDC subject and authorized profile claims",body=userinfo::UserInfo),(status=401,description="Missing, invalid, expired or unauthorized access token"),(status=429,description="Shared UserInfo budget exhausted"),(status=503,description="UserInfo dependency unavailable")),security(("oidc_access_token"=[])),tag="oauth")]
+#[utoipa::path(post,path="/userinfo",responses((status=200,description="Current OIDC subject and authorized profile claims",body=userinfo::UserInfo),(status=401,description="Missing, invalid, expired or unauthorized access token"),(status=403,description="The access token was issued without the openid scope"),(status=429,description="Shared UserInfo budget exhausted"),(status=503,description="UserInfo dependency unavailable")),security(("oidc_access_token"=[])),tag="oauth")]
 pub(crate) async fn post(
     State(pool): State<PgPool>,
     State(oauth): State<Arc<OAuthState>>,
@@ -53,6 +53,7 @@ async fn respond(
     public_identity: &crate::public_identity::PublicIdentityConfig,
     request: Request,
 ) -> Response {
+    let anonymous = !request.headers().contains_key(header::AUTHORIZATION);
     let result = tokio::time::timeout(
         Duration::from_millis(oauth.config.tokens.timeout_ms),
         resolve(pool, oauth, auth, public_identity, request),
@@ -60,7 +61,16 @@ async fn respond(
     .await;
     let response = match result {
         Ok(Ok(info)) => Json(info).into_response(),
-        Ok(Err(UserInfoError::InvalidToken)) => unauthorized(),
+        Ok(Err(UserInfoError::InvalidToken)) if anonymous => {
+            challenge(StatusCode::UNAUTHORIZED, "Bearer")
+        }
+        Ok(Err(UserInfoError::InvalidToken)) => {
+            challenge(StatusCode::UNAUTHORIZED, "Bearer error=\"invalid_token\"")
+        }
+        Ok(Err(UserInfoError::InsufficientScope)) => challenge(
+            StatusCode::FORBIDDEN,
+            "Bearer error=\"insufficient_scope\", scope=\"openid\"",
+        ),
         Ok(Err(UserInfoError::Limited)) => {
             ApiError::from_status(StatusCode::TOO_MANY_REQUESTS).into_response()
         }
@@ -134,13 +144,13 @@ fn bearer(headers: &HeaderMap) -> Result<&str, UserInfoError> {
     Ok(token)
 }
 
-/// Emits a generic Bearer challenge without token bytes or parsing diagnostics.
-fn unauthorized() -> Response {
-    let mut response = ApiError::from_status(StatusCode::UNAUTHORIZED).into_response();
-    response.headers_mut().insert(
-        header::WWW_AUTHENTICATE,
-        HeaderValue::from_static("Bearer error=\"invalid_token\""),
-    );
+/// Emits a generic Bearer challenge without token bytes or parsing diagnostics. RFC 6750 names no
+/// error when the request carried no token.
+fn challenge(status: StatusCode, value: &'static str) -> Response {
+    let mut response = ApiError::from_status(status).into_response();
+    response
+        .headers_mut()
+        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static(value));
     response
 }
 

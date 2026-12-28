@@ -43,10 +43,16 @@ pub struct RedeemedCode {
     pub auth_time: Timestamp,
 }
 
-/// Value-free failure shared by wrong, expired, reused or no-longer-authorized codes.
+/// Value-free failure. It names no reason why a code is refused.
 #[derive(Debug, thiserror::Error)]
-#[error("invalid_grant")]
-pub struct RedemptionError;
+pub enum RedemptionError {
+    /// Shared by wrong, expired, reused or no-longer-authorized codes.
+    #[error("invalid_grant")]
+    Refused,
+    /// The database did not answer in time, so nothing is known about the code.
+    #[error("unavailable")]
+    Unavailable,
+}
 
 /// Validates and consumes a code within the caller's transaction. Row locks and the
 /// final guarded UPDATE permit exactly one concurrent committed redemption across replicas.
@@ -56,13 +62,19 @@ pub struct RedemptionError;
 /// token adapters must preserve it or choose a stricter bound through issuance.
 ///
 /// # Errors
-/// Returns the same value-free error for all invalid codes or database failures.
+/// Returns the same value-free error for all invalid codes, and another one for database failures.
 pub async fn redeem_authorization_code(
     tx: &mut Transaction<'_, Postgres>,
     config: &OAuthConfig,
     input: RedemptionInput<'_>,
 ) -> Result<RedeemedCode, RedemptionError> {
-    redeem(tx, config, input).await.map_err(|_| RedemptionError)
+    redeem(tx, config, input).await.map_err(|error| {
+        if error.database {
+            RedemptionError::Unavailable
+        } else {
+            RedemptionError::Refused
+        }
+    })
 }
 
 /// Keeps every code check under one transaction and excludes SQL/secret values from errors.

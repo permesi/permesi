@@ -514,8 +514,6 @@ async fn authorize_scope_pkce_and_oidc_policy_fail_closed() -> Result<()> {
         "invalid_request",
     )?;
     for extra in [
-        "request",
-        "request_uri",
         "response_mode",
         "resource",
         "audience",
@@ -527,6 +525,15 @@ async fn authorize_scope_pkce_and_oidc_policy_fail_closed() -> Result<()> {
         protocol_error(
             &f.start(&[(extra, Some("unsupported".into()))]).await?,
             "invalid_request",
+        )?;
+    }
+    for (extra, error) in [
+        ("request", "request_not_supported"),
+        ("request_uri", "request_uri_not_supported"),
+    ] {
+        protocol_error(
+            &f.start(&[(extra, Some("unsupported".into()))]).await?,
+            error,
         )?;
     }
     protocol_error(
@@ -1677,7 +1684,7 @@ async fn authorize_lock_waits_are_bounded_and_rollback_without_issuing_codes() -
     let reply = timeout(Duration::from_secs(1), f.start(&[])).await;
     writer.rollback().await?;
     let reply = reply.context("OAuth client lock wait was not bounded")??;
-    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(reply.location.is_none());
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM oauth_authorization_requests")
         .fetch_one(&f.pool)

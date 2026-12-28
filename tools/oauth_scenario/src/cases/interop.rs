@@ -218,6 +218,12 @@ async fn userinfo_response(
     token: Option<&str>,
     expected: StatusCode,
 ) -> Result<Value> {
+    // Only a refused token is named as the error.
+    let challenge = if token.is_some() {
+        "Bearer error=\"invalid_token\""
+    } else {
+        "Bearer"
+    };
     let mut request = context
         .api
         .client
@@ -236,7 +242,7 @@ async fn userinfo_response(
                 || response
                     .headers()
                     .get(reqwest::header::WWW_AUTHENTICATE)
-                    .is_some_and(|value| value == "Bearer error=\"invalid_token\"")),
+                    .is_some_and(|value| value == challenge)),
         "UserInfo status, cache or challenge differs from policy.",
     )?;
     response.json().await.safe("Invalid UserInfo response.")

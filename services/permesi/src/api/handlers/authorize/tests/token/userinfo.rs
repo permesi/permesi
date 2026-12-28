@@ -169,6 +169,15 @@ async fn userinfo_rejects_untrusted_or_inactive_authority() -> Result<()> {
             headers.get(CACHE_CONTROL).context("cache policy")?,
             "no-store"
         );
+        // RFC 6750: an error is only named when the request carried a token.
+        assert_eq!(
+            headers.get("www-authenticate").context("challenge")?,
+            if header.is_some() {
+                "Bearer error=\"invalid_token\""
+            } else {
+                "Bearer"
+            }
+        );
     }
     let duplicated =
         t.f.router
@@ -194,11 +203,12 @@ async fn userinfo_rejects_untrusted_or_inactive_authority() -> Result<()> {
         "Bearer {}",
         plain["access_token"].as_str().context("plain access")?
     );
+    let (status, _, headers) =
+        call_userinfo(&t.f.router, "GET", "/userinfo", Some(&plain_bearer), "").await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(
-        call_userinfo(&t.f.router, "GET", "/userinfo", Some(&plain_bearer), "")
-            .await?
-            .0,
-        StatusCode::UNAUTHORIZED
+        headers.get("www-authenticate").context("challenge")?,
+        "Bearer error=\"insufficient_scope\", scope=\"openid\""
     );
     let expiring = oidc_tokens(&t, "openid profile jobs:read").await?;
     let expiring_bearer = expiring["access_token"]
@@ -565,7 +575,7 @@ async fn userinfo_refresh_narrowing_cannot_restore_profile_claims() -> Result<()
         call_userinfo(&t.f.router, "GET", "/userinfo", Some(&bearer), "")
             .await?
             .0,
-        StatusCode::UNAUTHORIZED
+        StatusCode::FORBIDDEN
     );
     Ok(())
 }

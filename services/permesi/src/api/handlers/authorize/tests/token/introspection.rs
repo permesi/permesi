@@ -334,6 +334,27 @@ async fn introspection_and_userinfo_end_with_the_access() -> Result<()> {
     Ok(())
 }
 
+/// On its own, because nobody is left to sign in again.
+#[tokio::test]
+async fn introspection_and_userinfo_end_with_the_account() -> Result<()> {
+    let t = TokenFixture::new().await?;
+    let api = Api::new(&t, t.f.application, "API").await?;
+    let replica = refresh::replica(&t).await?;
+    let issued = refresh::issue(&t).await?;
+    let access = text(&issued, "access_token")?;
+    api.accepts(&replica, access).await?;
+    sqlx::query("DELETE FROM users WHERE id=$1")
+        .bind(t.f.user)
+        .execute(&t.f.pool)
+        .await?;
+    api.refuses(&replica, access).await?;
+    assert_eq!(
+        userinfo_status(&replica, access).await?,
+        StatusCode::UNAUTHORIZED
+    );
+    Ok(())
+}
+
 pub(super) async fn userinfo_status(router: &Router, access: &str) -> Result<StatusCode> {
     let bearer = format!("Bearer {access}");
     Ok(

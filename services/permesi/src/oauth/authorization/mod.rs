@@ -20,6 +20,8 @@ use crate::oauth::redirect_uri::RedirectUri;
 #[derive(Clone, Copy)]
 pub(crate) enum ProtocolError {
     InvalidRequest,
+    RequestNotSupported,
+    RequestUriNotSupported,
     InvalidScope,
     UnsupportedResponseType,
     AccessDenied,
@@ -33,6 +35,8 @@ impl ProtocolError {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::InvalidRequest => "invalid_request",
+            Self::RequestNotSupported => "request_not_supported",
+            Self::RequestUriNotSupported => "request_uri_not_supported",
             Self::InvalidScope => "invalid_scope",
             Self::UnsupportedResponseType => "unsupported_response_type",
             Self::AccessDenied => "access_denied",

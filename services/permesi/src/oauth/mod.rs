@@ -14,10 +14,12 @@
 //! independently reloads the active application and client, exact redirects, the person's
 //! access, registry allow-lists and saved or explicit consent.
 //!
-//! Lock order of every transaction: client advisory lock, application, client and its
-//! credentials, accounts, session and operator designation, request or code, scopes, then
-//! refresh families, refresh tokens and grants. Whoever changes who may sign in takes the
-//! application exclusively and never a client advisory lock.
+//! Lock order: client advisory lock, then application, client and its credentials. After them each
+//! flow keeps its own order: `/authorize` takes the request, scopes, then session and account; a
+//! code takes the code, account, grant, then scopes; a refresh takes family, token, grant, then
+//! scopes. Suspending or deleting an account locks it first, so one side can lose a deadlock or
+//! wait too long. It rolls back; `/authorize` and `/token` then answer 503. Whoever
+//! changes who may sign in takes the application exclusively and never a client advisory lock.
 
 pub(crate) mod application;
 pub mod authorization;
