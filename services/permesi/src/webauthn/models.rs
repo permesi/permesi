@@ -1,3 +1,5 @@
+//! Stored credentials of an account: security keys as second factors and passkeys.
+
 use jiff_sqlx::Timestamp;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, Row, postgres::PgRow};
@@ -29,17 +31,6 @@ impl<'r> FromRow<'r, PgRow> for SecurityKey {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SecurityKeyAuditLog {
-    pub id: Uuid,
-    pub user_id: Uuid,
-    pub credential_id: Option<Vec<u8>>,
-    pub action: String,
-    pub ip_address: Option<String>,
-    pub user_agent: Option<String>,
-    pub created_at: Timestamp,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PasskeyCredential {
     pub credential_id: Vec<u8>,
     pub user_id: Uuid,
@@ -63,15 +54,4 @@ impl<'r> FromRow<'r, PgRow> for PasskeyCredential {
             trusted_at: row.try_get("trusted_at")?,
         })
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PasskeyAuditLog {
-    pub id: Uuid,
-    pub user_id: Uuid,
-    pub credential_id: Option<Vec<u8>>,
-    pub action: String,
-    pub ip_address: Option<String>,
-    pub user_agent: Option<String>,
-    pub created_at: Timestamp,
 }

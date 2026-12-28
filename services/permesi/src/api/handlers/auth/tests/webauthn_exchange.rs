@@ -585,6 +585,32 @@ async fn webauthn_passkey_registration_and_login_survive_replica_restart() -> Re
     Ok(())
 }
 
+/// An authenticator would replace its passkey and leave a dead one here, so it is told which ones
+/// the account has. Another account's passkeys are not mentioned.
+#[tokio::test]
+async fn webauthn_passkey_registration_names_the_passkeys_the_account_has() -> Result<()> {
+    use crate::webauthn::PasskeyRepo;
+    let db = TestDb::new().await?.context("PostgreSQL")?;
+    let (user, other) = (
+        insert_test_user(&db.pool).await?,
+        insert_test_user(&db.pool).await?,
+    );
+    PasskeyRepo::create_passkey(&db.pool, user, &[7; 16], b"{}", None).await?;
+    PasskeyRepo::create_passkey(&db.pool, other, &[8; 16], b"{}", None).await?;
+    let (_, challenge) = passkeys(db.pool.clone(), 300, 100)?
+        .register_begin(user, "user@example.com", "User", vec![1; 32], ORIGIN)
+        .await?;
+    let excluded: Vec<Vec<u8>> = challenge
+        .public_key
+        .exclude_credentials
+        .unwrap_or_default()
+        .into_iter()
+        .map(|credential| credential.id.clone())
+        .collect();
+    assert_eq!(excluded, [vec![7; 16]]);
+    Ok(())
+}
+
 /// The single-credential API rejects a substituted ID and consumes the challenge before retry.
 #[tokio::test]
 async fn webauthn_passkey_login_rejects_mismatched_credential_and_consumes_state() -> Result<()> {

@@ -124,6 +124,7 @@ pub enum PasskeyAuthenticationError {
 pub struct PasskeyService {
     config: PasskeyConfig,
     webauthn_by_origin: HashMap<String, Webauthn>,
+    pool: sqlx::PgPool,
     exchanges: ExchangeStore,
 }
 
@@ -166,13 +167,14 @@ impl PasskeyService {
         Ok(Self {
             webauthn_by_origin,
             exchanges: ExchangeStore::new(
-                pool,
+                pool.clone(),
                 seed,
                 config.rp_id().to_owned(),
                 i64::try_from(config.challenge_ttl().as_secs())?,
                 max_pending_states,
                 timeout_ms,
             )?,
+            pool,
             config,
         })
     }
@@ -214,8 +216,19 @@ impl PasskeyService {
         origin: &str,
     ) -> Result<(Uuid, CreationChallengeResponse)> {
         let webauthn = self.webauthn_for_origin(origin)?;
-        let (mut challenge, registration) =
-            webauthn.start_passkey_registration(user_id, user_name, user_display_name, None)?;
+        // An authenticator keeps one passkey for each site and account, so a second one would
+        // replace the first and leave a dead entry behind.
+        let known = super::PasskeyRepo::list_user_passkeys(&self.pool, user_id)
+            .await?
+            .into_iter()
+            .map(|passkey| passkey.credential_id)
+            .collect();
+        let (mut challenge, registration) = webauthn.start_passkey_registration(
+            user_id,
+            user_name,
+            user_display_name,
+            Some(known),
+        )?;
         let selection = challenge
             .public_key
             .authenticator_selection
