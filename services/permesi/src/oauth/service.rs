@@ -550,7 +550,10 @@ async fn write_scopes(
 async fn revoke_grants(tx: &mut Transaction<'_, Postgres>, client_id: Uuid) -> Result<(), Error> {
     sqlx::query(
         "WITH live AS MATERIALIZED (SELECT id FROM oauth_refresh_families
-             WHERE client_id = $1 AND revoked_at IS NULL ORDER BY id LIMIT $2 FOR UPDATE)
+             WHERE client_id = $1 AND revoked_at IS NULL
+                 -- Implied by the client; the index starts with the application.
+                 AND application_id = (SELECT application_id FROM oauth_clients WHERE id = $1)
+             ORDER BY id LIMIT $2 FOR UPDATE)
          UPDATE oauth_refresh_families SET revoked_at = clock_timestamp(),
              revocation_reason = 'authority' WHERE id IN (SELECT id FROM live)",
     )

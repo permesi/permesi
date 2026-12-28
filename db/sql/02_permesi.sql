@@ -622,6 +622,9 @@ CREATE INDEX IF NOT EXISTS oauth_authorization_requests_user_idx
     ON oauth_authorization_requests(user_id) WHERE user_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS oauth_authorization_requests_open_idx
     ON oauth_authorization_requests(application_id, user_id, id) WHERE completed_at IS NULL;
+-- Changing a client's redirect URIs deletes them, and each one looks for its requests and codes.
+CREATE INDEX IF NOT EXISTS oauth_authorization_requests_redirect_idx
+    ON oauth_authorization_requests(client_id, redirect_uri);
 
 CREATE TABLE IF NOT EXISTS oauth_authorization_codes (
     code_hash BYTEA PRIMARY KEY CHECK (octet_length(code_hash) = 32),
@@ -651,6 +654,8 @@ CREATE TABLE IF NOT EXISTS oauth_authorization_codes (
 );
 CREATE INDEX IF NOT EXISTS oauth_authorization_codes_expiry_idx ON oauth_authorization_codes(expires_at);
 CREATE INDEX IF NOT EXISTS oauth_authorization_codes_grant_idx ON oauth_authorization_codes(grant_id);
+CREATE INDEX IF NOT EXISTS oauth_authorization_codes_redirect_idx
+    ON oauth_authorization_codes(client_id, redirect_uri);
 
 -- Browser handles cannot rewrite validated authority or switch the bound full session.
 CREATE OR REPLACE FUNCTION protect_oauth_authorization_request()
@@ -954,8 +959,6 @@ CREATE TRIGGER update_users_updated_at
     FOR EACH ROW
     EXECUTE FUNCTION update_updated_at_column();
 
--- Mail to an account that is gone, and the address on it, go too. A message that is being sent this
--- moment is skipped, so nobody waits: maintenance removes its row a day after the attempt.
 -- Messages that tell an application to end its own sessions of a person (OpenID Connect
 -- Back-Channel Logout). They are written in the transaction that ends the access and signed when
 -- delivered, so neither an application nor OpenBao can hold up a suspension or a deletion.
@@ -1022,6 +1025,8 @@ CREATE TRIGGER queue_logout_of_grants AFTER UPDATE ON oauth_grants
     REFERENCING OLD TABLE AS held NEW TABLE AS ended
     FOR EACH STATEMENT EXECUTE FUNCTION queue_logout_of_grants();
 
+-- Mail to an account that is gone, and the address on it, go too. A message that is being sent this
+-- moment is skipped, so nobody waits: maintenance removes its row a day after the attempt.
 CREATE OR REPLACE FUNCTION delete_mail_of_deleted_user()
 RETURNS TRIGGER
 LANGUAGE plpgsql

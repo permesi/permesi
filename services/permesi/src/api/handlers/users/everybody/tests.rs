@@ -344,7 +344,7 @@ async fn cleanup_takes_sessions_before_exchanges() -> Result<()> {
 /// PostgreSQL looks for the rows that refer to a deleted one. Without an index it reads the whole
 /// table each time, and the cleanup deletes thousands of unconfirmed accounts one by one.
 #[tokio::test]
-async fn deleting_an_account_or_consent_finds_everything_through_an_index() -> Result<()> {
+async fn deleting_an_account_consent_or_redirect_finds_everything_through_an_index() -> Result<()> {
     let f = Fixture::new().await?;
     // These stay small: operators write them by hand, or they have a row per person at most.
     let small = [
@@ -358,7 +358,7 @@ async fn deleting_an_account_or_consent_finds_everything_through_an_index() -> R
         "SELECT conrelid::regclass::text||': '||pg_get_constraintdef(c.oid) FROM pg_constraint c
          WHERE contype='f' AND confrelid=ANY(ARRAY['users','user_sessions','oauth_grants',
                  'oauth_refresh_families','oauth_authorization_requests','passkeys','security_keys',
-                 'totp_credentials']::regclass[])
+                 'totp_credentials','oauth_client_redirect_uris']::regclass[])
              AND conrelid::regclass::text<>ALL($1)
              AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=c.conrelid
                  AND i.indkey[0]=ANY(c.conkey) AND (i.indpred IS NULL
