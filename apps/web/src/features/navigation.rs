@@ -113,8 +113,8 @@ pub fn human_scope_label(scope: &str) -> Option<(&'static str, &'static str)> {
             "Confirms your identity with an OpenID Connect ID token",
         )),
         "profile" => Some((
-            "Display name",
-            "Your display name, if set (locale is not shared)",
+            "Name and public profile",
+            "Your display name, and the page, picture and website that you made public (locale is not shared)",
         )),
         "email" => Some((
             "Email address",
@@ -394,7 +394,7 @@ mod tests {
 
         let (profile_title, profile_desc) =
             human_scope_label("profile").ok_or("missing profile label")?;
-        assert_eq!(profile_title, "Display name");
+        assert_eq!(profile_title, "Name and public profile");
         assert!(profile_desc.contains("locale is not shared"));
 
         let (_, email_desc) = human_scope_label("email").ok_or("missing email label")?;

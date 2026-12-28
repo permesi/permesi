@@ -738,7 +738,7 @@ try {
  }
  assert(!requests.some(value=>value.path.startsWith('/v1/applications')));
  await goto('/account/apps');await wait("document.body.innerText.includes('Jobs reader') && document.body.innerText.includes('runs:read')");
- assert(await evaluate("document.body.innerText.includes('Every approved connection receives your account ID (sub) in issued tokens.') && document.body.innerText.includes('Your display name, if set (locale is not shared)')"),'Connected apps must display baseline sub disclosure and accurate visible scope descriptions');
+ assert(await evaluate("document.body.innerText.includes('Every approved connection receives your account ID (sub) in issued tokens.') && document.body.innerText.includes('Your display name, and the page, picture and website that you made public (locale is not shared)')"),'Connected apps must display baseline sub disclosure and accurate visible scope descriptions');
  assert(await evaluate("document.body.innerText.includes('Jobs application')"),'The application must be named');
  await click('Revoke access');await wait("document.querySelector('dialog[open]') && document.body.innerText.includes('Permesi stops sharing profile data immediately')");
  await click('Revoke access');await wait("document.body.innerText.includes('No saved application access on this page.') && document.body.innerText.includes('Revoked saved access for Jobs reader.')");
