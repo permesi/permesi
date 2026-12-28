@@ -166,14 +166,18 @@ BEGIN
     END IF;
 END $$;
 
--- Applications cannot physically cascade-delete retained authority. User deletion
--- remains available, but both retained-history foreign keys must reject its cascade.
+-- The service cannot delete applications, clients or consents, so only deleting an account removes
+-- its receipts and refresh history. Nothing else may keep an account from being deleted.
 DO $$
 BEGIN
     IF (SELECT count(*) FROM pg_catalog.pg_constraint
         WHERE conrelid IN ('public.oauth_refresh_families'::regclass,'public.oauth_token_issuances'::regclass)
-            AND confrelid='public.oauth_grants'::regclass AND contype='f' AND confdeltype='r')<>2 THEN
-        RAISE EXCEPTION 'missing retained-history parent deletion restrictions';
+            AND confrelid='public.oauth_grants'::regclass AND contype='f' AND confdeltype='c')<>2 THEN
+        RAISE EXCEPTION 'token history does not follow its account';
+    END IF;
+    IF EXISTS (SELECT FROM pg_catalog.pg_constraint
+        WHERE confrelid='public.users'::regclass AND contype='f' AND confdeltype NOT IN ('c','n')) THEN
+        RAISE EXCEPTION 'a reference keeps accounts from being deleted';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname=pg_temp.runtime_role()) THEN
         IF EXISTS (SELECT 1 FROM unnest(ARRAY['applications','oauth_clients','oauth_grants']) relation

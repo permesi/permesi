@@ -73,7 +73,7 @@ tool such as pgBackRest, which copies the whole cluster and therefore also the r
    in another database and are not part of these dumps.
 
 A restore turns back time. Check what changed since the backup, above all if the restore follows an
-attack: changed passwords, removed passkeys, disabled accounts, withdrawn application access, deleted
+attack: [deleted accounts](account-deletion.md) are back, and changed passwords, removed passkeys, disabled accounts, withdrawn application access, deleted
 OAuth clients, rotated client secrets and bans are as they were before. If OpenBao rotated the owner's database password between the two
 backups, its login fails; set the password in PostgreSQL and in `database/config/permesi` again.
 

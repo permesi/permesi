@@ -17,7 +17,7 @@ This directory holds the engineering, security, protocol, and operational docume
 - [Deadlines for Changes to Applications](mutation-deadlines.md) — Configurable handler/lock deadlines and cancellation-safe PostgreSQL transaction startup.
 - [A Second Instance on the Same Servers](second-instance.md) — Another Permesi and Genesis on one PostgreSQL cluster and one OpenBao, with its own database names, OpenBao namespace and state, and what the two still share.
 - [Backup and Recovery](backup-recovery.md) — What to back up from PostgreSQL and OpenBao, how to restore both on new servers, what to watch, and `just rehearse-recovery`, which proves it.
-- [Database Ownership & Runtime Authority](database-hardening.md) — Non-superuser service ownership, explicit least-privilege runtime grants, retained authorization history (`ON DELETE RESTRICT`), and rollout requirements.
+- [Database Ownership & Runtime Authority](database-hardening.md) — Non-superuser service ownership, explicit least-privilege runtime grants, retained authorization history, and rollout requirements.
 
 ## Authentication & Identity Lifecycle
 
@@ -26,6 +26,7 @@ This directory holds the engineering, security, protocol, and operational docume
 - [Shared OPAQUE Exchanges](opaque-exchanges.md) — Cross-replica password login and reauthentication backed by AEAD-sealed PostgreSQL state (`opaque_exchanges`).
 - [Shared WebAuthn Ceremonies](webauthn-exchanges.md) — Cross-replica passkey registration/discoverable login and hardware security-key MFA backed by sealed PostgreSQL state (`webauthn_exchanges`).
 - [Password & MFA Session Lifecycle](mfa-lifecycle.md) — Atomic session/proof/refresh revocation on password rotation and recovery, factor completion guards, 10-minute recency checks, and primary-login MFA challenge lockouts.
+- [Deleting an Account](account-deletion.md) — Who can delete one, what goes, what stays without a name, and for how long.
 - [Registration & Verification Security](registration-security.md) — Public/restricted/closed signup admission, reserved-domain denial, atomic pending-only verification, and the sealed durable outbox with verified-TLS SMTP delivery.
 - [Sign-in Providers](sign-in-providers.md) — Letting people sign in with an account at Google, Microsoft, GitHub, GitLab, Discord or another Permesi: setup, rules, errors, what is checked, and how to add a provider
 - [Human Check](human-check.md) — Turning on Cloudflare Turnstile with your own keys for signup, resend and password reset, and when visitors are asked

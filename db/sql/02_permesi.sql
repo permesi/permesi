@@ -134,7 +134,7 @@ CREATE TABLE IF NOT EXISTS platform_operators (
     enabled BOOLEAN NOT NULL DEFAULT TRUE,
     token_revision UUID NOT NULL DEFAULT uuidv4(),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    created_by UUID NULL REFERENCES users(id),
+    created_by UUID NULL REFERENCES users(id) ON DELETE SET NULL,
     note TEXT NULL
 );
 ALTER TABLE platform_operators ADD COLUMN IF NOT EXISTS token_revision UUID NOT NULL DEFAULT uuidv4();
@@ -142,8 +142,8 @@ ALTER TABLE platform_operators ADD COLUMN IF NOT EXISTS token_revision UUID NOT 
 -- A second enabled operator must approve designation/restoration. The bootstrap
 -- operator may approve only the first new designation, never a disabled one.
 CREATE TABLE IF NOT EXISTS platform_operator_enable_requests (
-    target_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE RESTRICT,
-    requested_by UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    target_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    requested_by UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     requested_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     reason TEXT NOT NULL DEFAULT 'administrative' CHECK (reason IN ('administrative','incident_recovery','suspected_compromise')),
     CHECK (target_id <> requested_by)
@@ -157,13 +157,16 @@ DO $$ BEGIN
 END $$;
 CREATE INDEX IF NOT EXISTS platform_operator_requests_proposer_idx ON platform_operator_enable_requests(requested_by);
 
+-- Accounts in this and every other history are plain IDs. A reference would either keep people
+-- from deleting their account or take the history with it. Without the account, an ID is a random
+-- number that leads to nobody.
 CREATE TABLE IF NOT EXISTS platform_operator_audit_log (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
-    actor_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
-    target_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    actor_id UUID NOT NULL,
+    target_id UUID NOT NULL,
     action TEXT NOT NULL CHECK (action IN ('bootstrap','request_enable','enable','disable')),
     reason TEXT NOT NULL CHECK (reason IN ('administrative','incident_recovery','suspected_compromise')),
-    requested_by UUID REFERENCES users(id) ON DELETE RESTRICT,
+    requested_by UUID,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     CHECK ((action='bootstrap')=(actor_id=target_id)),
     CHECK ((action='enable')=(requested_by IS NOT NULL))
@@ -216,8 +219,8 @@ CREATE INDEX IF NOT EXISTS application_audit_created_idx ON application_audit_lo
 -- Append-only operator lifecycle history; fixed reason codes exclude arbitrary secret-bearing text.
 CREATE TABLE IF NOT EXISTS user_lifecycle_audit_log (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
-    actor_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
-    target_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    actor_id UUID NOT NULL,
+    target_id UUID NOT NULL,
     action TEXT NOT NULL CHECK (action IN ('suspend','reactivate')),
     reason TEXT NOT NULL CHECK (reason IN ('suspected_compromise','abuse','administrative','incident_resolved')),
     previous_status user_status NOT NULL,
@@ -670,7 +673,8 @@ CREATE TRIGGER protect_oauth_authorization_code BEFORE UPDATE ON oauth_authoriza
     FOR EACH ROW EXECUTE FUNCTION protect_oauth_authorization_code();
 
 -- Hash-only issuance receipts commit atomically with code consumption. Redirect retirement
--- may remove a code, but must not silently erase its issuance history.
+-- may remove a code, but must not silently erase its issuance history. Only deleting the account
+-- does: a token, code or refresh token of an account that is gone is refused without a record too.
 CREATE TABLE IF NOT EXISTS oauth_token_issuances (
     access_jti UUID PRIMARY KEY,
     -- Exactly one source: a consumed code or a consumed refresh token.
@@ -694,7 +698,7 @@ CREATE TABLE IF NOT EXISTS oauth_token_issuances (
     CHECK ((id_token_hash IS NULL)=(id_expires_at IS NULL)),
     CONSTRAINT oauth_token_issuances_source_check CHECK ((code_hash IS NULL)<>(refresh_hash IS NULL)),
     FOREIGN KEY (grant_id,client_id,application_id,user_id,audience)
-        REFERENCES oauth_grants(id,client_id,application_id,user_id,audience) ON DELETE RESTRICT
+        REFERENCES oauth_grants(id,client_id,application_id,user_id,audience) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS oauth_token_issuances_expiry_idx ON oauth_token_issuances(access_expires_at);
 
@@ -720,7 +724,7 @@ CREATE TABLE IF NOT EXISTS oauth_refresh_families (
     CHECK ((revoked_at IS NULL)=(revocation_reason IS NULL)),
     CHECK ('openid'=ANY(scope_names) AND 'offline_access'=ANY(scope_names)),
     FOREIGN KEY (grant_id,client_id,application_id,user_id,audience)
-        REFERENCES oauth_grants(id,client_id,application_id,user_id,audience) ON DELETE RESTRICT
+        REFERENCES oauth_grants(id,client_id,application_id,user_id,audience) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS oauth_refresh_families_user_idx ON oauth_refresh_families(user_id) WHERE revoked_at IS NULL;
 CREATE INDEX IF NOT EXISTS oauth_refresh_families_expiry_idx ON oauth_refresh_families(expires_at);
@@ -874,6 +878,25 @@ CREATE TRIGGER update_users_updated_at
     BEFORE UPDATE ON users
     FOR EACH ROW
     EXECUTE FUNCTION update_updated_at_column();
+
+-- Mail to an account that is gone, and the address on it, go too. A message that is being sent this
+-- moment is skipped, so nobody waits: maintenance removes its row a day after the attempt.
+CREATE OR REPLACE FUNCTION delete_mail_of_deleted_user()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    DELETE FROM email_outbox WHERE id IN (
+        SELECT id FROM email_outbox WHERE user_id = OLD.id FOR UPDATE SKIP LOCKED);
+    RETURN OLD;
+END;
+$$;
+REVOKE ALL ON FUNCTION delete_mail_of_deleted_user() FROM PUBLIC;
+DROP TRIGGER IF EXISTS delete_mail_of_deleted_user ON users;
+CREATE TRIGGER delete_mail_of_deleted_user AFTER DELETE ON users
+    FOR EACH ROW EXECUTE FUNCTION delete_mail_of_deleted_user();
 
 CREATE OR REPLACE FUNCTION touch_updated_at()
 RETURNS TRIGGER AS $$
@@ -1205,7 +1228,8 @@ BEGIN
         -- Anyone can cause verification mail, so it gives its place back after a day. At the
         -- default limits one address then cannot use up the places signups may take.
         SELECT id FROM email_outbox WHERE terminal_at<clock_timestamp()-INTERVAL '1 day'
-        AND (purpose='verify_email' OR terminal_at<clock_timestamp()-INTERVAL '7 days')
+        AND (purpose='verify_email' OR terminal_at<clock_timestamp()-INTERVAL '7 days'
+            OR NOT EXISTS (SELECT FROM users WHERE users.id=email_outbox.user_id))
         ORDER BY terminal_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
     )
     DELETE FROM email_outbox e USING purge WHERE purge.id=e.id;
@@ -1286,7 +1310,8 @@ CREATE TABLE IF NOT EXISTS network_limits (
     asn BIGINT UNIQUE CHECK (asn BETWEEN 1 AND 4294967295),
     factor SMALLINT NOT NULL CHECK (factor BETWEEN 2 AND 10),
     reason TEXT NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 200),
-    created_by UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    -- Empty once that operator deleted their account; the limit stays until its end.
+    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at <= created_at + INTERVAL '366 days'),
     CHECK (num_nonnulls(network, asn) = 1)
@@ -1303,7 +1328,8 @@ CREATE TABLE IF NOT EXISTS network_bans (
         AND masklen(network) >= CASE family(network) WHEN 4 THEN 16 ELSE 32 END),
     asn BIGINT UNIQUE CHECK (asn BETWEEN 1 AND 4294967295),
     reason TEXT NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 200),
-    created_by UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    -- Empty once that operator deleted their account; the limit stays until its end.
+    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at <= created_at + INTERVAL '366 days'),
     CHECK (num_nonnulls(network, asn) = 1)
@@ -1313,7 +1339,7 @@ CREATE TABLE IF NOT EXISTS network_bans (
 -- event, or after the raised limit or ban ended; the rest stays.
 CREATE TABLE IF NOT EXISTS network_limit_events (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    actor_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    actor_id UUID NOT NULL,
     change TEXT NOT NULL CHECK (change IN ('raise','remove','unblock','dismiss','ban','lift_ban')),
     network INET,
     asn BIGINT,
@@ -1398,6 +1424,16 @@ BEGIN
     DELETE FROM public_key_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
     DELETE FROM role_audit_log r WHERE created_at < NOW() - INTERVAL '1 year'
         AND NOT EXISTS (SELECT FROM users WHERE id=r.target_id);
+    -- History that stays with an account goes a year after the event once the account is gone.
+    -- The history of operators stays: who may approve the next one depends on it.
+    DELETE FROM user_lifecycle_audit_log h WHERE created_at < NOW() - INTERVAL '1 year'
+        AND NOT EXISTS (SELECT FROM users WHERE id=h.target_id);
+    DELETE FROM username_withdrawal_events h WHERE created_at < NOW() - INTERVAL '1 year'
+        AND NOT EXISTS (SELECT FROM users WHERE id=h.target_id);
+    -- A blocked image stays blocked, whoever uploaded it first.
+    DELETE FROM avatar_moderation_events h WHERE created_at < NOW() - INTERVAL '1 year'
+        AND NOT block_image AND action <> 'unblock_image'
+        AND NOT EXISTS (SELECT FROM users WHERE id=h.target_id);
     DELETE FROM application_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
     DELETE FROM identity_provider_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
     -- Anyone can start a signup for any address, so accounts nobody confirmed must not stay
@@ -1410,13 +1446,9 @@ BEGIN
             AND NOT EXISTS (SELECT 1 FROM platform_operators o WHERE o.user_id = users.id)
         ORDER BY created_at LIMIT 10000 FOR UPDATE SKIP LOCKED
     LOOP
-        BEGIN
-            -- A new statement sees a link that was sent while the row was being locked.
-            DELETE FROM users WHERE id = abandoned AND NOT EXISTS
-                (SELECT 1 FROM email_verification_tokens t WHERE t.user_id = abandoned);
-        EXCEPTION WHEN foreign_key_violation OR restrict_violation THEN
-            NULL; -- Retained history still refers to the account.
-        END;
+        -- A new statement sees a link that was sent while the row was being locked.
+        DELETE FROM users WHERE id = abandoned AND NOT EXISTS
+            (SELECT 1 FROM email_verification_tokens t WHERE t.user_id = abandoned);
     END LOOP;
 END;
 $$;
@@ -1906,7 +1938,7 @@ CREATE TRIGGER trg_enqueue_s3_avatar_deletions
 -- event is the current state, so state and audit are one write; no event means on.
 CREATE TABLE IF NOT EXISTS user_image_switch_events (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    actor_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    actor_id UUID NOT NULL,
     enabled BOOLEAN NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
@@ -1925,7 +1957,7 @@ $$;
 -- configured key pair.
 CREATE TABLE IF NOT EXISTS human_check_events (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    actor_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    actor_id UUID NOT NULL,
     mode TEXT NOT NULL CHECK (mode IN ('off','automatic','always')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
@@ -1935,7 +1967,7 @@ CREATE TABLE IF NOT EXISTS human_check_events (
 -- and never prevents its deletion, and a removal needs no lock on other accounts.
 CREATE TABLE IF NOT EXISTS avatar_moderation_events (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    actor_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    actor_id UUID NOT NULL,
     target_id UUID NOT NULL,
     -- remove_copy records the same image taken from another account by a blocked image;
     -- it does not stop that account from uploading.
@@ -1989,7 +2021,7 @@ $$;
 -- username_reservations. `target_id` has no foreign key, as above.
 CREATE TABLE IF NOT EXISTS username_withdrawal_events (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    actor_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    actor_id UUID NOT NULL,
     target_id UUID NOT NULL,
     username TEXT NOT NULL,
     reason TEXT NOT NULL CHECK (reason IN ('impersonation','trademark','offensive','policy','other')),

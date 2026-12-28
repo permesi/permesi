@@ -29,7 +29,13 @@ use crate::api::handlers::auth::{
     principal::{Permission, require_auth},
 };
 
-const DESIGNATION_LOCK_ID: i64 = 4_201_111;
+/// Whether the first operator is still alone. It looks at the history, so an operator who deleted
+/// their account does not let the remaining one approve alone again.
+const FIRST_EXPANSION: &str = "SELECT (SELECT count(*) FROM platform_operators)=1
+    AND NOT EXISTS (SELECT FROM platform_operator_audit_log WHERE action='enable')";
+
+/// Serializes every change of who runs this instance.
+pub(super) const DESIGNATION_LOCK_ID: i64 = 4_201_111;
 
 /// Fixed audit reason; arbitrary text is excluded from operator history.
 #[derive(Clone, Copy, Deserialize, ToSchema)]
@@ -143,18 +149,14 @@ pub async fn get_operator(
     .await;
     match row {
         Ok(Some((enabled, requester, requester_email, requested_reason, requested_at))) => {
-            let first_expansion = if requester == Some(principal.user_id) && enabled.is_none() {
-                let count: Result<i64, _> =
-                    sqlx::query_scalar("SELECT count(*) FROM platform_operators")
-                        .fetch_one(&pool)
-                        .await;
-                match count {
-                    Ok(value) => value == 1,
-                    Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                }
-            } else {
-                false
+            let Ok(alone) = sqlx::query_scalar::<_, bool>(FIRST_EXPANSION)
+                .fetch_one(&pool)
+                .await
+            else {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
             };
+            let first_expansion =
+                alone && requester == Some(principal.user_id) && enabled.is_none();
             Json(OperatorStatus {
                 designation: match enabled {
                     Some(true) => "enabled",
@@ -385,11 +387,11 @@ async fn apply(
                 return Err(StatusCode::CONFLICT);
             }
             if requester == actor {
-                let count: i64 = sqlx::query_scalar("SELECT count(*) FROM platform_operators")
+                let first: bool = sqlx::query_scalar(FIRST_EXPANSION)
                     .fetch_one(&mut *connection)
                     .await
                     .map_err(unavailable)?;
-                if designation.is_some() || count != 1 {
+                if designation.is_some() || !first {
                     return Err(StatusCode::CONFLICT);
                 }
             }

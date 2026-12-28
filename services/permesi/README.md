@@ -172,6 +172,7 @@ Endpoints:
 - `POST /v1/auth/resend-verification`
 - `GET /v1/me`
 - `PATCH /v1/me`
+- `DELETE /v1/me` ([deleting an account](../../docs/account-deletion.md))
 - `GET /v1/me/sessions`
 - `DELETE /v1/me/sessions/{sid}`
 - `POST /v1/me/webauthn/register/options`

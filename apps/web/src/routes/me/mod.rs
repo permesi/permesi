@@ -8,6 +8,7 @@
 //! - **Data & privacy** (`privacy.rs`): Clear visibility boundaries between private, shared, and public data.
 
 pub(crate) mod connected_apps;
+mod delete_account;
 pub(crate) mod page;
 pub(crate) mod privacy;
 pub(crate) mod public_profile;

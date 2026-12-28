@@ -28,6 +28,11 @@ pub async fn update_me(request: &MeUpdateRequest) -> Result<MeProfile, AppError>
     patch_json_with_credentials("/v1/me", request).await
 }
 
+/// Deletes the current user's account for good. The server clears the session cookie.
+pub async fn delete_me() -> Result<(), AppError> {
+    delete_json_with_headers_with_credentials("/v1/me", &[]).await
+}
+
 /// Fetches one page of the authenticated user's active sessions, the current one first.
 pub async fn list_sessions(after: Option<&str>) -> Result<Page<SessionSummary>, AppError> {
     let path = crate::features::oauth::paths::page_path("/v1/me/sessions", after);

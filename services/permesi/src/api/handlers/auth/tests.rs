@@ -1,5 +1,6 @@
 //! Unit and integration tests for the auth module.
 
+mod account_deletion;
 mod activity;
 mod admin_avatar_moderation;
 mod admin_elevation;

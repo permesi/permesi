@@ -358,7 +358,7 @@ fn RaisedRow(limit: RaisedLimit, controls: Controls) -> impl IntoView {
                 </p>
                 <p class="break-words text-sm">{limit.reason}</p>
                 <p class=DETAIL>
-                    "By " {limit.created_by} ", until " <DateTime value=limit.expires_at />
+                    "By " {limit.created_by.unwrap_or_else(|| "a former operator".to_owned())} ", until " <DateTime value=limit.expires_at />
                 </p>
             </div>
             <button type="button" class=SECONDARY disabled=controls.busy

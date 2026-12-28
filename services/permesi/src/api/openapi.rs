@@ -98,6 +98,7 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
         ))
         .routes(routes!(me::get_me))
         .routes(routes!(me::patch_me))
+        .routes(routes!(me::deletion::delete_me))
         .routes(routes!(me::list_sessions))
         .routes(routes!(me::revoke_session))
         .merge(public_identity_routes())

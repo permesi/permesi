@@ -48,9 +48,8 @@ including concurrent exchanges on different processes. PostgreSQL stores SHA-256
 and token hashes, receipt JTI/context and bounded timestamps, never bearer plaintext.
 The runtime role can read/insert receipts but cannot update/delete/truncate them.
 Redirect retirement does not erase receipts. Normal APIs revoke grants and soft-delete
-resources; composite `ON DELETE RESTRICT` foreign keys prevent grant or user deletion
-from cascading into retained issuance receipts or refresh history (see
-[database hardening](database-hardening.md#retained-authorization-history)). Privileged
+resources, so receipts and refresh history outlive them until they expire. Only
+[deleting the account](account-deletion.md) takes them along: without a receipt, UserInfo and refresh refuse the token. Privileged
 maintenance cleanup removes expired receipts seven days after the later of their
 access-token and ID-token expiry. No process-local map, filesystem or sticky session
 supplies authority.

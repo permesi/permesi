@@ -26,6 +26,7 @@ let clients=[];
 const personId='33333333-3333-4333-8333-333333333333';
 // Applications the fixture API holds; `application` is the one the console works on.
 let application=null, manyApplications=false, people=[], denyNextDelete=false;
+let accountDeletion=[]; // what the server refuses first; an empty list deletes
 let requireRecentApplicationAuthentication=false, refuseCreation=false, loseCreation=false;
 const newApplication=(name,access)=>({id:app,name,access,audience:`https://issuer.example.test/apps/${app}`,created_at:time,updated_at:time,disabled_at:null});
 const grantId='44444444-4444-4444-8444-444444444444';
@@ -125,6 +126,11 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/v1/auth/settings'){assert.equal(req.headers.cookie,undefined);if(passwordResetEnabled===null)return send(404,'');return typeof passwordResetEnabled==='number'?send(passwordResetEnabled,''):send(200,{password_reset_enabled:passwordResetEnabled});}
   if(p==='/v1/auth/session')return sessionKind==='none'||(sessionKind==='mfa_challenge'&&exhaustMfaChallenge)?send(401,''):send(200,{user_id:sessionUser?.id??profileId,email:sessionUser?.email??'ui@example.test',is_operator:sessionIsOperator,session_kind:sessionKind,totp_enabled:true,webauthn_enabled:lockTotpCodes});
   if(p==='/v1/me'&&req.method==='GET')return send(200,{id:profileId,email:'ui@example.test',display_name:profileDisplayName,locale:profileLocale,created_at:time,updated_at:time,roles:[],scopes:[],mfa_enabled:true,totp_enabled:true});
+  if(p==='/v1/me'&&req.method==='DELETE'){
+   const refusal=accountDeletion.shift();
+   if(refusal)return send(refusal==='last_operator'?409:401,{error:{code:refusal,message:'Raw server message'}});
+   sessionKind='none';return send(204);
+  }
   if(p==='/v1/me'&&req.method==='PATCH'){
    if(input.locale!==undefined&&input.locale.trim()!==''&&!/^[A-Za-z0-9-]+$/.test(input.locale.trim()))return send(400,'Locale must be a valid BCP 47 language tag (letters, digits, and hyphens, up to 32 characters).');
    if(input.display_name!==undefined)profileDisplayName=input.display_name.trim()===''?null:input.display_name.trim();
@@ -1228,6 +1234,24 @@ try {
  assert(infraAuthorization.length>=5&&infraAuthorization.every(value=>value===null),'Infrastructure status is authorized by the session cookie, never a bearer credential');
  // A session the server no longer knows leaves the console for the entry point, as logout does, and comes back signed in.
  infraStatus=401;sessionKind='none';await click('Refresh system status');await wait("location.pathname==='/'");
+ // Checked last, because it ends the session: deleting one's own account needs the exact address, a recent password and a second confirmation.
+ sessionKind='full';accountDeletion=['last_operator','reauthentication_required'];
+ const deletions=()=>requests.filter(r=>r.path==='/v1/me'&&r.method==='DELETE').length;
+ await goto('/account/privacy');await wait("document.querySelector('#delete-account-heading')");
+ await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
+ await click('Delete account');await wait("document.querySelector('#delete-account').open && document.querySelector('#delete-account button[type=submit]').disabled");
+ await fill('delete-account-confirmation','someone@example.test');assert(await evaluate("document.querySelector('#delete-account button[type=submit]').disabled"));
+ await fill('delete-account-confirmation','ui@example.test');assert(await evaluate('document.documentElement.scrollWidth <= 390'));
+ {const shot=await call('Page.captureScreenshot',{format:'png'});workspace.writeScreenshot('permesi-delete-account-mobile.png',Buffer.from(shot.data,'base64'));}
+ const confirmDeletion=()=>evaluate("document.querySelector('#delete-account button[type=submit]').click()");
+ await confirmDeletion();await wait("document.querySelector('#delete-account-error').innerText.includes('last platform operator')");
+ await confirmDeletion();await wait("document.querySelector('#delete-account-reauth').open && !document.querySelector('#delete-account').open");
+ await click('Cancel');await wait("!document.querySelector('#delete-account-reauth').open");assert.equal(deletions(),2,'Nothing is repeated on its own');
+ await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
+ await evaluate("document.querySelector('#delete-account-heading').scrollIntoView()");
+ {const shot=await call('Page.captureScreenshot',{format:'png'});workspace.writeScreenshot('permesi-delete-account-desktop.png',Buffer.from(shot.data,'base64'));}
+ await click('Delete account');await fill('delete-account-confirmation','ui@example.test');await confirmDeletion();
+ await wait("location.pathname==='/' && document.querySelector('main a[href=\"/signup\"]')");assert.equal(deletions(),3);
  // Verify landing page visual hierarchy and restrained brand mark usage across desktop, dark mode, and mobile.
  await wait("document.body.innerText.includes('Your identity, everywhere.')");
  assert(await evaluate("document.querySelector('main').innerText.replaceAll('\\u00a0',' ').includes('One account for the web. Be yourself, sign in easily, and share only what you choose.')"),'Landing page must say in plain words what an account is for');

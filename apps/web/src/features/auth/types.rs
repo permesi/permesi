@@ -293,7 +293,8 @@ pub struct NetworkLimits {
 pub struct NetworkBan {
     pub target: String,
     pub reason: String,
-    pub created_by: String,
+    #[serde(default)]
+    pub created_by: Option<String>,
     pub expires_at: String,
 }
 
@@ -323,7 +324,8 @@ pub struct RaisedLimit {
     pub target: String,
     pub factor: i16,
     pub reason: String,
-    pub created_by: String,
+    #[serde(default)]
+    pub created_by: Option<String>,
     pub expires_at: String,
 }
 

@@ -87,7 +87,8 @@ account recovery.
 
 `user_lifecycle_audit_log` records actor/target UUIDs, operation, fixed reason,
 previous/new status, `changed`/`unchanged` outcome and database time for successful
-transitions and repeated requests. Its RESTRICT foreign keys retain attribution.
+transitions and repeated requests. It holds account IDs without foreign keys, so it neither prevents
+[deleting an account](account-deletion.md) nor goes with it.
 Runtime logins may select/insert events, but cannot update/delete them. Rejected
 requests create no transition event. There is no audit-history API or management UI
 in this milestone. A repeated suspension reapplies containment; reactivation of an

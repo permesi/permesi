@@ -634,3 +634,58 @@ async fn operator_requires_recent_session_and_rolls_back_on_audit_failure() -> R
     assert_eq!(requests, 0);
     Ok(())
 }
+
+/// Alone again is not the same as never having had a second operator.
+#[tokio::test]
+async fn operator_left_alone_cannot_approve_alone_again() -> Result<()> {
+    let f = Fixture::new().await?;
+    for action in ["request-enable", "enable"] {
+        assert_eq!(
+            f.call(&f.first_cookie, f.second, action).await?,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let mut leaving = f.runtime_pool.begin().await?;
+    let erased = super::super::deletion::erase(&mut leaving, f.second, f.second).await?;
+    assert_eq!(erased, super::super::deletion::Erasure::Deleted);
+    leaving.commit().await?;
+    assert_eq!(
+        f.call(&f.first_cookie, f.third, "request-enable").await?,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        f.call(&f.first_cookie, f.third, "enable").await?,
+        StatusCode::CONFLICT
+    );
+    Ok(())
+}
+
+/// Two operators who leave at the same moment must not both succeed.
+#[tokio::test]
+async fn operators_leaving_together_keep_one() -> Result<()> {
+    use super::super::deletion::{Erasure, erase};
+    let f = Fixture::new().await?;
+    sqlx::query("INSERT INTO platform_operators(user_id,created_by) VALUES($1,$2)")
+        .bind(f.second)
+        .bind(f.first)
+        .execute(&f.db)
+        .await?;
+    let leave = async |user: Uuid| -> Result<Erasure> {
+        let mut leaving = f.runtime_pool.begin().await?;
+        let erased = erase(&mut leaving, user, user).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        if erased == Erasure::Deleted {
+            leaving.commit().await?;
+        }
+        Ok(erased)
+    };
+    let (first, second) = tokio::join!(leave(f.first), leave(f.second));
+    let mut outcomes = [first?, second?];
+    outcomes.sort_by_key(|erased| *erased != Erasure::Deleted);
+    assert_eq!(outcomes, [Erasure::Deleted, Erasure::LastOperator]);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM platform_operators WHERE enabled")
+        .fetch_one(&f.db)
+        .await?;
+    assert_eq!(left, 1);
+    Ok(())
+}

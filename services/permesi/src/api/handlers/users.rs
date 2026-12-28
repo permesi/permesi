@@ -3,6 +3,7 @@
 //! This module provides endpoints for listing, retrieving, updating, and
 //! deleting user records, as well as managing global user roles.
 
+pub(crate) mod deletion;
 pub mod lifecycle;
 pub mod operator;
 
@@ -19,6 +20,7 @@ use tracing::error;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use self::deletion::Erasure;
 use super::auth::{
     AuthState,
     authority_guard::AuthorityGuard,
@@ -206,7 +208,7 @@ pub async fn patch_user(
         (status = 403, description = "Forbidden."),
         (status = 404, description = "User not found."),
         (status = 503, description = "Authentication storage unavailable."),
-        (status = 409, description = "User has dependent records or retained authorization history."),
+        (status = 409, description = "The account is an enabled platform operator."),
     ),
     tag = "users"
 )]
@@ -309,7 +311,7 @@ enum ServiceError {
     Forbidden,
     BadRequest(&'static str),
     NotFound,
-    Conflict,
+    Conflict(&'static str),
     Database(sqlx::Error),
 }
 
@@ -318,7 +320,7 @@ impl IntoResponse for ServiceError {
         match self {
             Self::Forbidden => StatusCode::FORBIDDEN.into_response(),
             Self::NotFound => StatusCode::NOT_FOUND.into_response(),
-            Self::Conflict => (StatusCode::CONFLICT, "User has dependent records.").into_response(),
+            Self::Conflict(message) => (StatusCode::CONFLICT, message).into_response(),
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message).into_response(),
             Self::Database(err) => {
                 error!("Failed to handle user request: {err}");
@@ -509,50 +511,27 @@ async fn update_user_profile(
     }))
 }
 
-/// Deletes only after global delete authorization; dependent history blocks deletion atomically.
-/// Foreign-key conflicts disclose no application, grant or token identifiers. The caller commits
-/// the deletion together with its audit row.
+/// Deletes only after global delete authorization. The caller commits the deletion together with its
+/// audit row.
 async fn delete_user_record(
     connection: &mut PgConnection,
     principal: &Principal,
     user_id: Uuid,
 ) -> Result<bool, ServiceError> {
     ensure_permission(principal, Permission::Delete)?;
-    // User, then profile, then image, like every other writer. The cascade alone follows the
-    // order in which the foreign keys were created, which a dump and restore can change.
-    for lock in [
-        "SELECT 1 FROM users WHERE id = $1 FOR UPDATE",
-        "SELECT 1 FROM user_public_profiles WHERE user_id = $1 FOR UPDATE",
-    ] {
-        sqlx::query(lock)
-            .bind(user_id)
-            .execute(&mut *connection)
-            .await
-            .map_err(ServiceError::Database)?;
-    }
-    let result = sqlx::query("DELETE FROM users WHERE id = $1")
-        .bind(user_id)
-        .execute(&mut *connection)
+    match deletion::erase(connection, principal.user_id, user_id)
         .await
-        .map_err(|error| {
-            if error.as_database_error().is_some_and(|database| {
-                database.is_foreign_key_violation() || database.code().as_deref() == Some("23001")
-            }) {
-                ServiceError::Conflict
-            } else {
-                ServiceError::Database(error)
-            }
-        })?;
-    if result.rows_affected() == 0 {
-        return Ok(false);
+        .map_err(ServiceError::Database)?
+    {
+        Erasure::Deleted => Ok(true),
+        Erasure::Missing => Ok(false),
+        Erasure::LastOperator => Err(ServiceError::Conflict(
+            "The last platform operator can't be deleted.",
+        )),
+        Erasure::EnabledOperator => Err(ServiceError::Conflict(
+            "Another operator has to end this person's operator role first.",
+        )),
     }
-    sqlx::query("INSERT INTO user_deletion_audit_log (actor_id, target_id) VALUES ($1, $2)")
-        .bind(principal.user_id)
-        .bind(user_id)
-        .execute(connection)
-        .await
-        .map_err(ServiceError::Database)?;
-    Ok(true)
 }
 
 /// Stores the role and its audit row. The caller has authorized the change and commits it.
@@ -830,9 +809,9 @@ mod tests {
         Ok(())
     }
 
-    /// Exercises actual PostgreSQL RESTRICT and authorization before the generic HTTP conflict.
+    /// An operator is protected, and every deletion needs a recent sign-in and a current role.
     #[tokio::test]
-    async fn user_delete_restrict_conflict_is_authorized_and_sanitized() -> Result<()> {
+    async fn user_delete_needs_a_current_role_and_spares_operators() -> Result<()> {
         let StaleAdmin {
             _postgres,
             admin,
@@ -841,15 +820,17 @@ mod tests {
             headers,
             auth,
         } = stale_admin().await?;
-        sqlx::query("CREATE TABLE public.user_delete_retention_probe(user_id UUID REFERENCES users(id) ON DELETE RESTRICT)").execute(&admin).await?;
-        sqlx::query("INSERT INTO user_delete_retention_probe(user_id) VALUES($1)")
-            .bind(user)
-            .execute(&admin)
-            .await?;
+        let operator: Uuid = sqlx::query_scalar(
+            "WITH added AS (INSERT INTO users(email,opaque_registration_record,status)
+                VALUES('operator@example.test','\\x01','active') RETURNING id)
+             INSERT INTO platform_operators(user_id) SELECT id FROM added RETURNING user_id",
+        )
+        .fetch_one(&admin)
+        .await?;
         let delete = |headers: HeaderMap| {
             delete_user(
                 headers,
-                Path(user.to_string()),
+                Path(operator.to_string()),
                 State(pool.clone()),
                 State(Arc::clone(&auth)),
             )
@@ -862,12 +843,15 @@ mod tests {
         let reply = delete(headers.clone()).await.into_response();
         assert_eq!(reply.status(), StatusCode::CONFLICT);
         let body = axum::body::to_bytes(reply.into_body(), 1024).await?;
-        assert_eq!(body.as_ref(), b"User has dependent records.");
+        assert_eq!(
+            body.as_ref(),
+            b"Another operator has to end this person's operator role first."
+        );
         let intact: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1)")
-            .bind(user)
+            .bind(operator)
             .fetch_one(&admin)
             .await?;
-        assert!(intact, "Failed deletion must preserve the user");
+        assert!(intact, "the refused deletion removed the operator");
         // A role withdrawn after the request was admitted, but before the deletion, wins.
         let mut downgrade = admin.begin().await?;
         sqlx::query("UPDATE user_roles SET role='member' WHERE user_id=$1")

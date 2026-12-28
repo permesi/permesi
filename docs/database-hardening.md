@@ -55,16 +55,12 @@ configuration and must be protected separately.
 ## Retained authorization history
 
 The composite foreign keys from `oauth_refresh_families` and
-`oauth_token_issuances` to `oauth_grants` use immediate `ON DELETE RESTRICT`.
-Reapplying the schema upgrades existing cascading constraints without removing rows.
-Even a user deletion that would otherwise cascade through application access entries and grants
-cannot erase retained refresh lineage or receipts. Administrative user deletion
-continues to work for unreferenced users; dependent records produce a generic HTTP
-409 with no application, grant or token identifiers. Deleting a user or
+`oauth_token_issuances` to `oauth_grants` use `ON DELETE CASCADE`. The runtime role has no direct DELETE on any of the three, nor on applications and clients,
+so history goes only by expiry or with the account it belongs to. Nothing keeps an account from being deleted;
+[deleting an account](account-deletion.md) says what remains. Deleting a user or
 assigning a global role needs a recent sign-in. A role record in `role_audit_log` stays when the
 account that got or gave the role is deleted, and prevents neither deletion. A deletion writes who deleted whom to `user_deletion_audit_log`, which keeps IDs only, for one year. A profile change made through user management is recorded the same way in
-`user_profile_audit_log`: who changed which field of whom, without the values. This is not a new account-erasure
-workflow. Privileged maintenance removes history under the existing expiry/retention
+`user_profile_audit_log`: who changed which field of whom, without the values.  Privileged maintenance removes history under the existing expiry/retention
 policy; live families and their spent predecessors remain protected.
 
 `cleanup_expired_tokens()` is owned by the non-superuser service owner, explicitly
@@ -128,7 +124,7 @@ Run the database and OpenBao runtime privilege regressions with:
 ```sh
 # Canonical bootstrap, legacy ownership/grant repair, hostile role/object rejection,
 # three independent runtime-login privilege checks, Genesis maintenance permissions,
-# and receipt/family parent-deletion restrictions:
+# and receipts and refresh history that go only with their account:
 cargo test --locked -p permesi --test database_privileges
 
 # Real OpenBao credential issuance/revocation and non-superuser maintenance after reapplication:

@@ -19,7 +19,8 @@ fixed audit reason; it grants no authority. A different enabled operator approve
 it through `POST /v1/users/{id}/operator/enable`. Requests expire after the same
 ten-minute recent-authentication window and cannot be taken over while current.
 The only exception lets the sole bootstrap operator explicitly approve the first
-new second operator, while there has only ever been one designation. Once a
+new second operator, while there has only ever been one designation; an operator who
+deleted their account still counts. Once a
 second designation exists, every later approval needs a different enabled
 operator, including restoration of a disabled designation. If only one enabled
 operator remains, recovery needs a separately audited administrative procedure;

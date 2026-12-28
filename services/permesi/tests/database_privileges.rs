@@ -553,42 +553,12 @@ async fn runtime_consent_locks_preserve_immutable_scope_bindings() -> Result<()>
     Ok(())
 }
 
-/// A grant-bound receipt prevents a user cascade even when the caller has legitimate users DELETE.
+/// The service cannot erase what was issued, except by deleting the account it was issued to.
 #[tokio::test]
-async fn runtime_user_deletion_preserves_retained_issuance_history() -> Result<()> {
+async fn runtime_erases_issuance_history_only_with_the_account() -> Result<()> {
     let (_postgres, mut admin) = database().await?;
     let (user, grant) = receipt_fixture(&mut admin).await?;
-    sqlx::query("SET ROLE permesi_runtime")
-        .execute(&mut admin)
-        .await?;
-    rejected(
-        sqlx::query("DELETE FROM users WHERE id=$1")
-            .bind(user)
-            .execute(&mut admin)
-            .await,
-        "23001",
-    )?;
-    sqlx::query("SELECT cleanup_expired_tokens()")
-        .execute(&mut admin)
-        .await?;
-    let intact:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1) AND EXISTS(SELECT 1 FROM oauth_grants WHERE id=$2) AND EXISTS(SELECT 1 FROM oauth_token_issuances WHERE grant_id=$2)").bind(user).bind(grant).fetch_one(&mut admin).await?;
-    ensure!(
-        intact,
-        "Rejected user deletion or cleanup erased live authorization history"
-    );
-    sqlx::query("RESET ROLE").execute(&mut admin).await?;
-    rejected(
-        sqlx::query("DELETE FROM oauth_grants WHERE id=$1")
-            .bind(grant)
-            .execute(&mut admin)
-            .await,
-        "23001",
-    )?;
-    sqlx::query("DELETE FROM oauth_token_issuances WHERE grant_id=$1")
-        .bind(grant)
-        .execute(&mut admin)
-        .await?;
-    let family:Uuid=sqlx::query_scalar("INSERT INTO oauth_refresh_families(source_code_hash,client_id,application_id,user_id,grant_id,authorization_revision,scope_ids,scope_names,issuer,audience,auth_time,issued_at,expires_at,idle_ttl_seconds) SELECT code_hash,client_id,application_id,user_id,grant_id,authorization_revision,scope_ids,scope_names,issuer,audience,auth_time,statement_timestamp(),statement_timestamp()+INTERVAL '7 days',3600 FROM oauth_authorization_codes WHERE grant_id=$1 RETURNING id")
+    let family: Uuid = sqlx::query_scalar("INSERT INTO oauth_refresh_families(source_code_hash,client_id,application_id,user_id,grant_id,authorization_revision,scope_ids,scope_names,issuer,audience,auth_time,issued_at,expires_at,idle_ttl_seconds) SELECT code_hash,client_id,application_id,user_id,grant_id,authorization_revision,scope_ids,scope_names,issuer,audience,auth_time,statement_timestamp(),statement_timestamp()+INTERVAL '7 days',3600 FROM oauth_authorization_codes WHERE grant_id=$1 RETURNING id")
         .bind(grant).fetch_one(&mut admin).await?;
     sqlx::query("INSERT INTO oauth_refresh_tokens(token_hash,family_id,issued_at,expires_at) VALUES(decode(repeat('66',32),'hex'),$1,statement_timestamp(),statement_timestamp()+INTERVAL '1 hour')").bind(family).execute(&mut admin).await?;
     sqlx::query("UPDATE oauth_refresh_tokens SET consumed_at=clock_timestamp() WHERE family_id=$1")
@@ -599,22 +569,35 @@ async fn runtime_user_deletion_preserves_retained_issuance_history() -> Result<(
     sqlx::query("SET ROLE permesi_runtime")
         .execute(&mut admin)
         .await?;
-    rejected(
-        sqlx::query("DELETE FROM users WHERE id=$1")
-            .bind(user)
-            .execute(&mut admin)
-            .await,
-        "23001",
-    )?;
-    let retained: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM oauth_refresh_tokens WHERE family_id=$1")
-            .bind(family)
-            .fetch_one(&mut admin)
-            .await?;
+    let kept =
+        "SELECT (SELECT count(*) FROM oauth_grants)+(SELECT count(*) FROM oauth_token_issuances)
+        +(SELECT count(*) FROM oauth_refresh_families)+(SELECT count(*) FROM oauth_refresh_tokens)";
+    for table in [
+        "oauth_grants",
+        "oauth_token_issuances",
+        "oauth_refresh_families",
+        "oauth_refresh_tokens",
+    ] {
+        rejected(
+            sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
+                .execute(&mut admin)
+                .await,
+            "42501",
+        )?;
+    }
+    sqlx::query("SELECT cleanup_expired_tokens()")
+        .execute(&mut admin)
+        .await?;
+    let before: i64 = sqlx::query_scalar(kept).fetch_one(&mut admin).await?;
     ensure!(
-        retained == 2,
-        "User deletion erased spent refresh lineage or its live successor"
+        before == 5,
+        "live history was erased, {before} rows are left"
     );
-    sqlx::query("RESET ROLE").execute(&mut admin).await?;
+    sqlx::query("DELETE FROM users WHERE id=$1")
+        .bind(user)
+        .execute(&mut admin)
+        .await?;
+    let after: i64 = sqlx::query_scalar(kept).fetch_one(&mut admin).await?;
+    ensure!(after == 0, "{after} rows outlived the account");
     Ok(())
 }

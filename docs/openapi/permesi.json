@@ -7394,6 +7394,63 @@
           }
         ]
       },
+      "delete": {
+        "tags": [
+          "me"
+        ],
+        "summary": "Deletes the caller's account for good.",
+        "operationId": "delete_me",
+        "responses": {
+          "204": {
+            "description": "Deleted. The session cookie is cleared."
+          },
+          "401": {
+            "description": "No session, or no recent password or passkey.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The last platform operator can't delete their account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
       "patch": {
         "tags": [
           "me"
@@ -9324,7 +9381,7 @@
             }
           },
           "409": {
-            "description": "User has dependent records or retained authorization history.",
+            "description": "The account is an enabled platform operator.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10905,7 +10962,6 @@
         "required": [
           "target",
           "reason",
-          "created_by",
           "created_at",
           "expires_at"
         ],
@@ -10914,7 +10970,11 @@
             "type": "string"
           },
           "created_by": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of that operator. Absent once they deleted their account."
           },
           "expires_at": {
             "type": "string"
@@ -13447,7 +13507,6 @@
           "target",
           "factor",
           "reason",
-          "created_by",
           "created_at",
           "expires_at"
         ],
@@ -13456,7 +13515,11 @@
             "type": "string"
           },
           "created_by": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of that operator. Absent once they deleted their account."
           },
           "expires_at": {
             "type": "string"

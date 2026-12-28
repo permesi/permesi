@@ -4,6 +4,7 @@
 //! public profile visibility (off by default). Only links to real, implemented controls—
 //! no non-functional switches or fabricated backend actions are rendered.
 
+use super::delete_account::DeleteAccount;
 use crate::{
     app_lib::{AppError, Page},
     components::{Icon, IconName, StatusBadge, StatusTone, icon_size},
@@ -66,6 +67,8 @@ pub fn DataPrivacyPage() -> impl IntoView {
                     "Your Permesi Account is your primary digital identity. Third-party apps you sign in to are separate from your account and cannot change your password, or security methods."
                 </p>
             </section>
+
+            <DeleteAccount />
         </div>
     }
 }

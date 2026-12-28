@@ -68,6 +68,7 @@ fn sensitive(application: &str, other: Uuid) -> Vec<(&'static str, String, Optio
         ),
         post(&user("/suspend"), json!({"reason":"administrative"})),
         ("DELETE", user(""), None),
+        ("DELETE", "/v1/me".to_owned(), None),
     ]
 }
 

@@ -40,7 +40,7 @@ fn BanRow(ban: NetworkBan, controls: Controls) -> impl IntoView {
                     <StatusBadge tone=StatusTone::Danger label="Banned" />
                 </p>
                 <p class="break-words text-sm">{ban.reason}</p>
-                <p class=DETAIL>"By " {ban.created_by} ", until " <DateTime value=ban.expires_at /></p>
+                <p class=DETAIL>"By " {ban.created_by.unwrap_or_else(|| "a former operator".to_owned())} ", until " <DateTime value=ban.expires_at /></p>
             </div>
             <button type="button" class=SECONDARY disabled=controls.busy
                 on:click=move |_| controls.change.run(NetworkLimitChange::LiftBan { target: target.get_value() })><Icon name=IconName::Check />"Lift ban"</button>

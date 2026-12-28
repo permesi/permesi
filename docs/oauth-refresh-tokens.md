@@ -60,9 +60,8 @@ immutable family metadata and irreversible consumed/revoked transitions. Runtime
 permit only insertion/read and the transition columns on refresh tables; they forbid
 rewriting bindings or directly deleting/truncating replay history. Privileged cleanup removes a family's entire lineage
 seven days after its absolute expiration, retaining spent tokens while the family can live.
-Runtime application and grant DELETE privileges are removed. Composite retained-history
-foreign keys use immediate RESTRICT, so the administrative user-delete API cannot
-cascade into a live family or retained receipt; dependent users produce a generic 409.
+The runtime role cannot delete applications or grants either. Only
+[deleting the account](account-deletion.md) takes its families and receipts along.
 Schema reapplication upgrades the constraints without deleting existing rows and resets
 legacy broad grants. See [database hardening](database-hardening.md) for the ownership
 and privilege rollout requirements. Multi-replica races commit at most one rotation and

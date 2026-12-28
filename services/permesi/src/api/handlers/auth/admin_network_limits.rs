@@ -55,7 +55,8 @@ pub struct Ban {
     /// A network, or a provider as `AS64500`.
     pub target: String,
     pub reason: String,
-    pub created_by: String,
+    /// Address of that operator. Absent once they deleted their account.
+    pub created_by: Option<String>,
     pub created_at: String,
     pub expires_at: String,
 }
@@ -93,7 +94,8 @@ pub struct RaisedLimit {
     pub target: String,
     pub factor: i16,
     pub reason: String,
-    pub created_by: String,
+    /// Address of that operator. Absent once they deleted their account.
+    pub created_by: Option<String>,
     pub created_at: String,
     pub expires_at: String,
 }
@@ -566,13 +568,13 @@ async fn load(connection: &mut PgConnection) -> Result<NetworkLimitsResponse, sq
             created_at,
         })
         .collect();
-    let raised = sqlx::query_as::<_, (String, i16, String, String, String, String)>(
+    let raised = sqlx::query_as::<_, (String, i16, String, Option<String>, String, String)>(
         sqlx::AssertSqlSafe(format!(
             "SELECT COALESCE(abbrev(network), 'AS' || asn) AS target, factor, reason,
             u.email AS created_by,
             to_char(l.created_at AT TIME ZONE 'UTC', {TIME}) AS created_at,
             to_char(l.expires_at AT TIME ZONE 'UTC', {TIME}) AS expires_at
-         FROM network_limits l JOIN users u ON u.id = l.created_by
+         FROM network_limits l LEFT JOIN users u ON u.id = l.created_by
          WHERE l.expires_at > clock_timestamp()
          ORDER BY l.created_at DESC LIMIT $1"
         )),
@@ -603,13 +605,13 @@ async fn load(connection: &mut PgConnection) -> Result<NetworkLimitsResponse, sq
 
 async fn banned(connection: &mut PgConnection) -> Result<Vec<Ban>, sqlx::Error> {
     Ok(
-        sqlx::query_as::<_, (String, String, String, String, String)>(sqlx::AssertSqlSafe(
+        sqlx::query_as::<_, (String, String, Option<String>, String, String)>(sqlx::AssertSqlSafe(
             format!(
                 "SELECT COALESCE(abbrev(network), 'AS' || asn) AS target, reason,
             u.email AS created_by,
             to_char(b.created_at AT TIME ZONE 'UTC', {TIME}) AS created_at,
             to_char(b.expires_at AT TIME ZONE 'UTC', {TIME}) AS expires_at
-         FROM network_bans b JOIN users u ON u.id = b.created_by
+         FROM network_bans b LEFT JOIN users u ON u.id = b.created_by
          WHERE b.expires_at > clock_timestamp()
          ORDER BY b.created_at DESC LIMIT $1"
             ),
