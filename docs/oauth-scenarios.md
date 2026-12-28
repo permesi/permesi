@@ -12,7 +12,7 @@ The protocol fixture configures the Genesis and Permesi request buckets at 1,024
 
 ## Running
 
-On Linux with working local Podman (and Node 24 for the `full` and `interop` suites,
+On Linux with working local Podman (and Node 24 or later for the `full` and `interop` suites,
 which include the Better Auth cases), install the Better Auth fixture dependencies
 once and build the workspace artifacts:
 

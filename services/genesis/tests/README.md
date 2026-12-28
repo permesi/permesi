@@ -35,7 +35,9 @@ Test defaults (unless overridden by env vars):
 The test process launches `genesis` roughly as:
 ```
 genesis --port <random_port> \
+  --admission-issuer <issuer> \
   --dsn <postgres_dsn> \
+  --tls-pem-bundle <bundle> \
   --openbao-url <openbao_login_url> \
   --openbao-role-id <role_id> \
   --openbao-wrapped-token <wrapped_secret_id>
@@ -147,7 +149,7 @@ From the repo root:
 ```
 cargo test -p genesis --test integration_token
 ```
-No `just dev-start` needed; the test spins up its own Postgres + OpenBao containers.
+The test spins up its own Postgres + OpenBao containers.
 
 ### Podman Notes
 We prefer Podman. testcontainers talks to the Docker API, so point it at the Podman

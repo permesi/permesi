@@ -301,7 +301,8 @@ SELECT cleanup_expired_tokens();
 
 OPAQUE server setup is derived from a 32-byte seed stored in OpenBao KV v2:
 
-- Mount: `--opaque-kv-mount` / `PERMESI_OPAQUE_KV_MOUNT` (default: `secret/permesi`)
+- Mount: `--openbao-kv-mount` / `PERMESI_OPENBAO_KV_MOUNT` (default: `secret/permesi`)
+- Path: `--openbao-kv-path` / `PERMESI_OPENBAO_KV_PATH` (default: `config`)
 - Fields:
   - `opaque_server_seed` (base64-encoded 32 bytes)
   - `mfa_recovery_pepper` (base64-encoded string)
@@ -416,7 +417,7 @@ exposes `/.well-known/openid-configuration`, `/.well-known/oauth-authorization-s
 `/.well-known/jwks.json` (alias `/jwks.json`), `/authorize`
 (Authorization Code + mandatory S256 PKCE), `/token` (OpenBao-signed RS256 access
 and ID tokens, plus rotating refresh-token families after explicit offline consent),
-`/revoke`, and `/userinfo`. Production uses `https://auth.permesi.com` as both the
+`/revoke`, `/introspect`, and `/userinfo`. Production uses `https://auth.permesi.com` as both the
 issuer and the Permesi host that serves the console API, so discovery lives at
 `https://auth.permesi.com/.well-known/openid-configuration`. See:
 

@@ -5,7 +5,7 @@
 //! and jobs:read. A single-flight bounded cache refreshes unknown kids at most once
 //! per cooldown. Header URLs, browser cookies and internal Principal permissions
 //! confer no authority. This stateless JWT policy deliberately retains authority
-//! until expiration; live grant revocation/introspection is a separate milestone.
+//! until expiration; a resource server that needs an earlier end asks `/introspect`.
 
 use crate::{
     error::{Failure, Result, Safe, check},

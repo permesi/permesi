@@ -15,6 +15,19 @@ _openbao-keys-guard:
     exit 1
   fi
 
+# Containers and volumes of the dev stack have fixed names, so a second checkout on the same host
+# could stop or delete those of the first. Resources made before they carried the label pass.
+_dev-owner-guard kind name:
+  #!/usr/bin/env zsh
+  set -euo pipefail
+  podman {{kind}} inspect {{quote(name)}} >/dev/null 2>&1 || exit 0
+  if [[ "{{kind}}" == container ]]; then labels='.[0].Config.Labels'; else labels='.[0].Labels'; fi
+  owner="$(podman {{kind}} inspect {{quote(name)}} | jq -r "${labels}[\"io.permesi.dev-root\"] // empty")"
+  if [[ -n "$owner" && "$owner" != "{{root}}" ]]; then
+    echo "❌ {{kind}} {{name}} belongs to the checkout ${owner}; run the command there." >&2
+    exit 1
+  fi
+
 openbao: _openbao-keys-guard openbao-stop setup-network
   #!/usr/bin/env zsh
   set -euo pipefail
@@ -34,7 +47,7 @@ openbao: _openbao-keys-guard openbao-stop setup-network
   # Start ephemeral openbao (memory backend)
   podman run --replace --rm -d --name {{openbao_ctr}} \
     --network {{net}} \
-    --label {{stack_label}} \
+    --label {{stack_label}} --label "io.permesi.dev-root={{root}}" \
     -p {{publish_ip}}8200:8200 \
     -v {{root}}/openbao/audit.hcl:/openbao/config/audit.hcl:ro \
     -e BAO_DEV_ROOT_TOKEN_ID=dev-root \
@@ -67,12 +80,12 @@ openbao-persist: setup-network
     echo "openbao running without /workspace/openbao mount; restarting with persisted config."
     podman stop {{openbao_ctr}} >/dev/null 2>&1 || true
   fi
-  podman volume inspect permesi-openbao-data >/dev/null 2>&1 || podman volume create --label {{stack_label}} permesi-openbao-data >/dev/null
+  podman volume inspect permesi-openbao-data >/dev/null 2>&1 || podman volume create --label {{stack_label}} --label "io.permesi.dev-root={{root}}" permesi-openbao-data >/dev/null
   # The image runs as the unprivileged `openbao` user, which owns /openbao/file and
   # /openbao/logs; a fresh named volume inherits that ownership.
   podman run --replace --rm -d --name {{openbao_ctr}} \
     --network {{net}} \
-    --label {{stack_label}} \
+    --label {{stack_label}} --label "io.permesi.dev-root={{root}}" \
     -p {{publish_ip}}8200:8200 \
     -v {{root}}/openbao/config.hcl:/openbao/config/openbao.hcl:ro \
     -v {{root}}/openbao/audit.hcl:/openbao/config/audit.hcl:ro \
@@ -544,7 +557,7 @@ openbao-envrc:
   trap 'rm -f "$tmp"' EXIT
   just --quiet openbao-env > "$tmp"
   mv "$tmp" .envrc
-  echo "Wrote .envrc from OpenBao logs."
+  echo "Wrote the OpenBao part of .envrc. The services need more settings: just dev-envrc"
 
 openbao-info:
   #!/usr/bin/env zsh
@@ -575,12 +588,12 @@ dev-envrc:
   if command -v direnv >/dev/null 2>&1; then
     direnv allow >/dev/null 2>&1 || true
   fi
-  echo "Wrote .envrc from OpenBao logs + dev endpoints."
+  echo "Wrote .envrc with the OpenBao credentials and dev endpoints."
 
-openbao-stop:
+openbao-stop: (_dev-owner-guard "container" openbao_ctr)
   podman stop {{openbao_ctr}} || true
 
-openbao-reset: openbao-stop
+openbao-reset: openbao-stop (_dev-owner-guard "volume" "permesi-openbao-data")
   #!/usr/bin/env zsh
   set -euo pipefail
   echo "This will delete the persistent OpenBao volume, keys file, and OpenTofu state."

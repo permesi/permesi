@@ -126,7 +126,7 @@ cargo test --locked -p permesi --test database_privileges
 cargo test --locked -p permesi --test openbao_db_runtime
 
 # Multi-replica end-to-end runtime-role protocol suite and harness
-# (requires Node 24; install Better Auth fixture deps once on a clean checkout):
+# (requires Node 24 or later; install Better Auth fixture deps once on a clean checkout):
 just oauth-scenario-better-auth-setup
 just oauth-scenario --suite full --access-token-ttl-seconds 10
 just oauth-scenario-harness-test

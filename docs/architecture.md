@@ -118,7 +118,7 @@ grants** apart. None of them includes another.
 
 - **Applications:** Each has a name, an access rule and its own token audience, and owns OAuth clients and a delegated scope registry. Deleting one takes everything it owns along; the rows remain ([applications](applications.md)).
 - **Platform operators (`platform:admin`):** Authorized via `platform_operators` for applications (`/v1/applications`), sign-in activity (`/v1/admin/activity`), auditable account containment, and two-operator designation. OpenBao step-up elevation records a short-lived, session-bound grant for `/v1/auth/admin/infra`. Platform operators cannot grant themselves OAuth scopes, and managing an application does not let them sign in to it.
-- **Access rule (`everyone` or `assigned`):** Decides who may sign in to one application, with one exception per person. It is checked at consent, code exchange, refresh and UserInfo. Accounts without operator rights get `403` for every management route, whether or not the application exists.
+- **Access rule (`everyone` or `assigned`):** Decides who may sign in to one application, with one exception per person. It is checked at consent, code exchange, refresh, UserInfo and introspection. Accounts without operator rights get `403` for every management route, whether or not the application exists.
 - **Delegated OAuth scopes:** Distinct from internal `Principal.scopes`. Application scopes follow `<resource>:<action>` (with `platform:` and `users:` namespaces reserved), while OIDC protocol scopes (`openid`, `profile`, `email`, `address`, `phone`, `offline_access`) are system-managed. Every grant binds one user, one client and one application.
 
 ## Graceful Shutdown & Fail-Closed Behavior

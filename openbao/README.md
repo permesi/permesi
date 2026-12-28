@@ -37,7 +37,7 @@ The persistent mode keeps OpenBao data in a Podman volume (single-node Raft stor
 
 To reset a persistent OpenBao, stop the container and remove the data volume plus `openbao/keys.json` and the OpenTofu state files.
 
-Persistent bootstrapping outputs the AppRole `role_id` / `secret_id` and the **Operator Token** values to the terminal. They are also available in your environment if you use `just dev-envrc`.
+`just dev-envrc` writes the AppRole `role_id` / `secret_id` and the **Operator Token** into `.envrc`. They are not printed.
 
 ## Operator Token (Admin Claim)
 
@@ -93,8 +93,7 @@ Note: Postgres roles/users are created **on-demand** when credentials are reques
 ## Common commands
 
 - Root login: `BAO_ADDR=http://127.0.0.1:8200 BAO_TOKEN=dev-root bao status`
-- Write dev exports into `.envrc`: `just openbao-envrc`
-- Write OpenBao exports plus local dev endpoints into `.envrc`: `just dev-envrc` (runs `direnv allow` if available)
+- Write the OpenBao credentials and all other dev settings into `.envrc`: `just dev-envrc` (runs `direnv allow` if available)
 
 ## OpenTofu usage
 
@@ -141,8 +140,8 @@ bao write transit/genesis/keys/genesis-signing/config deletion_allowed=true
 
 ## Getting `role_id` and `secret_id`
 
-When you run `just openbao`, the bootstrap script prints the `role_id` and a freshly-generated `secret_id`
-for both `permesi` and `genesis`.
+`just dev-envrc` writes the `role_id` and a freshly generated `secret_id` of both `permesi` and `genesis` into
+`.envrc`.
 
 If you need to fetch/regenerate them manually (requires a token with permission to manage AppRoles, e.g.
 the dev root token), use:

@@ -406,19 +406,20 @@ its SPA fallback.
 The document advertises only implemented behavior:
 
 - Endpoints: `authorization_endpoint`, `token_endpoint`, `revocation_endpoint`,
-  `userinfo_endpoint`, and `jwks_uri` at `<issuer>/.well-known/jwks.json`.
+  `introspection_endpoint`, `userinfo_endpoint`, and `jwks_uri` at `<issuer>/.well-known/jwks.json`.
 - Flows: response type `code`, response mode `query`, PKCE `S256`, and the
   `authorization_code` and `refresh_token` grants. Implicit, hybrid and machine grants
   are not advertised.
 - Signing and subjects: RS256 ID tokens and `public` subjects.
 - Client authentication: `client_secret_basic` and `none` (public clients), for both the
-  token and revocation endpoints.
+  token and revocation endpoints. Introspection takes `client_secret_basic` only.
+- Sign-out messages: `backchannel_logout_supported`; see [ending access](ending-access.md).
 - Issuer identification: RFC 9207 `iss` on authorization responses.
 - Scopes: `openid`, `profile`, `email` and `offline_access`. Application scopes are
   registered per application and are not listed. `address` and `phone` are accepted
   scope names but release no claims, so they are not advertised.
 - Claims: `sub`, `iss`, `aud`, `exp`, `iat`, `auth_time`, `nonce`, `at_hash`, `name`,
-  `email` and `email_verified`.
+  `profile`, `picture`, `website`, `email` and `email_verified`.
 - `request`, `request_uri` and `claims` parameters are explicitly unsupported. There is
   no end-session, registration, device or PAR endpoint.
 

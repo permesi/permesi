@@ -45,19 +45,10 @@ OAuth consent and refresh do not. Updates are monotonic even when an older trans
 commits later.
 
 
-The OAuth foundation is additive in `02_permesi.sql`. Reapply that script to the
-existing Permesi database with the role that owns the existing Permesi tables and
-`ON_ERROR_STOP=1` before starting
-a binary that exposes OAuth management. It creates the OAuth tables, seeds fixed
-protocol scope entries for existing applications, and adds a trigger to seed new
-applications. Reapplying preserves client configuration and grants. Runtime table
-grants are applied when `permesi_runtime` already exists. Normal bootstrap creates
-that role before loading the schema as its verified non-superuser owner. There is no RLS change. Authorization additionally creates
-`oauth_authorization_requests` and `oauth_authorization_codes`, with hash-only code/
-browser/CSRF storage, immutable snapshots, exact redirect/composite consent foreign
-keys, bounded TTLs and one-way consumption. Reapply as the existing table owner
-before enabling protocol routes. The existing cleanup function removes expired
-OAuth state after seven days.
+`02_permesi.sql` describes a new database. An existing one is changed only by `upgrade_permesi.sql`; see
+[SETUP.md](../../SETUP.md#upgrading-the-database). There is no row-level security. Codes, browser bindings and
+CSRF values of an authorization are stored as hashes, for a limited time and for one use. The cleanup function
+removes expired OAuth state after seven days.
 
 Confidential credential management adds nullable `oauth_client_secrets.expires_at`,
 a unique index for the non-revoked current credential, and triggers that make identity/
@@ -74,14 +65,11 @@ run `verify_permesi.sql`, and verify that authentication still works afterward.
 
 Current token issuance adds immutable hash-only receipts; refresh tokens add
 `oauth_refresh_families` and `oauth_refresh_tokens`, retaining spent lineage until
-absolute family expiry plus seven days. Reapply the schema and canonical runtime grants
-before rollout: runtime users can insert/read families and tokens, revoke families and
+absolute family expiry plus seven days. Runtime users can insert/read families and tokens, revoke families and
 consume tokens, but cannot rewrite bindings or directly erase replay history. See
 [refresh policy](../../docs/oauth-refresh-tokens.md) for rotation, consent and revision invalidation.
-Retained-family and issuance foreign keys now reject grant deletion, including cascades
-from a user's physical deletion. The existing administrative user-delete endpoint returns
-409 for dependent records and still deletes unreferenced users. Deleting an
-application keeps its rows. See [database hardening](../../docs/database-hardening.md)
+Deleting an account deletes its grants, receipts and refresh families with it; only an enabled operator cannot be
+deleted ([account deletion](../../docs/account-deletion.md)). Deleting an application keeps its rows. See [database hardening](../../docs/database-hardening.md)
 for the privilege matrix, migration boundary and completed validation evidence.
 
 Both `cleanup_expired_tokens()` and `genesis_tokens_rollover()` explicitly search trusted

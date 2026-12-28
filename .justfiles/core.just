@@ -263,7 +263,8 @@ release run_id="":
 # ----------------------
 
 # Squash all sandbox commits onto origin/develop and force-push the sandbox branch.
-# Requires a clean working tree.
+# Requires a clean working tree and a branch that contains the base: squashing one that lags
+# behind would undo the commits it lacks.
 # Usage:
 #   just sandbox-squash
 #   just sandbox-squash "commit message"
@@ -271,8 +272,8 @@ sandbox-squash message="" base="origin/develop": check-clean
     #!/usr/bin/env bash
     set -euo pipefail
 
-    message="{{message}}"
-    base="{{base}}"
+    message={{quote(message)}}
+    base={{quote(base)}}
     current_branch="$(git branch --show-current)"
 
     if [[ "${current_branch}" == "develop" || "${current_branch}" == "main" ]]; then
@@ -283,6 +284,11 @@ sandbox-squash message="" base="origin/develop": check-clean
     git fetch origin --quiet
     if ! git rev-parse --verify "${base}" >/dev/null 2>&1; then
         echo "❌ Base ref '${base}' not found. Use e.g. base=origin/develop." >&2
+        exit 1
+    fi
+
+    if ! git merge-base --is-ancestor "${base}" HEAD; then
+        echo "❌ This branch lacks commits of ${base}; squashing it would undo them. Merge or rebase first." >&2
         exit 1
     fi
 

@@ -100,7 +100,7 @@ k8s-logs-web since="10m":
 k8s-logs-gateway since="10m":
   just k8s-logs gateway "{{ since }}"
 
-postgres-stop:
+postgres-stop: (_dev-owner-guard "container" "postgres-permesi")
   podman stop postgres-permesi || true
 
 db-verify:

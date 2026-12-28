@@ -154,7 +154,7 @@ jobs:
           set -euo pipefail
           echo "Polling genesis health URL: ${HEALTH_URL}"
           for i in {1..120}; do
-            status="$(curl -sS -o /tmp/genesis-health.json -w '%{http_code}' "${HEALTH_URL}")"
+            status="$(curl -sS -o /tmp/genesis-health.json -w '%{http_code}' "${HEALTH_URL}")" || true
             if [[ "${status}" == "200" ]]; then
               if python3 -c "import json; json.load(open('/tmp/genesis-health.json', 'r', encoding='utf-8'))" >/dev/null 2>&1; then
                 echo "genesis is ready"

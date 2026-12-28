@@ -56,7 +56,7 @@ full before a first contribution:
 ## Checks before you submit
 
 `just test` runs formatting, Clippy, the release web build and every workspace
-test, which is the same suite a release runs. The individual gates are:
+test. CI also runs everything with `--all-features`. The individual gates are:
 
 ```sh
 cargo fmt --all -- --check

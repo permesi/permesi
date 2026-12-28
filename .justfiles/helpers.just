@@ -92,43 +92,9 @@ signup-verify-url recipient:
     open "http://127.0.0.1:8025/view/${id}" >/dev/null
   fi
 
-genesis-it: dev-start-infra
-  #!/usr/bin/env zsh
-  set -euo pipefail
-  needs_env() {
-    [[ -z "${GENESIS_TEST_DSN:-}" && -z "${GENESIS_DSN:-}" ]] \
-      || [[ -z "${GENESIS_TEST_OPENBAO_URL:-}" && -z "${GENESIS_OPENBAO_URL:-}" ]] \
-      || [[ -z "${GENESIS_TEST_OPENBAO_ROLE_ID:-}" && -z "${GENESIS_OPENBAO_ROLE_ID:-}" ]] \
-      || [[ -z "${GENESIS_TEST_OPENBAO_SECRET_ID:-}" && -z "${GENESIS_OPENBAO_SECRET_ID:-}" ]]
-  }
-  # Wait for OpenBao to emit env vars, then source the .envrc for this shell.
-  for _ in {1..20}; do
-    if ! needs_env; then
-      break
-    fi
-    just --quiet openbao-envrc || true
-    if [[ -f .envrc ]]; then
-      source .envrc
-    fi
-    sleep 0.5
-  done
-  if [[ -z "${GENESIS_TEST_DSN:-}" && -z "${GENESIS_DSN:-}" ]]; then
-    echo "Set GENESIS_TEST_DSN or GENESIS_DSN to run integration tests." >&2
-    exit 1
-  fi
-  if [[ -z "${GENESIS_TEST_OPENBAO_URL:-}" && -z "${GENESIS_OPENBAO_URL:-}" ]]; then
-    echo "Set GENESIS_TEST_OPENBAO_URL or GENESIS_OPENBAO_URL to run integration tests." >&2
-    exit 1
-  fi
-  if [[ -z "${GENESIS_TEST_OPENBAO_ROLE_ID:-}" && -z "${GENESIS_OPENBAO_ROLE_ID:-}" ]]; then
-    echo "Set GENESIS_TEST_OPENBAO_ROLE_ID or GENESIS_OPENBAO_ROLE_ID to run integration tests." >&2
-    exit 1
-  fi
-  if [[ -z "${GENESIS_TEST_OPENBAO_SECRET_ID:-}" && -z "${GENESIS_OPENBAO_SECRET_ID:-}" ]]; then
-    echo "Set GENESIS_TEST_OPENBAO_SECRET_ID or GENESIS_OPENBAO_SECRET_ID to run integration tests." >&2
-    exit 1
-  fi
-  cargo test -p genesis --test integration_token -- --ignored
+[doc("Run the Genesis token test, which starts its own PostgreSQL and OpenBao")]
+genesis-it:
+  cargo test -p genesis --test integration_token
 
 [doc("Submit one synthetic message to an operator-authorized mailbox (never run in CI)")]
 test-smtp-external:

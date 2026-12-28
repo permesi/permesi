@@ -264,11 +264,9 @@ To enable `pg_cron` (copy/paste recipe):
 sudo apt-get update
 sudo apt-get install postgresql-19-cron
 
-# RHEL/Fedora
-sudo dnf install postgresql19-contrib
-
-# macOS (Homebrew)
-brew install postgresql@19
+# Red Hat, Rocky, Alma: from the repository of the PostgreSQL project
+# (https://www.postgresql.org/download/linux/redhat/)
+sudo dnf install pg_cron_19
 ```
 
 2. Enable `pg_cron` in `postgresql.conf` and restart Postgres (cron is centralized in the

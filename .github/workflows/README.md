@@ -80,7 +80,7 @@ before interpreting queue or wall-time differences as a speedup.
   builds; `build.yml` opts in. The separate
   default integration job selects standalone `tests/` targets with `--test '*'` and
   continues across test binaries with `--no-fail-fast`, preserving Permesi results
-  when a Genesis dependency fails. Both database-heavy test jobs cap Rust test threads
+  when a Genesis dependency fails. The integration job caps Rust test threads
   at four so concurrent fixtures do not saturate the shared self-hosted machine;
   each test keeps its own race assertions. The shared PostgreSQL fixture also limits
   simultaneous startup through TCP readiness and allows 30 seconds for a starting

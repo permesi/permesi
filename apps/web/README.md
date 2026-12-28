@@ -155,7 +155,7 @@ the run, and request bodies stay in memory. The shared file-isolation regression
 also rejects malformed Chromium discovery ports before any network request.
 It uses no dev session or database data; real
 access rules and database invariants stay covered by the backend integration
-tests. Node 22 or later and `chromium` in PATH are required. Set
+tests. Node 24 or later and `chromium` in PATH are required. Set
 `PERMESI_WEB_TEST_DIST` to select an already built distribution explicitly when
 running `node apps/web/tests/oauth_console.mjs` from the repository root.
 The test recipe passes its selected build directory explicitly so an older

@@ -81,9 +81,7 @@ Run `cargo test --locked -p permesi mfa_lifecycle --lib`,
 `cargo test --locked -p permesi webauthn_http --lib` and
 `cargo test --locked -p permesi mfa::integration_tests --lib`.
 Broader browser MFA/account-switching scenarios and multi-host fault/load tests remain
-tracked separately. TOTP time-window reuse across independent valid challenge sessions
-retains existing policy; this milestone establishes session lifecycle ordering rather
-than adding a new TOTP counter protocol.
+tracked separately.
 
 Successful enrollment preserves other existing full sessions. Recovery retains registered
 factors while requiring enrollment again, allowing a recovered user to explicitly replace

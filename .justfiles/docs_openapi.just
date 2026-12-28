@@ -10,7 +10,7 @@ docs:
     @echo "Redoc generated at docs/redoc/index.html"
 
 docs-clean:
-    rm -rf docs/redoc
+    rm -f docs/redoc/*.json
 
 # ----------------------
 # OpenAPI spec generation
