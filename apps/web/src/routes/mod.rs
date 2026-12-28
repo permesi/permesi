@@ -249,8 +249,8 @@ fn WelcomePage() -> impl IntoView {
             <p class="text-lg font-medium text-gray-900 dark:text-white mb-2">
                 {BRAND_TAGLINE}
             </p>
-            <p class="text-sm text-gray-600 dark:text-gray-400 mb-8 max-w-md">
-                "Own your digital identity with optional public profiles, universal avatars, and privacy-first Sign in with Permesi."
+            <p class="text-sm text-balance text-gray-600 dark:text-gray-400 mb-8 max-w-md">
+                "One account for the web. Be yourself, sign\u{a0}in easily, and share only what you choose."
             </p>
             <div class="mx-auto flex w-full max-w-sm flex-col gap-3 sm:flex-row justify-center">
                 <A
