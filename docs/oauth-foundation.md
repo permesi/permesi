@@ -25,7 +25,7 @@ security configuration are excluded from error logs.
 ## Try a first authorization-code flow
 
 1. Start the [local stack](../README.md#quick-start-full-local-stack), sign in as a
-   [platform operator](operator-designation.md), and choose **New application** under
+   [platform operator](operator-designation.md), and choose **Create application** under
    Platform admin → Applications. Give it a name and decide who can sign in.
 2. Choose a public client, enter your test app's exact callback URL and keep the `openid` scope.
    The next page shows the client ID, issuer and audience.

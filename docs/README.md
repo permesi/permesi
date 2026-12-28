@@ -6,6 +6,7 @@ This directory holds the engineering, security, protocol, and operational docume
 
 - [Project Overview & Quick Start](../README.md) — Local development stack (`just start`), remote VM workflow, workspace layout, and common commands.
 - [Setup & Deployment Guide](../SETUP.md) — Fresh-install order, PostgreSQL and OpenBao provisioning, Helm rehearsal, and first operator bootstrap.
+- [Connect Your First App](connect-your-first-app.md) — Creating an application in the console and entering its values in software that supports OpenID Connect.
 - [Contributing Guide](../CONTRIBUTING.md) — Development workflow, required checks (`just test`, native/WASM Clippy, OpenAPI drift), commit rules, and release process.
 - [Controlled beta tracker](https://github.com/permesi/permesi/issues/22) — Beta goals, acceptance checks, and progress. Browse [open issues](https://github.com/permesi/permesi/issues) for the backlog.
 

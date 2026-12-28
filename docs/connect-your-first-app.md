@@ -1,0 +1,67 @@
+# Connect your first app
+
+Any software that supports OpenID Connect can let people sign in with Permesi. You create an
+application in the console and copy three or four values into your software. You need to be a
+[platform operator](operator-designation.md), and the server needs `PERMESI_OIDC_ISSUER`.
+
+## 1. Find the return address
+
+Permesi sends people back to one exact address after they signed in. Your software documents it as
+"redirect URI" or "callback URL", for example `https://shop.example/callback`. It must match character
+by character, including a final slash, and must use HTTPS. Only a program on a person's own device may
+use `http://127.0.0.1/…` or `http://[::1]/…`; the name `localhost` is refused.
+
+## 2. Create the application
+
+Open **Applications** in the console (`/console/applications`) and choose **Create application**.
+
+1. **Name:** people see it when they sign in.
+2. **What is it?** Choose "Website with a server" if your server can keep a secret. A browser app and a
+   program on a device cannot, so they get none.
+3. **Return address:** the one from step 1.
+4. **Who can sign in?** Everyone with an account, or only people you add. This also applies to you: an
+   operator who isn't added cannot sign in to an application of the second kind.
+5. **What may it ask people for?** Your software always learns a permanent account ID. Choose profile or
+   e-mail address only if it needs them.
+
+If you have not entered your password in the last ten minutes, the console asks for it.
+
+## 3. Copy the values
+
+| Value | Where it goes |
+| --- | --- |
+| Issuer | "issuer", "discovery URL" or "provider URL". Software that wants the whole address needs `<issuer>/.well-known/openid-configuration` |
+| Client ID | "client ID" |
+| Client secret | "client secret", on your server only. It is shown once; if it gets lost, create a new one |
+| Audience | Only for your own API: it must accept access tokens with this audience and no others |
+
+If your software asks for more:
+
+| Setting | Value |
+| --- | --- |
+| Scopes | `openid`, plus `profile` and `email` if you chose them in step 2 |
+| Response type | `code` |
+| PKCE | on, method `S256`. Permesi requires it, also for a website with a secret |
+| Nonce | on; Permesi requires it with `openid` |
+| Client authentication | `client_secret_basic`; `none` without a secret |
+| Name and e-mail address | from the UserInfo endpoint. The ID token does not contain them |
+
+## 4. Sign in once
+
+If only assigned people may sign in, add yourself under **Who can sign in** first. Then open your app and
+sign in. Permesi asks for your consent, and your app shows up under **Connected apps** in your account.
+
+Store the account ID (`sub`) as the identity, never the e-mail address: an address can belong to somebody else later.
+
+## If it doesn't work
+
+| What you see | Usual cause |
+| --- | --- |
+| An error page of Permesi instead of the sign-in | Wrong client ID, a return address that differs in one character, no PKCE, or a disabled client or paused application |
+| Your app reports `access_denied` | The person declined, or is not allowed to sign in to this application |
+| Your app reports `invalid_scope` | It asks for a scope that the client is not allowed to use |
+| Your app reports `invalid_client` | Wrong secret, or the secret is sent in the form instead of `client_secret_basic` |
+| Your app misses the name or address | The scope is missing, or your app reads only the ID token |
+
+The details are in the [OAuth foundation](oauth-foundation.md); managing applications later is described in
+[Applications](applications.md).
