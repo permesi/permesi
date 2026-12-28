@@ -235,9 +235,19 @@ Accounts, organizations and OAuth clients of 0.6 are not taken over. Everyone si
 application gets a new client ID.
 
 1. Stop Permesi and take a [backup](docs/backup-recovery.md). Without it there is no way back to 0.6.
-2. Drop the `permesi` database as the administrator, and run
+2. Replace the Permesi database by an empty one as the administrator, then run
    [`00_init.sql`](#3-database-configuration-postgres-19) again. Genesis keeps its database, and the
    client ID of the web application stays valid.
+
+   ```sql
+   DROP DATABASE permesi WITH (FORCE);
+   CREATE DATABASE permesi OWNER openbao_permesi;
+   ```
+
+   For a [second instance](docs/second-instance.md) named `shop`, use `shop_permesi` and
+   `openbao_shop_permesi`, and run `00_init.sql` with `-v instance=shop`. Create
+   its database yourself as above: `00_init.sql` refuses a named instance whose roles exist without it.
+   The owners keep their passwords, and `00_init.sql` signs in with them.
 3. Apply the [OpenTofu module](openbao/contrib/opentofu/README.md) of 0.7.0.
 4. Remove `PERMESI_OAUTH_AUDIENCE` / `--oauth-audience` and `PERMESI_TENANT_SLUG_ATTEMPTS` from the
    configuration. The server refuses to start with the first one: every application has its own audience now.

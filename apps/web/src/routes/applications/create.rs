@@ -8,6 +8,7 @@
 
 use super::list::PRIMARY_LINK;
 use crate::{
+    app_lib::AppError,
     components::{BrandMark, Breadcrumb, BreadcrumbItem, Button, CopyValue},
     features::{
         applications::{
@@ -99,6 +100,8 @@ fn CreateForm(created: RwSignal<Option<CreatedApplication>>) -> impl IntoView {
     let program = RwSignal::new(Program::Server);
     let redirect = RwSignal::new(String::new());
     let access = RwSignal::new(None::<Access>);
+    let profile = RwSignal::new(false);
+    let email = RwSignal::new(false);
     let error = RwSignal::new(String::new());
     let notice = RwSignal::new(String::new());
     let reauth = RwSignal::new(false);
@@ -111,6 +114,10 @@ fn CreateForm(created: RwSignal<Option<CreatedApplication>>) -> impl IntoView {
                 }
                 Err(err) if needs_reauthentication(&err) => {
                     reauth.try_set(true);
+                }
+                // It may exist by now, and trying again would only report that the name is taken.
+                Err(AppError::Timeout(_) | AppError::Network(_)) => {
+                    error.try_set("No answer arrived. Look at the list of applications before you try again: it may have been created. If its client needs a secret, create a new one there.".to_owned());
                 }
                 Err(err) => {
                     error.try_set(error_message(&err));
@@ -136,7 +143,15 @@ fn CreateForm(created: RwSignal<Option<CreatedApplication>>) -> impl IntoView {
             client: FirstClientRequest {
                 client_type: program.get_untracked().client_type(),
                 redirect_uris: vec![redirect.get_untracked().trim().to_owned()],
-                scopes: ["openid", "profile", "email"].map(str::to_owned).to_vec(),
+                scopes: [
+                    ("openid", true),
+                    ("profile", profile.get_untracked()),
+                    ("email", email.get_untracked()),
+                ]
+                .into_iter()
+                .filter(|(_, chosen)| *chosen)
+                .map(|(scope, _)| scope.to_owned())
+                .collect(),
             },
         });
     };
@@ -176,6 +191,19 @@ fn CreateForm(created: RwSignal<Option<CreatedApplication>>) -> impl IntoView {
                             <input type="radio" name="access" required class="mt-1" value=match option { Access::Everyone => "everyone", Access::Assigned => "assigned" }
                                 prop:checked=move || access.get() == Some(option) on:change=move |_| access.set(Some(option)) />
                             <span class="min-w-0"><span class="block text-sm font-medium">{option.label()}</span><span class="block text-sm text-gray-500 dark:text-gray-400">{option.description()}</span></span>
+                        </label>
+                    }).collect_view()}
+                </fieldset>
+                <fieldset disabled=move || busy.get() class="space-y-3">
+                    <legend class=LABEL>"What may it ask people for?"</legend>
+                    <p class="text-sm text-gray-500 dark:text-gray-400">"It always learns which account signed in. Everything else is optional, and people see it before they agree. You can change this later."</p>
+                    {[
+                        ("profile", "Profile", "Name, public profile, picture and website.", profile),
+                        ("email", "E-mail address", "The address and whether it is confirmed.", email),
+                    ].into_iter().map(|(scope, label, description, chosen)| view! {
+                        <label class=CHOICE>
+                            <input type="checkbox" name="scope" value=scope class="mt-1" prop:checked=move || chosen.get() on:change=move |ev| chosen.set(event_target_checked(&ev)) />
+                            <span class="min-w-0"><span class="block text-sm font-medium">{label}</span><span class="block text-sm text-gray-500 dark:text-gray-400">{description}</span></span>
                         </label>
                     }).collect_view()}
                 </fieldset>

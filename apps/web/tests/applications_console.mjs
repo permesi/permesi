@@ -80,6 +80,7 @@ try {
  await clickLink('/console/applications');await clickLink('/console/applications/new');await wait("document.querySelector('#create-application')");
  await input('application-name','Browser shop');await input('application-redirect','https://shop.example/callback#fragment');
  await evaluate("document.querySelector('input[name=access][value=assigned]').click()");
+ await evaluate("document.querySelector('input[name=scope][value=email]').click()");
  await clickButton('Create application');await wait("document.querySelector('#create-application-error').innerText.length>0");
  assert(!await evaluate("document.querySelector('#one-time-client-secret')"),'A refused return address creates nothing');
  await input('application-redirect','https://shop.example/callback');await clickButton('Create application');
@@ -98,8 +99,10 @@ try {
  await wait("document.querySelector('ul[aria-label=People]')?.innerText.includes('Allowed')");
  // Redirects and scopes of the first client come from the form.
  await clickLink(created+'/clients');await wait(text('Browser shop'));
- await evaluate(`[...document.querySelectorAll('a')].find(e=>new URL(e.href).pathname.startsWith(${JSON.stringify(created+'/clients/')})).click()`);
- await wait(`${text('https://shop.example/callback')}&&['openid','profile','email'].every(name=>[...document.querySelectorAll('input[type=checkbox]')].find(e=>e.closest('label')?.textContent.startsWith(name))?.checked)`);
+ const newClient=`[...document.querySelectorAll('a')].find(e=>new URL(e.href).pathname.startsWith(${JSON.stringify(created+'/clients/')}))`;
+ await wait(newClient);await evaluate(`(${newClient}).click()`);
+ const checked=name=>`[...document.querySelectorAll('input[type=checkbox]')].find(e=>e.closest('label')?.textContent.startsWith('${name}'))?.checked`;
+ await wait(`${text('https://shop.example/callback')}&&${checked('openid')}===true&&${checked('email')}===true&&${checked('profile')}===false`);
  // Sign-in activity of one application, then of everybody.
  const rows="document.querySelectorAll('ul[aria-label=\"Activity\"] > li').length";
  const unfinished='Sign-in with a password started but not completed';

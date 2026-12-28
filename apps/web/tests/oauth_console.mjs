@@ -25,7 +25,7 @@ let clients=[];
 const personId='33333333-3333-4333-8333-333333333333';
 // Applications the fixture API holds; `application` is the one the console works on.
 let application=null, manyApplications=false, people=[], denyNextDelete=false;
-let requireRecentApplicationAuthentication=false, refuseCreation=false;
+let requireRecentApplicationAuthentication=false, refuseCreation=false, loseCreation=false;
 const newApplication=(name,access)=>({id:app,name,access,audience:`https://issuer.example.test/apps/${app}`,created_at:time,updated_at:time,disabled_at:null});
 const grantId='44444444-4444-4444-8444-444444444444';
 const profileId='a4ce5e44-b738-48dd-8c2e-0eb930aa0c8b';
@@ -277,6 +277,7 @@ const server=http.createServer(async(req,res)=>{
    assert.deepEqual(Object.keys(input).sort(),['access','client','name']);
    assert.deepEqual(Object.keys(input.client).sort(),['client_type','redirect_uris','scopes']);
    if(requireRecentApplicationAuthentication)return send(401,stale);
+   if(loseCreation)return req.socket.destroy();
    if(refuseCreation)return send(400,'Redirect URI contains invalid characters or is too long.');
    application=newApplication(input.name,input.access);
    const client={id:'internal-row-id',application_id:app,client_id:clientId,name:input.name,client_type:input.client.client_type,created_at:time,updated_at:time,disabled_at:null};
@@ -671,6 +672,7 @@ try {
  const pick=(name,value)=>evaluate(`document.querySelector('input[name=${name}][value=${value}]').click()`);
  const creations=()=>requests.filter(value=>value.path==='/v1/applications'&&value.method==='POST');
  assert.equal(await evaluate("document.querySelectorAll('input[name=access]:checked').length"),0,'Who can sign in has no preselected answer');
+ assert.equal(await evaluate("document.querySelectorAll('input[name=scope]:checked').length"),0,'Profile and address are asked for only when chosen');
  await fill('application-name','Crono');await fill('application-redirect','https://crono.example/callback');
  await wait("document.querySelector('#sign-in-preview').innerText.includes('Crono') && document.querySelector('#sign-in-preview').innerText.includes('Secured by Permesi')");
  await click('Create application');await delay(150);
@@ -679,13 +681,14 @@ try {
  await screenshots('application-create');
  // A refusal and an old sign-in both keep what was typed.
  refuseCreation=true;await click('Create application');await wait("document.querySelector('#create-application-error').innerText.includes('Redirect URI')");refuseCreation=false;
+ loseCreation=true;await click('Create application');await wait("document.querySelector('#create-application-error').innerText.includes('Look at the list of applications')");loseCreation=false;
  requireRecentApplicationAuthentication=true;await click('Create application');await wait("document.querySelector('#create-application-reauth').open");
  await evaluate("[...document.querySelectorAll('#create-application-reauth button')].find(e=>e.textContent==='Cancel').click()");
  await wait("!document.querySelector('#create-application-reauth').open");requireRecentApplicationAuthentication=false;
  assert.deepEqual(await evaluate("[document.querySelector('#application-name').value,document.querySelector('#application-redirect').value,document.querySelector('input[name=access]:checked').value]"),['Crono','https://crono.example/callback','assigned']);
  assert.equal(application,null);
  await click('Create application');await wait("document.querySelector('#one-time-client-secret')");
- assert.deepEqual(creations().at(-1).input,{name:'Crono',access:'assigned',client:{client_type:'confidential',redirect_uris:['https://crono.example/callback'],scopes:['openid','profile','email']}});
+ assert.deepEqual(creations().at(-1).input,{name:'Crono',access:'assigned',client:{client_type:'confidential',redirect_uris:['https://crono.example/callback'],scopes:['openid']}});
  assert.deepEqual(await evaluate("['created-issuer','created-client-id','created-audience'].map(id=>document.getElementById(id).textContent)"),['https://issuer.example.test',clientId,`https://issuer.example.test/apps/${app}`]);
  const createdSecret=await evaluate("document.querySelector('#one-time-client-secret').textContent");
  assert(!await evaluate(`location.href.includes(${JSON.stringify(createdSecret)}) || Object.values(localStorage).concat(Object.values(sessionStorage)).some(value=>value.includes(${JSON.stringify(createdSecret)}))`),'Secret must never reach browser storage or URL');

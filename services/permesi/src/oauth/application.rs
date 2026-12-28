@@ -324,6 +324,15 @@ pub(crate) async fn update(
     let name = change.name.as_deref().map(validate_name).transpose()?;
     let mut tx = policy.begin(pool).await?;
     let before = hold(&mut tx, context).await?;
+    if name.as_ref().is_none_or(|name| *name == before.name)
+        && change.access.is_none_or(|access| access == before.access)
+        && change
+            .disabled
+            .is_none_or(|disabled| disabled == before.disabled_at.is_some())
+    {
+        finish(tx, context).await?;
+        return Ok(before);
+    }
     let after: Application = sqlx::query_as(
         "UPDATE applications SET name = COALESCE($2, name), access = COALESCE($3, access),
              disabled_at = CASE WHEN $4 = TRUE THEN COALESCE(disabled_at, clock_timestamp())
@@ -583,7 +592,7 @@ async fn end_lost_access(
             .execute(&mut **tx)
             .await?;
     }
-    let users: Vec<Uuid> = sqlx::query_scalar(
+    let mut users: Vec<Uuid> = sqlx::query_scalar(
         "WITH lost AS MATERIALIZED (SELECT id FROM oauth_grants
              WHERE application_id = $1 AND revoked_at IS NULL
                  AND ($2::uuid IS NULL OR user_id = $2)
@@ -595,6 +604,9 @@ async fn end_lost_access(
     .bind(person)
     .fetch_all(&mut **tx)
     .await?;
+    // Somebody who uses two clients of the application has two grants, but lost one access.
+    users.sort_unstable();
+    users.dedup();
     if !users.is_empty() {
         activity::client_access_revoked(tx, &users, application).await;
     }

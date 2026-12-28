@@ -138,7 +138,7 @@ pub(crate) fn PeoplePage() -> impl IntoView {
         }
         Some((Change::Add(..), Err(AppError::Http { status: 404, .. }))) => {
             error
-                .set("No account has this e-mail address. The person has to sign up first.".into());
+                .set("No account has this e-mail address. The person has to sign up first. If they did, reload this page: the application may have been deleted.".into());
         }
         Some((_, Err(err))) => error.set(error_message(&err)),
         None => {}

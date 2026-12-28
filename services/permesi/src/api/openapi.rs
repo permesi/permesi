@@ -276,6 +276,11 @@ const SESSION_FREE: [&str; 14] = [
 /// handlers' checks and authorizes nothing.
 fn document_session_cookie(openapi: &mut utoipa::openapi::OpenApi) {
     let components = openapi.components.get_or_insert_with(Default::default);
+    // Used by a query parameter only, and those do not register their type.
+    components.schemas.insert(
+        <activity::ActivityOutcome as utoipa::ToSchema>::name().into_owned(),
+        <activity::ActivityOutcome as utoipa::PartialSchema>::schema(),
+    );
     components.add_security_scheme(
         BROWSER_SCHEME,
         SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
@@ -452,6 +457,7 @@ mod tests {
         body::Body,
         http::{Request, StatusCode},
     };
+    use serde_json::Value;
     use tower::ServiceExt;
 
     /// The documented requirement matches the served router: without a cookie, operations
@@ -790,6 +796,29 @@ mod tests {
                     ))
                 );
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn openapi_references_point_to_something() -> Result<()> {
+        fn walk<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
+            if let Some(reference) = value.get("$ref").and_then(Value::as_str) {
+                found.push(reference);
+            }
+            match value {
+                Value::Object(map) => map.values().for_each(|value| walk(value, found)),
+                Value::Array(items) => items.iter().for_each(|value| walk(value, found)),
+                _ => {}
+            }
+        }
+        let document = serde_json::to_value(openapi())?;
+        let mut references = Vec::new();
+        walk(&document, &mut references);
+        assert_ne!(references.len(), 0);
+        for reference in references {
+            let target = reference.trim_start_matches('#');
+            assert!(document.pointer(target).is_some(), "{reference}");
         }
         Ok(())
     }

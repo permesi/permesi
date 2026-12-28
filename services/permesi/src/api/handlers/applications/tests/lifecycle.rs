@@ -430,3 +430,45 @@ async fn application_changes_are_audited() -> Result<()> {
     assert_eq!(rows, expected.map(|action| (action.to_owned(), true)));
     Ok(())
 }
+
+/// Asking again for what an application already is leaves its row alone.
+#[tokio::test]
+async fn application_update_to_the_present_state_changes_nothing() -> Result<()> {
+    let f = Fixture::new().await?.context("requires PostgreSQL")?;
+    let (_, before) = f.call("GET", "", &f.token, None).await?;
+    let same = json!({"name":before.get("name"),"access":before.get("access"),"disabled":false});
+    let (status, after) = f.call("PATCH", "", &f.token, Some(same)).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(after, before);
+    Ok(())
+}
+
+/// One account that uses two clients of an application lost one access, not two.
+#[tokio::test]
+async fn application_pause_records_each_account_once() -> Result<()> {
+    let f = Fixture::new().await?.context("requires PostgreSQL")?;
+    for name in ["website", "phone"] {
+        let client = f.client(name).await?;
+        sqlx::query(
+            "INSERT INTO oauth_grants (user_id,client_id,application_id,audience)
+             SELECT (SELECT id FROM users ORDER BY id LIMIT 1),$1,id,audience
+             FROM applications WHERE id=$2",
+        )
+        .bind(id(&client, "id")?)
+        .bind(f.application)
+        .execute(&f.db.pool)
+        .await?;
+    }
+    let (status, _) = f
+        .call("PATCH", "", &f.token, Some(json!({"disabled":true})))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (live, recorded): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM oauth_grants WHERE revoked_at IS NULL),
+                (SELECT COUNT(*) FROM sign_in_activity WHERE kind='app_access_revoked')",
+    )
+    .fetch_one(&f.db.pool)
+    .await?;
+    assert_eq!((live, recorded), (0, 1));
+    Ok(())
+}

@@ -341,3 +341,53 @@ async fn bootstrap_refuses_unsafe_and_taken_names_before_it_creates_anything() -
     ensure!(before == after, "a refused bootstrap created something");
     Ok(())
 }
+
+/// The way from 0.6 to 0.7.0 in SETUP.md: the Permesi database is replaced by an empty one that
+/// its owner gets at once, for the first instance and for a named one. Genesis keeps its data.
+#[tokio::test]
+async fn an_emptied_permesi_database_is_set_up_again() -> Result<()> {
+    let (postgres, mut admin) = cluster().await?;
+    postgres.bootstrap_instance("shop").await?;
+    for prefix in ["", "shop_"] {
+        let mut permesi =
+            PgConnection::connect(&postgres.admin_dsn_for_db(&format!("{prefix}permesi"))).await?;
+        let mut genesis =
+            PgConnection::connect(&postgres.admin_dsn_for_db(&format!("{prefix}genesis"))).await?;
+        sqlx::query("DROP TABLE application_users")
+            .execute(&mut permesi)
+            .await?;
+        sqlx::query("INSERT INTO clients (name, is_reserved) VALUES ('Permesi web', false)")
+            .execute(&mut genesis)
+            .await?;
+        let bootstrap = async || {
+            if prefix.is_empty() {
+                postgres.bootstrap().await
+            } else {
+                postgres.bootstrap_instance("shop").await
+            }
+        };
+        ensure!(bootstrap().await.is_err(), "0.6 cannot be taken over");
+        for statement in [
+            format!("DROP DATABASE {prefix}permesi WITH (FORCE)"),
+            format!("CREATE DATABASE {prefix}permesi OWNER openbao_{prefix}permesi"),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&mut admin)
+                .await?;
+        }
+        bootstrap().await?;
+        let mut permesi =
+            PgConnection::connect(&postgres.admin_dsn_for_db(&format!("{prefix}permesi"))).await?;
+        let users: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM users WHERE to_regclass('application_users') IS NOT NULL",
+        )
+        .fetch_one(&mut permesi)
+        .await?;
+        let web: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM clients WHERE name = 'Permesi web'")
+                .fetch_one(&mut genesis)
+                .await?;
+        ensure!((users, web) == (0, 1), "{prefix}: {users} {web}");
+    }
+    Ok(())
+}

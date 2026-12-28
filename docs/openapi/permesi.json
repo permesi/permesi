@@ -9887,6 +9887,15 @@
           }
         }
       },
+      "ActivityOutcome": {
+        "type": "string",
+        "enum": [
+          "success",
+          "failed",
+          "incomplete",
+          "second_factor_required"
+        ]
+      },
       "ActivityPage": {
         "type": "object",
         "description": "One page, newest first. No `next_cursor` means there are no older records.",
