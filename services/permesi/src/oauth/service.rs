@@ -72,7 +72,7 @@ impl ApplicationContext {
         }
         let recent: Option<bool> = sqlx::query_scalar(
             "SELECT expires_at>clock_timestamp()
-                 AND auth_time>=clock_timestamp()-$2*INTERVAL '1 second'
+                 AND COALESCE(local_auth_at>=clock_timestamp()-$2*INTERVAL '1 second',false)
              FROM user_sessions WHERE id=$1",
         )
         .bind(session)

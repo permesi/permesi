@@ -27,9 +27,9 @@ use service_utils::api_error::ApiError;
 use sqlx::PgPool;
 
 use crate::{
-    api::handlers::{
-        auth::principal::{Permission, require_auth},
-        me::recent_auth_ok,
+    api::handlers::auth::{
+        authority_guard::FACTOR_RECENT_AUTH_SECONDS,
+        principal::{Permission, require_auth},
     },
     oauth::{
         application::{self, Actor},
@@ -87,7 +87,7 @@ async fn require_operator(pool: &PgPool, headers: &HeaderMap) -> Result<(Actor, 
         user: principal.user_id,
         recent_session: Some(principal.session_id),
     };
-    Ok((actor, recent_auth_ok(&principal)))
+    Ok((actor, principal.recent_auth_ok(FACTOR_RECENT_AUTH_SECONDS)))
 }
 
 /// An operator who also signed in recently. The returned actor makes the write check the session

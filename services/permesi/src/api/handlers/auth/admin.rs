@@ -33,7 +33,7 @@ use super::{
         BootstrapOutcome, bootstrap_operator, operator_enabled, platform_operator_count,
     },
     authority_guard::{AuthorityGuard, Policy},
-    principal::{Principal, require_auth},
+    principal::require_auth,
     session::extract_session_token,
     session_kind::SessionKind,
     types::{
@@ -356,7 +356,7 @@ pub async fn admin_bootstrap(
         return StatusCode::NOT_FOUND.into_response();
     }
 
-    if !recent_auth_ok(&principal, admin_state.config().recent_auth_seconds()) {
+    if !principal.recent_auth_ok(admin_state.config().recent_auth_seconds()) {
         return (
             StatusCode::UNAUTHORIZED,
             "Recent authentication required".to_string(),
@@ -651,25 +651,6 @@ async fn validate_openbao_token(
             (StatusCode::FORBIDDEN, "OpenBao policy missing".to_string()).into_response(),
         ))
     }
-}
-
-fn recent_auth_ok(principal: &Principal, max_age_seconds: i64) -> bool {
-    let now = unix_now();
-    let auth_time = principal
-        .session_auth_time_unix
-        .unwrap_or(principal.session_issued_at_unix);
-    now.saturating_sub(auth_time) <= max_age_seconds
-}
-
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| {
-            #[allow(clippy::cast_possible_wrap)]
-            {
-                duration.as_secs() as i64
-            }
-        })
 }
 
 #[cfg(test)]

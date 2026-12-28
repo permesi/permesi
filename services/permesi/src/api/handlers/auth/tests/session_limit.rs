@@ -6,7 +6,7 @@ use crate::api::handlers::auth::{
     AuthConfig, Client,
     activity::{Attempt, Method},
     hash_session_token,
-    storage::insert_login_session_on,
+    storage::{FirstFactor, insert_login_session_on},
 };
 use anyhow::{Context, Result};
 use sqlx::PgPool;
@@ -20,7 +20,8 @@ async fn sign_in(pool: &PgPool, user: Uuid) -> Result<String> {
     let client = Client::at("203.0.113.9");
     let mut tx = pool.begin().await?;
     let attempt = Attempt::new(Method::Password, &client);
-    let token = insert_login_session_on(&mut tx, user, &config, attempt).await?;
+    let token =
+        insert_login_session_on(&mut tx, user, &config, attempt, FirstFactor::Local).await?;
     tx.commit().await?;
     Ok(token)
 }
@@ -37,7 +38,7 @@ async fn alive(pool: &PgPool, token: &str) -> Result<bool> {
 /// Pretends the session started a day ago and was last used `minutes` ago.
 async fn used(pool: &PgPool, token: &str, minutes: i32) -> Result<()> {
     sqlx::query(
-        "UPDATE user_sessions SET created_at=NOW()-INTERVAL '1 day',auth_time=NOW()-INTERVAL '1 day',
+        "UPDATE user_sessions SET created_at=NOW()-INTERVAL '1 day',auth_time=NOW()-INTERVAL '1 day', local_auth_at=NOW()-INTERVAL '1 day',
              last_seen_at=NOW()-$2*INTERVAL '1 minute' WHERE session_hash=$1",
     )
     .bind(hash_session_token(token))

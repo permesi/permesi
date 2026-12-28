@@ -9,7 +9,12 @@
 //! lock both identities in UUID order before the exact actor session. Callers
 //! separately recheck their operation-specific privileged authority.
 
-use super::{session::extract_session_token, session_kind::SessionKind, utils::hash_session_token};
+use super::{
+    session::extract_session_token,
+    session_kind::SessionKind,
+    storage::{FirstFactor, LocalAuth, insert_login_session_on, insert_session_on},
+    utils::hash_session_token,
+};
 use axum::http::{HeaderMap, StatusCode};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -178,7 +183,8 @@ impl AuthorityGuard {
     }
 
     /// Authorizes recent full-session authentication from the exact locked database row.
-    /// Rechecks expiry and auth time after lock waits; principal snapshots confer no authority.
+    /// Only a password or passkey of the account counts, not an outside provider. Rechecks expiry
+    /// and time after lock waits; principal snapshots confer no authority.
     pub(crate) async fn require_recent_auth(
         &mut self,
         max_age_seconds: i64,
@@ -187,7 +193,8 @@ impl AuthorityGuard {
             return Err(StatusCode::UNAUTHORIZED);
         }
         let recent: Option<bool> = sqlx::query_scalar(
-            "SELECT expires_at>clock_timestamp() AND auth_time>=clock_timestamp()-$3::bigint*INTERVAL '1 second'
+            "SELECT expires_at>clock_timestamp()
+                 AND COALESCE(local_auth_at>=clock_timestamp()-$3::bigint*INTERVAL '1 second',false)
              FROM user_sessions WHERE user_id=$1 AND session_hash=$2",
         )
         .bind(self.user)
@@ -229,6 +236,38 @@ impl AuthorityGuard {
         Ok(terminal)
     }
 
+    /// How the locked limited session began. A full session has no first factor left to complete.
+    pub(super) async fn first_factor(&mut self) -> Result<FirstFactor, sqlx::Error> {
+        let query = match self.kind {
+            SessionKind::Full => return Err(sqlx::Error::RowNotFound),
+            SessionKind::MfaBootstrap => {
+                "SELECT local_auth FROM user_mfa_bootstrap_sessions WHERE user_id=$1 AND session_hash=$2"
+            }
+            SessionKind::MfaChallenge => {
+                "SELECT local_auth FROM user_mfa_challenge_sessions WHERE user_id=$1 AND session_hash=$2"
+            }
+        };
+        sqlx::query_scalar(query)
+            .bind(self.user)
+            .bind(&self.hash)
+            .fetch_one(&mut *self.transaction)
+            .await
+            .map(FirstFactor::from_local)
+    }
+
+    /// Replaces the locked full session. The new one is no more recently confirmed than the old.
+    async fn renew_full(&mut self, ttl_seconds: i64) -> anyhow::Result<String> {
+        let kept = sqlx::query_scalar(
+            "SELECT local_auth_at FROM user_sessions WHERE user_id=$1 AND session_hash=$2",
+        )
+        .bind(self.user)
+        .bind(&self.hash)
+        .fetch_one(&mut *self.transaction)
+        .await?;
+        let user = self.user;
+        insert_session_on(self.connection(), user, ttl_seconds, LocalAuth::Kept(kept)).await
+    }
+
     /// Consumes the exact verified original session; failure rolls back replacement authority.
     pub(crate) async fn consume_original(&mut self) -> Result<(), sqlx::Error> {
         let query = match self.kind {
@@ -267,10 +306,13 @@ impl AuthorityGuard {
         let ttl = auth.config().session_ttl_seconds();
         let user = self.user;
         let token = if matches!(self.kind, SessionKind::Full) {
-            super::storage::insert_session_on(self.connection(), user, ttl).await
+            self.renew_full(ttl).await
         } else {
-            super::storage::insert_login_session_on(self.connection(), user, auth.config(), attempt)
+            let first = self
+                .first_factor()
                 .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            insert_login_session_on(self.connection(), user, auth.config(), attempt, first).await
         }
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         self.consume_original()

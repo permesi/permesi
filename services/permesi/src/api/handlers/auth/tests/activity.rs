@@ -9,7 +9,8 @@ use crate::api::handlers::auth::{
     },
     hash_session_token,
     storage::{
-        delete_full_session, insert_login_session_on, rotate_password_and_clear_sessions_on,
+        FirstFactor, delete_full_session, insert_login_session_on,
+        rotate_password_and_clear_sessions_on,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -171,7 +172,8 @@ async fn login_without_a_stored_record_is_not_issued() -> Result<()> {
             &mut tx,
             user,
             &super::five_minutes(),
-            attempt(&Client::default())
+            attempt(&Client::default()),
+            FirstFactor::Local
         )
         .await
         .is_err()

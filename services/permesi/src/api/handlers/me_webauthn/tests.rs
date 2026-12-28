@@ -177,7 +177,7 @@ async fn register_options_returns_public_key() -> anyhow::Result<()> {
 
     let (user_id, _email) = insert_user(&db.pool).await?;
     let session_token = insert_session(&db.pool, user_id).await?;
-    sqlx::query("UPDATE user_sessions SET created_at=statement_timestamp()-INTERVAL '11 minutes', auth_time=statement_timestamp()-INTERVAL '11 minutes' WHERE user_id=$1")
+    sqlx::query("UPDATE user_sessions SET created_at=statement_timestamp()-INTERVAL '11 minutes', auth_time=statement_timestamp()-INTERVAL '11 minutes', local_auth_at=statement_timestamp()-INTERVAL '11 minutes' WHERE user_id=$1")
         .bind(user_id)
         .execute(&db.pool)
         .await?;
@@ -244,7 +244,7 @@ async fn register_options_returns_public_key() -> anyhow::Result<()> {
             .await?,
         0
     );
-    sqlx::query("UPDATE user_sessions SET auth_time=clock_timestamp() WHERE user_id=$1")
+    sqlx::query("UPDATE user_sessions SET auth_time=clock_timestamp(), local_auth_at=clock_timestamp() WHERE user_id=$1")
         .bind(user_id)
         .execute(&db.pool)
         .await?;

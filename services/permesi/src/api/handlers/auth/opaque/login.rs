@@ -16,7 +16,7 @@ use crate::api::handlers::{
         session::session_cookie_with_ttl,
         state::{AuthState, OpaqueSuite},
         storage::{
-            insert_login_session_on, insert_mfa_bootstrap_session_on,
+            FirstFactor, insert_login_session_on, insert_mfa_bootstrap_session_on,
             insert_mfa_challenge_session_on, lookup_login_record,
         },
         types::{OpaqueLoginFinishRequest, OpaqueLoginStartRequest, OpaqueLoginStartResponse},
@@ -367,6 +367,7 @@ pub async fn opaque_login_finish(
                         &mut tx,
                         user_id,
                         auth_state.mfa().bootstrap_session_ttl_seconds(),
+                        FirstFactor::Local,
                     )
                     .await
                     {
@@ -384,6 +385,7 @@ pub async fn opaque_login_finish(
                         user_id,
                         auth_state.mfa().challenge_session_ttl_seconds(),
                         auth_state.config().mfa_challenge_max_attempts(),
+                        FirstFactor::Local,
                     )
                     .await
                     {
@@ -396,8 +398,14 @@ pub async fn opaque_login_finish(
                     }
                 }
                 MfaState::Disabled => {
-                    match insert_login_session_on(&mut tx, user_id, auth_state.config(), attempt)
-                        .await
+                    match insert_login_session_on(
+                        &mut tx,
+                        user_id,
+                        auth_state.config(),
+                        attempt,
+                        FirstFactor::Local,
+                    )
+                    .await
                     {
                         Ok(token) => (token, auth_state.config().session_ttl_seconds()),
                         Err(err) => {

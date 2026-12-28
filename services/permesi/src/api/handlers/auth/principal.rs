@@ -14,6 +14,7 @@
 //!   Client input is never trusted for authorization.
 
 use axum::http::{HeaderMap, StatusCode};
+use jiff::Timestamp;
 use sqlx::{PgPool, Row};
 use tracing::error;
 use uuid::Uuid;
@@ -35,8 +36,21 @@ pub struct Principal {
     pub email: String,
     /// Permesi-internal capabilities from trusted server roles; never OAuth delegated scopes.
     pub scopes: Vec<String>,
-    pub session_issued_at_unix: i64,
-    pub session_auth_time_unix: Option<i64>,
+    /// When this session last proved a password or passkey of the account, or `None` if it never
+    /// did, as after signing in with an outside provider and for limited sessions.
+    pub session_local_auth_unix: Option<i64>,
+}
+
+impl Principal {
+    /// Authorizes the first step of a sensitive change: the session proved a password or passkey
+    /// of this account within `max_age_seconds`. Without such a proof it is never recent.
+    /// The write checks the locked session again.
+    #[must_use]
+    pub(crate) fn recent_auth_ok(&self, max_age_seconds: i64) -> bool {
+        self.session_local_auth_unix.is_some_and(|proved| {
+            Timestamp::now().as_second().saturating_sub(proved) <= max_age_seconds
+        })
+    }
 }
 
 /// Logical permissions available in the platform.
@@ -178,8 +192,7 @@ pub async fn require_auth(headers: &HeaderMap, pool: &PgPool) -> Result<Principa
                 scopes,
                 user_id: record.user_id,
                 email: record.email,
-                session_issued_at_unix: record.created_at_unix,
-                session_auth_time_unix: record.auth_time_unix,
+                session_local_auth_unix: record.local_auth_unix,
             })
         }
         Ok(None) => Err(StatusCode::UNAUTHORIZED),
@@ -203,8 +216,7 @@ pub async fn require_any_auth(headers: &HeaderMap, pool: &PgPool) -> Result<Prin
                 scopes,
                 user_id: record.user_id,
                 email: record.email,
-                session_issued_at_unix: record.created_at_unix,
-                session_auth_time_unix: record.auth_time_unix,
+                session_local_auth_unix: record.local_auth_unix,
             })
         }
         Ok(None) => Err(StatusCode::UNAUTHORIZED),
@@ -233,8 +245,7 @@ pub async fn require_mfa_challenge(
                 scopes,
                 user_id: record.user_id,
                 email: record.email,
-                session_issued_at_unix: record.created_at_unix,
-                session_auth_time_unix: record.auth_time_unix,
+                session_local_auth_unix: record.local_auth_unix,
             })
         }
         Ok(None) => Err(StatusCode::UNAUTHORIZED),
@@ -256,8 +267,7 @@ mod tests {
             user_id: Uuid::new_v4(),
             email: "member@example.com".to_string(),
             scopes: scopes.iter().map(|scope| (*scope).to_string()).collect(),
-            session_issued_at_unix: 0,
-            session_auth_time_unix: None,
+            session_local_auth_unix: None,
         }
     }
 

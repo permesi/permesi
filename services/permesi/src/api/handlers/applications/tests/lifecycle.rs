@@ -116,7 +116,7 @@ async fn sensitive_application_changes_need_a_recent_sign_in() -> Result<()> {
     )
     .await?;
     assert_eq!(paused.0, StatusCode::OK);
-    sqlx::query("UPDATE user_sessions SET auth_time=now()-interval '11 minutes',created_at=now()-interval '11 minutes'")
+    sqlx::query("UPDATE user_sessions SET auth_time=now()-interval '11 minutes', local_auth_at=now()-interval '11 minutes',created_at=now()-interval '11 minutes'")
         .execute(&f.db.pool)
         .await?;
     let before = authority::configuration(&f.db.pool).await?;

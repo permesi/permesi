@@ -52,7 +52,7 @@ async fn oauth_redirects_and_secrets_need_a_recent_sign_in() -> Result<()> {
     let foreign = insert_session(&f.db.pool, stranger).await?;
     let age = |seconds: i64| {
         sqlx::query(
-            "UPDATE user_sessions SET auth_time=statement_timestamp()-$1*INTERVAL '1 second',
+            "UPDATE user_sessions SET auth_time=statement_timestamp()-$1*INTERVAL '1 second', local_auth_at=statement_timestamp()-$1*INTERVAL '1 second',
                 created_at=statement_timestamp()-$1*INTERVAL '1 second'",
         )
         .bind(seconds)
@@ -116,7 +116,7 @@ async fn oauth_redirects_and_secrets_need_a_recent_sign_in() -> Result<()> {
 /// A session that ends or grows too old while the write waits must not finish the change.
 #[tokio::test]
 async fn oauth_sensitive_writes_recheck_the_session_after_their_locks() -> Result<()> {
-    const OLD: &str = "UPDATE user_sessions SET created_at=now()-interval '11 minutes',auth_time=now()-interval '11 minutes'";
+    const OLD: &str = "UPDATE user_sessions SET created_at=now()-interval '11 minutes',auth_time=now()-interval '11 minutes', local_auth_at=now()-interval '11 minutes'";
     const ENDED: &str = "DELETE FROM user_sessions";
     for change in [OLD, ENDED] {
         let f = Fixture::new().await?.context("PostgreSQL is required")?;
@@ -167,7 +167,7 @@ async fn oauth_client_creation_rechecks_the_session_before_commit() -> Result<()
     f.client("registers-the-scopes").await?;
     let session: Uuid = sqlx::query_scalar(
         "UPDATE user_sessions SET created_at=statement_timestamp()-interval '598 seconds',
-             auth_time=statement_timestamp()-interval '598 seconds' WHERE user_id=$1 RETURNING id",
+             auth_time=statement_timestamp()-interval '598 seconds', local_auth_at=statement_timestamp()-interval '598 seconds' WHERE user_id=$1 RETURNING id",
     )
     .bind(f.owner)
     .fetch_one(&f.db.pool)

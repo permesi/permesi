@@ -450,7 +450,7 @@ async fn mfa_totp_enroll_start_rejects_stale_full_session() -> Result<()> {
     let token = insert_session(&ctx.pool, user).await?;
     let session_hash = hash_session_token(&token);
     sqlx::query(
-        "UPDATE user_sessions SET created_at=statement_timestamp()-INTERVAL '11 minutes', auth_time=statement_timestamp()-INTERVAL '11 minutes' WHERE session_hash=$1",
+        "UPDATE user_sessions SET created_at=statement_timestamp()-INTERVAL '11 minutes', auth_time=statement_timestamp()-INTERVAL '11 minutes', local_auth_at=statement_timestamp()-INTERVAL '11 minutes' WHERE session_hash=$1",
     )
     .bind(&session_hash)
     .execute(&ctx.pool)
@@ -473,7 +473,7 @@ async fn mfa_totp_enroll_start_rejects_stale_full_session() -> Result<()> {
             .await?,
         0
     );
-    sqlx::query("UPDATE user_sessions SET auth_time=clock_timestamp() WHERE session_hash=$1")
+    sqlx::query("UPDATE user_sessions SET auth_time=clock_timestamp(), local_auth_at=clock_timestamp() WHERE session_hash=$1")
         .bind(&session_hash)
         .execute(&ctx.pool)
         .await?;
@@ -1292,6 +1292,9 @@ async fn mfa_recovery_revokes_all_previous_sessions_and_consumes_its_code() -> R
     let _bootstrap =
         crate::api::handlers::auth::storage::insert_mfa_bootstrap_session(&ctx.pool, user, 300)
             .await?;
+    sqlx::query("UPDATE user_mfa_challenge_sessions SET local_auth=false")
+        .execute(&ctx.pool)
+        .await?;
     let app = app_router(auth, ctx.pool.clone(), ctx.totp_service.clone());
     let code = batch.codes.first().context("recovery code")?;
     let request = || {
@@ -1331,6 +1334,10 @@ async fn mfa_recovery_revokes_all_previous_sessions_and_consumes_its_code() -> R
     );
     let row: (i64,i64,i64,i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM user_sessions WHERE user_id=$1),(SELECT COUNT(*) FROM user_mfa_challenge_sessions WHERE user_id=$1),(SELECT COUNT(*) FROM user_mfa_bootstrap_sessions WHERE user_id=$1),(SELECT COUNT(*) FROM user_mfa_recovery_codes WHERE user_id=$1 AND used_at IS NOT NULL)").bind(user).fetch_one(&ctx.pool).await?;
     assert_eq!(row, (0, 0, 1, 1));
+    let local: bool = sqlx::query_scalar("SELECT local_auth FROM user_mfa_bootstrap_sessions")
+        .fetch_one(&ctx.pool)
+        .await?;
+    assert!(!local, "a recovery code is no password or passkey");
     crate::api::email::fixtures::assert_reset_retired(&ctx.pool, reset).await?;
     assert_eq!(
         super::storage::load_mfa_state(&ctx.pool, user)

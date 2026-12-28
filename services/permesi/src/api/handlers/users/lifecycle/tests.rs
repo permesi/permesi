@@ -337,13 +337,13 @@ async fn lifecycle_denies_nonoperators_stale_sessions_and_self_containment_witho
         f.call(f.actor, "suspend", &f.cookie).await?.status(),
         StatusCode::CONFLICT
     );
-    sqlx::query("UPDATE user_sessions SET created_at=clock_timestamp()-INTERVAL '20 minutes',auth_time=clock_timestamp()-INTERVAL '11 minutes' WHERE user_id=$1")
+    sqlx::query("UPDATE user_sessions SET created_at=clock_timestamp()-INTERVAL '20 minutes',auth_time=clock_timestamp()-INTERVAL '11 minutes', local_auth_at=clock_timestamp()-INTERVAL '11 minutes' WHERE user_id=$1")
         .bind(f.actor).execute(&f.admin).await?;
     assert_eq!(
         f.call(f.target, "suspend", &f.cookie).await?.status(),
         StatusCode::UNAUTHORIZED
     );
-    sqlx::query("UPDATE user_sessions SET auth_time=clock_timestamp() WHERE user_id=$1")
+    sqlx::query("UPDATE user_sessions SET auth_time=clock_timestamp(), local_auth_at=clock_timestamp() WHERE user_id=$1")
         .bind(f.actor)
         .execute(&f.admin)
         .await?;
@@ -410,7 +410,7 @@ async fn lifecycle_rechecks_operator_and_exact_session_after_lock_wait() -> Resu
     for mutation in [
         "UPDATE platform_operators SET enabled=FALSE WHERE user_id=$1",
         "DELETE FROM user_sessions WHERE user_id=$1",
-        "UPDATE user_sessions SET created_at=clock_timestamp()-INTERVAL '20 minutes',auth_time=clock_timestamp()-INTERVAL '11 minutes' WHERE user_id=$1",
+        "UPDATE user_sessions SET created_at=clock_timestamp()-INTERVAL '20 minutes',auth_time=clock_timestamp()-INTERVAL '11 minutes', local_auth_at=clock_timestamp()-INTERVAL '11 minutes' WHERE user_id=$1",
     ] {
         let f = Fixture::new().await?;
         let mut lock = f.admin.begin().await?;

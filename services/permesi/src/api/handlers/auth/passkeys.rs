@@ -21,7 +21,7 @@ use crate::api::handlers::{
         mfa::{self, MfaState},
         session::session_cookie_with_ttl,
         storage::{
-            insert_login_session_on, insert_mfa_bootstrap_session_on,
+            FirstFactor, insert_login_session_on, insert_mfa_bootstrap_session_on,
             insert_mfa_challenge_session_on,
         },
         utils::Client,
@@ -502,7 +502,7 @@ async fn create_session_token(
                 .await;
             let ttl = auth_state.mfa().bootstrap_session_ttl_seconds();
             (
-                insert_mfa_bootstrap_session_on(connection, user_id, ttl).await,
+                insert_mfa_bootstrap_session_on(connection, user_id, ttl, FirstFactor::Local).await,
                 ttl,
             )
         }
@@ -514,6 +514,7 @@ async fn create_session_token(
                     user_id,
                     ttl,
                     auth_state.config().mfa_challenge_max_attempts(),
+                    FirstFactor::Local,
                 )
                 .await,
                 ttl,
@@ -522,7 +523,14 @@ async fn create_session_token(
         MfaState::Disabled => {
             let ttl = auth_state.config().session_ttl_seconds();
             (
-                insert_login_session_on(connection, user_id, auth_state.config(), attempt).await,
+                insert_login_session_on(
+                    connection,
+                    user_id,
+                    auth_state.config(),
+                    attempt,
+                    FirstFactor::Local,
+                )
+                .await,
                 ttl,
             )
         }

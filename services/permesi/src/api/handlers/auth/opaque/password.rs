@@ -30,7 +30,7 @@ use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
         authority_guard::{AuthorityGuard, Policy},
-        principal::{Principal, require_auth},
+        principal::require_auth,
         session::clear_session_cookie,
         state::{AuthState, OpaqueSuite},
         storage::rotate_password_and_clear_sessions_on,
@@ -87,7 +87,7 @@ pub async fn opaque_password_start(
     // The client reauthenticates before changing the password; finish enforces
     // it on the locked session row, and requiring it here keeps a stale stolen
     // session from reaching the OPRF evaluation below at all.
-    if !recent_auth_ok(&principal) {
+    if !principal.recent_auth_ok(PASSWORD_RECENT_AUTH_SECONDS) {
         return (
             StatusCode::UNAUTHORIZED,
             "Recent authentication required".to_string(),
@@ -183,7 +183,7 @@ pub async fn opaque_password_finish(
         Err(status) => return status.into_response(),
     };
 
-    if !recent_auth_ok(&principal) {
+    if !principal.recent_auth_ok(PASSWORD_RECENT_AUTH_SECONDS) {
         return (
             StatusCode::UNAUTHORIZED,
             "Recent authentication required".to_string(),
@@ -278,21 +278,4 @@ pub async fn opaque_password_finish(
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
     }
-}
-
-/// Rejects stale full-session snapshots early; the guarded row supplies the final decision.
-fn recent_auth_ok(principal: &Principal) -> bool {
-    let now = unix_now();
-    let auth_time = principal
-        .session_auth_time_unix
-        .unwrap_or(principal.session_issued_at_unix);
-    now.saturating_sub(auth_time) <= PASSWORD_RECENT_AUTH_SECONDS
-}
-
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| {
-            i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
-        })
 }

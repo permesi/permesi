@@ -660,8 +660,7 @@ mod tests {
             user_id: Uuid::new_v4(),
             email: "member@example.com".to_string(),
             scopes: Vec::new(),
-            session_issued_at_unix: 0,
-            session_auth_time_unix: None,
+            session_local_auth_unix: None,
         }
     }
 
@@ -671,8 +670,7 @@ mod tests {
             user_id: Uuid::new_v4(),
             email: "writer@example.com".to_string(),
             scopes: vec!["users:write".to_string()],
-            session_issued_at_unix: 0,
-            session_auth_time_unix: None,
+            session_local_auth_unix: None,
         }
     }
 
@@ -735,7 +733,7 @@ mod tests {
             format!("__Host-permesi_session={token}").parse()?,
         );
         let auth = AppState::for_tests(pool.clone())?.auth;
-        sqlx::query("UPDATE user_sessions SET created_at=NOW()-INTERVAL '1 hour',auth_time=NOW()-INTERVAL '1 hour'")
+        sqlx::query("UPDATE user_sessions SET created_at=NOW()-INTERVAL '1 hour',auth_time=NOW()-INTERVAL '1 hour', local_auth_at=NOW()-INTERVAL '1 hour'")
             .execute(&admin)
             .await?;
         Ok(StaleAdmin {
@@ -812,7 +810,7 @@ mod tests {
             .fetch_one(&admin)
             .await?;
         assert_eq!(held, 0, "a stale session assigned a role");
-        sqlx::query("UPDATE user_sessions SET auth_time=NOW()")
+        sqlx::query("UPDATE user_sessions SET auth_time=NOW(), local_auth_at=NOW()")
             .execute(&admin)
             .await?;
         let reply = promote().await.into_response();
@@ -858,7 +856,7 @@ mod tests {
         };
         let reply = delete(headers.clone()).await.into_response();
         assert_eq!(reply.status(), StatusCode::UNAUTHORIZED, "stale sign-in");
-        sqlx::query("UPDATE user_sessions SET auth_time=NOW()")
+        sqlx::query("UPDATE user_sessions SET auth_time=NOW(), local_auth_at=NOW()")
             .execute(&admin)
             .await?;
         let reply = delete(headers.clone()).await.into_response();

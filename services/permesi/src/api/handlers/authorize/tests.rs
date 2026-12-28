@@ -803,7 +803,7 @@ async fn authorize_login_resume_preserves_integrity_across_independent_service_i
         .0
         .with_state(second_state);
     // The login page created this session for the pending request.
-    sqlx::query("UPDATE user_sessions SET auth_time=clock_timestamp() WHERE session_hash=$1")
+    sqlx::query("UPDATE user_sessions SET auth_time=clock_timestamp(), local_auth_at=clock_timestamp() WHERE session_hash=$1")
         .bind(hash_session_token(&f.token))
         .execute(&f.pool)
         .await?;

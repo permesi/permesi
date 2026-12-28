@@ -8,6 +8,7 @@ mod admin_user_images;
 mod admin_username;
 mod application_deletion;
 mod human_check;
+mod local_proof;
 mod mfa_lifecycle;
 mod network_bans;
 mod opaque_exchange;
@@ -2091,6 +2092,7 @@ async fn login_tracking_preserves_newer_timestamp_and_rolls_back_failed_issuance
             super::activity::Method::Password,
             &crate::api::handlers::auth::Client::default(),
         ),
+        super::storage::FirstFactor::Local,
     )
     .await?;
     newer.commit().await?;
@@ -2108,6 +2110,7 @@ async fn login_tracking_preserves_newer_timestamp_and_rolls_back_failed_issuance
             super::activity::Method::Password,
             &crate::api::handlers::auth::Client::default(),
         ),
+        super::storage::FirstFactor::Local,
     )
     .await?;
     older.commit().await?;
@@ -2130,6 +2133,7 @@ async fn login_tracking_preserves_newer_timestamp_and_rolls_back_failed_issuance
             super::activity::Method::Password,
             &crate::api::handlers::auth::Client::default(),
         ),
+        super::storage::FirstFactor::Local,
     )
     .await?;
     aborted.rollback().await?;

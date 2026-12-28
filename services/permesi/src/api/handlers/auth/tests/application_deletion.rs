@@ -12,24 +12,24 @@ use admission_token::{
 use ed25519_dalek::Signer;
 use serde_json::Value;
 
-const EMAIL: &str = "owner@deletion-browser.test";
+pub(super) const EMAIL: &str = "owner@deletion-browser.test";
 
 /// Owns an actual password registration, stale full session, and an application of this operator.
-struct Fixture {
-    db: TestDb,
+pub(super) struct Fixture {
+    pub(super) db: TestDb,
     state: AppState,
-    router: Router,
-    token: String,
+    pub(super) router: Router,
+    pub(super) token: String,
     other_token: String,
     password: String,
-    user: Uuid,
+    pub(super) user: Uuid,
     application: Uuid,
-    admission: String,
+    pub(super) admission: String,
 }
 
 impl Fixture {
     /// Installs compatible OPAQUE registration material and a signed admission verifier fixture.
-    async fn new() -> Result<Option<Self>> {
+    pub(super) async fn new() -> Result<Option<Self>> {
         let Some(db) = TestDb::new().await? else {
             return Ok(None);
         };
@@ -58,7 +58,7 @@ impl Fixture {
         sqlx::query("INSERT INTO users (id,email,opaque_registration_record,status) VALUES ($1,$2,$3,'active')")
             .bind(user).bind(EMAIL).bind(record.serialize().to_vec()).execute(&db.pool).await?;
         let token = generate_session_token()?;
-        sqlx::query("INSERT INTO user_sessions (user_id,session_hash,created_at,auth_time,expires_at) VALUES ($1,$2,NOW()-INTERVAL '20 minutes',NOW()-INTERVAL '20 minutes',NOW()+INTERVAL '1 hour')")
+        sqlx::query("INSERT INTO user_sessions (user_id,session_hash,created_at,auth_time,local_auth_at,expires_at) VALUES ($1,$2,NOW()-INTERVAL '20 minutes',NOW()-INTERVAL '20 minutes',NOW()-INTERVAL '20 minutes',NOW()+INTERVAL '1 hour')")
             .bind(user).bind(hash_session_token(&token)).execute(&db.pool).await?;
         let signing = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
         let key = PaserkKey::from_ed25519_public_key_bytes(&signing.verifying_key().to_bytes())?;
@@ -127,7 +127,7 @@ impl Fixture {
         }))
     }
 
-    fn path(&self) -> String {
+    pub(super) fn path(&self) -> String {
         format!("/v1/applications/{}", self.application)
     }
 
@@ -151,7 +151,7 @@ impl Fixture {
     }
 
     /// Runs the real start/finish transcript; wrong passwords cannot generate a valid finalization.
-    async fn proof(&self, password: &str) -> Result<bool> {
+    async fn transcript(&self, password: &str) -> Result<Option<Value>> {
         let mut rng = rand::rngs::StdRng::try_from_rng(&mut rand::rngs::SysRng)?;
         let start = ClientLogin::<OpaqueSuite>::start(&mut rng, password.as_bytes())?;
         let response = call(
@@ -185,9 +185,34 @@ impl Fixture {
             ),
         );
         let Ok(finish) = finish else {
+            return Ok(None);
+        };
+        Ok(Some(
+            json!({"login_id":response.1.get("login_id").context("login id")?,"credential_finalization":STANDARD.encode(finish.message.serialize())}),
+        ))
+    }
+
+    /// Enters the password again in the session of `token`.
+    pub(super) async fn confirm(&self) -> Result<StatusCode> {
+        let payload = self.transcript(&self.password).await?;
+        let path = "/v1/auth/opaque/reauth/finish";
+        let (status, _) = call(
+            &self.router,
+            &self.token,
+            &self.admission,
+            "POST",
+            path,
+            Some(payload.context("right password")?),
+        )
+        .await?;
+        Ok(status)
+    }
+
+    /// Whether `password` is right. Another account must not be able to use the proof.
+    async fn proof(&self, password: &str) -> Result<bool> {
+        let Some(payload) = self.transcript(password).await? else {
             return Ok(false);
         };
-        let payload = json!({"login_id":response.1.get("login_id").context("login id")?,"credential_finalization":STANDARD.encode(finish.message.serialize())});
         assert_eq!(
             call(
                 &self.router,
@@ -207,7 +232,7 @@ impl Fixture {
 }
 
 /// Executes a production handler without recording cookies, transcripts or secrets in logs.
-async fn call(
+pub(super) async fn call(
     router: &Router,
     token: &str,
     admission: &str,
@@ -264,38 +289,7 @@ async fn application_deletion_requires_real_proof_and_a_separate_request() -> Re
         before,
         "Foreign-session proof must not refresh the operator"
     );
-    let mut rng = rand::rngs::StdRng::try_from_rng(&mut rand::rngs::SysRng)?;
-    let start = ClientLogin::<OpaqueSuite>::start(&mut rng, f.password.as_bytes())?;
-    let response = call(
-        &f.router,
-        &f.token,
-        &f.admission,
-        "POST",
-        "/v1/auth/opaque/reauth/start",
-        Some(json!({"credential_request":STANDARD.encode(start.message.serialize())})),
-    )
-    .await?;
-    let credential = CredentialResponse::<OpaqueSuite>::deserialize(
-        &STANDARD.decode(
-            response
-                .1
-                .get("credential_response")
-                .and_then(Value::as_str)
-                .context("credential response")?,
-        )?,
-    )?;
-    let ksf = argon2::Argon2::default();
-    let finish = start.state.finish(
-        &mut rng,
-        f.password.as_bytes(),
-        credential,
-        ClientLoginFinishParameters::new(
-            None,
-            identifiers(EMAIL.as_bytes(), b"auth.permesi.dev"),
-            Some(&ksf),
-        ),
-    )?;
-    let payload = json!({"login_id":response.1.get("login_id").context("login id")?,"credential_finalization":STANDARD.encode(finish.message.serialize())});
+    let payload = f.transcript(&f.password).await?.context("right password")?;
     assert_eq!(
         call(
             &f.router,
@@ -352,7 +346,7 @@ async fn control(
     let result: Result<Value> = async {
         match value.get("action").and_then(Value::as_str) {
             Some("stale") => {
-                sqlx::query("UPDATE user_sessions SET created_at=NOW()-INTERVAL '20 minutes',auth_time=NOW()-INTERVAL '20 minutes' WHERE user_id=$1").bind(c.user).execute(&c.pool).await?;
+                sqlx::query("UPDATE user_sessions SET created_at=NOW()-INTERVAL '20 minutes',auth_time=NOW()-INTERVAL '20 minutes', local_auth_at=NOW()-INTERVAL '20 minutes' WHERE user_id=$1").bind(c.user).execute(&c.pool).await?;
             }
             Some("operator_lost") => {
                 sqlx::query("UPDATE platform_operators SET enabled=false WHERE user_id=$1").bind(c.user).execute(&c.pool).await?;

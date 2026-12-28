@@ -307,7 +307,7 @@ pub async fn regenerate_recovery_codes(
         Err(status) => return status.into_response(),
     };
 
-    if !recent_auth_ok(&principal) {
+    if !principal.recent_auth_ok(RECOVERY_RECENT_AUTH_SECONDS) {
         return (
             StatusCode::UNAUTHORIZED,
             "Recent authentication required.".to_string(),
@@ -429,7 +429,7 @@ pub async fn disable_totp(
         Err(status) => return status.into_response(),
     };
 
-    if !recent_auth_ok(&principal) {
+    if !principal.recent_auth_ok(RECOVERY_RECENT_AUTH_SECONDS) {
         return (
             StatusCode::UNAUTHORIZED,
             "Recent authentication required.".to_string(),
@@ -855,24 +855,6 @@ fn is_bcp47_variant(subtag: &str) -> bool {
         4 => bytes.first().is_some_and(u8::is_ascii_digit),
         _ => false,
     }
-}
-
-/// Requires the existing recent-authentication window for high-risk session operations.
-/// Uses server-stored authentication time, falling back to session creation for legacy sessions.
-pub(crate) fn recent_auth_ok(principal: &super::auth::principal::Principal) -> bool {
-    let now = unix_now();
-    let auth_time = principal
-        .session_auth_time_unix
-        .unwrap_or(principal.session_issued_at_unix);
-    now.saturating_sub(auth_time) <= RECOVERY_RECENT_AUTH_SECONDS
-}
-
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| {
-            i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
-        })
 }
 
 #[cfg(test)]

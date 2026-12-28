@@ -908,12 +908,19 @@ CREATE TABLE IF NOT EXISTS user_sessions (
     session_hash BYTEA NOT NULL UNIQUE CHECK (octet_length(session_hash) = 32),
     auth_time TIMESTAMPTZ NOT NULL DEFAULT NOW()
         CHECK (auth_time >= created_at),
+    local_auth_at TIMESTAMPTZ DEFAULT NOW(),
     expires_at TIMESTAMPTZ NOT NULL
         CHECK (expires_at > created_at),
     last_seen_at TIMESTAMPTZ
         CHECK (last_seen_at IS NULL OR last_seen_at >= created_at),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- When this person last proved a password or passkey of this account; sensitive changes need a
+-- recent one. auth_time says when they signed in, whoever confirmed it. NULL never counts as
+-- recent, so sessions from before this column have to enter the password again.
+ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS local_auth_at TIMESTAMPTZ;
+ALTER TABLE user_sessions ALTER COLUMN local_auth_at SET DEFAULT NOW();
 
 CREATE INDEX IF NOT EXISTS user_sessions_user_id_idx ON user_sessions (user_id);
 CREATE INDEX IF NOT EXISTS user_sessions_user_created_idx
@@ -1437,9 +1444,13 @@ CREATE TABLE IF NOT EXISTS user_mfa_bootstrap_sessions (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     session_hash BYTEA NOT NULL UNIQUE CHECK (octet_length(session_hash) = 32),
+    local_auth BOOLEAN NOT NULL DEFAULT TRUE,
     expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at > created_at),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+-- Whether the first factor was a password or passkey of this account. The full session that
+-- follows gets a local_auth_at only then.
+ALTER TABLE user_mfa_bootstrap_sessions ADD COLUMN IF NOT EXISTS local_auth BOOLEAN NOT NULL DEFAULT TRUE;
 
 CREATE INDEX IF NOT EXISTS user_mfa_bootstrap_sessions_expires_at_idx ON user_mfa_bootstrap_sessions (expires_at);
 -- Session issuance and lifecycle changes delete a user's rows by user_id.
@@ -1451,6 +1462,7 @@ CREATE TABLE IF NOT EXISTS user_mfa_challenge_sessions (
     session_hash BYTEA NOT NULL UNIQUE CHECK (octet_length(session_hash) = 32),
     failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0),
     max_attempts INTEGER NOT NULL DEFAULT 5 CHECK (max_attempts BETWEEN 1 AND 20),
+    local_auth BOOLEAN NOT NULL DEFAULT TRUE,
     expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at > created_at),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -1459,6 +1471,7 @@ ALTER TABLE user_mfa_challenge_sessions
     ADD COLUMN IF NOT EXISTS failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0);
 ALTER TABLE user_mfa_challenge_sessions
     ADD COLUMN IF NOT EXISTS max_attempts INTEGER NOT NULL DEFAULT 5 CHECK (max_attempts BETWEEN 1 AND 20);
+ALTER TABLE user_mfa_challenge_sessions ADD COLUMN IF NOT EXISTS local_auth BOOLEAN NOT NULL DEFAULT TRUE;
 
 CREATE INDEX IF NOT EXISTS user_mfa_challenge_sessions_expires_at_idx ON user_mfa_challenge_sessions (expires_at);
 CREATE INDEX IF NOT EXISTS user_mfa_challenge_sessions_user_id_idx ON user_mfa_challenge_sessions (user_id);

@@ -13,6 +13,7 @@
 
 use crate::api::handlers::auth::Client;
 use anyhow::{Context, Result, anyhow};
+use jiff_sqlx::Timestamp;
 use sqlx::{PgConnection, PgPool, Row};
 use subtle::ConstantTimeEq;
 use tracing::Instrument;
@@ -65,13 +66,54 @@ pub(super) struct LoginRecord {
     pub(super) opaque_record: Vec<u8>,
 }
 
+/// Who confirmed the first factor of a sign-in. Limited sessions carry it to the full one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FirstFactor {
+    /// A password or passkey of this account.
+    Local,
+    /// An outside provider. It never counts as a recent sign-in, not even after a second factor.
+    External,
+}
+
+impl FirstFactor {
+    /// Reads the marker of a bootstrap or challenge session.
+    pub(super) const fn from_local(local: bool) -> Self {
+        if local { Self::Local } else { Self::External }
+    }
+
+    const fn is_local(self) -> bool {
+        matches!(self, Self::Local)
+    }
+}
+
+/// The `local_auth_at` of a new full session, which decides about sensitive changes. Every
+/// issuer has to choose, so that a replacement cannot turn an old proof into a new one.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum LocalAuth {
+    /// The transaction completes a sign-in with a password or passkey of this account.
+    Now,
+    /// The session replaces another one and keeps its time, or its lack of one.
+    Kept(Option<Timestamp>),
+    /// The sign-in was confirmed by an outside provider.
+    Never,
+}
+
+impl From<FirstFactor> for LocalAuth {
+    fn from(first: FirstFactor) -> Self {
+        match first {
+            FirstFactor::Local => Self::Now,
+            FirstFactor::External => Self::Never,
+        }
+    }
+}
+
 /// Minimal data returned for a valid session cookie.
 pub(crate) struct SessionRecord {
     pub(crate) session_id: Uuid,
     pub(crate) user_id: Uuid,
     pub(crate) email: String,
-    pub(crate) created_at_unix: i64,
-    pub(crate) auth_time_unix: Option<i64>,
+    /// Last proof of a password or passkey of the account. Limited sessions have none.
+    pub(crate) local_auth_unix: Option<i64>,
     pub(crate) kind: SessionKind,
 }
 
@@ -305,7 +347,7 @@ pub(super) async fn insert_session(
     ttl_seconds: i64,
 ) -> Result<String> {
     let mut connection = pool.acquire().await?;
-    insert_session_on(&mut connection, user_id, ttl_seconds).await
+    insert_session_on(&mut connection, user_id, ttl_seconds, LocalAuth::Now).await
 }
 
 /// Issues a completed interactive login and records it, with its database-clock time, atomically.
@@ -317,8 +359,10 @@ pub(super) async fn insert_login_session_on(
     user_id: Uuid,
     config: &super::AuthConfig,
     attempt: super::activity::Attempt<'_>,
+    first: FirstFactor,
 ) -> Result<String> {
-    let token = insert_session_on(connection, user_id, config.session_ttl_seconds()).await?;
+    let ttl = config.session_ttl_seconds();
+    let token = insert_session_on(connection, user_id, ttl, first.into()).await?;
     end_surplus_sessions(connection, user_id, &token, config.max_sessions(), attempt).await?;
     super::activity::login_succeeded(connection, user_id, attempt)
         .await
@@ -365,18 +409,26 @@ async fn end_surplus_sessions(
 
 /// Insert through the caller's connection so verified identity locks cover issuance.
 /// Random-token collisions are retried without aborting a surrounding transaction.
+/// `local_auth` decides whether the session counts as a recent sign-in.
 pub(super) async fn insert_session_on(
     connection: &mut PgConnection,
     user_id: Uuid,
     ttl_seconds: i64,
+    local_auth: LocalAuth,
 ) -> Result<String> {
     // Generate a random token, store only its hash, and return the raw value
     // so the caller can set the session cookie.
     let query = r"
-        INSERT INTO user_sessions (user_id, session_hash, expires_at)
-        VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'))
+        INSERT INTO user_sessions (user_id, session_hash, expires_at, local_auth_at)
+        VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'),
+                CASE WHEN $4 THEN NOW() ELSE $5 END)
         ON CONFLICT (session_hash) DO NOTHING
     ";
+    let (now, kept) = match local_auth {
+        LocalAuth::Now => (true, None),
+        LocalAuth::Kept(at) => (false, at),
+        LocalAuth::Never => (false, None),
+    };
     let span = tracing::info_span!(
         "db.query",
         db.system = "postgresql",
@@ -391,6 +443,8 @@ pub(super) async fn insert_session_on(
             .bind(user_id)
             .bind(token_hash)
             .bind(ttl_seconds)
+            .bind(now)
+            .bind(kept)
             .execute(&mut *connection)
             .instrument(span.clone())
             .await;
@@ -417,8 +471,7 @@ pub(super) async fn lookup_full_session(
         SELECT user_sessions.id AS session_id,
                users.id,
                users.email,
-               EXTRACT(EPOCH FROM user_sessions.created_at)::bigint AS created_at_unix,
-               EXTRACT(EPOCH FROM user_sessions.auth_time)::bigint AS auth_time_unix,
+               EXTRACT(EPOCH FROM user_sessions.local_auth_at)::bigint AS local_auth_unix,
                (user_sessions.last_seen_at IS NULL
                 OR user_sessions.last_seen_at < NOW() - INTERVAL '1 minute') AS activity_due
         FROM user_sessions
@@ -448,8 +501,7 @@ pub(super) async fn lookup_full_session(
         session_id: row.get("session_id"),
         user_id: row.get("id"),
         email: row.get("email"),
-        created_at_unix: row.get("created_at_unix"),
-        auth_time_unix: Some(row.get("auth_time_unix")),
+        local_auth_unix: row.get("local_auth_unix"),
         kind: SessionKind::Full,
     };
     if !row.get::<bool, _>("activity_due") {
@@ -488,7 +540,7 @@ pub(super) async fn insert_mfa_bootstrap_session(
     ttl_seconds: i64,
 ) -> Result<String> {
     let mut connection = pool.acquire().await?;
-    insert_mfa_bootstrap_session_on(&mut connection, user_id, ttl_seconds).await
+    insert_mfa_bootstrap_session_on(&mut connection, user_id, ttl_seconds, FirstFactor::Local).await
 }
 
 /// Insert through the caller's connection so verified identity locks cover issuance.
@@ -497,11 +549,12 @@ pub(super) async fn insert_mfa_bootstrap_session_on(
     connection: &mut PgConnection,
     user_id: Uuid,
     ttl_seconds: i64,
+    first: FirstFactor,
 ) -> Result<String> {
     // TODO: Draft-only table `user_mfa_bootstrap_sessions` pending migrations.
     let query = r"
-        INSERT INTO user_mfa_bootstrap_sessions (user_id, session_hash, expires_at)
-        VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'))
+        INSERT INTO user_mfa_bootstrap_sessions (user_id, session_hash, expires_at, local_auth)
+        VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'), $4)
         ON CONFLICT (session_hash) DO NOTHING
     ";
     let span = tracing::info_span!(
@@ -518,6 +571,7 @@ pub(super) async fn insert_mfa_bootstrap_session_on(
             .bind(user_id)
             .bind(token_hash)
             .bind(ttl_seconds)
+            .bind(first.is_local())
             .execute(&mut *connection)
             .instrument(span.clone())
             .await;
@@ -547,6 +601,7 @@ pub(super) async fn insert_mfa_challenge_session(
         user_id,
         ttl_seconds,
         crate::cli::commands::DEFAULT_MFA_CHALLENGE_MAX_ATTEMPTS,
+        FirstFactor::Local,
     )
     .await
 }
@@ -558,11 +613,13 @@ pub(super) async fn insert_mfa_challenge_session_on(
     user_id: Uuid,
     ttl_seconds: i64,
     max_attempts: i32,
+    first: FirstFactor,
 ) -> Result<String> {
     // TODO: Draft-only table `user_mfa_challenge_sessions` pending migrations.
     let query = r"
-        INSERT INTO user_mfa_challenge_sessions (user_id, session_hash, expires_at, max_attempts)
-        VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'), $4)
+        INSERT INTO user_mfa_challenge_sessions
+            (user_id, session_hash, expires_at, max_attempts, local_auth)
+        VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'), $4, $5)
         ON CONFLICT (session_hash) DO NOTHING
     ";
     let span = tracing::info_span!(
@@ -580,6 +637,7 @@ pub(super) async fn insert_mfa_challenge_session_on(
             .bind(token_hash)
             .bind(ttl_seconds)
             .bind(max_attempts)
+            .bind(first.is_local())
             .execute(&mut *connection)
             .instrument(span.clone())
             .await;
@@ -603,8 +661,7 @@ pub(super) async fn lookup_mfa_bootstrap_session(
     let query = r"
         SELECT user_mfa_bootstrap_sessions.id AS session_id,
                users.id,
-               users.email,
-               EXTRACT(EPOCH FROM user_mfa_bootstrap_sessions.created_at)::bigint AS created_at_unix
+               users.email
         FROM user_mfa_bootstrap_sessions
         JOIN users ON users.id = user_mfa_bootstrap_sessions.user_id
         WHERE user_mfa_bootstrap_sessions.session_hash = $1
@@ -629,8 +686,7 @@ pub(super) async fn lookup_mfa_bootstrap_session(
         session_id: row.get("session_id"),
         user_id: row.get("id"),
         email: row.get("email"),
-        created_at_unix: row.get("created_at_unix"),
-        auth_time_unix: None,
+        local_auth_unix: None,
         kind: SessionKind::MfaBootstrap,
     }))
 }
@@ -642,8 +698,7 @@ pub(super) async fn lookup_mfa_challenge_session(
     let query = r"
         SELECT user_mfa_challenge_sessions.id AS session_id,
                users.id,
-               users.email,
-               EXTRACT(EPOCH FROM user_mfa_challenge_sessions.created_at)::bigint AS created_at_unix
+               users.email
         FROM user_mfa_challenge_sessions
         JOIN users ON users.id = user_mfa_challenge_sessions.user_id
         WHERE user_mfa_challenge_sessions.session_hash = $1
@@ -669,13 +724,12 @@ pub(super) async fn lookup_mfa_challenge_session(
         session_id: row.get("session_id"),
         user_id: row.get("id"),
         email: row.get("email"),
-        created_at_unix: row.get("created_at_unix"),
-        auth_time_unix: None,
+        local_auth_unix: None,
         kind: SessionKind::MfaChallenge,
     }))
 }
 
-/// Update the auth timestamp for the current session after a successful re-auth.
+/// Records a password that was just verified as sign-in and as local proof of this session.
 pub(super) async fn update_session_auth_time<'e>(
     executor: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
     user_id: Uuid,
@@ -683,7 +737,7 @@ pub(super) async fn update_session_auth_time<'e>(
 ) -> Result<bool> {
     let query = r"
         UPDATE user_sessions
-        SET auth_time = NOW()
+        SET auth_time = NOW(), local_auth_at = NOW()
         WHERE user_id = $1
           AND session_hash = $2
           AND expires_at > NOW()

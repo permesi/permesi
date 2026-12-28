@@ -758,7 +758,7 @@ impl Fixture {
         let first = generate_session_token()?;
         let second = generate_session_token()?;
         for token in [&first, &second] {
-            sqlx::query("INSERT INTO user_sessions (user_id,session_hash,created_at,auth_time,expires_at) VALUES ($1,$2,NOW()-INTERVAL '20 minutes',NOW()-INTERVAL '20 minutes',NOW()+INTERVAL '1 hour')").bind(user).bind(hash_session_token(token)).execute(&db.pool).await?;
+            sqlx::query("INSERT INTO user_sessions (user_id,session_hash,created_at,auth_time,local_auth_at,expires_at) VALUES ($1,$2,NOW()-INTERVAL '20 minutes',NOW()-INTERVAL '20 minutes',NOW()-INTERVAL '20 minutes',NOW()+INTERVAL '1 hour')").bind(user).bind(hash_session_token(token)).execute(&db.pool).await?;
         }
         Ok(Some(Self {
             db,
@@ -1916,7 +1916,13 @@ async fn opaque_identity_lock_prevents_password_rotation_from_racing_issuance() 
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }).await.context("password rotation must block on the verified identity")??;
-    let token = super::super::storage::insert_session_on(&mut guard, f.user, 3600).await?;
+    let token = super::super::storage::insert_session_on(
+        &mut guard,
+        f.user,
+        3600,
+        super::super::storage::LocalAuth::Now,
+    )
+    .await?;
     guard.commit().await?;
     assert!(worker.await??);
     assert_eq!(
@@ -2294,10 +2300,12 @@ async fn opaque_start_endpoints_share_the_account_guess_budget() -> Result<()> {
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(spent().await?, 0);
-    sqlx::query("UPDATE user_sessions SET auth_time=NOW() WHERE session_hash=$1")
-        .bind(hash_session_token(&f.first))
-        .execute(&f.db.pool)
-        .await?;
+    sqlx::query(
+        "UPDATE user_sessions SET auth_time=NOW(), local_auth_at=NOW() WHERE session_hash=$1",
+    )
+    .bind(hash_session_token(&f.first))
+    .execute(&f.db.pool)
+    .await?;
 
     // Three different endpoints spend the account's three guesses.
     for (path, body, cookie) in [

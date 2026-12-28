@@ -257,7 +257,7 @@ async fn an_old_sign_in_can_remove_and_hide_keys_but_not_add_or_publish() -> Res
         show(&app, &cookie, "public", "private").await?.status,
         StatusCode::OK
     );
-    sqlx::query("UPDATE user_sessions SET created_at=NOW()-INTERVAL '2 hours',last_seen_at=NOW(),auth_time=NOW()-INTERVAL '2 hours'")
+    sqlx::query("UPDATE user_sessions SET created_at=NOW()-INTERVAL '2 hours',last_seen_at=NOW(),auth_time=NOW()-INTERVAL '2 hours', local_auth_at=NOW()-INTERVAL '2 hours'")
         .execute(&pool)
         .await?;
 

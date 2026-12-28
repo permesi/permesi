@@ -115,7 +115,7 @@ pub async fn register_options(
         Ok(principal) => principal,
         Err(status) => return status.into_response(),
     };
-    if !super::me::recent_auth_ok(&principal) {
+    if !principal.recent_auth_ok(FACTOR_RECENT_AUTH_SECONDS) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
 
@@ -541,7 +541,7 @@ async fn load_register_finish_context(
         Ok(principal) => principal,
         Err(status) => return Err(Box::new(status.into_response())),
     };
-    if !super::me::recent_auth_ok(&principal) {
+    if !principal.recent_auth_ok(FACTOR_RECENT_AUTH_SECONDS) {
         return Err(Box::new(StatusCode::UNAUTHORIZED.into_response()));
     }
 

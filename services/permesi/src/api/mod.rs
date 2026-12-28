@@ -391,6 +391,8 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
                 AND attname='country' AND NOT attisdropped)
             AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.auth_rate_limits')
                 AND attname='blocked_until' AND NOT attisdropped)
+            AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.user_sessions')
+                AND attname='local_auth_at' AND NOT attisdropped)
             AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.totp_credentials')
                 AND attname='locked_until' AND NOT attisdropped)
             AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.user_avatars')

@@ -600,7 +600,7 @@ async fn operator_concurrent_approval_has_one_winner() -> Result<()> {
 async fn operator_requires_recent_session_and_rolls_back_on_audit_failure() -> Result<()> {
     let f = Fixture::new().await?;
     sqlx::query(
-        "UPDATE user_sessions SET created_at=clock_timestamp()-INTERVAL '2 hours',auth_time=clock_timestamp()-INTERVAL '1 hour' WHERE user_id=$1",
+        "UPDATE user_sessions SET created_at=clock_timestamp()-INTERVAL '2 hours',auth_time=clock_timestamp()-INTERVAL '1 hour', local_auth_at=clock_timestamp()-INTERVAL '1 hour' WHERE user_id=$1",
     )
     .bind(f.first)
     .execute(&f.db)
@@ -615,7 +615,7 @@ async fn operator_requires_recent_session_and_rolls_back_on_audit_failure() -> R
         f.call(&f.first_cookie, f.second, "request-enable").await?,
         StatusCode::UNAUTHORIZED
     );
-    sqlx::query("UPDATE user_sessions SET auth_time=clock_timestamp() WHERE user_id=$1")
+    sqlx::query("UPDATE user_sessions SET auth_time=clock_timestamp(), local_auth_at=clock_timestamp() WHERE user_id=$1")
         .bind(f.first)
         .execute(&f.db)
         .await?;
