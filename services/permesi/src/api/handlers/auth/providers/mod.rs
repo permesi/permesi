@@ -311,9 +311,7 @@ impl Providers {
         address.len() <= MAX_ADDRESS_BYTES
             && crate::oauth::config::parse_issuer(address).is_ok()
             && (self.settings.private_addresses
-                || url::Url::parse(address).is_ok_and(|url| {
-                    url.port().is_none() && matches!(url.host(), Some(url::Host::Domain(_)))
-                }))
+                || url::Url::parse(address).is_ok_and(|url| crate::outbound::named_origin(&url)))
     }
 
     /// Exchanges a code and returns the permanent identifier of the account at the provider.

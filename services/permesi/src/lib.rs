@@ -28,6 +28,7 @@ pub mod api;
 pub mod cli;
 pub mod oauth;
 pub mod openbao;
+pub(crate) mod outbound;
 pub mod public_identity;
 pub mod tls;
 pub mod totp;
