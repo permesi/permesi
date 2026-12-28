@@ -24,9 +24,7 @@ server's environment, and then only for the site key. Never put the secret key t
 
 1. In the Cloudflare dashboard, create a Turnstile widget (Managed mode) and add the hostname of your
    web console to it, for example `id.example.com`. Use a separate widget for each environment.
-2. On a deployment that is older than this feature, apply the
-   [OpenTofu module](../openbao/contrib/opentofu/README.md) again. It lets Permesi read the new
-   record. If you use another mount than `secret/permesi`, allow `read` on `<mount>/data/turnstile`.
+2. The [OpenTofu module](../openbao/contrib/opentofu/README.md) lets Permesi read the record. If you use another mount than `secret/permesi`, allow `read` on `<mount>/data/turnstile`.
 3. Store the secret key as the operator who may write to that mount. This asks for the key without
    showing it, and keeps it out of the process list and shell history:
 
@@ -39,8 +37,7 @@ server's environment, and then only for the site key. Never put the secret key t
 5. If a proxy or host adds its own `Content-Security-Policy`, allow
    `https://challenges.cloudflare.com` in `script-src` and `frame-src`. The policy inside the web build
    already does.
-6. Deploy the matching web build first. An older one cannot show the check, and signups from it fail.
-7. Set the site key on every API replica and restart them:
+6. Set the site key on every API replica and restart them:
 
    ```bash
    PERMESI_TURNSTILE_SITE_KEY=<your site key>

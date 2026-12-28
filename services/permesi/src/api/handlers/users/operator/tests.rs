@@ -211,7 +211,7 @@ async fn operator_disabled_proposer_cannot_authorize_pending_request() -> Result
         f.call(&f.second_cookie, f.third, "request-enable").await?,
         StatusCode::NO_CONTENT
     );
-    // Simulate a legacy/manual designation change that left the pending row intact.
+    // Simulate a manual designation change that left the pending row intact.
     sqlx::query("UPDATE platform_operators SET enabled=FALSE WHERE user_id=$1")
         .bind(f.second)
         .execute(&f.db)

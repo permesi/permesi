@@ -13,23 +13,18 @@ transfer ownership without executing application DDL/DML. Schemas and the
 transactional verifier run through fresh connections authenticated as the service
 owner. `SET ROLE` or `SET SESSION AUTHORIZATION` from an administrator session would
 leave a restorable administrator identity and are not substitutes for this boundary.
-`bootstrap_ownership.sql` transfers legacy application relations, routines and
+`bootstrap_ownership.sql` transfers application relations, routines and
 enum/domain types in the dedicated database's `public` schema and verifies the owner.
 An unexpected object owner aborts the transaction. Extension members retain their
 extension-managed ownership; PostgreSQL catalogs and shared objects are excluded.
 There is no database-wide `REASSIGN OWNED BY postgres` or swallowed ownership error.
-Owner membership is limited to its runtime group. A `pg_signal_backend` membership from an
-earlier release is taken away, because PostgreSQL grants it for the whole server. The only
+Owner membership is limited to its runtime group. The only
 exception is PostgreSQL's ADMIN-only grant for safe login roles that belong
 solely to that owner's runtime group; a live OpenBao lease must not prevent reapplication.
 Unexpected inherited/settable or administrative memberships fail closed.
 
-Reapply the canonical Permesi schema before starting a replica that records permanent SMTP
-rejections. The new outbox disposition constraint accepts the existing sealed rows and leases.
-Older sealed-format workers can finish their claims during this rollout.
-
 The canonical runtime policy lives at the end of each service schema. Reapplication
-revokes legacy table and column privileges before granting actual service operations.
+revokes every table and column privilege before granting actual service operations.
 Runtime roles have no table TRUNCATE, REFERENCES, TRIGGER or MAINTAIN privileges and
 cannot create persistent schemas or tables. Applications and OAuth grants allow
 revocation/soft deletion, not physical runtime deletion. Audit tables allow direct runtime
@@ -122,7 +117,7 @@ The schema owner is trusted to define its own schema and policy; the verifier ca
 Run the database and OpenBao runtime privilege regressions with:
 
 ```sh
-# Canonical bootstrap, legacy ownership/grant repair, hostile role/object rejection,
+# Canonical bootstrap, ownership and grant repair, hostile role/object rejection,
 # three independent runtime-login privilege checks, Genesis maintenance permissions,
 # and receipts and refresh history that go only with their account:
 cargo test --locked -p permesi --test database_privileges

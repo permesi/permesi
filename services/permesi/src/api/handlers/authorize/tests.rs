@@ -43,7 +43,7 @@ const SCHEMA: &str = include_str!(concat!(
     "/../../db/sql/02_permesi.sql"
 ));
 
-/// Legacy registrations with reserved query keys fail directly, never through an ambiguous redirect.
+/// Registrations with reserved query keys fail directly, never through an ambiguous redirect.
 #[tokio::test]
 async fn authorize_review_regression_reserved_callback_parameters_never_redirect() -> Result<()> {
     let fixture = Fixture::new().await?;

@@ -20,14 +20,12 @@ WebAuthn 0.6.2 verifies discoverable login through its single-credential API: th
 locked, server-loaded passkey is passed directly, and the library rejects an
 assertion whose credential ID does not match it before verifying the proof.
 
-New passkey enrollment requests `residentKey: required` and the legacy
+New passkey enrollment requests `residentKey: required` and the WebAuthn Level 1
 `requireResidentKey: true`, retaining required user verification. Discoverable login
 needs the authenticator to retain a user handle; a nonresident credential cannot
 satisfy that flow. These are browser capability requirements, not authenticated
 claims about storage. Registration proof, RP, origin, session binding and single-use
-checks remain enforced by the library and exchange store. Existing credential rows
-are preserved. Users with an older nonresident test credential must sign in with
-password/MFA and enroll a new discoverable passkey; hardware-key MFA is unchanged.
+checks remain enforced by the library and exchange store.
 A security key without FIDO2, such as a YubiKey 4, cannot store a passkey but works as
 a second factor. Browsers report it like a cancelled window, so the console mentions
 this possibility after a failed passkey registration and links to Security keys.
@@ -63,11 +61,7 @@ These capacity guarantees do not claim unlimited throughput.
 RP ID/name, allowed origins, challenge TTL and preview mode are clap configuration,
 then revalidated at dispatch. Use `PERMESI_PASSKEYS_RP_ID`, `PERMESI_PASSKEYS_RP_NAME`,
 `PERMESI_PASSKEYS_ALLOWED_ORIGINS` and `PERMESI_PASSKEYS_PREVIEW_MODE=true|false`.
-Invalid values fail startup. Upgrade deployments that previously used empty RP values,
-trailing empty origin entries, silent invalid TTL fallbacks or preview aliases (`1`,
-`yes`, uppercase booleans): omit optional RP/origin overrides to use defaults, supply
-a valid TTL and use lowercase `true`/`false`. These formerly accepted forms now fail
-startup intentionally instead of silently substituting security policy. Defaults derive from the configured frontend/CORS policy.
+Invalid values fail startup. Defaults derive from the configured frontend/CORS policy.
 Apply `db/sql/02_permesi.sql` and its runtime grants before rolling out. In-flight
 ceremonies from the previous memory-backed implementation must restart. Rotating the
 OpenBao seed or changing origin/RP policy invalidates outstanding ceremonies; permanent
@@ -98,5 +92,4 @@ Database schema checks cover the table, lifecycle constraints, cleanup and restr
 runtime privileges. Hosted browser CI uses the normal project fixture/build workflow.
 
 Pending admission, transport trust, generic 429/503 responses and outcome/timing events
-follow [authentication operations](authentication-operations.md). Apply its transient-format
-upgrade/drain guidance together with this schema.
+follow [authentication operations](authentication-operations.md).

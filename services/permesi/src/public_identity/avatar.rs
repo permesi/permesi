@@ -6,9 +6,6 @@
 //! (`64`, `128`, `256`, `512` px), and encoded as fresh lossy `WebP` files, which are several
 //! times smaller than PNG and keep transparency. Only pixels are passed on, so EXIF, XMP, ICC
 //! and text chunks are all dropped. The server encodes because not every browser can.
-//!
-//! Avatars stored by earlier versions are PNG and stay that way until their owner replaces
-//! them; [`AvatarFormat`] says which one a stored avatar is.
 
 use image::{
     DynamicImage, ImageFormat, ImageReader, Limits,
@@ -33,50 +30,13 @@ const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 /// Quality of the stored variants, chosen by comparing a face and a logo with sharp text.
 const WEBP_QUALITY: f32 = 80.0;
 
-/// File format of a stored avatar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AvatarFormat {
-    /// What versions before `WebP` stored; still served and deleted, never written.
-    Png,
-    WebP,
-}
+/// Media type of every stored avatar.
+pub const AVATAR_CONTENT_TYPE: &str = "image/webp";
 
-impl AvatarFormat {
-    /// Reads `user_avatars.content_type`, which only holds the two known values.
-    #[must_use]
-    pub fn from_content_type(content_type: &str) -> Self {
-        if content_type == Self::Png.content_type() {
-            Self::Png
-        } else {
-            Self::WebP
-        }
-    }
-
-    #[must_use]
-    pub const fn content_type(self) -> &'static str {
-        match self {
-            Self::Png => "image/png",
-            Self::WebP => "image/webp",
-        }
-    }
-
-    /// Ending of the object keys.
-    #[must_use]
-    pub const fn extension(self) -> &'static str {
-        match self {
-            Self::Png => "png",
-            Self::WebP => "webp",
-        }
-    }
-
-    /// Whether `bytes` start like a file of this format.
-    #[must_use]
-    pub fn matches(self, bytes: &[u8]) -> bool {
-        match self {
-            Self::Png => bytes.starts_with(&PNG_SIGNATURE),
-            Self::WebP => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
-        }
-    }
+/// Whether `bytes` start like a `WebP` file.
+#[must_use]
+pub fn is_webp(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP")
 }
 
 /// Fallback behavior requested via `?d=initials|identicon|404` when no public avatar exists.
@@ -472,7 +432,7 @@ mod tests {
     }
 
     fn decode(bytes: &[u8]) -> Result<webp::WebPImage, String> {
-        assert!(AvatarFormat::WebP.matches(bytes) && !AvatarFormat::Png.matches(bytes));
+        assert!(is_webp(bytes));
         // Lossy pixels, optionally with transparency: no other chunk may be present.
         for chunk in [&b"EXIF"[..], b"XMP ", b"ICCP", b"VP8L"] {
             assert!(!bytes.windows(4).any(|part| part == chunk));

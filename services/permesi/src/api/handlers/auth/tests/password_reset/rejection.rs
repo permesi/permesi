@@ -99,8 +99,8 @@ async fn ineligible_cooldown_and_capacity_share_the_same_request_envelope() -> R
         .await?,
         1
     );
-    // Hold every eligible slot via the shared policy; unrelated sessions remain usable.
-    sqlx::query("UPDATE email_outbox_policy SET pending_cap=1,retained_cap=1")
+    // No free slot is left; unrelated sessions remain usable.
+    sqlx::query("DELETE FROM email_outbox_slot WHERE holder IS NULL")
         .execute(&f.db.pool)
         .await?;
     let before = protected::snapshot(&f).await?;

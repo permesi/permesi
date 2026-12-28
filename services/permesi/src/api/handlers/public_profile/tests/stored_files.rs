@@ -1,4 +1,4 @@
-//! Avatars that earlier versions stored as PNG: still served, and their files still deleted.
+//! The files of a stored avatar: served as they are, and deleted when it is replaced or removed.
 
 use super::*;
 use wiremock::{
@@ -6,7 +6,7 @@ use wiremock::{
     matchers::{method, path_regex},
 };
 
-const PNG_FILE: &[u8] = b"\x89PNG\r\n\x1a\nstored before WebP";
+const FILE: &[u8] = b"RIFF\x10\0\0\0WEBPstored file";
 
 struct Fixture {
     _postgres: test_support::postgres::PostgresContainer,
@@ -20,15 +20,15 @@ struct Fixture {
     prefix: String,
 }
 
-/// An account with a published avatar in the state an earlier version left it in.
+/// An account with a published avatar.
 async fn fixture() -> Result<Fixture> {
     let (postgres, pool) = database().await?;
     let (user, cookie) =
         create_active_user_with_session(&pool, "alice@example.test", "Alice").await?;
     let server = wiremock::MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path_regex("/(64|128|256|512)[.]png$"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(PNG_FILE))
+        .and(path_regex("/(64|128|256|512)[.]webp$"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(FILE))
         .mount(&server)
         .await;
     Mock::given(method("PUT"))
@@ -66,14 +66,14 @@ async fn fixture() -> Result<Fixture> {
     let version = Uuid::new_v4();
     let prefix = format!("avatars/{public_id}/{version}");
     sqlx::query(
-        "INSERT INTO user_avatars(user_id,avatar_version,storage_key_prefix,content_type,
+        "INSERT INTO user_avatars(user_id,avatar_version,storage_key_prefix,
             sha256_etag,byte_size_64,byte_size_128,byte_size_256,byte_size_512)
-         VALUES($1,$2,$3,'image/png',repeat('a',64),$4,$4,$4,$4)",
+         VALUES($1,$2,$3,repeat('a',64),$4,$4,$4,$4)",
     )
     .bind(user)
     .bind(version)
     .bind(&prefix)
-    .bind(i32::try_from(PNG_FILE.len())?)
+    .bind(i32::try_from(FILE.len())?)
     .execute(&pool)
     .await?;
     Ok(Fixture {
@@ -105,15 +105,15 @@ impl Fixture {
         Ok(files)
     }
 
-    fn png_files(&self) -> Vec<String> {
+    fn stored_files(&self) -> Vec<String> {
         ["128", "256", "512", "64"]
-            .map(|size| format!("{}/{size}.png", self.prefix))
+            .map(|size| format!("{}/{size}.webp", self.prefix))
             .to_vec()
     }
 }
 
 #[tokio::test]
-async fn png_avatar_is_served_as_png_and_its_files_go_when_it_is_replaced() -> Result<()> {
+async fn avatar_is_served_and_its_files_go_when_it_is_replaced() -> Result<()> {
     let fixture = fixture().await?;
     let public = format!("/a/{}?s=128&d=404", fixture.public_id);
     let mut etags = Vec::new();
@@ -125,30 +125,23 @@ async fn png_avatar_is_served_as_png_and_its_files_go_when_it_is_replaced() -> R
         assert_eq!(response.status(), StatusCode::OK, "{uri}");
         assert_eq!(
             response.headers().get(header::CONTENT_TYPE),
-            Some(&HeaderValue::from_static("image/png"))
+            Some(&HeaderValue::from_static("image/webp"))
         );
         etags.extend(response.headers().get(header::ETAG).cloned());
-        assert_eq!(to_bytes(response.into_body(), 1024).await?, PNG_FILE);
+        assert_eq!(to_bytes(response.into_body(), 1024).await?, FILE);
     }
-    // Unchanged from earlier versions, so copies in browsers and caches stay valid.
-    let etag = format!("\"a-{}-128\"", "a".repeat(64));
+    let etag = format!("\"a-{}-128-webp\"", "a".repeat(64));
     assert_eq!(etags.first(), Some(&HeaderValue::from_str(&etag)?));
 
     let image = sample_png_bytes(96, 96, 200)?;
     let (status, _) = upload_avatar(&fixture.app, &fixture.cookie, image).await?;
     assert_eq!(status, StatusCode::OK);
-    let stored: String =
-        sqlx::query_scalar("SELECT content_type FROM user_avatars WHERE user_id=$1")
-            .bind(fixture.user)
-            .fetch_one(&fixture.pool)
-            .await?;
-    assert_eq!(stored, "image/webp");
-    assert_eq!(fixture.deleted_files().await?, fixture.png_files());
+    assert_eq!(fixture.deleted_files().await?, fixture.stored_files());
     Ok(())
 }
 
 #[tokio::test]
-async fn png_avatar_files_go_when_the_owner_removes_it() -> Result<()> {
+async fn avatar_files_go_when_the_owner_removes_it() -> Result<()> {
     let fixture = fixture().await?;
     let request = Request::delete("/v1/me/avatar")
         .header(header::COOKIE, &fixture.cookie)
@@ -156,7 +149,7 @@ async fn png_avatar_files_go_when_the_owner_removes_it() -> Result<()> {
         .body(Body::empty())?;
     let response = fixture.app.clone().oneshot(request).await?;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    assert_eq!(fixture.deleted_files().await?, fixture.png_files());
+    assert_eq!(fixture.deleted_files().await?, fixture.stored_files());
     Ok(())
 }
 
@@ -172,6 +165,6 @@ async fn png_avatar_removed_by_an_operator_keeps_and_then_deletes_its_png_files(
     sqlx::query("UPDATE avatar_storage_deletions SET next_attempt_at=NOW()")
         .execute(&fixture.pool)
         .await?;
-    assert_eq!(fixture.deleted_files().await?, fixture.png_files());
+    assert_eq!(fixture.deleted_files().await?, fixture.stored_files());
     Ok(())
 }

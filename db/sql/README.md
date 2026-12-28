@@ -37,8 +37,8 @@ and does not rotate them. The canonical bootstrap does not load test data.
 Apply `seed_test_client.sql` separately as the Genesis owner only in a
 disposable development or test database that needs the test client.
 
-`02_permesi.sql` adds nullable `users.last_login_at` and a per-user
-`last_login_tracking_since` marker, without ever inventing login times. Full
+`users.last_login_at` stays empty until the first completed sign-in, and
+`last_login_tracking_since` says since when it is recorded. Full
 OPAQUE/passkey login and completion of required MFA record UTC database time in the
 same transaction as session issuance; reauthentication of an existing full session,
 OAuth consent and refresh do not. Updates are monotonic even when an older transaction
@@ -63,9 +63,7 @@ Confidential credential management adds nullable `oauth_client_secrets.expires_a
 a unique index for the non-revoked current credential, and triggers that make identity/
 hash fields immutable under updates, revocation irreversible under updates, initial
 retirement bounded to 3600 seconds, existing deadlines nonextendable, and live retiring
-overlap singular. Inserts require live initial state and assign creation time in PostgreSQL. Reapply as the existing schema owner before starting the
-credential APIs. Existing client/grant data is preserved; older manual credential
-imports must already satisfy the one-current invariant to create the new index.
+overlap singular. Inserts require live initial state and assign creation time in PostgreSQL.
 Credential APIs neither automatically delete history nor issue tokens. The schema also adds
 independent credential-management and revocation actions to the existing shared rate-limit table.
 Both schema reapplication and bootstrap revoke DELETE/TRUNCATE on credential history
@@ -98,7 +96,7 @@ fails on unexpected owners, privileged runtime roles or unsafe owner memberships
 Catalog-only administrator passes pin trusted lookup paths; separate authenticated
 owner connections apply schemas and transactional verification. `SET ROLE`
 inside an administrator connection is not an owner security boundary. Catalogs and extension-managed members retain their
-own ownership. Future tables/sequences require explicit runtime grants; broad legacy
+own ownership. Future tables/sequences require explicit runtime grants; broad
 default grants are removed. See [database hardening](../../docs/database-hardening.md)
 for the privilege model, rollout guidance, and verification commands.
 
@@ -106,7 +104,7 @@ for the privilege model, rollout guidance, and verification commands.
 
 Shared OPAQUE state adds `opaque_exchanges`: hashed external references, AEAD-sealed
 server transcripts, purpose/user/password-revision/session bindings and bounded
-database-clock expiration. Reapply `02_permesi.sql` before the new binary; bootstrap
+database-clock expiration. Bootstrap
 and reapplication apply narrow SELECT/INSERT/DELETE runtime privileges, explicitly
 revoking MAINTAIN as well as mutation/DDL-related privileges. Expired
 exchanges are pruned during new starts and existing maintenance. See
@@ -116,8 +114,7 @@ follow ordinary database retention and are not cryptographically erased by row r
 WebAuthn adds `webauthn_exchanges` with separate ceremony purposes, sealed protocol state,
 hashed references and current user/session/subject bindings. Its runtime permissions and
 single-attempt consumption match the shared exchange boundary described in
-[WebAuthn exchanges](../../docs/webauthn-exchanges.md). Transient encryption-format upgrades
-require outstanding ceremonies to restart; permanent credentials remain usable.
+[WebAuthn exchanges](../../docs/webauthn-exchanges.md).
 
 Sign-in providers add `identity_providers` with the encrypted client secret, the append-only
 `identity_provider_audit_log`, `user_identities` with the connected accounts, and the transient
@@ -131,8 +128,7 @@ bumps, deletion quarantine, and S3 object cleanup, plus narrow `permesi_runtime`
 (`DELETE` is withheld on `user_public_profiles`). PostgreSQL stores only avatar metadata and
 versioned S3 object key prefixes (`avatars/{public_id}/{avatar_version}`)—all image binaries
 live in S3-compatible object storage accessed via `s3m-core` (RustFS in local dev and
-integration tests). `permesi` verifies the exact S3-only schema, absence of any legacy
-`user_avatar_blobs` table, and required runtime privileges at startup and fails fast if the
+integration tests). `permesi` verifies the exact schema and required runtime privileges at startup and fails fast if the
 database has not been initialized from the current `02_permesi.sql`. Existing user accounts
 stay private (`state: "uninitialized"`) until the user opts in.
 

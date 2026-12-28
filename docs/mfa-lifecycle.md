@@ -119,4 +119,4 @@ codes a day.
 Only somebody who has the password or a connected [account at a provider](sign-in-providers.md) can cause this
 lock. The owner can still sign in with a security key or a recovery code, and should change the password
 or disconnect the provider; the activity shows which one was used. Setting up a new authenticator starts
-without a lock. Replicas older than this version neither count nor lock.
+without a lock.

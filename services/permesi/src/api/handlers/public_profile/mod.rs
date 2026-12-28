@@ -1149,12 +1149,9 @@ const REQUIRED_TABLES: [(&str, &[&str], &[&str]); 9] = [
     ),
 ];
 
-/// Verifies at startup that the clean-slate S3-only public identity schema is present,
-/// no legacy PostgreSQL blob tables/columns remain, and the connected runtime role holds
-/// the required privileges.
+/// Verifies at startup that the public identity schema is complete and that the connected
+/// runtime role holds the required privileges.
 pub(crate) async fn verify_schema(pool: &PgPool) -> anyhow::Result<()> {
-    verify_no_legacy_avatar_schema(pool).await?;
-
     let mut missing_tables = Vec::new();
     let mut missing_columns = Vec::new();
     let mut missing_grants = Vec::new();
@@ -1213,37 +1210,6 @@ async fn verify_deletion_trigger(pool: &PgPool) -> anyhow::Result<()> {
     if !trigger_enabled {
         anyhow::bail!(
             "Missing or inactive trigger trg_enqueue_s3_avatar_deletions on public.user_avatars for the current session replication role. Recreate the database from db/sql/02_permesi.sql before starting permesi."
-        );
-    }
-    Ok(())
-}
-
-async fn verify_no_legacy_avatar_schema(pool: &PgPool) -> anyhow::Result<()> {
-    let legacy_blobs: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.user_avatar_blobs') IS NOT NULL")
-            .fetch_one(pool)
-            .await
-            .map_err(|err| anyhow::anyhow!("Failed checking legacy avatar schema: {err}"))?;
-    if legacy_blobs {
-        anyhow::bail!(
-            "Legacy table public.user_avatar_blobs still exists. Permesi now stores avatar binaries exclusively in S3 via s3m-core; reset and rebootstrap the database from db/sql/02_permesi.sql (in local dev run `just reset` or recreate PostgreSQL) before starting permesi."
-        );
-    }
-    let legacy_backend_col: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-            SELECT 1 FROM pg_catalog.pg_attribute
-            WHERE attrelid = to_regclass('public.user_avatars')
-              AND attname = 'storage_backend'
-              AND attnum > 0
-              AND NOT attisdropped
-        )",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(|err| anyhow::anyhow!("Failed checking user_avatars columns: {err}"))?;
-    if legacy_backend_col {
-        anyhow::bail!(
-            "Legacy column user_avatars.storage_backend still exists. Reset and rebootstrap the database from db/sql/02_permesi.sql before starting permesi."
         );
     }
     Ok(())

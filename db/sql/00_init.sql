@@ -31,14 +31,6 @@ SELECT EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname=:'permesi_db') A
 \connect :permesi_db :bootstrap_admin
 SET search_path = pg_catalog, pg_temp;
 DO $$ BEGIN
-    IF to_regclass('public.email_outbox') IS NOT NULL AND (
-        EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.email_outbox')
-                AND attname='payload_json' AND NOT attisdropped)
-        OR NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.email_outbox')
-                       AND attname='sealed_payload' AND atttypid='bytea'::regtype AND NOT attisdropped)
-    ) THEN
-        RAISE EXCEPTION 'Unsupported email outbox layout: provision a fresh database';
-    END IF;
     -- 02_permesi.sql refuses this as well, but only after ownership and grants were changed.
     IF to_regclass('public.users') IS NOT NULL AND to_regclass('public.application_users') IS NULL THEN
         RAISE EXCEPTION 'This database belongs to Permesi 0.6 or older: 0.7.0 starts with a new, empty database';
@@ -164,11 +156,6 @@ SELECT pg_catalog.format('CREATE ROLE %I NOLOGIN', :'genesis_runtime')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'genesis_runtime')\gexec
 SELECT pg_catalog.format('CREATE ROLE %I NOLOGIN', :'permesi_runtime')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'permesi_runtime')\gexec
--- Up to 0.6 the owners could end every session of the cluster, also those of other instances.
-SELECT pg_catalog.format('REVOKE pg_signal_backend FROM %I', holder.rolname)
-FROM pg_catalog.pg_auth_members AS held JOIN pg_catalog.pg_roles AS holder ON holder.oid = held.member
-WHERE held.roleid = 'pg_signal_backend'::regrole
-    AND holder.rolname IN (:'permesi_owner', :'genesis_owner')\gexec
 \ir bootstrap_ownership.sql
 
 -- OpenBao ends the sessions of a login when it revokes the lease. The owner may do that for the

@@ -953,16 +953,13 @@ BEGIN
     EXCEPTION WHEN check_violation THEN
         -- expected
     END;
-    IF to_regclass('public.user_avatar_blobs') IS NOT NULL THEN
-        RAISE EXCEPTION 'legacy PostgreSQL user_avatar_blobs table must not exist';
-    END IF;
     DECLARE
         v_ver UUID := uuidv4();
         v_prefix TEXT;
     BEGIN
         v_prefix := 'avatars/'||v_pub::text||'/'||v_ver::text;
         INSERT INTO user_avatars(user_id,avatar_version,storage_key_prefix,content_type,width,height,byte_size_64,byte_size_128,byte_size_256,byte_size_512,sha256_etag)
-            VALUES (v_user,v_ver,v_prefix,'image/png',512,512,10,20,30,40,repeat('a',64));
+            VALUES (v_user,v_ver,v_prefix,'image/webp',512,512,10,20,30,40,repeat('a',64));
         DELETE FROM users WHERE id=v_user;
         IF EXISTS (SELECT 1 FROM user_public_profiles WHERE user_id=v_user) THEN
             RAISE EXCEPTION 'public profile must cascade on user delete';
@@ -971,10 +968,9 @@ BEGIN
             RAISE EXCEPTION 'deleting an avatar must queue all four variant keys for cleanup';
         END IF;
         IF (SELECT array_agg(object_key ORDER BY object_key) FROM avatar_storage_deletions WHERE storage_key_prefix = v_prefix)
-            IS DISTINCT FROM (SELECT array_agg(v_prefix || '/' || size || '.png' ORDER BY v_prefix || '/' || size || '.png') FROM unnest(ARRAY[64,128,256,512]) AS size) THEN
-            RAISE EXCEPTION 'a PNG avatar of an earlier version must queue its .png files';
+            IS DISTINCT FROM (SELECT array_agg(v_prefix || '/' || size || '.webp' ORDER BY v_prefix || '/' || size || '.webp') FROM unnest(ARRAY[64,128,256,512]) AS size) THEN
+            RAISE EXCEPTION 'deleting an avatar must queue its .webp files';
         END IF;
-        INSERT INTO avatar_storage_deletions(object_key,storage_key_prefix) VALUES (v_prefix||'/64.webp',v_prefix);
     END;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname=pg_temp.runtime_role()) AND (
         NOT has_table_privilege(pg_temp.runtime_role(),'user_public_profiles','INSERT')

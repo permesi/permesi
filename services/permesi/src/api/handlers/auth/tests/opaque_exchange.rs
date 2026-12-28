@@ -346,7 +346,7 @@ async fn maintenance_deletes_only_old_accounts_nobody_confirmed() -> Result<()> 
         "INSERT INTO users(email,opaque_registration_record,status,created_at,email_verified_at) VALUES
             ('abandoned@example.test','x','pending_verification',now()-interval '31 days',NULL),
             ('linked@example.test','x','pending_verification',now()-interval '31 days',NULL),
-            ('blocked@example.test','x','pending_verification',now()-interval '40 days',NULL),
+            ('author@example.test','x','pending_verification',now()-interval '40 days',NULL),
             ('operator@example.test','x','pending_verification',now()-interval '31 days',NULL),
             ('recent@example.test','x','pending_verification',now()-interval '29 days',NULL),
             ('suspended@example.test','x','disabled',now()-interval '31 days',NULL),
@@ -354,7 +354,7 @@ async fn maintenance_deletes_only_old_accounts_nobody_confirmed() -> Result<()> 
          INSERT INTO email_verification_tokens(user_id,token_hash,expires_at)
             SELECT id,decode(repeat('ab',32),'hex'),now()+interval '1 hour' FROM users WHERE email='linked@example.test';
          INSERT INTO platform_operators(user_id) SELECT id FROM users WHERE email='operator@example.test';
-         INSERT INTO network_bans(network,reason,created_by,expires_at) SELECT '192.0.2.0/24','kept',id,now()+interval '1 day' FROM users WHERE email='blocked@example.test';
+         INSERT INTO network_bans(network,reason,created_by,expires_at) SELECT '192.0.2.0/24','kept',id,now()+interval '1 day' FROM users WHERE email='author@example.test';
          INSERT INTO username_reservations(username,reserved_at,reserved_until) VALUES
             ('expired-name',now()-interval '2 days',now()-interval '1 day'),
             ('held-name',now(),now()+interval '1 day');
@@ -369,13 +369,17 @@ async fn maintenance_deletes_only_old_accounts_nobody_confirmed() -> Result<()> 
         left,
         [
             "active@example.test",
-            "blocked@example.test",
             "linked@example.test",
             "operator@example.test",
             "recent@example.test",
             "suspended@example.test"
         ]
     );
+    let bans: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM network_bans WHERE created_by IS NULL")
+            .fetch_one(&db.pool)
+            .await?;
+    assert_eq!(bans, 1, "a ban stays when the account behind it goes");
     let names: Vec<String> = sqlx::query_scalar("SELECT username FROM username_reservations")
         .fetch_all(&db.pool)
         .await?;

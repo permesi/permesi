@@ -153,7 +153,6 @@ Keep these limits in mind:
   a Unix socket whose proxy sends none, nothing is banned.
 - Genesis doesn't know the bans. It still issues admission tokens to a banned network, which Permesi
   then refuses.
-- Replicas older than this version ignore bans.
 - The requests still reach Permesi. Against a large flood, block the network in the proxy too.
 
 ### History of changes
@@ -229,13 +228,6 @@ Two rules apply in front of every route, so a new endpoint cannot forget them:
   `__Host-permesi_signup` and `__Host-permesi_known`. Browsers accept such a name only from the host itself, so another
   host of the same domain cannot plant one. The names without the prefix exist only for
   plain-HTTP development and are ignored on HTTPS.
-
-Versions before this one used the names without the prefix, and the two do not understand each
-other's cookies. Stop all old replicas before starting new ones, and apply
-`db/sql/02_permesi.sql` in between; a new replica refuses an older schema. Everyone signs in once
-more. A verification link mailed before the change answers `409`: sign up again with the same
-address to get a new one. To end the old sessions as well, delete the rows in `user_sessions`,
-`user_mfa_bootstrap_sessions` and `user_mfa_challenge_sessions` while everything is stopped.
 
 Responses are `Cache-Control: no-store` unless the handler chose another policy, and scripts of
 other origins cannot read the `/authorize` pages.
@@ -320,11 +312,10 @@ users, challenges, bearer values or ciphertext enter these events. They integrat
 with existing tracing/OTLP, without adding a metrics exporter or Prometheus endpoint.
 Email delivery has its own optional private listener, described below.
 
-## Encryption lifetime and upgrades
+## Encryption lifetime
 
-Transient OPAQUE state now uses XChaCha20-Poly1305 with random 192-bit nonces and
-a v2 key domain. Permanent OPAQUE registration/setup and password verification
-are unchanged. WebAuthn uses a separate XChaCha key domain. Each encryption uses
+Transient OPAQUE state uses XChaCha20-Poly1305 with random 192-bit nonces and
+its own key domain. WebAuthn uses a separate XChaCha key domain. Each encryption uses
 fresh OS randomness and fails closed on entropy failure. Set an operational ceiling
 of 2^48 encryptions per derived key: random-nonce collision probability at that
 volume is approximately 2^-97. Pending row limits do not bound lifetime encryption
@@ -335,11 +326,6 @@ exchange-key provisioning/rotation is a separate roadmap item. Rotating that roo
 also changes permanent OPAQUE setup and needs a deliberate password reenrollment/
 recovery migration; do not rotate it merely to clean up transcripts. Encryption
 does not promise forward secrecy or erasure from archived WAL/backups.
-
-Apply schema and runtime grants first when upgrading from an older transient exchange
-format. Drain old starts or let clients restart outstanding ceremonies; mixed old/new
-replicas cannot finish older pending formats. There is no plaintext fallback. Permanent
-passwords and WebAuthn credentials remain usable.
 
 ## Sessions per account
 

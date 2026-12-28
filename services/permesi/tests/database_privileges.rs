@@ -1,6 +1,6 @@
 //! Real PostgreSQL ownership, runtime privilege and retained-history regressions.
 //!
-//! Flow Overview: run the actual psql bootstrap, repair deliberately broad legacy
+//! Flow Overview: run the actual psql bootstrap, repair deliberately broad
 //! grants, mint independent runtime identities, and exercise allowed operations and
 //! destructive negatives. Dependencies are required: setup errors never count as passes.
 
@@ -194,9 +194,9 @@ async fn runtime_options(
         .password(&password))
 }
 
-/// Reapplication must repair legacy superuser ownership and grants, without touching system catalogs.
+/// Reapplication must repair superuser ownership and grants, without touching system catalogs.
 #[tokio::test]
-async fn bootstrap_repairs_ownership_and_removes_legacy_privileges() -> Result<()> {
+async fn bootstrap_repairs_ownership_and_removes_broad_privileges() -> Result<()> {
     let (postgres, mut admin) = database().await?;
     sqlx::raw_sql("ALTER TABLE public.users OWNER TO postgres;
         ALTER FUNCTION public.cleanup_expired_tokens() OWNER TO postgres;
@@ -281,6 +281,12 @@ async fn bootstrap_rejects_privileged_runtime_roles_and_foreign_objects() -> Res
             "REVOKE genesis_runtime FROM openbao_permesi",
             BootstrapPolicyViolation::OwnerMemberships,
         ),
+        // It would let the owner end every session of the server, also those of other instances.
+        (
+            "GRANT pg_signal_backend TO openbao_permesi",
+            "REVOKE pg_signal_backend FROM openbao_permesi",
+            BootstrapPolicyViolation::OwnerMemberships,
+        ),
     ] {
         sqlx::query(mutation).execute(&mut admin).await?;
         policy_rejected(postgres.bootstrap().await, expected)?;
@@ -298,14 +304,6 @@ async fn bootstrap_rejects_privileged_runtime_roles_and_foreign_objects() -> Res
         BootstrapPolicyViolation::RuntimeRole,
     )?;
     owner_lacks_role(&mut admin, "permesi_runtime").await?;
-    // Bootstraps up to 0.6 gave the owner the right to end every session of the cluster.
-    sqlx::raw_sql(
-        "ALTER ROLE permesi_runtime NOCREATEROLE; GRANT pg_signal_backend TO openbao_permesi",
-    )
-    .execute(&mut admin)
-    .await?;
-    postgres.bootstrap().await?;
-    owner_lacks_role(&mut admin, "pg_signal_backend").await?;
     Ok(())
 }
 

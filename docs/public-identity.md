@@ -57,17 +57,6 @@ To prevent cache fragmentation and on-demand CPU exhaustion, Permesi pre-renders
 
 Uploaded avatars are validated against strict byte (`--avatar-max-upload-bytes`, default 2 MiB, max 5 MiB) and pixel-dimension (`<= 2048 × 2048`, `<= 20 MiB` decoded RGBA) limits inside a bounded concurrency semaphore to limit what decompression bombs and floods of uploads can use (at most 4 images at a time per process; the encoder itself only ever sees 512 × 512 pixels), center-cropped to a square, resized with Lanczos3, and encoded as lossy WebP (quality 80, transparency kept, up to 1.5 MiB per variant) without EXIF or any other metadata. The browser uploads a cropped PNG and the server makes the WebP files, because not every browser can. There is one format for everyone and no `Accept` negotiation. Public profile and avatar delivery also runs under its own isolated rate/concurrency budget so embedded avatar traffic can never starve interactive login or signup.
 
-### Avatars stored as PNG by earlier versions
-
-Versions before 0.6.12 stored PNG files. `user_avatars.content_type` says which format an avatar has, and Permesi uses it for the object keys and the `Content-Type`. Old avatars keep working under the same URL, are not converted, and their `.png` files are deleted when the owner replaces or removes them.
-
-To upgrade:
-
-1. Apply `db/sql/02_permesi.sql` **before** starting the new version. It allows both formats and leaves stored avatars as they are; the running version keeps working. The new version refuses to start without it.
-2. Replace all replicas. Until the last old one is gone, it cannot show avatars uploaded through a new one, and replacing such an avatar through it leaves the four `.webp` files behind in the bucket. If an operator removes such an avatar through it, the files are deleted at once instead of being kept for the retention period. To avoid all of this, turn user images off in the console before the first new replica starts, check that they show as off, and turn them on again when the last old one has stopped.
-
-Going back to an earlier version has the same effects once WebP avatars exist. Turning user images off then hides pictures and stops uploads, but an operator can still remove one, and its files are deleted at once. Don't remove avatars as an operator until the new version runs again.
-
 ### Fallback Behavior (`?d=`)
 
 When an avatar is private, deleted, or nonexistent, `?d=` controls the response without revealing account existence:
@@ -95,7 +84,7 @@ While the switch is off, every replica applies this from the next request that r
 
 Nothing is deleted, so the same images return when the switch is turned on. Images that browsers and shared caches stored before the change stay visible until they expire, at most 6 minutes at compliant caches; purge a shared cache to remove its copies sooner. If Permesi cannot read the switch, it refuses the request instead of serving the image.
 
-Every change is one row in the append-only table `user_image_switch_events` with the operator and the time, and the newest row is the current state. No row means on. The table is part of `db/sql/02_permesi.sql`; reapply that file before upgrading an existing database, because Permesi checks at startup that it can read the switch. Upgrade every replica before relying on it: an older one ignores it.
+Every change is one row in the append-only table `user_image_switch_events` with the operator and the time, and the newest row is the current state. No row means on. The table is part of `db/sql/02_permesi.sql`, and Permesi checks at startup that it can read the switch.
 
 ### Removing One Account's Image
 
@@ -113,13 +102,13 @@ When one image is the problem, an elevated platform operator opens the account u
 
 What this does not do:
 
-- It recognizes only identical images. The comparison is a fingerprint: the SHA-256 of the 512px variant encoded as PNG, computed on every upload although WebP is what gets stored. Earlier versions stored that PNG, so images they blocked stay blocked. A cropped, recompressed or edited copy counts as a different image.
+- It recognizes only identical images. The comparison is a fingerprint: the SHA-256 of the 512px variant encoded as PNG, computed on every upload although WebP is what gets stored. A cropped, recompressed or edited copy counts as a different image.
 - It does not follow a person to a new account.
 - It cannot recall copies outside Permesi. Compliant caches drop theirs within 6 minutes; purge a shared cache to remove them sooner.
 
 **Files are kept for 30 days.** Nothing serves a removed image, but its four files stay in the bucket for `--removed-avatar-retention-days` (`PERMESI_REMOVED_AVATAR_RETENTION_DAYS`, 0 to 365) so a mistake or complaint can be reviewed. Afterwards the cleanup worker deletes them; with 0 it does so at its next run. The worker runs only while image storage is configured, so if you turn storage off, the files stay in the bucket until it is configured again or you delete them there. Before switching to another bucket, wait until `avatar_storage_deletions` is empty or delete the removed files in the old bucket yourself: the queue does not remember the bucket, so afterwards the worker looks only in the new one and the old files stay. The setting applies to removals made after it changes. Someone with access to the bucket finds the files under the `storage_key_prefix` of the event. Whether illegal content must be kept, reported or deleted sooner depends on the law where you operate: get legal advice before opening uploads to the public.
 
-Every change is recorded in the append-only table `avatar_moderation_events` with the operator, account, time, reason and image hash; the newest row is the current state, and `remove_copy` rows record images taken from other accounts. A request that changes nothing adds no row. The rows, and blocks on exact images, outlive the account they describe. To lift a block after its account was deleted, find it with `SELECT id, target_id FROM avatar_moderation_events WHERE block_image ORDER BY id DESC` and send `unblock_image` to the same path with that `target_id`. Permesi checks at startup that it can read the table, so reapply `db/sql/02_permesi.sql` before upgrading an existing database, and upgrade every replica before relying on a removal: an older one still accepts uploads.
+Every change is recorded in the append-only table `avatar_moderation_events` with the operator, account, time, reason and image hash; the newest row is the current state, and `remove_copy` rows record images taken from other accounts. A request that changes nothing adds no row. The rows, and blocks on exact images, outlive the account they describe. To lift a block after its account was deleted, find it with `SELECT id, target_id FROM avatar_moderation_events WHERE block_image ORDER BY id DESC` and send `unblock_image` to the same path with that `target_id`. Permesi checks at startup that it can read the table.
 
 ## Withdraw One Username
 
@@ -315,7 +304,7 @@ In local development the generated `.envrc` sets `https://avatars.permesi.localh
 Public identity and universal avatar metadata live in `db/sql/02_permesi.sql` (`user_public_profiles`, `username_reservations`, `user_avatars`, `avatar_storage_deletions`, `user_image_switch_events`, `avatar_moderation_events`, `username_withdrawal_events`, triggers, and least-privilege `permesi_runtime` grants). PostgreSQL stores **only metadata and versioned S3 object key prefixes** (`avatars/{public_id}/{avatar_version}`)—never image binaries:
 
 1. Initialize the database from `db/sql/02_permesi.sql` as `openbao_permesi` (in local dev, `just reset` then `just start` or `just infra && just db-verify`).
-2. `permesi` verifies the required S3-only tables, columns, enabled `trg_enqueue_s3_avatar_deletions` trigger, absence of legacy binary tables/columns, and runtime privileges at startup and fails fast if the database does not match.
+2. `permesi` verifies the required S3-only tables, columns, enabled `trg_enqueue_s3_avatar_deletions` trigger, and runtime privileges at startup and fails fast if the database does not match.
 3. Existing accounts without a `user_public_profiles` row stay private (`state: "uninitialized"`) until the user explicitly opts in.
 
 ### S3-Only Object Storage (`s3m-core` & RustFS)

@@ -37,7 +37,6 @@ development domain fails startup.
 
 When you close or restrict registration or refuse a domain, stop or replace every running replica:
 one that still runs with the old policy can go on accepting signups and sending queued mail.
-Versions before 0.6.11 do not check queued mail, and versions before 0.6.12 know no refused domains.
 
 Reserved/example namespaces are rejected by default, including `example.com`,
 `example.net`, `example.org`, `.example`, `.test`, `.invalid`, `.localhost` and
@@ -365,13 +364,9 @@ On Pages the equivalent lines are `/mail/verify-email /verify-email 308` and
 `/mail/reset-password /reset-password 308`. Do not use wildcard or pattern redirects
 and do not add the prefix to the registered OAuth redirect URIs.
 
-## Fresh deployments only
+## Setting up
 
-This delivery design needs a fresh database. `db/sql/00_init.sql` stops with
-`Unsupported email outbox layout: provision a fresh database` when it finds an older
-outbox, and there is no migration, compatibility mode or alias for the removed
-`--email-delivery`, `--email-outbox-max-attempts`, `--smtp-username` and
-`--smtp-password` options. Provision the schema as described in [SETUP](../SETUP.md),
+Provision the schema as described in [SETUP](../SETUP.md),
 write the `email-outbox` key ring and the optional `smtp` record to OpenBao, and
 start every replica with identical mail settings.
 

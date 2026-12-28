@@ -186,20 +186,6 @@ openbao-tofu-apply:
   # point the state at another key or write it unencrypted.
   unset TF_ENCRYPTION
 
-  # Checkouts from before the move keep their untracked state at the old path.
-  # Applying without it would start from an empty state against a provisioned
-  # OpenBao, so it is moved here; two states are a conflict for a person to settle.
-  legacy="{{root}}/openbao/contrib/terraform"
-  if [[ -f "$legacy/terraform.tfstate" ]]; then
-    if [[ -e terraform.tfstate ]]; then
-      echo "❌ Both ${legacy}/terraform.tfstate and ${PWD}/terraform.tfstate exist." >&2
-      echo "   Keep the state that matches this OpenBao and remove the other." >&2
-      exit 1
-    fi
-    echo "Moving the Terraform state from ${legacy}..."
-    mv "$legacy/terraform.tfstate" terraform.tfstate
-  fi
-
   # The hashicorp/vault provider reads VAULT_*; the OpenBao state key provider and
   # the bao CLI read BAO_*.
   export VAULT_ADDR="http://127.0.0.1:8200" VAULT_TOKEN="$token"
@@ -251,13 +237,6 @@ openbao-tofu-apply:
       rm -f "$f"
     fi
   done
-  if [[ -d "$legacy" ]]; then
-    rm -rf "$legacy/.terraform" "$legacy/.terraform.lock.hcl" "$legacy/terraform.tfstate.backup"
-    if ! rmdir "$legacy" 2>/dev/null; then
-      echo "⚠️  ${legacy} still holds files OpenTofu no longer reads (a terraform.tfvars?); move or delete them." >&2
-    fi
-  fi
-
   # Create-only: never replace a key ring on repeated or concurrent dev bootstrap.
   if ! bao kv get -mount=secret/permesi email-outbox >/dev/null 2>&1; then
     openssl rand -base64 32 | jq -Rc '{active_kid:"dev",keys:{dev:.}}' | bao kv put -mount=secret/permesi -cas=0 email-outbox - >/dev/null

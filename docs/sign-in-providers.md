@@ -24,10 +24,8 @@ that are on.
 
 You need to be a [platform operator](operator-designation.md), and the server needs `PERMESI_OIDC_ISSUER`.
 
-1. Use the 0.7.0 database schema. For a 0.6 deployment, follow [Moving from 0.6 to 0.7.0](../SETUP.md#moving-from-06-to-070).
-2. Prepare OpenBao. The client secret is encrypted with the Transit key `identity-providers`. On a deployment
-   that is older than this feature, apply the [OpenTofu module](../openbao/contrib/opentofu/README.md) again; it
-   creates the key and lets Permesi use it.
+1. Prepare OpenBao. The client secret is encrypted with the Transit key `identity-providers`. The
+   [OpenTofu module](../openbao/contrib/opentofu/README.md) creates the key and lets Permesi use it.
 3. If you restrict outgoing connections, let the API servers reach the provider over HTTPS. With the
    [Helm chart](https://github.com/permesi/permesi-helm), add it to the egress rules.
 

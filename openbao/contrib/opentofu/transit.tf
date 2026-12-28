@@ -7,17 +7,6 @@ resource "vault_mount" "transit_permesi" {
   description = "Permesi encryption and OIDC signing keys"
 }
 
-removed {
-  from = vault_transit_secret_backend_key.permesi_users
-
-  lifecycle {
-    # The legacy key is retired explicitly after operators have reviewed
-    # backups and rollback requirements; see README.md. OpenTofu must not
-    # turn an ordinary configuration apply into irreversible key deletion.
-    destroy = false
-  }
-}
-
 resource "vault_transit_secret_backend_key" "permesi_totp" {
   backend            = vault_mount.transit_permesi.path # "transit/permesi"
   name               = "totp"

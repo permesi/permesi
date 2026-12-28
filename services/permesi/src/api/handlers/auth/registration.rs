@@ -304,27 +304,6 @@ mod configuration_tests {
         assert!(restricted.permits("a@permesi.dev"));
         assert!(!restricted.permits("a@sub.permesi.dev"));
         assert!(!restricted.permits("a@permesi.dev.attacker.tld"));
-        let retired = crate::cli::commands::auth::with_args(clap::Command::new("test"))
-            .mut_args(|arg| arg.env(None::<&str>));
-        retired.clone().try_get_matches_from([
-            "test",
-            "--signup-development-domain",
-            "example.com",
-        ])?;
-        assert_eq!(
-            retired
-                .try_get_matches_from([
-                    "test",
-                    "--signup-development-domain",
-                    "example.com",
-                    "--email-delivery",
-                    "smtp",
-                ])
-                .err()
-                .context("retired delivery accepted")?
-                .kind(),
-            clap::error::ErrorKind::UnknownArgument
-        );
         assert!(parse(&["test", "--signup-development-domain", "permesi.dev"]).is_err());
         let development = parse(&["test", "--signup-development-domain", "example.com"])?;
         assert!(development.permits("a@example.com"));

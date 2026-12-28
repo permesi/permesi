@@ -17,7 +17,7 @@
 
 use crate::public_identity::{
     AVATAR_CLEANUP_BATCH_LIMIT, AvatarLifecycleTiming, AvatarStore, PublicIdentityConfig,
-    avatar::{AVATAR_SIZES, AvatarFormat, ProcessedAvatar},
+    avatar::{AVATAR_SIZES, ProcessedAvatar},
     s3::{S3AvatarClient, S3AvatarError},
 };
 use sqlx::{PgPool, Row};
@@ -63,8 +63,8 @@ pub(super) enum PersistAvatarError {
 
 /// Builds the four versioned S3 object keys for a prefix.
 #[must_use]
-pub(super) fn variant_keys(prefix: &str, format: AvatarFormat) -> [String; 4] {
-    AVATAR_SIZES.map(|size| format!("{prefix}/{size}.{}", format.extension()))
+pub(super) fn variant_keys(prefix: &str) -> [String; 4] {
+    AVATAR_SIZES.map(|size| format!("{prefix}/{size}.webp"))
 }
 
 /// Atomically stages all four variant keys under `upload_id` and uploads them within
@@ -83,7 +83,7 @@ pub(super) async fn stage_and_upload_variants(
 
     let upload_all = async {
         for (size, data) in processed.variants() {
-            let key = format!("{key_prefix}/{size}.{}", AvatarFormat::WebP.extension());
+            let key = format!("{key_prefix}/{size}.webp");
             s3.put_image(&key, data.to_vec()).await?;
         }
         Ok::<(), S3AvatarError>(())
@@ -122,7 +122,7 @@ async fn stage_upload_keys(
     lease: Duration,
 ) -> Result<(), sqlx::Error> {
     let lease_secs = duration_secs_f64(lease);
-    let keys = variant_keys(prefix, AvatarFormat::WebP);
+    let keys = variant_keys(prefix);
     let mut tx = pool.begin().await?;
     for key in &keys {
         sqlx::query(
@@ -143,7 +143,7 @@ async fn stage_upload_keys(
 }
 
 async fn release_staged_upload_for_cleanup(pool: &PgPool, upload_id: Uuid, prefix: &str) {
-    let keys = variant_keys(prefix, AvatarFormat::WebP);
+    let keys = variant_keys(prefix);
     if let Err(err) = sqlx::query(
         "UPDATE avatar_storage_deletions
          SET claim_id = NULL, claim_expires_at = NULL, next_attempt_at = NOW()
@@ -194,8 +194,8 @@ pub(super) async fn persist_avatar_metadata(
     .await
     .map_err(PersistAvatarError::Database)?;
 
-    let previous: Option<(String, String)> = sqlx::query_as(
-        "SELECT storage_key_prefix, content_type FROM user_avatars WHERE user_id = $1 FOR UPDATE",
+    let previous: Option<String> = sqlx::query_scalar(
+        "SELECT storage_key_prefix FROM user_avatars WHERE user_id = $1 FOR UPDATE",
     )
     .bind(user_id)
     .fetch_optional(&mut *tx)
@@ -203,7 +203,7 @@ pub(super) async fn persist_avatar_metadata(
     .map_err(PersistAvatarError::Database)?;
 
     // Fencing check: all four staged rows must still be owned by this upload_id and unexpired.
-    let new_keys = variant_keys(key_prefix, AvatarFormat::WebP);
+    let new_keys = variant_keys(key_prefix);
     let unclaimed: Vec<String> = sqlx::query_scalar(
         "DELETE FROM avatar_storage_deletions
          WHERE object_key = ANY($1)
@@ -264,17 +264,12 @@ pub(super) async fn persist_avatar_metadata(
 
     // Queue replaced avatar keys for asynchronous worker deletion after a brief grace window
     // so in-flight GET readers finishing against the previous prefix do not race cleanup.
-    if let Some((old_prefix, content_type)) = previous
+    if let Some(old_prefix) = previous
         && old_prefix != key_prefix
     {
-        enqueue_replaced_avatar_keys(
-            &mut tx,
-            &old_prefix,
-            AvatarFormat::from_content_type(&content_type),
-            timing.replacement_grace,
-        )
-        .await
-        .map_err(PersistAvatarError::Database)?;
+        enqueue_replaced_avatar_keys(&mut tx, &old_prefix, timing.replacement_grace)
+            .await
+            .map_err(PersistAvatarError::Database)?;
     }
 
     tx.commit().await.map_err(PersistAvatarError::Database)?;
@@ -313,11 +308,10 @@ async fn ensure_upload_permitted(
 async fn enqueue_replaced_avatar_keys(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     old_prefix: &str,
-    format: AvatarFormat,
     grace: Duration,
 ) -> Result<(), sqlx::Error> {
     let grace_secs = duration_secs_f64(grace);
-    for key in variant_keys(old_prefix, format) {
+    for key in variant_keys(old_prefix) {
         sqlx::query(
             "INSERT INTO avatar_storage_deletions (
                 object_key, storage_key_prefix, next_attempt_at, claim_id, claim_expires_at

@@ -21,7 +21,7 @@ use std::{io::Cursor, net::IpAddr, time::Duration};
 use url::Url;
 
 use super::{
-    avatar::{AvatarFormat, MAX_VARIANT_BYTES},
+    avatar::{MAX_VARIANT_BYTES, is_webp},
     is_loopback_host,
 };
 
@@ -214,8 +214,12 @@ impl S3AvatarClient {
     /// # Errors
     /// Returns a sanitized [`S3AvatarError`] when the bucket refuses the request or is unreachable.
     pub async fn check_access(&self) -> std::result::Result<(), S3AvatarError> {
-        let key = format!("avatars/{}/{}/64.png", uuid::Uuid::nil(), uuid::Uuid::nil());
-        match self.get_image(&key, AvatarFormat::Png, None).await {
+        let key = format!(
+            "avatars/{}/{}/64.webp",
+            uuid::Uuid::nil(),
+            uuid::Uuid::nil()
+        );
+        match self.get_image(&key, None).await {
             Ok(_) | Err(S3AvatarError::MissingObject) => Ok(()),
             Err(err) => Err(err),
         }
@@ -262,7 +266,6 @@ impl S3AvatarClient {
     pub async fn get_image(
         &self,
         key: &str,
-        format: AvatarFormat,
         expected_len: Option<usize>,
     ) -> std::result::Result<Vec<u8>, S3AvatarError> {
         validate_object_key(key)?;
@@ -288,7 +291,7 @@ impl S3AvatarClient {
                 }
                 body.extend_from_slice(&chunk);
             }
-            if !format.matches(&body) {
+            if !is_webp(&body) {
                 return Err(S3AvatarError::InvalidObject);
             }
             if let Some(expected) = expected_len
@@ -758,9 +761,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let downloaded = client
-            .get_image(key, AvatarFormat::WebP, Some(file.len()))
-            .await?;
+        let downloaded = client.get_image(key, Some(file.len())).await?;
         assert_eq!(downloaded, file);
 
         // A file of another format or length mismatch must be rejected with InvalidObject.
@@ -773,7 +774,7 @@ mod tests {
             .mount(&server)
             .await;
         let corrupt_err = client
-            .get_image(corrupt_key, AvatarFormat::WebP, None)
+            .get_image(corrupt_key, None)
             .await
             .err()
             .ok_or_else(|| anyhow!("a file of another format must fail"))?;
@@ -798,7 +799,7 @@ mod tests {
         assert!(matches!(err, S3AvatarError::VersionedDeleteMarker));
 
         // Codeless 404 on DELETE must NOT be treated as successful deletion.
-        let codeless_key = "avatars/11111111-1111-4111-8111-111111111111/33333333-3333-4333-8333-333333333333/64.png";
+        let codeless_key = "avatars/11111111-1111-4111-8111-111111111111/33333333-3333-4333-8333-333333333333/64.webp";
         Mock::given(method("DELETE"))
             .and(path(format!("/permesi-avatars/{codeless_key}")))
             .respond_with(ResponseTemplate::new(404))
@@ -812,7 +813,7 @@ mod tests {
         assert!(matches!(err, S3AvatarError::Operational { .. }));
 
         // Explicit NoSuchKey on DELETE is treated as idempotent success.
-        let absent_key = "avatars/11111111-1111-4111-8111-111111111111/44444444-4444-4444-8444-444444444444/64.png";
+        let absent_key = "avatars/11111111-1111-4111-8111-111111111111/44444444-4444-4444-8444-444444444444/64.webp";
         Mock::given(method("DELETE"))
             .and(path(format!("/permesi-avatars/{absent_key}")))
             .respond_with(ResponseTemplate::new(404).set_body_string(

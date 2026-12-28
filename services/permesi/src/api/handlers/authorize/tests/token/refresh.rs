@@ -507,15 +507,10 @@ async fn refresh_schema_reapplication_preserves_bindings_history_and_runtime_per
     )
     .execute(&t.f.pool)
     .await?;
-    // Simulate an older format constraint and pending short state before upgrading in place.
-    sqlx::raw_sql("ALTER TABLE opaque_exchanges DROP CONSTRAINT opaque_exchanges_sealed_state_check; ALTER TABLE opaque_exchanges ADD CONSTRAINT opaque_exchanges_sealed_state_check CHECK(octet_length(sealed_state) BETWEEN 29 AND 4096);")
-        .execute(&t.f.pool).await?;
-    let legacy = Sha256::digest(b"legacy-exchange-fixture").to_vec();
-    sqlx::query("INSERT INTO opaque_exchanges(id_hash,purpose,sealed_state,created_at,expires_at) VALUES($1,'login',$2,clock_timestamp(),clock_timestamp()+INTERVAL '5 minutes')").bind(&legacy).bind(vec![0u8;40]).execute(&t.f.pool).await?;
     let mut conn = t.f.pool.acquire().await?;
     test_support::sql::execute_script(&mut conn, "02_permesi.sql", SCHEMA).await?;
-    // The canonical runtime policy is now part of SCHEMA itself. Reapplication above
-    // repairs the deliberately broad legacy grants; the psql bootstrap uses the same policy.
+    // The runtime policy is part of SCHEMA itself. Applying it again above
+    // takes the deliberately broad grants away; the psql bootstrap uses the same policy.
     test_support::sql::execute_script(
         &mut conn,
         "verify_permesi.sql",
@@ -526,14 +521,6 @@ async fn refresh_schema_reapplication_preserves_bindings_history_and_runtime_per
     )
     .await?;
     drop(conn);
-    assert!(
-        !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM opaque_exchanges WHERE id_hash=$1)"
-        )
-        .bind(legacy)
-        .fetch_one(&t.f.pool)
-        .await?
-    );
     for query in [
         "UPDATE oauth_refresh_families SET expires_at=expires_at+INTERVAL '1 second'",
         "UPDATE oauth_refresh_families SET scope_names=ARRAY['openid','offline_access','jobs:write','runs:read']",

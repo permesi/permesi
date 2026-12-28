@@ -101,8 +101,8 @@ retention removes it. Encryption under a long-lived OpenBao seed does not provid
 cryptographic erasure or forward secrecy for archived transcripts after combined
 database/seed compromise. Permesi uses independent random HTTPS session cookies;
 the OPAQUE session key is not used to encrypt those cookies.
-The 192-bit random nonce and v2 key domain now follow the explicit cumulative-volume
-and upgrade policy in [authentication operations](authentication-operations.md).
+The 192-bit random nonce and its own key domain follow the cumulative-volume
+policy in [authentication operations](authentication-operations.md).
 Independent OpenBao exchange-key rotation remains separate from permanent OPAQUE setup.
 
 ## Regression checks

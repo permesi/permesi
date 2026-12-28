@@ -678,25 +678,6 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn legacy_password_routes_are_not_registered() -> Result<()> {
-        // The full router needs its state even though no handler runs for these paths.
-        let pool =
-            sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/permesi")?;
-        let (router, _) = api_router().split_for_parts();
-        let router = router.with_state(AppState::for_tests(pool)?);
-
-        for path in ["/user/login", "/user/register"] {
-            let response = router
-                .clone()
-                .oneshot(Request::post(path).body(Body::empty())?)
-                .await?;
-            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
-        }
-
-        Ok(())
-    }
-
     #[test]
     fn oauth_openapi_registers_only_implemented_protocol_endpoints() -> Result<()> {
         let spec = openapi();

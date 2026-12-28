@@ -66,7 +66,15 @@ CREATE TABLE IF NOT EXISTS users (
     status user_status NOT NULL DEFAULT 'pending_verification',
     email_verified_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    -- Invalidates pending delegated authority after password and recovery changes.
+    authorization_revision UUID NOT NULL DEFAULT uuidv4(),
+    -- Database-clock cutoff that also invalidates consumed-but-not-yet-issued login proofs.
+    authentication_not_before TIMESTAMPTZ NOT NULL DEFAULT '-infinity',
+    -- Stays NULL until a completed interactive login. The tracking marker lets the admin API tell
+    -- somebody who never signed in from somebody whose history is not complete.
+    last_login_at TIMESTAMPTZ,
+    last_login_tracking_since TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS idx_users_status ON users (status);
@@ -75,14 +83,6 @@ CREATE INDEX IF NOT EXISTS idx_users_unconfirmed ON users (created_at) WHERE sta
 -- Order of the paginated operator listing (GET /v1/users).
 CREATE INDEX IF NOT EXISTS idx_users_created ON users (created_at DESC, id DESC);
 
--- An authentication revision invalidates pending delegated authority after password/recovery changes.
-ALTER TABLE users ADD COLUMN IF NOT EXISTS authorization_revision UUID NOT NULL DEFAULT uuidv4();
--- Database-clock cutoff also invalidates consumed-but-not-yet-issued login proofs.
-ALTER TABLE users ADD COLUMN IF NOT EXISTS authentication_not_before TIMESTAMPTZ NOT NULL DEFAULT '-infinity';
--- Interactive-login history: last_login_at stays NULL until a completed login; the tracking marker
--- lets the admin API tell a user created under tracking ("Never") from one that predates it.
-ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_tracking_since TIMESTAMPTZ NOT NULL DEFAULT NOW();
 CREATE OR REPLACE FUNCTION advance_user_authorization_revision() RETURNS TRIGGER
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -113,10 +113,7 @@ CREATE TABLE IF NOT EXISTS user_roles (
     assigned_by UUID REFERENCES users(id) ON DELETE SET NULL,
     assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-ALTER TABLE user_roles DROP CONSTRAINT IF EXISTS user_roles_assigned_by_fkey;
-ALTER TABLE user_roles ADD CONSTRAINT user_roles_assigned_by_fkey
-    FOREIGN KEY (assigned_by) REFERENCES users(id) ON DELETE SET NULL;
-
+-- The record of a role outlives both accounts and keeps neither from being deleted.
 CREATE TABLE IF NOT EXISTS role_audit_log (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
     actor_id UUID,
@@ -125,10 +122,6 @@ CREATE TABLE IF NOT EXISTS role_audit_log (
     new_role TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
--- The record of a role must outlive both accounts, and must not keep either from being deleted.
-ALTER TABLE role_audit_log DROP CONSTRAINT IF EXISTS role_audit_log_actor_id_fkey;
-ALTER TABLE role_audit_log DROP CONSTRAINT IF EXISTS role_audit_log_target_id_fkey;
-
 CREATE TABLE IF NOT EXISTS platform_operators (
     user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     enabled BOOLEAN NOT NULL DEFAULT TRUE,
@@ -137,7 +130,6 @@ CREATE TABLE IF NOT EXISTS platform_operators (
     created_by UUID NULL REFERENCES users(id) ON DELETE SET NULL,
     note TEXT NULL
 );
-ALTER TABLE platform_operators ADD COLUMN IF NOT EXISTS token_revision UUID NOT NULL DEFAULT uuidv4();
 
 -- A second enabled operator must approve designation/restoration. The bootstrap
 -- operator may approve only the first new designation, never a disabled one.
@@ -148,13 +140,6 @@ CREATE TABLE IF NOT EXISTS platform_operator_enable_requests (
     reason TEXT NOT NULL DEFAULT 'administrative' CHECK (reason IN ('administrative','incident_recovery','suspected_compromise')),
     CHECK (target_id <> requested_by)
 );
-ALTER TABLE platform_operator_enable_requests ADD COLUMN IF NOT EXISTS reason TEXT NOT NULL DEFAULT 'administrative';
-DO $$ BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='platform_operator_enable_requests_reason_check') THEN
-        ALTER TABLE platform_operator_enable_requests ADD CONSTRAINT platform_operator_enable_requests_reason_check
-            CHECK (reason IN ('administrative','incident_recovery','suspected_compromise'));
-    END IF;
-END $$;
 CREATE INDEX IF NOT EXISTS platform_operator_requests_proposer_idx ON platform_operator_enable_requests(requested_by);
 
 -- Accounts in this and every other history are plain IDs. A reference would either keep people
@@ -172,15 +157,6 @@ CREATE TABLE IF NOT EXISTS platform_operator_audit_log (
     CHECK ((action='enable')=(requested_by IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS platform_operator_audit_target_idx ON platform_operator_audit_log(target_id,created_at);
--- Reapply cleanly if a pre-release local schema created the audit table before
--- bootstrap events were recorded alongside ordinary designation transitions.
-ALTER TABLE platform_operator_audit_log DROP CONSTRAINT IF EXISTS platform_operator_audit_log_action_check;
-ALTER TABLE platform_operator_audit_log ADD CONSTRAINT platform_operator_audit_log_action_check
-    CHECK (action IN ('bootstrap','request_enable','enable','disable'));
-ALTER TABLE platform_operator_audit_log DROP CONSTRAINT IF EXISTS platform_operator_audit_log_check;
-ALTER TABLE platform_operator_audit_log DROP CONSTRAINT IF EXISTS platform_operator_audit_bootstrap_actor_check;
-ALTER TABLE platform_operator_audit_log ADD CONSTRAINT platform_operator_audit_bootstrap_actor_check
-    CHECK ((action='bootstrap')=(actor_id=target_id));
 
 -- Who deleted which account. The IDs are plain values: a reference would either block the
 -- deletion or disappear with it. No address or name is kept.
@@ -327,9 +303,9 @@ CREATE TABLE IF NOT EXISTS oauth_client_secrets (
     secret_hash TEXT NOT NULL CHECK (secret_hash LIKE '$argon2id$%'),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     revoked_at TIMESTAMPTZ,
+    expires_at TIMESTAMPTZ,
     FOREIGN KEY (client_id, client_type) REFERENCES oauth_clients(id, client_type) ON DELETE CASCADE
 );
-ALTER TABLE oauth_client_secrets ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
 CREATE UNIQUE INDEX IF NOT EXISTS oauth_client_secrets_current_idx
     ON oauth_client_secrets(client_id) WHERE revoked_at IS NULL AND expires_at IS NULL;
 
@@ -931,6 +907,8 @@ CREATE TABLE IF NOT EXISTS user_sessions (
     session_hash BYTEA NOT NULL UNIQUE CHECK (octet_length(session_hash) = 32),
     auth_time TIMESTAMPTZ NOT NULL DEFAULT NOW()
         CHECK (auth_time >= created_at),
+    -- When this person last proved a password or passkey of this account; sensitive changes need a
+    -- recent one. auth_time says when they signed in, whoever confirmed it. NULL is never recent.
     local_auth_at TIMESTAMPTZ DEFAULT NOW(),
     expires_at TIMESTAMPTZ NOT NULL
         CHECK (expires_at > created_at),
@@ -938,12 +916,6 @@ CREATE TABLE IF NOT EXISTS user_sessions (
         CHECK (last_seen_at IS NULL OR last_seen_at >= created_at),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-
--- When this person last proved a password or passkey of this account; sensitive changes need a
--- recent one. auth_time says when they signed in, whoever confirmed it. NULL never counts as
--- recent, so sessions from before this column have to enter the password again.
-ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS local_auth_at TIMESTAMPTZ;
-ALTER TABLE user_sessions ALTER COLUMN local_auth_at SET DEFAULT NOW();
 
 CREATE INDEX IF NOT EXISTS user_sessions_user_id_idx ON user_sessions (user_id);
 CREATE INDEX IF NOT EXISTS user_sessions_user_created_idx
@@ -977,6 +949,7 @@ CREATE TABLE IF NOT EXISTS webauthn_exchanges (
     sealed_state BYTEA NOT NULL CHECK (octet_length(sealed_state) BETWEEN 40 AND 65576),
     created_at TIMESTAMPTZ NOT NULL,
     expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at>created_at AND expires_at<=created_at+INTERVAL '1 hour'),
+    subject_tag BYTEA CHECK (octet_length(subject_tag)=32),
     CHECK ((purpose='passkey_login' AND user_id IS NULL AND session_hash IS NULL)
         OR (purpose<>'passkey_login' AND user_id IS NOT NULL AND session_hash IS NOT NULL))
 );
@@ -996,20 +969,16 @@ CREATE TABLE IF NOT EXISTS opaque_exchanges (
     expires_at TIMESTAMPTZ NOT NULL CHECK (
         expires_at > created_at AND expires_at <= created_at + INTERVAL '1 hour'
     ),
+    subject_tag BYTEA CHECK (octet_length(subject_tag)=32),
+    -- The sign-in attempt this exchange must clear once the password is proven.
+    activity_id UUID,
     CHECK ((user_id IS NULL AND credential_hash IS NULL) OR
         (user_id IS NOT NULL AND credential_hash IS NOT NULL AND octet_length(credential_hash) = 32)),
     CHECK ((purpose = 'login' AND session_hash IS NULL) OR
         (purpose = 'reauth' AND user_id IS NOT NULL AND session_hash IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS opaque_exchanges_expires_idx ON opaque_exchanges (expires_at);
--- Older short ciphertext cannot contain the v2 nonce/tag/payload; restart those pending exchanges.
-DELETE FROM opaque_exchanges WHERE octet_length(sealed_state)<41;
-ALTER TABLE opaque_exchanges DROP CONSTRAINT IF EXISTS opaque_exchanges_sealed_state_check;
-ALTER TABLE opaque_exchanges ADD CONSTRAINT opaque_exchanges_sealed_state_check
-    CHECK (octet_length(sealed_state) BETWEEN 41 AND 4096);
-ALTER TABLE opaque_exchanges ADD COLUMN IF NOT EXISTS subject_tag BYTEA CHECK (subject_tag IS NULL OR octet_length(subject_tag)=32);
 CREATE INDEX IF NOT EXISTS opaque_exchanges_subject_idx ON opaque_exchanges (purpose,subject_tag);
-ALTER TABLE webauthn_exchanges ADD COLUMN IF NOT EXISTS subject_tag BYTEA CHECK (subject_tag IS NULL OR octet_length(subject_tag)=32);
 CREATE INDEX IF NOT EXISTS webauthn_exchanges_subject_idx ON webauthn_exchanges (purpose,subject_tag);
 CREATE INDEX IF NOT EXISTS opaque_exchanges_user_idx ON opaque_exchanges (user_id);
 CREATE INDEX IF NOT EXISTS opaque_exchanges_session_idx ON opaque_exchanges (session_hash)
@@ -1069,16 +1038,9 @@ CREATE TABLE IF NOT EXISTS email_outbox (
     claim_id UUID,
     claim_expires_at TIMESTAMPTZ,
     CHECK ((claim_id IS NULL) = (claim_expires_at IS NULL)),
-    CHECK (claim_id IS NULL OR status='pending')
-);
-
--- Replacing the sealed outbox's original outcome checks preserves live jobs and leases.
--- The named constraint also covers the allowed terminal codes, including SMTP rejection.
-ALTER TABLE email_outbox
-    DROP CONSTRAINT IF EXISTS email_outbox_outcome_check,
-    DROP CONSTRAINT IF EXISTS email_outbox_check3,
-    DROP CONSTRAINT IF EXISTS email_outbox_disposition_check,
-    ADD CONSTRAINT email_outbox_disposition_check
+    CHECK (claim_id IS NULL OR status='pending'),
+    -- The worker looks for this name before it starts.
+    CONSTRAINT email_outbox_disposition_check
     CHECK (
         (status='pending' AND ((purpose='verify_email' AND verification_id IS NOT NULL AND reset_id IS NULL)
                                OR (purpose='password_reset' AND reset_id IS NOT NULL AND verification_id IS NULL))
@@ -1088,30 +1050,24 @@ ALTER TABLE email_outbox
             AND key_id IS NULL AND terminal_at IS NOT NULL AND outcome IS NOT NULL
             AND ((status='sent' AND outcome='smtp_accepted')
                  OR (status='failed' AND outcome IN ('smtp_rejected','expired','cancelled'))))
-    );
+    )
+);
 
 -- Pending rows become eligible only after both retry backoff and any live lease. Each purpose has
 -- its own sender, which must not walk over the other one's backlog.
 CREATE INDEX IF NOT EXISTS email_outbox_claim_idx
     ON email_outbox (purpose,greatest(next_attempt_at,claim_expires_at),id) WHERE status='pending';
--- Workers before 0.6.12 claim without a purpose and need this one until they are all replaced.
-CREATE INDEX IF NOT EXISTS email_outbox_ready_idx
-    ON email_outbox (greatest(next_attempt_at,claim_expires_at),id) WHERE status='pending';
-DROP INDEX IF EXISTS email_outbox_due_idx;
 CREATE INDEX IF NOT EXISTS email_outbox_expiry_idx ON email_outbox (deliver_by,id) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS email_outbox_terminal_idx ON email_outbox (terminal_at,id) WHERE terminal_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS email_outbox_history_idx ON email_outbox (user_id,terminal_at DESC) WHERE terminal_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS email_outbox_user_idx ON email_outbox (user_id) WHERE status='pending';
 
+-- A cap of one would leave no place beside the reserve for password resets.
 CREATE TABLE IF NOT EXISTS email_outbox_policy (
     singleton BOOLEAN PRIMARY KEY DEFAULT true CHECK (singleton),
-    pending_cap INTEGER NOT NULL CHECK (pending_cap >= 1),
+    pending_cap INTEGER NOT NULL CHECK (pending_cap >= 2),
     retained_cap INTEGER NOT NULL CHECK (retained_cap BETWEEN pending_cap AND 20000)
 );
-
--- Older versions accepted a cap of one, which leaves no place beside the password-reset reserve.
-UPDATE email_outbox_policy SET pending_cap=GREATEST(pending_cap,2),retained_cap=GREATEST(retained_cap,2)
-WHERE pending_cap<2 OR retained_cap<2;
 
 -- The job can be inserted after slot reservation but must exist at commit.
 CREATE TABLE IF NOT EXISTS email_outbox_slot (
@@ -1130,7 +1086,6 @@ CROSS JOIN generate_series(1,20000) AS slots(slot_no) ON CONFLICT DO NOTHING;
 -- transactions can commit without inserting a job or leaking a reservation.
 -- Anyone can cause signup mail, so it may fill four fifths of each cap at most. Only a
 -- password reset uses the rest, and it starts there; its mail goes to verified accounts only.
-DROP FUNCTION IF EXISTS reserve_email_slots();
 CREATE OR REPLACE FUNCTION reserve_email_slots(for_reset boolean DEFAULT false)
 RETURNS TABLE(retained integer,pending integer)
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
@@ -1196,7 +1151,7 @@ EXECUTE FUNCTION retire_email_job();
 -- account, asking for mail to one address again and again would fill the queue for everyone.
 -- Runs when a message finishes, so it also works while no slot is free. Rows that maintenance
 -- or another worker holds are skipped, so it never waits; maintain_email_outbox() removes what
--- messages finishing at the same moment, or an older version, left behind.
+-- messages finishing at the same moment left behind.
 CREATE OR REPLACE FUNCTION trim_email_history()
 RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
@@ -1254,23 +1209,14 @@ CREATE TABLE IF NOT EXISTS auth_rate_limits (
     )),
     attempts BIGINT NOT NULL CHECK (attempts > 0),
     expires_at TIMESTAMPTZ NOT NULL,
+    -- How often a network went over its limit in a row, and when its last block ends. Each further
+    -- block is longer; a day after the last one ended the count starts again.
+    strikes SMALLINT NOT NULL DEFAULT 0,
+    blocked_until TIMESTAMPTZ,
     PRIMARY KEY (dimension, subject_hash, action)
 );
 
 CREATE INDEX IF NOT EXISTS auth_rate_limits_expires_at_idx ON auth_rate_limits (expires_at);
-
--- How often a network went over its limit in a row, and when its last block ends. Each further
--- block is longer; a day after the last one ended the count starts again.
-ALTER TABLE auth_rate_limits
-    ADD COLUMN IF NOT EXISTS strikes SMALLINT NOT NULL DEFAULT 0,
-    ADD COLUMN IF NOT EXISTS blocked_until TIMESTAMPTZ;
-
--- An existing table keeps the list of actions it was created with.
-ALTER TABLE auth_rate_limits DROP CONSTRAINT IF EXISTS auth_rate_limits_action_check;
-ALTER TABLE auth_rate_limits ADD CONSTRAINT auth_rate_limits_action_check CHECK (action IN (
-    'password_reset_request','password_reset_start','password_reset_finish',
-    'signup', 'login','reauthenticate','passkey_login','provider_login','webauthn_enrollment','mfa_verification', 'verify_email', 'resend_verification', 'mfa_recovery', 'authorize', 'token_exchange','token_revocation','userinfo','jwks_refresh', 'client_credentials_management','client_credentials_revocation','avatar_upload'
-));
 
 -- Networks that went over a limit, readable so that an operator can help the people behind them.
 -- An IPv4 address, or the IPv6 /64 or /48 that was counted. Cleanup removes a row 30 days after
@@ -1285,9 +1231,6 @@ CREATE TABLE IF NOT EXISTS network_blocks (
     blocked_until TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (network, action)
 );
-ALTER TABLE network_blocks DROP CONSTRAINT IF EXISTS network_blocks_action_check;
-ALTER TABLE network_blocks ADD CONSTRAINT network_blocks_action_check
-    CHECK (action IN ('signup','login','passkey_login','provider_login','resend_verification','password_reset_request'));
 CREATE INDEX IF NOT EXISTS network_blocks_blocked_at_idx ON network_blocks (blocked_at);
 
 -- What people behind a blocked network asked for. One per network until cleanup removes it after
@@ -1349,11 +1292,6 @@ CREATE TABLE IF NOT EXISTS network_limit_events (
     ends_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
-
--- An existing table keeps the list of changes it was created with.
-ALTER TABLE network_limit_events DROP CONSTRAINT IF EXISTS network_limit_events_change_check;
-ALTER TABLE network_limit_events ADD CONSTRAINT network_limit_events_change_check
-    CHECK (change IN ('raise','remove','unblock','dismiss','ban','lift_ban'));
 
 CREATE TABLE IF NOT EXISTS admin_attempts (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
@@ -1481,14 +1419,12 @@ CREATE TABLE IF NOT EXISTS user_mfa_bootstrap_sessions (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     session_hash BYTEA NOT NULL UNIQUE CHECK (octet_length(session_hash) = 32),
+    -- Whether the first factor was a password or passkey of this account. The full session that
+    -- follows gets a local_auth_at only then.
     local_auth BOOLEAN NOT NULL DEFAULT TRUE,
     expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at > created_at),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
--- Whether the first factor was a password or passkey of this account. The full session that
--- follows gets a local_auth_at only then.
-ALTER TABLE user_mfa_bootstrap_sessions ADD COLUMN IF NOT EXISTS local_auth BOOLEAN NOT NULL DEFAULT TRUE;
-
 CREATE INDEX IF NOT EXISTS user_mfa_bootstrap_sessions_expires_at_idx ON user_mfa_bootstrap_sessions (expires_at);
 -- Session issuance and lifecycle changes delete a user's rows by user_id.
 CREATE INDEX IF NOT EXISTS user_mfa_bootstrap_sessions_user_id_idx ON user_mfa_bootstrap_sessions (user_id);
@@ -1503,12 +1439,6 @@ CREATE TABLE IF NOT EXISTS user_mfa_challenge_sessions (
     expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at > created_at),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-
-ALTER TABLE user_mfa_challenge_sessions
-    ADD COLUMN IF NOT EXISTS failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0);
-ALTER TABLE user_mfa_challenge_sessions
-    ADD COLUMN IF NOT EXISTS max_attempts INTEGER NOT NULL DEFAULT 5 CHECK (max_attempts BETWEEN 1 AND 20);
-ALTER TABLE user_mfa_challenge_sessions ADD COLUMN IF NOT EXISTS local_auth BOOLEAN NOT NULL DEFAULT TRUE;
 
 CREATE INDEX IF NOT EXISTS user_mfa_challenge_sessions_expires_at_idx ON user_mfa_challenge_sessions (expires_at);
 CREATE INDEX IF NOT EXISTS user_mfa_challenge_sessions_user_id_idx ON user_mfa_challenge_sessions (user_id);
@@ -1544,16 +1474,11 @@ CREATE TABLE IF NOT EXISTS totp_credentials (
     last_used_at TIMESTAMPTZ,
     -- Highest RFC 6238 time step already accepted; a code is valid only for a
     -- later step, so an observed code cannot be replayed within its window.
-    last_step BIGINT CHECK (last_step >= 0)
+    last_step BIGINT CHECK (last_step >= 0),
+    -- Wrong codes since the last right one, over all sign-ins, and until when no code is accepted.
+    failures INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
+    locked_until TIMESTAMPTZ
 );
-
-ALTER TABLE totp_credentials
-    ADD COLUMN IF NOT EXISTS last_step BIGINT CHECK (last_step >= 0);
-
--- Wrong codes since the last right one, over all sign-ins, and until when no code is accepted.
-ALTER TABLE totp_credentials
-    ADD COLUMN IF NOT EXISTS failures INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
-    ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS idx_totp_credentials_user ON totp_credentials (user_id);
 
@@ -1652,11 +1577,6 @@ CREATE TABLE IF NOT EXISTS identity_providers (
     -- The provider's own server, when operators have to say which one it is.
     address TEXT CHECK (length(address) BETWEEN 1 AND 255)
 );
-ALTER TABLE identity_providers ADD COLUMN IF NOT EXISTS address TEXT
-    CHECK (length(address) BETWEEN 1 AND 255);
-ALTER TABLE identity_providers DROP CONSTRAINT IF EXISTS identity_providers_provider_check;
-ALTER TABLE identity_providers ADD CONSTRAINT identity_providers_provider_check
-    CHECK (provider ~ '^[a-z][a-z0-9_]{1,31}$');
 
 CREATE TABLE IF NOT EXISTS identity_provider_audit_log (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
@@ -1668,7 +1588,6 @@ CREATE TABLE IF NOT EXISTS identity_provider_audit_log (
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     address TEXT
 );
-ALTER TABLE identity_provider_audit_log ADD COLUMN IF NOT EXISTS address TEXT;
 
 -- The account of a person at a provider. Only the provider's permanent identifier counts, never
 -- an email address: an address can belong to somebody else later.
@@ -1740,6 +1659,10 @@ CREATE TABLE IF NOT EXISTS user_public_profiles (
     show_location BOOLEAN NOT NULL DEFAULT FALSE,
     show_website BOOLEAN NOT NULL DEFAULT FALSE,
     show_links BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Publishing keys is a choice of its own, apart from the profile page and per kind: a PGP key
+    -- usually names an e-mail address.
+    ssh_keys_public BOOLEAN NOT NULL DEFAULT FALSE,
+    gpg_keys_public BOOLEAN NOT NULL DEFAULT FALSE,
     username_changed_at TIMESTAMPTZ,
     profile_version BIGINT NOT NULL DEFAULT 1 CHECK (profile_version >= 1),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -1751,12 +1674,6 @@ DROP TRIGGER IF EXISTS update_user_public_profiles_updated_at ON user_public_pro
 CREATE TRIGGER update_user_public_profiles_updated_at
     BEFORE UPDATE ON user_public_profiles
     FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
-
--- Publishing keys is a choice of its own, apart from the profile page and per kind: a PGP key
--- usually names an e-mail address.
-ALTER TABLE user_public_profiles
-    ADD COLUMN IF NOT EXISTS ssh_keys_public BOOLEAN NOT NULL DEFAULT FALSE,
-    ADD COLUMN IF NOT EXISTS gpg_keys_public BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- Public keys people show on their profile. They sign nobody in to Permesi. `body` is written
 -- by the server from the decoded key; `identities` are the names inside a PGP key.
@@ -1857,7 +1774,7 @@ CREATE TABLE IF NOT EXISTS user_avatars (
     storage_key_prefix TEXT NOT NULL UNIQUE CHECK (
         storage_key_prefix ~ '^avatars/[0-9a-f-]{36}/[0-9a-f-]{36}$'
     ),
-    content_type TEXT NOT NULL DEFAULT 'image/webp' CHECK (content_type IN ('image/webp', 'image/png')),
+    content_type TEXT NOT NULL DEFAULT 'image/webp' CHECK (content_type = 'image/webp'),
     width SMALLINT NOT NULL DEFAULT 512 CHECK (width = 512),
     height SMALLINT NOT NULL DEFAULT 512 CHECK (height = 512),
     byte_size_64 INTEGER NOT NULL CHECK (byte_size_64 > 0),
@@ -1868,13 +1785,6 @@ CREATE TABLE IF NOT EXISTS user_avatars (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-
--- New avatars are WebP; those stored as PNG by earlier versions stay until they are replaced.
--- The previous version names its type on every write, so it keeps working after this.
-ALTER TABLE user_avatars ALTER COLUMN content_type SET DEFAULT 'image/webp';
-ALTER TABLE user_avatars DROP CONSTRAINT IF EXISTS user_avatars_content_type_check;
-ALTER TABLE user_avatars ADD CONSTRAINT user_avatars_content_type_check
-    CHECK (content_type IN ('image/webp', 'image/png'));
 
 -- Finds the copies of an image an operator blocks for everyone.
 CREATE INDEX IF NOT EXISTS idx_user_avatars_sha256 ON user_avatars (sha256_etag);
@@ -1888,7 +1798,7 @@ CREATE TRIGGER update_user_avatars_updated_at
 -- replacement, explicit deletion, or account cascade.
 CREATE TABLE IF NOT EXISTS avatar_storage_deletions (
     object_key TEXT PRIMARY KEY CHECK (
-        object_key ~ '^avatars/[0-9a-f-]{36}/[0-9a-f-]{36}/(64|128|256|512)\.(webp|png)$'
+        object_key ~ '^avatars/[0-9a-f-]{36}/[0-9a-f-]{36}/(64|128|256|512)\.webp$'
     ),
     storage_key_prefix TEXT NOT NULL CHECK (
         storage_key_prefix ~ '^avatars/[0-9a-f-]{36}/[0-9a-f-]{36}$'
@@ -1898,11 +1808,6 @@ CREATE TABLE IF NOT EXISTS avatar_storage_deletions (
     claim_id UUID,
     claim_expires_at TIMESTAMPTZ,
     attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0)
-);
-
-ALTER TABLE avatar_storage_deletions DROP CONSTRAINT IF EXISTS avatar_storage_deletions_object_key_check;
-ALTER TABLE avatar_storage_deletions ADD CONSTRAINT avatar_storage_deletions_object_key_check CHECK (
-    object_key ~ '^avatars/[0-9a-f-]{36}/[0-9a-f-]{36}/(64|128|256|512)\.(webp|png)$'
 );
 
 CREATE INDEX IF NOT EXISTS idx_avatar_storage_deletions_due
@@ -1917,8 +1822,7 @@ BEGIN
     INSERT INTO avatar_storage_deletions (
         object_key, storage_key_prefix, next_attempt_at, claim_id, claim_expires_at
     )
-    SELECT OLD.storage_key_prefix || '/' || size
-            || CASE OLD.content_type WHEN 'image/png' THEN '.png' ELSE '.webp' END,
+    SELECT OLD.storage_key_prefix || '/' || size || '.webp',
         OLD.storage_key_prefix, NOW(), NULL, NULL
     FROM unnest(ARRAY[64, 128, 256, 512]) AS size
     ON CONFLICT (object_key) DO UPDATE SET
@@ -2072,18 +1976,6 @@ CREATE TABLE IF NOT EXISTS sign_in_activity (
     CHECK ((bucket_start IS NOT NULL) = (outcome IN ('failed','incomplete'))),
     CHECK (user_id IS NOT NULL OR outcome IN ('failed','incomplete'))
 );
-ALTER TABLE sign_in_activity ADD COLUMN IF NOT EXISTS country CHAR(2);
-ALTER TABLE sign_in_activity DROP CONSTRAINT IF EXISTS sign_in_activity_kind_check,
-    DROP CONSTRAINT IF EXISTS sign_in_activity_method_check;
-ALTER TABLE sign_in_activity
-    ADD CONSTRAINT sign_in_activity_kind_check CHECK (kind IN
-        ('login','app_sign_in','password_reset','session_ended','app_access_revoked',
-         'provider_connected','provider_disconnected')),
-    ADD CONSTRAINT sign_in_activity_method_check CHECK (method IN
-        ('password','passkey','totp','security_key','recovery_code',
-         'existing_session','new_session','email_link',
-         'user','operator','application','password_change','system')
-        OR method ~ '^provider:[a-z][a-z0-9_]{1,31}$');
 CREATE UNIQUE INDEX IF NOT EXISTS sign_in_activity_bucket_idx
     ON sign_in_activity (bucket_start,kind,outcome,method,user_id,bucket_key)
     NULLS NOT DISTINCT WHERE bucket_start IS NOT NULL;
@@ -2093,9 +1985,6 @@ CREATE INDEX IF NOT EXISTS sign_in_activity_user_idx
 CREATE INDEX IF NOT EXISTS sign_in_activity_application_idx
     ON sign_in_activity (application_id,created_at DESC,id DESC) WHERE application_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS sign_in_activity_created_idx ON sign_in_activity (created_at DESC,id DESC);
-
--- A pending password login names the attempt it must clear once the password is proven.
-ALTER TABLE opaque_exchanges ADD COLUMN IF NOT EXISTS activity_id UUID;
 
 -- Completed records never change. A counted record moves by one attempt at a time, never back
 -- in time, and can only lose its address. Only a started password attempt can be cleared.
@@ -2176,10 +2065,9 @@ BEGIN
 END;
 $$;
 
--- Runtime privilege policy. Reapplication removes legacy broad table and column grants.
+-- Runtime privilege policy. Reapplication removes every other table and column grant.
 -- Only actual service operations are granted; new tables/sequences require an explicit migration.
--- Users retain their existing administrative DELETE API, but retained-history RESTRICT
--- constraints stop it from cascading into OAuth evidence. Applications are soft-delete only.
+-- Deleting an account takes its OAuth records along. Applications are soft-delete only.
 DO $$
 DECLARE
     -- The database names the instance: shop_permesi belongs to shop_permesi_runtime, any other

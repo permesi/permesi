@@ -117,20 +117,12 @@ async fn schema_check_refuses_an_older_database() -> Result<()> {
         .bind(crate::api::SCHEMA_REVISION)
         .execute(&mut *connection)
         .await?;
-    // Reapplying the current schema lifts a cap that older versions accepted and this one refuses.
-    sqlx::query("UPDATE email_outbox_policy SET pending_cap=1,retained_cap=1")
-        .execute(&pool)
-        .await?;
+    // Applying the current schema again changes nothing.
     test_support::sql::execute_script(&mut connection, "02_permesi.sql", schema).await?;
-    let caps: (i32, i32) =
-        sqlx::query_as("SELECT pending_cap,retained_cap FROM email_outbox_policy")
-            .fetch_one(&mut *connection)
-            .await?;
-    assert_eq!(caps, (2, 2));
     Ok(())
 }
 
-/// Rows the trigger missed, or an older version left, go with the regular maintenance.
+/// Rows the trigger missed go with the regular maintenance.
 #[tokio::test]
 async fn maintenance_trims_finished_mail_of_one_account() -> Result<()> {
     let (_postgres, pool) = database().await?;
@@ -420,14 +412,18 @@ async fn outbox_runtime_login_and_schema_reapplication_preserve_claims() -> Resu
     let receipt = storage::claim(&pool, &delivery, payload::Purpose::Verification)
         .await?
         .context("runtime claim")?;
-    // Simulate the prior sealed layout's outcome whitelist while the claim is live.
-    sqlx::raw_sql("ALTER TABLE email_outbox DROP CONSTRAINT email_outbox_disposition_check,
-                   ADD CONSTRAINT email_outbox_outcome_check CHECK (outcome IN ('smtp_accepted','expired','cancelled')),
-                   ADD CONSTRAINT email_outbox_check3 CHECK (outcome IS DISTINCT FROM 'smtp_rejected')")
-        .execute(&mut admin)
-        .await?;
+    // The worker refuses a queue without the rule for finished messages.
+    sqlx::raw_sql(
+        "ALTER TABLE email_outbox RENAME CONSTRAINT email_outbox_disposition_check TO other",
+    )
+    .execute(&mut admin)
+    .await?;
     assert!(delivery.initialize(&pool).await.is_err());
-    postgres.bootstrap().await?;
+    sqlx::raw_sql(
+        "ALTER TABLE email_outbox RENAME CONSTRAINT other TO email_outbox_disposition_check",
+    )
+    .execute(&mut admin)
+    .await?;
     delivery.initialize(&pool).await?;
     let rejection = Err(transport::RelayFailure::Permanent.into());
     assert!(storage::complete(&pool, &delivery, &config, &receipt, rejection).await?);

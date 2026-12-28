@@ -62,9 +62,8 @@ rewriting bindings or directly deleting/truncating replay history. Privileged cl
 seven days after its absolute expiration, retaining spent tokens while the family can live.
 The runtime role cannot delete applications or grants either. Only
 [deleting the account](account-deletion.md) takes its families and receipts along.
-Schema reapplication upgrades the constraints without deleting existing rows and resets
-legacy broad grants. See [database hardening](database-hardening.md) for the ownership
-and privilege rollout requirements. Multi-replica races commit at most one rotation and
+Schema reapplication deletes no rows and resets the grants. See
+[database hardening](database-hardening.md) for ownership and privileges. Multi-replica races commit at most one rotation and
 reject reuse of the winning successor on every replica after losing requests revoke its family.
 Owner-authorized cleanup resolves trusted `public` tables before explicitly searching
 `pg_temp`, preventing runtime-created temporary tables and triggers from crossing the
@@ -89,9 +88,7 @@ body bounds, generic 400/401/429/503 errors, `no-store`/`no-cache` and no redire
 Password rotation and successful MFA recovery revoke all user families in the same
 identity-locked transaction as session revocation. They advance a server-controlled
 user authorization revision, also bound to codes. A pre-transition code cannot create
-new authority afterward. Schema reapplication is idempotent; pre-upgrade codes lacking
-a revision fail closed, so finish or drain their short TTL before upgrading. Existing
-sessions and permanent password/factor records are not rewritten by this schema change.
+new authority afterward.
 
 A family lives only as long as its saved consent and the account's authorization revision. A change
 that ends one of these ends all its families at once, whatever their number, and marks at most 10,000
@@ -122,10 +119,6 @@ Limited UserInfo rechecks the issued access-token receipt, signing proof, curren
 access rule and credential revision before disclosing scope-bound profile claims.
 Immediate resource-server revocation, introspection, refresh-family management UI and
 sender-constrained tokens remain separate work.
-Apply the canonical PostgreSQL schema update, including the new `client` revocation
-reason and `token_revocation` rate-limit action, before rolling out a binary that
-advertises `/revoke`. An older schema rejects those writes and the endpoint fails
-closed with a dependency error rather than claiming success.
 This implementation does not claim OIDC certification or cross-browser/multi-host load coverage.
 
 ## Validation

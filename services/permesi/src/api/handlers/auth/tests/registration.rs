@@ -437,7 +437,7 @@ async fn verification_expiring_during_lock_wait_fails_closed() -> Result<()> {
     Ok(())
 }
 
-/// Rejects browser-supplied status, verification, roles, scopes and the legacy organization ID.
+/// Rejects browser-supplied status, verification, roles, scopes and an unknown field.
 #[test]
 fn signup_dtos_reject_browser_supplied_authority() {
     for field in [

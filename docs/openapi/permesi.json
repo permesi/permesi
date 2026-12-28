@@ -202,7 +202,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Published avatar (`image/webp`, or `image/png` if uploaded before WebP) or deterministic SVG fallback."
+            "description": "Published avatar (`image/webp`) or deterministic SVG fallback."
           },
           "304": {
             "description": "Not modified."
@@ -279,7 +279,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Published avatar (`image/webp`, or `image/png` if uploaded before WebP) or deterministic SVG fallback."
+            "description": "Published avatar (`image/webp`) or deterministic SVG fallback."
           },
           "304": {
             "description": "Not modified."
@@ -7581,7 +7581,7 @@
         "operationId": "get_my_avatar",
         "responses": {
           "200": {
-            "description": "Owner's uploaded avatar (256px; `image/webp`, or `image/png` if uploaded before WebP)."
+            "description": "Owner's uploaded avatar (256px; `image/webp`)."
           },
           "401": {
             "description": "Missing or invalid session cookie.",

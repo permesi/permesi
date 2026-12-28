@@ -16,7 +16,7 @@
 use super::PublicProfileResponse;
 use crate::public_identity::{
     PublicIdentityConfig,
-    avatar::{AvatarFallbackMode, AvatarFormat, quantize_size, render_fallback_svg},
+    avatar::{AVATAR_CONTENT_TYPE, AvatarFallbackMode, quantize_size, render_fallback_svg},
     s3::S3AvatarError,
     username::{PublicProfileLink, VCardInput, normalize_lookup_username, render_vcard},
 };
@@ -150,7 +150,7 @@ pub async fn get_public_profile_vcard(
         ("v" = Option<String>, Query, description = "Only this exact image version: any other answers 404, and the answer is never cached."),
     ),
     responses(
-        (status = 200, description = "Published avatar (`image/webp`, or `image/png` if uploaded before WebP) or deterministic SVG fallback."),
+        (status = 200, description = "Published avatar (`image/webp`) or deterministic SVG fallback."),
         (status = 304, description = "Not modified."),
         (status = 404, description = "No public avatar (only when d=404 or v is given)."),
         (status = 503, description = "The image or its state cannot be read right now."),
@@ -178,7 +178,7 @@ pub async fn get_avatar_by_public_id(
         ("v" = Option<String>, Query, description = "Only this exact image version: any other answers 404, and the answer is never cached."),
     ),
     responses(
-        (status = 200, description = "Published avatar (`image/webp`, or `image/png` if uploaded before WebP) or deterministic SVG fallback."),
+        (status = 200, description = "Published avatar (`image/webp`) or deterministic SVG fallback."),
         (status = 304, description = "Not modified."),
         (status = 404, description = "No public avatar (only when d=404 or v is given)."),
         (status = 503, description = "The image or its state cannot be read right now."),
@@ -240,18 +240,13 @@ enum AvatarLookup {
 
 struct AvatarRecord {
     storage_key_prefix: String,
-    format: AvatarFormat,
     sha256_etag: String,
     expected_len: Option<usize>,
 }
 
 impl AvatarRecord {
-    /// The fingerprint is the same for a PNG and a `WebP` of one picture, the files are not.
     fn etag(&self, size: u16) -> String {
-        match self.format {
-            AvatarFormat::Png => format!("\"a-{}-{size}\"", self.sha256_etag),
-            AvatarFormat::WebP => format!("\"a-{}-{size}-webp\"", self.sha256_etag),
-        }
+        format!("\"a-{}-{size}-webp\"", self.sha256_etag)
     }
 }
 
@@ -284,7 +279,7 @@ async fn load_public_avatar_record(
         AvatarLookup::Version(public_id, version) => (*public_id, Some(*version)),
     };
     let row = sqlx::query(
-        "SELECT s.images_on, a.storage_key_prefix, a.content_type, a.sha256_etag,
+        "SELECT s.images_on, a.storage_key_prefix, a.sha256_etag,
                 a.byte_size_64, a.byte_size_128, a.byte_size_256, a.byte_size_512
          FROM (SELECT user_images_enabled() AS images_on) s
          LEFT JOIN (
@@ -307,7 +302,6 @@ async fn load_public_avatar_record(
     };
     Ok(PublicAvatar::Published(AvatarRecord {
         storage_key_prefix,
-        format: AvatarFormat::from_content_type(row.get("content_type")),
         sha256_etag: row.get("sha256_etag"),
         expected_len: expected_size_column(&row, size),
     }))
@@ -371,7 +365,7 @@ async fn serve_public_avatar(
             {
                 let Some(bytes) = bytes else { break };
                 let mut response = (StatusCode::OK, bytes).into_response();
-                apply_avatar_headers(response.headers_mut(), record.format.content_type(), &etag);
+                apply_avatar_headers(response.headers_mut(), AVATAR_CONTENT_TYPE, &etag);
                 if exact {
                     response
                         .headers_mut()
@@ -394,13 +388,8 @@ async fn fetch_s3_variant(
     record: &AvatarRecord,
     size: u16,
 ) -> Result<Vec<u8>, S3AvatarError> {
-    let format = record.format;
-    let key = format!(
-        "{}/{size}.{}",
-        record.storage_key_prefix,
-        format.extension()
-    );
-    s3.get_image(&key, format, record.expected_len).await
+    let key = format!("{}/{size}.webp", record.storage_key_prefix);
+    s3.get_image(&key, record.expected_len).await
 }
 
 fn transient_avatar_unavailable() -> Response {
@@ -417,7 +406,7 @@ fn transient_avatar_unavailable() -> Response {
     get,
     path = "/v1/me/avatar",
     responses(
-        (status = 200, description = "Owner's uploaded avatar (256px; `image/webp`, or `image/png` if uploaded before WebP)."),
+        (status = 200, description = "Owner's uploaded avatar (256px; `image/webp`)."),
         (status = 401, description = "Missing or invalid session cookie."),
         (status = 404, description = "No avatar uploaded."),
         (status = 503, description = "Public identity storage is unavailable, or user images are turned off (`user_images_disabled`)."),
@@ -445,7 +434,7 @@ pub async fn get_my_avatar(
     let size: u16 = 256;
     let load_owner = || async {
         let row = sqlx::query(
-            "SELECT storage_key_prefix, content_type, sha256_etag,
+            "SELECT storage_key_prefix, sha256_etag,
                     byte_size_64, byte_size_128, byte_size_256, byte_size_512
              FROM user_avatars
              WHERE user_id = $1 AND user_images_enabled()
@@ -456,7 +445,6 @@ pub async fn get_my_avatar(
         .await?;
         Ok::<_, sqlx::Error>(row.map(|row| AvatarRecord {
             storage_key_prefix: row.get("storage_key_prefix"),
-            format: AvatarFormat::from_content_type(row.get("content_type")),
             sha256_etag: row.get("sha256_etag"),
             expected_len: expected_size_column(&row, size),
         }))
@@ -484,22 +472,19 @@ pub async fn get_my_avatar(
         };
         match load_owner().await {
             Ok(Some(current)) if current.storage_key_prefix == record.storage_key_prefix => {
-                found = bytes.map(|bytes| (bytes, record.format));
+                found = bytes;
                 break;
             }
             Ok(_) => {}
             Err(err) => return super::db_error_response(&err, "reload owner avatar preview"),
         }
     }
-    let Some((bytes, format)) = found else {
+    let Some(bytes) = found else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let mut response = (StatusCode::OK, bytes).into_response();
     let h = response.headers_mut();
-    h.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static(format.content_type()),
-    );
+    h.insert(CONTENT_TYPE, HeaderValue::from_static(AVATAR_CONTENT_TYPE));
     h.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(
@@ -561,7 +546,7 @@ fn short_seed_hash(seed: &str) -> String {
 
 fn not_modified_avatar(etag: &str) -> Response {
     let mut response = StatusCode::NOT_MODIFIED.into_response();
-    apply_avatar_headers(response.headers_mut(), "image/webp", etag);
+    apply_avatar_headers(response.headers_mut(), AVATAR_CONTENT_TYPE, etag);
     response.headers_mut().remove(CONTENT_TYPE);
     response
 }

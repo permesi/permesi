@@ -7,12 +7,12 @@
 //! protection, and core IAM/profile availability when object storage is disabled or down.
 
 mod claims;
-mod legacy_png;
 mod moderation;
 mod public_keys;
+mod stored_files;
 
 use super::*;
-use crate::public_identity::{AvatarLifecycleTiming, avatar::AvatarFormat, s3::S3Config};
+use crate::public_identity::{AvatarLifecycleTiming, s3::S3Config};
 use anyhow::{Context, Result};
 use axum::{
     Router,
@@ -292,7 +292,7 @@ async fn bucket_probe_blocks_versioned_uploads_while_the_access_check_stalls() -
     use wiremock::matchers::{method, path_regex, query_param};
     let server = wiremock::MockServer::start().await;
     wiremock::Mock::given(method("GET"))
-        .and(path_regex("/avatars/.+/64[.]png$"))
+        .and(path_regex("/avatars/.+/64[.]webp$"))
         .respond_with(wiremock::ResponseTemplate::new(404).set_delay(Duration::from_secs(30)))
         .mount(&server)
         .await;
@@ -1300,7 +1300,7 @@ async fn assert_upload_lease_fencing(pool: &PgPool, user_id: Uuid) -> Result<()>
     let fenced_prefix = format!("avatars/{public_id}/{fake_version}");
     // Upload lease fencing: expired lease (even with matching upload_id) MUST refuse to
     // publish and leave `user_avatars` completely unchanged.
-    for key in storage::variant_keys(&fenced_prefix, AvatarFormat::WebP) {
+    for key in storage::variant_keys(&fenced_prefix) {
         sqlx::query(
             "INSERT INTO avatar_storage_deletions (
                 object_key, storage_key_prefix, next_attempt_at, claim_id, claim_expires_at
@@ -1345,7 +1345,7 @@ async fn assert_startup_schema_checks(
     pool: &PgPool,
 ) -> Result<()> {
     // Startup schema verifier rejects replica-only or disabled deletion triggers,
-    // missing grants, legacy blobs, and missing tables.
+    // missing grants and missing tables.
     sqlx::query("ALTER TABLE user_avatars ENABLE REPLICA TRIGGER trg_enqueue_s3_avatar_deletions")
         .execute(pool)
         .await?;
@@ -1374,7 +1374,7 @@ async fn assert_startup_schema_checks(
         .execute(pool)
         .await?;
 
-    // Startup schema verifier rejects missing runtime grants, legacy user_avatar_blobs, and missing tables.
+    // Startup schema verifier rejects missing runtime grants and missing tables.
     sqlx::query("CREATE ROLE restricted_runtime LOGIN PASSWORD 'test_pass'")
         .execute(pool)
         .await?;
@@ -1402,18 +1402,6 @@ async fn assert_startup_schema_checks(
         .ok_or_else(|| anyhow::anyhow!("verify_schema must reject an unreadable switch"))?;
     assert!(switch_err.to_string().contains("user image switch"));
     sqlx::query("ALTER FUNCTION user_images_lost() RENAME TO user_images_enabled")
-        .execute(pool)
-        .await?;
-
-    sqlx::query("CREATE TABLE user_avatar_blobs (id INT)")
-        .execute(pool)
-        .await?;
-    let legacy_err = verify_schema(pool)
-        .await
-        .err()
-        .ok_or_else(|| anyhow::anyhow!("verify_schema must reject legacy user_avatar_blobs"))?;
-    assert!(legacy_err.to_string().contains("user_avatar_blobs"));
-    sqlx::query("DROP TABLE user_avatar_blobs")
         .execute(pool)
         .await?;
 

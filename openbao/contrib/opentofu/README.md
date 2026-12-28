@@ -191,31 +191,6 @@ bao read transit/genesis/keys/genesis-signing
 bao kv get secret/permesi/config
 ```
 
-The former `transit/permesi/keys/users` key belonged to the retired reversible
-password flow. The Permesi application policy no longer permits access to that
-key, and OpenTofu deliberately leaves deletion as a separate operator action:
-an ordinary configuration apply must not make old backups or rollback data
-irreversibly unreadable.
-
-Once every active deployment runs the OPAQUE-only authentication code, no
-legacy credential migration is required, and the backup-retention decision has
-been approved, permanently retire the key with an authorized operator token:
-
-```bash
-bao write transit/permesi/keys/users/config deletion_allowed=true
-bao delete transit/permesi/keys/users
-```
-
-Verify deletion with `bao read transit/permesi/keys/users`; it must return a
-not-found response. Transit key deletion cannot be reversed. Database backups
-that contain old ciphertext cease to expose a recoverable credential after the
-key is deleted, but they also cannot be used to restore the retired login flow.
-There is no in-application ciphertext-to-OPAQUE migration path: the original
-OPAQUE schema transition re-created the user table, and current releases cannot
-authenticate or migrate a legacy encrypted credential. Any required account
-transition must therefore be completed through a separately reviewed reset or
-re-enrollment process before deleting the key.
-
 ### 4. PKI Bootstrap and OpenBao Agent cert auth
 The PKI hierarchy provides short-lived runtime roles (`permesi-runtime`, `genesis-runtime`) and longer-lived bootstrap roles (`permesi-bootstrap`, `genesis-bootstrap`) intended only for OpenBao Agent cert-auth onboarding. Bootstrap certificates should be rotated on a slower cadence and never used directly for service TLS. OpenBao must be configured to accept cert-auth logins and trust the issuing chain used by the bootstrap certificates.
 

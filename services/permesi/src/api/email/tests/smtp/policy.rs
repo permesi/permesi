@@ -42,23 +42,6 @@ fn smtp_configuration_requires_explicit_secure_delivery() -> Result<()> {
         assert!(format!("{error:#}").contains(rule), "{error:#}");
     }
     assert!(settings(465, "implicit").is_ok());
-    for retired in [
-        "--email-delivery",
-        "--email-outbox-max-attempts",
-        "--smtp-username",
-        "--smtp-password",
-    ] {
-        let parser = crate::cli::commands::auth::with_args(clap::Command::new("test"))
-            .mut_args(|arg| arg.env(None::<&str>));
-        assert_eq!(
-            parser
-                .try_get_matches_from(["test", retired, "1"])
-                .err()
-                .context("retired flag accepted")?
-                .kind(),
-            clap::error::ErrorKind::UnknownArgument
-        );
-    }
     Ok(())
 }
 

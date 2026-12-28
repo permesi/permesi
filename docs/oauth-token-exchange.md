@@ -75,8 +75,7 @@ exchanges; its current user, credential revision, grant, client, application and
 be active. The response always contains the ID token's public `sub` and adds current
 `name` only for `profile`, and current `email`/`email_verified` only for `email`. Address
 and phone claims are not stored and are omitted. Query/form bearer credentials and ID
-tokens are rejected; responses are `no-store`. Older receipts without an issued-scope
-snapshot or credential revision fail closed for UserInfo until a new access token is obtained. Resource servers
+tokens are rejected; responses are `no-store`. Resource servers
 still validate signed JWTs independently until expiry. Access and identity
 audiences/types are distinct and must not be substituted for each other.
 

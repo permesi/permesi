@@ -465,7 +465,7 @@ fn origin_matches_rp_id(host: &str, rp_id: &str) -> bool {
 ///
 /// Backend and browser share a pinned upstream revision and current crypto traits.
 /// The deterministic setup RNG and suite parameters must preserve stored records
-/// and transcripts across upgrades; legacy byte fixtures enforce that boundary.
+/// and transcripts across upgrades; fixed byte fixtures enforce that boundary.
 pub(super) struct OpaqueSuite;
 
 impl CipherSuite for OpaqueSuite {
