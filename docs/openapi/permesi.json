@@ -1124,6 +1124,182 @@
         ]
       }
     },
+    "/v1/admin/providers": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Reads the settings of every supported provider.",
+        "operationId": "list_provider_settings",
+        "responses": {
+          "200": {
+            "description": "Settings without secrets.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProviderSettings"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an enabled platform operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This server has no issuer address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/providers/{provider}": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Stores the registration, or enables and disables the provider.",
+        "operationId": "put_provider_settings",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "The provider.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Provider"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON, or an unusable client ID or secret.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or no recent password or passkey.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an enabled platform operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This server has no issuer address, or the secret is missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "OpenBao or the database is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/applications": {
       "get": {
         "tags": [
@@ -5176,6 +5352,16 @@
               }
             }
           },
+          "403": {
+            "description": "The sign-in began with an outside provider; the code was not used (password_needed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Shared limit or terminal MFA challenge exhaustion (mfa_challenge_exhausted)",
             "content": {
@@ -6797,6 +6983,189 @@
         }
       }
     },
+    "/v1/auth/provider/{provider}/callback": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Where the provider returns to. It always answers with a redirect to the console, and the page\nthere reads the result from `provider` or `provider_error`.",
+        "operationId": "provider_callback",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "The provider.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Provider"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Set by this server when the round trip started.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "description": "One-time code of the provider.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "Why the provider sent no code.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "iss",
+            "in": "query",
+            "description": "Issuer of the response (RFC 9207).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Back to the sign-in or security page. Signing in sets the session cookie."
+          },
+          "404": {
+            "description": "This server has no sign-in providers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/provider/{provider}/login": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Starts to sign in. The page then opens the returned address.",
+        "operationId": "start_login",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "The provider.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Provider"
+            }
+          },
+          {
+            "name": "X-Permesi-Zero-Token",
+            "in": "header",
+            "description": "Genesis zero token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Address of the provider's sign-in page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderRedirect"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid admission token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This provider is not enabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/providers": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Lists the providers operators enabled. The answer is the same for everybody.",
+        "operationId": "list_providers",
+        "responses": {
+          "200": {
+            "description": "Enabled providers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderList"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/auth/resend-verification": {
       "post": {
         "tags": [
@@ -7678,6 +8047,210 @@
           },
           "503": {
             "description": "Grant storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/me/providers": {
+      "get": {
+        "tags": [
+          "me"
+        ],
+        "summary": "Lists the providers that are enabled or connected.",
+        "operationId": "list_my_providers",
+        "responses": {
+          "200": {
+            "description": "Providers of this account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ConnectedProvider"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/me/providers/{provider}": {
+      "post": {
+        "tags": [
+          "me"
+        ],
+        "summary": "Starts to connect. The page then opens the returned address.",
+        "operationId": "connect_provider",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "The provider.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Provider"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Address of the provider's sign-in page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderRedirect"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or no recent password or passkey.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This provider is not enabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The account is already connected to this provider.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "me"
+        ],
+        "summary": "Removes the connection. It works while the provider is disabled too.",
+        "operationId": "disconnect_provider",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "The provider.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Provider"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Disconnected."
+          },
+          "401": {
+            "description": "No session, or no recent password or passkey.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not connected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10481,6 +11054,40 @@
           "confidential"
         ]
       },
+      "ConnectedProvider": {
+        "type": "object",
+        "description": "One provider as the owner of the account sees it.",
+        "required": [
+          "provider",
+          "enabled",
+          "connected"
+        ],
+        "properties": {
+          "connected": {
+            "type": "boolean"
+          },
+          "connected_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339, only while connected."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether people can use it now. A connection outlives an operator disabling the provider."
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
+          }
+        }
+      },
       "ConsentInput": {
         "type": "object",
         "description": "Consent form accepts only a stored request, CSRF capability and binary decision.",
@@ -12386,6 +12993,98 @@
             ],
             "format": "int64",
             "description": "Bootstrap and elevation attempts in the last hour; `null` when unreadable."
+          }
+        }
+      },
+      "Provider": {
+        "type": "string",
+        "description": "A supported provider. Its name is part of addresses and stored rows.",
+        "enum": [
+          "google"
+        ]
+      },
+      "ProviderChange": {
+        "type": "object",
+        "description": "The wanted settings.",
+        "required": [
+          "enabled",
+          "client_id"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "client_secret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Needed the first time and with another client ID. Without it the stored one stays.",
+            "writeOnly": true
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProviderList": {
+        "type": "object",
+        "description": "Providers that people can use here.",
+        "required": [
+          "providers"
+        ],
+        "properties": {
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Provider"
+            }
+          }
+        }
+      },
+      "ProviderRedirect": {
+        "type": "object",
+        "description": "Where the browser goes next.",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Address of the provider's sign-in page."
+          }
+        }
+      },
+      "ProviderSettings": {
+        "type": "object",
+        "description": "A provider as operators see it.",
+        "required": [
+          "provider",
+          "enabled",
+          "has_secret",
+          "redirect_uri"
+        ],
+        "properties": {
+          "client_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "has_secret": {
+            "type": "boolean",
+            "description": "Whether a client secret is stored. It is never shown again."
+          },
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
+          },
+          "redirect_uri": {
+            "type": "string",
+            "description": "The return address to enter at the provider, character by character."
           }
         }
       },

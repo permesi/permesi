@@ -10,13 +10,15 @@
 mod authenticator;
 mod passkeys;
 mod password;
+mod providers;
 mod recovery;
 mod security_keys;
 mod sessions;
 
 use self::{
     authenticator::AuthenticatorSection, passkeys::PasskeysSection, password::PasswordSection,
-    recovery::RecoveryCodesSection, security_keys::SecurityKeysSection, sessions::SessionsSection,
+    providers::ProvidersSection, recovery::RecoveryCodesSection,
+    security_keys::SecurityKeysSection, sessions::SessionsSection,
 };
 use crate::{
     app_lib::{AppError, theme::Theme},
@@ -97,6 +99,8 @@ pub fn MeSecurityPage() -> impl IntoView {
                                         <PasswordSection email configured=status.password_configured />
 
                                         <PasskeysSection />
+
+                                        <ProvidersSection />
                                     </div>
                                 </section>
 

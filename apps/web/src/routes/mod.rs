@@ -18,6 +18,7 @@ mod not_found;
 mod oauth;
 mod password_reset;
 mod public_profile;
+mod sign_in_providers;
 mod signup;
 mod users;
 mod verify_email;
@@ -86,6 +87,7 @@ pub mod paths {
     pub const ADMIN_NETWORK_LIMITS: &str = "/console/admin/network-limits";
     pub const APPLICATIONS: &str = crate::features::oauth::paths::APPLICATIONS;
     pub const APPLICATION_NEW: &str = "/console/applications/new";
+    pub const SIGN_IN_PROVIDERS: &str = "/console/providers";
     pub const USERS: &str = "/console/users";
 
     /// Public profile page, by public ID or username.
@@ -156,6 +158,9 @@ pub fn AppRoutes() -> impl IntoView {
                         <Route path=path!("clients/:client_id") view=ClientDetailPage />
                         <Route path=path!("scopes") view=ScopesPage />
                     </ParentRoute>
+                </ParentRoute>
+                <ParentRoute path=path!("providers") view=OperatorArea>
+                    <Route path=path!("") view=sign_in_providers::SignInProvidersPage />
                 </ParentRoute>
                 <Route path=path!("users") view=UsersListPage />
                 <Route path=path!("users/:id") view=UserDetailPage />

@@ -169,10 +169,15 @@ impl AuthorityGuard {
             hash,
             kind,
         };
-        if matches!(policy, Policy::Enrollment) && kind == SessionKind::Full {
-            guard
-                .require_recent_auth(FACTOR_RECENT_AUTH_SECONDS)
-                .await?;
+        if matches!(policy, Policy::Enrollment) {
+            if kind == SessionKind::Full {
+                guard
+                    .require_recent_auth(FACTOR_RECENT_AUTH_SECONDS)
+                    .await?;
+            } else if !guard.began_locally().await? {
+                // An outside provider must never decide which second factor protects the account.
+                return Err(StatusCode::UNAUTHORIZED);
+            }
         }
         Ok(guard)
     }
@@ -253,6 +258,14 @@ impl AuthorityGuard {
             .fetch_one(&mut *self.transaction)
             .await
             .map(FirstFactor::from_local)
+    }
+
+    /// Whether the locked limited session began with the account's own password or passkey.
+    pub(super) async fn began_locally(&mut self) -> Result<bool, StatusCode> {
+        self.first_factor()
+            .await
+            .map(|first| first == FirstFactor::Local)
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
     }
 
     /// Replaces the locked full session. The new one is no more recently confirmed than the old.

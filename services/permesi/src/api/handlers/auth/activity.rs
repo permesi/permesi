@@ -55,6 +55,8 @@ pub(crate) enum Method {
     Totp,
     SecurityKey,
     RecoveryCode,
+    /// An outside provider confirmed the first factor.
+    Google,
 }
 
 impl Method {
@@ -66,6 +68,7 @@ impl Method {
             Self::Totp => "totp",
             Self::SecurityKey => "security_key",
             Self::RecoveryCode => "recovery_code",
+            Self::Google => "google",
         }
     }
 }
@@ -261,6 +264,38 @@ pub(crate) async fn app_signed_in(
         1 => Ok(()),
         _ => Err(sqlx::Error::RowNotFound),
     })
+}
+
+/// Whether an account at an outside provider can be used to sign in from now on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProviderChange {
+    Connected,
+    Disconnected,
+}
+
+/// Records a changed way to sign in on the transaction that changes it. Like a login, the change
+/// is refused when the record cannot be stored: its owner has to be able to see it.
+pub(crate) async fn provider_changed(
+    connection: &mut PgConnection,
+    user: Uuid,
+    change: ProviderChange,
+    attempt: Attempt<'_>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO sign_in_activity (kind,outcome,method,user_id,ip_address,country)
+         VALUES ($1,'success',$2,$3,$4::inet,$5)",
+    )
+    .bind(match change {
+        ProviderChange::Connected => "provider_connected",
+        ProviderChange::Disconnected => "provider_disconnected",
+    })
+    .bind(attempt.method.name())
+    .bind(user)
+    .bind(attempt.client.ip())
+    .bind(attempt.client.country())
+    .execute(connection)
+    .await?;
+    Ok(())
 }
 
 /// Records a completed password reset.

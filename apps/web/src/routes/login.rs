@@ -3,10 +3,12 @@
 //! via cookie-based auth.
 //!
 //! Flow Overview: Start OPAQUE with the server, finish the exchange, then fetch
-//! the session and redirect to the home route.
+//! the session and redirect to the home route. A provider such as Google leaves this app and
+//! returns to this page with a session that the server already set.
 
 mod passkey;
 mod password;
+mod provider;
 
 use crate::{
     components::{Alert, AlertKind, AlreadySignedInPanel},
@@ -18,6 +20,7 @@ use crate::{
 };
 use leptos::prelude::*;
 use password::LoginForm;
+use provider::ProviderReturn;
 
 /// Session returned after the server has established its authentication cookie.
 #[derive(Clone)]
@@ -32,6 +35,7 @@ pub fn LoginPage() -> impl IntoView {
     let auth = use_auth();
     let expired_authorization = crate::features::auth::authorization::expired_request_hint();
     view! {
+        <ProviderReturn />
         {move || {
             if auth.is_authenticated.get() {
                 view! {

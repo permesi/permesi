@@ -12,9 +12,9 @@ CI runs it on every push to `sandbox` with the images it just built.
 
 | What | Contains | Without it |
 | --- | --- | --- |
-| PostgreSQL databases `permesi` and `genesis` | accounts, passkeys, applications, OAuth clients, queued mail | everything is lost |
+| PostgreSQL databases `permesi` and `genesis` | accounts, passkeys, connected sign-in providers, applications, OAuth clients, queued mail | everything is lost |
 | PostgreSQL roles (`pg_dumpall --globals-only`) | owners, grants and password hashes | the restored databases refuse the services and OpenBao |
-| OpenBao snapshot | OPAQUE seed, signing and encryption keys, mail key ring, database login | every password stops working, two-factor codes and queued mail cannot be decrypted |
+| OpenBao snapshot | OPAQUE seed, signing and encryption keys, mail key ring, database login | every password stops working, two-factor codes, queued mail and the client secrets of sign-in providers cannot be decrypted |
 | OpenBao unseal keys, or access to the auto-unseal key | — | the snapshot cannot be opened |
 | Bucket with user images, if you use one | uploaded images | profiles lose their images |
 

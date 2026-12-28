@@ -45,7 +45,8 @@ failures return generic 503 without publishing partial authority or new recovery
 "Recent" means that this session proved a password or passkey of the account itself. The time
 is kept in `user_sessions.local_auth_at`, apart from `auth_time`, which applications receive as the
 time of the sign-in. A session whose first factor was confirmed by an outside provider has no such time
-and is refused like an old one until the password is entered. The bootstrap and challenge sessions carry
+and is refused like an old one until the password is entered. It also can't set up a required second
+factor or use a recovery code: whoever does that decides who can sign in from then on. The bootstrap and challenge sessions carry
 this fact, so neither a second factor nor a recovery code changes it, and a session that replaces another
 after enrollment keeps the time of the old one.
 
@@ -115,6 +116,7 @@ While locked, the answer is `429` with `Retry-After` even for the right code, an
 the countdown. Attempts during a lock don't count and don't extend it. A guesser gets about ten
 codes a day.
 
-Only somebody who has the password can cause this lock. The owner can still sign in with a security
-key or a recovery code, and should change the password. Setting up a new authenticator starts
+Only somebody who has the password or a connected [Google account](sign-in-providers.md) can cause this
+lock. The owner can still sign in with a security key or a recovery code, and should change the password
+or disconnect the Google account; the activity shows which one was used. Setting up a new authenticator starts
 without a lock. Replicas older than this version neither count nor lock.

@@ -1,0 +1,188 @@
+//! Connecting and disconnecting outside providers such as Google.
+//!
+//! Flow Overview: connecting leaves this site for the provider and comes back here with a result
+//! in the address. Both changes need a recent password or passkey, which the server checks; if it
+//! refuses, the password dialog opens and the person tries again. Signing in with a provider is
+//! not such a proof.
+
+use crate::{
+    app_lib::theme::Theme,
+    components::{
+        Alert, AlertKind, DateTime, Icon, IconName, StatusBadge, StatusTone, icon_size, ui::Dialog,
+    },
+    features::{
+        auth::state::use_auth,
+        providers::{self, Connection, Outcome, Provider},
+    },
+    routes::{
+        oauth::{
+            common::{DESTRUCTIVE, FormError, SECONDARY},
+            reauth::{ReauthenticateDialog, needs_reauthentication},
+        },
+        paths,
+    },
+};
+use leptos::prelude::*;
+use leptos_router::{
+    NavigateOptions,
+    hooks::{use_navigate, use_query_map},
+};
+
+const FALLBACK: &str = "That didn't work. Please try again in a moment.";
+
+/// One row for each provider that is enabled or still connected.
+#[component]
+pub(super) fn ProvidersSection() -> impl IntoView {
+    let auth = use_auth();
+    let query = use_query_map().get_untracked();
+    let outcome = Outcome::from_lookup(|name| query.get(name));
+    let notice = RwSignal::new(match outcome {
+        Some(Outcome::Done) => Some((AlertKind::Success, "Connected.")),
+        Some(Outcome::Failed(failure)) => Some((AlertKind::Error, failure.message())),
+        None => None,
+    });
+    let reauth = RwSignal::new(false);
+    if outcome.is_some() {
+        // A reload or a bookmark must not repeat an old result.
+        let navigate = use_navigate();
+        Effect::new(move |_| {
+            let options = NavigateOptions {
+                replace: true,
+                ..Default::default()
+            };
+            navigate(paths::ACCOUNT_SECURITY, options);
+        });
+    }
+    let list = LocalResource::new(move || async move {
+        let result = providers::mine().await;
+        auth.reconcile_if_unauthorized(&result);
+        result
+    });
+    let changed = Callback::new(move |message| {
+        notice.set(Some((AlertKind::Success, message)));
+        list.refetch();
+    });
+    view! {
+        <div id="sign-in-providers" class="divide-y divide-gray-200 dark:divide-gray-700">
+            <div aria-live="polite">
+                {move || notice.get().map(|(kind, message)| view! {
+                    <div class="px-6 py-4"><Alert kind message=message.to_owned() /></div>
+                })}
+            </div>
+            <Suspense>
+            {move || list.get().map(|result| match result {
+                Ok(list) => list.into_iter()
+                    .map(|connection| view! { <ProviderRow connection reauth changed /> })
+                    .collect_view().into_any(),
+                Err(_) => view! {
+                    <p class="px-6 py-4 text-sm text-gray-500 dark:text-gray-400">"Other ways to sign in can't be shown right now."</p>
+                }.into_any(),
+            })}
+            </Suspense>
+            <ReauthenticateDialog id="provider-reauth" error_id="provider-reauth-error" open=reauth verified=move |()| {
+                notice.set(Some((AlertKind::Success, "Password verified. Try again now.")));
+            } />
+        </div>
+    }
+}
+
+#[component]
+fn ProviderRow(
+    connection: Connection,
+    reauth: RwSignal<bool>,
+    changed: Callback<&'static str>,
+) -> impl IntoView {
+    let label = StoredValue::new(connection.provider.label().to_owned());
+    let provider = StoredValue::new(connection.provider);
+    let (connected, enabled) = (connection.connected, connection.enabled);
+    let open = RwSignal::new(false);
+    let error = RwSignal::new(String::new());
+    let connect = Action::new_local(move |provider: &Provider| {
+        let provider = provider.clone();
+        async move {
+            let result = match providers::connect(&provider).await {
+                Ok(url) => providers::leave(&url),
+                Err(err) => Err(err),
+            };
+            match result {
+                Ok(()) => {}
+                Err(err) if needs_reauthentication(&err) => {
+                    reauth.try_set(true);
+                }
+                Err(err) => {
+                    error.try_set(err.friendly_message(FALLBACK));
+                }
+            }
+        }
+    });
+    let disconnect = Action::new_local(move |provider: &Provider| {
+        let provider = provider.clone();
+        async move { providers::disconnect(&provider).await }
+    });
+    Effect::new(move |_| match disconnect.value().get() {
+        Some(Ok(())) => {
+            open.set(false);
+            changed.run("Disconnected.");
+        }
+        Some(Err(err)) if needs_reauthentication(&err) => {
+            open.set(false);
+            reauth.set(true);
+        }
+        Some(Err(err)) => error.set(err.friendly_message(FALLBACK)),
+        None => {}
+    });
+    let busy = disconnect.pending();
+    let summary = match (connected, enabled) {
+        (true, true) => "You can use it to sign in.",
+        (true, false) => "Turned off by the operators, so you can't sign in with it.",
+        (false, _) => "Not connected.",
+    };
+    view! {
+        <div class=Theme::ROW>
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex min-w-0 items-center space-x-3">
+                    <Icon name=IconName::SignIn size=icon_size::CARD class=Theme::ICON />
+                    <div class="min-w-0">
+                        <p class="flex flex-wrap items-center gap-2 text-sm font-medium text-gray-900 dark:text-white">
+                            {label.get_value()}
+                            {connected.then(|| view! { <StatusBadge tone=StatusTone::Positive label="Connected" /> })}
+                        </p>
+                        <p class="text-xs text-gray-500 dark:text-gray-400">{summary}</p>
+                        {connection.connected_at.map(|at| view! {
+                            <p class="text-xs text-gray-500 dark:text-gray-400">
+                                "Connected " <DateTime value=at />
+                                {connection.last_used_at.map(|at| view! { ", last used " <DateTime value=at with_time=true /> })}
+                            </p>
+                        })}
+                    </div>
+                </div>
+                {if connected {
+                    view! {
+                        <button type="button" class=DESTRUCTIVE aria-label=format!("Disconnect {}", label.get_value())
+                            on:click=move |_| { error.set(String::new()); open.set(true); }>"Disconnect"</button>
+                    }.into_any()
+                } else {
+                    view! {
+                        <button type="button" class=SECONDARY aria-label=format!("Connect {}", label.get_value())
+                            disabled=move || connect.pending().get()
+                            on:click=move |_| { error.set(String::new()); connect.dispatch(provider.get_value()); }>"Connect"</button>
+                    }.into_any()
+                }}
+            </div>
+            <Show when=move || !open.get()><FormError id="provider-error" error /></Show>
+            <Dialog id="disconnect-provider" title="Disconnect this way to sign in" icon=IconName::Unlink open busy>
+                <form class="space-y-4" on:submit=move |ev| {
+                    ev.prevent_default();
+                    if !busy.get_untracked() { error.set(String::new()); disconnect.dispatch(provider.get_value()); }
+                }>
+                    <p class="text-sm">{format!("You won't be able to sign in with {} anymore. Your passkeys and your password stay, and you remain signed in.", label.get_value())}</p>
+                    <FormError id="disconnect-provider-error" error />
+                    <div class="flex flex-wrap justify-end gap-3">
+                        <button type="button" class=SECONDARY disabled=move || busy.get() on:click=move |_| open.set(false)>"Cancel"</button>
+                        <button type="submit" class=DESTRUCTIVE disabled=move || busy.get()>{move || if busy.get() { "Disconnecting…" } else { "Disconnect" }}</button>
+                    </div>
+                </form>
+            </Dialog>
+        </div>
+    }
+}

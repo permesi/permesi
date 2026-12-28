@@ -137,24 +137,41 @@ impl Entry {
                     self.cause()
                 )
             }
+            "provider_connected" => format!("Connected {}", self.method_name()),
+            "provider_disconnected" => format!("Disconnected {}", self.method_name()),
             other => other.replace('_', " "),
         }
     }
 
-    fn login_title(&self) -> String {
-        let method = match self.method.as_str() {
+    fn method_name(&self) -> &str {
+        match self.method.as_str() {
             "password" => "password",
             "passkey" => "passkey",
             "totp" => "authenticator code",
             "security_key" => "security key",
             "recovery_code" => "recovery code",
+            "google" => "Google",
             other => other,
+        }
+    }
+
+    fn login_title(&self) -> String {
+        let method = self.method_name();
+        // A provider has a name, everything else is a thing.
+        let with = if self.method == "google" {
+            method.to_owned()
+        } else {
+            article(method)
         };
         match self.outcome.as_str() {
-            "success" => format!("Signed in with {}", article(method)),
+            "success" => format!("Signed in with {with}"),
+            "second_factor_required" if self.method == "google" => {
+                format!("Confirmed by {method}, second step needed to sign in")
+            }
             "second_factor_required" => format!("Correct {method}, second step needed to sign in"),
+            "failed" if self.method == "google" => format!("Refused sign-in with {method}"),
             "failed" => format!("Refused {method}"),
-            _ => format!("Sign-in with {} started but not completed", article(method)),
+            _ => format!("Sign-in with {with} started but not completed"),
         }
     }
 
@@ -241,6 +258,14 @@ mod tests {
                 "success",
                 "password_change",
                 "Access removed from all applications because the password changed",
+            ),
+            ("login", "success", "google", "Signed in with Google"),
+            ("login", "failed", "google", "Refused sign-in with Google"),
+            (
+                "provider_connected",
+                "success",
+                "google",
+                "Connected Google",
             ),
             ("something_new", "success", "x", "something new"),
         ] {

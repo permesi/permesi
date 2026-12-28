@@ -86,6 +86,7 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
             auth::admin_human_check::get_human_check,
             auth::admin_human_check::set_human_check
         ))
+        .merge(provider_routes())
         .merge(network_limit_routes())
         .routes(routes!(
             auth::admin_avatar_moderation::get_avatar_moderation,
@@ -251,7 +252,7 @@ fn register_access_token_scheme(router: &mut OpenApiRouter<AppState>) {
 }
 
 /// `/v1` operations that work without a session. Everything else under `/v1` needs one.
-const SESSION_FREE: [&str; 14] = [
+const SESSION_FREE: [&str; 17] = [
     "/v1/auth/settings",
     "/v1/auth/opaque/signup/start",
     "/v1/auth/opaque/signup/finish",
@@ -262,6 +263,9 @@ const SESSION_FREE: [&str; 14] = [
     "/v1/auth/opaque/password-reset/finish",
     "/v1/auth/passkey/login/start",
     "/v1/auth/passkey/login/finish",
+    "/v1/auth/providers",
+    "/v1/auth/provider/{provider}/login",
+    "/v1/auth/provider/{provider}/callback",
     "/v1/auth/verify-email",
     "/v1/auth/resend-verification",
     // These accept the cookie but also answer without it.
@@ -422,6 +426,22 @@ fn activity_routes() -> OpenApiRouter<AppState> {
         .layer(axum::middleware::map_response(me::grants::prevent_cache))
 }
 
+/// Registers signing in with an outside provider, connecting one, and its settings.
+fn provider_routes() -> OpenApiRouter<AppState> {
+    use auth::providers::{admin, connect, login};
+    OpenApiRouter::new()
+        .routes(routes!(login::list_providers))
+        .routes(routes!(login::start_login))
+        .routes(routes!(login::provider_callback))
+        .routes(routes!(connect::list_my_providers))
+        .routes(routes!(
+            connect::connect_provider,
+            connect::disconnect_provider
+        ))
+        .routes(routes!(admin::list_provider_settings))
+        .routes(routes!(admin::put_provider_settings))
+}
+
 /// Registers application management. Every handler requires an enabled platform operator.
 fn application_routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -505,6 +525,7 @@ mod tests {
                     .split('/')
                     .map(|part| match part {
                         "{org_slug}" | "{project_slug}" | "{env_slug}" => "sample",
+                        "{provider}" => "google",
                         part if part.starts_with('{') => "6f1c2b7e-0a4d-4c55-9a53-1f2f3c4d5e6f",
                         part => part,
                     })
@@ -722,12 +743,13 @@ mod tests {
             .as_object()
             .context("missing schemas")?;
         for (name, schema) in schemas {
+            let secret = schema.pointer("/properties/client_secret");
+            // Operators send the secret of a sign-in provider; no answer contains it.
+            let only_sent = name == "ProviderChange"
+                && secret.and_then(|v| v.get("writeOnly")) == Some(&serde_json::json!(true));
             assert_eq!(
-                schema
-                    .get("properties")
-                    .and_then(|v| v.get("client_secret"))
-                    .is_some(),
-                name == "IssuedSecretResponse",
+                secret.is_some(),
+                name == "IssuedSecretResponse" || only_sent,
                 "{name}"
             );
         }

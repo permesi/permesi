@@ -119,6 +119,11 @@ single-attempt consumption match the shared exchange boundary described in
 [WebAuthn exchanges](../../docs/webauthn-exchanges.md). Transient encryption-format upgrades
 require outstanding ceremonies to restart; permanent credentials remain usable.
 
+Sign-in providers add `identity_providers` with the encrypted client secret, the append-only
+`identity_provider_audit_log`, `user_identities` with the connected accounts, and the transient
+`provider_exchanges`. The runtime role can neither delete a registration nor move a connection to
+another account. See [sign-in providers](../../docs/sign-in-providers.md).
+
 Public identity and universal avatars add `user_public_profiles`, `username_reservations`,
 `user_avatars`, `avatar_storage_deletions`, and the append-only operator histories
 `user_image_switch_events`, `avatar_moderation_events` and `username_withdrawal_events`, along with triggers for display-name revision

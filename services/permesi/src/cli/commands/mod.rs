@@ -177,6 +177,7 @@ pub(crate) fn with_registration_args(mut command: clap::Command) -> clap::Comman
                 .value_parser(clap::value_parser!(i64).range(1..=10000)),
         )
         .args(human_check_args())
+        .args(provider_args())
 }
 
 /// The optional check against scripts. It exists only with a site key.
@@ -198,6 +199,27 @@ fn human_check_args() -> [Arg; 3] {
             .default_value("6")
             .value_parser(clap::value_parser!(i64).range(0..=10_000))
             .help("In automatic mode, requests for signup, resend and password reset that one network may send per rate-limit window before the check is needed; a signup is two requests"),
+    ]
+}
+
+pub(crate) const DEFAULT_PROVIDER_TIMEOUT_SECONDS: u64 = 5;
+pub(crate) const DEFAULT_PROVIDER_LOGIN_TTL_SECONDS: i64 = 600;
+
+/// Limits for signing in with an outside provider. Operators enter the provider itself.
+fn provider_args() -> [Arg; 2] {
+    [
+        Arg::new("provider-timeout-seconds")
+            .long("provider-timeout-seconds")
+            .env("PERMESI_PROVIDER_TIMEOUT_SECONDS")
+            .default_value("5")
+            .value_parser(clap::value_parser!(u64).range(1..=10))
+            .help("How long to wait for a sign-in provider such as Google to answer (1..=10)"),
+        Arg::new("provider-login-ttl-seconds")
+            .long("provider-login-ttl-seconds")
+            .env("PERMESI_PROVIDER_LOGIN_TTL_SECONDS")
+            .default_value("600")
+            .value_parser(clap::value_parser!(i64).range(60..=3600))
+            .help("How long somebody may take at a sign-in provider before they have to start again (60..=3600)"),
     ]
 }
 

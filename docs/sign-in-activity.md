@@ -7,7 +7,8 @@ Permesi records who signed in, how, from which address and country, and with wha
 
 | Kind | When | Methods |
 | --- | --- | --- |
-| `login` | A login succeeded, was refused, or was started and never completed | `password`, `passkey`, `totp`, `security_key`, `recovery_code` |
+| `login` | A login succeeded, was refused, or was started and never completed | `password`, `passkey`, `totp`, `security_key`, `recovery_code`, `google` |
+| `provider_connected`, `provider_disconnected` | The owner connected or disconnected a [sign-in provider](sign-in-providers.md) | `google` |
 | `app_sign_in` | An application received an authorization code; includes its application | `existing_session`, or `new_session` when the login happened after this request began, in this tab or another |
 | `password_reset` | A reset link was used to set a new password | `email_link` |
 | `session_ended` | One action ended one or more sessions | `user`, `operator`, `password_change`, `recovery_code`, `system` |
@@ -16,10 +17,11 @@ Permesi records who signed in, how, from which address and country, and with wha
 A `login` has one of four outcomes:
 
 - `success`: a full session was issued.
-- `second_factor_required`: the password, passkey or recovery code was right, and a second factor
+- `second_factor_required`: the password, passkey, provider or recovery code was right, and a second factor
   must still be verified or set up. If no later `success` follows, someone knew the first factor
   and got no further.
-- `failed`: the server refused a passkey, one-time code, security key or recovery code.
+- `failed`: the server refused a passkey, one-time code, security key or recovery code, or an account at a
+  provider that nobody connected or whose owner is suspended.
 - `incomplete`: a password login was started and the password was never proven. With OPAQUE the
   browser finds out by itself that a password is wrong and stops, so the server cannot tell a
   wrong password from a closed tab. Each attempt is counted when it starts and cleared when the
@@ -65,7 +67,7 @@ method and outcome. If a slot counts more than one address, it stores no address
 
 ## When a record cannot be saved
 
-- A login or an application sign-in is refused. It commits in the same transaction as its record.
+- A login, an application sign-in, or connecting or disconnecting a provider is refused. It commits in the same transaction as its record.
 - A refused login stays refused.
 - A password reset, a logout and any revocation still go through, and an error is logged. Keeping
   a session open because its history is unavailable would be worse than losing the record. Such a

@@ -23,7 +23,7 @@ use axum::{
     Json,
     extract::State,
     http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 use service_utils::api_error::ApiError;
@@ -603,6 +603,30 @@ async fn reject_challenge(
     commit_challenge_rejection(guard, attempt, invalid_status).await
 }
 
+/// Refuses recovery after a sign-in with an outside provider. A recovery code leads to setting up a
+/// new second factor, and only somebody with the account's own password or passkey may do that.
+/// Checked before the code, so the answer says nothing about it.
+async fn began_locally(
+    pool: &PgPool,
+    headers: &HeaderMap,
+    user: Uuid,
+    timeout_ms: i64,
+) -> Result<(), Response> {
+    let mut guard = AuthorityGuard::acquire(pool, headers, user, Policy::Challenge, timeout_ms)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    match guard.began_locally().await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "password_needed",
+            "Sign in with your passkey or password to use a recovery code.",
+        )
+        .into_response()),
+        Err(status) => Err(status.into_response()),
+    }
+}
+
 /// Verify a recovery code during MFA challenge and issue a bootstrap session.
 #[utoipa::path(
     post,
@@ -614,6 +638,7 @@ async fn reject_challenge(
         (status = 204, description = "Recovery accepted"),
         (status = 400, description = "Validation error", body = String),
         (status = 401, description = "Unauthorized"),
+        (status = 403, description = "The sign-in began with an outside provider; the code was not used (password_needed)"),
     ),
     tag = "auth"
 )]
@@ -644,6 +669,11 @@ pub async fn mfa_recovery(
         .refusal()
     {
         return refused.into_response();
+    }
+
+    let timeout = auth_state.config().opaque_exchange_timeout_ms();
+    if let Err(refused) = began_locally(&pool, &headers, principal.user_id, timeout).await {
+        return refused;
     }
 
     let Ok(Json(request)) = payload else {

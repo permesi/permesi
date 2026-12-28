@@ -177,7 +177,7 @@ pub async fn new(
         .context("Failed to load configuration secrets from OpenBao")?;
 
     let (mail_keys, email_metrics) = Box::pin(initialize_mail(globals, &pool, &mut config)).await?;
-    let auth_state = build_auth_state(&config.auth, &pool, &secrets)?;
+    let auth_state = build_auth_state(&config, &pool, &secrets, globals)?;
     let admin_state = Arc::new(
         auth::AdminState::new(
             config.admin.clone(),
@@ -267,10 +267,25 @@ pub async fn new(
 }
 
 fn build_auth_state(
-    auth_config: &auth::AuthConfig,
+    config: &AppConfig,
     pool: &sqlx::PgPool,
     secrets: &openbao::kv::ConfigSecrets,
+    globals: &GlobalArgs,
 ) -> Result<Arc<auth::AuthState>> {
+    let auth_config = &config.auth;
+    let providers = config
+        .oauth
+        .issuer
+        .as_ref()
+        .map(|issuer| {
+            auth::providers::Providers::new(
+                issuer.clone(),
+                auth_config.providers,
+                globals.clone(),
+                auth::SubjectKey::derive(&secrets.opaque_server_seed)?,
+            )
+        })
+        .transpose()?;
     let opaque_state = auth::OpaqueState::from_seed(
         secrets.opaque_server_seed,
         auth_config.opaque_server_id().to_string(),
@@ -302,7 +317,11 @@ fn build_auth_state(
         )),
         mfa_config,
     );
-    Ok(Arc::new(state.with_human_check(human_check)))
+    Ok(Arc::new(
+        state
+            .with_human_check(human_check)
+            .with_providers(providers),
+    ))
 }
 
 /// Reads what operators change at runtime before the first request, and keeps it fresh.
@@ -402,7 +421,10 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
             AND COALESCE(has_table_privilege(to_regclass('public.human_check_events'),'INSERT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.network_bans'),'SELECT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.network_limits'),'SELECT'),false)
-            AND COALESCE(has_table_privilege(to_regclass('public.network_blocks'),'INSERT'),false)",
+            AND COALESCE(has_table_privilege(to_regclass('public.network_blocks'),'INSERT'),false)
+            AND COALESCE(has_table_privilege(to_regclass('public.identity_provider_audit_log'),'INSERT'),false)
+            AND COALESCE(has_table_privilege(to_regclass('public.user_identities'),'INSERT'),false)
+            AND COALESCE(has_table_privilege(to_regclass('public.provider_exchanges'),'DELETE'),false)",
     )
     .fetch_one(pool)
     .await?;

@@ -32,6 +32,7 @@ pub struct AuthConfig {
     pub(crate) password_reset: Option<ResetWindow>,
     /// Present only when the deployment set a site key; startup adds the secret.
     pub(crate) human_check: Option<super::human_check::Settings>,
+    pub(crate) providers: super::providers::Settings,
     pub(crate) mail_writer: Option<crate::api::email::producer::MailWriter>,
     /// Shared per-replica email counters; startup sets it, fixtures leave it unset.
     pub(crate) email_metrics: Option<std::sync::Arc<crate::api::email::metrics::EmailMetrics>>,
@@ -101,6 +102,7 @@ impl AuthConfig {
             email_metrics: None,
             password_reset: None,
             human_check: None,
+            providers: super::providers::Settings::defaults(),
             registration: super::registration::Policy::default(),
             operations: super::operations::OperationsConfig::defaults(),
             cors_allowed_origins: vec![rp_origin.clone()],
@@ -481,6 +483,7 @@ pub struct AuthState {
     mfa: MfaConfig,
     network_bans: super::network_bans::NetworkBans,
     human_check: Option<super::human_check::HumanCheck>,
+    providers: Option<super::providers::Providers>,
 }
 
 impl AuthState {
@@ -497,6 +500,7 @@ impl AuthState {
             mfa,
             network_bans: super::network_bans::NetworkBans::default(),
             human_check: None,
+            providers: None,
         }
     }
 
@@ -508,6 +512,24 @@ impl AuthState {
     ) -> Self {
         self.human_check = check;
         self
+    }
+
+    /// Adds sign-in providers. They need an issuer address, so a server without one has none.
+    #[must_use]
+    pub(crate) fn with_providers(mut self, providers: Option<super::providers::Providers>) -> Self {
+        self.providers = providers;
+        self
+    }
+
+    /// Counts attempts for real, which most tests leave out.
+    #[cfg(test)]
+    pub(super) fn with_rate_limiter(mut self, limiter: RateLimiter) -> Self {
+        self.rate_limiter = Arc::new(limiter);
+        self
+    }
+
+    pub(crate) fn providers(&self) -> Option<&super::providers::Providers> {
+        self.providers.as_ref()
     }
 
     pub(crate) fn human_check(&self) -> Option<&super::human_check::HumanCheck> {

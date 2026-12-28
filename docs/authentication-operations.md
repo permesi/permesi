@@ -63,8 +63,8 @@ they run into it.
 
 ### Networks that keep going over the limit
 
-A script left running would get a fresh budget in every window. For sign-up, password and passkey
-sign-in, and requests for a verification or reset mail, a network that goes over its limit again
+A script left running would get a fresh budget in every window. For sign-up, sign-in with a
+password, passkey or provider, and requests for a verification or reset mail, a network that goes over its limit again
 is therefore blocked for longer each time:
 
 | Time over the limit | Blocked, with the default window |

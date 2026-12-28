@@ -443,7 +443,8 @@ bao secrets enable database
 ```
 
 ### B. Configure Transit Keys
-Permesi uses ChaCha20-Poly1305 to protect TOTP data-encryption keys and RSA-2048 to sign
+Permesi uses ChaCha20-Poly1305 to protect TOTP data-encryption keys and the client secrets of
+sign-in providers, and RSA-2048 to sign
 OAuth and OIDC tokens, while Genesis uses Ed25519 for signing admission tokens. These
 match `openbao/contrib/opentofu/transit.tf`.
 
@@ -451,6 +452,10 @@ match `openbao/contrib/opentofu/transit.tf`.
 # Permesi TOTP protection key
 bao write transit/permesi/keys/totp type=chacha20-poly1305
 bao write transit/permesi/keys/totp/config auto_rotate_period=30d
+
+# Client secrets of sign-in providers, such as Google
+bao write transit/permesi/keys/identity-providers type=chacha20-poly1305
+bao write transit/permesi/keys/identity-providers/config auto_rotate_period=30d
 
 # Permesi OAuth/OIDC signing key; earlier versions stay published for verification
 bao write transit/permesi/keys/oidc-signing type=rsa-2048 exportable=false allow_plaintext_backup=false

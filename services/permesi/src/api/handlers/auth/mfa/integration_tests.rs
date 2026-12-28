@@ -1260,6 +1260,29 @@ async fn mfa_totp_completion_revokes_other_bootstraps_and_pending_enrollment() -
     Ok(())
 }
 
+/// After a sign-in that began with an outside provider a recovery code is not even looked at.
+async fn refuse_code_after_a_provider(
+    pool: &PgPool,
+    app: &Router,
+    request: Request<Body>,
+) -> Result<()> {
+    sqlx::query("UPDATE user_mfa_challenge_sessions SET local_auth=false")
+        .execute(pool)
+        .await?;
+    let refused = app.clone().oneshot(request).await?;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let spent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM user_mfa_recovery_codes WHERE used_at IS NOT NULL",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(spent, 0);
+    sqlx::query("UPDATE user_mfa_challenge_sessions SET local_auth=true")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Real recovery proof revokes full, challenge and previous bootstrap authority in one commit.
 #[tokio::test]
 async fn mfa_recovery_revokes_all_previous_sessions_and_consumes_its_code() -> Result<()> {
@@ -1292,9 +1315,6 @@ async fn mfa_recovery_revokes_all_previous_sessions_and_consumes_its_code() -> R
     let _bootstrap =
         crate::api::handlers::auth::storage::insert_mfa_bootstrap_session(&ctx.pool, user, 300)
             .await?;
-    sqlx::query("UPDATE user_mfa_challenge_sessions SET local_auth=false")
-        .execute(&ctx.pool)
-        .await?;
     let app = app_router(auth, ctx.pool.clone(), ctx.totp_service.clone());
     let code = batch.codes.first().context("recovery code")?;
     let request = || {
@@ -1306,6 +1326,7 @@ async fn mfa_recovery_revokes_all_previous_sessions_and_consumes_its_code() -> R
             .header("x-permesi-client-ip", "203.0.113.5")
             .body(Body::from(json!({"code":code}).to_string()))
     };
+    refuse_code_after_a_provider(&ctx.pool, &app, request()?).await?;
     // Checking a code costs as much memory as making a batch, so it waits for a free place.
     let places = (
         super::recovery::hashing_place().await?,
@@ -1337,7 +1358,7 @@ async fn mfa_recovery_revokes_all_previous_sessions_and_consumes_its_code() -> R
     let local: bool = sqlx::query_scalar("SELECT local_auth FROM user_mfa_bootstrap_sessions")
         .fetch_one(&ctx.pool)
         .await?;
-    assert!(!local, "a recovery code is no password or passkey");
+    assert!(local, "the password proof before the code is kept");
     crate::api::email::fixtures::assert_reset_retired(&ctx.pool, reset).await?;
     assert_eq!(
         super::storage::load_mfa_state(&ctx.pool, user)

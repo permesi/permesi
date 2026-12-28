@@ -17,7 +17,7 @@ pub(super) const EMAIL: &str = "owner@deletion-browser.test";
 /// Owns an actual password registration, stale full session, and an application of this operator.
 pub(super) struct Fixture {
     pub(super) db: TestDb,
-    state: AppState,
+    pub(super) state: AppState,
     pub(super) router: Router,
     pub(super) token: String,
     other_token: String,
@@ -90,12 +90,7 @@ impl Fixture {
             &input.footer,
             &signing.sign(&input.pre_auth).to_bytes(),
         );
-        let router = service_utils::api_error::with_error_envelope(
-            crate::api::router()
-                .split_for_parts()
-                .0
-                .with_state(state.clone()),
-        );
+        let router = router(&state);
         let application = sqlx::query_scalar(
             "INSERT INTO applications (name,access,issuer,created_by)
              VALUES ('Deletion browser','everyone','https://issuer.test',$1) RETURNING id",
@@ -232,6 +227,16 @@ impl Fixture {
 }
 
 /// Executes a production handler without recording cookies, transcripts or secrets in logs.
+/// The production routes on `state`.
+pub(super) fn router(state: &AppState) -> Router {
+    service_utils::api_error::with_error_envelope(
+        crate::api::router()
+            .split_for_parts()
+            .0
+            .with_state(state.clone()),
+    )
+}
+
 pub(super) async fn call(
     router: &Router,
     token: &str,

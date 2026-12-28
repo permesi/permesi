@@ -15,6 +15,7 @@ mod opaque_exchange;
 mod password_lifecycle;
 mod password_reset;
 mod producer_job_linkage;
+mod providers;
 mod registration;
 mod session_limit;
 mod webauthn_exchange;

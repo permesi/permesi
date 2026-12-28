@@ -165,6 +165,9 @@ Endpoints:
 - `POST /v1/auth/opaque/password-reset/finish`
 - `POST /v1/auth/passkey/login/start`
 - `POST /v1/auth/passkey/login/finish`
+- `GET /v1/auth/providers`
+- `POST /v1/auth/provider/{provider}/login`
+- `GET /v1/auth/provider/{provider}/callback`
 - `POST /v1/auth/verify-email`
 - `POST /v1/auth/resend-verification`
 - `GET /v1/me`
@@ -334,6 +337,14 @@ Off unless you set your own Cloudflare Turnstile site key and store its secret k
 - `--turnstile-site-key` / `PERMESI_TURNSTILE_SITE_KEY`
 - `--turnstile-automatic-after` / `PERMESI_TURNSTILE_AUTOMATIC_AFTER` (default `6`)
 - `--turnstile-timeout-seconds` / `PERMESI_TURNSTILE_TIMEOUT_SECONDS` (default `5`)
+
+### Sign-in provider flags
+
+Operators enter the provider itself, such as Google, in the console; see
+[sign-in providers](../../docs/sign-in-providers.md).
+
+- `--provider-timeout-seconds` / `PERMESI_PROVIDER_TIMEOUT_SECONDS` (default `5`)
+- `--provider-login-ttl-seconds` / `PERMESI_PROVIDER_LOGIN_TTL_SECONDS` (default `600`)
 
 ### MFA config flags
 

@@ -180,6 +180,14 @@ async fn second_factor_and_renewal_never_create_a_local_proof() -> Result<()> {
                     .map_err(|status| anyhow!("issue: {status}"))?;
                 issued(&cookies)
             };
+            if first == FirstFactor::External && matches!(policy, Policy::Enrollment) {
+                let refused = complete(&limited, policy).await;
+                assert!(
+                    refused.is_err(),
+                    "a provider must not decide the second factor"
+                );
+                continue;
+            }
             let full = complete(&limited, policy).await?;
             let (proved, signed_in_now) = times(pool, &full).await?;
             assert_eq!(proved.is_some(), first == FirstFactor::Local);

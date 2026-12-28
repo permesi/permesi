@@ -38,7 +38,7 @@ Permesi is an identity and access management (IAM) and OpenID Connect (OIDC) pro
 - **PostgreSQL 19:** Dedicated `genesis` and `permesi` databases owned by non-superuser OpenBao root roles (`openbao_genesis`, `openbao_permesi`). Running replicas connect with short-lived dynamic logins that inherit least-privilege `genesis_runtime` or `permesi_runtime` groups ([database hardening](database-hardening.md)).
 - **OpenBao 2.7:** Mandatory dependency providing:
   - Dynamic PostgreSQL credentials with lease renewal and fail-closed shutdown before expiry.
-  - Transit cryptographic engines: Ed25519 (`genesis-signing`), ChaCha20-Poly1305 (`totp`), and RSA-2048 (`oidc-signing`).
+  - Transit cryptographic engines: Ed25519 (`genesis-signing`), ChaCha20-Poly1305 (`totp`, `identity-providers`), and RSA-2048 (`oidc-signing`).
   - KV v2 secrets (`secret/permesi/config`): `opaque_server_seed` and `mfa_recovery_pepper`.
   - Internal PKI for service-to-service TLS bundles and agent cert-auth bootstrap.
   - Three connectivity modes: **Agent Unix socket** (recommended), **AppRole TCP**, and opt-in **native Kubernetes auth** ([OpenBao guide](../openbao/README.md)).
@@ -83,7 +83,8 @@ Key invariants:
 - **Client-side OPAQUE:** User passwords never leave the browser. PostgreSQL stores permanent registration records (`opaque_registration_record`) and transient, single-attempt, XChaCha20-Poly1305 AEAD-sealed ceremony rows (`opaque_exchanges`).
 - **Discoverable Passkeys & Hardware Keys:** All four WebAuthn ceremonies persist sealed `webauthn-rs` state in `webauthn_exchanges` with SHA-256 reference hashes and database-clock expiry.
 - **Atomic consumption & identity locking:** Finish handlers delete and return the pending exchange row before interpreting the proof, then lock the user and credential rows in PostgreSQL before checking `users.status`, `authentication_not_before`, and MFA state.
-- **Consistent MFA enforcement:** If TOTP or security keys are enabled on an account, both password and passkey logins issue a scoped MFA challenge session backed by a shared PostgreSQL failure counter before issuing a replacement full session cookie.
+- **Outside providers:** A connected [Google account](sign-in-providers.md) can replace the password at sign-in, never the second factor. Its round trip is a hashed single-use row in `provider_exchanges` bound to a browser cookie, and the session does not count as a recent password proof.
+- **Consistent MFA enforcement:** If TOTP or security keys are enabled on an account, password, passkey and provider logins issue a scoped MFA challenge session backed by a shared PostgreSQL failure counter before issuing a replacement full session cookie.
 
 ## Cryptography Summary
 
@@ -99,6 +100,7 @@ continue to use their configured trust roots and certificate verification rules.
 | User passwords | OPAQUE (Ristretto255 / TripleDH / SHA-512 / Argon2 via `opaque-ke`) | Server setup derived from 32-byte `opaque_server_seed` in OpenBao KV v2. |
 | Transient auth ceremonies | XChaCha20-Poly1305 (random 192-bit nonce) | Separate HMAC-derived key domains from `opaque_server_seed` for OPAQUE and WebAuthn; 2^48 encryption ceiling per key. |
 | TOTP secrets | Envelope encryption (ChaCha20-Poly1305) | Data keys protected by OpenBao Transit (`transit/permesi/keys/totp`); plaintext seeds never stored in PostgreSQL. |
+| Client secrets of sign-in providers | OpenBao Transit encryption (ChaCha20-Poly1305) | Encrypted directly with `transit/permesi/keys/identity-providers` and bound to the provider and client ID; PostgreSQL holds the ciphertext, and no API returns the secret. |
 | MFA recovery codes | Keyed hash | Peppered with `mfa_recovery_pepper` from OpenBao KV v2. |
 | OAuth confidential client secrets | Salted Argon2id PHC (`19456` KiB, 2 iterations, parallelism 1 default) | Canonical `pcs.<uuid>.<base64url>` issued once; verified with bounded worker permits. |
 | OAuth access & OIDC ID tokens | RS256 (`RSA-2048`, SHA-256 / PKCS#1 v1.5) | Signed in OpenBao Transit (`transit/permesi/keys/oidc-signing`); public versions published at `/.well-known/jwks.json` (alias `/jwks.json`) with RFC 7638 `kid`. |

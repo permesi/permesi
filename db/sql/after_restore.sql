@@ -4,6 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 DELETE FROM user_sessions;
+DELETE FROM provider_exchanges;
 UPDATE oauth_refresh_families SET revoked_at = clock_timestamp(), revocation_reason = 'recovery'
     WHERE revoked_at IS NULL;
 COMMIT;

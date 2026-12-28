@@ -16,6 +16,7 @@ pub struct Args {
 
     pub registration: crate::api::handlers::auth::registration::Policy,
     pub(crate) human_check: Option<crate::api::handlers::auth::human_check::Settings>,
+    pub(crate) providers: crate::api::handlers::auth::providers::Settings,
     pub email_delivery: api::email::DeliveryConfig,
     pub(crate) email_metrics_addr: Option<api::email_metrics::EmailMetricsAddr>,
     pub auth_operations: crate::api::handlers::auth::operations::OperationsConfig,
@@ -223,6 +224,7 @@ fn build_app_config(args: &Args, openbao_addr: String) -> api::AppConfig {
 
     auth_config.password_reset = args.password_reset;
     auth_config.human_check.clone_from(&args.human_check);
+    auth_config.providers = args.providers;
     tracing::info!(
         configured = args.human_check.is_some(),
         "human check on signup, resend and password reset"
@@ -596,6 +598,7 @@ mod tests {
             ),
             registration: crate::api::handlers::auth::registration::Policy::default(),
             human_check: None,
+            providers: crate::api::handlers::auth::providers::Settings::defaults(),
             email_delivery: api::email::fixtures::delivery(1)?,
             email_metrics_addr: None,
             port: 8080,

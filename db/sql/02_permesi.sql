@@ -1226,7 +1226,7 @@ CREATE TABLE IF NOT EXISTS auth_rate_limits (
     subject_hash BYTEA NOT NULL CHECK (octet_length(subject_hash) = 32),
     action TEXT NOT NULL CHECK (action IN (
         'password_reset_request','password_reset_start','password_reset_finish',
-        'signup', 'login','reauthenticate','passkey_login','webauthn_enrollment','mfa_verification', 'verify_email', 'resend_verification', 'mfa_recovery', 'authorize', 'token_exchange','token_revocation','userinfo','jwks_refresh', 'client_credentials_management','client_credentials_revocation','avatar_upload'
+        'signup', 'login','reauthenticate','passkey_login','provider_login','webauthn_enrollment','mfa_verification', 'verify_email', 'resend_verification', 'mfa_recovery', 'authorize', 'token_exchange','token_revocation','userinfo','jwks_refresh', 'client_credentials_management','client_credentials_revocation','avatar_upload'
     )),
     attempts BIGINT NOT NULL CHECK (attempts > 0),
     expires_at TIMESTAMPTZ NOT NULL,
@@ -1245,7 +1245,7 @@ ALTER TABLE auth_rate_limits
 ALTER TABLE auth_rate_limits DROP CONSTRAINT IF EXISTS auth_rate_limits_action_check;
 ALTER TABLE auth_rate_limits ADD CONSTRAINT auth_rate_limits_action_check CHECK (action IN (
     'password_reset_request','password_reset_start','password_reset_finish',
-    'signup', 'login','reauthenticate','passkey_login','webauthn_enrollment','mfa_verification', 'verify_email', 'resend_verification', 'mfa_recovery', 'authorize', 'token_exchange','token_revocation','userinfo','jwks_refresh', 'client_credentials_management','client_credentials_revocation','avatar_upload'
+    'signup', 'login','reauthenticate','passkey_login','provider_login','webauthn_enrollment','mfa_verification', 'verify_email', 'resend_verification', 'mfa_recovery', 'authorize', 'token_exchange','token_revocation','userinfo','jwks_refresh', 'client_credentials_management','client_credentials_revocation','avatar_upload'
 ));
 
 -- Networks that went over a limit, readable so that an operator can help the people behind them.
@@ -1253,7 +1253,7 @@ ALTER TABLE auth_rate_limits ADD CONSTRAINT auth_rate_limits_action_check CHECK 
 -- its last block, and the oldest ones beyond 100,000.
 CREATE TABLE IF NOT EXISTS network_blocks (
     network INET NOT NULL CHECK (network = network(network)),
-    action TEXT NOT NULL CHECK (action IN ('signup','login','passkey_login','resend_verification','password_reset_request')),
+    action TEXT NOT NULL CHECK (action IN ('signup','login','passkey_login','provider_login','resend_verification','password_reset_request')),
     country TEXT CHECK (country ~ '^[A-Z0-9]{2}$'),
     asn BIGINT CHECK (asn BETWEEN 1 AND 4294967295),
     times SMALLINT NOT NULL CHECK (times > 0),
@@ -1261,6 +1261,9 @@ CREATE TABLE IF NOT EXISTS network_blocks (
     blocked_until TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (network, action)
 );
+ALTER TABLE network_blocks DROP CONSTRAINT IF EXISTS network_blocks_action_check;
+ALTER TABLE network_blocks ADD CONSTRAINT network_blocks_action_check
+    CHECK (action IN ('signup','login','passkey_login','provider_login','resend_verification','password_reset_request'));
 CREATE INDEX IF NOT EXISTS network_blocks_blocked_at_idx ON network_blocks (blocked_at);
 
 -- What people behind a blocked network asked for. One per network until cleanup removes it after
@@ -1349,6 +1352,7 @@ DECLARE abandoned UUID;
 BEGIN
     DELETE FROM webauthn_exchanges WHERE expires_at <= NOW();
     DELETE FROM opaque_exchanges WHERE expires_at <= NOW();
+    DELETE FROM provider_exchanges WHERE expires_at <= NOW();
     DELETE FROM user_sessions WHERE expires_at < NOW() - INTERVAL '7 days';
     DELETE FROM user_mfa_bootstrap_sessions WHERE expires_at < NOW();
     DELETE FROM user_mfa_challenge_sessions WHERE expires_at < NOW();
@@ -1395,6 +1399,7 @@ BEGIN
     DELETE FROM role_audit_log r WHERE created_at < NOW() - INTERVAL '1 year'
         AND NOT EXISTS (SELECT FROM users WHERE id=r.target_id);
     DELETE FROM application_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
+    DELETE FROM identity_provider_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
     -- Anyone can start a signup for any address, so accounts nobody confirmed must not stay
     -- for ever. They never had a session; the address can sign up again afterwards.
     FOR abandoned IN
@@ -1596,6 +1601,67 @@ CREATE TABLE IF NOT EXISTS passkey_audit_log (
 );
 
 CREATE INDEX IF NOT EXISTS idx_passkey_audit_user_time ON passkey_audit_log (user_id, created_at);
+
+-- -----------------------------------------------------------------------------
+-- Sign-in providers
+-- -----------------------------------------------------------------------------
+
+-- Operators enter the registration that the provider gave them. The secret is encrypted with a
+-- key that stays in OpenBao. Every change makes a new revision, which ends pending round trips.
+CREATE TABLE IF NOT EXISTS identity_providers (
+    provider TEXT PRIMARY KEY CHECK (provider IN ('google')),
+    client_id TEXT NOT NULL CHECK (length(client_id) BETWEEN 1 AND 255),
+    client_secret TEXT NOT NULL CHECK (client_secret LIKE 'vault:v%' AND length(client_secret) <= 2048),
+    enabled BOOLEAN NOT NULL,
+    revision UUID NOT NULL DEFAULT uuidv4(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE TABLE IF NOT EXISTS identity_provider_audit_log (
+    id UUID PRIMARY KEY DEFAULT uuidv4(),
+    provider TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    enabled BOOLEAN NOT NULL,
+    secret_replaced BOOLEAN NOT NULL,
+    actor_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+-- The account of a person at a provider. Only the provider's permanent identifier counts, never
+-- an email address: an address can belong to somebody else later.
+CREATE TABLE IF NOT EXISTS user_identities (
+    id UUID PRIMARY KEY DEFAULT uuidv4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL REFERENCES identity_providers(provider) ON DELETE RESTRICT,
+    subject TEXT NOT NULL CHECK (length(subject) BETWEEN 1 AND 255),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    last_used_at TIMESTAMPTZ,
+    UNIQUE (provider, subject),
+    UNIQUE (user_id, provider)
+);
+
+-- One pending round trip to a provider, consumed when the browser returns. It holds only hashes:
+-- the browser's cookie is the source of the PKCE verifier and of the nonce. A pending connection
+-- ends with the session that started it.
+CREATE TABLE IF NOT EXISTS provider_exchanges (
+    state_hash BYTEA PRIMARY KEY CHECK (octet_length(state_hash) = 32),
+    browser_hash BYTEA NOT NULL CHECK (octet_length(browser_hash) = 32),
+    provider TEXT NOT NULL REFERENCES identity_providers(provider) ON DELETE CASCADE,
+    revision UUID NOT NULL,
+    purpose TEXT NOT NULL CHECK (purpose IN ('login', 'connect')),
+    user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+    session_hash BYTEA REFERENCES user_sessions(session_hash) ON DELETE CASCADE,
+    subject_tag BYTEA NOT NULL CHECK (octet_length(subject_tag) = 32),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    expires_at TIMESTAMPTZ NOT NULL
+        CHECK (expires_at > created_at AND expires_at <= created_at + INTERVAL '1 hour'),
+    CHECK ((purpose = 'connect') = (user_id IS NOT NULL)),
+    CHECK ((purpose = 'connect') = (session_hash IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS provider_exchanges_expires_idx ON provider_exchanges (expires_at);
+CREATE INDEX IF NOT EXISTS provider_exchanges_subject_idx ON provider_exchanges (subject_tag);
+CREATE INDEX IF NOT EXISTS provider_exchanges_user_idx ON provider_exchanges (user_id);
+CREATE INDEX IF NOT EXISTS provider_exchanges_session_idx ON provider_exchanges (session_hash);
 
 -- Optional public identity profiles and universal avatar storage metadata.
 -- Privacy is the default: profile_public and avatar_public are independent opt-ins
@@ -1934,13 +2000,14 @@ CREATE INDEX IF NOT EXISTS username_withdrawal_events_target_idx
 CREATE TABLE IF NOT EXISTS sign_in_activity (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
     kind TEXT NOT NULL CHECK (kind IN
-        ('login','app_sign_in','password_reset','session_ended','app_access_revoked')),
+        ('login','app_sign_in','password_reset','session_ended','app_access_revoked',
+         'provider_connected','provider_disconnected')),
     -- incomplete: a password attempt that was started and never proven. A browser learns by
     -- itself that a password is wrong, so the server usually sees nothing more than this.
     outcome TEXT NOT NULL CHECK (outcome IN
         ('success','failed','incomplete','second_factor_required')),
     method TEXT NOT NULL CHECK (method IN
-        ('password','passkey','totp','security_key','recovery_code',
+        ('password','passkey','totp','security_key','recovery_code','google',
          -- An app sign-in either reused an earlier session or followed a login made for it.
          'existing_session','new_session','email_link',
          -- Who or what ended a session or an application's access.
@@ -1962,6 +2029,16 @@ CREATE TABLE IF NOT EXISTS sign_in_activity (
     CHECK (user_id IS NOT NULL OR outcome IN ('failed','incomplete'))
 );
 ALTER TABLE sign_in_activity ADD COLUMN IF NOT EXISTS country CHAR(2);
+ALTER TABLE sign_in_activity DROP CONSTRAINT IF EXISTS sign_in_activity_kind_check,
+    DROP CONSTRAINT IF EXISTS sign_in_activity_method_check;
+ALTER TABLE sign_in_activity
+    ADD CONSTRAINT sign_in_activity_kind_check CHECK (kind IN
+        ('login','app_sign_in','password_reset','session_ended','app_access_revoked',
+         'provider_connected','provider_disconnected')),
+    ADD CONSTRAINT sign_in_activity_method_check CHECK (method IN
+        ('password','passkey','totp','security_key','recovery_code','google',
+         'existing_session','new_session','email_link',
+         'user','operator','application','password_change','system'));
 CREATE UNIQUE INDEX IF NOT EXISTS sign_in_activity_bucket_idx
     ON sign_in_activity (bucket_start,kind,outcome,method,user_id,bucket_key)
     NULLS NOT DISTINCT WHERE bucket_start IS NOT NULL;
@@ -2104,13 +2181,17 @@ BEGIN
             security_key_audit_log,passkey_audit_log,user_image_switch_events,human_check_events,
             avatar_moderation_events,username_withdrawal_events,sign_in_activity,
             network_blocks,network_limit_requests,network_limits,network_bans,network_limit_events,
-            user_public_keys,public_key_audit_log TO permesi_runtime;
+            user_public_keys,public_key_audit_log,
+            identity_providers,identity_provider_audit_log,user_identities,provider_exchanges TO permesi_runtime;
         GRANT DELETE ON TABLE users,user_sessions,platform_operator_enable_requests,
             oauth_client_redirect_uris,oauth_client_scopes,
             oauth_scopes,auth_rate_limits,opaque_exchanges,webauthn_exchanges,
             user_mfa_bootstrap_sessions,user_mfa_challenge_sessions,totp_credentials,security_keys,passkeys,
             username_reservations,user_avatars,avatar_storage_deletions,network_limits,network_bans,
-            user_public_keys,application_users TO permesi_runtime;
+            user_public_keys,application_users,user_identities,provider_exchanges TO permesi_runtime;
+        GRANT UPDATE (client_id,client_secret,enabled,revision,updated_at) ON TABLE identity_providers TO permesi_runtime;
+        -- Whose account it is at the provider never changes; somebody connects it again instead.
+        GRANT UPDATE (last_used_at) ON TABLE user_identities TO permesi_runtime;
         -- Identifiers, issuer, audience and type of a registration never change.
         GRANT UPDATE (name,access,disabled_at,deleted_at) ON TABLE applications TO permesi_runtime;
         GRANT UPDATE (status,assigned_by) ON TABLE application_users TO permesi_runtime;

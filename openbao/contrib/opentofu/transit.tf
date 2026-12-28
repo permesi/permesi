@@ -1,10 +1,10 @@
 # ----------------------------------------------------------------------------
-# Transit - Permesi (TOTP protection and OIDC signing-key foundation)
+# Transit - Permesi (TOTP and provider secret protection, and OIDC signing-key foundation)
 # ----------------------------------------------------------------------------
 resource "vault_mount" "transit_permesi" {
   path        = "transit/permesi"
   type        = "transit"
-  description = "Permesi TOTP protection and OIDC signing keys"
+  description = "Permesi encryption and OIDC signing keys"
 }
 
 removed {
@@ -21,6 +21,15 @@ removed {
 resource "vault_transit_secret_backend_key" "permesi_totp" {
   backend            = vault_mount.transit_permesi.path # "transit/permesi"
   name               = "totp"
+  type               = "chacha20-poly1305"
+  auto_rotate_period = 2592000 # 30 days
+}
+
+# Client secrets of sign-in providers, encrypted directly by OpenBao. Rotation keeps every
+# version, so a secret stored long ago stays readable.
+resource "vault_transit_secret_backend_key" "permesi_identity_providers" {
+  backend            = vault_mount.transit_permesi.path
+  name               = "identity-providers"
   type               = "chacha20-poly1305"
   auto_rotate_period = 2592000 # 30 days
 }

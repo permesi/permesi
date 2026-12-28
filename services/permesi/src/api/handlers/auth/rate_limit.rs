@@ -38,6 +38,7 @@ use tracing::error;
 pub enum RateLimitAction {
     Reauthenticate,
     PasskeyLogin,
+    ProviderLogin,
     WebauthnEnrollment,
     MfaVerification,
     Signup,
@@ -70,6 +71,7 @@ impl RateLimitAction {
             Self::Signup
                 | Self::Login
                 | Self::PasskeyLogin
+                | Self::ProviderLogin
                 | Self::ResendVerification
                 | Self::PasswordResetRequest
         )
@@ -79,6 +81,7 @@ impl RateLimitAction {
         match self {
             Self::Reauthenticate => "reauthenticate",
             Self::PasskeyLogin => "passkey_login",
+            Self::ProviderLogin => "provider_login",
             Self::WebauthnEnrollment => "webauthn_enrollment",
             Self::MfaVerification => "mfa_verification",
             Self::Signup => "signup",

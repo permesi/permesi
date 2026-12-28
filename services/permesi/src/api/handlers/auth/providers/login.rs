@@ -1,0 +1,419 @@
+//! The public part: which providers there are, starting to sign in, and the way back.
+//!
+//! The provider sends the browser to one return address for signing in and for connecting; the
+//! consumed round trip decides which of the two it is. The browser always ends on a page of the
+//! console, never on an address from the request.
+
+use super::{
+    super::{
+        AuthState, Client, RateLimitAction,
+        activity::{self, Attempt, Unsuccessful},
+        mfa::{self, MfaState},
+        operations, passkeys,
+        storage::FirstFactor,
+        zero_token::{require_zero_token, zero_token_error_response},
+    },
+    Failure, Provider, ProviderRedirect, Providers, back_to, connect,
+    exchange::{self, Pending, Purpose, Registration, StartError, Starter},
+    google::{self, RedeemError, Redemption},
+    settings::{self, Stored},
+    started, unavailable,
+};
+use crate::api::handlers::AdmissionVerifier;
+use axum::{
+    Json,
+    extract::{Path, RawQuery, State},
+    http::{
+        HeaderMap, StatusCode,
+        header::{CACHE_CONTROL, SET_COOKIE},
+    },
+    response::{IntoResponse, Response},
+};
+use serde::Serialize;
+use sqlx::{PgPool, Postgres, Transaction};
+use std::{collections::HashMap, sync::Arc};
+use tracing::{error, warn};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+/// Providers that people can use here.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct ProviderList {
+    providers: Vec<Provider>,
+}
+
+/// Lists the providers operators enabled. The answer is the same for everybody.
+#[utoipa::path(get, path = "/v1/auth/providers",
+    responses((status = 200, description = "Enabled providers.", body = ProviderList),
+        (status = 503, description = "Database unavailable.")),
+    tag = "auth")]
+pub(crate) async fn list_providers(
+    State(pool): State<PgPool>,
+    State(auth): State<Arc<AuthState>>,
+) -> Response {
+    let mut list = Vec::new();
+    if auth.providers().is_some() {
+        for provider in Provider::ALL {
+            match Stored::enabled(&pool, provider).await {
+                Ok(Some(_)) => list.push(provider),
+                Ok(None) => {}
+                Err(error) => {
+                    error!("Failed to list the sign-in providers: {error}");
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+            }
+        }
+    }
+    (
+        [(CACHE_CONTROL, "no-store")],
+        Json(ProviderList { providers: list }),
+    )
+        .into_response()
+}
+
+/// Starts to sign in. The page then opens the returned address.
+#[utoipa::path(post, path = "/v1/auth/provider/{provider}/login",
+    params(("provider" = Provider, Path, description = "The provider."),
+        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")),
+    responses((status = 200, description = "Address of the provider's sign-in page.", body = ProviderRedirect),
+        (status = 400, description = "Invalid admission token."),
+        (status = 404, description = "This provider is not enabled."),
+        (status = 429, description = "Rate limited."),
+        (status = 503, description = "Database unavailable.")),
+    tag = "auth")]
+pub(crate) async fn start_login(
+    Path(provider): Path<Provider>,
+    headers: HeaderMap,
+    State(pool): State<PgPool>,
+    State(auth): State<Arc<AuthState>>,
+    State(admission): State<Arc<AdmissionVerifier>>,
+) -> Response {
+    let client = Client::of(&headers);
+    if let Some(refused) = auth
+        .rate_limiter()
+        .check_client(&client, RateLimitAction::ProviderLogin)
+        .await
+    {
+        return refused.into_response();
+    }
+    if let Err(err) = require_zero_token(&headers, &admission).await {
+        return zero_token_error_response(&err).into_response();
+    }
+    let Some(providers) = auth.providers() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let result = async {
+        let timeout = auth.config().opaque_exchange_timeout_ms();
+        let mut tx = operations::begin(&pool, timeout).await?;
+        let Some(stored) = Stored::enabled(&mut *tx, provider).await? else {
+            return Ok(None);
+        };
+        let round_trip = exchange::start(
+            &mut tx,
+            providers,
+            auth.config(),
+            provider,
+            &Registration {
+                client_id: &stored.client_id,
+                revision: stored.revision,
+            },
+            &Starter::Anyone(&client),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(Some(round_trip))
+    }
+    .await;
+    match result {
+        Ok(Some(round_trip)) => started(round_trip),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(error) => start_refused(&error),
+    }
+}
+
+/// Answers a round trip that could not start.
+pub(super) fn start_refused(error: &StartError) -> Response {
+    match error {
+        StartError::Capacity => operations::failure(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Authentication capacity exhausted".to_owned(),
+        ),
+        StartError::Unavailable(error) => {
+            error!("Failed to start a round trip to a sign-in provider: {error}");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+/// The parameters that count. Others, such as `scope`, are ignored.
+struct Answer {
+    state: String,
+    result: Result<String, Failure>,
+}
+
+impl Answer {
+    /// Refuses repeated parameters and any issuer but the provider's own (RFC 9207), which
+    /// Google always sends, also with an error.
+    fn parse(provider: Provider, query: &str) -> Result<Self, Failure> {
+        let mut values = HashMap::new();
+        for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
+            if values.insert(name, value).is_some() {
+                return Err(Failure::Failed);
+            }
+        }
+        let issuer = match provider {
+            Provider::Google => google::ISSUER,
+        };
+        let state = values.remove("state").ok_or(Failure::Failed)?;
+        let result = if values.get("iss").is_none_or(|sent| sent != issuer) {
+            Err(Failure::Failed)
+        } else {
+            match (values.remove("code"), values.remove("error")) {
+                (Some(code), None) if !code.is_empty() => Ok(code.into_owned()),
+                (None, Some(error)) if error == "access_denied" => Err(Failure::Cancelled),
+                _ => Err(Failure::Failed),
+            }
+        };
+        Ok(Self {
+            state: state.into_owned(),
+            result,
+        })
+    }
+}
+
+/// Where the provider returns to. It always answers with a redirect to the console, and the page
+/// there reads the result from `provider` or `provider_error`.
+#[utoipa::path(get, path = "/v1/auth/provider/{provider}/callback",
+    params(("provider" = Provider, Path, description = "The provider."),
+        ("state" = Option<String>, Query, description = "Set by this server when the round trip started."),
+        ("code" = Option<String>, Query, description = "One-time code of the provider."),
+        ("error" = Option<String>, Query, description = "Why the provider sent no code."),
+        ("iss" = Option<String>, Query, description = "Issuer of the response (RFC 9207).")),
+    responses((status = 303, description = "Back to the sign-in or security page. Signing in sets the session cookie."),
+        (status = 404, description = "This server has no sign-in providers.")),
+    tag = "auth")]
+pub(crate) async fn provider_callback(
+    Path(provider): Path<Provider>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    State(pool): State<PgPool>,
+    State(auth): State<Arc<AuthState>>,
+) -> Response {
+    let Some(providers) = auth.providers() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let client = Client::of(&headers);
+    // Before counting: any website can send its visitors here, but without the cookie of a round
+    // trip. Those visits must not use up the limit of the visitor's network.
+    let Some(browser) = exchange::Browser::presented(&headers, auth.config()) else {
+        return back_to(auth.config(), Purpose::Login, Err(Failure::Failed));
+    };
+    if auth
+        .rate_limiter()
+        .check_client(&client, RateLimitAction::ProviderLogin)
+        .await
+        .is_some()
+    {
+        return back_to(auth.config(), Purpose::Login, Err(Failure::Unavailable));
+    }
+    let visit = Visit {
+        pool: &pool,
+        auth: &auth,
+        providers,
+        provider,
+        headers: &headers,
+        client: &client,
+    };
+    let (answer, pending) = match visit
+        .accept(query.as_deref().unwrap_or_default(), &browser)
+        .await
+    {
+        Ok(accepted) => accepted,
+        Err(failure) => return back_to(auth.config(), Purpose::Login, Err(failure)),
+    };
+    let purpose = pending.purpose;
+    match visit.finish(answer, pending).await {
+        Ok(session) => {
+            let mut response = back_to(auth.config(), purpose, Ok(()));
+            // Appended one by one: extending would replace the cookie that is being dropped.
+            for cookie in session.get_all(SET_COOKIE) {
+                response.headers_mut().append(SET_COOKIE, cookie.clone());
+            }
+            response
+        }
+        Err(failure) => back_to(auth.config(), purpose, Err(failure)),
+    }
+}
+
+/// One return of a browser.
+pub(super) struct Visit<'a> {
+    pub(super) pool: &'a PgPool,
+    pub(super) auth: &'a AuthState,
+    pub(super) providers: &'a Providers,
+    pub(super) provider: Provider,
+    pub(super) headers: &'a HeaderMap,
+    pub(super) client: &'a Client,
+}
+
+impl Visit<'_> {
+    /// Consumes the round trip. Until this succeeds nothing in the request is believed.
+    async fn accept(
+        &self,
+        query: &str,
+        browser: &exchange::Browser,
+    ) -> Result<(Answer, Pending), Failure> {
+        let answer = Answer::parse(self.provider, query)?;
+        let timeout = self.auth.config().opaque_exchange_timeout_ms();
+        let pending =
+            exchange::take(self.pool, timeout, self.provider, &answer.state, browser).await?;
+        Ok((answer, pending))
+    }
+
+    /// Returns the cookies of the new session, or none after connecting.
+    async fn finish(&self, answer: Answer, pending: Pending) -> Result<HeaderMap, Failure> {
+        let subject = self.redeem(&answer.result?, &pending).await?;
+        match pending.purpose {
+            Purpose::Login => self.sign_in(&subject, &pending).await,
+            Purpose::Connect => {
+                connect::store(self, &subject, &pending).await?;
+                Ok(HeaderMap::new())
+            }
+        }
+    }
+
+    /// Exchanges the code outside of any transaction.
+    async fn redeem(&self, code: &str, pending: &Pending) -> Result<String, Failure> {
+        let stored = Stored::enabled(self.pool, self.provider)
+            .await
+            .map_err(|error| unavailable("read the settings", &error))?
+            .filter(|stored| stored.revision == pending.revision)
+            .ok_or(Failure::Failed)?;
+        let secret = settings::unseal(&self.providers.globals, self.provider, &stored)
+            .await
+            .map_err(|error| unavailable("read the client secret", &error))?;
+        let browser = exchange::Browser::presented(self.headers, self.auth.config())
+            .ok_or(Failure::Failed)?;
+        let derived =
+            |value: anyhow::Result<String>| value.map_err(|error| unavailable("derive", &error));
+        let redemption = Redemption {
+            code,
+            client_id: &stored.client_id,
+            client_secret: &secret,
+            redirect_uri: &self.providers.redirect_uri(self.provider),
+            verifier: &derived(browser.verifier())?,
+            nonce: &derived(browser.nonce())?,
+        };
+        let redeemed = match self.provider {
+            Provider::Google => self.providers.google.redeem(&redemption).await,
+        };
+        redeemed.map_err(|error| match error {
+            RedeemError::Refused(reason) => {
+                warn!("Sign-in provider: refused, {reason}");
+                Failure::Failed
+            }
+            RedeemError::Unavailable(reason) => unavailable("exchange the code", &reason),
+        })
+    }
+
+    /// Issues a session, or the limited one that leads to the second factor.
+    async fn sign_in(&self, subject: &str, pending: &Pending) -> Result<HeaderMap, Failure> {
+        let mut attributed = None;
+        let locked = self.lock_account(subject, pending, &mut attributed).await;
+        let (user, tx) = match locked {
+            Ok(locked) => locked,
+            Err(failure) => {
+                if matches!(failure, Failure::NotConnected | Failure::PasswordNeeded) {
+                    self.record_refusal(attributed).await;
+                }
+                return Err(failure);
+            }
+        };
+        let attempt = Attempt::new(self.provider.method(), self.client);
+        let response =
+            passkeys::issue_session_for_user(self.auth, user, tx, attempt, FirstFactor::External)
+                .await;
+        if response.status() == StatusCode::NO_CONTENT {
+            Ok(response.into_parts().0.headers)
+        } else {
+            Err(Failure::Unavailable)
+        }
+    }
+
+    /// Locks the account first, then the connection and the settings, as every change of them
+    /// does. A round trip from before a suspension or containment of the account is refused.
+    async fn lock_account(
+        &self,
+        subject: &str,
+        pending: &Pending,
+        attributed: &mut Option<Uuid>,
+    ) -> Result<(Uuid, Transaction<'static, Postgres>), Failure> {
+        let storage = |error: &dyn std::fmt::Display| unavailable("sign in", error);
+        let timeout = self.auth.config().opaque_exchange_timeout_ms();
+        let mut tx = operations::begin(self.pool, timeout)
+            .await
+            .map_err(|error| storage(&error))?;
+        let owner: Option<Uuid> = sqlx::query_scalar(
+            "SELECT user_id FROM user_identities WHERE provider=$1 AND subject=$2",
+        )
+        .bind(self.provider.name())
+        .bind(subject)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| storage(&error))?;
+        let owner = owner.ok_or(Failure::NotConnected)?;
+        // The cutoff is `-infinity` for most accounts, which only PostgreSQL can compare.
+        let usable: Option<bool> = sqlx::query_scalar(
+            "SELECT status='active' AND authentication_not_before<$2
+             FROM users WHERE id=$1 FOR NO KEY UPDATE",
+        )
+        .bind(owner)
+        .bind(pending.created_at)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| storage(&error))?;
+        let still_connected = sqlx::query(
+            "UPDATE user_identities SET last_used_at=clock_timestamp()
+             WHERE provider=$1 AND subject=$2 AND user_id=$3",
+        )
+        .bind(self.provider.name())
+        .bind(subject)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| storage(&error))?
+        .rows_affected()
+            == 1;
+        if !still_connected {
+            return Err(Failure::NotConnected);
+        }
+        *attributed = Some(owner);
+        if usable != Some(true) {
+            return Err(Failure::NotConnected);
+        }
+        settings::hold(&mut tx, self.provider, pending.revision).await?;
+        // Whoever sets up the second factor decides who can sign in from then on. That must be
+        // somebody with the account's own password or passkey, so no session is issued or ended.
+        let mfa = mfa::resolve_login_mfa_state_on(&mut tx, owner, self.auth.mfa())
+            .await
+            .map_err(|error| storage(&error))?;
+        if mfa == MfaState::RequiredUnenrolled {
+            return Err(Failure::PasswordNeeded);
+        }
+        Ok((owner, tx))
+    }
+
+    /// Counts a refused sign-in after its transaction ended. A failure to count is only logged.
+    async fn record_refusal(&self, user: Option<Uuid>) {
+        let attempt = Attempt::new(self.provider.method(), self.client);
+        let recorded = async {
+            let timeout = self.auth.config().opaque_exchange_timeout_ms();
+            let mut tx = operations::begin(self.pool, timeout).await?;
+            activity::count_unsuccessful(&mut tx, user, attempt, Unsuccessful::Failed).await?;
+            tx.commit().await?;
+            anyhow::Ok(())
+        };
+        if recorded.await.is_err() {
+            error!("Could not record a refused sign-in with a provider");
+        }
+    }
+}

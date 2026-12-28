@@ -3,7 +3,7 @@
 //!
 //! Permesi separates two navigation contexts for the same authenticated person:
 //! - **Personal Account** (`/account*` and legacy `/console/dashboard`, `/console/me*`)
-//! - **Administration** (`/console/applications*`, `/console/admin*`, `/console/users*`)
+//! - **Administration** (`/console/applications*`, `/console/admin*`, `/console/users*`, `/console/providers`)
 //!
 //! All helpers here control presentation only; backend APIs remain authoritative
 //! for authentication and operator permissions.
@@ -26,6 +26,7 @@ impl NavigationContext {
             || normalized.starts_with("/console/admin/")
             || normalized == "/console/users"
             || normalized.starts_with("/console/users/")
+            || normalized == "/console/providers"
         {
             Self::Administration
         } else {
@@ -147,6 +148,9 @@ pub fn header_breadcrumbs(path: &str) -> Vec<String> {
         "/console/dashboard" => return vec!["Dashboard".to_owned()],
         "/console/applications" => return vec!["Admin".to_owned(), "Applications".to_owned()],
         "/console/users" => return vec!["Admin".to_owned(), "Users".to_owned()],
+        "/console/providers" => {
+            return vec!["Admin".to_owned(), "Sign-in providers".to_owned()];
+        }
         "/console/admin" => return vec!["Admin".to_owned()],
         "/console/admin/activity" => {
             return vec!["Admin".to_owned(), "Sign-in activity".to_owned()];

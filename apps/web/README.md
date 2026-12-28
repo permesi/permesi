@@ -58,6 +58,8 @@ separate account types:
 - **Administration** (platform operators only; everybody else gets the 404 page and no request is sent):
   - `/console/applications`: Applications, `/new` to create one, and per application the overview,
     `/people`, `/clients`, `/clients/:client_id` and `/scopes`.
+  - `/console/providers`: The registration at a [sign-in provider](../../docs/sign-in-providers.md) such as Google.
+    The client secret is only ever sent, never shown.
   - `/console/admin*`, `/console/users*`: Operator-only platform administration. `/console` leads operators
     to the applications and everybody else to `/account`.
 - **Public & Auth**:

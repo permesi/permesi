@@ -314,6 +314,7 @@ fn action_name(action: &str) -> String {
         "signup" => "Sign-up",
         "login" => "Password sign-in",
         "passkey_login" => "Passkey sign-in",
+        "provider_login" => "Sign-in with a provider",
         "resend_verification" => "Verification mail",
         "password_reset_request" => "Password reset",
         other => other,

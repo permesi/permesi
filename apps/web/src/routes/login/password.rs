@@ -4,7 +4,7 @@
 //! Flow Overview: Submit OPAQUE proof, fetch the cookie-backed session, then route
 //! according to the server-issued full or limited session kind.
 
-use super::{LoginResult, passkey::PasskeySignIn};
+use super::{LoginResult, passkey::PasskeySignIn, provider::ProviderSignIn};
 use crate::{
     app_lib::{AppError, config::AppConfig},
     components::{Alert, AlertKind, Button, ErrorNotice, Spinner},
@@ -108,6 +108,8 @@ pub(super) fn LoginForm(expired_authorization: bool) -> impl IntoView {
                                             .into_any()
                                     }
                                 }}
+
+                                <div class="mt-5 empty:hidden"><ProviderSignIn /></div>
 
                                 {move || {
                                     login_action

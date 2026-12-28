@@ -251,7 +251,8 @@ pub async fn passkey_login_finish(
         return *response;
     }
 
-    issue_session_for_user(&auth_state, user_id, &request_id, guard, &client).await
+    let attempt = Attempt::new(Method::Passkey, &client);
+    issue_session_for_user(&auth_state, user_id, guard, attempt, FirstFactor::Local).await
 }
 
 /// One pending login ceremony and the limits it is verified under.
@@ -482,9 +483,9 @@ async fn create_session_token(
     auth_state: &AuthState,
     user_id: Uuid,
     mfa_state: MfaState,
-    client: &Client,
+    attempt: Attempt<'_>,
+    first: FirstFactor,
 ) -> Result<(String, i64), HandlerError> {
-    let attempt = Attempt::new(Method::Passkey, client);
     if !matches!(mfa_state, MfaState::Disabled) {
         activity::second_factor_required(connection, user_id, attempt)
             .await
@@ -498,11 +499,11 @@ async fn create_session_token(
                 .await
                 .map_err(|_| Box::new(login_storage_error()))?
                 .rows_affected();
-            activity::sessions_ended(connection, user_id, activity::Cause::System, ended, client)
-                .await;
+            let cause = activity::Cause::System;
+            activity::sessions_ended(connection, user_id, cause, ended, attempt.client()).await;
             let ttl = auth_state.mfa().bootstrap_session_ttl_seconds();
             (
-                insert_mfa_bootstrap_session_on(connection, user_id, ttl, FirstFactor::Local).await,
+                insert_mfa_bootstrap_session_on(connection, user_id, ttl, first).await,
                 ttl,
             )
         }
@@ -514,7 +515,7 @@ async fn create_session_token(
                     user_id,
                     ttl,
                     auth_state.config().mfa_challenge_max_attempts(),
-                    FirstFactor::Local,
+                    first,
                 )
                 .await,
                 ttl,
@@ -523,14 +524,8 @@ async fn create_session_token(
         MfaState::Disabled => {
             let ttl = auth_state.config().session_ttl_seconds();
             (
-                insert_login_session_on(
-                    connection,
-                    user_id,
-                    auth_state.config(),
-                    attempt,
-                    FirstFactor::Local,
-                )
-                .await,
+                insert_login_session_on(connection, user_id, auth_state.config(), attempt, first)
+                    .await,
                 ttl,
             )
         }
@@ -539,12 +534,14 @@ async fn create_session_token(
 }
 
 /// Commits credential usage and authority together while current user/credential locks remain held.
-async fn issue_session_for_user(
+/// The caller proved the first factor `first` for exactly this user; a second factor is still
+/// asked for. Answers 204 with the cookies, or an error without any.
+pub(super) async fn issue_session_for_user(
     auth_state: &AuthState,
     user_id: Uuid,
-    request_id: &str,
     mut guard: Transaction<'_, Postgres>,
-    client: &Client,
+    attempt: Attempt<'_>,
+    first: FirstFactor,
 ) -> axum::response::Response {
     let mfa_state =
         match mfa::resolve_login_mfa_state_on(&mut guard, user_id, auth_state.mfa()).await {
@@ -552,21 +549,23 @@ async fn issue_session_for_user(
             Err(err) => {
                 error!(
                     user_id = %user_id,
-                    request_id = %request_id,
                     "failed to resolve MFA state: {err}"
                 );
                 return login_storage_error();
             }
         };
 
-    let (token, ttl_seconds) =
-        match create_session_token(&mut guard, auth_state, user_id, mfa_state, client).await {
-            Ok(result) => result,
-            Err(response) => return *response,
-        };
+    let (token, ttl_seconds) = match create_session_token(
+        &mut guard, auth_state, user_id, mfa_state, attempt, first,
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(response) => return *response,
+    };
 
     let known = if matches!(mfa_state, MfaState::Disabled) {
-        match remember(&mut guard, auth_state, client, user_id).await {
+        match remember(&mut guard, auth_state, attempt.client(), user_id).await {
             Ok(cookie) => Some(cookie),
             Err(_) => return login_storage_error(),
         }
@@ -589,7 +588,6 @@ async fn issue_session_for_user(
         Err(err) => {
             error!(
                 user_id = %user_id,
-                request_id = %request_id,
                 "failed to set session cookie: {err}"
             );
             (

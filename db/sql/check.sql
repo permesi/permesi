@@ -153,6 +153,10 @@ BEGIN
     IF to_regclass('public.opaque_exchanges') IS NULL THEN
         RAISE EXCEPTION 'Missing permesi table: opaque_exchanges';
     END IF;
+    IF to_regclass('public.identity_providers') IS NULL OR to_regclass('public.user_identities') IS NULL
+        OR to_regclass('public.provider_exchanges') IS NULL THEN
+        RAISE EXCEPTION 'Missing permesi tables for sign-in providers';
+    END IF;
     IF to_regclass('public.auth_rate_limits') IS NULL THEN
         RAISE EXCEPTION 'Missing permesi table: auth_rate_limits';
     END IF;

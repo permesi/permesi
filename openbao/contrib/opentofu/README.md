@@ -7,7 +7,7 @@ This OpenTofu module provides a production-ready configuration for OpenBao to su
 - **AppRole**: Configures direct login roles, runtime PKI Agent roles, and dedicated
   wrapped-SecretID issuers for both services. On by default; see [Running without AppRole](#running-without-approle). See the [Agent AppRole guide](../../README.md#agent-approle-with-single-use-secretids).
 - **Kubernetes auth (optional)**: Adds an Agent role per service to an existing Kubernetes auth mount. Off by default; see [Kubernetes auth roles for the Agent](#kubernetes-auth-roles-for-the-agent).
-- **Transit**: Sets up the TOTP protection key (`totp`) and admission token signing key (`genesis-signing`).
+- **Transit**: Sets up the TOTP protection key (`totp`), the key for client secrets of sign-in providers (`identity-providers`) and admission token signing key (`genesis-signing`).
 - **KV Store**: Generates and stores the persistent OPAQUE seed and MFA recovery pepper under `secret/permesi/config`.
 - **Database Engine**: Configures dynamic Postgres credentials for both services, including lease renewals that extend the Postgres role expiration and the statements OpenBao uses to rotate its root database credentials. OpenBao does not rotate them on a schedule (that is a Vault Enterprise feature): run `bao write -f database/rotate-root/permesi` and `.../genesis` once after the first apply, so only OpenBao knows the passwords, and again on your own schedule. The root passwords are write-only attributes from ephemeral variables, so they never reach the state or a saved plan.
 - **Policies**: Implements least-privilege policies for services and operators.
@@ -184,6 +184,7 @@ You can verify the configuration via the OpenBao CLI:
 ```bash
 # Check Transit keys
 bao read transit/permesi/keys/totp
+bao read transit/permesi/keys/identity-providers
 bao read transit/genesis/keys/genesis-signing
 
 # Check OPAQUE seed

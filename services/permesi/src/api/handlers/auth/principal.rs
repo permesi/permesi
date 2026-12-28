@@ -66,6 +66,8 @@ pub enum Permission {
     ManageStatus,
     /// Creating and changing applications, restricted to enabled platform operators.
     ManageApplications,
+    /// Entering sign-in providers, restricted to enabled platform operators.
+    ManageProviders,
     /// Reading everyone's sign-in activity, restricted to enabled platform operators.
     InspectActivity,
     /// Ability to assign roles to users.
@@ -76,7 +78,7 @@ impl Principal {
     /// Returns `true` if the principal holds the requested permission.
     ///
     /// Authorization is deny-by-default. Only server-issued scopes are trusted.
-    /// Account-status management, applications and activity require platform operator authority;
+    /// Account-status management, applications, sign-in providers and activity require platform operator authority;
     /// global user roles do not suffice.
     #[must_use]
     pub fn allows(&self, permission: Permission) -> bool {
@@ -94,6 +96,7 @@ fn scopes_allow(scopes: &[String], permission: Permission) -> bool {
             }
             Permission::ManageStatus
             | Permission::ManageApplications
+            | Permission::ManageProviders
             | Permission::InspectActivity => false,
             Permission::Write => has(SCOPE_USERS_WRITE),
             Permission::Delete => has(SCOPE_USERS_DELETE),

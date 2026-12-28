@@ -47,6 +47,7 @@ pub(crate) mod opaque;
 pub(crate) mod operations;
 pub(crate) mod passkeys;
 pub(crate) mod principal;
+pub(crate) mod providers;
 mod rate_limit;
 pub(crate) mod registration;
 pub(crate) mod session;

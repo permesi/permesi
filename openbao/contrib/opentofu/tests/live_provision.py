@@ -706,9 +706,22 @@ def main():
         st2, _ = bao.call("POST", "transit/permesi/decrypt/totp", token=tokens["permesi"],
                           body={"ciphertext": dk.get("data", {}).get("ciphertext", "")})
         check("permesi TOTP data key round-trips", st == 200 and st2 == 200)
+        bound = {"associated_data": msg}
+        st, sealed = bao.call("POST", "transit/permesi/encrypt/identity-providers", token=tokens["permesi"],
+                              body={"plaintext": msg, **bound})
+        sealed = {"ciphertext": sealed.get("data", {}).get("ciphertext", "")}
+        st2, opened = bao.call("POST", "transit/permesi/decrypt/identity-providers", token=tokens["permesi"], body={**sealed, **bound})
+        check("permesi provider secret round-trips", st == 200 and st2 == 200 and opened["data"]["plaintext"] == msg)
+        st, _ = bao.call("POST", "transit/permesi/decrypt/identity-providers", token=tokens["permesi"],
+                         body={**sealed, "associated_data": base64.b64encode(b"another registration").decode()})
+        check("a provider secret opens only for its own registration", st == 400, str(st))
+        denied = [bao.call("POST", f"transit/permesi/keys/identity-providers/{op}", token=tokens["permesi"], body={})[0]
+                  for op in ("config", "rotate")]
+        check("permesi cannot change the provider secret key", denied == [403, 403], str(denied))
         denied = [bao.call("POST", path, token=tokens["genesis"], body={"input": msg})[0]
-                  for path in ("transit/permesi/sign/oidc-signing", "transit/permesi/datakey/plaintext/totp")]
-        check("genesis cannot use the permesi OIDC or TOTP keys", denied == [403, 403], str(denied))
+                  for path in ("transit/permesi/sign/oidc-signing", "transit/permesi/datakey/plaintext/totp",
+                               "transit/permesi/encrypt/identity-providers", "transit/permesi/decrypt/identity-providers")]
+        check("genesis cannot use the permesi OIDC, TOTP or provider secret keys", denied == [403] * 4, str(denied))
 
         names = {"permesi": "auth.permesi.localhost", "genesis": "genesis.permesi.localhost"}
         certs = {}

@@ -146,6 +146,11 @@ fn PlatformAdminSection() -> impl IntoView {
                     label="Users"
                 />
                 <SidebarLink
+                    href=paths::SIGN_IN_PROVIDERS
+                    icon=IconName::SignIn
+                    label="Sign-in Providers"
+                />
+                <SidebarLink
                     href=paths::ADMIN_ACTIVITY
                     icon=IconName::Health
                     label="Sign-in Activity"

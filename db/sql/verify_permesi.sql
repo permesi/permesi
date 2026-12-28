@@ -348,6 +348,77 @@ BEGIN
     EXCEPTION WHEN check_violation THEN NULL; END;
 END $$;
 
+-- Sign-in providers: secrets only encrypted, one owner for each outside account, and round trips
+-- that end with the session that started them.
+DO $$
+DECLARE
+    first_account UUID;
+    second_account UUID;
+    session bytea := decode(repeat('c1',32),'hex');
+    state bytea := decode(repeat('c2',32),'hex');
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname=pg_temp.runtime_role()) THEN
+        IF NOT has_table_privilege(pg_temp.runtime_role(),'identity_providers','INSERT')
+            OR NOT has_column_privilege(pg_temp.runtime_role(),'identity_providers','enabled','UPDATE')
+            OR NOT has_column_privilege(pg_temp.runtime_role(),'identity_providers','client_secret','UPDATE')
+            OR has_column_privilege(pg_temp.runtime_role(),'identity_providers','provider','UPDATE')
+            OR has_table_privilege(pg_temp.runtime_role(),'identity_providers','DELETE')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'identity_provider_audit_log','INSERT')
+            OR has_any_column_privilege(pg_temp.runtime_role(),'identity_provider_audit_log','UPDATE')
+            OR has_table_privilege(pg_temp.runtime_role(),'identity_provider_audit_log','DELETE')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'user_identities','INSERT')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'user_identities','DELETE')
+            OR NOT has_column_privilege(pg_temp.runtime_role(),'user_identities','last_used_at','UPDATE')
+            OR has_column_privilege(pg_temp.runtime_role(),'user_identities','user_id','UPDATE')
+            OR has_column_privilege(pg_temp.runtime_role(),'user_identities','subject','UPDATE')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'provider_exchanges','INSERT')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'provider_exchanges','DELETE')
+            OR has_any_column_privilege(pg_temp.runtime_role(),'provider_exchanges','UPDATE') THEN
+            RAISE EXCEPTION 'invalid runtime sign-in provider privileges';
+        END IF;
+    END IF;
+    BEGIN
+        INSERT INTO identity_providers (provider,client_id,client_secret,enabled) VALUES ('google','verify','plain',TRUE)
+        ON CONFLICT (provider) DO UPDATE SET client_secret=EXCLUDED.client_secret;
+        RAISE EXCEPTION 'expected encrypted provider secret constraint';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    INSERT INTO identity_providers (provider,client_id,client_secret,enabled) VALUES ('google','verify','vault:v1:x',TRUE)
+    ON CONFLICT (provider) DO NOTHING;
+    INSERT INTO users (email,opaque_registration_record,status)
+    VALUES ('provider-one-' || uuidv4()::text || '@example.test',decode(repeat('01',32),'hex'),'active')
+    RETURNING id INTO first_account;
+    INSERT INTO users (email,opaque_registration_record,status)
+    VALUES ('provider-two-' || uuidv4()::text || '@example.test',decode(repeat('01',32),'hex'),'active')
+    RETURNING id INTO second_account;
+    INSERT INTO user_identities (user_id,provider,subject) VALUES (first_account,'google','verify-subject');
+    BEGIN
+        INSERT INTO user_identities (user_id,provider,subject) VALUES (second_account,'google','verify-subject');
+        RAISE EXCEPTION 'expected one owner for an outside account';
+    EXCEPTION WHEN unique_violation THEN NULL; END;
+    BEGIN
+        INSERT INTO user_identities (user_id,provider,subject) VALUES (first_account,'google','another-subject');
+        RAISE EXCEPTION 'expected one outside account of a provider for each account';
+    EXCEPTION WHEN unique_violation THEN NULL; END;
+    INSERT INTO user_sessions (user_id,session_hash,expires_at)
+    VALUES (first_account,session,NOW()+INTERVAL '5 minutes');
+    BEGIN
+        INSERT INTO provider_exchanges (state_hash,browser_hash,provider,revision,purpose,subject_tag,expires_at)
+        VALUES (state,state,'google',uuidv4(),'connect',state,NOW()+INTERVAL '5 minutes');
+        RAISE EXCEPTION 'expected a person for a pending connection';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    BEGIN
+        INSERT INTO provider_exchanges (state_hash,browser_hash,provider,revision,purpose,subject_tag,expires_at)
+        VALUES (state,state,'google',uuidv4(),'login',state,NOW()+INTERVAL '2 hours');
+        RAISE EXCEPTION 'expected bounded provider round trip';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    INSERT INTO provider_exchanges (state_hash,browser_hash,provider,revision,purpose,user_id,session_hash,subject_tag,expires_at)
+    VALUES (state,state,'google',uuidv4(),'connect',first_account,session,state,NOW()+INTERVAL '5 minutes');
+    DELETE FROM user_sessions WHERE session_hash=session;
+    IF EXISTS (SELECT 1 FROM provider_exchanges WHERE state_hash=state) THEN
+        RAISE EXCEPTION 'a pending connection must end with its session';
+    END IF;
+END $$;
+
 -- Exchange rows are transient and bounded; application crypto authenticates their contents.
 DO $$
 DECLARE
