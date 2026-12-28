@@ -28,6 +28,10 @@
 //! that needs a different bound sets its own with `SET LOCAL`; that still overrides the
 //! session value for that transaction only.
 //!
+//! It also starts with the isolation level READ COMMITTED, whatever the database or the role
+//! defaults to. Code that locks a row and then reads relies on the read seeing what was
+//! committed while it waited; under REPEATABLE READ it would miss that.
+//!
 //! Flow Overview: [`begin`] acquires a connection in the caller, then completes
 //! BEGIN in an owned task. Cancelling the caller cannot interrupt `SQLx` before it
 //! tracks the server transaction. An abandoned task result drops the tracked
@@ -197,10 +201,10 @@ impl PoolConfig {
 
     /// Translate this configuration into sqlx pool options, setting every option.
     ///
-    /// The session timeouts are applied in the pool's `after_connect` hook, not as
+    /// The session timeouts and the isolation level are applied in the pool's `after_connect` hook, not as
     /// startup parameters: a connection pooler in front of PostgreSQL commonly refuses
     /// the `options` startup parameter, and the hook also runs for every reconnect. A
-    /// connection whose timeouts could not be set is not handed out.
+    /// connection whose settings could not be applied is not handed out.
     #[must_use]
     pub fn pool_options(&self) -> PgPoolOptions {
         let statement = format!("{}ms", self.statement_timeout.as_millis());
@@ -217,7 +221,8 @@ impl PoolConfig {
                 Box::pin(async move {
                     sqlx::query(
                         "SELECT set_config('statement_timeout', $1, false), \
-                         set_config('lock_timeout', $2, false)",
+                         set_config('lock_timeout', $2, false), \
+                         set_config('default_transaction_isolation', 'read committed', false)",
                     )
                     .bind(statement)
                     .bind(lock)

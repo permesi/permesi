@@ -209,7 +209,7 @@ many. Both are described in [authentication operations](authentication-operation
 
 A provider is one file with facts, one icon and one line. There is no code to write, no page to change and no database change.
 
-1. Check that the provider supports the authorization code flow for a server with a secret, and tells who signed in with
+1. Check that the provider supports the authorization code flow for a server with a secret and PKCE (`S256`), and tells who signed in with
    either an ID token (OpenID Connect) or an address that returns a permanent `id`. An identifier that can be given to somebody else,
    such as a name or an e-mail address, is not enough.
 2. In `services/permesi/src/api/handlers/auth/providers/catalog/` copy the file of a similar provider: `google.rs` for an ID token,

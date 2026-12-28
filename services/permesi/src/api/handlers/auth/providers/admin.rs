@@ -188,15 +188,9 @@ pub(crate) async fn put_provider_settings(
         .into_response();
     }
     let address = change.address.as_deref();
-    if address.is_some() != provider.0.asks_address()
-        || address.is_some_and(|address| !providers.accepts_address(address))
-    {
-        return ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_provider_address",
-            "Enter the address of the server as https:// and its name, without anything after it.",
-        )
-        .into_response();
+    let accepted = address.is_none_or(|address| providers.accepts_address(address));
+    if address.is_some() != provider.0.asks_address() || (change.enabled && !accepted) {
+        return invalid_address();
     }
     // Encrypted before any lock: OpenBao may be slow.
     let sealed = match secret {
@@ -216,7 +210,7 @@ pub(crate) async fn put_provider_settings(
             Ok(guard) => guard,
             Err(status) => return status.into_response(),
         };
-    match write(&mut guard, provider, user, &change, sealed).await {
+    match write(&mut guard, provider, user, (&change, accepted), sealed).await {
         Ok(Ok(())) => {}
         Ok(Err(response)) => return response,
         Err(error) => return storage("store", &error),
@@ -242,22 +236,42 @@ fn usable(value: &str) -> bool {
         && value.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
+fn invalid_address() -> Response {
+    ApiError::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_provider_address",
+        "Enter the address of the server as https:// and its name, without anything after it.",
+    )
+    .into_response()
+}
+
 /// Refuses another server while people are connected to the stored one. Their identifiers were
 /// given out by that server, and another one could give the same identifier to somebody else.
 ///
 /// The lock comes first, in a statement of its own: a connection that is being stored holds the row,
-/// and the count has to see it.
+/// and the count has to see it. The first registration has no row yet, so operators take turns.
+///
+/// An address that is not `accepted` any more, because the server's options changed, can only stay
+/// where it is: that is how such a provider is turned off.
 async fn keep_connected_server(
     guard: &mut AuthorityGuard,
     provider: Provider,
-    change: &ProviderChange,
+    (change, accepted): (&ProviderChange, bool),
 ) -> Result<Option<Response>, sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('permesi:provider/'||$1,0))")
+        .bind(provider.id())
+        .execute(guard.connection())
+        .await?;
     let stored: Option<Option<String>> =
         sqlx::query_scalar("SELECT address FROM identity_providers WHERE provider=$1 FOR UPDATE")
             .bind(provider.id())
             .fetch_optional(guard.connection())
             .await?;
-    if stored.is_none_or(|address| address == change.address) {
+    let same = stored.as_ref() == Some(&change.address);
+    if !same && !accepted {
+        return Ok(Some(invalid_address()));
+    }
+    if same || stored.is_none() {
         return Ok(None);
     }
     let connected: bool =
@@ -280,7 +294,7 @@ async fn write(
     guard: &mut AuthorityGuard,
     provider: Provider,
     actor: Uuid,
-    change: &ProviderChange,
+    (change, accepted): (&ProviderChange, bool),
     sealed: Option<String>,
 ) -> Result<Result<(), Response>, sqlx::Error> {
     let operator: Option<Uuid> = sqlx::query_scalar(
@@ -292,7 +306,7 @@ async fn write(
     if operator.is_none() {
         return Ok(Err(StatusCode::FORBIDDEN.into_response()));
     }
-    if let Some(refused) = keep_connected_server(guard, provider, change).await? {
+    if let Some(refused) = keep_connected_server(guard, provider, (change, accepted)).await? {
         return Ok(Err(refused));
     }
     let secret_replaced = sealed.is_some();

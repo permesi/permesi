@@ -453,6 +453,57 @@ async fn every_identity_has_the_documented_form() -> Result<()> {
     Ok(())
 }
 
+/// A connection that is being stored counts, and an address that the options no longer allow can
+/// still be turned off, but nothing else.
+#[tokio::test]
+async fn provider_server_change_waits_for_a_connection_and_can_always_end() -> Result<()> {
+    let lab = Lab::without_provider().await?;
+    lab.f.confirm().await?;
+    let [.., permesi] = &CASES;
+    assert_eq!(
+        permesi.configure(&lab, permesi.server).await?.0,
+        StatusCode::OK
+    );
+    let mut connecting = lab.pool().begin().await?;
+    sqlx::query("SELECT 1 FROM identity_providers WHERE provider='permesi' FOR SHARE")
+        .execute(&mut *connecting)
+        .await?;
+    let (changed, stored) = tokio::join!(
+        permesi.configure(&lab, Some("https://other.example.test")),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            sqlx::query(
+                "INSERT INTO user_identities(user_id,provider,subject) VALUES($1,'permesi','1')",
+            )
+            .bind(lab.f.user)
+            .execute(&mut *connecting)
+            .await?;
+            connecting.commit().await
+        }
+    );
+    stored?;
+    let (status, body) = changed?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("provider_address_in_use"));
+
+    let private = "https://10.0.0.5";
+    sqlx::query("UPDATE identity_providers SET address=$1 WHERE provider='permesi'")
+        .bind(private)
+        .execute(lab.pool())
+        .await?;
+    let settings = permesi.settings();
+    for (address, enabled, expected) in [
+        (private, true, StatusCode::BAD_REQUEST),
+        ("https://10.0.0.6", false, StatusCode::BAD_REQUEST),
+        (private, false, StatusCode::OK),
+    ] {
+        let change = json!({"enabled":enabled,"client_id":CLIENT_ID,"address":address});
+        let (status, body) = lab.send("PUT", &settings, Some(change)).await?;
+        assert_eq!(status, expected, "{address} {enabled}: {body}");
+    }
+    Ok(())
+}
+
 /// Operators choose a server only where one is asked for, and never replace one that people use.
 #[tokio::test]
 async fn provider_server_is_exact_and_stays_while_people_use_it() -> Result<()> {

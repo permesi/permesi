@@ -65,7 +65,9 @@ fn only_draws(icon: &str) -> Result<(), String> {
         while !attributes.trim().is_empty() {
             let (name, value) = attributes.trim().split_once("=\"").ok_or("an attribute")?;
             let (value, after) = value.split_once('"').ok_or("an open attribute")?;
-            if !ATTRIBUTES.contains(&name) || (name != "xmlns" && value.contains(':')) {
+            if !ATTRIBUTES.contains(&name)
+                || (name != "xmlns" && (value.contains(':') || value.contains("url(")))
+            {
                 return Err(format!("{name}={value}"));
             }
             attributes = after;
@@ -88,6 +90,7 @@ fn icon_check_refuses_everything_but_drawing() {
         "<path onload=x />",
         "<image href=\"https://example.test/a.png\"/>",
         "<path fill=\"url(https://example.test)\"/>",
+        "<path fill=\"url(//example.test/a.svg#x)\"/>",
         "<path style=\"fill:red\"/>",
         "<style>path{}</style>",
         "<foreignObject></foreignObject>",
@@ -97,6 +100,22 @@ fn icon_check_refuses_everything_but_drawing() {
         "<path",
     ] {
         assert!(icon(inside).is_err(), "{inside}");
+    }
+}
+
+/// The client for entered servers checks where the name leads; the other one doesn't.
+#[test]
+fn entered_servers_get_the_guarded_client() {
+    use super::super::{Provider, wire::Destination};
+    let entered = Some("https://sign-in.example.test");
+    for entry in Description::all() {
+        let expected = match entry.server {
+            Server::Fixed { .. } => Destination::Known,
+            Server::Operated { .. } => Destination::Entered,
+        };
+        let addresses = Provider(entry).addresses(entered);
+        let destination = addresses.map(|addresses| addresses.destination);
+        assert_eq!(destination, Some(expected), "{}", entry.id);
     }
 }
 

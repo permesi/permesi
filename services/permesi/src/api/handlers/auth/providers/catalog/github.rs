@@ -23,6 +23,7 @@ pub(super) const PROVIDER: Description = Description {
         scope: None,
         id: IdForm::Number,
     },
+    // GitHub announces `iss`, but its guide for OAuth apps doesn't mention it. A wrong one is refused.
     names_issuer: false,
     choose_account: true,
 };

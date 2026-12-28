@@ -71,6 +71,19 @@ async fn every_pooled_connection_is_bounded() -> Result<()> {
     );
     defaults.close().await;
 
+    // A database default of another isolation level doesn't reach the pool.
+    sqlx::query("ALTER ROLE CURRENT_USER SET default_transaction_isolation TO 'repeatable read'")
+        .execute(&bare)
+        .await?;
+    let isolated = shape()?.connect(target.clone(), "session-timeouts").await?;
+    let plain = PgPool::connect(&dsn).await?;
+    for (pool, expected) in [(&plain, "repeatable read"), (&isolated, "read committed")] {
+        let level: String = sqlx::query_scalar("SHOW transaction_isolation")
+            .fetch_one(pool)
+            .await?;
+        ensure!(level == expected, "{level} instead of {expected}");
+    }
+
     let pool = shape()?
         .with_session_timeouts(Duration::from_millis(1_500), Duration::from_millis(400))?
         .connect(target.clone(), "session-timeouts")
