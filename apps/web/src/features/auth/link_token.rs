@@ -10,6 +10,8 @@
 //! Reading the token is passive. Nothing here sends a request; the owning page
 //! decides when the user has confirmed and only then submits the token.
 
+use leptos::{ev::hashchange, prelude::on_cleanup};
+use leptos_dom::helpers::window_event_listener;
 use wasm_bindgen::JsValue;
 use web_sys::{UrlSearchParams, window};
 
@@ -30,6 +32,7 @@ pub fn take_link_token(path: &str) -> Result<Option<String>, FragmentNotCleared>
     let Some(window) = window() else {
         return Ok(None);
     };
+    reload_for_another_link();
     let hash = window.location().hash().map_err(|_| FragmentNotCleared)?;
     let fragment = hash.trim_start_matches('#');
     if fragment.is_empty() {
@@ -44,4 +47,20 @@ pub fn take_link_token(path: &str) -> Result<Option<String>, FragmentNotCleared>
         .ok()
         .and_then(|params| params.get("token"))
         .filter(|token| !token.is_empty()))
+}
+
+/// Starts the page again when another link is opened in its tab. Only the fragment changes then,
+/// so the browser keeps the page, which would ignore the link and leave its token in the address.
+fn reload_for_another_link() {
+    let listener = window_event_listener(hashchange, |_| {
+        if let Some(location) = window().map(|window| window.location())
+            && location
+                .hash()
+                .is_ok_and(|fragment| fragment.contains("token="))
+        {
+            // A refused reload leaves the page as it was; the person can reload it.
+            let _ = location.reload();
+        }
+    });
+    on_cleanup(move || listener.remove());
 }

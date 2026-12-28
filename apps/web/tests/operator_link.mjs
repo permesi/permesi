@@ -59,6 +59,9 @@ try {
  const open=async()=>{await call('Page.navigate',{url:'about:blank'});await call('Page.navigate',{url:link});await wait("document.querySelector('h1')?.innerText==='Run this instance'");assert.equal(await evaluate('location.href'),origin+'/operator','The code must leave the address bar');};
  await call('Runtime.enable');await call('Page.enable');await call('Network.enable');await call('WebAuthn.enable');
  await open();await wait(text('Open the link again.'));
+ // Pasted into the same tab only the fragment changes: the page starts again and clears it.
+ await evaluate(`window.before=true;location.hash='#token='+${JSON.stringify(code)};`);
+ await wait(`!window.before&&location.hash===''&&${text('Open the link again.')}`);
  assert(!statuses.some(entry=>entry.path.startsWith('/v1/auth/admin')),'Opening the link must change and ask nothing');
  await call('Page.addScriptToEvaluateOnNewDocument',{source:"if(location.protocol==='http:')localStorage.setItem('permesi_logged_in','true');"});
  for(const name of ['permesi_session','__Host-permesi_session'])await call('Network.setCookie',{name,value:session,url:origin,path:'/',httpOnly:true,secure:name.startsWith('__Host-'),sameSite:'Lax'});
