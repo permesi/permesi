@@ -2680,7 +2680,7 @@ Apache License 2.0
 
 Used by:
   moxcms 0.8.2  https://github.com/awxkee/moxcms.git
-  pxfm 0.2.4  https://github.com/awxkee/pxfm
+  pxfm 0.2.5  https://github.com/awxkee/pxfm
 
                                  Apache License
                            Version 2.0, January 2004
@@ -10768,8 +10768,8 @@ Used by:
   miniz_oxide 0.8.9  https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
   miniz_oxide 0.9.1  https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
   num-conv 0.2.2  https://github.com/jhpratt/num-conv
-  num_enum 0.7.6  https://github.com/illicitonion/num_enum
-  num_enum_derive 0.7.6  https://github.com/illicitonion/num_enum
+  num_enum 0.7.7  https://github.com/illicitonion/num_enum
+  num_enum_derive 0.7.7  https://github.com/illicitonion/num_enum
   opaque-ke 5.0.0-pre.0  https://github.com/facebook/opaque-ke
   opentelemetry-http 0.33.1  https://github.com/open-telemetry/opentelemetry-rust/tree/main/opentelemetry-http
   opentelemetry-otlp 0.33.1  https://github.com/open-telemetry/opentelemetry-rust/tree/main/opentelemetry-otlp
@@ -10782,7 +10782,7 @@ Used by:
   pin-project-internal 1.2.0  https://github.com/taiki-e/pin-project
   pin-project-lite 0.2.19  https://github.com/taiki-e/pin-project-lite
   pin-project 1.2.0  https://github.com/taiki-e/pin-project
-  prettyplease 0.3.1  https://github.com/dtolnay/prettyplease
+  prettyplease 0.3.2  https://github.com/dtolnay/prettyplease
   proc-macro2-diagnostics 0.11.0  https://github.com/SergioBenitez/proc-macro2-diagnostics
   proc-macro2 1.0.113  https://github.com/dtolnay/proc-macro2
   quote 1.0.47  https://github.com/dtolnay/quote
@@ -10809,13 +10809,13 @@ Used by:
   structmeta-derive 0.3.0  https://github.com/frozenlib/structmeta
   structmeta 0.3.0  https://github.com/frozenlib/structmeta
   syn 2.0.119  https://github.com/dtolnay/syn
-  syn 3.0.11  https://github.com/dtolnay/syn
+  syn 3.0.12  https://github.com/dtolnay/syn
   sync_wrapper 1.0.3  https://github.com/Actyx/sync_wrapper
   testcontainers 0.29.2  https://github.com/testcontainers/testcontainers-rs
   thiserror-impl 1.0.69  https://github.com/dtolnay/thiserror
-  thiserror-impl 2.0.24  https://github.com/dtolnay/thiserror
+  thiserror-impl 2.0.27  https://github.com/dtolnay/thiserror
   thiserror 1.0.69  https://github.com/dtolnay/thiserror
-  thiserror 2.0.24  https://github.com/dtolnay/thiserror
+  thiserror 2.0.27  https://github.com/dtolnay/thiserror
   time-core 0.1.9  https://github.com/time-rs/time
   time-macros 0.2.32  https://github.com/time-rs/time
   time 0.3.55  https://github.com/time-rs/time
@@ -11403,7 +11403,7 @@ BSD 3-Clause "New" or "Revised" License
 
 Used by:
   aws-lc-sys 0.48.0  https://github.com/aws/aws-lc-rs
-  s3m-core 0.29.1  https://github.com/s3m/s3m
+  s3m-core 0.29.2  https://github.com/s3m/s3m
 
 Copyright (c) <year> <owner>. 
 
@@ -15359,37 +15359,6 @@ SOFTWARE.
 MIT License
 
 Used by:
-  quick-xml 0.42.0  https://github.com/tafia/quick-xml
-
-The MIT License (MIT)
-
-Copyright (c) 2016 Johann Tuffe
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-
-================================================================================
-MIT License
-
-Used by:
   pem 4.0.1  https://github.com/jcreekmore/pem-rs.git
 
 The MIT License (MIT)
@@ -15532,6 +15501,37 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+================================================================================
+MIT License
+
+Used by:
+  quick-xml 0.43.0  https://github.com/tafia/quick-xml
+
+The MIT License (MIT)
+
+Copyright (c) 2016 Johann Tuffe
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
 
 ================================================================================
 Mozilla Public License 2.0
