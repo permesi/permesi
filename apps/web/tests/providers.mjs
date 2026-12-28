@@ -17,6 +17,7 @@ export function providerReply(method, path, input) {
   switch (`${method} ${path}`) {
     case 'GET /v1/auth/providers': return [200, {providers: ['google']}];
     case 'POST /v1/auth/provider/google/login': return [200, {url: elsewhere}];
+    case 'POST /v1/auth/mfa/recovery': return [403, {error: {code: 'password_needed', message: 'Sign in with your passkey or password to use a recovery code.'}}];
     case 'GET /v1/me/providers': return [200, [{provider: 'google', enabled: true, connected, connected_at: connected ? time : null, last_used_at: null}]];
     case 'POST /v1/me/providers/google': return recent ? [200, {url: elsewhere}] : reauthenticate;
     case 'DELETE /v1/me/providers/google':
@@ -69,6 +70,13 @@ export async function checkProviderSignIn({goto, wait, click, evaluate, requests
   await goto('/login?provider=done');
   await wait("location.pathname==='/console/mfa/challenge'");
   assert.equal(await evaluate("sessionStorage.getItem('permesi_oauth_request')"), handle);
+  // A recovery code needs the password first; the page leads back to it.
+  await click('Use a recovery code');
+  await evaluate("(()=>{const input=document.querySelector('input[type=text]');input.value='TEST-RECOVERY';input.dispatchEvent(new Event('input',{bubbles:true}));})()");
+  await click('Verify');
+  await wait(says('Your code was not used.'));
+  await click('Sign in again');
+  await wait("location.pathname==='/login'");
   session('full');
   const resumed = () => requests.filter(request => request.path === '/authorize/resume').length;
   const before = resumed();

@@ -119,16 +119,10 @@ pub fn MfaChallengePage() -> impl IntoView {
                     </div>
                     </Show>
 
-                    <Show when=move || challenge_exhausted.get()>
-                        <ChallengeRestart />
-                    </Show>
-
                     {move || {
                         verify_action.pending().get().then_some(view! { <Spinner /> })
                     }}
-                    {move || {
-                        error.get().map(|err| view! { <ErrorNotice error=err on_end=move |()| set_error.set(None) /> })
-                    }}
+                    <ChallengeProblem exhausted=challenge_exhausted error set_error />
                     <Show when=move || waiting.get() && !show_recovery.get()>
                         <p class="text-sm text-slate-600">"You can still use a recovery code."</p>
                     </Show>
@@ -153,16 +147,40 @@ fn or_divider() -> impl IntoView {
     }
 }
 
-/// Clears the exhausted browser session and starts a fresh server-side login challenge.
+/// Shows what went wrong, or offers a new sign-in when nothing else can help.
 #[component]
-fn ChallengeRestart() -> impl IntoView {
+fn ChallengeProblem(
+    exhausted: ReadSignal<bool>,
+    error: ReadSignal<Option<AppError>>,
+    set_error: WriteSignal<Option<AppError>>,
+) -> impl IntoView {
+    move || {
+        if exhausted.get() {
+            return Some(view! {
+                <ChallengeRestart reason="This MFA challenge has reached its attempt limit. Sign in again to start a new challenge." />
+            }.into_any());
+        }
+        // Recovery after a sign-in with a provider.
+        error.get().map(|err| if has_code(&err, "password_needed") {
+            view! {
+                <ChallengeRestart reason="A recovery code works only after a sign-in with your passkey or password. Your code was not used." />
+            }.into_any()
+        } else {
+            view! { <ErrorNotice error=err on_end=move |()| set_error.set(None) /> }.into_any()
+        })
+    }
+}
+
+/// Clears the limited browser session and starts a fresh server-side login challenge.
+#[component]
+fn ChallengeRestart(reason: &'static str) -> impl IntoView {
     let auth = use_auth();
     let navigation = StoredValue::new(use_navigate());
     let (pending, set_pending) = signal(false);
     let (error, set_error) = signal::<Option<AppError>>(None);
     view! {
         <div role="alert" class="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-100">
-            <p>"This MFA challenge has reached its attempt limit. Sign in again to start a new challenge."</p>
+            <p>{reason}</p>
             <button type="button" disabled=pending class="cursor-pointer rounded-lg border border-amber-700 px-3 py-2 font-medium transition hover:bg-amber-100 focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:cursor-not-allowed dark:border-amber-300 dark:hover:bg-amber-900" on:click=move |_| {
                 set_pending.set(true);
                 set_error.set(None);
@@ -319,7 +337,11 @@ fn watch_challenge_results(
 
 /// Only the server's explicit terminal challenge code disables local verification controls.
 fn is_challenge_exhausted(error: &AppError) -> bool {
-    matches!(error, AppError::Http { code: Some(code), .. } if code == "mfa_challenge_exhausted")
+    has_code(error, "mfa_challenge_exhausted")
+}
+
+fn has_code(error: &AppError, expected: &str) -> bool {
+    matches!(error, AppError::Http { code: Some(code), .. } if code == expected)
 }
 
 #[cfg(test)]
