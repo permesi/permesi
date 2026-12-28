@@ -1,191 +1,105 @@
-//! Live public identity card preview and shareable URL / embed copy panel for `/account/public`.
+//! How others see the profile, and its addresses, for `/account/public`.
 
 use crate::{
-    components::{
-        BrandMark, CopyValue, DateTime, Icon, IconName, MetaItem, StatusBadge, StatusTone,
-        icon_size,
-    },
+    components::{BrandMark, CopyValue, DateTime, Icon, IconName, MetaItem, icon_size, ui::Dialog},
     features::me::{
         client,
-        types::{
-            MePublicProfileResponse, PublicProfileLink, PublicProfileVisibility, UserImagesState,
-        },
+        types::{MePublicProfileResponse, UserImagesState, profile_fields::Field},
     },
     routes::oauth::common::LINK,
 };
 use leptos::prelude::*;
 
-/// Live preview of the user's public identity card and one-click shareable URLs.
+/// The page as others would see it if it were on now.
 #[component]
-pub(super) fn PublicProfilePreview(
-    saved: MePublicProfileResponse,
-    has_avatar: RwSignal<bool>,
-    avatar_version: RwSignal<Option<String>>,
-    username: RwSignal<String>,
-    profile_public: RwSignal<bool>,
-    avatar_public: RwSignal<bool>,
-    headline: RwSignal<String>,
-    bio: RwSignal<String>,
-    location: RwSignal<String>,
-    website_url: RwSignal<String>,
-    links: RwSignal<Vec<PublicProfileLink>>,
-    visibility: RwSignal<PublicProfileVisibility>,
+pub(super) fn PreviewDialog(
+    open: RwSignal<bool>,
+    saved: RwSignal<MePublicProfileResponse>,
 ) -> impl IntoView {
-    let display_name = StoredValue::new(saved.display_name.clone());
-    let images_on = saved.user_images == UserImagesState::On;
-    let avatar_src = Signal::derive(move || {
-        (images_on && has_avatar.get()).then(|| {
-            let ver = avatar_version.get();
-            client::owner_avatar_preview_url(ver.as_deref())
-        })
-    });
-
     view! {
-        <div class="space-y-6">
-            <LiveCardPreview
-                display_name
-                has_avatar
-                avatar_src
-                username
-                profile_public
-                avatar_public
-                headline
-                bio
-                location
-                website_url
-                links
-                visibility
-            />
-            <ShareableUrlsCard saved=saved />
+        <Dialog id="profile-preview" title="How others see it" icon=IconName::Globe open busy=false>
+            <div class="space-y-4">
+                {move || (!saved.with(|saved| saved.profile_public)).then(|| view! {
+                    <p class="text-sm text-gray-600 dark:text-gray-300">"Nobody else can see it yet. You choose what to show when you turn it on."</p>
+                })}
+                {move || view! { <Card saved=saved.get() /> }}
+            </div>
+        </Dialog>
+    }
+}
+
+#[component]
+fn Card(saved: MePublicProfileResponse) -> impl IntoView {
+    // The same rules as the server's public answer.
+    let shown = |field: Field| field.text(&saved).filter(|_| field.is_public(&saved));
+    let photo = (saved.has_avatar
+        && saved.avatar_public
+        && saved.visibility.avatar.is_public()
+        && saved.user_images == UserImagesState::On)
+        .then(|| client::owner_avatar_preview_url(saved.avatar_version.as_deref()));
+    let handle = saved.username.clone();
+    let name = shown(Field::Name)
+        .or_else(|| handle.clone())
+        .unwrap_or_else(|| "Permesi profile".to_owned());
+    let initial = handle
+        .as_ref()
+        .unwrap_or(&name)
+        .chars()
+        .next()
+        .map_or('P', |first| first.to_ascii_uppercase())
+        .to_string();
+    let links = if saved.visibility.links.is_public() {
+        saved.links.clone()
+    } else {
+        Vec::new()
+    };
+    view! {
+        <div id="profile-card" class="space-y-3 rounded-xl border border-gray-200 bg-slate-50 p-5 dark:border-gray-700 dark:bg-gray-900/50">
+            <div class="flex items-center gap-4">
+                {photo.map_or_else(
+                    || view! {
+                        <div class="flex size-16 shrink-0 items-center justify-center rounded-full bg-slate-900 text-lg font-semibold text-white dark:bg-slate-700">{initial}</div>
+                    }.into_any(),
+                    |src| view! { <img src=src alt="" width="64" height="64" class="size-16 rounded-full object-cover" /> }.into_any(),
+                )}
+                <div class="min-w-0">
+                    <p class="break-words font-semibold text-gray-900 dark:text-white">{name}</p>
+                    {handle.map(|handle| view! { <p class="break-all text-sm text-gray-500 dark:text-gray-400">{format!("@{handle}")}</p> })}
+                </div>
+            </div>
+            {shown(Field::Headline).map(|text| view! { <p class="break-words text-sm font-medium text-gray-800 dark:text-gray-200">{text}</p> })}
+            {shown(Field::About).map(|text| view! { <p class="whitespace-pre-line break-words text-sm text-gray-600 dark:text-gray-300">{text}</p> })}
+            {shown(Field::Location).map(|text| view! { <p class="break-words text-xs text-gray-500 dark:text-gray-400">{text}</p> })}
+            {shown(Field::Website).map(|text| view! { <p class="break-all text-xs text-blue-600 dark:text-blue-400">{text}</p> })}
+            <div class="flex flex-wrap gap-2">
+                {links.into_iter().map(|link| view! {
+                    <span class="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200">{link.label}</span>
+                }).collect_view()}
+            </div>
+            <p class="flex items-center gap-1.5 border-t border-gray-200 pt-3 text-xs font-medium text-gray-500 dark:border-gray-700 dark:text-gray-400">
+                <BrandMark size=14 />"Permesi"
+            </p>
         </div>
     }
 }
 
+/// The addresses of an existing profile, closed because only few people need them.
 #[component]
-fn LiveCardPreview(
-    display_name: StoredValue<Option<String>>,
-    has_avatar: RwSignal<bool>,
-    avatar_src: Signal<Option<String>>,
-    username: RwSignal<String>,
-    profile_public: RwSignal<bool>,
-    avatar_public: RwSignal<bool>,
-    headline: RwSignal<String>,
-    bio: RwSignal<String>,
-    location: RwSignal<String>,
-    website_url: RwSignal<String>,
-    links: RwSignal<Vec<PublicProfileLink>>,
-    visibility: RwSignal<PublicProfileVisibility>,
-) -> impl IntoView {
+pub(super) fn AddressesSection(saved: RwSignal<MePublicProfileResponse>) -> impl IntoView {
     view! {
-        <section
-            aria-labelledby="public-preview-heading"
-            class="min-w-0 rounded-lg border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800 space-y-4"
-        >
-            <div class="flex flex-wrap items-center justify-between gap-2">
-                <h2 id="public-preview-heading" class="text-base font-semibold text-gray-900 dark:text-white">
-                    "Live public preview"
-                </h2>
-                {move || if profile_public.get() {
-                    view! { <StatusBadge tone=StatusTone::Positive label="Public" /> }.into_any()
-                } else {
-                    view! { <StatusBadge tone=StatusTone::Neutral label="Private" /> }.into_any()
-                }}
-            </div>
-
-            {move || {
-                let vis = visibility.get();
-                let handle = username.get().trim().to_ascii_lowercase();
-                let shown_name = if vis.display_name.is_public() {
-                    display_name
-                        .get_value()
-                        .filter(|v| !v.trim().is_empty())
-                } else {
-                    None
-                };
-                let shown_name = shown_name
-                    .or_else(|| (!handle.is_empty()).then(|| handle.clone()))
-                    .unwrap_or_else(|| "Permesi profile".to_owned());
-                let initial = if handle.is_empty() { &shown_name } else { &handle };
-                let initial = initial.chars().next().map_or('P', |c| c.to_ascii_uppercase()).to_string();
-                let show_img = vis.avatar.is_public() && avatar_public.get() && has_avatar.get() && avatar_src.get().is_some();
-                let h = headline.get().trim().to_owned();
-                let b = bio.get().trim().to_owned();
-                let loc = location.get().trim().to_owned();
-                let site = website_url.get().trim().to_owned();
-                let visible_links = if vis.links.is_public() { links.get() } else { Vec::new() };
-
-                view! {
-                    <div class="rounded-xl border border-gray-200 bg-slate-50/70 p-5 dark:border-gray-700 dark:bg-gray-900/50 space-y-3">
-                        <div class="flex items-center gap-4">
-                            {if show_img {
-                                avatar_src.get().map_or_else(|| ().into_any(), |src| view! {
-                                    <img
-                                        src=src
-                                        alt="Avatar preview"
-                                        width="64"
-                                        height="64"
-                                        class="size-16 rounded-full border border-gray-200 object-cover dark:border-gray-700"
-                                    />
-                                }.into_any())
-                            } else {
-                                view! {
-                                    <div class="flex size-16 shrink-0 items-center justify-center rounded-full bg-slate-900 text-lg font-semibold text-white dark:bg-slate-700">
-                                        {initial}
-                                    </div>
-                                }.into_any()
-                            }}
-                            <div class="min-w-0">
-                                <p class="truncate text-base font-semibold text-gray-900 dark:text-white">
-                                    {shown_name}
-                                </p>
-                                {(!handle.is_empty()).then(|| view! {
-                                    <p class="truncate text-sm text-gray-500 dark:text-gray-400">
-                                        {format!("@{handle}")}
-                                    </p>
-                                })}
-                            </div>
-                        </div>
-
-                        {(vis.headline.is_public() && !h.is_empty()).then(|| view! {
-                            <p class="break-words text-sm font-medium text-gray-800 dark:text-gray-200">{h}</p>
-                        })}
-                        {(vis.bio.is_public() && !b.is_empty()).then(|| view! {
-                            <p class="break-words whitespace-pre-line text-sm text-gray-600 dark:text-gray-300">{b}</p>
-                        })}
-                        {(vis.location.is_public() && !loc.is_empty()).then(|| view! {
-                            <p class="text-xs text-gray-500 dark:text-gray-400">{loc}</p>
-                        })}
-                        {(vis.website.is_public() && !site.is_empty()).then(|| view! {
-                            <p class="break-all text-xs text-blue-600 dark:text-blue-400">{site}</p>
-                        })}
-                        {(!visible_links.is_empty()).then(|| view! {
-                            <div class="flex flex-wrap gap-2 pt-1">
-                                {visible_links.into_iter().map(|link| view! {
-                                    <span class="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200">
-                                        {link.label}
-                                    </span>
-                                }).collect_view()}
-                            </div>
-                        })}
-
-                        <div class="flex items-center justify-between border-t border-gray-200 pt-3 text-xs text-gray-500 dark:border-gray-700 dark:text-gray-400">
-                            <span class="inline-flex items-center gap-1.5 font-medium">
-                                <BrandMark size=14 />
-                                "Permesi"
-                            </span>
-                            <span>
-                                {if profile_public.get() { "Visible to anyone with link" } else { "Hidden (preview only)" }}
-                            </span>
-                        </div>
-                    </div>
-                }
-            }}
-        </section>
+        <Show when=move || saved.with(|saved| saved.public_id.is_some())>
+            <details id="profile-addresses" class="border-t border-gray-200 pt-4 dark:border-gray-700">
+                <summary class="cursor-pointer rounded-lg py-2 font-medium text-gray-900 hover:text-blue-700 dark:text-white dark:hover:text-blue-400">
+                    "Addresses for websites, scripts and apps"
+                </summary>
+                <div class="pt-3">{move || view! { <Addresses saved=saved.get() /> }}</div>
+            </details>
+        </Show>
     }
 }
 
 #[component]
-fn ShareableUrlsCard(saved: MePublicProfileResponse) -> impl IntoView {
+fn Addresses(saved: MePublicProfileResponse) -> impl IntoView {
     let profile_href = saved
         .public_id
         .as_deref()
@@ -200,18 +114,10 @@ fn ShareableUrlsCard(saved: MePublicProfileResponse) -> impl IntoView {
     );
 
     view! {
-        <section
-            aria-labelledby="share-urls-heading"
-            class="min-w-0 rounded-lg border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800 space-y-4"
-        >
-            <div class="space-y-1">
-                <h2 id="share-urls-heading" class="text-base font-semibold text-gray-900 dark:text-white">
-                    "Shareable URLs & embed"
-                </h2>
-                <p class="text-xs text-gray-500 dark:text-gray-400">
-                    "Your public ID never changes. A username is an easy-to-remember alias for it, so websites and apps should store the addresses with the ID. Your internal account ID is never exposed."
-                </p>
-            </div>
+        <div class="min-w-0 space-y-4">
+            <p class="text-xs text-gray-500 dark:text-gray-400">
+                "Your public ID never changes. A username is an easy-to-remember alias for it, so websites and apps should store the addresses with the ID. Your internal account ID is never exposed."
+            </p>
 
             {match (saved.public_id, saved.urls) {
                 (Some(public_id), Some(urls)) => {
@@ -266,11 +172,7 @@ fn ShareableUrlsCard(saved: MePublicProfileResponse) -> impl IntoView {
                         </div>
                     }.into_any()
                 }
-                _ => view! {
-                    <p class="rounded-lg border border-dashed border-gray-300 bg-gray-50 p-4 text-xs text-gray-600 dark:border-gray-600 dark:bg-gray-900/40 dark:text-gray-300">
-                        "Save your public settings to assign your opaque Public ID and generate shareable profile, JSON, vCard, and universal avatar URLs."
-                    </p>
-                }.into_any(),
+                _ => ().into_any(),
             }}
 
             <div class="flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs text-gray-600 dark:border-gray-700 dark:bg-gray-900/50 dark:text-gray-300">
@@ -279,7 +181,7 @@ fn ShareableUrlsCard(saved: MePublicProfileResponse) -> impl IntoView {
                     "Anything you publish can be cached or copied by third parties. Turning visibility off stops Permesi from serving it, though external caches may take a few minutes to expire."
                 </span>
             </div>
-        </section>
+        </div>
     }
 }
 

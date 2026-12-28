@@ -52,10 +52,10 @@ separate account types:
     `/userinfo` claims, collapsible technical identifiers, and revocation confirmation.
   - `/account/privacy`: Data & privacy overview separating private account data, data
     shared with approved apps, and live public profile & avatar status (off by default).
-  - `/account/public`: Optional **Public profile** editor with live username availability
-    checks, client-side square `<canvas>` avatar cropper & upload/delete, per-attribute
-    visibility controls (`FieldVisibility`), independent public profile vs. universal
-    avatar publication switches, live identity card preview, and copyable share/embed URLs.
+  - `/account/public`: Optional **Public profile**. Every field is a line that is edited and saved in
+    place, so open lines keep their drafts and a change made elsewhere is never overwritten. One switch
+    shows the page to everyone, after asking once which filled fields others may see. The photo is
+    cropped in the browser; public keys, a preview and the addresses follow below.
 - **Administration** (platform operators, with first-operator setup available while bootstrap is open):
   - `/console/applications`: Applications, `/new` to create one, and per application the overview,
     `/people`, `/clients`, `/clients/:client_id` and `/scopes`. **Activity** opens Sign-in Activity

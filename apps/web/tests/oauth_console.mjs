@@ -242,6 +242,7 @@ const server=http.createServer(async(req,res)=>{
    if(req.method==='GET')return send(200,list());
    if(req.method==='DELETE'){publicKeys=publicKeys.filter(key=>!p.endsWith(key.id));return send(204);}
    if(requireRecentKeyAuthentication)return send(401,stale);
+   if(req.method==='POST'&&publicProfile.state!=='initialized')return send(409,{error:{code:'public_profile_required',message:'Save your public profile first.'}});
    if(req.method==='POST'){const gpg=input.key.startsWith('-----BEGIN PGP');publicKeys=[...publicKeys,{id:`99999999-9999-4999-8999-99999999999${publicKeys.length}`,kind:gpg?'gpg':'ssh',algorithm:gpg?'Ed25519':'ssh-ed25519',fingerprint:gpg?'DCE7F162EE83C9175F2199162FF556C0F53450D6':'SHA256:uNiVztksCsDhcc0u9e8BrrJXVGDnOzkLZOTiX9CRqbM',identities:gpg?['Alice Example <alice@example.com>']:[],created_at:time}];return send(201,list());}
    keyVisibility={ssh:input.ssh,gpg:input.gpg};return send(200,list());
   }
@@ -523,30 +524,76 @@ try {
  failNextPublicProfileGet=true;
  await goto('/account/public');await wait("document.body.innerText.includes(\"We couldn't load your public profile settings right now\")");
  assert(!await evaluate("document.body.innerText.includes('Request failed (500)') || document.body.innerText.includes('Internal server error')"),'Personal account UI must not expose raw HTTP 500 error copy');
- // 2) Retrying loads the welcoming empty state for an existing account without an initialized public profile.
- await click('Try again');await wait("document.body.innerText.includes('Set up your optional public profile') && document.body.innerText.includes('Create public profile')");
- assert.equal(await evaluate("document.querySelectorAll('main svg path[d*=\"M13 4.562v16.157\"]').length"),0,'Account empty state must use a semantic Lucide icon instead of repeating the brand mark');
- await click('Create public profile');await wait("document.body.innerText.includes('Publication controls') && document.getElementById('public-username')");
- assert(!await evaluate("document.getElementById('toggle-profile-public').checked"),'Public profile must be private by default');
- assert(!await evaluate("document.getElementById('toggle-avatar-public').checked"),'Universal avatar must be private by default');
- // 3) Uploading an avatar BEFORE the first profile save reconciles server profile_version without losing draft inputs or causing 409.
- await fill('public-headline','Open-source identity engineer');
+ // 2) The first visit already shows every field, also the keys, and nothing is public.
+ await click('Try again');await wait("document.querySelector('#profile-status')?.innerText.includes('Only you can see this')");
+ assert.deepEqual(await evaluate("[...document.querySelectorAll('[id^=line-]')].map(e=>e.id)"),['line-photo','line-name','line-username','line-headline','line-about','line-location','line-website','line-links']);
+ await wait("document.getElementById('public-keys')?.innerText.includes('No keys yet')");
+ assert.equal(await evaluate("document.querySelectorAll('[id^=audience-]').length"),0,'While the page is off nobody else sees anything, so no line says so');
+ const saves=()=>requests.filter(value=>value.path==='/v1/me/public-profile'&&value.method==='PUT').map(value=>value.input);
+ const openLine=async(id,input)=>{await evaluate(`document.getElementById('edit-${id}').click()`);await wait(`document.activeElement?.id==='${input}'`);};
+ const inLine=(id,text)=>evaluate(`[...document.querySelectorAll('#line-${id} button')].find(e=>e.textContent.trim()===${JSON.stringify(text)}).click()`);
+ const lineShows=(id,text)=>wait(`document.getElementById('line-${id}').innerText.includes(${JSON.stringify(text)})`);
+ // 3) Two lines are open, a photo is uploaded, and one line is saved: the other draft stays.
+ await openLine('headline','public-headline');await fill('public-headline','Open-source identity engineer');
+ await openLine('about','public-about');await fill('public-about','Private bio that stays hidden');
  await evaluate(`(async()=>{const canvas=document.createElement('canvas');canvas.width=64;canvas.height=64;const ctx=canvas.getContext('2d');ctx.fillStyle='#0f172a';ctx.fillRect(0,0,64,64);const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));const file=new File([blob],'avatar.png',{type:'image/png'});const dt=new DataTransfer();dt.items.add(file);const input=document.querySelector('input[type=file]');input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
- await wait("document.body.innerText.includes('Save cropped avatar')");
- await click('Save cropped avatar');await wait("document.body.innerText.includes('Avatar uploaded and resized.')");
- assert.equal(await evaluate("document.getElementById('public-headline').value"),'Open-source identity engineer','Uploading an avatar first must preserve unsaved profile form edits');
- await fill('public-username','admin');
- await click('Check availability');await wait("document.body.innerText.includes('That username is reserved.')");
- await fill('public-username','alice');
- await click('Check availability');await wait("document.body.innerText.includes('@alice is available.')");
- await evaluate("document.getElementById('toggle-profile-public').click();document.getElementById('toggle-avatar-public').click();");
- await fill('public-bio','Private bio that stays hidden');
- await fill('public-website','https://alice.example');
- await fill('new-link-label','GitHub');await fill('new-link-url','https://github.com/alice');
- await click('+ Add');
- await evaluate("document.getElementById('vis-headline').click();document.getElementById('vis-website').click();document.getElementById('vis-links').click();");
- await wait("document.body.innerText.includes('Unsaved changes') && document.body.innerText.includes('Open-source identity engineer')");
- await click('Save public settings');await wait(`document.body.innerText.includes('Public profile settings saved.') && document.body.textContent.includes(location.origin+'/alice') && document.body.textContent.includes('/a/${publicId}')`);
+ await click('Save photo');await lineShows('photo','Saved');await wait("document.querySelector('#line-photo img')");
+ assert.equal(await evaluate("document.getElementById('public-headline').value"),'Open-source identity engineer','Uploading a photo keeps open drafts');
+ await inLine('headline','Save');await lineShows('headline','Saved');
+ assert.equal(await evaluate("document.getElementById('public-about').value"),'Private bio that stays hidden','Saving one line keeps the draft of another');
+ assert.equal(saves().length,1);assert.equal(saves()[0].headline,'Open-source identity engineer');assert.equal(saves()[0].bio,null,'A draft is not saved with another line');
+ assert.equal(saves()[0].expected_version,2,'The save is based on the version after the upload');
+ await wait("document.activeElement?.id==='edit-headline'");
+ // Leaving asks because of the draft; a saved line alone does not.
+ await evaluate("window.leaveQuestions=0;window.confirm=()=>{window.leaveQuestions+=1;return false;}");
+ await click('Account');await wait('window.leaveQuestions===1');assert.equal(await evaluate('location.pathname'),'/account/public');
+ // 4) The profile changed in another window: nothing is overwritten, and the draft is still there.
+ publicProfile={...publicProfile,location:'Lisbon',profile_version:publicProfile.profile_version+1};
+ await inLine('about','Save');await lineShows('about','changed somewhere else');await lineShows('location','Lisbon');
+ assert.equal(publicProfile.bio,null);assert.equal(await evaluate("document.getElementById('public-about').value"),'Private bio that stays hidden');
+ await inLine('about','Save');await lineShows('about','Saved');
+ assert.equal(publicProfile.location,'Lisbon','The change from the other window survives');
+ // 5) A username is checked while typing, and a refused one stays in its editor.
+ await openLine('username','public-username');await fill('public-username','admin');await lineShows('username','That username is reserved.');
+ await inLine('username','Save');await wait("document.querySelector('#line-username [role=alert]')?.innerText.includes('reserved')");
+ await fill('public-username','alice');await lineShows('username','alice is available.');
+ await inLine('username','Save');await lineShows('username','Saved');
+ await openLine('website','public-website');await fill('public-website','https://alice.example');await inLine('website','Save');await lineShows('website','Saved');
+ // A cancelled line keeps what was saved.
+ await openLine('website','public-website');await fill('public-website','https://other.example');await inLine('website','Cancel');await lineShows('website','https://alice.example');
+ // 6) A link that was typed but not added is saved too; half of one is explained.
+ await evaluate("document.getElementById('edit-links').click()");await fill('new-link-label','GitHub');
+ await inLine('links','Save');await lineShows('links','A link needs a name and an address');
+ await fill('new-link-url','https://github.com/alice');await inLine('links','Save');await lineShows('links','Saved');
+ assert.deepEqual(publicProfile.links,[{label:'GitHub',url:'https://github.com/alice'}]);
+ // 7) Turning the page on asks once, names every filled field, and publishes only what is ticked.
+ assert.equal(publicProfile.profile_public,false);
+ await evaluate("document.getElementById('toggle-profile-public').click()");await wait("document.querySelector('#publish-profile-dialog').open");
+ assert.equal(publicProfile.profile_public,false,'Asking publishes nothing');
+ const offered=await evaluate("[...document.querySelectorAll('#publish-profile-dialog input')].map(e=>[e.id,e.checked])");
+ assert.deepEqual(offered,[['publish-photo',true],['publish-headline',false],['publish-about',false],['publish-location',false],['publish-website',false],['publish-links',false]]);
+ await evaluate("for(const id of ['headline','website','links'])document.getElementById('publish-'+id).click()");
+ await screenshots('public-profile-publish');
+ await click('Turn on');await wait("document.querySelector('#profile-status').innerText.includes('Everyone can see this')&&!document.querySelector('#publish-profile-dialog').open");
+ assert.equal(publicProfile.avatar_public,true);
+ assert.deepEqual(publicProfile.visibility,{display_name:'public',avatar:'public',headline:'public',bio:'private',location:'private',website:'public',links:'public'});
+ assert.equal(await evaluate("document.getElementById('audience-about').innerText.replace(/\\s+/g,' ').trim().endsWith('Only me')"),true);
+ // One line is published and hidden again at once.
+ await evaluate("document.getElementById('audience-location').click()");await wait("document.getElementById('audience-location').innerText.includes('Everyone')");
+ assert.equal(publicProfile.visibility.location,'public');
+ await evaluate("document.getElementById('audience-location').click()");await wait("document.getElementById('audience-location').innerText.includes('Only me')");
+ // Turning it off hides the photo's address as well. It asks nothing.
+ await evaluate("document.getElementById('toggle-profile-public').click()");await wait("document.querySelector('#profile-status').innerText.includes('Only you can see this')");
+ assert.deepEqual([publicProfile.profile_public,publicProfile.avatar_public],[false,false]);
+ await evaluate("document.getElementById('toggle-avatar-public').click()");await wait("document.querySelector('main').innerText.includes('can still show your photo')");
+ assert.deepEqual([publicProfile.profile_public,publicProfile.avatar_public],[false,true],'The photo can be used elsewhere without a page');
+ await evaluate("document.getElementById('toggle-profile-public').click()");await wait("document.querySelector('#publish-profile-dialog').open");
+ await click('Turn on');await wait("document.querySelector('#profile-status').innerText.includes('Everyone can see this')");
+ await click('See how others see it');await wait("document.querySelector('#profile-preview').open&&document.querySelector('#profile-card').innerText.includes('Open-source identity engineer')");
+ assert(!await evaluate("/Private bio|Lisbon/.test(document.querySelector('#profile-card').innerText)"),'The preview hides what others do not see');
+ await click('Close dialog');
+ await evaluate("document.querySelector('#profile-addresses').open=true");
+ await wait(`document.body.textContent.includes(location.origin+'/alice') && document.body.textContent.includes('/a/${publicId}')`);
  {
   const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
   workspace.writeScreenshot('permesi-public-profile-settings-desktop.png',Buffer.from(shot.data,'base64'));
@@ -610,8 +657,19 @@ try {
  await goto(`/${publicId}`);await wait("document.body.innerText.includes('Open-source identity engineer')");
  assert(!await evaluate("document.querySelector('main').innerText.includes('@')"),'A profile without a username must not show one');
  await goto('/alice');await wait("document.body.innerText.includes('Public profile not found')");
- await goto('/account/public');await wait(`document.body.textContent.includes(location.origin+'/${publicId}') && document.getElementById('toggle-profile-public')?.checked`);
+ await goto('/account/public');await wait(`document.body.textContent.includes(location.origin+'/${publicId}') && document.getElementById('toggle-profile-public')?.ariaChecked==='true'`);
  assert(!await evaluate("document.body.textContent.includes('Username link')"),'The username link must be absent without a username');
+ // A first key creates the profile it is stored with, and publishes nothing.
+ {
+  const before={publicProfile,publicKeys};publicKeys=[];
+  publicProfile={...publicProfile,state:'uninitialized',public_id:null,username:null,profile_public:false,avatar_public:false,has_avatar:false,headline:null,bio:null,location:null,website_url:null,links:[],urls:null,profile_version:0};
+  await goto('/account/public');await wait("document.getElementById('public-keys')?.innerText.includes('No keys yet')");
+  const count=saves().length;
+  await fill('new-public-key','ssh-ed25519 AAAA alice@laptop');await evaluate("[...document.querySelectorAll('#public-keys button')].find(e=>e.textContent.trim()==='Add key').click()");
+  await wait("document.getElementById('public-keys').innerText.includes('SHA256:')");
+  assert.equal(saves().length,count+1);assert.deepEqual([saves().at(-1).expected_version,saves().at(-1).profile_public,saves().at(-1).avatar_public],[0,false,false]);
+  ({publicProfile,publicKeys}=before);
+ }
  publicProfile={...publicProfile,username:'alice'};
  // Nonexistent/private handle renders clean empty state without repeating the brand mark inside the card.
  await goto('/nobody');await wait("document.body.innerText.includes('Public profile not found')");
@@ -1267,7 +1325,7 @@ try {
   const before=publicProfile;publicProfile={...before,state:'initialized',public_id:publicId,has_avatar:true};
   await goto('/account/public');await wait("document.body.innerText.includes('Photos are turned off on this server right now')");
   assert(await evaluate("document.querySelector('#avatar-file-input')===null&&document.querySelector('img[src*=\"/v1/me/avatar\"]')===null"),'No upload and no owner image while off');
-  assert(await evaluate("[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Remove avatar')"),'Removing a kept photo still works');
+  assert(await evaluate("[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Remove photo')"),'Removing a kept photo still works');
   await goto('/console/admin/claim');await stepUp();await click('Admin Overview');
   await wait(cardText('Turn on user images'));await click('Turn on user images');await wait(cardText('Turn off user images'));
   assert.deepEqual(userImageChanges,[{enabled:false},{enabled:true}]);

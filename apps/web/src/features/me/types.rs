@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+#[path = "profile_fields.rs"]
+pub mod profile_fields;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MeProfile {
     pub id: String,

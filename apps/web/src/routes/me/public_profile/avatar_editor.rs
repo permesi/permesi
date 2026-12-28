@@ -1,4 +1,5 @@
-//! Avatar upload, client-side square cropping, and deletion controls for `/account/public`.
+//! The photo line of `/account/public`: upload with square cropping in the browser, removal, and
+//! whether others can see it.
 //!
 //! Any browser-supported image (PNG, JPEG, WebP, GIF) is loaded into an offscreen
 //! `HTMLImageElement`, interactively framed with zoom/pan controls on an HTML `<canvas>`,
@@ -6,50 +7,55 @@
 //! independently validates magic bytes, bounds dimensions, strips all metadata, and
 //! produces the four bounded variants (`64`, `128`, `256`, `512`).
 
+use super::{
+    editor::{Editor, Place},
+    lines::{Audience, LINE, LINE_LABEL, LINE_NOTES, LINE_VALUE, Outcome, Toggle},
+};
 use crate::{
     app_lib::AppError,
-    components::{
-        Alert, AlertKind, Button, DateTime, Icon, IconName, StatusBadge, StatusTone, icon_size,
-        ui::Dialog,
+    components::{Alert, AlertKind, Button, DateTime, Icon, IconName, icon_size, ui::Dialog},
+    features::{
+        auth::state::use_auth,
+        me::{
+            client,
+            types::{AvatarUploadsState, UserImagesState, profile_fields::Field},
+        },
     },
-    features::{auth::state::use_auth, me::client},
     routes::oauth::common::{DESTRUCTIVE, SECONDARY},
 };
 use base64::Engine as _;
-use leptos::prelude::*;
+use leptos::{prelude::*, task::spawn_local};
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{
     CanvasRenderingContext2d, HtmlCanvasElement, HtmlImageElement, HtmlInputElement, Url,
 };
 
-/// State transition emitted by avatar upload or removal without remounting unsaved form drafts.
-#[derive(Clone, Debug)]
-pub(super) struct AvatarUpdate {
-    pub has_avatar: bool,
-    pub avatar_version: Option<String>,
-    pub profile_version: Option<i64>,
-    pub message: String,
+/// What an upload or a removal changed.
+struct PhotoChange {
+    has_avatar: bool,
+    avatar_version: Option<String>,
+    profile_version: Option<i64>,
 }
 
-/// Manages the user's universal avatar with square preview/cropper and confirmed deletion.
-#[component]
-pub(super) fn AvatarEditorSection(
-    has_avatar: RwSignal<bool>,
-    avatar_version: RwSignal<Option<String>>,
-    saved_avatar_public: RwSignal<bool>,
-    images_on: bool,
-    uploads_blocked: bool,
-    photo_removed_at: Option<String>,
-    on_avatar_updated: Callback<AvatarUpdate>,
-) -> impl IntoView {
-    let auth = use_auth();
-    let current_preview_url = Signal::derive(move || {
-        (images_on && has_avatar.get()).then(|| {
-            let ver = avatar_version.get();
-            client::owner_avatar_preview_url(ver.as_deref())
-        })
+/// Shows the new photo at once and then takes over what the server has, because the upload also
+/// changed the version that the next save is based on.
+fn photo_changed(editor: Editor, change: PhotoChange) {
+    editor.saved.update(|saved| {
+        saved.has_avatar = change.has_avatar;
+        saved.avatar_version = change.avatar_version;
+        saved.avatar_public = saved.avatar_public && change.has_avatar;
+        saved.profile_version = change.profile_version.unwrap_or(saved.profile_version);
     });
+    editor.confirmed.set(Some(Place::Field(Field::Photo)));
+    spawn_local(async move {
+        editor.reload().await;
+    });
+}
 
+/// The photo of the account: shown, cropped and uploaded, removed, and published.
+#[component]
+pub(super) fn PhotoLine(editor: Editor) -> impl IntoView {
+    let auth = use_auth();
     let selected_object_url: RwSignal<Option<String>> = RwSignal::new(None);
     let loaded_image: RwSignal<Option<HtmlImageElement>> = RwSignal::new(None);
     let zoom = RwSignal::new(1.0_f64);
@@ -71,181 +77,160 @@ pub(super) fn AvatarEditorSection(
                     error.set(String::new());
                     revoke_url(selected_object_url);
                     loaded_image.set(None);
-                    on_avatar_updated.run(AvatarUpdate {
-                        has_avatar: true,
-                        avatar_version: Some(resp.avatar_version),
-                        profile_version: resp.profile_version,
-                        message: "Avatar uploaded and resized.".to_owned(),
-                    });
+                    photo_changed(
+                        editor,
+                        PhotoChange {
+                            has_avatar: true,
+                            avatar_version: Some(resp.avatar_version),
+                            profile_version: resp.profile_version,
+                        },
+                    );
                 }
                 Err(AppError::Http { status: 401, .. }) => auth.reconcile_session_after_refusal(),
                 Err(err) => error.set(err.friendly_message(
-                    "We couldn't upload your avatar right now. Please try again in a moment.",
+                    "We couldn't upload your photo right now. Please try again in a moment.",
                 )),
             }
         }
     });
-
-    let on_file_change = move |ev: leptos::ev::Event| {
-        load_selected_image(
-            &ev,
-            selected_object_url,
-            loaded_image,
-            zoom,
-            offset_x,
-            offset_y,
-            error,
-        );
-    };
+    let save = Callback::new(move |()| {
+        error.set(String::new());
+        if let Some(img) = loaded_image.get_untracked() {
+            match export_cropped_png(
+                &img,
+                zoom.get_untracked(),
+                offset_x.get_untracked(),
+                offset_y.get_untracked(),
+            ) {
+                Ok(bytes) => {
+                    upload_action.dispatch(bytes);
+                }
+                Err(message) => error.set(message),
+            }
+        }
+    });
 
     view! {
-        <section
-            aria-labelledby="avatar-heading"
-            class="min-w-0 rounded-lg border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800 space-y-5"
-        >
-            <AvatarSectionHeader has_avatar saved_avatar_public images_on uploads_blocked photo_removed_at />
-            <AvatarCurrentRow
-                can_upload={images_on && !uploads_blocked}
-                current_preview_url
-                has_avatar
-                on_file_change=Callback::new(on_file_change)
-                on_request_remove=Callback::new(move |()| {
-                    error.set(String::new());
-                    remove_open.set(true);
-                })
-            />
-
-            <Show when=move || loaded_image.get().is_some()>
-                <AvatarCropperPanel
-                    loaded_image
-                    zoom
-                    offset_x
-                    offset_y
-                    pending=upload_action.pending()
-                    on_save=Callback::new(move |()| {
-                        error.set(String::new());
-                        if let Some(img) = loaded_image.get_untracked() {
-                            match export_cropped_png(&img, zoom.get_untracked(), offset_x.get_untracked(), offset_y.get_untracked()) {
-                                Ok(bytes) => {
-                                    upload_action.dispatch(bytes);
-                                }
-                                Err(msg) => error.set(msg),
-                            }
-                        }
-                    })
-                    on_cancel=Callback::new(move |()| {
-                        loaded_image.set(None);
-                        revoke_url(selected_object_url);
-                    })
-                />
-            </Show>
-
-            <div aria-live="polite">
-                {move || {
-                    let msg = error.get();
-                    (!msg.is_empty()).then(|| view! { <Alert kind=AlertKind::Error message=msg /> })
-                }}
+        <div id="line-photo" class=LINE>
+            <p class=LINE_LABEL>"Photo"</p>
+            <CurrentPhoto editor
+                on_file_change=Callback::new(move |event: leptos::ev::Event| load_selected_image(
+                    &event, selected_object_url, loaded_image, zoom, offset_x, offset_y, error,
+                ))
+                on_request_remove=Callback::new(move |()| { error.set(String::new()); remove_open.set(true); }) />
+            <Audience editor field=Field::Photo />
+            <div class=format!("space-y-3 {LINE_NOTES}")>
+                <Show when=move || loaded_image.get().is_some()>
+                    <AvatarCropperPanel loaded_image zoom offset_x offset_y pending=upload_action.pending() on_save=save
+                        on_cancel=Callback::new(move |()| { loaded_image.set(None); revoke_url(selected_object_url); }) />
+                </Show>
+                <div aria-live="polite">
+                    {move || {
+                        let message = error.get();
+                        (!message.is_empty()).then(|| view! { <Alert kind=AlertKind::Error message=message /> })
+                    }}
+                </div>
+                <PhotoNotices editor />
+                <PhotoElsewhere editor />
+                <Outcome editor place=Place::Field(Field::Photo) />
             </div>
-
-            <RemoveAvatarDialog open=remove_open on_avatar_updated=on_avatar_updated />
-        </section>
-    }
-}
-
-#[component]
-fn AvatarSectionHeader(
-    has_avatar: RwSignal<bool>,
-    saved_avatar_public: RwSignal<bool>,
-    images_on: bool,
-    uploads_blocked: bool,
-    photo_removed_at: Option<String>,
-) -> impl IntoView {
-    view! {
-        <div class="space-y-1">
-            <div class="flex flex-wrap items-center gap-2">
-                <h2 id="avatar-heading" class="text-lg font-semibold text-gray-900 dark:text-white">
-                    "Universal avatar"
-                </h2>
-                {move || if has_avatar.get() && saved_avatar_public.get() {
-                    view! { <StatusBadge tone=StatusTone::Positive label="Published" /> }.into_any()
-                } else if has_avatar.get() {
-                    view! { <StatusBadge tone=StatusTone::Neutral label="Uploaded · Private" /> }.into_any()
-                } else {
-                    view! { <StatusBadge tone=StatusTone::Neutral label="Not uploaded" /> }.into_any()
-                }}
-            </div>
-            <p class="text-xs text-gray-500 dark:text-gray-400">
-                "Upload a square photo to use across Permesi and any app that embeds your Permesi avatar URL. EXIF metadata is removed automatically."
-            </p>
-            {(!images_on).then(|| view! {
-                <Alert kind=AlertKind::Info message="Photos are turned off on this server right now. A photo you uploaded earlier is kept and returns when they are turned on again.".to_owned() />
-            })}
-            {photo_removed_at.filter(|_| !has_avatar.get_untracked()).map(|at| view! {
-                <p class="text-sm text-gray-700 dark:text-gray-200">
-                    "The people who run this server removed a photo of yours on "
-                    <DateTime value=at with_time=false />
-                    "."
-                </p>
-            })}
-            {uploads_blocked.then(|| view! {
-                <Alert kind=AlertKind::Info message="The people who run this server have blocked photo uploads for this account. The rest of your account works as before. Contact them if you think this is a mistake.".to_owned() />
-            })}
+            <RemoveAvatarDialog open=remove_open editor />
         </div>
     }
 }
 
+/// What the people who run the server decided about photos.
 #[component]
-fn AvatarCurrentRow(
-    can_upload: bool,
-    current_preview_url: Signal<Option<String>>,
-    has_avatar: RwSignal<bool>,
+fn PhotoNotices(editor: Editor) -> impl IntoView {
+    view! {
+        {move || editor.saved.with(|saved| saved.user_images != UserImagesState::On).then(|| view! {
+            <Alert kind=AlertKind::Info message="Photos are turned off on this server right now. A photo you uploaded earlier is kept and returns when they are turned on again.".to_owned() />
+        })}
+        {move || editor.saved.with(|saved| saved.avatar_removed_at.clone().filter(|_| !saved.has_avatar)).map(|at| view! {
+            <p class="text-sm text-gray-700 dark:text-gray-200">
+                "The people who run this server removed a photo of yours on "
+                <DateTime value=at with_time=false />
+                "."
+            </p>
+        })}
+        {move || editor.saved.with(|saved| saved.avatar_uploads == AvatarUploadsState::Blocked).then(|| view! {
+            <Alert kind=AlertKind::Info message="The people who run this server have blocked photo uploads for this account. The rest of your account works as before. Contact them if you think this is a mistake.".to_owned() />
+        })}
+    }
+}
+
+/// The address of a photo also works without the profile page, for other websites and apps.
+#[component]
+fn PhotoElsewhere(editor: Editor) -> impl IntoView {
+    let shown = move || {
+        editor
+            .saved
+            .with(|saved| saved.has_avatar && !saved.profile_public)
+    };
+    let on = Signal::derive(move || editor.saved.with(|saved| saved.avatar_public));
+    let toggle = Callback::new(move |()| {
+        let next = !on.get_untracked();
+        spawn_local(async move {
+            editor
+                .change(Place::Field(Field::Photo), |request| {
+                    request.avatar_public = next;
+                })
+                .await;
+        });
+    });
+    view! {
+        <Show when=shown>
+            <div class="flex items-center justify-between gap-3 px-3 text-sm text-gray-700 dark:text-gray-200">
+                <span>"Let other websites and apps show this photo"</span>
+                <Toggle id="toggle-avatar-public" label="Let other websites and apps show this photo" on busy=editor.busy on_toggle=toggle />
+            </div>
+        </Show>
+    }
+}
+
+/// The photo with the controls to replace or remove it.
+#[component]
+fn CurrentPhoto(
+    editor: Editor,
     on_file_change: Callback<leptos::ev::Event>,
     on_request_remove: Callback<()>,
 ) -> impl IntoView {
+    let has_avatar = Memo::new(move |_| editor.saved.with(|saved| saved.has_avatar));
+    let can_upload = Memo::new(move |_| {
+        editor.saved.with(|saved| {
+            saved.user_images == UserImagesState::On
+                && saved.avatar_uploads != AvatarUploadsState::Blocked
+        })
+    });
+    let url = Memo::new(move |_| {
+        editor.saved.with(|saved| {
+            (saved.has_avatar && saved.user_images == UserImagesState::On)
+                .then(|| client::owner_avatar_preview_url(saved.avatar_version.as_deref()))
+        })
+    });
     view! {
-        <div class="flex flex-wrap items-center gap-5">
-            {move || match current_preview_url.get() {
-                Some(url) => view! {
-                    <img
-                        src=url
-                        alt="Current avatar"
-                        width="80"
-                        height="80"
-                        class="size-20 rounded-full border border-gray-200 object-cover dark:border-gray-700"
-                    />
+        <div class=format!("flex flex-wrap items-center gap-3 px-3 {LINE_VALUE}")>
+            {move || url.get().map_or_else(
+                || view! {
+                    <span class="flex size-16 items-center justify-center rounded-full bg-gray-200 text-gray-500 dark:bg-gray-700 dark:text-gray-300">
+                        <Icon name=IconName::Account size=icon_size::EMPTY />
+                    </span>
                 }.into_any(),
-                None => view! {
-                    <div class="flex size-20 items-center justify-center rounded-full border border-dashed border-gray-300 bg-gray-50 text-gray-400 dark:border-gray-600 dark:bg-gray-900/40 dark:text-gray-500">
-                        <Icon name=IconName::Account size=36 />
-                    </div>
-                }.into_any(),
-            }}
-            <div class="flex flex-wrap items-center gap-3">
-                {can_upload.then(|| view! { <label
-                    for="avatar-file-input"
-                    class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 focus-within:ring-2 focus-within:ring-blue-500 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-700"
-                >
-                    <Icon name=IconName::Edit size=icon_size::INLINE />
-                    {move || if has_avatar.get() { "Replace photo" } else { "Upload photo" }}
-                    <input
-                        id="avatar-file-input"
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp,image/gif"
-                        class="sr-only"
-                        on:change=move |ev| on_file_change.run(ev)
-                    />
-                </label> })}
-                {move || has_avatar.get().then(|| view! {
-                    <button
-                        type="button"
-                        class=DESTRUCTIVE
-                        on:click=move |_| on_request_remove.run(())
-                    >
-                        <Icon name=IconName::Delete size=icon_size::INLINE />
-                        "Remove avatar"
-                    </button>
-                })}
-            </div>
+                |url| view! { <img src=url alt="Your photo" width="64" height="64" class="size-16 rounded-full object-cover" /> }.into_any(),
+            )}
+            <Show when=move || can_upload.get()>
+                <label for="avatar-file-input" class=format!("{SECONDARY} focus-within:ring-2 focus-within:ring-blue-500")>
+                    <Icon name=IconName::Edit />
+                    {move || if has_avatar.get() { "Replace" } else { "Add" }}<span class="sr-only">" photo"</span>
+                    <input id="avatar-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="sr-only"
+                        on:change=move |event| on_file_change.run(event) />
+                </label>
+            </Show>
+            <Show when=move || has_avatar.get()>
+                <button type="button" class=SECONDARY on:click=move |_| on_request_remove.run(())>
+                    <Icon name=IconName::Delete />"Remove"<span class="sr-only">" photo"</span>
+                </button>
+            </Show>
         </div>
     }
 }
@@ -270,7 +255,7 @@ fn AvatarCropperPanel(
     view! {
         <div class="rounded-lg border border-gray-200 bg-gray-50 p-4 dark:border-gray-700 dark:bg-gray-900/50 space-y-4">
             <p class="text-sm font-medium text-gray-900 dark:text-white">
-                "Crop & frame your avatar"
+                "Choose the part to show"
             </p>
             <div class="flex flex-wrap items-center gap-6">
                 <canvas
@@ -278,7 +263,7 @@ fn AvatarCropperPanel(
                     width="160"
                     height="160"
                     role="img"
-                    aria-label="Cropped avatar preview"
+                    aria-label="Preview of your photo"
                     class="size-40 rounded-full border border-gray-300 bg-white shadow-sm dark:border-gray-600"
                 />
                 <div class="min-w-[14rem] flex-1 space-y-3">
@@ -343,7 +328,7 @@ fn AvatarCropperPanel(
             </div>
             <div class="flex flex-wrap items-center gap-3">
                 <Button disabled=pending on:click=move |_| on_save.run(())>
-                    {move || if pending.get() { "Uploading…" } else { "Save cropped avatar" }}
+                    {move || if pending.get() { "Uploading…" } else { "Save photo" }}
                 </Button>
                 <button
                     type="button"
@@ -359,10 +344,7 @@ fn AvatarCropperPanel(
 }
 
 #[component]
-fn RemoveAvatarDialog(
-    open: RwSignal<bool>,
-    on_avatar_updated: Callback<AvatarUpdate>,
-) -> impl IntoView {
+fn RemoveAvatarDialog(open: RwSignal<bool>, editor: Editor) -> impl IntoView {
     let auth = use_auth();
     let delete_error = RwSignal::new(String::new());
     Effect::new(move |_| {
@@ -378,19 +360,21 @@ fn RemoveAvatarDialog(
                 Ok(()) => {
                     open.set(false);
                     delete_error.set(String::new());
-                    on_avatar_updated.run(AvatarUpdate {
-                        has_avatar: false,
-                        avatar_version: None,
-                        profile_version: None,
-                        message: "Avatar removed.".to_owned(),
-                    });
+                    photo_changed(
+                        editor,
+                        PhotoChange {
+                            has_avatar: false,
+                            avatar_version: None,
+                            profile_version: None,
+                        },
+                    );
                 }
                 Err(AppError::Http { status: 401, .. }) => {
                     open.set(false);
                     auth.reconcile_session_after_refusal();
                 }
                 Err(err) => delete_error.set(err.friendly_message(
-                    "We couldn't remove your avatar right now. Please try again in a moment.",
+                    "We couldn't remove your photo right now. Please try again in a moment.",
                 )),
             }
         }
@@ -399,7 +383,7 @@ fn RemoveAvatarDialog(
     view! {
         <Dialog
             id="remove-avatar-dialog"
-            title="Remove avatar"
+            title="Remove photo"
             icon=IconName::Delete
             open=open
             busy=delete_action.pending()
@@ -415,7 +399,7 @@ fn RemoveAvatarDialog(
                 }
             >
                 <p class="text-sm text-gray-700 dark:text-gray-200">
-                    "Permanently delete your uploaded avatar and disable public avatar delivery? Apps embedding your avatar URL will receive a fallback avatar or 404 once caches expire."
+                    "This deletes your photo. Websites and apps that show it get a placeholder instead, some of them only after a few minutes."
                 </p>
                 <div aria-live="polite">
                     {move || {
@@ -437,7 +421,7 @@ fn RemoveAvatarDialog(
                         class=DESTRUCTIVE
                         disabled=move || delete_action.pending().get()
                     >
-                        {move || if delete_action.pending().get() { "Removing…" } else { "Delete avatar" }}
+                        {move || if delete_action.pending().get() { "Removing…" } else { "Remove photo" }}
                     </button>
                 </div>
             </form>

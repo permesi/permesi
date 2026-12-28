@@ -1,10 +1,11 @@
 //! SSH and PGP public keys of the signed-in account, part of `/account/public`.
 //!
 //! Flow Overview: the section lists the keys, adds one at a time and publishes each kind by its
-//! own switch. Changes save at once, apart from the profile form. The server requires a recent
+//! own switch. Changes save at once. The server requires a recent
 //! sign-in to add or publish; the dialog then asks for the password and the person repeats the
 //! change. A pasted private key is refused here and never sent.
 
+use super::editor::Editor;
 use crate::{
     app_lib::AppError,
     components::{
@@ -66,21 +67,34 @@ impl Changes {
 
 /// Lists, adds, removes and publishes the account's SSH and PGP keys.
 #[component]
-pub(super) fn PublicKeysSection() -> impl IntoView {
+pub(super) fn PublicKeysSection(editor: Editor) -> impl IntoView {
     let changes = Changes {
         auth: use_auth(),
         saved: RwSignal::new(None),
         error: RwSignal::new(String::new()),
         reauth: RwSignal::new(false),
     };
-    let loaded = LocalResource::new(|| async { client::list_public_keys().await });
+    // The addresses of the keys follow the username, and the page being on decides who sees them.
+    let depends_on = Memo::new(move |_| {
+        editor.saved.with(|saved| {
+            (
+                saved.public_id.clone(),
+                saved.username.clone(),
+                saved.profile_public,
+            )
+        })
+    });
+    let loaded = LocalResource::new(move || {
+        depends_on.track();
+        async { client::list_public_keys().await }
+    });
     Effect::new(move |_| {
         if let Some(result) = loaded.get() {
             changes.finish(result);
         }
     });
     view! {
-        <section id="public-keys" class="min-w-0 space-y-5 rounded-lg border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800">
+        <section id="public-keys" class="min-w-0 space-y-5 pt-2">
             <div class="space-y-1">
                 <h2 class="text-lg font-semibold text-gray-900 dark:text-white">"Public keys"</h2>
                 <p class="text-sm text-gray-600 dark:text-gray-300">
@@ -91,7 +105,7 @@ pub(super) fn PublicKeysSection() -> impl IntoView {
                 || changes.error.with(String::is_empty).then(|| view! { <Spinner /> }).into_any(),
                 |keys| view! { <KeyFiles keys=keys changes=changes /> }.into_any(),
             )}
-            <AddKey changes=changes />
+            <AddKey changes=changes editor=editor />
             <div aria-live="polite">
                 {move || Some(changes.error.get()).filter(|message| !message.is_empty()).map(|message| view! {
                     <Alert kind=AlertKind::Error message=message />
@@ -145,7 +159,7 @@ fn KeyFiles(keys: MePublicKeysResponse, changes: Changes) -> impl IntoView {
                     on_change=Callback::new(move |gpg| { publish.dispatch(PublishKeysRequest { gpg, ..current }); }) />
             })}
             {(page_hidden && any_shown).then(|| view! {
-                <Alert kind=AlertKind::Info message="Your keys stay hidden until you enable your public profile page.".to_owned() />
+                <Alert kind=AlertKind::Info message="Your keys stay hidden until everyone can see your profile.".to_owned() />
             })}
         </div>
         {if keys.keys.is_empty() {
@@ -241,13 +255,20 @@ fn KeyRow(
 
 /// One text field for either kind; the server recognizes the format.
 #[component]
-fn AddKey(changes: Changes) -> impl IntoView {
+fn AddKey(changes: Changes, editor: Editor) -> impl IntoView {
     const PRIVATE: &str =
         "That is a private key. It was not sent. Never share it; paste the public key instead.";
     let text = RwSignal::new(String::new());
     let add = Action::new_local(move |key: &String| {
         let request = AddPublicKeyRequest { key: key.clone() };
         async move {
+            // The server keeps keys with the profile, which the first change creates.
+            if !editor.ensure_exists().await {
+                changes
+                    .error
+                    .try_set("Your public keys could not be changed. Try again.".to_owned());
+                return;
+            }
             if changes.finish(client::add_public_key(&request).await) {
                 text.set(String::new());
             }
