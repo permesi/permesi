@@ -172,6 +172,7 @@ if [[ "$mode" != dev ]]; then
   fi
   mkdir -p "$base/image/apps/web"
   cp apps/web/{Dockerfile,nginx.conf,security-headers.conf,config-check.sh,profile-proxy.sh} "$base/image/apps/web/"
+  cp LICENSE THIRD_PARTY_LICENSES.txt "$base/image/"
   cp -a "$base/dist" "$base/image/apps/web/dist"
   # The scratch root remains private. The shipped image runs as non-root, so
   # normalize only the public build payload copied into that image.
