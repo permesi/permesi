@@ -336,7 +336,10 @@ EOH
 }
 ```
 
-Example systemd units (one per service; adjust paths and domains as needed):
+Example systemd units (one per service; adjust paths and domains as needed). Save them as
+`/etc/systemd/system/openbao-agent-permesi.service` and `openbao-agent-genesis.service`, the names that the service
+units require. The packages do not create the service users: `useradd --system --shell /usr/sbin/nologin permesi`,
+and the same for `genesis`.
 
 Each Agent unit owns its service's runtime directory and runs as the `openbao` user with the service's group, so the socket (`0660`) and the rendered TLS bundle (`0640`) are readable by the service and by nobody else. The service units in `contrib/systemd` therefore do not declare `RuntimeDirectory` themselves.
 

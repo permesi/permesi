@@ -627,8 +627,8 @@ starts, and a Rust panic.
 
 The frontend is a static bundle that runs entirely in the browser. You can deploy it either as static files or from the published `ghcr.io/permesi/web` image.
 
-1.  **Download**: Get the latest `permesi-web-dist.tar.gz` from the release page.
-2.  **Extract**: Unpack the archive into your web server's root directory (e.g., `/var/www/permesi`).
+1.  **Download**: Get the latest `permesi-web-dist-<version>.tar.gz` from the release page.
+2.  **Extract**: Unpack the archive into your web server's root directory: `tar -xzf permesi-web-dist-<version>.tar.gz --strip-components=1 -C /var/www/permesi`.
 3.  **Configure**: Write the four settings of your instance into `config.js` in the extracted folder, or mount
     the file over `/usr/share/nginx/html/config.js` in the container. The build contains none of them: without
     a complete file the container stops and the site says what is missing.

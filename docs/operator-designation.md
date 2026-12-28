@@ -55,7 +55,7 @@ To hand an instance over with a link:
 
    ```bash
    PERMESI_OPERATOR_LINK_DSN='postgres://...' permesi operator-link \
-     --email alice@example.com --frontend-base-url https://auth.example.com
+     --email alice@example.com --frontend-base-url https://example.com
    ```
 
    It prints the link once. The link works for 24 hours, or for `--valid-hours` from 1 to 168.

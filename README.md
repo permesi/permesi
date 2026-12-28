@@ -203,7 +203,7 @@ The web build names no server. Each instance puts its addresses and client ID in
 ### Testing
 
 - **Full local validation:** `just test` (formatting, native & WASM Clippy, release web build, and workspace tests).
-- **Browser tests:** `just web-test-browser` builds the console and runs the Chromium fixture suite plus real PostgreSQL authorization, OPAQUE deletion, and admin inspection browser tests (`just web-test-browser-built` reuses an existing build).
+- **Browser tests:** `just web-test-browser` builds the console and runs the Chromium fixture suite plus real PostgreSQL authorization, OPAQUE deletion, applications and operator link browser tests (`just web-test-browser-built` reuses an existing build).
 - **Isolated multi-replica OAuth & HA scenarios:** On a clean checkout, install the Better Auth fixture's Node 24 dependencies once with `just oauth-scenario-better-auth-setup` before running the default `full` or `interop` suites. Then run `just oauth-scenario` to launch disposable PostgreSQL 19, OpenBao 2.7, Genesis, 3–5 Permesi replicas, the compiled Web console, and Chromium (`--suite smoke`, `--suite ha`, `--suite token`, `--suite refresh`, `--suite interop --access-token-ttl-seconds 10`, or `--replicas 5 --suite full`). See [docs/oauth-scenarios.md](docs/oauth-scenarios.md).
 
 ### Containers & Fresh Database Bootstrap

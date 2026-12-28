@@ -33,6 +33,10 @@ When serving over TCP/TLS (that is, without `--socket-path`), `permesi` first bi
 with dual-stack enabled so one listener can accept both IPv6 and IPv4 traffic. If the host does
 not provide a usable IPv6 stack, it falls back to `0.0.0.0:PORT`.
 
+The examples below show only the connection. Every start also needs the addresses of the instance and a mail
+relay: `PERMESI_ADMISSION_ISS`, `PERMESI_OIDC_ISSUER`, `PERMESI_OPAQUE_SERVER_ID`, `PERMESI_FRONTEND_BASE_URL` and
+`PERMESI_SMTP_*`, as in the [environment example](../../contrib/systemd/permesi.env.example).
+
 ### TCP Mode (AppRole)
 
 `--openbao-url` accepts an OpenBao origin (`http(s)://host[:port]`) or an explicit AppRole login URL. An origin is completed to the standard AppRole login path; any other URL is used as-is (its path and query preserved). Requires role-id and secret-id (or wrapped token).

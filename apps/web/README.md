@@ -37,17 +37,17 @@ Permesi separates two navigation contexts for the same authenticated person with
 separate account types:
 
 - **Personal Account** (default post-login experience):
-  - `/account` (and legacy `/console/dashboard`): Account overview with fixed links to Personal info,
+  - `/account`: Account overview with fixed links to Personal info,
     Security, Connected apps, Public profile, and Data & privacy. People without operator access
     navigate from this page and return using the **Account** link. Operators also have an
     **Administration** section and side navigation.
-  - `/account/profile` (and legacy `/console/me`): Personal info with inline editing of
+  - `/account/profile`: Personal info with inline editing of
     display name and language/locale via `PATCH /v1/me` (including clearing values and
     dirty-state/unload protection), plus read-only account metadata.
-  - `/account/security` (and legacy `/console/me/security`): Password, passkeys,
+  - `/account/security`: Password, passkeys,
     two-factor authentication, recovery codes, and active sessions (`GET /v1/me/sessions`,
     marking the current browser session and allowing individual session sign-out).
-  - `/account/apps` (and legacy `/console/me/connected-apps`): Connected apps authorized
+  - `/account/apps`: Connected apps authorized
     via Sign in with Permesi, showing visible plain-English scope descriptions matching
     `/userinfo` claims, collapsible technical identifiers, and revocation confirmation.
   - `/account/privacy`: Data & privacy overview separating private account data, data

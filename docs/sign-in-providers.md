@@ -26,7 +26,7 @@ You need to be a [platform operator](operator-designation.md).
 
 1. Prepare OpenBao. The client secret is encrypted with the Transit key `identity-providers`. The
    [OpenTofu module](../openbao/contrib/opentofu/README.md) creates the key and lets Permesi use it.
-3. If you restrict outgoing connections, let the API servers reach the provider over HTTPS. With the
+2. If you restrict outgoing connections, let the API servers reach the provider over HTTPS. With the
    [Helm chart](https://github.com/permesi/permesi-helm), add it to the egress rules.
 
    | Provider | Hosts |
@@ -37,11 +37,11 @@ You need to be a [platform operator](operator-designation.md).
    | GitLab, Permesi | The server you enter |
    | Discord | `discord.com` |
 
-4. In the Permesi console open **Platform Admin → Sign-in Providers** and open the provider. The page shows the steps
+3. In the Permesi console open **Platform Admin → Sign-in Providers** and open the provider. The page shows the steps
    at the provider and the return address to enter there. It is always `<issuer>/v1/auth/provider/<provider>/callback`.
-5. Enter the client ID and secret, keep **People can use it** ticked and save. The console asks for your password if
+4. Enter the client ID and secret, keep **People can use it** ticked and save. The console asks for your password if
    you have not entered it in the last ten minutes.
-6. Connect your own account under **Account → Security**, sign out, and sign in with it.
+5. Connect your own account under **Account → Security**, sign out, and sign in with it.
 
 Use a registration of its own for each environment, and only for Permesi.
 

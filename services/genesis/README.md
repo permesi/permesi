@@ -121,6 +121,8 @@ not provide a usable IPv6 stack, it falls back to `0.0.0.0:PORT`.
 
 ### Connectivity Modes
 
+The examples below show only the connection. Every start also needs `GENESIS_ADMISSION_ISS`, the address of Genesis.
+
 **1. TCP Mode (AppRole)**
 
 Use when connecting via HTTP/HTTPS. Requires `role-id` and `secret-id` (or wrapped token).
