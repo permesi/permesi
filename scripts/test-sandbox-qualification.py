@@ -145,6 +145,7 @@ class SandboxHandoff(unittest.TestCase):
             "oauth-scenarios",
             "browser-tests",
             "sandbox-images",
+            "packages",
         ):
             self.assertIn(job, build["ci-ok"]["needs"], job)
 

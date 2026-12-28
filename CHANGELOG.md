@@ -2,6 +2,19 @@
 
 Releases before 0.7.0 are described on the [releases page](https://github.com/permesi/permesi/releases).
 
+## Unreleased
+
+No SQL changes since 0.7.0.
+
+- The Debian and RPM packages create the system user of their service, and the service can read its
+  configuration directory. Before, `useradd` was needed by hand.
+- They run on older systems too, such as Debian 12 and Red Hat Enterprise Linux 9. The RPM of 0.7.0 refused the
+  latter.
+- Updating the Debian package no longer stops and disables the service. The package of 0.7.0 still does it once,
+  when you update from it: run `systemctl enable --now permesi.service genesis.service` afterwards.
+- Both packages contain examples for the OpenBao Agent that the services need.
+- A release checks its libraries and images for known vulnerabilities before it signs them.
+
 ## [0.7.0] - 2026-12-28
 
 0.7.0 is a new starting point. One instance is one space with applications; organizations, projects and

@@ -477,6 +477,9 @@ jobs:
   # hosted runners, and a failure there shows as a failed `Qualify published images` run
   # without changing the result of this workflow, which `just release` waits for before
   # it moves `main`. The digests are checked here because they become workflow inputs.
+  # The charts are the ones sandbox CI qualified this commit with: permesi-helm's `main`
+  # gets them only shortly before a release, so until then it can hold charts for the
+  # previous version, which fail against these images.
   qualify-develop:
     name: Start qualification of the develop images
     needs: [package]
@@ -484,7 +487,12 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: write
+      contents: read
+      statuses: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Dispatch Qualify published images
         env:
           GH_TOKEN: ${{ github.token }}
@@ -496,9 +504,41 @@ jobs:
           for digest in "$PERMESI_DIGEST" "$GENESIS_DIGEST" "$WEB_DIGEST"; do
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::a develop image has no digest"; exit 1; }
           done
+          chart="$(python3 scripts/release-chart-guard.py --print-chart "$GITHUB_SHA")"
           gh workflow run release-qualify.yml --repo "$GITHUB_REPOSITORY" --ref develop \
+            -f chart_ref="$chart" \
             -f app_sha="$GITHUB_SHA" -f permesi_digest="$PERMESI_DIGEST" \
             -f genesis_digest="$GENESIS_DIGEST" -f web_digest="$WEB_DIGEST"
+
+  # The release builds and tests its packages the same way, on both architectures. This
+  # finds a mistake in a script or unit file before release day.
+  packages:
+    name: Packages
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: image-binaries
+          path: dist-bin
+      - uses: ./.github/actions/rust-toolchain
+      - name: Install the packaging tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev rpm
+          cargo install --locked cargo-deb --version 3.8.0
+          cargo install --locked cargo-generate-rpm --version 0.21.1
+      - name: Build the packages
+        run: ./scripts/build-packages dist-bin dist
+      - name: Install, update and remove the packages
+        env:
+          CONTAINER_TOOL: podman
+        run: ./scripts/test-packages dist
 
   # One aggregate check for branch protection and the release flow: it passes only
   # when every test and build job succeeded, so the required check never depends on
@@ -514,12 +554,13 @@ jobs:
       - oauth-scenarios
       - browser-tests
       - sandbox-images
+      - packages
     runs-on: ubuntu-latest
     steps:
       - name: Require every job to have succeeded
         shell: bash
         env:
-          RESULTS: ${{ format('{0} {1} {2} {3} {4} {5}', needs.test.result, needs.build.result, needs.frontend-build.result, needs.scenario-build.result, needs.oauth-scenarios.result, needs.browser-tests.result) }}
+          RESULTS: ${{ format('{0} {1} {2} {3} {4} {5} {6}', needs.test.result, needs.build.result, needs.frontend-build.result, needs.scenario-build.result, needs.oauth-scenarios.result, needs.browser-tests.result, needs.packages.result) }}
           CANDIDATES: ${{ needs.sandbox-images.result }}
         run: |
           if [[ "$GITHUB_REF" == refs/heads/sandbox && "$CANDIDATES" != success ]]; then exit 1; fi

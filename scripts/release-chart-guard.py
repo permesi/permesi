@@ -108,13 +108,29 @@ def main():
     parser.add_argument(
         "commit", help="full SHA of the application commit to release"
     )
-    commit = parser.parse_args().commit
+    parser.add_argument(
+        "--print-chart",
+        action="store_true",
+        help="only print the chart revision sandbox CI qualified the commit"
+        " with, whether or not main has it yet",
+    )
+    arguments = parser.parse_args()
+    commit = arguments.commit
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         parser.error("commit must be a full 40-character SHA")
     try:
+        statuses = api(
+            f"repos/{APP_REPO}/commits/{commit}/statuses?per_page=100"
+        )
+        if arguments.print_chart:
+            chart = qualified_chart(statuses)
+            if chart is None:
+                raise Refused(f"{commit} has no containment qualification.")
+            print(chart)
+            return 0
         chart, ahead = check(
             commit,
-            api(f"repos/{APP_REPO}/commits/{commit}/statuses?per_page=100"),
+            statuses,
             lambda base: api(f"repos/{CHART_REPO}/compare/{base}...main"),
         )
     except Refused as refused:

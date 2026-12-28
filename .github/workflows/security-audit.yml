@@ -3,6 +3,13 @@ name: Rust Security Audit
 
 on:
   workflow_dispatch:
+  # `release.yml` runs the library checks again before it signs anything.
+  workflow_call:
+    inputs:
+      release:
+        description: Called by a release; uses no build cache and leaves out the images of the last release
+        required: true
+        type: boolean
   schedule:
     # Weekly coverage catches newly published advisories without duplicating every CI run.
     - cron: '23 4 * * 1'
@@ -50,6 +57,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: ${{ !inputs.release }}
 
       - name: Install cargo-audit
         run: cargo install cargo-audit --version 0.23.0 --locked
@@ -77,7 +85,8 @@ jobs:
   # Candidates are scanned when they are built. This finds what became known after a release.
   released-images:
     name: Scan the released images
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # A called workflow sees the event of its caller, so a release would match as well.
+    if: ${{ !inputs.release && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

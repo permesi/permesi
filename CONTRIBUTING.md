@@ -184,9 +184,11 @@ Release workflow (workflow_dispatch on develop)
                OpenAPI specs carry it; main is an ancestor; `CI OK` passed on this commit;
                the chart revision qualified with it is on permesi-helm's main
  build         musl archives, Debian and RPM packages for x86_64 (amd64) and aarch64 (arm64),
-               each on a native hosted runner, nothing from a cache
+               each on a native hosted runner, nothing from a cache; the packages are
+               installed, updated and removed on clean systems
+ audit         known vulnerabilities, sources and licenses of the locked libraries
  frontend      the production web build, signed (checksums, cosign, build provenance)
- images        permesi, genesis and web, pushed only as `:sha-<commit>`
+ images        permesi, genesis and web, pushed only as `:sha-<commit>`, then scanned
  qualify       both containment profiles against exactly those image digests, with the
                charts on permesi-helm's main; nothing below runs unless it passes
  images-sign   the qualified digests keylessly signed and OCI-attested

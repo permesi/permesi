@@ -130,6 +130,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release-chart-guard.py "${GITHUB_SHA}"
 
+  # Known vulnerabilities, sources and licenses of the locked libraries, looked up on the day of
+  # the release: the check of the commit itself can be weeks old. Signing waits for it.
+  audit:
+    name: Audit the libraries
+    needs: guard
+    permissions:
+      contents: read
+    uses: ./.github/workflows/security-audit.yml
+    with:
+      release: true
+
   # One leg per CPU, each on a native runner: the musl archives, the Debian package and the
   # RPM package of that architecture. Keep the release's expected file set in step with this matrix.
   build:
@@ -143,17 +154,11 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            deb_arch: amd64
-            rpm_arch: x86_64
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
-            deb_arch: arm64
-            rpm_arch: aarch64
     env:
       VERSION: ${{ needs.guard.outputs.version }}
       TARGET: ${{ matrix.target }}
-      DEB_ARCH: ${{ matrix.deb_arch }}
-      RPM_ARCH: ${{ matrix.rpm_arch }}
       # Native musl compiler for crates that build C code, on either architecture.
       CC_aarch64_unknown_linux_musl: musl-gcc
       CC_x86_64_unknown_linux_musl: musl-gcc
@@ -175,65 +180,34 @@ jobs:
       - name: Build
         run: cargo build --release --locked --target "${TARGET}" -p permesi -p genesis --features permesi/telemetry,genesis/telemetry
 
+      - name: Install the packaging tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev rpm
+          cargo install --locked cargo-deb --version 3.8.0
+          cargo install --locked cargo-generate-rpm --version 0.21.1
+
+      # The packages carry the same static binaries as the archives and the images. The names
+      # come from the machine that builds them; the release checks its exact file set.
+      - name: Build the packages
+        run: ./scripts/build-packages "target/${TARGET}/release" dist
+
+      - name: Install, update and remove the packages
+        env:
+          CONTAINER_TOOL: podman
+        run: ./scripts/test-packages dist
+
       - name: Build archives
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p dist
           for binary_name in permesi genesis; do
             dirname="${binary_name}-${VERSION}-${TARGET}"
             mkdir "$dirname"
             mv "target/${TARGET}/release/$binary_name" "$dirname"
             cp LICENSE THIRD_PARTY_LICENSES.txt "$dirname"
             tar -czf "dist/$dirname.tar.gz" "$dirname"
-          done
-
-      - name: Install Debian packaging tools
-        run: sudo apt-get update && sudo apt-get install -y dpkg-dev fakeroot
-
-      - name: Install cargo-deb
-        run: cargo install --locked cargo-deb --version 3.8.0
-
-      # cargo-deb names the package after the runner's architecture, which is the target's.
-      - name: Build Debian packages
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo build --release --locked -p permesi -p genesis --features permesi/telemetry,genesis/telemetry
-          cargo deb -p permesi --no-build
-          cargo deb -p genesis --no-build
-          for binary_name in permesi genesis; do
-            deb="$(ls target/debian/${binary_name}_*.deb)"
-            actual="$(dpkg-deb --field "${deb}" Architecture)"
-            if [[ "${actual}" != "${DEB_ARCH}" ]]; then
-              echo "::error::${deb} is for ${actual}, expected ${DEB_ARCH}."
-              exit 1
-            fi
-            mv "${deb}" "dist/${binary_name}_${VERSION}_${DEB_ARCH}.deb"
-          done
-          ls -al dist
-
-      - name: Install RPM packaging tools
-        run: sudo apt-get install -y rpm
-
-      - name: Install cargo-generate-rpm
-        run: cargo install --locked cargo-generate-rpm --version 0.21.1
-
-      # The release binaries were built above for the runner's architecture, which is the
-      # target's; cargo-generate-rpm names the package after that architecture too.
-      - name: Build RPM packages
-        shell: bash
-        run: |
-          set -euo pipefail
-          for binary_name in permesi genesis; do
-            cargo generate-rpm -p "services/${binary_name}"
-            rpm_file="$(ls "target/generate-rpm/${binary_name}"-*.rpm)"
-            actual="$(rpm -qp --queryformat '%{ARCH}' "${rpm_file}")"
-            if [[ "${actual}" != "${RPM_ARCH}" ]]; then
-              echo "::error::${rpm_file} is for ${actual}, expected ${RPM_ARCH}."
-              exit 1
-            fi
-            mv "${rpm_file}" "dist/${binary_name}-${VERSION}-1.${RPM_ARCH}.rpm"
           done
           ls -al dist
 
@@ -448,6 +422,18 @@ jobs:
             echo "${service}_digest=$(resolve_digest "${service}")" >> "$GITHUB_OUTPUT"
           done
 
+      # Sandbox scanned candidates of the same commit. This is a new build with the Alpine
+      # packages of today, so the images that ship are scanned themselves.
+      - name: Look for known vulnerabilities in the images
+        env:
+          CONTAINER_TOOL: podman
+          PERMESI_DIGEST: ${{ steps.push.outputs.permesi_digest }}
+          GENESIS_DIGEST: ${{ steps.push.outputs.genesis_digest }}
+          WEB_DIGEST: ${{ steps.push.outputs.web_digest }}
+        run: |
+          ./scripts/scan-images "ghcr.io/permesi/permesi@${PERMESI_DIGEST}" \
+            "ghcr.io/permesi/genesis@${GENESIS_DIGEST}" "ghcr.io/permesi/web@${WEB_DIGEST}"
+
   # Sandbox CI qualified candidate images built from this commit; the images above are a
   # fresh build of it. Run both containment profiles against exactly these digests, with
   # the charts on permesi-helm's main that the bump will be built from, before the tag
@@ -475,7 +461,7 @@ jobs:
     name: Sign Images
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    needs: [images, qualify]
+    needs: [images, qualify, audit]
     permissions:
       contents: read
       packages: write
