@@ -274,7 +274,7 @@ pub async fn admin_infra(
             crate::api::handlers::auth::types::OpenBaoStatus {
                 status: "error".to_string(),
                 version: "unknown".to_string(),
-                sealed: true,
+                sealed: None,
             }
         }
     };

@@ -473,19 +473,16 @@ impl OpenBaoTransport {
                 }
                 let mut response = request.send().await?;
                 let status = response.status();
-                let json_body = if let Some(limit) = limit {
-                    let mut bytes = Vec::new();
-                    while let Some(chunk) = response.chunk().await? {
-                        anyhow::ensure!(
-                            chunk.len() <= limit - bytes.len(),
-                            "OpenBao response too large"
-                        );
-                        bytes.extend_from_slice(&chunk);
-                    }
-                    serde_json::from_slice(&bytes)?
-                } else {
-                    response.json().await?
-                };
+                let limit = limit.unwrap_or(usize::MAX);
+                let mut bytes = Vec::new();
+                while let Some(chunk) = response.chunk().await? {
+                    anyhow::ensure!(
+                        chunk.len() <= limit - bytes.len(),
+                        "OpenBao response too large"
+                    );
+                    bytes.extend_from_slice(&chunk);
+                }
+                let json_body = parse_body(status, &bytes)?;
                 Ok(OpenBaoResponse {
                     url,
                     status,
@@ -544,7 +541,7 @@ impl OpenBaoTransport {
                 })
                 .await
                 .map_err(|_| anyhow!("openbao request timed out"))??;
-                let json_body: Value = serde_json::from_slice(&collected.to_bytes())?;
+                let json_body = parse_body(status, &collected.to_bytes())?;
                 Ok(OpenBaoResponse {
                     url,
                     status,
@@ -656,6 +653,15 @@ impl std::fmt::Debug for OpenBaoTransport {
                 .field("user_agent", &self.user_agent)
                 .finish(),
         }
+    }
+}
+
+/// An error can come from a proxy in between, with a page instead of JSON. Its status still counts.
+fn parse_body(status: StatusCode, bytes: &[u8]) -> Result<Value> {
+    match serde_json::from_slice(bytes) {
+        Ok(body) => Ok(body),
+        Err(_) if !status.is_success() => Ok(Value::Null),
+        Err(error) => Err(error.into()),
     }
 }
 

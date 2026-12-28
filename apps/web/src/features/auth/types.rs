@@ -419,7 +419,8 @@ pub struct DatabaseStats {
 pub struct OpenBaoStatus {
     pub status: String,
     pub version: String,
-    pub sealed: bool,
+    /// `None` when the server could not ask OpenBao.
+    pub sealed: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

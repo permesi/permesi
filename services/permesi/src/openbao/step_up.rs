@@ -1,5 +1,5 @@
 use anyhow::Result;
-use http::Method;
+use http::{Method, StatusCode};
 use openbao_client::OpenBaoTransport;
 use serde_json::Value;
 use thiserror::Error;
@@ -47,7 +47,10 @@ impl StepUpClient {
             .map_err(|_| LookupSelfError::Unavailable)?;
 
         if !response.status.is_success() {
-            return if response.status.is_client_error() {
+            // 429 also comes from a standby node: nothing is known about the token.
+            return if response.status.is_client_error()
+                && response.status != StatusCode::TOO_MANY_REQUESTS
+            {
                 Err(LookupSelfError::Unauthorized)
             } else {
                 Err(LookupSelfError::Unavailable)
@@ -81,14 +84,13 @@ impl StepUpClient {
             .and_then(Value::as_str)
             .unwrap_or("unknown")
             .to_string();
-        let sealed = response
-            .body
-            .get("sealed")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        let sealed = response.body.get("sealed").and_then(Value::as_bool);
 
         Ok(crate::api::handlers::auth::types::OpenBaoStatus {
-            status: if response.status.is_success() {
+            // Standby nodes answer with 429, 472 or 473 and are healthy.
+            status: if response.status.is_success()
+                || matches!(response.status.as_u16(), 429 | 472 | 473)
+            {
                 "ok".to_string()
             } else {
                 "unhealthy".to_string()
@@ -184,6 +186,61 @@ mod tests {
         let client = StepUpClient::new(transport)?;
         let result = client.lookup_self("token").await;
         assert!(matches!(result, Err(LookupSelfError::Unauthorized)));
+        Ok(())
+    }
+
+    async fn answering(
+        route: &str,
+        answer: ResponseTemplate,
+    ) -> Result<(MockServer, StepUpClient)> {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(answer)
+            .mount(&server)
+            .await;
+        let target = OpenBaoTarget::parse(&server.uri())?;
+        let client = StepUpClient::new(OpenBaoTransport::from_target("test", target)?)?;
+        Ok((server, client))
+    }
+
+    /// A standby node or a proxy page says nothing about the token.
+    #[tokio::test]
+    async fn lookup_self_tells_an_outage_from_a_refused_token() -> Result<()> {
+        for answer in [
+            ResponseTemplate::new(429).set_body_json(json!({"errors": []})),
+            ResponseTemplate::new(502).set_body_string("<html>Bad gateway</html>"),
+        ] {
+            let (_server, client) = answering("/v1/auth/token/lookup-self", answer).await?;
+            let result = client.lookup_self("token").await;
+            assert!(matches!(result, Err(LookupSelfError::Unavailable)));
+        }
+        // A refusal counts without a JSON body too.
+        let refused = ResponseTemplate::new(403).set_body_string("denied");
+        let (_server, client) = answering("/v1/auth/token/lookup-self", refused).await?;
+        let result = client.lookup_self("token").await;
+        assert!(matches!(result, Err(LookupSelfError::Unauthorized)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn health_reports_standby_and_never_guesses_the_seal() -> Result<()> {
+        let json =
+            |code: u16, body: serde_json::Value| ResponseTemplate::new(code).set_body_json(body);
+        for (answer, status, sealed) in [
+            (json(200, json!({"sealed": false})), "ok", Some(false)),
+            (json(429, json!({"sealed": false})), "ok", Some(false)),
+            (json(503, json!({"sealed": true})), "unhealthy", Some(true)),
+            (
+                ResponseTemplate::new(502).set_body_string("<html></html>"),
+                "unhealthy",
+                None,
+            ),
+        ] {
+            let (_server, client) = answering("/v1/sys/health", answer).await?;
+            let health = client.health().await?;
+            assert_eq!((health.status.as_str(), health.sealed), (status, sealed));
+        }
         Ok(())
     }
 }

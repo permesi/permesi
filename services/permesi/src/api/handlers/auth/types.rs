@@ -260,7 +260,9 @@ pub struct DatabaseStats {
 pub struct OpenBaoStatus {
     pub status: String,
     pub version: String,
-    pub sealed: bool,
+    /// Missing when OpenBao could not be asked, so that nobody unseals one that only the network
+    /// hides.
+    pub sealed: Option<bool>,
 }
 
 #[derive(ToSchema, Serialize, Deserialize, Debug)]

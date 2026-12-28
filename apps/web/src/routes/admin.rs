@@ -108,7 +108,7 @@ fn render_infra_grid(data: AdminInfraResponse) -> impl IntoView {
     } else {
         StatusTone::Danger
     };
-    let openbao_tone = if data.openbao.status == "ok" && !data.openbao.sealed {
+    let openbao_tone = if data.openbao.status == "ok" && data.openbao.sealed == Some(false) {
         StatusTone::Positive
     } else {
         StatusTone::Danger
@@ -155,7 +155,11 @@ fn render_infra_grid(data: AdminInfraResponse) -> impl IntoView {
                     </div>
                     <div class="flex justify-between text-sm">
                         <span class="text-gray-500 dark:text-gray-400">"Sealed"</span>
-                        <span class="font-medium dark:text-white">{data.openbao.sealed.to_string()}</span>
+                        <span class="font-medium dark:text-white">{match data.openbao.sealed {
+                            Some(true) => "Yes",
+                            Some(false) => "No",
+                            None => "Unknown",
+                        }}</span>
                     </div>
                     <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm">
                         <span class="text-gray-500 dark:text-gray-400">"Status"</span>
