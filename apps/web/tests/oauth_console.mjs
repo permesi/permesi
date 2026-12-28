@@ -237,12 +237,12 @@ const server=http.createServer(async(req,res)=>{
   }
   if(p.startsWith('/v1/me/public-keys')){
    const file=(kind,suffix)=>({visibility:keyVisibility[kind],url:`${reqOrigin}/${publicId}${suffix}`,username_url:publicProfile.username?`${reqOrigin}/${publicProfile.username}${suffix}`:null});
-   const list=()=>({profile_public:publicProfile.profile_public,ssh:file('ssh','.keys'),gpg:file('gpg','.gpg'),keys:publicKeys});
+   const list=()=>({profile_public:publicProfile.profile_public,ssh:publicProfile.public_id?file('ssh','.keys'):null,gpg:publicProfile.public_id?file('gpg','.gpg'):null,keys:publicKeys});
    const stale={error:{code:'reauthentication_required',message:'Verify your password again to change your public keys.'}};
    if(req.method==='GET')return send(200,list());
    if(req.method==='DELETE'){publicKeys=publicKeys.filter(key=>!p.endsWith(key.id));return send(204);}
    if(requireRecentKeyAuthentication)return send(401,stale);
-   if(req.method==='POST'&&publicProfile.state!=='initialized')return send(409,{error:{code:'public_profile_required',message:'Save your public profile first.'}});
+   if(req.method==='POST'&&publicProfile.state!=='initialized')return send(409,{error:{code:'conflict',message:'Save your public profile first.'}});
    if(req.method==='POST'){const gpg=input.key.startsWith('-----BEGIN PGP');publicKeys=[...publicKeys,{id:`99999999-9999-4999-8999-99999999999${publicKeys.length}`,kind:gpg?'gpg':'ssh',algorithm:gpg?'Ed25519':'ssh-ed25519',fingerprint:gpg?'DCE7F162EE83C9175F2199162FF556C0F53450D6':'SHA256:uNiVztksCsDhcc0u9e8BrrJXVGDnOzkLZOTiX9CRqbM',identities:gpg?['Alice Example <alice@example.com>']:[],created_at:time}];return send(201,list());}
    keyVisibility={ssh:input.ssh,gpg:input.gpg};return send(200,list());
   }
@@ -661,14 +661,15 @@ try {
  assert(!await evaluate("document.body.textContent.includes('Username link')"),'The username link must be absent without a username');
  // A first key creates the profile it is stored with, and publishes nothing.
  {
-  const before={publicProfile,publicKeys};publicKeys=[];
+  const before={publicProfile,publicKeys,keyVisibility};publicKeys=[];keyVisibility={ssh:'private',gpg:'private'};
   publicProfile={...publicProfile,state:'uninitialized',public_id:null,username:null,profile_public:false,avatar_public:false,has_avatar:false,headline:null,bio:null,location:null,website_url:null,links:[],urls:null,profile_version:0};
   await goto('/account/public');await wait("document.getElementById('public-keys')?.innerText.includes('No keys yet')");
+  assert(!await evaluate("!!document.getElementById('publish-ssh-keys')"),'Nothing can be published before there is a profile');
   const count=saves().length;
   await fill('new-public-key','ssh-ed25519 AAAA alice@laptop');await evaluate("[...document.querySelectorAll('#public-keys button')].find(e=>e.textContent.trim()==='Add key').click()");
-  await wait("document.getElementById('public-keys').innerText.includes('SHA256:')");
+  await wait("document.getElementById('public-keys').innerText.includes('SHA256:')&&document.getElementById('publish-ssh-keys')&&!document.getElementById('publish-ssh-keys').checked");
   assert.equal(saves().length,count+1);assert.deepEqual([saves().at(-1).expected_version,saves().at(-1).profile_public,saves().at(-1).avatar_public],[0,false,false]);
-  ({publicProfile,publicKeys}=before);
+  ({publicProfile,publicKeys,keyVisibility}=before);
  }
  publicProfile={...publicProfile,username:'alice'};
  // Nonexistent/private handle renders clean empty state without repeating the brand mark inside the card.

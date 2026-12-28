@@ -47,8 +47,11 @@ fn photo_changed(editor: Editor, change: PhotoChange) {
         saved.profile_version = change.profile_version.unwrap_or(saved.profile_version);
     });
     editor.confirmed.set(Some(Place::Field(Field::Photo)));
+    // Nothing else is saved meanwhile: it would be based on the version before this change.
+    editor.busy.set(true);
     spawn_local(async move {
         editor.reload().await;
+        editor.busy.try_set(false);
     });
 }
 

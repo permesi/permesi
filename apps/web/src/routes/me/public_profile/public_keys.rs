@@ -75,14 +75,12 @@ pub(super) fn PublicKeysSection(editor: Editor) -> impl IntoView {
         reauth: RwSignal::new(false),
     };
     // The addresses of the keys follow the username, and the page being on decides who sees them.
+    // The public ID appears with the profile, which `AddKey` can create: its answer is newer than
+    // a list that would be fetched for it.
     let depends_on = Memo::new(move |_| {
-        editor.saved.with(|saved| {
-            (
-                saved.public_id.clone(),
-                saved.username.clone(),
-                saved.profile_public,
-            )
-        })
+        editor
+            .saved
+            .with(|saved| (saved.username.clone(), saved.profile_public))
     });
     let loaded = LocalResource::new(move || {
         depends_on.track();

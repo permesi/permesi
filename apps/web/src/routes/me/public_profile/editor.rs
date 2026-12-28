@@ -119,7 +119,12 @@ impl Editor {
             }
             Err(err) => {
                 let conflict = matches!(err, AppError::Http { status: 409, .. });
-                let message = if conflict && self.reload().await != Some(base.profile_version) {
+                let elsewhere = conflict
+                    && self
+                        .reload()
+                        .await
+                        .is_some_and(|version| version != base.profile_version);
+                let message = if elsewhere {
                     "Your profile was changed somewhere else in the meantime. This page now shows how it is. Nothing of yours is lost: look at it and save again.".to_owned()
                 } else {
                     err.friendly_message(
@@ -134,11 +139,16 @@ impl Editor {
         saved
     }
 
-    /// Fetches the profile again and returns its version.
+    /// Fetches the profile again and returns its version. An answer that is older than what the
+    /// page already shows changes nothing.
     pub(super) async fn reload(self) -> Option<i64> {
         let current = client::fetch_public_profile_settings().await.ok()?;
         let version = current.profile_version;
-        self.saved.try_set(current);
+        self.saved.try_update(|saved| {
+            if version >= saved.profile_version {
+                *saved = current;
+            }
+        });
         Some(version)
     }
 

@@ -189,6 +189,57 @@ async fn keys_are_public_only_after_their_own_switch() -> Result<()> {
     Ok(())
 }
 
+/// The settings page saves what it was shown, unchanged, before the first key of a new account.
+#[tokio::test]
+async fn first_key_needs_only_the_unchanged_settings_saved() -> Result<()> {
+    let (_postgres, pool) = database().await?;
+    let (app, _) = served(&pool)?;
+    let (_, cookie) = create_active_user_with_session(&pool, "alice@example.com", "Alice").await?;
+    let profile = "/v1/me/public-profile";
+    assert_eq!(add(&app, &cookie, SSH).await?.status, StatusCode::CONFLICT);
+    let list = send(&app, "GET", KEYS, Some(&cookie), None).await?;
+    let list: Value = serde_json::from_str(&list.body)?;
+    assert_eq!(list.get("ssh"), Some(&Value::Null));
+
+    let shown = send(&app, "GET", profile, Some(&cookie), None).await?;
+    let shown: Value = serde_json::from_str(&shown.body)?;
+    let mut unchanged = serde_json::Map::new();
+    for name in [
+        "username",
+        "profile_public",
+        "avatar_public",
+        "headline",
+        "bio",
+        "location",
+        "website_url",
+        "links",
+        "visibility",
+    ] {
+        let value = shown.get(name).context(name)?.clone();
+        unchanged.insert(name.to_owned(), value);
+    }
+    let version = shown.get("profile_version").context("version")?.clone();
+    unchanged.insert("expected_version".to_owned(), version);
+    let saved = send(
+        &app,
+        "PUT",
+        profile,
+        Some(&cookie),
+        Some(&Value::Object(unchanged)),
+    )
+    .await?;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    let id = saved.text("/public_id")?;
+
+    let added = add(&app, &cookie, SSH).await?;
+    assert_eq!(added.status, StatusCode::CREATED, "{}", added.body);
+    assert_eq!(added.text("/ssh/visibility")?, "private");
+    for path in [format!("/{id}.keys"), format!("/{id}/profile.json")] {
+        assert_eq!(status(&app, &path).await?, StatusCode::NOT_FOUND, "{path}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn owners_see_and_remove_only_their_own_keys() -> Result<()> {
     let (_postgres, pool) = database().await?;
