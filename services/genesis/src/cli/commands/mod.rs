@@ -368,23 +368,20 @@ mod tests {
             "--openbao-url=/tmp/openbao.sock",
         ];
         assert!(command.clone().try_get_matches_from(arguments).is_ok());
-        for name in ["--admission-issuer"] {
-            let rest = arguments
-                .iter()
-                .filter(|argument| !argument.starts_with(name));
-            let error = command
-                .clone()
-                .try_get_matches_from(rest)
-                .err()
-                .map(|error| (error.kind(), error.to_string()));
-            assert!(
-                error.as_ref().is_some_and(|(kind, message)| {
-                    *kind == clap::error::ErrorKind::MissingRequiredArgument
-                        && message.contains(name)
-                }),
-                "{name}: {error:?}"
-            );
-        }
+        let rest = arguments
+            .iter()
+            .filter(|argument| !argument.starts_with("--admission-issuer"));
+        let error = command
+            .try_get_matches_from(rest)
+            .err()
+            .map(|error| (error.kind(), error.to_string()));
+        assert!(
+            error.as_ref().is_some_and(|(kind, message)| {
+                *kind == clap::error::ErrorKind::MissingRequiredArgument
+                    && message.contains("--admission-issuer")
+            }),
+            "{error:?}"
+        );
     }
 
     #[test]
