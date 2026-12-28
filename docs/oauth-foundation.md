@@ -344,8 +344,8 @@ their own referrers/logs. Proxy/access logs must also exclude sensitive query/Lo
 ## OIDC configuration and key lifecycle
 
 `PERMESI_OIDC_ISSUER` / `--oidc-issuer` accepts one explicit canonical HTTPS origin,
-without path, trailing slash, userinfo, query or fragment. Without it protocol routes return 503 and
-applications cannot be created. The access tokens of an application carry its own audience,
+without path, trailing slash, userinfo, query or fragment. It has no
+default, and Permesi does not start without it. The access tokens of an application carry its own audience,
 `<issuer>/apps/<application ID>`, shown in the console and by the API; ID
 tokens use the requesting public client ID as `aud`, not this resource audience.
 Clap validates values and dispatch validates them again.
@@ -443,15 +443,14 @@ on one host, and that host's origin is the issuer. The hosted deployments use
 `https://auth.permesi.com` (production) and `https://auth.permesi.dev` (development),
 with the console at `permesi.com` / `permesi.dev`. A self-hosted deployment sets
 `PERMESI_OIDC_ISSUER` to its own HTTPS origin; the issuer and every discovery URL derive
-from it. The OPAQUE server ID is configured separately: set the backend's
-`PERMESI_OPAQUE_SERVER_ID` and the frontend's build value to the same string (by
-convention the issuer host), because the backend default is `auth.permesi.dev`. The
-hosted production backend must therefore set `PERMESI_OPAQUE_SERVER_ID=auth.permesi.com`.
+from it. The OPAQUE server ID is configured separately and has no default: set
+`PERMESI_OPAQUE_SERVER_ID` and `opaque_server_id` in the web app's `config.js` to the same
+string, by convention the issuer host.
 
 One host is required because `__Host-permesi_session` and the OAuth browser-binding cookie
 are host-only. `/authorize` must see the session created by console login, and the
-console resumes authorization at `<API base URL>/authorize/resume`. The frontend's
-`PERMESI_API_BASE_URL` must therefore equal the issuer. The session cookie is also
+console resumes authorization at `<API base URL>/authorize/resume`. The web app's
+`api_base_url` must therefore equal the issuer. The session cookie is also
 `SameSite=Lax`, so the console's credentialed API calls work only when the console and
 the issuer are on the same site (for example `permesi.com` and `auth.permesi.com`).
 Self-hosted deployments must keep both under one registrable domain. Splitting management and

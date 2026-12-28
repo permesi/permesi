@@ -116,7 +116,18 @@ Use separate servers when the pairs belong to different parties.
    Forgetting the namespace is safe: the Agent's token has no rights outside it, and the service does
    not start. Direct logins over TCP have no namespace support, and the setting is refused there.
 
-   Give the pair its own host names, OIDC issuer, audience, web build and mail sender.
+   Give the pair its own host names and mail sender. These settings name the instance and have no default:
+
+   ```bash
+   GENESIS_ADMISSION_ISS=https://genesis.shop.example
+   PERMESI_ADMISSION_ISS=https://genesis.shop.example
+   PERMESI_OIDC_ISSUER=https://auth.shop.example
+   PERMESI_OPAQUE_SERVER_ID=auth.shop.example
+   PERMESI_FRONTEND_BASE_URL=https://shop.example
+   ```
+
+   The images are the same for every pair, also the web image: only its
+   [`config.js`](../apps/web/README.md#settings-of-an-instance) differs.
 
 ## Later
 

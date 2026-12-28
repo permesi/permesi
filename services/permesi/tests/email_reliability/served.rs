@@ -74,6 +74,7 @@ impl Served {
             .args([
                 "--port",
                 &port.to_string(),
+                "--opaque-server-id=auth.permesi.dev",
                 "--dsn",
                 &format!(
                     "postgres://127.0.0.1:{}/permesi?sslmode=disable",

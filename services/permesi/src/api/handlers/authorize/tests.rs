@@ -160,7 +160,7 @@ impl Fixture {
         sqlx::query("INSERT INTO user_sessions (user_id,session_hash,expires_at) VALUES ($1,$2,clock_timestamp()+INTERVAL '1 hour')").bind(user).bind(hash_session_token(&token)).execute(&pool).await?;
         let mut state = AppState::for_tests(pool.clone())?;
         let mut oauth = (*state.oauth).clone();
-        oauth.config.issuer = Some("https://issuer.test".into());
+        oauth.config.issuer = "https://issuer.test".into();
         state.oauth = Arc::new(oauth);
         let router = crate::api::router()
             .split_for_parts()
@@ -1188,35 +1188,6 @@ async fn authorization_discovery_advertises_only_implemented_token_methods() -> 
         metadata["revocation_endpoint_auth_methods_supported"],
         json!(["client_secret_basic", "none"])
     );
-    let disabled = crate::api::router()
-        .split_for_parts()
-        .0
-        .with_state(AppState::for_tests(f.pool.clone())?);
-    assert_eq!(
-        f.call(
-            &disabled,
-            "GET",
-            "/.well-known/openid-configuration",
-            None,
-            None,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    assert_eq!(
-        f.call(&disabled, "GET", "/authorize", None, None, None)
-            .await?
-            .status,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    assert_eq!(
-        f.call(&disabled, "GET", "/jwks.json", None, None, None)
-            .await?
-            .status,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
     Ok(())
 }
 
@@ -1382,7 +1353,7 @@ async fn browser_consent_flow(callback_bind: &str) -> Result<()> {
         .execute(&f.pool)
         .await?;
     let mut oauth = (*f.state.oauth).clone();
-    oauth.config.issuer = Some(origin.clone());
+    oauth.config.issuer = origin.clone();
     f.state.oauth = Arc::new(oauth);
     let callback_app = axum::Router::new().route(
         "/callback",

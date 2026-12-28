@@ -87,8 +87,8 @@ Creating one looks like this:
 ```
 
 The answer holds the application, the client and, for a confidential client, `credential` with the
-secret. Creating needs a configured `PERMESI_OIDC_ISSUER`, because the audience is
-`<issuer>/apps/<application ID>`. The audience never changes, so while applications exist the server
+secret. The audience is `<issuer>/apps/<application ID>`, with
+the issuer from `PERMESI_OIDC_ISSUER`. It never changes, so while applications exist the server
 refuses to start with [another issuer](oauth-foundation.md#issuer-host-and-migration).
 
 Each change checks the operator again after taking its locks. When a designation or an account is

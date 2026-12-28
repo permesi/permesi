@@ -627,7 +627,7 @@ async fn end_lost_access(
 ///
 /// # Errors
 /// Names the mismatch, or reports a database failure.
-pub(crate) async fn verify_issuer(pool: &PgPool, issuer: Option<&str>) -> anyhow::Result<()> {
+pub(crate) async fn verify_issuer(pool: &PgPool, issuer: &str) -> anyhow::Result<()> {
     let other: Option<String> = sqlx::query_scalar(
         "SELECT issuer FROM applications
          WHERE deleted_at IS NULL AND issuer IS DISTINCT FROM $1 LIMIT 1",
@@ -637,8 +637,7 @@ pub(crate) async fn verify_issuer(pool: &PgPool, issuer: Option<&str>) -> anyhow
     .await?;
     if let Some(other) = other {
         anyhow::bail!(
-            "this database has applications for the issuer {other}, but --oidc-issuer is {}: start with the original issuer, or delete these applications first",
-            issuer.unwrap_or("not set")
+            "this database has applications for the issuer {other}, but --oidc-issuer is {issuer}: start with the original issuer, or delete these applications first"
         );
     }
     Ok(())

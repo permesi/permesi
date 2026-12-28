@@ -20,7 +20,6 @@ const DEFAULT_OPAQUE_LOGIN_TTL_SECONDS: u64 = 5 * 60;
 const DEFAULT_AUTH_MAX_PENDING_STATES: usize = 10_000;
 const DEFAULT_SESSION_TTL_SECONDS: i64 = 12 * 60 * 60;
 const DEFAULT_KNOWN_BROWSER_TTL_SECONDS: i64 = 90 * 24 * 60 * 60;
-const DEFAULT_OPAQUE_SERVER_ID: &str = "auth.permesi.dev";
 const DEFAULT_RATE_LIMIT_WINDOW_SECONDS: i64 = 10 * 60;
 const DEFAULT_RATE_LIMIT_IP_ATTEMPTS: i64 = 100;
 const DEFAULT_RATE_LIMIT_ACCOUNT_ATTEMPTS: i64 = 10;
@@ -113,7 +112,8 @@ impl AuthConfig {
             max_sessions: crate::cli::commands::auth::DEFAULT_MAX_SESSIONS,
             known_browser_ttl_seconds: DEFAULT_KNOWN_BROWSER_TTL_SECONDS,
             opaque_kv_mount: "secret/permesi".to_string(),
-            opaque_server_id: DEFAULT_OPAQUE_SERVER_ID.to_string(),
+            // Required configuration: startup always sets it.
+            opaque_server_id: String::new(),
             opaque_login_ttl_seconds: DEFAULT_OPAQUE_LOGIN_TTL_SECONDS,
             opaque_exchange_timeout_ms: crate::cli::commands::DEFAULT_OPAQUE_EXCHANGE_TIMEOUT_MS,
             auth_max_pending_states: DEFAULT_AUTH_MAX_PENDING_STATES,
@@ -516,8 +516,8 @@ impl AuthState {
 
     /// Adds sign-in providers. They need an issuer address, so a server without one has none.
     #[must_use]
-    pub(crate) fn with_providers(mut self, providers: Option<super::providers::Providers>) -> Self {
-        self.providers = providers;
+    pub(crate) fn with_providers(mut self, providers: super::providers::Providers) -> Self {
+        self.providers = Some(providers);
         self
     }
 
@@ -581,7 +581,6 @@ mod tests {
             super::DEFAULT_RESEND_COOLDOWN_SECONDS
         );
         assert_eq!(config.opaque_kv_mount(), "secret/permesi");
-        assert_eq!(config.opaque_server_id(), super::DEFAULT_OPAQUE_SERVER_ID);
         assert_eq!(
             config.opaque_login_ttl_seconds(),
             super::DEFAULT_OPAQUE_LOGIN_TTL_SECONDS

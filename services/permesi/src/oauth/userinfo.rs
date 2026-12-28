@@ -55,11 +55,7 @@ pub(crate) async fn resolve(
     public_identity: &crate::public_identity::PublicIdentityConfig,
     token: &str,
 ) -> Result<UserInfo, UserInfoError> {
-    let issuer = oauth
-        .config
-        .issuer
-        .as_deref()
-        .ok_or(UserInfoError::Unavailable)?;
+    let issuer = oauth.config.issuer.as_str();
     let hash = Sha256::digest(token.as_bytes()).to_vec();
     let row = load_receipt(pool, issuer, &hash).await?;
     let db_now: jiff_sqlx::Timestamp = row

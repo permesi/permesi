@@ -4,6 +4,7 @@ use super::*;
 fn matches(url: &str, extra: &[&str]) -> Result<clap::ArgMatches> {
     let mut args = vec![
         "genesis",
+        "--admission-issuer=https://genesis.permesi.dev",
         "--dsn",
         "postgres://",
         "--socket-path",

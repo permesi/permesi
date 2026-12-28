@@ -93,7 +93,7 @@ impl Lab {
         f.router = Router::new();
         let auth = Arc::into_inner(std::mem::replace(&mut f.state.auth, auth_state()))
             .context("the state is shared")?;
-        f.state.auth = Arc::new(auth.with_providers(Some(providers)));
+        f.state.auth = Arc::new(auth.with_providers(providers));
         f.router = router(&f.state);
         Ok(Self {
             f,
@@ -903,26 +903,5 @@ async fn provider_return_counts_only_with_a_cookie() -> Result<()> {
         .await?
         .refused("/login", "failed");
     assert!(lab.count(counted).await? > 0);
-    Ok(())
-}
-
-/// Without an issuer there is no return address, so nothing about providers works.
-#[tokio::test]
-async fn providers_do_not_exist_without_an_issuer() -> Result<()> {
-    let f = Fixture::new().await?.context("PostgreSQL")?;
-    f.confirm().await?;
-    let send = async |method: &str, path: &str, body: Option<Value>| {
-        call(&f.router, &f.token, &f.admission, method, path, body).await
-    };
-    let (status, list) = send("GET", "/v1/auth/providers", None).await?;
-    assert_eq!((status, list), (StatusCode::OK, json!({"providers":[]})));
-    for (method, path) in [("POST", LOGIN), ("GET", CALLBACK), ("POST", CONNECTION)] {
-        let (status, _) = send(method, path, None).await?;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
-    }
-    let body = json!({"enabled":true,"client_id":CLIENT_ID,"client_secret":CLIENT_SECRET});
-    let (status, body) = send("PUT", SETTINGS, Some(body)).await?;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert!(body.to_string().contains("issuer_required"));
     Ok(())
 }

@@ -90,16 +90,6 @@
                 }
               }
             }
-          },
-          "503": {
-            "description": "OAuth issuer is not configured",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
           }
         }
       }
@@ -132,16 +122,6 @@
                 "description": "Seconds to wait"
               }
             },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "OAuth issuer is not configured",
             "content": {
               "application/json": {
                 "schema": {
@@ -501,16 +481,6 @@
                 }
               }
             }
-          },
-          "503": {
-            "description": "OAuth issuer is not configured",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
           }
         }
       }
@@ -548,16 +518,6 @@
           },
           "429": {
             "description": "Shared OAuth rate limit exceeded",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "OAuth issuer unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -619,16 +579,6 @@
           },
           "429": {
             "description": "Shared OAuth rate limit exceeded",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "OAuth issuer unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -1165,16 +1115,6 @@
               }
             }
           },
-          "409": {
-            "description": "This server has no issuer address.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
           "503": {
             "description": "Database unavailable.",
             "content": {
@@ -1263,7 +1203,7 @@
             }
           },
           "409": {
-            "description": "This server has no issuer address, the secret is missing, or people are connected to another server.",
+            "description": "The secret is missing, or people are connected to another server.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1465,7 +1405,7 @@
             }
           },
           "503": {
-            "description": "No issuer is configured, or the deadline passed; look before repeating.",
+            "description": "The deadline passed; look before repeating.",
             "content": {
               "application/json": {
                 "schema": {

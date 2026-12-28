@@ -226,7 +226,9 @@ impl Options {
                 server_id: matches
                     .get_one::<String>(ARG_OPAQUE_SERVER_ID)
                     .cloned()
-                    .unwrap_or_else(|| "auth.permesi.dev".to_string()),
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("missing required argument: --{ARG_OPAQUE_SERVER_ID}")
+                    })?,
                 login_ttl_seconds: matches
                     .get_one::<u64>(ARG_OPAQUE_LOGIN_TTL)
                     .copied()
@@ -289,7 +291,7 @@ fn with_auth_email_args(command: Command) -> Command {
                 .long(ARG_FRONTEND_BASE_URL)
                 .help("Exact HTTPS frontend origin with an optional slash-separated mail-link prefix (unreserved characters, no trailing slash)")
                 .env("PERMESI_FRONTEND_BASE_URL")
-                .default_value("https://permesi.dev")
+                .required(true)
                 .value_parser(StringValueParser::new().try_map(FrontendUrls::parse)),
         )
         .arg(
@@ -381,9 +383,10 @@ fn with_auth_opaque_args(command: Command) -> Command {
         .arg(
             Arg::new(ARG_OPAQUE_SERVER_ID)
                 .long(ARG_OPAQUE_SERVER_ID)
-                .help("OPAQUE server identifier")
+                .help("OPAQUE server identifier, by convention the host of the issuer. Bound into every password: a change invalidates them all")
                 .env("PERMESI_OPAQUE_SERVER_ID")
-                .default_value("auth.permesi.dev"),
+                .required(true)
+                .value_parser(super::admission::token_identifier),
         )
         .arg(
             Arg::new(ARG_OPAQUE_LOGIN_TTL)
@@ -501,6 +504,13 @@ fn with_admin_args(command: Command) -> Command {
 #[cfg(test)]
 mod tests {
     /// Lock/statement waits have positive bounded defaults and cannot be disabled by configuration.
+    /// The arguments without the two that name the instance, which these tests are not about.
+    fn command() -> clap::Command {
+        super::with_args(clap::Command::new("test"))
+            .mut_arg(super::ARG_FRONTEND_BASE_URL, |arg| arg.required(false))
+            .mut_arg(super::ARG_OPAQUE_SERVER_ID, |arg| arg.required(false))
+    }
+
     #[test]
     fn mfa_required_accepts_only_literal_booleans() {
         let parse = |value: &str| {
@@ -540,20 +550,19 @@ mod tests {
             || -> anyhow::Result<()> {
                 for value in ["-1", "0", "10001", "9223372036854775807"] {
                     assert!(
-                        super::with_args(clap::Command::new("test"))
+                        command()
                             .try_get_matches_from(["test", "--opaque-exchange-timeout-ms", value])
                             .is_err()
                     );
                 }
                 for value in ["1", "1000", "10000"] {
                     assert!(
-                        super::with_args(clap::Command::new("test"))
+                        command()
                             .try_get_matches_from(["test", "--opaque-exchange-timeout-ms", value])
                             .is_ok()
                     );
                 }
-                let defaults =
-                    super::with_args(clap::Command::new("test")).try_get_matches_from(["test"])?;
+                let defaults = command().try_get_matches_from(["test"])?;
                 assert_eq!(
                     defaults
                         .get_one::<i64>(super::ARG_OPAQUE_EXCHANGE_TIMEOUT)
@@ -575,11 +584,7 @@ mod tests {
             None::<&str>,
             || -> anyhow::Result<()> {
                 let parse = |value: &str| {
-                    super::with_args(clap::Command::new("test")).try_get_matches_from([
-                        "test",
-                        "--platform-admin-ttl-seconds",
-                        value,
-                    ])
+                    command().try_get_matches_from(["test", "--platform-admin-ttl-seconds", value])
                 };
                 for value in ["-1", "0", "46801", "9223372036854775807", "", "12h"] {
                     assert!(parse(value).is_err(), "{value:?} must be rejected");
@@ -587,8 +592,7 @@ mod tests {
                 for value in ["1", "43200", "46800"] {
                     assert!(parse(value).is_ok(), "{value:?} must be accepted");
                 }
-                let defaults =
-                    super::with_args(clap::Command::new("test")).try_get_matches_from(["test"])?;
+                let defaults = command().try_get_matches_from(["test"])?;
                 assert_eq!(
                     defaults
                         .get_one::<i64>(super::ARG_PLATFORM_ADMIN_TTL)
@@ -605,14 +609,14 @@ mod tests {
     fn opaque_exchange_ttl_parser_enforces_short_positive_lifetime() {
         for value in ["0", "3601", "18446744073709551615"] {
             assert!(
-                super::with_args(clap::Command::new("test"))
+                command()
                     .try_get_matches_from(["test", "--opaque-login-ttl-seconds", value])
                     .is_err()
             );
         }
         for value in ["1", "300", "3600"] {
             assert!(
-                super::with_args(clap::Command::new("test"))
+                command()
                     .try_get_matches_from(["test", "--opaque-login-ttl-seconds", value])
                     .is_ok()
             );

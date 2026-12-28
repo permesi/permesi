@@ -221,7 +221,7 @@ impl Fixture {
 /// Application state with an issuer, which creating applications needs.
 fn state(pool: &PgPool) -> Result<AppState> {
     let mut state = AppState::for_tests(pool.clone())?;
-    std::sync::Arc::make_mut(&mut state.oauth).config.issuer = Some(ISSUER.to_owned());
+    std::sync::Arc::make_mut(&mut state.oauth).config.issuer = ISSUER.to_owned();
     Ok(state)
 }
 

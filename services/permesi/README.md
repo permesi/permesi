@@ -324,10 +324,11 @@ Maintenance:
 
 ### Auth config flags
 
-- `--frontend-base-url` / `PERMESI_FRONTEND_BASE_URL` (exact HTTPS origin with an optional mail-link prefix, default `https://permesi.dev`; only mail links use the prefix)
+- `--frontend-base-url` / `PERMESI_FRONTEND_BASE_URL` (required; exact HTTPS origin with an optional mail-link prefix; only mail links use the prefix)
 - `--email-token-ttl-seconds` / `PERMESI_EMAIL_TOKEN_TTL_SECONDS`
 - `--email-resend-cooldown-seconds` / `PERMESI_EMAIL_RESEND_COOLDOWN_SECONDS`
-- `--opaque-server-id` / `PERMESI_OPAQUE_SERVER_ID` (default `auth.permesi.dev`; bound into every password registration, so changing it on a live deployment invalidates existing passwords)
+- `--opaque-server-id` / `PERMESI_OPAQUE_SERVER_ID` (required; by convention the host of the issuer. The web app's `config.js` must name the same value. It is bound into every password registration, so changing it on a live deployment invalidates existing passwords)
+- `--admission-issuer` / `PERMESI_ADMISSION_ISS` (required; the address of this instance's Genesis, exactly as its `GENESIS_ADMISSION_ISS`)
 - `--opaque-login-ttl-seconds` / `PERMESI_OPAQUE_LOGIN_TTL_SECONDS`
 
 ### Human check flags
@@ -406,7 +407,7 @@ Applications own OAuth clients and a delegated `<resource>:<action>` scope regis
 managed by platform operators. OAuth scopes are completely separate from internal
 `Principal.scopes`.
 
-When `PERMESI_OIDC_ISSUER` is configured, Permesi
+`PERMESI_OIDC_ISSUER` (required) is the public HTTPS origin of Permesi. There it
 exposes `/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server`,
 `/.well-known/jwks.json` (alias `/jwks.json`), `/authorize`
 (Authorization Code + mandatory S256 PKCE), `/token` (OpenBao-signed RS256 access

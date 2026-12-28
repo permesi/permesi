@@ -135,7 +135,7 @@ Key items in the schema:
 The test verifies:
 - `/token` returns a valid admission PASETO signed by OpenBao transit.
 - `/paserk.json` returns a valid PASERK keyset; the token verifies with:
-  - `expected_issuer`: `GENESIS_ADMISSION_ISS` or `https://genesis.permesi.dev`
+  - `expected_issuer`: the `--admission-issuer` the test starts Genesis with
   - `expected_audience`: `GENESIS_ADMISSION_AUD` or `permesi`
   - `expected_action`: `admission`
   - TTL bounds: 60..=180 seconds

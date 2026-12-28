@@ -57,7 +57,7 @@ async fn fresh_deploy_restarts_and_delivers_original() -> Result<()> {
 #[tokio::test]
 async fn fresh_deploy_refuses_invalid_inputs() -> Result<()> {
     let (refusals, layout) =
-        tokio::try_join!(invalid::run(), bootstrap::refuses_old_outbox_layout())?;
+        tokio::try_join!(invalid::run(), bootstrap::refuses_an_older_database())?;
     println!("fresh_deploy_refuses_invalid_inputs: selected=1 passed=1 {refusals} {layout}");
     Ok(())
 }

@@ -153,6 +153,7 @@ fn spawn_genesis(config: &TestConfig, tls: &TestTlsPaths) -> Result<ChildGuard> 
         .args([
             "--port",
             &config.port.to_string(),
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             &config.dsn,
             "--tls-pem-bundle",
@@ -439,6 +440,7 @@ async fn revoked_db_lease_forces_health_shutdown() -> Result<()> {
             .args([
                 "--port",
                 &config.port.to_string(),
+                "--admission-issuer=https://genesis.permesi.dev",
                 "--dsn",
                 &config.dsn,
                 "--tls-pem-bundle",

@@ -2,7 +2,7 @@
 
 Any software that supports OpenID Connect can let people sign in with Permesi. You create an
 application in the console and copy three or four values into your software. You need to be a
-[platform operator](operator-designation.md), and the server needs `PERMESI_OIDC_ISSUER`.
+[platform operator](operator-designation.md).
 
 ## 1. Find the return address
 

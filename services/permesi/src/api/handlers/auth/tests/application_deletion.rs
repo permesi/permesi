@@ -35,7 +35,7 @@ impl Fixture {
         };
         let password = Uuid::new_v4().to_string();
         let mut state = AppState::for_tests(db.pool.clone())?;
-        Arc::make_mut(&mut state.oauth).config.issuer = Some("https://issuer.test".into());
+        Arc::make_mut(&mut state.oauth).config.issuer = "https://issuer.test".into();
         let mut rng = rand::rngs::StdRng::try_from_rng(&mut rand::rngs::SysRng)?;
         let start = ClientRegistration::<OpaqueSuite>::start(&mut rng, password.as_bytes())?;
         let response = ServerRegistration::<OpaqueSuite>::start(

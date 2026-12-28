@@ -11,7 +11,7 @@ fn genesis() -> Service {
     Service {
         name: "genesis",
         binary: env!("CARGO_BIN_EXE_genesis"),
-        arguments: &[],
+        arguments: &["--admission-issuer", "https://genesis.example.test"],
         policies: [
             include_str!("../../../openbao/contrib/opentofu/policies/genesis-policy.hcl"),
             include_str!("../../../openbao/contrib/opentofu/policies/genesis-agent.hcl"),

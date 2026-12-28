@@ -359,11 +359,14 @@ openbao-tofu-env:
     "$([[ -n "${root_token}" ]] && printf 'export BAO_TOKEN="%s"' "${root_token}")" \
     "export PERMESI_OPERATOR_TOKEN=\"${operator_token}\"" \
     "" \
+    "export GENESIS_ADMISSION_ISS=\"https://genesis.permesi.localhost\"" \
     "export GENESIS_DSN=\"postgres://postgres@localhost:5432/genesis\"" \
     "export GENESIS_OPENBAO_URL=\"${openbao_addr%/}/v1/auth/${approle_mount}/login\"" \
     "export GENESIS_OPENBAO_ROLE_ID=\"${genesis_role_id}\"" \
     "export GENESIS_OPENBAO_SECRET_ID=\"${genesis_secret_id}\"" \
     "" \
+    "export PERMESI_ADMISSION_ISS=\"https://genesis.permesi.localhost\"" \
+    "export PERMESI_OPAQUE_SERVER_ID=\"auth.permesi.localhost\"" \
     "export PERMESI_DSN=\"postgres://postgres@localhost:5432/permesi\"" \
     "export PERMESI_OPENBAO_URL=\"${openbao_addr%/}/v1/auth/${approle_mount}/login\"" \
     "export PERMESI_OPENBAO_ROLE_ID=\"${permesi_role_id}\"" \
@@ -425,12 +428,15 @@ openbao-env:
       "export BAO_TOKEN=\"${token}\"" \
       "export PERMESI_OPERATOR_TOKEN=\"${operator_token}\"" \
       "" \
-      "export GENESIS_DSN=\"postgres://postgres@localhost:5432/genesis\"" \
+      "export GENESIS_ADMISSION_ISS=\"https://genesis.permesi.localhost\"" \
+    "export GENESIS_DSN=\"postgres://postgres@localhost:5432/genesis\"" \
       "export GENESIS_OPENBAO_URL=\"${openbao_addr%/}/v1/auth/${approle_mount}/login\"" \
       "export GENESIS_OPENBAO_ROLE_ID=\"${genesis_role_id}\"" \
       "export GENESIS_OPENBAO_SECRET_ID=\"${genesis_secret_id}\"" \
       "" \
-      "export PERMESI_DSN=\"postgres://postgres@localhost:5432/permesi\"" \
+      "export PERMESI_ADMISSION_ISS=\"https://genesis.permesi.localhost\"" \
+    "export PERMESI_OPAQUE_SERVER_ID=\"auth.permesi.localhost\"" \
+    "export PERMESI_DSN=\"postgres://postgres@localhost:5432/permesi\"" \
       "export PERMESI_OPENBAO_URL=\"${openbao_addr%/}/v1/auth/${approle_mount}/login\"" \
       "export PERMESI_OPENBAO_ROLE_ID=\"${permesi_role_id}\"" \
       "export PERMESI_OPENBAO_SECRET_ID=\"${permesi_secret_id}\""
@@ -467,11 +473,14 @@ openbao-env:
     "export BAO_TOKEN=\"dev-root\"" \
     "export PERMESI_OPERATOR_TOKEN=\"${operator_token}\"" \
     "" \
+    "export GENESIS_ADMISSION_ISS=\"https://genesis.permesi.localhost\"" \
     "export GENESIS_DSN=\"postgres://postgres@localhost:5432/genesis\"" \
     "export GENESIS_OPENBAO_URL=\"${login_url}\"" \
     "export GENESIS_OPENBAO_ROLE_ID=\"${genesis_role_id}\"" \
     "export GENESIS_OPENBAO_SECRET_ID=\"${genesis_secret_id}\"" \
     "" \
+    "export PERMESI_ADMISSION_ISS=\"https://genesis.permesi.localhost\"" \
+    "export PERMESI_OPAQUE_SERVER_ID=\"auth.permesi.localhost\"" \
     "export PERMESI_DSN=\"postgres://postgres@localhost:5432/permesi\"" \
     "export PERMESI_OPENBAO_URL=\"${login_url}\"" \
     "export PERMESI_OPENBAO_ROLE_ID=\"${permesi_role_id}\"" \

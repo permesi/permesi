@@ -1,7 +1,7 @@
 //! Explicit issuer configuration, independent of admission-token policy.
 //!
-//! OAuth stays disabled until an issuer is supplied. Clap and dispatch validate the same
-//! policy so deployment identity cannot be inferred from Host headers. Every application has
+//! The issuer names the instance, so it is required and has no default. Clap and dispatch
+//! validate the same policy; the identity is never inferred from Host headers. Every application has
 //! its own access-token audience, derived from the issuer when it is created; ID tokens use
 //! the public client ID.
 
@@ -12,7 +12,7 @@ use url::Url;
 /// Nonsecret deployment policy shared by all replicas of one issuer.
 #[derive(Clone, Debug)]
 pub struct OAuthConfig {
-    pub issuer: Option<String>,
+    pub issuer: String,
     pub signing_key: String,
     pub code_ttl: i64,
     pub request_ttl: i64,
@@ -25,11 +25,11 @@ pub struct OAuthConfig {
 impl OAuthConfig {
     /// Revalidates clap values at the dispatch boundary, including bounded lifetimes.
     pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Self> {
-        let issuer = matches.get_one::<String>("oidc-issuer").cloned();
-        // The frontend login origin is already validated by the typed frontend argument.
-        if let Some(value) = &issuer {
-            parse_issuer(value)?;
-        }
+        let issuer = matches
+            .get_one::<String>("oidc-issuer")
+            .context("missing required argument: --oidc-issuer")?
+            .clone();
+        parse_issuer(&issuer)?;
         let signing_key = matches
             .get_one::<String>("oidc-signing-key")
             .context("missing signing key")?
@@ -66,11 +66,11 @@ impl OAuthConfig {
         })
     }
 
-    /// Builds disabled state for inert router fixtures; production reads clap defaults.
+    /// Settings for router fixtures; production reads clap defaults.
     #[cfg(test)]
-    pub(crate) fn disabled() -> Self {
+    pub(crate) fn for_tests() -> Self {
         Self {
-            issuer: None,
+            issuer: "https://issuer.test".into(),
             signing_key: "oidc-signing".into(),
             code_ttl: 120,
             request_ttl: 600,
@@ -155,6 +155,10 @@ mod cli_tests {
     fn arguments() -> Vec<&'static str> {
         vec![
             "permesi",
+            "--frontend-base-url=https://permesi.dev",
+            "--opaque-server-id=auth.permesi.dev",
+            "--oidc-issuer=https://issuer.test",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://",
             "--socket-path",
@@ -186,8 +190,6 @@ mod cli_tests {
             || -> Result<()> {
                 let mut args = arguments();
                 args.extend([
-                    "--oidc-issuer",
-                    "https://issuer.test",
                     "--oauth-code-ttl-seconds",
                     "300",
                     "--oauth-request-ttl-seconds",
@@ -239,12 +241,7 @@ mod cli_tests {
                     );
                 }
                 let mut args = arguments();
-                args.extend([
-                    "--oidc-issuer",
-                    "https://issuer.test",
-                    "--frontend-base-url",
-                    "http://frontend.test",
-                ]);
+                args.extend(["--frontend-base-url", "http://frontend.test"]);
                 assert!(
                     crate::cli::commands::new()
                         .try_get_matches_from(args)

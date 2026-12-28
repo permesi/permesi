@@ -460,6 +460,7 @@ fn spawn_permesi(
         .args([
             "--port",
             &ctx.port.to_string(),
+            "--opaque-server-id=auth.permesi.dev",
             "--dsn",
             &ctx.dsn,
             "--openbao-url",

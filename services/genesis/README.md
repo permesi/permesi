@@ -189,9 +189,9 @@ Signing key configuration (required):
 - OpenBao Transit key `genesis-signing` (type `ed25519`) under the `transit/genesis` mount by default.
 - Private keys never leave OpenBao; `genesis` calls `/v1/transit/genesis/sign/genesis-signing` per token mint (mount configurable).
 
-Claim defaults (optional):
+Claims:
 
-- `--admission-issuer` / `GENESIS_ADMISSION_ISS` (default: `https://genesis.permesi.dev`) — `iss` (“issuer”): the identity/URL that `permesi` expects minted the token.
+- `--admission-issuer` / `GENESIS_ADMISSION_ISS` (required) — `iss` (“issuer”): the public address of this Genesis. `PERMESI_ADMISSION_ISS` must be the same.
 - `--admission-audience` / `GENESIS_ADMISSION_AUD` (default: `permesi`) — `aud` (“audience”): who the token is intended for (usually the service name); `permesi` must match this.
 - `iat` / `exp` are RFC3339 timestamps in the PASETO payload.
 - `kid` format: PASERK public key ID (`k4.pid...`), embedded in the PASETO footer.

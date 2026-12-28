@@ -39,7 +39,7 @@ pub struct Args {
     pub admission_refresh: Duration,
     pub admission_max_age: Duration,
     pub admission_iat_leeway: i64,
-    pub admission_issuer: Option<String>,
+    pub admission_issuer: String,
     pub admission_audience: Option<String>,
     pub tls_pem_bundle: Option<String>,
     pub frontend_urls: FrontendUrls,
@@ -96,10 +96,7 @@ impl std::fmt::Debug for Args {
 pub async fn execute(args: Args) -> Result<()> {
     configure_tls_paths(&args);
 
-    let issuer = args
-        .admission_issuer
-        .clone()
-        .unwrap_or_else(|| "https://genesis.permesi.dev".to_string());
+    let issuer = args.admission_issuer.clone();
     let audience = args
         .admission_audience
         .clone()
@@ -631,9 +628,9 @@ mod tests {
             admission_refresh: Duration::from_secs(15),
             admission_max_age: Duration::from_secs(60),
             admission_iat_leeway: 5,
-            oauth: crate::oauth::config::OAuthConfig::disabled(),
+            oauth: crate::oauth::config::OAuthConfig::for_tests(),
             application_changes: api::mutation::MutationPolicy::for_tests(),
-            admission_issuer: None,
+            admission_issuer: "https://genesis.permesi.test".to_string(),
             admission_audience: None,
             tls_pem_bundle: None,
             frontend_urls: FrontendUrls::parse("https://permesi.example.com".to_owned())?,

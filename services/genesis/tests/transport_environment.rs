@@ -26,6 +26,7 @@ fn opt_out_variables_are_read_by_value_not_by_presence() {
                 "role-secret",
                 "--openbao-url",
                 "http://openbao.internal:8200",
+                "--admission-issuer=https://genesis.permesi.dev",
                 "--dsn",
                 "postgres://db.internal/app",
             ])
@@ -71,6 +72,7 @@ fn refused_run(log_format: Option<&str>, environment: &[(&str, &str)]) -> std::i
         "--openbao-url",
         "http://openbao.invalid:8200",
         "--openbao-allow-insecure-http",
+        "--admission-issuer=https://genesis.permesi.dev",
         "--dsn",
         "postgres://app:dsn-secret@db.invalid/app",
         "--db-allow-unverified-tls",

@@ -98,12 +98,7 @@ impl OAuthState {
         verify_signature(&key, encoded_header, encoded_claims, encoded_signature)?;
         let claims: AccessClaims = serde_json::from_slice(&decode(encoded_claims)?)
             .map_err(|_| AccessVerifyError::Invalid)?;
-        let issuer = self
-            .config
-            .issuer
-            .as_deref()
-            .ok_or(AccessVerifyError::Unavailable)?;
-        if claims.iss != issuer
+        if claims.iss != self.config.issuer
             || claims.aud != audience
             || claims.principal_kind != PRINCIPAL_USER
             || claims.iat > now

@@ -179,12 +179,7 @@ pub(super) async fn rotate(
     if current
         .as_ref()
         .is_none_or(|(status, epoch)| status != "active" || *epoch != revision)
-        || row.try_get::<String, _>("issuer")?
-            != oauth
-                .config
-                .issuer
-                .as_deref()
-                .ok_or(TokenError::Unavailable)?
+        || row.try_get::<String, _>("issuer")? != oauth.config.issuer
         || row.try_get::<String, _>("audience")? != context.audience
         || !access_allowed(tx, context.application_id, user).await?
     {

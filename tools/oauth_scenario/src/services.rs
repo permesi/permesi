@@ -21,6 +21,9 @@ use std::{
     time::Duration,
 };
 
+/// Issuer that Genesis writes into admission tokens and Permesi expects.
+const ADMISSION_ISSUER: &str = "https://genesis.permesi.dev";
+
 /// Effective public policies read through the product CLI, rather than duplicated test defaults.
 pub struct Policy {
     pub oauth: OAuthConfig,
@@ -220,6 +223,10 @@ impl Services {
                     options.oauth_token_rate_client_ip_attempts.to_string(),
                     "--frontend-base-url".into(),
                     origin.into(),
+                    "--opaque-server-id".into(),
+                    "auth.permesi.dev".into(),
+                    "--admission-issuer".into(),
+                    ADMISSION_ISSUER.into(),
                     "--public-requests-per-second".into(),
                     "1024".into(),
                     "--public-burst".into(),
@@ -241,6 +248,8 @@ impl Services {
                 topology.genesis.display().to_string(),
                 "--dsn".into(),
                 infra.genesis_dsn.clone(),
+                "--admission-issuer".into(),
+                ADMISSION_ISSUER.into(),
                 "--public-requests-per-second".into(),
                 "1024".into(),
                 "--public-burst".into(),

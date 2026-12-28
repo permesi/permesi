@@ -12,7 +12,7 @@ process-local coordination or sticky session is required. The settings kept the 
 
 The lock budget cannot exceed the handler budget. Clap validates these values; dispatch
 independently revalidates the ranges and their relationship before constructing router
-state. The policy applies even when OAuth issuance is disabled.
+state.
 
 ## Flow overview
 

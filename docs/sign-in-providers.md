@@ -22,7 +22,7 @@ that are on.
 
 ## Set one up
 
-You need to be a [platform operator](operator-designation.md), and the server needs `PERMESI_OIDC_ISSUER`.
+You need to be a [platform operator](operator-designation.md).
 
 1. Prepare OpenBao. The client secret is encrypted with the Transit key `identity-providers`. The
    [OpenTofu module](../openbao/contrib/opentofu/README.md) creates the key and lets Permesi use it.

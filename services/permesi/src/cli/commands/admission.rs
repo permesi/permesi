@@ -5,7 +5,7 @@ pub const ARG_ADMISSION_AUDIENCE: &str = "admission-audience";
 
 #[derive(Debug, Clone)]
 pub struct Options {
-    pub issuer: Option<String>,
+    pub issuer: String,
     pub audience: Option<String>,
 }
 
@@ -26,7 +26,7 @@ pub fn token_identifier(value: &str) -> Result<String, String> {
 }
 
 /// As [`token_identifier`], except that an empty or blank value is kept: it means the
-/// setting is not set, as it always has.
+/// setting is not set.
 fn blank_or_token_identifier(value: &str) -> Result<String, String> {
     // Controls first: a tab is whitespace, and would otherwise pass as blank.
     if value.chars().any(char::is_control) {
@@ -63,7 +63,9 @@ impl Options {
                 .transpose()
         };
         Ok(Self {
-            issuer: checked(ARG_ADMISSION_ISSUER)?,
+            issuer: checked(ARG_ADMISSION_ISSUER)?.ok_or_else(|| {
+                anyhow::anyhow!("missing required argument: --{ARG_ADMISSION_ISSUER}")
+            })?,
             audience: checked(ARG_ADMISSION_AUDIENCE)?,
         })
     }
@@ -75,14 +77,15 @@ pub fn with_args(command: Command) -> Command {
         .arg(
             Arg::new(ARG_ADMISSION_ISSUER)
                 .long(ARG_ADMISSION_ISSUER)
-                .help("Expected Admission Token issuer (iss)")
+                .help("Expected Admission Token issuer (iss); must match Genesis")
                 .env("PERMESI_ADMISSION_ISS")
-                .value_parser(blank_or_token_identifier),
+                .required(true)
+                .value_parser(token_identifier),
         )
         .arg(
             Arg::new(ARG_ADMISSION_AUDIENCE)
                 .long(ARG_ADMISSION_AUDIENCE)
-                .help("Expected Admission Token audience (aud)")
+                .help("Expected Admission Token audience (aud); must match Genesis (default: permesi)")
                 .env("PERMESI_ADMISSION_AUD")
                 .value_parser(blank_or_token_identifier),
         )
@@ -117,7 +120,7 @@ mod tests {
 
     /// The expected issuer and audience are compared with every admission token and
     /// shown at startup; a control character in them would forge a log line. An empty
-    /// value still means the setting is not set.
+    /// audience means the setting is not set.
     #[test]
     fn admission_identifiers_refuse_control_characters_and_padding() {
         for (issuer, audience) in [
@@ -127,17 +130,16 @@ mod tests {
             // Whitespace that is a control character is not read as "not set".
             ("\t", "permesi"),
             ("https://genesis.test", "\n"),
+            // Without the address of its own Genesis no server starts.
+            ("", "permesi"),
         ] {
             assert!(parse(issuer, audience).is_err(), "{issuer:?} {audience:?}");
         }
         let accepted = parse("https://genesis.test", "permesi");
         assert!(accepted.is_ok_and(|options| {
-            options.issuer.as_deref() == Some("https://genesis.test")
+            options.issuer == "https://genesis.test"
                 && options.audience.as_deref() == Some("permesi")
         }));
-        assert!(
-            parse("", " ")
-                .is_ok_and(|options| { options.issuer.is_none() && options.audience.is_none() })
-        );
+        assert!(parse("https://genesis.test", " ").is_ok_and(|options| options.audience.is_none()));
     }
 }

@@ -118,7 +118,7 @@ impl AppState {
             observation: service_utils::health::Observation::default(),
             application_changes: super::mutation::MutationPolicy::for_tests(),
             oauth: Arc::new(crate::oauth::oidc::OAuthState::new(
-                crate::oauth::config::OAuthConfig::disabled(),
+                crate::oauth::config::OAuthConfig::for_tests(),
                 &globals,
             )),
             auth: Arc::new(AuthState::new(

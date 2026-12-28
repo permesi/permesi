@@ -1,9 +1,9 @@
-//! The canonical bootstrap refuses an unsupported old email outbox layout before it mutates anything.
+//! The canonical bootstrap refuses a database of an older release before it changes anything.
 //!
-//! Flow Overview: a separate owned cluster holds a synthetic `permesi` database whose
-//! `email_outbox` has the retired `payload_json` column. The shipped `00_init.sql` must stop at
-//! its catalog preflight with its own SQLSTATE; roles, databases, ACLs, the table and its row
-//! must be identical afterwards, so no deployment is half-migrated by the refusal.
+//! Flow Overview: a separate owned cluster holds a synthetic `permesi` database with accounts but
+//! none of today's application tables. The shipped `00_init.sql` must stop at its catalog
+//! preflight with its own SQLSTATE; roles, databases, ACLs, the table and its row must be
+//! identical afterwards, so the refusal leaves nothing half done.
 
 use super::outbox::{digest, rows_of, schema_digest};
 use anyhow::{Context, Result, ensure};
@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 /// Runs the refusal on an owned cluster and returns its secret-free evidence line.
 /// The separate PostgreSQL start participates in the optional fixture ownership receipt.
-pub(super) async fn refuses_old_outbox_layout() -> Result<String> {
+pub(super) async fn refuses_an_older_database() -> Result<String> {
     let network = TestNetwork::new("email-oldshape");
     let postgres = record_fixture(&network, async {
         PostgresContainer::start_with_config(
@@ -45,10 +45,10 @@ async fn inspect(postgres: &PostgresContainer) -> Result<String> {
         .execute(&mut admin)
         .await?;
     let mut shaped = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
-    sqlx::query("CREATE TABLE email_outbox (id uuid PRIMARY KEY, payload_json jsonb NOT NULL)")
+    sqlx::query("CREATE TABLE users (id uuid PRIMARY KEY, email text NOT NULL)")
         .execute(&mut shaped)
         .await?;
-    sqlx::query("INSERT INTO email_outbox VALUES (uuidv4(), '{}')")
+    sqlx::query("INSERT INTO users VALUES (uuidv4(), 'alice@example.com')")
         .execute(&mut shaped)
         .await?;
     let before = snapshot(&mut admin, &mut shaped).await?;
@@ -56,7 +56,7 @@ async fn inspect(postgres: &PostgresContainer) -> Result<String> {
         .bootstrap()
         .await
         .err()
-        .context("Canonical bootstrap accepted an old email outbox layout")?
+        .context("Canonical bootstrap accepted a database of an older release")?
         .to_string();
     ensure!(
         refusal.contains("00_init.sql") && refusal.contains("SQLSTATE P0001"),
@@ -82,7 +82,7 @@ async fn snapshot(admin: &mut PgConnection, shaped: &mut PgConnection) -> Result
     )
     .fetch_all(&mut *admin)
     .await?;
-    let rows = rows_of(&mut *shaped, "email_outbox").await?;
+    let rows = rows_of(&mut *shaped, "users").await?;
     let schema = schema_digest(&mut *shaped).await?;
     Ok(digest(cluster.into_iter().chain([rows, schema])))
 }

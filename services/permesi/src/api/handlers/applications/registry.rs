@@ -47,7 +47,7 @@ use std::sync::Arc;
         (status = 415, description = "JSON content type required."),
         (status = 422, description = "JSON payload deserialization failed, for example without `access`."),
         (status = 429, description = "Too many secrets requested."),
-        (status = 503, description = "No issuer is configured, or the deadline passed; look before repeating."),
+        (status = 503, description = "The deadline passed; look before repeating."),
     ),
     tag = "applications"
 )]
@@ -80,10 +80,7 @@ async fn create(
 ) -> Result<Response, Response> {
     let actor = require_recent_operator(pool, headers).await?;
     require_trusted_origin(headers, auth)?;
-    // Without an issuer there is no audience, and no application could sign anybody in.
-    let Some(issuer) = oauth.config.issuer.as_deref() else {
-        return Err(StatusCode::SERVICE_UNAVAILABLE.into_response());
-    };
+    let issuer = oauth.config.issuer.as_str();
     let client = payload.client;
     let config = ClientConfiguration::new(
         client.name.as_deref().unwrap_or(&payload.name),

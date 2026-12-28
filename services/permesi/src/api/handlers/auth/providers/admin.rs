@@ -91,16 +91,6 @@ fn answer(providers: &Providers, provider: Provider, stored: Option<Stored>) -> 
     }
 }
 
-/// Without an issuer there is no address a provider could return to.
-fn no_issuer() -> Response {
-    ApiError::new(
-        StatusCode::CONFLICT,
-        "issuer_required",
-        "Set PERMESI_OIDC_ISSUER before adding a sign-in provider.",
-    )
-    .into_response()
-}
-
 fn storage(step: &str, error: &dyn std::fmt::Display) -> Response {
     error!("Failed to {step} a sign-in provider: {error}");
     StatusCode::SERVICE_UNAVAILABLE.into_response()
@@ -120,7 +110,6 @@ fn reauthenticate() -> Response {
     responses((status = 200, description = "Settings without secrets.", body = [ProviderSettings]),
         (status = 401, description = "Missing or invalid session cookie."),
         (status = 403, description = "Not an enabled platform operator."),
-        (status = 409, description = "This server has no issuer address."),
         (status = 503, description = "Database unavailable.")),
     tag = "admin")]
 pub(crate) async fn list_provider_settings(
@@ -134,7 +123,7 @@ pub(crate) async fn list_provider_settings(
         Err(status) => return status.into_response(),
     }
     let Some(providers) = auth.providers() else {
-        return no_issuer();
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let mut list = Vec::new();
     for provider in Provider::all() {
@@ -154,7 +143,7 @@ pub(crate) async fn list_provider_settings(
         (status = 400, description = "Malformed JSON, or an unusable client ID or secret."),
         (status = 401, description = "No session, or no recent password or passkey."),
         (status = 403, description = "Not an enabled platform operator."),
-        (status = 409, description = "This server has no issuer address, the secret is missing, or people are connected to another server."),
+        (status = 409, description = "The secret is missing, or people are connected to another server."),
         (status = 422, description = "Invalid request."),
         (status = 503, description = "OpenBao or the database is unavailable.")),
     tag = "admin")]
@@ -176,7 +165,7 @@ pub(crate) async fn put_provider_settings(
         return reauthenticate();
     }
     let Some(providers) = auth.providers() else {
-        return no_issuer();
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let secret = change.client_secret.as_ref();
     if !usable(&change.client_id) || secret.is_some_and(|secret| !usable(secret.expose_secret())) {

@@ -60,7 +60,7 @@ async fn oidc_review_regression_signing_read_cannot_downgrade_refreshed_jwks() -
         OpenBaoTransport::from_target("test", openbao_client::OpenBaoTarget::parse(&uri)?)?;
     let mut globals = crate::cli::globals::GlobalArgs::new(uri, transport);
     globals.openbao_transit_mount = "transit/permesi".into();
-    let state = OAuthState::new(OAuthConfig::disabled(), &globals);
+    let state = OAuthState::new(OAuthConfig::for_tests(), &globals);
     let reader = state.clone();
     let mut readers = tokio::task::JoinSet::new();
     readers.spawn(async move { reader.signing_key().await });
@@ -97,7 +97,7 @@ async fn oidc_signer_rejects_wrong_version_missing_and_invalid_signatures() -> R
     )?;
     let mut globals = crate::cli::globals::GlobalArgs::new(server.uri(), transport);
     globals.openbao_transit_mount = "transit/permesi".into();
-    let state = OAuthState::new(OAuthConfig::disabled(), &globals);
+    let state = OAuthState::new(OAuthConfig::for_tests(), &globals);
     let key = state.signing_key().await?;
     server.reset().await;
     for body in [
@@ -172,8 +172,8 @@ async fn oidc_jwks_rotation_is_shared_across_replicas() -> Result<()> {
     let mut globals = GlobalArgs::new(openbao.base_url().into(), transport.clone());
     globals.set_token(SecretString::from("root-token"));
     globals.openbao_transit_mount = "transit/permesi".into();
-    let mut config = OAuthConfig::disabled();
-    config.issuer = Some("https://issuer.test".into());
+    let mut config = OAuthConfig::for_tests();
+    config.issuer = "https://issuer.test".into();
     config.jwks_cache_ttl = 1;
     let first = OAuthState::new(config.clone(), &globals);
     let second = OAuthState::new(config, &globals);
@@ -218,7 +218,7 @@ async fn oidc_review_regression_concurrent_jwks_requests_coalesce_openbao_reads(
     )?;
     let mut globals = crate::cli::globals::GlobalArgs::new(server.uri(), transport);
     globals.openbao_transit_mount = "transit/permesi".into();
-    let mut config = OAuthConfig::disabled();
+    let mut config = OAuthConfig::for_tests();
     config.jwks_cache_ttl = 1;
     let state = OAuthState::new(config, &globals);
     let mut requests = tokio::task::JoinSet::new();

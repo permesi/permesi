@@ -41,7 +41,6 @@ fn with_native_openbao_args(command: Command) -> Command {
             .help("JWT file read at login; prefer an audience-scoped projected token"))
 }
 
-pub const DEFAULT_ADMISSION_ISSUER: &str = "https://genesis.permesi.dev";
 pub const DEFAULT_ADMISSION_AUDIENCE: &str = "permesi";
 pub const DEFAULT_CLIENT_IP_HEADER: &str = "CF-Connecting-IP";
 pub const DEFAULT_CLIENT_COUNTRY_HEADER: &str = "CF-IPCountry";
@@ -65,7 +64,7 @@ fn with_admission_args(command: Command) -> Command {
             Arg::new("admission-issuer")
                 .long("admission-issuer")
                 .env("GENESIS_ADMISSION_ISS")
-                .default_value(DEFAULT_ADMISSION_ISSUER)
+                .required(true)
                 .value_parser(token_identifier)
                 .help("Issuer (iss) written into admission tokens; must match Permesi"),
         )
@@ -325,6 +324,7 @@ mod tests {
             "genesis",
             "--port",
             "8080",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://user:password@localhost:5432/genesis",
             "--tls-pem-bundle",
@@ -356,10 +356,42 @@ mod tests {
         );
     }
 
+    /// A guessed name would let one instance accept what was made for another.
+    #[test]
+    fn instance_names_are_required_and_the_missing_one_is_named() {
+        let command = new().mut_args(|arg| arg.env(None::<&str>));
+        let arguments = [
+            "genesis",
+            "--admission-issuer=https://genesis.example.test",
+            "--dsn=postgres://localhost/app",
+            "--socket-path=/tmp/genesis.sock",
+            "--openbao-url=/tmp/openbao.sock",
+        ];
+        assert!(command.clone().try_get_matches_from(arguments).is_ok());
+        for name in ["--admission-issuer"] {
+            let rest = arguments
+                .iter()
+                .filter(|argument| !argument.starts_with(name));
+            let error = command
+                .clone()
+                .try_get_matches_from(rest)
+                .err()
+                .map(|error| (error.kind(), error.to_string()));
+            assert!(
+                error.as_ref().is_some_and(|(kind, message)| {
+                    *kind == clap::error::ErrorKind::MissingRequiredArgument
+                        && message.contains(name)
+                }),
+                "{name}: {error:?}"
+            );
+        }
+    }
+
     #[test]
     fn test_check_env() {
         temp_env::with_vars(
             [
+                ("GENESIS_ADMISSION_ISS", Some("https://genesis.permesi.dev")),
                 ("GENESIS_TLS_PEM_BUNDLE", Some("/tmp/genesis-bundle.pem")),
                 ("GENESIS_OPENBAO_URL", Some("https://openbao.tld:8200")),
                 ("GENESIS_OPENBAO_ROLE_ID", Some("role_id")),
@@ -403,6 +435,7 @@ mod tests {
                 "genesis",
                 "--port",
                 "8080",
+                "--admission-issuer=https://genesis.permesi.dev",
                 "--dsn",
                 "postgres://user:password@localhost:5432/genesis",
                 "--tls-pem-bundle",
@@ -432,6 +465,7 @@ mod tests {
             temp_env::with_vars(
                 [
                     ("GENESIS_LOG_LEVEL", Some(level)),
+                    ("GENESIS_ADMISSION_ISS", Some("https://genesis.permesi.dev")),
                     ("GENESIS_TLS_PEM_BUNDLE", Some("/tmp/genesis-bundle.pem")),
                     ("GENESIS_OPENBAO_URL", Some("http://openbao.tld:8200")),
                     ("GENESIS_OPENBAO_ROLE_ID", Some("role_id")),
@@ -461,6 +495,7 @@ mod tests {
             temp_env::with_vars([("GENESIS_LOG_LEVEL", None::<String>)], || {
                 let mut args = vec![
                     "genesis".to_string(),
+                    "--admission-issuer=https://genesis.permesi.dev".to_string(),
                     "--dsn".to_string(),
                     "postgres://user:password@localhost:5432/genesis".to_string(),
                     "--tls-pem-bundle".to_string(),
@@ -498,6 +533,7 @@ mod tests {
         // Conflict: socket-path AND port
         let result = command.clone().try_get_matches_from(vec![
             "genesis",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://",
             "--socket-path",
@@ -513,6 +549,7 @@ mod tests {
         // Conflict: socket-path AND tls-pem-bundle
         let result = command.try_get_matches_from(vec![
             "genesis",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://",
             "--socket-path",

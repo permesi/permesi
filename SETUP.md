@@ -582,6 +582,15 @@ Each service reads its own copy of these, prefixed with `PERMESI_` or `GENESIS_`
 - **Genesis**: Requires `GENESIS_DSN`.
 - **Permesi**: Requires `PERMESI_DSN` and read access to the core KV admission authority.
 
+These settings name the instance. None has a default, and a service does not start without its own:
+
+| Setting | Example | Meaning |
+| --- | --- | --- |
+| `GENESIS_ADMISSION_ISS`, `PERMESI_ADMISSION_ISS` | `https://genesis.example.com` | Address of Genesis; both must be the same |
+| `PERMESI_OIDC_ISSUER` | `https://auth.example.com` | Address of Permesi, the OIDC issuer. Choose it before creating the first application |
+| `PERMESI_OPAQUE_SERVER_ID` | `auth.example.com` | Bound into every password: changing it invalidates them all |
+| `PERMESI_FRONTEND_BASE_URL` | `https://example.com` | Address of the web app |
+
 Permesi enforces authentication limits in PostgreSQL across replicas. The
 defaults use a 600-second window, 100 attempts per IP/action, 10 attempts per
 account/action (for passwords: 10 per account and network, 50 per account in total), and cluster-wide per-purpose pending-state ceilings (10,000 login,
@@ -620,8 +629,18 @@ The frontend is a static bundle that runs entirely in the browser. You can deplo
 
 1.  **Download**: Get the latest `permesi-web-dist.tar.gz` from the release page.
 2.  **Extract**: Unpack the archive into your web server's root directory (e.g., `/var/www/permesi`).
-3.  **Configure**: The frontend reads runtime overrides from `config.js` in the extracted folder.
-    - Set `api_base_url` and `token_base_url` to your public endpoints.
+3.  **Configure**: Write the four settings of your instance into `config.js` in the extracted folder, or mount
+    the file over `/usr/share/nginx/html/config.js` in the container. The build contains none of them: without
+    a complete file the container stops and the site says what is missing.
+
+    ```js
+    window.PERMESI_CONFIG = {
+      api_base_url: "https://auth.example.com",       // PERMESI_OIDC_ISSUER
+      token_base_url: "https://genesis.example.com",
+      client_id: "…",                                 // this web app's ID in Genesis
+      opaque_server_id: "auth.example.com",           // PERMESI_OPAQUE_SERVER_ID
+    };
+    ```
 4.  **Serve**: Configure your web server to serve the directory. Ensure it handles Single Page Application (SPA) routing by redirecting unknown paths to `index.html`.
 
 To serve public keys, `profile.json` and vCard on the web domain, for example

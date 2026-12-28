@@ -123,21 +123,19 @@ pub struct AppConfig {
     pub public_identity: Arc<crate::public_identity::PublicIdentityConfig>,
 }
 
-/// Require a usable OIDC signing key before serving a configured issuer, and the issuer the
+/// Require a usable OIDC signing key, and the issuer the
 /// applications in this database were created for.
 async fn init_oauth(
     config: &crate::oauth::config::OAuthConfig,
     globals: &GlobalArgs,
     pool: &sqlx::PgPool,
 ) -> Result<Arc<crate::oauth::oidc::OAuthState>> {
-    crate::oauth::application::verify_issuer(pool, config.issuer.as_deref()).await?;
+    crate::oauth::application::verify_issuer(pool, &config.issuer).await?;
     let oauth_state = Arc::new(crate::oauth::oidc::OAuthState::new(config.clone(), globals));
-    if oauth_state.config.issuer.is_some() {
-        oauth_state
-            .jwks()
-            .await
-            .context("OIDC signing key is unavailable or invalid")?;
-    }
+    oauth_state
+        .jwks()
+        .await
+        .context("OIDC signing key is unavailable or invalid")?;
 
     Ok(oauth_state)
 }
@@ -273,19 +271,12 @@ fn build_auth_state(
     globals: &GlobalArgs,
 ) -> Result<Arc<auth::AuthState>> {
     let auth_config = &config.auth;
-    let providers = config
-        .oauth
-        .issuer
-        .as_ref()
-        .map(|issuer| {
-            auth::providers::Providers::new(
-                issuer.clone(),
-                auth_config.providers,
-                globals.clone(),
-                auth::SubjectKey::derive(&secrets.opaque_server_seed)?,
-            )
-        })
-        .transpose()?;
+    let providers = auth::providers::Providers::new(
+        config.oauth.issuer.clone(),
+        auth_config.providers,
+        globals.clone(),
+        auth::SubjectKey::derive(&secrets.opaque_server_seed)?,
+    )?;
     let opaque_state = auth::OpaqueState::from_seed(
         secrets.opaque_server_seed,
         auth_config.opaque_server_id().to_string(),
@@ -1536,7 +1527,7 @@ mod tests {
         std::sync::Arc::get_mut(&mut state.oauth)
             .ok_or_else(|| anyhow::anyhow!("OAuth state is shared"))?
             .config
-            .issuer = Some("https://auth.example.com".to_owned());
+            .issuer = "https://auth.example.com".to_owned();
         let app = super::build_router(&state, limits)?;
         for path in ["/token", "/revoke"] {
             let request = axum::http::Request::post(path)

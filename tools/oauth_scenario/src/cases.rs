@@ -437,7 +437,7 @@ async fn redeem(
                 && redeemed.client_id == fixture.app()?.public.client_id
                 && redeemed.nonce.as_deref() == Some(request.nonce.as_str())
                 && redeemed.application_id == fixture.app()?.resource.id
-                && redeemed.issuer == pool_issuer(policy)?
+                && redeemed.issuer == policy.issuer
                 && redeemed.audience == fixture.app()?.resource.audience,
             "Redeemed code snapshot was widened or incorrectly bound.",
         )?;
@@ -451,14 +451,6 @@ async fn redeem(
             .safe("Cannot roll back code consumption.")?;
     }
     Ok(valid)
-}
-
-/// Reads explicit issuer configuration without inventing a fallback from request headers.
-fn pool_issuer(policy: &OAuthConfig) -> Result<&str> {
-    policy
-        .issuer
-        .as_deref()
-        .ok_or_else(|| Failure::harness("Issuer policy missing."))
 }
 
 #[cfg(test)]

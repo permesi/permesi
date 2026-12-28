@@ -320,6 +320,7 @@ mod tests {
                 "role-secret",
                 "--openbao-url",
                 openbao,
+                "--admission-issuer=https://genesis.permesi.dev",
                 "--dsn",
                 dsn,
                 "--openbao-allow-insecure-http",
@@ -374,6 +375,7 @@ mod tests {
                         "secret",
                         "--openbao-url",
                         openbao,
+                        "--admission-issuer=https://genesis.permesi.dev",
                         "--dsn",
                         dsn,
                     ]
@@ -455,6 +457,7 @@ mod tests {
         let command = crate::cli::commands::new();
         let matches = command.get_matches_from(vec![
             "genesis",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://",
             "--tls-pem-bundle",
@@ -490,9 +493,13 @@ mod tests {
         "secret",
     ];
 
+    /// Fills in the required issuer only where the test gives none, by flag or environment.
     fn dispatch(extra: &[&str]) -> anyhow::Result<Args> {
+        let given = extra.contains(&"--admission-issuer")
+            || std::env::var_os("GENESIS_ADMISSION_ISS").is_some();
+        let issuer = (!given).then_some("--admission-issuer=https://genesis.permesi.dev");
         let matches = crate::cli::commands::new()
-            .try_get_matches_from(BASE.iter().chain(extra))
+            .try_get_matches_from(BASE.iter().chain(&issuer).chain(extra))
             .map_err(|error| anyhow::anyhow!("{}", error.kind()))?;
         let Action::Server(args) = handler(&matches)?;
         Ok(args)
@@ -603,6 +610,7 @@ mod tests {
             || {
                 let matches = crate::cli::commands::new().try_get_matches_from([
                     "genesis",
+                    "--admission-issuer=https://genesis.permesi.dev",
                     "--dsn",
                     "postgres://",
                     "--socket-path",
@@ -623,6 +631,7 @@ mod tests {
         let command = crate::cli::commands::new();
         let matches = command.get_matches_from(vec![
             "genesis",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://",
             "--tls-pem-bundle",

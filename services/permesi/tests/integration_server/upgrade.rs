@@ -263,7 +263,7 @@ async fn refusals_change_nothing(
     // Fails in the middle of the schema file.
     let mut busy = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
     let mut held = busy.begin().await?;
-    sqlx::query("LOCK TABLE webauthn_exchanges IN ACCESS SHARE MODE")
+    sqlx::query("LOCK TABLE oauth_grants IN ACCESS SHARE MODE")
         .execute(&mut *held)
         .await?;
     refused(postgres, "lock timeout").await?;

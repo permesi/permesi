@@ -43,13 +43,13 @@ pub(crate) const BROWSER_COOKIE: &str = "__Host-permesi_oauth";
 /// Canonical public JWKS location advertised as `jwks_uri`; `/jwks.json` stays an alias.
 pub(crate) const JWKS_PATH: &str = "/.well-known/jwks.json";
 
-#[utoipa::path(get, path="/.well-known/openid-configuration", responses((status=200, description="OpenID Connect Discovery 1.0 metadata for the implemented authorization-code, token and signing capabilities", body=Discovery),(status=429,description="Shared protocol work budget exhausted; retry after the Retry-After delay",headers(("Retry-After"=String,description="Seconds to wait"))),(status=503,description="OAuth issuer is not configured")), tag="oauth")]
+#[utoipa::path(get, path="/.well-known/openid-configuration", responses((status=200, description="OpenID Connect Discovery 1.0 metadata for the implemented authorization-code, token and signing capabilities", body=Discovery),(status=429,description="Shared protocol work budget exhausted; retry after the Retry-After delay",headers(("Retry-After"=String,description="Seconds to wait")))), tag="oauth")]
 /// Returns static public issuer metadata without database budgets or header-derived identity.
 pub(crate) async fn discovery(State(oauth): State<Arc<OAuthState>>) -> Response {
     issuer_metadata(&oauth)
 }
 
-#[utoipa::path(get, path="/.well-known/oauth-authorization-server", responses((status=200, description="RFC 8414 authorization server metadata; the same document as OIDC discovery", body=Discovery),(status=429,description="Shared protocol work budget exhausted; retry after the Retry-After delay",headers(("Retry-After"=String,description="Seconds to wait"))),(status=503,description="OAuth issuer is not configured")), tag="oauth")]
+#[utoipa::path(get, path="/.well-known/oauth-authorization-server", responses((status=200, description="RFC 8414 authorization server metadata; the same document as OIDC discovery", body=Discovery),(status=429,description="Shared protocol work budget exhausted; retry after the Retry-After delay",headers(("Retry-After"=String,description="Seconds to wait")))), tag="oauth")]
 /// Serves RFC 8414 metadata for OAuth clients that do not use the OIDC discovery path.
 pub(crate) async fn authorization_server_metadata(
     State(oauth): State<Arc<OAuthState>>,
@@ -60,9 +60,7 @@ pub(crate) async fn authorization_server_metadata(
 /// Builds both discovery documents from the configured issuer alone.
 /// Request headers never contribute; no database, OpenBao or NATS call is made.
 fn issuer_metadata(oauth: &OAuthState) -> Response {
-    let Some(issuer) = &oauth.config.issuer else {
-        return secured(StatusCode::SERVICE_UNAVAILABLE.into_response());
-    };
+    let issuer = &oauth.config.issuer;
     public_metadata(
         Json(Discovery {
             issuer: issuer.clone(),
@@ -126,9 +124,6 @@ pub(crate) async fn jwks(
     State(auth): State<Arc<AuthState>>,
     headers: HeaderMap,
 ) -> Response {
-    if oauth.config.issuer.is_none() {
-        return secured(StatusCode::SERVICE_UNAVAILABLE.into_response());
-    }
     let refresh = requests_jwks_refresh(&headers);
     if refresh
         && let Some(status) =
@@ -159,7 +154,7 @@ fn requests_jwks_refresh(headers: &HeaderMap) -> bool {
         })
 }
 
-#[utoipa::path(get,path="/authorize",params(AuthorizationInput),responses((status=200,description="Minimal consent page",body=String,content_type="text/html"),(status=303,description="Validated client redirect or existing Web login",headers(("Location"=String,description="Exact registered redirect with code/state or protocol error, or configured login"))),(status=400,description="Invalid request without a trusted redirect"),(status=429,description="Shared authorization request rate limit exceeded"),(status=503,description="OAuth issuer is not configured")),tag="oauth")]
+#[utoipa::path(get,path="/authorize",params(AuthorizationInput),responses((status=200,description="Minimal consent page",body=String,content_type="text/html"),(status=303,description="Validated client redirect or existing Web login",headers(("Location"=String,description="Exact registered redirect with code/state or protocol error, or configured login"))),(status=400,description="Invalid request without a trusted redirect"),(status=429,description="Shared authorization request rate limit exceeded")),tag="oauth")]
 /// Persists validated requests before login; raw code plaintext exists only in a client redirect.
 pub(crate) async fn authorize(
     State(pool): State<PgPool>,
@@ -168,9 +163,6 @@ pub(crate) async fn authorize(
     headers: HeaderMap,
     input: Result<Query<AuthorizationInput>, QueryRejection>,
 ) -> Response {
-    if oauth.config.issuer.is_none() {
-        return secured(StatusCode::SERVICE_UNAVAILABLE.into_response());
-    }
     if let Some(status) = oauth_rate_limited(&auth, &headers, RateLimitAction::Authorize).await {
         return secured(status.into_response());
     }
@@ -186,7 +178,7 @@ pub(crate) async fn authorize(
     };
     let id = match service.start(input, &browser).await {
         Ok(id) => id,
-        Err(error) => return error_response(error, oauth.config.issuer.as_deref()),
+        Err(error) => return error_response(error, &oauth.config.issuer),
     };
     let mut response = advance(&service, id, &browser, &headers, Decision::Resume, &auth).await;
     let cookie = format!(
@@ -208,7 +200,7 @@ pub(crate) struct ResumeInput {
     pub request_id: Uuid,
 }
 
-#[utoipa::path(get,path="/authorize/resume",params(ResumeInput),responses((status=200,description="Minimal consent page",body=String,content_type="text/html"),(status=303,description="Client or login redirect"),(status=400,description="Invalid, expired or browser-mismatched request"),(status=429,description="Shared OAuth rate limit exceeded"),(status=503,description="OAuth issuer unavailable")),tag="oauth")]
+#[utoipa::path(get,path="/authorize/resume",params(ResumeInput),responses((status=200,description="Minimal consent page",body=String,content_type="text/html"),(status=303,description="Client or login redirect"),(status=400,description="Invalid, expired or browser-mismatched request"),(status=429,description="Shared OAuth rate limit exceeded")),tag="oauth")]
 /// Resumes stored authority after login/MFA on any replica, requiring the binding cookie.
 pub(crate) async fn resume(
     State(pool): State<PgPool>,
@@ -217,9 +209,6 @@ pub(crate) async fn resume(
     headers: HeaderMap,
     input: Result<Query<ResumeInput>, QueryRejection>,
 ) -> Response {
-    if oauth.config.issuer.is_none() {
-        return secured(StatusCode::SERVICE_UNAVAILABLE.into_response());
-    }
     if let Some(status) = oauth_rate_limited(&auth, &headers, RateLimitAction::Authorize).await {
         return secured(status.into_response());
     }
@@ -254,7 +243,7 @@ pub(crate) struct ConsentInput {
     decision: String,
 }
 
-#[utoipa::path(post,path="/authorize/consent",request_body(content=ConsentInput,content_type="application/x-www-form-urlencoded"),responses((status=303,description="Validated redirect with code or access_denied"),(status=400,description="Invalid consent form or binding"),(status=429,description="Shared OAuth rate limit exceeded"),(status=503,description="OAuth issuer unavailable")),tag="oauth")]
+#[utoipa::path(post,path="/authorize/consent",request_body(content=ConsentInput,content_type="application/x-www-form-urlencoded"),responses((status=303,description="Validated redirect with code or access_denied"),(status=400,description="Invalid consent form or binding"),(status=429,description="Shared OAuth rate limit exceeded")),tag="oauth")]
 /// Requires server-generated CSRF plus bound browser/full session; scope additions are rejected.
 pub(crate) async fn consent(
     State(pool): State<PgPool>,
@@ -263,9 +252,7 @@ pub(crate) async fn consent(
     headers: HeaderMap,
     input: Result<Form<ConsentInput>, FormRejection>,
 ) -> Response {
-    let Some(issuer) = &oauth.config.issuer else {
-        return secured(StatusCode::SERVICE_UNAVAILABLE.into_response());
-    };
+    let issuer = &oauth.config.issuer;
     if !consent_origin_allowed(&headers, issuer) {
         return direct_invalid();
     }
@@ -346,9 +333,7 @@ async fn advance(
     decision: Decision,
     auth: &AuthState,
 ) -> Response {
-    let Some(issuer) = service.config.issuer.as_deref() else {
-        return secured(StatusCode::SERVICE_UNAVAILABLE.into_response());
-    };
+    let issuer = &service.config.issuer;
     if let Some(status) = auth
         .rate_limiter()
         .check_email(
@@ -405,7 +390,7 @@ async fn advance(
             state.as_deref(),
             issuer,
         ),
-        Err(error) => error_response(error, Some(issuer)),
+        Err(error) => error_response(error, issuer),
     }
 }
 
@@ -424,19 +409,19 @@ fn browser_token(headers: &HeaderMap) -> Option<SecretValue> {
 }
 
 /// Returns errors directly unless a validated exact redirect was explicitly attached.
-fn error_response(error: Error, issuer: Option<&str>) -> Response {
+fn error_response(error: Error, issuer: &str) -> Response {
     if error.database {
         return secured(StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
-    match (error.redirect, issuer) {
-        (Some(redirect), Some(issuer)) => protocol_redirect(
+    match error.redirect {
+        Some(redirect) => protocol_redirect(
             &redirect,
             "error",
             error.protocol.as_str(),
             error.state.as_deref(),
             issuer,
         ),
-        _ => direct_invalid(),
+        None => direct_invalid(),
     }
 }
 

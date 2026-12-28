@@ -457,9 +457,8 @@ fn avatar_storage(matches: &clap::ArgMatches) -> Result<AvatarStorage> {
 
 /// Revalidates public identity URLs, upload limits, and the optional avatar origin and bucket.
 ///
-/// Defaults `--public-base-url` to the configured OAuth issuer (which serves `/a/*`,
-/// `profile.json`, and `vcard` on split static-frontend deployments),
-/// falling back to the frontend origin when no OAuth issuer is configured. Profile pages
+/// Defaults `--public-base-url` to the OAuth issuer (which serves `/a/*`,
+/// `profile.json`, and `vcard` on split static-frontend deployments). Profile pages
 /// (`/{public_id}`) always use the frontend origin, the only one that serves them. Operators
 /// who proxy those paths on the root platform domain pass `--public-base-url` explicitly.
 fn public_identity_config(
@@ -469,9 +468,7 @@ fn public_identity_config(
 ) -> Result<std::sync::Arc<crate::public_identity::PublicIdentityConfig>> {
     let base_url = matches
         .get_one::<String>("public-base-url")
-        .map(String::as_str)
-        .or(oauth.issuer.as_deref())
-        .unwrap_or_else(|| auth_opts.frontend_urls.origin());
+        .unwrap_or(&oauth.issuer);
     let max_upload = usize::try_from(
         *matches
             .get_one::<u64>("avatar-max-upload-bytes")
@@ -504,10 +501,7 @@ fn public_identity_config(
         Some(origin) => {
             // The issuer can differ from --public-base-url, and losing it would hide login.
             anyhow::ensure!(
-                !oauth
-                    .issuer
-                    .as_deref()
-                    .is_some_and(|issuer| origin.shares_host_with(issuer)),
+                !origin.shares_host_with(&oauth.issuer),
                 "--avatar-base-url needs its own hostname, but --oidc-issuer uses it too"
             );
             config.with_avatar_origin(origin.clone())?
@@ -699,6 +693,10 @@ mod tests {
         let started = |options: &[&str]| -> Result<(i64, i64)> {
             let base = [
                 "permesi",
+                "--frontend-base-url=https://permesi.dev",
+                "--opaque-server-id=auth.permesi.dev",
+                "--oidc-issuer=https://auth.permesi.dev",
+                "--admission-issuer=https://genesis.permesi.dev",
                 "--dsn",
                 "postgres://localhost/app",
                 "--socket-path",
@@ -729,6 +727,10 @@ mod tests {
         let command = smtp_fixture_command().mut_args(|arg| arg.env(None::<&str>));
         let base = [
             "permesi",
+            "--frontend-base-url=https://permesi.dev",
+            "--opaque-server-id=auth.permesi.dev",
+            "--oidc-issuer=https://auth.permesi.dev",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://localhost/app",
             "--socket-path",
@@ -781,6 +783,10 @@ mod tests {
     fn smtp_credentials_require_tls_in_dispatch() -> Result<()> {
         let base = [
             "permesi",
+            "--frontend-base-url=https://permesi.dev",
+            "--opaque-server-id=auth.permesi.dev",
+            "--oidc-issuer=https://auth.permesi.dev",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://localhost/app",
             "--tls-pem-bundle",
@@ -854,6 +860,10 @@ mod tests {
                     "secret",
                     "--openbao-url",
                     "https://openbao.internal:8200",
+                    "--frontend-base-url=https://permesi.dev",
+                    "--opaque-server-id=auth.permesi.dev",
+                    "--oidc-issuer=https://auth.permesi.dev",
+                    "--admission-issuer=https://genesis.permesi.dev",
                     "--dsn",
                     "postgres://localhost/app",
                 ]
@@ -982,6 +992,10 @@ mod tests {
                 "role-secret",
                 "--openbao-url",
                 openbao,
+                "--frontend-base-url=https://permesi.dev",
+                "--opaque-server-id=auth.permesi.dev",
+                "--oidc-issuer=https://auth.permesi.dev",
+                "--admission-issuer=https://genesis.permesi.dev",
                 "--dsn",
                 dsn,
                 "--openbao-allow-insecure-http",
@@ -1036,6 +1050,10 @@ mod tests {
                         "secret",
                         "--openbao-url",
                         openbao,
+                        "--frontend-base-url=https://permesi.dev",
+                        "--opaque-server-id=auth.permesi.dev",
+                        "--oidc-issuer=https://auth.permesi.dev",
+                        "--admission-issuer=https://genesis.permesi.dev",
                         "--dsn",
                         dsn,
                     ]
@@ -1116,6 +1134,10 @@ mod tests {
     fn mfa_challenge_limit_rejects_out_of_range_clap_and_programmatic_values() -> Result<()> {
         let base = [
             "permesi",
+            "--frontend-base-url=https://permesi.dev",
+            "--opaque-server-id=auth.permesi.dev",
+            "--oidc-issuer=https://auth.permesi.dev",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://",
             "--tls-pem-bundle",
@@ -1158,6 +1180,10 @@ mod tests {
             || {
                 let base = [
                     "permesi",
+                    "--frontend-base-url=https://permesi.dev",
+                    "--opaque-server-id=auth.permesi.dev",
+                    "--oidc-issuer=https://auth.permesi.dev",
+                    "--admission-issuer=https://genesis.permesi.dev",
                     "--dsn",
                     "postgres://",
                     "--tls-pem-bundle",
@@ -1224,6 +1250,10 @@ mod tests {
             || {
                 let base = [
                     "permesi",
+                    "--frontend-base-url=https://permesi.dev",
+                    "--opaque-server-id=auth.permesi.dev",
+                    "--oidc-issuer=https://auth.permesi.dev",
+                    "--admission-issuer=https://genesis.permesi.dev",
                     "--dsn",
                     "postgres://",
                     "--tls-pem-bundle",
@@ -1284,6 +1314,10 @@ mod tests {
         let command = smtp_fixture_command();
         let matches = command.get_matches_from(vec![
             "permesi",
+            "--frontend-base-url=https://permesi.dev",
+            "--opaque-server-id=auth.permesi.dev",
+            "--oidc-issuer=https://auth.permesi.dev",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://",
             "--tls-pem-bundle",
@@ -1313,6 +1347,10 @@ mod tests {
         let command = smtp_fixture_command();
         let matches = command.get_matches_from(vec![
             "permesi",
+            "--frontend-base-url=https://permesi.dev",
+            "--opaque-server-id=auth.permesi.dev",
+            "--oidc-issuer=https://auth.permesi.dev",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://",
             "--tls-pem-bundle",
@@ -1339,6 +1377,10 @@ mod tests {
         let command = smtp_fixture_command().mut_args(|arg| arg.env(None::<&str>));
         let base = [
             "permesi",
+            "--frontend-base-url=https://example.com",
+            "--opaque-server-id=auth.permesi.dev",
+            "--oidc-issuer=https://auth.example.com",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://localhost/app",
             "--socket-path",
@@ -1350,7 +1392,10 @@ mod tests {
         // Default (no S3 flags) disables avatar uploads while keeping public profiles active.
         let matches = command.clone().try_get_matches_from(base)?;
         let Action::Server(args) = handler(&matches)?;
-        assert_eq!(args.public_identity.public_base_url, "https://permesi.dev");
+        assert_eq!(
+            args.public_identity.public_base_url,
+            "https://auth.example.com"
+        );
         assert!(matches!(
             *args.public_identity.avatar_store,
             crate::public_identity::AvatarStore::Disabled
@@ -1367,12 +1412,7 @@ mod tests {
         // On split deployments machine URLs use the issuer and profile pages the frontend.
         let matches = command
             .clone()
-            .try_get_matches_from(base.into_iter().chain([
-                "--oidc-issuer",
-                "https://auth.example.com",
-                "--frontend-base-url",
-                "https://example.com",
-            ]))?;
+            .try_get_matches_from(base.into_iter().chain([]))?;
         let Action::Server(args) = handler(&matches)?;
         assert_eq!(
             args.public_identity.profile_json_url(uuid::Uuid::nil()),
@@ -1419,6 +1459,10 @@ mod tests {
         let command = smtp_fixture_command().mut_args(|arg| arg.env(None::<&str>));
         let base = [
             "permesi",
+            "--frontend-base-url=https://example.com",
+            "--opaque-server-id=auth.permesi.dev",
+            "--oidc-issuer=https://auth.example.com",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://localhost/app",
             "--socket-path",
@@ -1431,10 +1475,6 @@ mod tests {
             let matches = command
                 .clone()
                 .try_get_matches_from(base.into_iter().chain([
-                    "--oidc-issuer",
-                    "https://auth.example.com",
-                    "--frontend-base-url",
-                    "https://example.com",
                     "--public-base-url",
                     "https://public.example.com",
                     "--avatar-base-url",
@@ -1475,6 +1515,10 @@ mod tests {
                 let command = smtp_fixture_command().mut_args(|arg| arg.env(None::<&str>));
                 let base = [
                     "permesi",
+                    "--frontend-base-url=https://example.com",
+                    "--opaque-server-id=auth.permesi.dev",
+                    "--oidc-issuer=https://auth.example.com",
+                    "--admission-issuer=https://genesis.permesi.dev",
                     "--dsn",
                     "postgres://localhost/app",
                     "--socket-path",
@@ -1556,6 +1600,10 @@ mod tests {
         let parse = |extra: &[&str]| {
             let base = [
                 "permesi",
+                "--frontend-base-url=https://example.com",
+                "--opaque-server-id=auth.permesi.dev",
+                "--oidc-issuer=https://auth.example.com",
+                "--admission-issuer=https://genesis.permesi.dev",
                 "--dsn",
                 "postgres://localhost/app",
                 "--socket-path",

@@ -95,9 +95,6 @@ async fn handle_revocation(
     auth: &AuthState,
     request: Request,
 ) -> Result<(), TokenError> {
-    if oauth.config.issuer.is_none() {
-        return Err(TokenError::Unavailable);
-    }
     let (parts, body) = request.into_parts();
     let ip = extract_client_ip(&parts.headers);
     let policy = &oauth.config.tokens;
@@ -149,9 +146,6 @@ async fn handle<'a>(
     auth: &AuthState,
     request: Request,
 ) -> Result<tokens::PendingIssuance<'a>, TokenError> {
-    if oauth.config.issuer.is_none() {
-        return Err(TokenError::Unavailable);
-    }
     let (parts, body) = request.into_parts();
     let ip = extract_client_ip(&parts.headers);
     let policy = &oauth.config.tokens;

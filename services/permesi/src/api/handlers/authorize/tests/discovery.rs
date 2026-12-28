@@ -12,12 +12,12 @@ const METADATA_PATHS: [&str; 2] = [
 ];
 
 /// Builds OAuth state whose OpenBao target is unroutable, so any key read would fail.
-fn oauth_state(issuer: Option<&str>) -> Result<Arc<OAuthState>> {
+fn oauth_state(issuer: &str) -> Result<Arc<OAuthState>> {
     let target = "https://127.0.0.1:9";
     let transport = OpenBaoTransport::from_target("discovery", OpenBaoTarget::parse(target)?)?;
     let globals = crate::cli::globals::GlobalArgs::new(target.into(), transport);
-    let mut config = OAuthConfig::disabled();
-    config.issuer = issuer.map(str::to_owned);
+    let mut config = OAuthConfig::for_tests();
+    config.issuer = issuer.to_owned();
     Ok(Arc::new(OAuthState::new(config, &globals)))
 }
 
@@ -41,7 +41,7 @@ async fn discovery_documents_derive_every_url_from_a_custom_issuer() -> Result<(
         "https://id.example.org:8443",
         "https://[::1]:8443",
     ] {
-        let oauth = oauth_state(Some(issuer))?;
+        let oauth = oauth_state(issuer)?;
         let (status, headers, oidc) = document(discovery(State(oauth.clone())).await).await?;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
@@ -73,7 +73,7 @@ async fn discovery_documents_derive_every_url_from_a_custom_issuer() -> Result<(
 #[tokio::test]
 async fn discovery_contains_required_members_and_only_implemented_capabilities() -> Result<()> {
     let (_, _, metadata) =
-        document(discovery(State(oauth_state(Some("https://auth.permesi.dev"))?)).await).await?;
+        document(discovery(State(oauth_state("https://auth.permesi.dev")?)).await).await?;
     // OIDC Discovery 1.0 section 3 and RFC 8414 section 2 required members.
     for member in [
         "issuer",
@@ -145,23 +145,6 @@ async fn discovery_contains_required_members_and_only_implemented_capabilities()
     Ok(())
 }
 
-#[tokio::test]
-async fn discovery_without_issuer_is_unavailable_and_uncacheable() -> Result<()> {
-    let oauth = oauth_state(None)?;
-    for response in [
-        discovery(State(oauth.clone())).await,
-        authorization_server_metadata(State(oauth)).await,
-    ] {
-        let (status, headers, _) = document(response).await?;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(
-            headers.get(CACHE_CONTROL).context("cache policy")?,
-            "no-store"
-        );
-    }
-    Ok(())
-}
-
 /// The production router serves both documents without credentials; spoofed host
 /// headers never change the issuer, and no frontend is involved.
 #[tokio::test]
@@ -189,22 +172,6 @@ async fn discovery_routes_are_public_and_ignore_request_host_headers() -> Result
         assert!(headers.get(SET_COOKIE).is_none());
         assert_eq!(metadata["issuer"], "https://issuer.test");
         assert!(!metadata.to_string().contains("attacker.test"), "{path}");
-    }
-    let disabled = crate::api::router()
-        .split_for_parts()
-        .0
-        .with_state(AppState::for_tests(f.pool.clone())?);
-    for path in METADATA_PATHS
-        .into_iter()
-        .chain(["/.well-known/jwks.json", "/jwks.json"])
-    {
-        assert_eq!(
-            f.call(&disabled, "GET", path, None, None, None)
-                .await?
-                .status,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "{path}"
-        );
     }
     Ok(())
 }

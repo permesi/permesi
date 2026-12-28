@@ -549,7 +549,7 @@ fn public_identity_args(command: Command) -> Command {
             Arg::new("public-base-url")
                 .long("public-base-url")
                 .env("PERMESI_PUBLIC_BASE_URL")
-                .help("Public origin for avatar, profile.json and vCard URLs (defaults to --oidc-issuer, or the frontend origin when unset); profile pages always use the frontend origin"),
+                .help("Public origin for avatar, profile.json and vCard URLs (defaults to --oidc-issuer); profile pages always use the frontend origin"),
         )
         .arg(
             Arg::new("avatar-base-url")
@@ -648,10 +648,9 @@ fn oauth_args(command: Command) -> Command {
             Arg::new("oidc-issuer")
                 .long("oidc-issuer")
                 .env("PERMESI_OIDC_ISSUER")
+                .required(true)
                 .value_parser(crate::oauth::config::parse_issuer)
-                .help(
-                    "Explicit HTTPS issuer origin; enables OAuth authorization and OIDC metadata",
-                ),
+                .help("Exact HTTPS origin of this service, used as the OAuth and OIDC issuer"),
         )
         .arg(
             Arg::new("oidc-signing-key")
@@ -872,6 +871,10 @@ mod tests {
             "permesi",
             "--port",
             "8080",
+            "--frontend-base-url=https://permesi.dev",
+            "--opaque-server-id=auth.permesi.dev",
+            "--oidc-issuer=https://auth.permesi.dev",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://user:password@localhost:5432/permesi",
             "--tls-pem-bundle",
@@ -903,10 +906,53 @@ mod tests {
         );
     }
 
+    /// A guessed name would let one instance accept what was made for another.
+    #[test]
+    fn instance_names_are_required_and_the_missing_one_is_named() {
+        let command = new().mut_args(|arg| arg.env(None::<&str>));
+        let arguments = [
+            "permesi",
+            "--frontend-base-url=https://example.test",
+            "--opaque-server-id=auth.example.test",
+            "--oidc-issuer=https://auth.example.test",
+            "--admission-issuer=https://genesis.example.test",
+            "--dsn=postgres://localhost/app",
+            "--socket-path=/tmp/permesi.sock",
+            "--openbao-url=/tmp/openbao.sock",
+        ];
+        assert!(command.clone().try_get_matches_from(arguments).is_ok());
+        for name in [
+            "--frontend-base-url",
+            "--opaque-server-id",
+            "--oidc-issuer",
+            "--admission-issuer",
+        ] {
+            let rest = arguments
+                .iter()
+                .filter(|argument| !argument.starts_with(name));
+            let error = command
+                .clone()
+                .try_get_matches_from(rest)
+                .err()
+                .map(|error| (error.kind(), error.to_string()));
+            assert!(
+                error.as_ref().is_some_and(|(kind, message)| {
+                    *kind == clap::error::ErrorKind::MissingRequiredArgument
+                        && message.contains(name)
+                }),
+                "{name}: {error:?}"
+            );
+        }
+    }
+
     #[test]
     fn test_check_env() {
         temp_env::with_vars(
             [
+                ("PERMESI_FRONTEND_BASE_URL", Some("https://permesi.dev")),
+                ("PERMESI_OPAQUE_SERVER_ID", Some("auth.permesi.dev")),
+                ("PERMESI_OIDC_ISSUER", Some("https://auth.permesi.dev")),
+                ("PERMESI_ADMISSION_ISS", Some("https://genesis.permesi.dev")),
                 ("PERMESI_TLS_PEM_BUNDLE", Some("/tmp/permesi-bundle.pem")),
                 ("PERMESI_OPENBAO_URL", Some("https://openbao.tld:8200")),
                 ("PERMESI_OPENBAO_ROLE_ID", Some("role_id")),
@@ -971,6 +1017,10 @@ mod tests {
                 let command = new();
                 let matches = command.get_matches_from(vec![
                     "permesi",
+                    "--frontend-base-url=https://permesi.dev",
+                    "--opaque-server-id=auth.permesi.dev",
+                    "--oidc-issuer=https://auth.permesi.dev",
+                    "--admission-issuer=https://genesis.permesi.dev",
                     "--dsn",
                     "postgres://user:password@localhost:5432/permesi",
                     "--tls-pem-bundle",
@@ -1013,6 +1063,10 @@ mod tests {
             temp_env::with_vars(
                 [
                     ("PERMESI_LOG_LEVEL", Some(level)),
+                    ("PERMESI_FRONTEND_BASE_URL", Some("https://permesi.dev")),
+                    ("PERMESI_OPAQUE_SERVER_ID", Some("auth.permesi.dev")),
+                    ("PERMESI_OIDC_ISSUER", Some("https://auth.permesi.dev")),
+                    ("PERMESI_ADMISSION_ISS", Some("https://genesis.permesi.dev")),
                     ("PERMESI_TLS_PEM_BUNDLE", Some("/tmp/permesi-bundle.pem")),
                     ("PERMESI_OPENBAO_URL", Some("http://openbao.tld:8200")),
                     ("PERMESI_OPENBAO_ROLE_ID", Some("role_id")),
@@ -1042,6 +1096,10 @@ mod tests {
             temp_env::with_vars([("PERMESI_LOG_LEVEL", None::<String>)], || {
                 let mut args = vec![
                     "permesi".to_string(),
+                    "--frontend-base-url=https://permesi.dev".to_string(),
+                    "--opaque-server-id=auth.permesi.dev".to_string(),
+                    "--oidc-issuer=https://auth.permesi.dev".to_string(),
+                    "--admission-issuer=https://genesis.permesi.dev".to_string(),
                     "--dsn".to_string(),
                     "postgres://user:password@localhost:5432/permesi".to_string(),
                     "--tls-pem-bundle".to_string(),
@@ -1078,6 +1136,10 @@ mod tests {
         // openbao-addr should be rejected
         let result = command.clone().try_get_matches_from(vec![
             "permesi",
+            "--frontend-base-url=https://permesi.dev",
+            "--opaque-server-id=auth.permesi.dev",
+            "--oidc-issuer=https://auth.permesi.dev",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://localhost",
             "--openbao-addr",
@@ -1091,6 +1153,10 @@ mod tests {
         // openbao-policy should be rejected
         let result = command.try_get_matches_from(vec![
             "permesi",
+            "--frontend-base-url=https://permesi.dev",
+            "--opaque-server-id=auth.permesi.dev",
+            "--oidc-issuer=https://auth.permesi.dev",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://localhost",
             "--openbao-policy",
@@ -1124,6 +1190,10 @@ mod tests {
             // 1. TCP mode (http) missing role-id
             let matches = command.try_get_matches_from(vec![
                 "permesi",
+                "--frontend-base-url=https://permesi.dev",
+                "--opaque-server-id=auth.permesi.dev",
+                "--oidc-issuer=https://auth.permesi.dev",
+                "--admission-issuer=https://genesis.permesi.dev",
                 "--dsn",
                 "postgres://",
                 "--tls-pem-bundle",
@@ -1143,6 +1213,10 @@ mod tests {
             // 2. TCP mode (https) missing secret-id/wrapped-token
             let matches = command.try_get_matches_from(vec![
                 "permesi",
+                "--frontend-base-url=https://permesi.dev",
+                "--opaque-server-id=auth.permesi.dev",
+                "--oidc-issuer=https://auth.permesi.dev",
+                "--admission-issuer=https://genesis.permesi.dev",
                 "--dsn",
                 "postgres://",
                 "--tls-pem-bundle",
@@ -1167,6 +1241,10 @@ mod tests {
             // 3. TCP mode (http) valid
             let matches = command.try_get_matches_from(vec![
                 "permesi",
+                "--frontend-base-url=https://permesi.dev",
+                "--opaque-server-id=auth.permesi.dev",
+                "--oidc-issuer=https://auth.permesi.dev",
+                "--admission-issuer=https://genesis.permesi.dev",
                 "--dsn",
                 "postgres://",
                 "--tls-pem-bundle",
@@ -1193,6 +1271,10 @@ mod tests {
             // 4. Agent mode (unix socket) valid without auth
             let matches = command.try_get_matches_from(vec![
                 "permesi",
+                "--frontend-base-url=https://permesi.dev",
+                "--opaque-server-id=auth.permesi.dev",
+                "--oidc-issuer=https://auth.permesi.dev",
+                "--admission-issuer=https://genesis.permesi.dev",
                 "--dsn",
                 "postgres://",
                 "--tls-pem-bundle",
@@ -1212,6 +1294,10 @@ mod tests {
             // 5. Agent mode (path) valid without auth
             let matches = command.try_get_matches_from(vec![
                 "permesi",
+                "--frontend-base-url=https://permesi.dev",
+                "--opaque-server-id=auth.permesi.dev",
+                "--oidc-issuer=https://auth.permesi.dev",
+                "--admission-issuer=https://genesis.permesi.dev",
                 "--dsn",
                 "postgres://",
                 "--tls-pem-bundle",
@@ -1231,6 +1317,10 @@ mod tests {
         // Conflict: socket-path AND port
         let result = command.clone().try_get_matches_from(vec![
             "permesi",
+            "--frontend-base-url=https://permesi.dev",
+            "--opaque-server-id=auth.permesi.dev",
+            "--oidc-issuer=https://auth.permesi.dev",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://",
             "--socket-path",
@@ -1246,6 +1336,10 @@ mod tests {
         // Conflict: socket-path AND tls-pem-bundle
         let result = command.try_get_matches_from(vec![
             "permesi",
+            "--frontend-base-url=https://permesi.dev",
+            "--opaque-server-id=auth.permesi.dev",
+            "--oidc-issuer=https://auth.permesi.dev",
+            "--admission-issuer=https://genesis.permesi.dev",
             "--dsn",
             "postgres://",
             "--socket-path",

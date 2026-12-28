@@ -1,9 +1,12 @@
 use super::*;
 
-/// Ignore ambient service env so parallel configuration tests remain isolated.
+/// Ignore ambient service env so parallel configuration tests remain isolated. The names of the
+/// instance are filled in only where `extra` has none: a repeated flag would be refused itself.
 fn matches(url: &str, extra: &[&str]) -> Result<clap::ArgMatches> {
     let mut args = vec![
         "permesi",
+        "--opaque-server-id=auth.permesi.dev",
+        "--admission-issuer=https://genesis.permesi.dev",
         "--dsn",
         "postgres://",
         "--socket-path",
@@ -11,6 +14,14 @@ fn matches(url: &str, extra: &[&str]) -> Result<clap::ArgMatches> {
         "--openbao-url",
         url,
     ];
+    for (name, value) in [
+        ("--frontend-base-url", "https://permesi.dev"),
+        ("--oidc-issuer", "https://auth.permesi.dev"),
+    ] {
+        if !extra.contains(&name) {
+            args.extend([name, value]);
+        }
+    }
     args.extend_from_slice(extra);
     Ok(smtp_fixture_command()
         .mut_args(|arg| arg.env(None::<&str>))
@@ -33,7 +44,7 @@ fn frontend_prefix_dispatches_with_oidc_and_origin_only_passkeys() -> Result<()>
             ],
         )?;
         let Action::Server(args) = handler(&parsed)?;
-        assert_eq!(args.oauth.issuer.as_deref(), Some("https://issuer.test"));
+        assert_eq!(args.oauth.issuer, "https://issuer.test");
         assert_eq!(args.passkeys.rp_id(), "frontend.test");
         assert_eq!(
             args.passkeys.allowed_origins(),

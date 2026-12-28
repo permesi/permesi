@@ -86,6 +86,7 @@ impl Launch {
             ("--admission-issuer", ADMISSION_ISSUER.into()),
             ("--admission-audience", "permesi".into()),
             ("--frontend-base-url", FRONTEND.into()),
+            ("--opaque-server-id", "auth.permesi.dev".into()),
         ];
         for tweak in &self.tweaks {
             match tweak {
