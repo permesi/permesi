@@ -6,6 +6,7 @@
 //! a real `RustFS` S3 container, claim-fenced upload/cleanup recovery, active-object
 //! protection, and core IAM/profile availability when object storage is disabled or down.
 
+mod claims;
 mod legacy_png;
 mod moderation;
 mod public_keys;

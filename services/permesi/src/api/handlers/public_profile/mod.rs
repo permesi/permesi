@@ -992,6 +992,10 @@ enum UsernameTransition {
 
 /// Checks claim availability, enforces per-user reservation caps, clears a user's own
 /// reservation, and quarantines a released handle.
+///
+/// Claims of one name run one after the other until the transaction ends. Without that, somebody
+/// could claim and release the name between the check and the write, and this claim would delete
+/// their quarantine. Releasing needs no lock: a name can only be released by whoever claimed it.
 async fn transition_username(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user_id: Uuid,
@@ -1000,6 +1004,11 @@ async fn transition_username(
     quarantine_days: i64,
 ) -> Result<UsernameTransition, sqlx::Error> {
     if let Some(next_handle) = next_username {
+        // A statement of its own, so the check below sees what the previous claim committed.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('permesi:username/' || $1, 0))")
+            .bind(next_handle)
+            .execute(&mut **tx)
+            .await?;
         let taken: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM user_public_profiles WHERE username = $1 AND user_id <> $2)
              OR EXISTS(
