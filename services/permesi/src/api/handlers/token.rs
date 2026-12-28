@@ -48,7 +48,16 @@ pub(crate) async fn token(
         handle(&pool, &oauth, &auth, request),
     )
     .await
-    .unwrap_or(Err(TokenError::Unavailable));
+    .unwrap_or_else(|_| {
+        tracing::warn!("A token request reached its deadline before the commit");
+        Err(TokenError::Unavailable)
+    });
+    // Outside the deadline: a commit that was sent can succeed after we stop waiting, and then the
+    // token is spent while the application was told to try again.
+    let result = match result {
+        Ok(pending) => pending.commit().await,
+        Err(error) => Err(error),
+    };
     match result {
         Ok(response) => no_cache(Json(response).into_response()),
         Err(error) => failure(error, supplied_auth),
@@ -134,12 +143,12 @@ async fn handle_revocation(
 }
 
 /// Bounds memory and throttles before Argon2 or signing; uses no browser authority.
-async fn handle(
-    pool: &PgPool,
-    oauth: &OAuthState,
+async fn handle<'a>(
+    pool: &'a PgPool,
+    oauth: &'a OAuthState,
     auth: &AuthState,
     request: Request,
-) -> Result<TokenResponse, TokenError> {
+) -> Result<tokens::PendingIssuance<'a>, TokenError> {
     if oauth.config.issuer.is_none() {
         return Err(TokenError::Unavailable);
     }

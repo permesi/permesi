@@ -1129,3 +1129,61 @@ async fn refresh_revocation_by_password_and_recovery_records_cause_and_address()
     );
     Ok(())
 }
+
+/// Makes every COMMIT wait after its local flush, or lets the waiting ones finish.
+async fn hold_commits(t: &TokenFixture, hold: bool) -> Result<()> {
+    let names = if hold { "absent" } else { "" };
+    let mut admin = PgConnection::connect(&t.f.postgres.admin_dsn()).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "ALTER SYSTEM SET synchronous_standby_names='{names}'"
+    )))
+    .execute(&mut admin)
+    .await?;
+    sqlx::query("SELECT pg_reload_conf()")
+        .execute(&mut admin)
+        .await?;
+    Ok(())
+}
+
+/// The endpoint's own deadline must not abandon a COMMIT it already sent: PostgreSQL finishes
+/// it, the token is spent, and the application never receives the successor.
+#[tokio::test]
+async fn refresh_deadline_never_abandons_a_sent_commit() -> Result<()> {
+    let t = TokenFixture::new().await?;
+    let first = issue(&t).await?;
+    let token = first["refresh_token"].as_str().context("refresh")?;
+    let mut state = t.f.state.clone();
+    let mut oauth = (*state.oauth).clone();
+    oauth.config.tokens.timeout_ms = 3000;
+    state.oauth = Arc::new(oauth);
+    let app = router(&state);
+    hold_commits(&t, true).await?;
+    let waiting = async {
+        // Proves that the COMMIT itself waits; without this the test could pass for nothing.
+        timeout(Duration::from_secs(10), async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event='SyncRep')",
+            )
+            .fetch_one(&t.f.pool)
+            .await?
+            {
+                sleep(Duration::from_millis(20)).await;
+            }
+            Ok::<(), sqlx::Error>(())
+        })
+        .await??;
+        // The deadline started before the COMMIT, so it has passed after this.
+        sleep(Duration::from_millis(3100)).await;
+        hold_commits(&t, false).await
+    };
+    let (slow, released) = tokio::join!(refresh(&app, t.f.client, token, None), waiting);
+    released?;
+    let (status, body) = slow?;
+    assert_eq!(status, StatusCode::OK);
+    let successor = body["refresh_token"].as_str().context("successor")?;
+    assert_eq!(
+        refresh(&t.f.router, t.f.client, successor, None).await?.0,
+        StatusCode::OK
+    );
+    Ok(())
+}

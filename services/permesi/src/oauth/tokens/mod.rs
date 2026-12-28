@@ -148,8 +148,14 @@ impl TokenError {
 }
 
 impl From<sqlx::Error> for TokenError {
-    /// Storage failures fail closed without retaining an error that could reveal parameters.
-    fn from(_: sqlx::Error) -> Self {
+    /// Storage failures fail closed. The log gets the kind of failure only: a full error could
+    /// reveal parameters.
+    fn from(error: sqlx::Error) -> Self {
+        let database = error
+            .as_database_error()
+            .and_then(sqlx::error::DatabaseError::code);
+        let sqlstate = database.as_deref().unwrap_or("none");
+        tracing::warn!(sqlstate, "The database did not finish a token request");
         Self::Unavailable
     }
 }
@@ -235,13 +241,14 @@ impl<'a> AuthenticatedExchange<'a> {
 /// Signs and commits a single-use exchange before returning any bearer material.
 /// Signing/receipt failure drops the owned transaction and preserves code usability.
 /// An interrupted COMMIT may have succeeded; a retry fails closed instead of duplicating issuance.
-pub(crate) async fn exchange(
-    pool: &PgPool,
-    oauth: &OAuthState,
+/// So the caller commits outside its own deadline: that must not be what interrupts it.
+pub(crate) async fn exchange<'a>(
+    pool: &'a PgPool,
+    oauth: &'a OAuthState,
     request: TokenRequest,
     auth: ClientAuthentication,
-) -> std::result::Result<TokenResponse, TokenError> {
-    let _slot = oauth
+) -> std::result::Result<PendingIssuance<'a>, TokenError> {
+    let slot = oauth
         .try_exchange_slot(pool)
         .ok_or(TokenError::Unavailable)?;
     let signing_key = oauth
@@ -282,8 +289,25 @@ pub(crate) async fn exchange(
         }
     };
     refresh::check_output(&mut guard.tx, &issued.response).await?;
-    guard.tx.commit().await?;
-    Ok(issued.response)
+    Ok(PendingIssuance {
+        tx: guard.tx,
+        response: issued.response,
+        _slot: slot,
+    })
+}
+
+/// Signed but uncommitted issuance. Dropping it rolls back; only `commit` exposes the bearers.
+pub(crate) struct PendingIssuance<'a> {
+    tx: Transaction<'a, Postgres>,
+    response: TokenResponse,
+    _slot: tokio::sync::SemaphorePermit<'a>,
+}
+
+impl PendingIssuance<'_> {
+    pub(crate) async fn commit(self) -> std::result::Result<TokenResponse, TokenError> {
+        self.tx.commit().await?;
+        Ok(self.response)
+    }
 }
 
 /// Authenticates the client and commits a hash-only refresh-family revocation.

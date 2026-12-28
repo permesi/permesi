@@ -38,7 +38,9 @@ a smaller subset of a stale family.
 
 Consumption, successor insertion, OpenBao RS256 access signing and an immutable hash-only
 issuance receipt commit together. SQL, signing, cancellation or deadline failures before
-commit leave the original token usable. An uncertain COMMIT or lost response requires
+commit leave the original token usable. The endpoint's own deadline ends
+before the COMMIT, so it never leaves one uncertain; the general request deadline, a lost connection or a
+server that stops still can. An uncertain COMMIT or lost response requires
 fresh authorization; there is no retry grace window. Refresh responses omit ID tokens;
 they do not fabricate a new login, nonce or authentication time. OIDC permits omitting
 an ID token during refresh. The initial code response still includes its verified ID token.
