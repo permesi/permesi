@@ -38,7 +38,9 @@ jobs:
         working-directory: apps/web/dist
         shell: bash
         run: |
+          # Every instance replaces config.js with its own, so it is not part of the list.
           find . -type f \
+            ! -path './config.js' \
             ! -name 'SHA256SUMS' \
             ! -name 'SHA256SUMS.sig' \
             ! -name 'SHA256SUMS.pem' \
@@ -114,6 +116,25 @@ jobs:
           fi
           echo "DEPLOY_BRANCH=${branch}" >> "$GITHUB_ENV"
           echo "Deploying to Cloudflare Pages branch: ${branch}"
+
+      # The build is the same for every instance; this adds the settings of the development one.
+      - name: 'Deploy: Write config.js'
+        shell: bash
+        env:
+          PERMESI_CLIENT_ID_DEV: ${{ vars.PERMESI_CLIENT_ID_DEV }}
+        run: |
+          if [[ "${GITHUB_REF}" == "refs/heads/develop" ]]; then
+            client_id="$(bash scripts/frontend-client-id PERMESI_CLIENT_ID_DEV)"
+          else
+            # Previews of other branches: no deployed Genesis knows this ID, so nobody can sign in.
+            client_id="00000000-0000-0000-0000-000000000000"
+          fi
+          # The Permesi host is also the OIDC issuer and the OPAQUE server identity.
+          PERMESI_API_BASE_URL="https://auth.permesi.dev" \
+          PERMESI_TOKEN_BASE_URL="https://genesis.permesi.dev" \
+          PERMESI_OPAQUE_SERVER_ID="auth.permesi.dev" \
+          PERMESI_CLIENT_ID="${client_id}" \
+            node apps/web/config.mjs "${SITE:-apps/web/dist}"
 
       # Locked, and installed before the step that has the token.
       - name: 'Deploy: Install Wrangler'

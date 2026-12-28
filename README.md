@@ -198,7 +198,7 @@ just web         # Tailwind watch + Trunk dev server
 just web-build   # Production static bundle in apps/web/dist
 ```
 
-Frontend configuration (`PERMESI_API_BASE_URL`, `PERMESI_TOKEN_BASE_URL`, `PERMESI_CLIENT_ID`) is compiled into WASM and can be overridden at runtime via `config.js`. All frontend values are public; never store secrets there.
+The web build names no server. Each instance puts its addresses and client ID into [`config.js`](apps/web/README.md#settings-of-an-instance). All of them are public; never store secrets there.
 
 ### Testing
 

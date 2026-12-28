@@ -1,20 +1,10 @@
-// Public runtime config for the Permesi web UI.
-// Replace values here to override the build-time defaults without rebuilding.
-// Do not put secrets in this file.
+// Settings of this instance. The web app does not start until all four have a value.
+// Everything here is public: never put a secret in this file.
 //
-// Expected keys:
-// - api_base_url (string)
-// - token_base_url (string)
-// - client_id (string)
-// - opaque_server_id (string)
-//
-// Example:
-// window.PERMESI_CONFIG = {
-//   api_base_url: "https://auth.permesi.dev",
-//   token_base_url: "https://genesis.permesi.dev",
-//   client_id: "00000000-0000-0000-0000-000000000000",
-//   opaque_server_id: "auth.permesi.dev",
-// };
+// api_base_url      https:// origin of Permesi, the same as its PERMESI_OIDC_ISSUER
+// token_base_url    https:// origin of Genesis
+// client_id         ID of this web app in Genesis (a UUID)
+// opaque_server_id  the same value as Permesi's PERMESI_OPAQUE_SERVER_ID
 window.PERMESI_CONFIG = {
   api_base_url: "",
   token_base_url: "",

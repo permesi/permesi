@@ -12,6 +12,11 @@ stage = "post_build"
 command = "node"
 command_arguments = ["csp.mjs"]
 
+[[hooks]]
+stage = "post_build"
+command = "node"
+command_arguments = ["config.mjs"]
+
 [tools]
 # Match the wasm-bindgen CLI to the crate version in Cargo.lock.
 wasm_bindgen = "0.2.131"

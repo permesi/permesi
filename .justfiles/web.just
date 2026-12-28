@@ -11,7 +11,7 @@ web: web-clean
     fi
   }
   trap cleanup EXIT INT TERM
-  # The two URLs are compiled into the WASM, so local-stack URLs are rebuilt from the
+  # Trunk writes these into config.js. Local-stack URLs are rebuilt from the
   # effective PERMESI_HTTPS_PORT (environment, then .envrc, then 443): a value
   # inherited from a long-lived Herdr or tmux server may carry an older port. A URL
   # pointing anywhere but the local stack is an intentional override and kept.
@@ -26,6 +26,7 @@ web: web-clean
     PERMESI_API_BASE_URL="${PERMESI_API_BASE_URL}" \
     PERMESI_TOKEN_BASE_URL="${PERMESI_TOKEN_BASE_URL}" \
     PERMESI_CLIENT_ID="${PERMESI_CLIENT_ID}" \
+    PERMESI_OPAQUE_SERVER_ID="${PERMESI_OPAQUE_SERVER_ID:-auth.permesi.localhost}" \
   env -u NO_COLOR trunk serve --verbose --address 0.0.0.0 --port 8081 --dist dist-dev
 
 web-build dist_dir="": web-node-setup
@@ -47,14 +48,7 @@ web-build dist_dir="": web-node-setup
   mkdir -p "${dist_dir}"
   rm -rf "${dist_dir}/.stage"
   mkdir -p "${dist_dir}/.stage"
-  : "${PERMESI_API_BASE_URL:=https://auth.permesi.localhost{{https_suffix}}}"
-  : "${PERMESI_TOKEN_BASE_URL:=https://genesis.permesi.localhost{{https_suffix}}}"
-  : "${PERMESI_CLIENT_ID:=00000000-0000-0000-0000-000000000000}"
-  XDG_CACHE_HOME="{{root}}/.tmp/xdg-cache" \
-    PERMESI_API_BASE_URL="${PERMESI_API_BASE_URL}" \
-    PERMESI_TOKEN_BASE_URL="${PERMESI_TOKEN_BASE_URL}" \
-    PERMESI_CLIENT_ID="${PERMESI_CLIENT_ID}" \
-    env -u NO_COLOR trunk build --release --dist "${dist_dir}"
+  XDG_CACHE_HOME="{{root}}/.tmp/xdg-cache" env -u NO_COLOR trunk build --release --dist "${dist_dir}"
   if [[ "${dist_dir}" != "dist" ]]; then
     echo "Build output available at apps/web/${dist_dir}"
   fi

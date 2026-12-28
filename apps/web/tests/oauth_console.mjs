@@ -38,6 +38,7 @@ const pictureChanges=[];let pictureStatus=200,avatarUploads='allowed',avatarRemo
 let networkLimitsStatus=200;const networkChanges=[];const networkLimits={requests:[{network:'192.0.2.10',country:'ES',asn:64500,note:'<img src=x onerror=alert(1)> 40 people',created_at:'2026-01-01T00:00:00Z'}],blocked:[{network:'192.0.2.10',country:'ES',asn:64500,action:'login',times:3,blocked_until:'2026-01-01T00:00:00Z',blocked:true},{network:'2001:db8:1::/48',country:null,asn:null,action:'signup',times:1,blocked_until:'2026-01-01T00:00:00Z',blocked:true}],raised:[],banned:[]};
 let humanCheck={configured:false,mode:'automatic',automatic_after:null},humanCheckStatus=200;const humanCheckChanges=[];
 let userImagesOn=true,userImagesStatus=200;const userImageChanges=[];
+let hasConfig=true;
 let publicProfile={
  state:'uninitialized',
  public_id:null,
@@ -381,6 +382,7 @@ const server=http.createServer(async(req,res)=>{
   requests.push({method:req.method,path:p,request_id:url.searchParams.get('request_id')});
   res.writeHead(200,{'Content-Type':'text/html'});return res.end('<!doctype html><title>Resume fixture</title><p>Authorization resume reached</p>');
  }
+ if(p==='/config.js'&&!hasConfig){res.writeHead(200,{'Content-Type':'application/javascript'});return res.end('window.PERMESI_CONFIG={api_base_url:location.origin,client_id:" "};');}
  if(p==='/config.js'){res.writeHead(200,{'Content-Type':'application/javascript'});return res.end(`window.PERMESI_CONFIG={api_base_url:location.origin,token_base_url:location.origin,client_id:'00000000-0000-0000-0000-000000000000',opaque_server_id:'auth.permesi.dev'};`);}
  if(p==='/token')return send(200,{token:'fixture-admission'});
  if(/^\/[^/]+\/profile\.json$/.test(p)){
@@ -1238,6 +1240,10 @@ try {
  // Checked last, because it ends the session: deleting one's own account needs the exact address, a recent password and a second confirmation.
  sessionKind='full';accountDeletion=['last_operator','reauthentication_required'];
  const deletions=()=>requests.filter(r=>r.path==='/v1/me'&&r.method==='DELETE').length;
+ // A build without the settings of its instance names what is missing and asks no server.
+ hasConfig=false;const before=requests.length;await goto('/login');
+ await wait("document.querySelector('main [role=alert]')?.innerText.includes('token_base_url, client_id, opaque_server_id')");
+ assert.equal(requests.length,before,'An unconfigured site must not contact a server');hasConfig=true;
  await goto('/account/privacy');await wait("document.querySelector('#delete-account-heading')");
  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
  await click('Delete account');await wait("document.querySelector('#delete-account').open && document.querySelector('#delete-account button[type=submit]').disabled");

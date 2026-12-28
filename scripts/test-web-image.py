@@ -19,6 +19,10 @@ import time
 
 RUN = f"permesi-web-image-{secrets.token_hex(4)}"
 ID = "11111111-2222-4333-8444-555555555555"
+CONFIG_PATH = "/usr/share/nginx/html/config.js"
+CONFIG = "window.PERMESI_CONFIG = " + json.dumps({
+    "api_base_url": "https://auth.example.test", "token_base_url": "https://genesis.example.test",
+    "client_id": ID, "opaque_server_id": "auth.example.test"}) + ";\n"
 PATHS = [f"/{who}{what}" for who in (ID, "alice") for what in (".keys", ".gpg", "/profile.json", "/vcard")]
 # Addresses that look similar and still belong to the application.
 APP = ["/", "/alice", "/a/b.keys", "/a/vcard", "/a/profile.json", "/alice/vcard/x", "/alice.keysx", "/console/clients"]
@@ -175,7 +179,22 @@ def check_forwarding(web):
     assert request("visitor", web, "/.keys")[0] == 403
 
 
-def check_refused_settings(image):
+def check_config(image, directory):
+    """The image names no instance: without a complete config.js it must not start."""
+    template = Path("apps/web/public/config.js").read_text()
+    commented = "// api_base_url: \"https://a\",\n" + CONFIG.replace("api_base_url", "other")
+    for content, missing in ((None, "client_id"), (template, "api_base_url"), (commented, "api_base_url"),
+                             (CONFIG.replace(ID, " "), "client_id")):
+        options = []
+        if content is not None:
+            path = directory / "wrong.js"
+            path.write_text(content)
+            options = ["-v", f"{path}:{CONFIG_PATH}:ro,z"]
+        done = tool("run", "--rm", "--read-only", "--tmpfs", "/tmp:rw,mode=1777", *options, image, "nginx", "-t", check=False)
+        assert done.returncode != 0 and missing in done.stderr, done.stderr
+
+
+def check_refused_settings(image, config):
     """A wrong setting stops the container instead of quietly serving the application."""
     url = {"PERMESI_WEB_API_URL": "https://api:8443"}
     for wrong in (
@@ -199,11 +218,12 @@ def check_refused_settings(image):
     ):
         options = [part for name, value in wrong.items() for part in ("-e", f"{name}={value}")]
         done = tool("run", "--rm", "--network", RUN, "--read-only", "--tmpfs", "/tmp:rw,mode=1777", *options,
-                    image, "nginx", "-t", check=False)
+                    *config, image, "nginx", "-t", check=False)
+        assert "config-check" not in done.stderr, done.stderr
         assert done.returncode != 0, wrong
     # A setting that could not be written down must not be ignored either.
     done = tool("run", "--rm", "--network", RUN, "--read-only", "--read-only-tmpfs=false", "-e",
-                "PERMESI_WEB_API_URL=https://api:8443", image, "nginx", "-t", check=False)
+                "PERMESI_WEB_API_URL=https://api:8443", *config, image, "nginx", "-t", check=False)
     assert done.returncode != 0 and "Read-only" in done.stderr, done.stderr
 
 
@@ -216,12 +236,14 @@ def main():
         directory = Path(scratch)
         certificates(directory)
         mount = ["-v", f"{directory}:/t:ro,z"]
-        settings = ["-e", "PERMESI_WEB_API_URL=https://api:8443", "-e", "PERMESI_WEB_API_CA_FILE=/t/ca.pem"]
+        (directory / "config.js").write_text(CONFIG)
+        config = ["-v", f"{directory}/config.js:{CONFIG_PATH}:ro,z"]
+        settings = [*config, "-e", "PERMESI_WEB_API_URL=https://api:8443", "-e", "PERMESI_WEB_API_CA_FILE=/t/ca.pem"]
         try:
             tool("network", "create", RUN)
             for name in ("proxy", "visitor"):
                 start(name, base, *mount)
-            start("plain", image)
+            start("plain", image, *config)
             start("web", image, *mount, *settings, "-e", f"PERMESI_WEB_TRUSTED_PROXIES={address('proxy')}/32, fd00::/8")
             for name in ("plain", "web"):
                 ready(name)
@@ -241,13 +263,14 @@ def main():
             check_forwarding("web")
             check_application("visitor", "web", APP)
 
-            start("public-cas", image, *settings[:2])
-            start("other-name", image, *mount, "-e", "PERMESI_WEB_API_URL=https://other:8443", *settings[2:])
+            start("public-cas", image, *settings[:4])
+            start("other-name", image, *mount, "-e", "PERMESI_WEB_API_URL=https://other:8443", *config, *settings[4:])
             for name in ("public-cas", "other-name"):
                 ready(name)
                 assert request("visitor", name, "/alice.keys")[0] == 502, f"{name}: the certificate must be refused"
                 assert "SSL" in tool("logs", f"{RUN}-{name}").stderr, name
-            check_refused_settings(image)
+            check_refused_settings(image, config)
+            check_config(image, directory)
         finally:
             for name in ("proxy", "visitor", "plain", "web", "api", "public-cas", "other-name"):
                 tool("rm", "-f", "-v", f"{RUN}-{name}", check=False)

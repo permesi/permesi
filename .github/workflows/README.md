@@ -185,15 +185,15 @@ before interpreting queue or wall-time differences as a speedup.
 `permesi/permesi.com` repository and is not deployed by these workflows.
 The Permesi host is also the OIDC issuer: set `PERMESI_OIDC_ISSUER` to
 `https://auth.permesi.com` (or `https://auth.permesi.dev`) so discovery, `/authorize`
-and the console share one host-only session cookie. The frontend build's OPAQUE
-server ID follows the same host name (`auth.permesi.com` / `auth.permesi.dev`). The
-backend's `PERMESI_OPAQUE_SERVER_ID` defaults to `auth.permesi.dev` whatever its
-issuer, so the production backend must set `PERMESI_OPAQUE_SERVER_ID=auth.permesi.com`
-explicitly; a mismatch rejects every password login.
-`release.yml` uses production build settings even though it runs on `develop`.
-Ordinary `main` CI uses production settings but does not publish to Pages.
-Other CI refs use development settings. The `sandbox` preview is published at
-`sandbox.permesi.pages.dev` and uses the same backend defaults as `develop`.
+and the console share one host-only session cookie. `PERMESI_OPAQUE_SERVER_ID` is that host
+name (`auth.permesi.com` / `auth.permesi.dev`); if the site names another one, every password
+login is rejected.
+
+The web build knows none of these names. The step that deploys to Pages writes them into
+`config.js`: `release.yml` those of production, `frontend.yml` those of development for
+`develop` and for previews of every other branch, such as `sandbox.permesi.pages.dev`.
+`config.js` is therefore not in the signed `SHA256SUMS`. The published web image and archive
+contain an empty one, which each instance replaces.
 
 1. Provision the two backend environments with separate data stores and credentials.
    Configure their ingress hostnames and TLS, primary frontend URL
@@ -201,18 +201,13 @@ Other CI refs use development settings. The `sandbox` preview is published at
    (`PERMESI_CORS_ALLOWED_ORIGINS`). On each backend, verify its issuer settings,
    OIDC redirect registrations, passkey RP ID and allowed origins before cutover.
    An existing passkey registered under the old RP ID does not move to a new RP ID.
-2. Check the existing GitHub Actions variables before building. Each environment
-   has its own public Genesis client ID, registered only in that environment's
-   Genesis: `PERMESI_CLIENT_ID` for production (`main` builds and every release)
-   and `PERMESI_CLIENT_ID_DEV` for development (`develop`). Those builds fail if
-   the ID is missing, not a UUID or all zeros, and a release also fails if both
-   variables hold the same ID. All other branches, `sandbox` included, are test
-   builds with the all-zeros ID: no deployed Genesis knows it, so nobody can sign
-   in on their preview. Leave `PERMESI_API_BASE_URL`, `PERMESI_TOKEN_BASE_URL`, and
-   `PERMESI_OPAQUE_SERVER_ID` unset to use the workflow defaults. If set, these
-   overrides apply to both environments. The frontend's OPAQUE server ID must
-   match the backend's configured identity; don't change a live backend's
-   OPAQUE identity solely because its DNS name is changing.
+2. Check the GitHub Actions variables. Each environment has its own public Genesis client
+   ID, registered only in that environment's Genesis: `PERMESI_CLIENT_ID` for production
+   and `PERMESI_CLIENT_ID_DEV` for development (`develop`). A deployment fails if its ID is
+   missing, not a UUID or all zeros, and a release also fails if both variables hold the
+   same ID. Previews of other branches, `sandbox` included, use the all-zeros ID: no deployed
+   Genesis knows it, so nobody can sign in there. Don't change a live backend's OPAQUE
+   identity solely because its DNS name is changing.
 3. In the `permesi` Pages project, attach both apex domains as custom domains.
    Point the `permesi.com` apex at `permesi.pages.dev` and the `permesi.dev` apex
    at the `develop.permesi.pages.dev` branch alias using a proxied Cloudflare DNS

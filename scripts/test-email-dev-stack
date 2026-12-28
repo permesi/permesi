@@ -171,7 +171,7 @@ if [[ "$mode" != dev ]]; then
     timeout 240s just web-build "$base/dist" >"$base/build.log" 2>&1
   fi
   mkdir -p "$base/image/apps/web"
-  cp apps/web/{Dockerfile,nginx.conf,security-headers.conf,profile-proxy.sh} "$base/image/apps/web/"
+  cp apps/web/{Dockerfile,nginx.conf,security-headers.conf,config-check.sh,profile-proxy.sh} "$base/image/apps/web/"
   cp -a "$base/dist" "$base/image/apps/web/dist"
   # The scratch root remains private. The shipped image runs as non-root, so
   # normalize only the public build payload copied into that image.

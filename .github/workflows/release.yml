@@ -279,29 +279,6 @@ jobs:
         working-directory: apps/web
         run: npm ci
 
-      # Releases run on develop but always build for production.
-      - name: Set Frontend Env
-        shell: bash
-        env:
-          PERMESI_CLIENT_ID: ${{ vars.PERMESI_CLIENT_ID }}
-          PERMESI_CLIENT_ID_DEV: ${{ vars.PERMESI_CLIENT_ID_DEV }}
-          PERMESI_API_BASE_URL: ${{ vars.PERMESI_API_BASE_URL }}
-          PERMESI_TOKEN_BASE_URL: ${{ vars.PERMESI_TOKEN_BASE_URL }}
-          PERMESI_OPAQUE_SERVER_ID: ${{ vars.PERMESI_OPAQUE_SERVER_ID }}
-        run: |
-          domain="permesi.com"
-          # The Permesi host is also the OIDC issuer and the OPAQUE server identity.
-          api_base="${PERMESI_API_BASE_URL:-https://auth.${domain}}"
-          token_base="${PERMESI_TOKEN_BASE_URL:-https://genesis.${domain}}"
-          opaque_id="${PERMESI_OPAQUE_SERVER_ID:-auth.${domain}}"
-          client_id="$(bash scripts/frontend-client-id PERMESI_CLIENT_ID PERMESI_CLIENT_ID_DEV)"
-          {
-            echo "PERMESI_API_BASE_URL=${api_base}"
-            echo "PERMESI_TOKEN_BASE_URL=${token_base}"
-            echo "PERMESI_OPAQUE_SERVER_ID=${opaque_id}"
-            echo "PERMESI_CLIENT_ID=${client_id}"
-          } >> "$GITHUB_ENV"
-
       - name: Build CSS
         working-directory: apps/web
         run: npm run css:build
@@ -823,6 +800,22 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
+
+      # The build is the same for every instance; this adds the settings of permesi.com.
+      - name: Write config.js
+        if: steps.latest.outputs.latest == 'true'
+        shell: bash
+        env:
+          PERMESI_CLIENT_ID: ${{ vars.PERMESI_CLIENT_ID }}
+          PERMESI_CLIENT_ID_DEV: ${{ vars.PERMESI_CLIENT_ID_DEV }}
+        run: |
+          # The Permesi host is also the OIDC issuer and the OPAQUE server identity.
+          client_id="$(bash scripts/frontend-client-id PERMESI_CLIENT_ID PERMESI_CLIENT_ID_DEV)"
+          PERMESI_API_BASE_URL="https://auth.permesi.com" \
+          PERMESI_TOKEN_BASE_URL="https://genesis.permesi.com" \
+          PERMESI_OPAQUE_SERVER_ID="auth.permesi.com" \
+          PERMESI_CLIENT_ID="${client_id}" \
+            node apps/web/config.mjs "${SITE:-${RUNNER_TEMP}/site/dist}"
 
       # Locked, and installed before the step that has the token.
       - name: Install Wrangler

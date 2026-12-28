@@ -1,165 +1,100 @@
-//! Runtime configuration loaded from the environment (build-time) or global window object.
+//! Settings of this instance, read from `config.js` when the page loads.
 //!
-//! Build-time config via `env!` is preferred for static assets. Runtime config is
-//! useful for containerized builds where the API URL might change per environment.
+//! The build contains no address or name of any instance, so one build serves them all. Every
+//! host puts its own `config.js` beside it. A build without one refuses to start and names
+//! what is missing: guessing would send people's sign-ins to somebody else's server.
 
-/// Frontend configuration derived from build-time environment variables.
-#[derive(Clone, Debug)]
+/// The settings that name an instance. All of them are public.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppConfig {
+    /// Origin of Permesi, which is also the OIDC issuer.
     pub api_base_url: String,
+    /// Origin of Genesis, which gives out admission tokens.
     pub token_base_url: String,
+    /// This web app's client ID in Genesis.
     pub client_id: String,
+    /// Must equal the server's `PERMESI_OPAQUE_SERVER_ID`, or no password works.
     pub opaque_server_id: String,
 }
 
 impl AppConfig {
-    /// Loads config from build-time environment variables and applies runtime overrides.
+    /// Reads the settings. The application starts only after [`Self::missing`] found nothing.
+    #[must_use]
     pub fn load() -> Self {
-        let api_base_url = option_env!("PERMESI_API_BASE_URL")
-            .or(option_env!("PERMESI_API_HOST"))
-            .unwrap_or("");
-        let token_base_url = option_env!("PERMESI_TOKEN_BASE_URL").unwrap_or("");
-        let client_id = option_env!("PERMESI_CLIENT_ID").unwrap_or("");
-        let opaque_server_id =
-            option_env!("PERMESI_OPAQUE_SERVER_ID").unwrap_or("auth.permesi.dev");
+        Self::from_values(runtime_value)
+    }
 
-        let mut config = Self {
-            api_base_url: api_base_url.to_string(),
-            token_base_url: token_base_url.to_string(),
-            client_id: client_id.to_string(),
-            opaque_server_id: opaque_server_id.to_string(),
-        };
-
-        if let Some(runtime) = runtime_config() {
-            apply_runtime_overrides(&mut config, runtime);
+    /// Takes the settings from `read`, without surrounding blanks.
+    fn from_values(read: impl Fn(&str) -> Option<String>) -> Self {
+        let value = |key| read(key).unwrap_or_default().trim().to_owned();
+        Self {
+            api_base_url: value("api_base_url"),
+            token_base_url: value("token_base_url"),
+            client_id: value("client_id"),
+            opaque_server_id: value("opaque_server_id"),
         }
+    }
 
-        config
-    }
-}
-
-#[derive(Default)]
-struct RuntimeConfig {
-    api_base_url: Option<String>,
-    token_base_url: Option<String>,
-    client_id: Option<String>,
-    opaque_server_id: Option<String>,
-}
-
-fn apply_runtime_overrides(config: &mut AppConfig, runtime: RuntimeConfig) {
-    if let Some(value) = runtime.api_base_url {
-        config.api_base_url = value;
-    }
-    if let Some(value) = runtime.token_base_url {
-        config.token_base_url = value;
-    }
-    if let Some(value) = runtime.client_id {
-        config.client_id = value;
-    }
-    if let Some(value) = runtime.opaque_server_id {
-        config.opaque_server_id = value;
+    /// Names of the settings that `config.js` leaves out.
+    #[must_use]
+    pub fn missing(&self) -> Vec<&'static str> {
+        [
+            ("api_base_url", &self.api_base_url),
+            ("token_base_url", &self.token_base_url),
+            ("client_id", &self.client_id),
+            ("opaque_server_id", &self.opaque_server_id),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| value.is_empty().then_some(key))
+        .collect()
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn runtime_config() -> Option<RuntimeConfig> {
-    use js_sys::{Object, Reflect};
+fn runtime_value(key: &str) -> Option<String> {
     use wasm_bindgen::JsValue;
 
     let window = web_sys::window()?;
-    let config = Reflect::get(&window, &JsValue::from_str("PERMESI_CONFIG")).ok()?;
-    if config.is_null() || config.is_undefined() {
+    let config = js_sys::Reflect::get(&window, &JsValue::from_str("PERMESI_CONFIG")).ok()?;
+    if !config.is_object() {
         return None;
     }
-    let object = Object::from(config);
-
-    Some(RuntimeConfig {
-        api_base_url: read_runtime_value(&object, "api_base_url"),
-        token_base_url: read_runtime_value(&object, "token_base_url"),
-        client_id: read_runtime_value(&object, "client_id"),
-        opaque_server_id: read_runtime_value(&object, "opaque_server_id"),
-    })
+    js_sys::Reflect::get(&config, &JsValue::from_str(key))
+        .ok()?
+        .as_string()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn runtime_config() -> Option<RuntimeConfig> {
+fn runtime_value(_key: &str) -> Option<String> {
     None
-}
-
-#[cfg(target_arch = "wasm32")]
-fn read_runtime_value(object: &js_sys::Object, key: &str) -> Option<String> {
-    let value = js_sys::Reflect::get(object, &wasm_bindgen::JsValue::from_str(key))
-        .ok()?
-        .as_string()?;
-    normalize_runtime_value(&value)
-}
-
-fn normalize_runtime_value(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::AppConfig;
 
     #[test]
-    fn normalize_runtime_value_trims_and_rejects_empty() {
-        assert_eq!(normalize_runtime_value(""), None);
-        assert_eq!(normalize_runtime_value("   "), None);
+    fn settings_come_from_the_page_without_blanks() {
+        let config = AppConfig::from_values(|key| Some(format!(" {key}-value ")));
+        assert_eq!(config.api_base_url, "api_base_url-value");
+        assert_eq!(config.token_base_url, "token_base_url-value");
+        assert_eq!(config.client_id, "client_id-value");
+        assert_eq!(config.opaque_server_id, "opaque_server_id-value");
+        assert_eq!(config.missing(), [""; 0]);
+    }
+
+    #[test]
+    fn missing_settings_are_named_and_never_replaced() {
+        let config = AppConfig::from_values(|key| match key {
+            "api_base_url" => Some("https://auth.example.test".to_owned()),
+            "client_id" => Some("  ".to_owned()),
+            _ => None,
+        });
         assert_eq!(
-            normalize_runtime_value("  https://auth.permesi.dev "),
-            Some("https://auth.permesi.dev".to_string())
+            config.missing(),
+            ["token_base_url", "client_id", "opaque_server_id"]
         );
-    }
-
-    #[test]
-    fn apply_runtime_overrides_ignores_empty_values() {
-        let mut config = AppConfig {
-            api_base_url: "https://api.default".to_string(),
-            token_base_url: "https://token.default".to_string(),
-            client_id: "default-client".to_string(),
-            opaque_server_id: "default-server".to_string(),
-        };
-        let runtime = RuntimeConfig {
-            api_base_url: normalize_runtime_value(""),
-            token_base_url: normalize_runtime_value("  "),
-            client_id: normalize_runtime_value(""),
-            opaque_server_id: normalize_runtime_value("  "),
-        };
-
-        apply_runtime_overrides(&mut config, runtime);
-
-        assert_eq!(config.api_base_url, "https://api.default");
-        assert_eq!(config.token_base_url, "https://token.default");
-        assert_eq!(config.client_id, "default-client");
-        assert_eq!(config.opaque_server_id, "default-server");
-    }
-
-    #[test]
-    fn apply_runtime_overrides_overwrites_when_present() {
-        let mut config = AppConfig {
-            api_base_url: "https://api.default".to_string(),
-            token_base_url: "https://token.default".to_string(),
-            client_id: "default-client".to_string(),
-            opaque_server_id: "default-server".to_string(),
-        };
-        let runtime = RuntimeConfig {
-            api_base_url: normalize_runtime_value("https://api.override"),
-            token_base_url: normalize_runtime_value("https://token.override"),
-            client_id: normalize_runtime_value("override-client"),
-            opaque_server_id: normalize_runtime_value("override-server"),
-        };
-
-        apply_runtime_overrides(&mut config, runtime);
-
-        assert_eq!(config.api_base_url, "https://api.override");
-        assert_eq!(config.token_base_url, "https://token.override");
-        assert_eq!(config.client_id, "override-client");
-        assert_eq!(config.opaque_server_id, "override-server");
+        assert_eq!(config.token_base_url, "");
+        assert_eq!(AppConfig::default().missing().len(), 4);
     }
 }

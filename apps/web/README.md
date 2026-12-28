@@ -344,19 +344,25 @@ Async actions disable the triggering button and show a spinner below the form. S
 
 Session hydration happens on app mount by calling `/v1/auth/session`. Tabs share one session cookie, so a signed-in tab asks again when the user returns to it. If another account has signed in, the page reloads without offering to keep unsaved edits, because they belong to the previous account. Navigation switches between sign-in/sign-up and sign-out based on that session signal, and sign-out clears local state after hitting the API. Route guards are strictly a UX convenience; backend authorization remains the source of truth.
 
-## API base URL configuration
+## Settings of an instance
 
-- Build-time: `PERMESI_API_BASE_URL=https://auth.permesi.com trunk build --release`
-- Fallback: `PERMESI_API_HOST` is also supported.
-- Default: empty base URL (uses relative `/api/...`).
-- CI defaults: production releases and ordinary `main` builds use `https://auth.permesi.com`; other CI refs use `https://auth.permesi.dev`. This host is also the backend's OIDC issuer (`PERMESI_OIDC_ISSUER`), so the console session and `/authorize` share one host-only session cookie. The GitHub Actions variable `PERMESI_API_BASE_URL`, if set, overrides both defaults.
-- The OPAQUE server identifier defaults to `auth.permesi.com` for production CI builds and `auth.permesi.dev` for development CI builds. If set, the shared `PERMESI_OPAQUE_SERVER_ID` override must match the backend's configured identity in both environments.
+One build serves every instance. It contains no address and no client ID; the page reads them from `config.js`:
 
-## Runtime config (optional)
+| Key | Value |
+| --- | --- |
+| `api_base_url` | `https://` origin of Permesi, the same as its `PERMESI_OIDC_ISSUER`, so the console session and `/authorize` share one host-only cookie |
+| `token_base_url` | `https://` origin of Genesis |
+| `client_id` | ID of this web app in that Genesis |
+| `opaque_server_id` | The same value as `PERMESI_OPAQUE_SERVER_ID` on the server; with another one no password works |
 
-The UI can override build-time config by loading `public/config.js`, which sets `window.PERMESI_CONFIG`.
-This keeps the build static but lets deployers change endpoints and client IDs without rebuilding.
+All four are required. If one is missing, the container stops and names it, and a static host shows "This site is not
+set up yet" with the missing names. There is no fallback, because it would send sign-ins to somebody else's server.
 All values are public, so never store secrets in this file.
+
+`node apps/web/config.mjs <directory>` writes the file into a finished build from `PERMESI_API_BASE_URL`,
+`PERMESI_TOKEN_BASE_URL`, `PERMESI_CLIENT_ID` and `PERMESI_OPAQUE_SERVER_ID`. `just web` does the same for the local
+stack. The workflows use it for the hosted sites, see
+[production and development domains](../../.github/workflows/README.md#production-and-development-domains).
 
 The container image (`apps/web/Dockerfile`) serves the built assets with nginx using a production cache profile:
 `config.js` and `index.html` are `no-store`, while fingerprinted assets (`*.wasm`, `*.js`, `*.css`) are served with
@@ -376,14 +382,6 @@ scripts only from the same host, the one inline script that starts the applicati
 `https://challenges.cloudflare.com`, which is also the only host that may be framed. The console loads that script only
 when the server asks for the optional [human check](../../docs/human-check.md). Analytics or
 other scripts that a host injects into the page are therefore blocked.
-
-## Admission token configuration
-
-- Token host: `PERMESI_TOKEN_BASE_URL=https://genesis.permesi.com`.
-- Client ID: `PERMESI_CLIENT_ID=<uuid>` (required to mint `/token`).
-- These values are compile-time (`option_env!`). Set them before `trunk build`.
-- `PERMESI_CLIENT_ID` is public (embedded in the WASM). Store it as a GitHub Actions **Variable**, not a Secret. Each environment has its own ID, registered only in its own Genesis: `PERMESI_CLIENT_ID` for `permesi.com` (`main` and releases) and `PERMESI_CLIENT_ID_DEV` for `permesi.dev` (`develop`). CI refuses to build these without a valid one; other branches use the all-zeros test ID.
-- CI defaults: production releases and ordinary `main` builds use `https://genesis.permesi.com`; other CI refs use `https://genesis.permesi.dev`. The GitHub Actions variable `PERMESI_TOKEN_BASE_URL`, if set, overrides both defaults.
 
 ## Styling
 

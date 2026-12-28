@@ -114,38 +114,6 @@ jobs:
         working-directory: apps/web
         run: npm ci
 
-      - name: Set Frontend Env
-        shell: bash
-        env:
-          PERMESI_CLIENT_ID: ${{ vars.PERMESI_CLIENT_ID }}
-          PERMESI_CLIENT_ID_DEV: ${{ vars.PERMESI_CLIENT_ID_DEV }}
-          PERMESI_API_BASE_URL: ${{ vars.PERMESI_API_BASE_URL }}
-          PERMESI_TOKEN_BASE_URL: ${{ vars.PERMESI_TOKEN_BASE_URL }}
-          PERMESI_OPAQUE_SERVER_ID: ${{ vars.PERMESI_OPAQUE_SERVER_ID }}
-        run: |
-          if [[ "${GITHUB_REF}" == "refs/heads/main" ]]; then
-            domain="permesi.com"
-            client_id="$(bash scripts/frontend-client-id PERMESI_CLIENT_ID)"
-          else
-            domain="permesi.dev"
-            if [[ "${GITHUB_REF}" == "refs/heads/develop" ]]; then
-              client_id="$(bash scripts/frontend-client-id PERMESI_CLIENT_ID_DEV)"
-            else
-              # Test builds: only disposable databases know this ID, so sign-in needs config.js.
-              client_id="00000000-0000-0000-0000-000000000000"
-            fi
-          fi
-          # The Permesi host is also the OIDC issuer and the OPAQUE server identity.
-          api_base="${PERMESI_API_BASE_URL:-https://auth.${domain}}"
-          token_base="${PERMESI_TOKEN_BASE_URL:-https://genesis.${domain}}"
-          opaque_id="${PERMESI_OPAQUE_SERVER_ID:-auth.${domain}}"
-          {
-            echo "PERMESI_API_BASE_URL=${api_base}"
-            echo "PERMESI_TOKEN_BASE_URL=${token_base}"
-            echo "PERMESI_OPAQUE_SERVER_ID=${opaque_id}"
-            echo "PERMESI_CLIENT_ID=${client_id}"
-          } >> "$GITHUB_ENV"
-
       - name: Build CSS
         working-directory: apps/web
         run: npm run css:build
