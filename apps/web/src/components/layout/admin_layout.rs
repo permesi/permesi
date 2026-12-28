@@ -58,7 +58,7 @@ pub fn AdminLayout() -> impl IntoView {
                                 }
                             }
                             // No answer is not a refusal.
-                            Some(Err(AppError::Timeout(_) | AppError::Network(_) | AppError::Http { status: 500.., .. })) => {
+                            Some(Err(AppError::Timeout(_) | AppError::Network(_) | AppError::Http { status: 429 | 500.., .. })) => {
                                 view! { <Unreachable retry=move |()| status.refetch() /> }.into_any()
                             }
                             // Deny access with a 404 UX if not allowed.

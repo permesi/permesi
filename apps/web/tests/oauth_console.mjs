@@ -1243,7 +1243,7 @@ try {
  assert(!await evaluate("document.querySelector('#danger-title')"));
  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  sessionIsOperator=true;await goto('/console/admin/claim');await wait("document.querySelector('input[placeholder=\"s.xxxxx\"]')");
- const stepUp=async()=>{await wait("document.querySelector('input[placeholder=\"s.xxxxx\"]')");await evaluate("(()=>{const input=document.querySelector('input[placeholder=\"s.xxxxx\"]');input.value='fixture-step-up';input.dispatchEvent(new Event('input',{bubbles:true}));})()");await click('Elevate');await wait("document.body.innerText.includes('Admin elevation active until')");};
+ const stepUp=async()=>{await wait("document.querySelector('input[placeholder=\"s.xxxxx\"]')");await evaluate("(()=>{const input=document.querySelector('input[placeholder=\"s.xxxxx\"]');input.value='fixture-step-up';input.dispatchEvent(new Event('input',{bubbles:true}));})()");await click('Elevate');await wait("location.pathname==='/console/admin'");};
  const overview=async()=>{await click('Admin Overview');await wait("document.body.innerText.includes('Pool Size')");};
  await stepUp();await overview();
  assert(await evaluate("document.body.innerText.includes('Unavailable')"),'A count the server could not read must not be shown as zero');
@@ -1379,7 +1379,7 @@ try {
   assert.deepEqual(userImageChanges,[{enabled:false},{enabled:true}]);
   await goto('/account/public');await wait("document.querySelector('#avatar-file-input')!==null&&document.querySelector('img[src*=\"/v1/me/avatar\"]')!==null");
   publicProfile=before;
-  await goto('/console/admin/claim');await stepUp();userImagesStatus=503;await click('Admin Overview');await wait(cardText('Unavailable'));
+  userImagesStatus=503;await goto('/console/admin/claim');await stepUp();await wait(cardText('Unavailable'));
   assert.equal(await evaluate(`${card}.querySelectorAll('button[class*="border-gray-300"]').length&&[...${card}.querySelectorAll('button')].some(e=>e.textContent.includes('user images')&&e.getClientRects().length)`),false,'No control without a known state');
   userImagesStatus=200;await click('Refresh system status');await wait(cardText('Turn off user images'));
   await click('Turn off user images');await wait("document.querySelector('#user-images-off-dialog').open");userImagesStatus=403;

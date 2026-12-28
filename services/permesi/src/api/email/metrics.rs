@@ -166,6 +166,7 @@ struct Queue {
 pub(crate) struct EmailMetrics {
     verification: Series,
     reset: Series,
+    notice: Series,
     relay: AtomicU8,
     queue: watch::Sender<Option<(Instant, Queue)>>,
 }
@@ -183,6 +184,7 @@ impl EmailMetrics {
         match purpose {
             Purpose::Verification => &self.verification,
             Purpose::PasswordReset => &self.reset,
+            Purpose::SecurityNotice => &self.notice,
         }
     }
 
@@ -270,7 +272,7 @@ impl EmailMetrics {
     /// Render fixed labels and aggregates only. No stale queue sample is exported as a zero.
     fn render(&self, out: &mut String) -> fmt::Result {
         writeln!(out, "# TYPE permesi_email_events_total counter")?;
-        for purpose in [Purpose::Verification, Purpose::PasswordReset] {
+        for purpose in Purpose::ALL {
             for ((_, label), counter) in EVENTS.iter().zip(&self.series(purpose).events) {
                 writeln!(
                     out,
@@ -281,7 +283,7 @@ impl EmailMetrics {
             }
         }
         writeln!(out, "# TYPE permesi_email_attempts_total counter")?;
-        for purpose in [Purpose::Verification, Purpose::PasswordReset] {
+        for purpose in Purpose::ALL {
             for ((_, label), counter) in OUTCOMES.iter().zip(&self.series(purpose).attempts) {
                 writeln!(
                     out,
@@ -302,7 +304,7 @@ impl EmailMetrics {
         ];
         for (name, select) in histograms {
             writeln!(out, "# TYPE {name} histogram")?;
-            for purpose in [Purpose::Verification, Purpose::PasswordReset] {
+            for purpose in Purpose::ALL {
                 let histogram = select(
                     &self
                         .series(purpose)
@@ -329,8 +331,8 @@ impl EmailMetrics {
         gauge(
             out,
             "worker_heartbeat_timestamp_seconds",
-            // The sender that is behind, so that a stuck one shows. Zero until both have started.
-            [Purpose::Verification, Purpose::PasswordReset]
+            // The sender that is behind, so that a stuck one shows. Zero until all have started.
+            Purpose::ALL
                 .map(|purpose| self.series(purpose).heartbeat.load(Relaxed))
                 .into_iter()
                 .min()

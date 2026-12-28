@@ -249,6 +249,9 @@ pub struct AdminStatusResponse {
     pub operator: bool,
     /// Passkeys of this account that open the admin pages, or could become the first that does.
     pub usable_passkeys: usize,
+    /// Passkeys that this account could make open them, together with an OpenBao token.
+    #[serde(default)]
+    pub untrusted_passkeys: usize,
     pub cooldown_seconds: u64,
 }
 
@@ -278,6 +281,14 @@ pub struct OperatorPasskeyStartResponse {
 
 #[derive(Clone, Serialize)]
 pub struct OperatorPasskeyRequest {
+    pub auth_id: String,
+    pub response: serde_json::Value,
+}
+
+/// A passkey with the OpenBao token that lets an operator trust it. Never logged or stored.
+#[derive(Clone, Serialize)]
+pub struct OperatorPasskeyTrustRequest {
+    pub openbao_token: String,
     pub auth_id: String,
     pub response: serde_json::Value,
 }

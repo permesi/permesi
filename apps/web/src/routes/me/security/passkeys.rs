@@ -7,6 +7,7 @@
 //! its server mutation. Challenges and passwords stay transient in the browser;
 //! the server enforces session recency and credential ownership.
 
+mod admin_trust;
 mod list;
 mod registration;
 

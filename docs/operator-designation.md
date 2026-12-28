@@ -88,19 +88,90 @@ GRANT EXECUTE ON FUNCTION create_operator_link(BYTEA,TEXT,INTEGER) TO permesi_op
 
 On the development stack, `just operator-link alice@example.test` does all of step 2.
 
+### In Kubernetes
+
+Run the command once as a Job, with the image of the version you deployed. It needs the database only: no
+OpenBao login and none of the server's settings.
+
+1. Create the login above, and keep its connection string in a Secret of its own. The database usually needs
+   verified TLS; mount its CA too when that is a private one, and name the file as `sslrootcert`:
+
+   ```bash
+   kubectl -n permesi create secret generic permesi-operator-link \
+     --from-literal=dsn='postgres://permesi_operator_link:...@postgres.example.com/permesi?sslmode=verify-full'
+   ```
+
+2. Apply the Job. Choose the version and the addresses. A network policy that limits who may reach the database
+   has to allow this pod.
+
+   ```yaml
+   apiVersion: batch/v1
+   kind: Job
+   metadata:
+     name: permesi-operator-link
+     namespace: permesi
+   spec:
+     backoffLimit: 0
+     ttlSecondsAfterFinished: 600
+     template:
+       spec:
+         restartPolicy: Never
+         automountServiceAccountToken: false
+         containers:
+           - name: operator-link
+             image: ghcr.io/permesi/permesi:VERSION
+             args:
+               - operator-link
+               - --email=alice@example.com
+               - --frontend-base-url=https://example.com
+               - --valid-hours=1
+             env:
+               - name: PERMESI_OPERATOR_LINK_DSN
+                 valueFrom:
+                   secretKeyRef:
+                     name: permesi-operator-link
+                     key: dsn
+             securityContext:
+               allowPrivilegeEscalation: false
+               readOnlyRootFilesystem: true
+               capabilities:
+                 drop: [ALL]
+   ```
+
+3. Read the link with `kubectl -n permesi logs job/permesi-operator-link`. It is now in the log of the pod, and
+   in your log collection if you have one. That is why the link should end soon.
+4. Delete the Job and the Secret, and drop the login: no other link can be made once an operator exists.
+
 ## Opening the admin pages with a passkey
 
 An operator with a trusted passkey opens the admin pages with it instead of an OpenBao token, for
 ten minutes at most and only for that session. A passkey can be added with a recent password, so
-having one is not enough: only a trusted one counts, and today only the link above trusts one. An
-operator who was named by another operator therefore still needs an OpenBao token here. Naming
-operators, applications and sign-in providers need no admin elevation.
+having one is not enough: only a trusted one counts. The link above trusts one, and every operator can
+make their own passkey trusted. Naming operators, applications and sign-in providers need no admin
+elevation.
+
+To use your passkey instead of a token from now on:
+
+1. Add a passkey under **Account > Security**, if you have none.
+2. Open `/console/admin/claim` and enter an OpenBao token.
+3. Tick **Use my passkey from now on**, choose **Elevate** and confirm with the passkey.
+
+Next time, **Use passkey** on the same page is enough. To end it, choose **Stop** next to the passkey under
+**Account > Security**. That works for the last trusted passkey too, because an OpenBao token always opens the
+pages again. The passkey still signs you in.
+
+`POST /v1/auth/admin/passkey/trust` checks the token with OpenBao and the passkey in the same request. An admin
+page that is already open does not count, so a trusted passkey can never make another one trusted. Only an
+enabled operator can do it, and only for a passkey of their own.
+`DELETE /v1/me/webauthn/credentials/{credential_id}/trust` ends it and needs a password or passkey used within
+the last ten minutes. Both are kept in the audit history, as `trust_passkey` and `untrust_passkey`, and the owner
+gets a mail. If the mail cannot be queued, the passkey is not made trusted; ending the trust
+works anyway. An account whose address is not confirmed gets no mail.
 
 `POST /v1/auth/admin/passkey/start` gives the session a challenge that counts once, and
 `POST /v1/auth/admin/passkey/elevate` takes the answer. User verification is required. The
 elevation remembers its passkey: when the passkey is removed or no longer trusted, the pages close.
-An operator cannot remove the last passkey that opens them. A second passkey is no replacement
-yet: after losing the trusted one, the admin pages need an OpenBao token. The limits on attempts are the same as
+An operator cannot remove the last passkey that opens them without ending its trust first. The limits on attempts are the same as
 for OpenBao tokens. The audit history keeps with each `bootstrap` and `elevate` whether an OpenBao
 token, the link or a passkey was used.
 
@@ -176,6 +247,6 @@ delegated OAuth scope.
 ## Testing
 
 Runtime-role PostgreSQL and HTTP tests cover distinct-operator approvals, the
-one-time bootstrap exception, the one-time link and its refusals, passkey elevation, request expiry, replay, concurrent approval,
+one-time bootstrap exception, the one-time link and its refusals, passkey elevation, trusting a passkey and ending that, request expiry, replay, concurrent approval,
 cross-replica state, rollback, exact recent-session checks, fixed audit reasons,
 and suspension token retirement.

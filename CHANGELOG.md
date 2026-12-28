@@ -10,6 +10,11 @@ only then start the new version. It refuses to start before that. Genesis needs 
 
 - `/introspect` works. In 0.7.0 it answered every request with 503. Signing in, `/token` and UserInfo were not
   affected.
+- An operator can use a passkey for the admin pages instead of an OpenBao token: enter the token once more, tick
+  "Use my passkey from now on" and confirm. The passkey list shows which one opens them and can end it. See
+  [Operator designation](docs/operator-designation.md#opening-the-admin-pages-with-a-passkey).
+- You get a mail when a passkey starts or stops opening the admin pages, and when a sign-in provider is connected to
+  your account or disconnected. This takes one more connection to the mail relay per replica, three in all.
 - Recovery codes belong to the account, not to the authenticator app: somebody who only has a security key can make
   them, sees how many are left, and keeps them after removing the app.
 - When the server cannot be reached, the web app says so, instead of showing "Page not found" or signing you out. A

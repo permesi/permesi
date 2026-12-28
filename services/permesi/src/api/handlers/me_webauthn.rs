@@ -26,7 +26,7 @@ use super::{
     auth::{
         AuthState, Client, RateLimitAction,
         authority_guard::{AuthorityGuard, FACTOR_RECENT_AUTH_SECONDS},
-        extract_client_ip, hash_session_token,
+        extract_client_ip, hash_session_token, operator_enabled,
         principal::require_auth,
         session::extract_session_token,
     },
@@ -74,6 +74,8 @@ pub struct PasskeyCredentialSummary {
     pub label: Option<String>,
     pub created_at: Option<String>,
     pub last_used_at: Option<String>,
+    /// Whether it opens the admin pages of this instance for the account.
+    pub trusted: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -379,6 +381,13 @@ pub async fn list_credentials(
             .into_response();
     }
 
+    let operator = match operator_enabled(&pool, principal.user_id).await {
+        Ok(operator) => operator,
+        Err(err) => {
+            error!("Failed to read the operator role: {err}");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
     match PasskeyRepo::list_user_passkeys(&pool, principal.user_id).await {
         Ok(rows) => {
             let credentials = rows
@@ -388,6 +397,7 @@ pub async fn list_credentials(
                     label: row.label,
                     created_at: Some(rfc3339(row.created_at)),
                     last_used_at: row.last_used_at.map(rfc3339),
+                    trusted: operator && row.trusted_at.is_some(),
                 })
                 .collect::<Vec<_>>();
             (

@@ -408,6 +408,10 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
             AND COALESCE(has_table_privilege(to_regclass('public.user_profile_audit_log'),'INSERT'),false)
             AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.auth_rate_limits')
                 AND contype='c' AND pg_get_constraintdef(oid) LIKE '%introspection_proof%')
+            AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.platform_operator_audit_log')
+                AND contype='c' AND pg_get_constraintdef(oid) LIKE '%untrust_passkey%')
+            AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.email_outbox')
+                AND contype='c' AND pg_get_constraintdef(oid) LIKE '%security_notice%')
             AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('public.email_outbox')
                 AND tgname='email_history' AND tgenabled IN ('O','A'))
             AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.sign_in_activity')
@@ -1276,7 +1280,7 @@ mod tests {
                     .header("content-type", "application/json")
                     .header("origin", "https://permesi.dev")
                     .body(axum::body::Body::from(
-                        r#"{"email":"user@permesi.dev","registration_request":"AA"}"#,
+                        r#"{"email":"user@example.com","registration_request":"AA"}"#,
                     ))?,
             )
             .await?;

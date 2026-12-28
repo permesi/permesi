@@ -82,8 +82,22 @@ try {
  await open();await wait(text('You already run this instance.'));assert(!await evaluate(`Boolean(${control('Confirm with passkey')})`));
  // A new document knows no elevation; the same passkey opens the pages again.
  await call('Page.navigate',{url:origin+'/console/admin/claim'});await click('Use passkey');await wait("location.pathname==='/console/admin'");
+ // The owner ends that. It closes the pages, and the passkey still belongs to the account.
+ await call('Page.navigate',{url:origin+'/account/security'});await wait(text('Opens the admin pages'));
+ await click('Stop');await click('Stop using it');await wait(`!${text('Opens the admin pages')}&&${text('Passkeys')}`);
+ assert(statuses.some(entry=>entry.path.endsWith('/trust')&&entry.status===204));
+ // With a token and the same passkey it opens them again, now and next time. All of this took one
+ // second, so the pause gives the limit on requests from one address time to refill.
+ await delay(2000);
+ await call('Page.navigate',{url:origin+'/console/admin/claim'});await wait("document.querySelector('#trust_passkey')");
+ assert(!await evaluate(`Boolean(${control('Use passkey')})`),'A passkey without trust opens nothing');
+ await evaluate("(()=>{const token=document.querySelector('#openbao_token');token.value='s.operator';token.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#trust_passkey').click();})()");
+ if(process.env.PERMESI_WEB_TEST_SHOT)fs.writeFileSync(process.env.PERMESI_WEB_TEST_SHOT+'.trust.png',Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));
+ await click('Elevate');await wait("location.pathname==='/console/admin'&&"+text('Next time, your passkey opens these pages.'));
+ // Offered again. A fourth attempt within ten minutes would be refused, so it is not used here.
+ await call('Page.navigate',{url:origin+'/console/admin/claim'});await wait(control('Use passkey'));
  assert(!await evaluate(`Object.values(localStorage).concat(Object.values(sessionStorage)).some(v=>v.includes(${JSON.stringify(code)}))`));
  assert(!addresses.some(address=>address.includes(code)),'The code must not reach a server in an address');
  assert.deepEqual(exceptions,[]);
- console.log('operator link browser passed: not signed in, no passkey, passkey added, confirmed, used up, opened again.');
+ console.log('operator link browser passed: not signed in, no passkey, passkey added, confirmed, used up, opened again, trust ended, trusted with a token.');
 } finally {socket?.close();browser.kill('SIGTERM');await delay(500);fs.rmSync(workspace.directory,{recursive:true,force:true});await new Promise(resolve=>server.close(resolve));}

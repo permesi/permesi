@@ -150,17 +150,37 @@ CREATE TABLE IF NOT EXISTS platform_operator_audit_log (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
     actor_id UUID NOT NULL,
     target_id UUID NOT NULL,
-    -- elevate: an operator opened the infrastructure pages for one session with an OpenBao token.
-    action TEXT NOT NULL CHECK (action IN ('bootstrap','request_enable','enable','disable','elevate')),
+    action TEXT NOT NULL,
     reason TEXT NOT NULL CHECK (reason IN ('administrative','incident_recovery','suspected_compromise')),
     requested_by UUID,
-    -- What somebody proved to become the first operator or to open the admin pages.
-    method TEXT CHECK (method IN ('openbao_token','operator_link','passkey')),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
-    CHECK (method IS NULL OR action IN ('bootstrap','elevate')),
-    CHECK ((action IN ('bootstrap','elevate'))=(actor_id=target_id)),
-    CHECK ((action='enable')=(requested_by IS NOT NULL))
+    -- What somebody proved to become the first operator, to open the admin pages, or to make one
+    -- of their passkeys open them.
+    method TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
+-- The rules are replaced each time, so that an existing database learns new actions too.
+-- elevate: an operator opened the admin pages for one session. trust_passkey and untrust_passkey:
+-- one of the operator's own passkeys opens them from then on, or no longer does.
+ALTER TABLE platform_operator_audit_log
+    DROP CONSTRAINT IF EXISTS platform_operator_audit_log_check,
+    DROP CONSTRAINT IF EXISTS platform_operator_audit_log_check1,
+    DROP CONSTRAINT IF EXISTS platform_operator_audit_log_check2,
+    DROP CONSTRAINT IF EXISTS platform_operator_audit_log_action_check,
+    DROP CONSTRAINT IF EXISTS platform_operator_audit_log_method_check,
+    DROP CONSTRAINT IF EXISTS platform_operator_audit_log_proof_check,
+    DROP CONSTRAINT IF EXISTS platform_operator_audit_log_own_check,
+    DROP CONSTRAINT IF EXISTS platform_operator_audit_log_request_check;
+ALTER TABLE platform_operator_audit_log
+    ADD CONSTRAINT platform_operator_audit_log_action_check CHECK (action IN
+        ('bootstrap','request_enable','enable','disable','elevate','trust_passkey','untrust_passkey')),
+    ADD CONSTRAINT platform_operator_audit_log_method_check
+        CHECK (method IN ('openbao_token','operator_link','passkey')),
+    ADD CONSTRAINT platform_operator_audit_log_proof_check
+        CHECK (method IS NULL OR action IN ('bootstrap','elevate','trust_passkey')),
+    ADD CONSTRAINT platform_operator_audit_log_own_check
+        CHECK ((action IN ('bootstrap','elevate','trust_passkey','untrust_passkey'))=(actor_id=target_id)),
+    ADD CONSTRAINT platform_operator_audit_log_request_check
+        CHECK ((action='enable')=(requested_by IS NOT NULL));
 CREATE INDEX IF NOT EXISTS platform_operator_audit_target_idx ON platform_operator_audit_log(target_id,created_at);
 
 -- Whether anybody ever ran this instance. The history counts as well: the first operator may have
@@ -1192,7 +1212,7 @@ CREATE TABLE IF NOT EXISTS email_outbox (
         CHECK (to_email::text = LOWER(TRIM(to_email::text)))
         CHECK (to_email <> '')
         CHECK (char_length(to_email) <= 255),
-    purpose TEXT NOT NULL CHECK (purpose IN ('verify_email','password_reset')),
+    purpose TEXT NOT NULL,
     user_id UUID NOT NULL,
     user_revision UUID NOT NULL,
     verification_id UUID,
@@ -1210,20 +1230,28 @@ CREATE TABLE IF NOT EXISTS email_outbox (
     claim_id UUID,
     claim_expires_at TIMESTAMPTZ,
     CHECK ((claim_id IS NULL) = (claim_expires_at IS NULL)),
-    CHECK (claim_id IS NULL OR status='pending'),
-    -- The worker looks for this name before it starts.
-    CONSTRAINT email_outbox_disposition_check
+    CHECK (claim_id IS NULL OR status='pending')
+);
+-- Replaced each time, so that an existing database learns new kinds of mail too. A security notice
+-- tells the owner of an account what changed; it carries no token. The worker looks for the second
+-- name before it starts.
+ALTER TABLE email_outbox DROP CONSTRAINT IF EXISTS email_outbox_purpose_check,
+    DROP CONSTRAINT IF EXISTS email_outbox_disposition_check;
+ALTER TABLE email_outbox
+    ADD CONSTRAINT email_outbox_purpose_check
+    CHECK (purpose IN ('verify_email','password_reset','security_notice')),
+    ADD CONSTRAINT email_outbox_disposition_check
     CHECK (
         (status='pending' AND ((purpose='verify_email' AND verification_id IS NOT NULL AND reset_id IS NULL)
-                               OR (purpose='password_reset' AND reset_id IS NOT NULL AND verification_id IS NULL))
+                               OR (purpose='password_reset' AND reset_id IS NOT NULL AND verification_id IS NULL)
+                               OR (purpose='security_notice' AND reset_id IS NULL AND verification_id IS NULL))
          AND sealed_payload IS NOT NULL
          AND key_id IS NOT NULL AND outcome IS NULL AND terminal_at IS NULL)
         OR (status<>'pending' AND verification_id IS NULL AND reset_id IS NULL AND sealed_payload IS NULL
             AND key_id IS NULL AND terminal_at IS NOT NULL AND outcome IS NOT NULL
             AND ((status='sent' AND outcome='smtp_accepted')
                  OR (status='failed' AND outcome IN ('smtp_rejected','expired','cancelled'))))
-    )
-);
+    );
 
 -- Pending rows become eligible only after both retry backoff and any live lease. Each purpose has
 -- its own sender, which must not walk over the other one's backlog.
@@ -1256,8 +1284,8 @@ CROSS JOIN generate_series(1,20000) AS slots(slot_no) ON CONFLICT DO NOTHING;
 
 -- Lock, but don't assign, both slots before resolving the account. No-op
 -- transactions can commit without inserting a job or leaking a reservation.
--- Anyone can cause signup mail, so it may fill four fifths of each cap at most. Only a
--- password reset uses the rest, and it starts there; its mail goes to verified accounts only.
+-- Anyone can cause signup mail, so it may fill four fifths of each cap at most. Only password
+-- resets and security notices use the rest, and they start there; they go to verified accounts only.
 CREATE OR REPLACE FUNCTION reserve_email_slots(for_reset boolean DEFAULT false)
 RETURNS TABLE(retained integer,pending integer)
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
@@ -1300,7 +1328,14 @@ SELECT e.id FROM email_outbox e
 JOIN users u ON u.id=e.user_id AND u.email=e.to_email AND u.authorization_revision=e.user_revision
 JOIN password_reset_tokens t ON t.id=e.reset_id AND t.user_id=u.id AND t.user_revision=e.user_revision
 WHERE e.purpose='password_reset' AND e.status='pending' AND u.status='active' AND u.email_verified_at IS NOT NULL
-AND t.consumed_at IS NULL AND t.expires_at=e.deliver_by AND t.expires_at>clock_timestamp();
+AND t.consumed_at IS NULL AND t.expires_at=e.deliver_by AND t.expires_at>clock_timestamp()
+UNION ALL
+-- Whoever took over a session could end all sessions or suspend the account's access right after a
+-- change, so a notice depends on neither. Only the address must still be the one of the account.
+SELECT e.id FROM email_outbox e
+JOIN users u ON u.id=e.user_id AND u.email=e.to_email
+WHERE e.purpose='security_notice' AND e.status='pending' AND u.email_verified_at IS NOT NULL
+AND e.deliver_by>clock_timestamp();
 
 CREATE OR REPLACE FUNCTION retire_email_job()
 RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
@@ -1336,8 +1371,10 @@ CREATE OR REPLACE TRIGGER email_history AFTER UPDATE OF status ON email_outbox
 FOR EACH ROW WHEN (OLD.status='pending' AND NEW.status<>'pending')
 EXECUTE FUNCTION trim_email_history();
 
-CREATE OR REPLACE FUNCTION maintain_email_outbox()
-RETURNS TABLE(verification bigint,password_reset bigint)
+-- Dropped first, because what it returns cannot be changed in place.
+DROP FUNCTION IF EXISTS maintain_email_outbox();
+CREATE FUNCTION maintain_email_outbox()
+RETURNS TABLE(verification bigint,password_reset bigint,security_notice bigint)
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
     WITH expired AS (
@@ -1349,8 +1386,9 @@ BEGIN
         RETURNING e.purpose
     )
     SELECT count(*) FILTER (WHERE purpose='verify_email'),
-           count(*) FILTER (WHERE purpose='password_reset')
-    INTO verification,password_reset FROM transitioned;
+           count(*) FILTER (WHERE purpose='password_reset'),
+           count(*) FILTER (WHERE purpose='security_notice')
+    INTO verification,password_reset,security_notice FROM transitioned;
     WITH purge AS (
         -- Anyone can cause verification mail, so it gives its place back after a day. At the
         -- default limits one address then cannot use up the places signups may take.
@@ -1726,7 +1764,7 @@ CREATE TABLE IF NOT EXISTS passkeys (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     last_used_at TIMESTAMPTZ,
     -- Since when it opens the admin pages. Adding a passkey takes only a password, so having one
-    -- is not enough: the first one is trusted together with the link that names the operator.
+    -- is not enough: it takes the link that names the first operator, or an OpenBao token.
     trusted_at TIMESTAMPTZ
 );
 

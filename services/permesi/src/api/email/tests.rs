@@ -3,6 +3,7 @@ use super::*;
 use sqlx::Row as _;
 use uuid::Uuid;
 mod metadata;
+mod notice;
 mod refusal;
 mod smtp;
 
@@ -171,7 +172,7 @@ async fn enqueue_for(pool: &PgPool, recipient: &str) -> Result<Uuid> {
             producer::Capability {
                 purpose: payload::Purpose::Verification,
                 user,
-                id,
+                verifier: Some(id),
                 revision,
                 deadline,
                 recipient,

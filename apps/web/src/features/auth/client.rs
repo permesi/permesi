@@ -18,12 +18,13 @@ use crate::{
         OpaquePasswordFinishRequest, OpaquePasswordStartRequest, OpaquePasswordStartResponse,
         OpaqueReauthFinishRequest, OpaqueReauthStartRequest, OpaqueSignupFinishRequest,
         OpaqueSignupStartRequest, OpaqueSignupStartResponse, OperatorLinkRequest,
-        OperatorPasskeyRequest, OperatorPasskeyStartResponse, PasskeyLoginFinishRequest,
-        PasskeyLoginStartRequest, PasskeyLoginStartResponse, PasswordResetFinishRequest,
-        PasswordResetRequest, PasswordResetStartRequest, PasswordResetStartResponse,
-        RecoveryCodesResponse, ResendVerificationRequest, UserImagesSwitch, UserSession,
-        VerifyEmailRequest, WebauthnAuthenticateFinishRequest, WebauthnAuthenticateStartResponse,
-        WebauthnRegisterFinishRequest, WebauthnRegisterStartResponse,
+        OperatorPasskeyRequest, OperatorPasskeyStartResponse, OperatorPasskeyTrustRequest,
+        PasskeyLoginFinishRequest, PasskeyLoginStartRequest, PasskeyLoginStartResponse,
+        PasswordResetFinishRequest, PasswordResetRequest, PasswordResetStartRequest,
+        PasswordResetStartResponse, RecoveryCodesResponse, ResendVerificationRequest,
+        UserImagesSwitch, UserSession, VerifyEmailRequest, WebauthnAuthenticateFinishRequest,
+        WebauthnAuthenticateStartResponse, WebauthnRegisterFinishRequest,
+        WebauthnRegisterStartResponse,
     },
 };
 
@@ -385,6 +386,20 @@ pub async fn operator_passkey_elevate(
     request: &OperatorPasskeyRequest,
 ) -> Result<AdminElevateResponse, AppError> {
     let path = "/v1/auth/admin/passkey/elevate";
+    post_json_with_headers_with_credentials_response(path, request, &[]).await
+}
+
+/// Asks for a challenge for the operator's passkeys that do not open the admin pages yet.
+pub async fn operator_passkey_trust_start() -> Result<OperatorPasskeyStartResponse, AppError> {
+    let path = "/v1/auth/admin/passkey/trust/start";
+    post_json_with_headers_with_credentials_response(path, &serde_json::json!({}), &[]).await
+}
+
+/// Makes a passkey open the admin pages from now on, and steps the current session up.
+pub async fn operator_passkey_trust(
+    request: &OperatorPasskeyTrustRequest,
+) -> Result<AdminElevateResponse, AppError> {
+    let path = "/v1/auth/admin/passkey/trust";
     post_json_with_headers_with_credentials_response(path, request, &[]).await
 }
 

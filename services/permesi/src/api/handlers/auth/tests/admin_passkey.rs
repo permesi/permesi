@@ -17,15 +17,15 @@ const INFRA: &str = "/v1/auth/admin/infra";
 const CODE: &str = "a-code-only-the-link-carries";
 
 /// One account with a confirmed address, a session and a stored passkey.
-struct Person {
-    id: Uuid,
-    cookie: String,
-    key: Authenticator,
+pub(super) struct Person {
+    pub(super) id: Uuid,
+    pub(super) cookie: String,
+    pub(super) key: Authenticator,
 }
 
-async fn person(state: &crate::api::AppState) -> Result<Person> {
+pub(super) async fn person(state: &crate::api::AppState) -> Result<Person> {
     let id = user(&state.pool).await?;
-    sqlx::query("UPDATE users SET email_verified_at=NOW() WHERE id=$1")
+    sqlx::query("UPDATE users SET email_verified_at=NOW(),email=id||'@example.com' WHERE id=$1")
         .bind(id)
         .execute(&state.pool)
         .await?;
@@ -35,7 +35,7 @@ async fn person(state: &crate::api::AppState) -> Result<Person> {
 }
 
 /// Registers one more passkey as the browser would, and stores it untrusted.
-async fn passkey(state: &crate::api::AppState, user: Uuid) -> Result<Authenticator> {
+pub(super) async fn passkey(state: &crate::api::AppState, user: Uuid) -> Result<Authenticator> {
     let key = Authenticator::for_host("permesi.dev")?;
     let origin = "https://permesi.dev";
     let (id, challenge) = state
@@ -64,7 +64,7 @@ async fn trust(pool: &PgPool, key: &Authenticator) -> Result<()> {
     Ok(())
 }
 
-fn request(path: &str, cookie: &str, body: &Value) -> Result<Request<Body>> {
+pub(super) fn request(path: &str, cookie: &str, body: &Value) -> Result<Request<Body>> {
     Ok(Request::builder()
         .method("POST")
         .uri(path)
@@ -96,12 +96,12 @@ async fn redeem(app: &Router, person: &mut Person, code: &str) -> Result<StatusC
     Ok(send(app, request(LINK, &person.cookie, &body)?).await?.0)
 }
 
-async fn step_up(app: &Router, person: &mut Person) -> Result<StatusCode> {
+pub(super) async fn step_up(app: &Router, person: &mut Person) -> Result<StatusCode> {
     let body = answer(app, person).await?;
     Ok(send(app, request(ELEVATE, &person.cookie, &body)?).await?.0)
 }
 
-async fn infra(app: &Router, cookie: &str) -> Result<StatusCode> {
+pub(super) async fn infra(app: &Router, cookie: &str) -> Result<StatusCode> {
     let request = Request::builder()
         .uri(INFRA)
         .header(COOKIE, format!("__Host-permesi_session={cookie}"))
@@ -134,7 +134,7 @@ async fn facts(pool: &PgPool) -> Result<(i64, i64, i64, i64, i64)> {
 }
 
 /// The limits have their own tests; here every case shall reach the check it is about.
-async fn forget_attempts(pool: &PgPool) -> Result<()> {
+pub(super) async fn forget_attempts(pool: &PgPool) -> Result<()> {
     sqlx::query("DELETE FROM admin_attempts")
         .execute(pool)
         .await?;
@@ -451,6 +451,7 @@ async fn openbao_token_still_opens_the_admin_pages() -> Result<()> {
 #[ignore = "requires Chromium, Node and built WASM; run just web-test-browser"]
 async fn operator_link_browser_real_postgres_and_passkey() -> Result<()> {
     let f = Fixture::new().await?;
+    f.openbao_token(3600, Duration::ZERO).await;
     let pool = &f.db.pool;
     let id = user(pool).await?;
     sqlx::query("UPDATE users SET email_verified_at=NOW() WHERE id=$1")
@@ -501,8 +502,8 @@ async fn operator_link_browser_real_postgres_and_passkey() -> Result<()> {
     );
     assert_eq!(
         facts(pool).await?,
-        (1, 0, 1, 1, 3),
-        "named, trusted, opened twice"
+        (1, 0, 1, 1, 6),
+        "named, opened again, trust ended, trusted with a token"
     );
     Ok(())
 }
@@ -549,6 +550,10 @@ async fn operator_link_works_with_the_narrow_database_rights() -> Result<()> {
          GRANT EXECUTE ON FUNCTION create_operator_link(BYTEA,TEXT,INTEGER) TO $ROLE",
     )
     .await?;
+    // As every start does, with the service's own login.
+    sqlx::query("INSERT INTO email_outbox_policy(pending_cap,retained_cap) VALUES(10,20)")
+        .execute(&service)
+        .await?;
     let (prepared, _) = f.served_as(owner)?;
     let mut alice = person(&prepared).await?;
     let (_, app) = f.served_as(&service)?;
@@ -602,6 +607,19 @@ async fn operator_link_works_with_the_narrow_database_rights() -> Result<()> {
     assert_eq!(redeem(&app, &mut alice, code).await?, StatusCode::OK);
     assert_eq!(infra(&app, &alice.cookie).await?, StatusCode::OK);
     assert_eq!(step_up(&app, &mut alice).await?, StatusCode::OK);
+
+    // The same rights are enough to end the trust and to give it again.
+    f.openbao_token(3600, Duration::ZERO).await;
+    forget_attempts(owner).await?;
+    let ended = super::admin_passkey_trust::untrust(&app, &alice.cookie, &alice.key.id).await?;
+    assert_eq!(ended.0, StatusCode::NO_CONTENT);
+    let again = super::admin_passkey_trust::trust(&app, &mut alice).await?;
+    assert_eq!(again, StatusCode::OK);
+    let mails: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM email_outbox WHERE purpose='security_notice'")
+            .fetch_one(owner)
+            .await?;
+    assert_eq!(mails, 2);
 
     let mut nothing = Vec::new();
     let refused = crate::cli::actions::operator_link::write_link(args()?, &mut nothing).await;

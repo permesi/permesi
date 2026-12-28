@@ -471,6 +471,51 @@ async fn provider_connects_and_signs_in_without_a_local_proof() -> Result<()> {
     Ok(())
 }
 
+/// The owner hears about both changes by mail. Only connecting depends on it.
+#[tokio::test]
+async fn provider_changes_are_mailed_to_the_owner() -> Result<()> {
+    let lab = Lab::new().await?;
+    lab.run("UPDATE users SET email='alice@example.com',email_verified_at=NOW() WHERE email='owner@deletion-browser.test'")
+        .await?;
+    let mails = "SELECT count(*) FROM email_outbox WHERE purpose='security_notice'
+        AND to_email='alice@example.com' AND status='pending'
+        AND id IN (SELECT id FROM email_live_capability)";
+    lab.connect().await?;
+    assert_eq!(lab.count(mails).await?, 1);
+    let removed = lab.send("DELETE", CONNECTION, None).await?;
+    assert_eq!(removed.0, StatusCode::NO_CONTENT);
+    assert_eq!(lab.count(mails).await?, 2);
+
+    // Without a place in the queue nothing is connected, but disconnecting works.
+    let full = async || {
+        let mut blocker = lab.pool().begin().await?;
+        sqlx::query("SELECT 1 FROM email_outbox_slot FOR UPDATE")
+            .execute(&mut *blocker)
+            .await?;
+        anyhow::Ok(blocker)
+    };
+    let connected = "SELECT count(*) FROM user_identities";
+    let blocker = full().await?;
+    let landing = lab
+        .return_as(&lab.leave(CONNECTION).await?, SUBJECT)
+        .await?;
+    assert!(landing.location.contains("provider_error="), "{landing:?}");
+    assert_eq!(lab.count(connected).await?, 0, "nothing changed unheard");
+    blocker.rollback().await?;
+    lab.connect().await?;
+    let blocker = full().await?;
+    let removed = lab.send("DELETE", CONNECTION, None).await?;
+    assert_eq!(removed.0, StatusCode::NO_CONTENT);
+    assert_eq!(lab.count(connected).await?, 0);
+    blocker.rollback().await?;
+    assert_eq!(lab.count(mails).await?, 3);
+    // Ending all sessions, or a suspension, does not hide what happened before.
+    lab.run("UPDATE users SET authorization_revision=uuidv4(),status='disabled' WHERE email='alice@example.com'")
+        .await?;
+    assert_eq!(lab.count(mails).await?, 3);
+    Ok(())
+}
+
 /// A return is believed only with the cookie, the state and the issuer of its own trip, once.
 #[tokio::test]
 async fn provider_return_must_belong_to_this_browser_and_trip() -> Result<()> {

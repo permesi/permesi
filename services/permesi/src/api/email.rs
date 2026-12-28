@@ -13,6 +13,7 @@ mod config;
 #[cfg(test)]
 pub(crate) mod fixtures;
 pub(crate) mod metrics;
+pub(crate) mod notice;
 pub(crate) mod payload;
 pub(crate) mod producer;
 mod storage;
@@ -152,6 +153,7 @@ pub(crate) fn spawn_outbox_worker(
 ) -> Result<tokio::task::JoinHandle<()>> {
     let mut verification = transport::Sender::new(delivery.smtp.clone())?;
     let mut reset = transport::Sender::new(delivery.smtp.clone())?;
+    let mut notice = transport::Sender::new(delivery.smtp.clone())?;
     Ok(tokio::spawn(async move {
         let batch = Batch {
             pool: &pool,
@@ -168,6 +170,7 @@ pub(crate) fn spawn_outbox_worker(
             () = cancel.cancelled() => {}
             _ = batch.run(&mut verification, Purpose::Verification) => {}
             _ = batch.run(&mut reset, Purpose::PasswordReset) => {}
+            _ = batch.run(&mut notice, Purpose::SecurityNotice) => {}
         }
     }))
 }
@@ -213,6 +216,7 @@ impl Batch<'_> {
         for (purpose, count) in [
             (Purpose::Verification, expired.verification),
             (Purpose::PasswordReset, expired.password_reset),
+            (Purpose::SecurityNotice, expired.security_notice),
         ] {
             self.metrics.record(purpose, Event::Expired, count);
         }

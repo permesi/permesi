@@ -6,6 +6,7 @@ mod admin_avatar_moderation;
 mod admin_elevation;
 mod admin_network_limits;
 mod admin_passkey;
+mod admin_passkey_trust;
 mod admin_user_images;
 mod admin_username;
 mod application_deletion;

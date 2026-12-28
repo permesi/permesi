@@ -1,7 +1,8 @@
 //! Admin claim page for platform operator bootstrap and elevation.
 //!
 //! Flow Overview: Fetch admin status, render the appropriate form, then submit
-//! the OpenBao token to bootstrap or elevate. The server holds the elevation against
+//! the OpenBao token to bootstrap or elevate, with a passkey that shall open the pages from now
+//! on if the person wants that. The server holds the elevation against
 //! the session; its expiry is kept in memory and a new step-up is needed afterwards.
 
 use crate::{
@@ -9,12 +10,16 @@ use crate::{
     components::{
         Alert, AlertKind, Button, DateTime, ErrorNotice, Icon, IconName, Spinner, icon_size,
     },
-    features::auth::{
-        client::{self, is_token_expired},
-        state::use_auth,
-        types::{
-            AdminBootstrapRequest, AdminElevateRequest, AdminElevateResponse, AdminStatusResponse,
+    features::{
+        auth::{
+            client::{self, is_token_expired},
+            state::use_auth,
+            types::{
+                AdminBootstrapRequest, AdminElevateRequest, AdminElevateResponse,
+                AdminStatusResponse,
+            },
         },
+        operator_passkey,
     },
     routes::paths,
 };
@@ -26,37 +31,26 @@ struct ClaimInput {
     status: AdminStatusResponse,
     token: String,
     note: Option<String>,
+    trust_passkey: bool,
 }
 
-#[derive(Clone)]
-enum ClaimOutcome {
-    Elevated(AdminElevateResponse),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum PageState {
-    Form,
-    Success,
-}
-
-/// Reactive presentation updates for the current claim attempt.
+/// The fields of the form. The token stays in memory and is dropped once it was accepted.
 #[derive(Clone, Copy)]
-struct ClaimUiState {
-    error: WriteSignal<Option<AppError>>,
-    success: WriteSignal<Option<String>>,
-    openbao_token: WriteSignal<String>,
-    note: WriteSignal<String>,
-    page_state: WriteSignal<PageState>,
+struct ClaimFields {
+    openbao_token: RwSignal<String>,
+    note: RwSignal<String>,
+    trust_passkey: RwSignal<bool>,
 }
 
 #[component]
 pub fn AdminClaimPage() -> impl IntoView {
     let auth = use_auth();
-    let (openbao_token, set_openbao_token) = signal(String::new());
-    let (note, set_note) = signal(String::new());
+    let fields = ClaimFields {
+        openbao_token: RwSignal::new(String::new()),
+        note: RwSignal::new(String::new()),
+        trust_passkey: RwSignal::new(false),
+    };
     let (error, set_error) = signal::<Option<AppError>>(None);
-    let (success, set_success) = signal::<Option<String>>(None);
-    let (page_state, set_page_state) = signal(PageState::Form);
 
     let status_key = Signal::derive(move || auth.session.get().map(|session| session.user_id));
 
@@ -81,29 +75,10 @@ pub fn AdminClaimPage() -> impl IntoView {
         async move { perform_claim(input).await }
     });
 
-    watch_claim_results(
-        claim_action,
-        ClaimUiState {
-            error: set_error,
-            success: set_success,
-            openbao_token: set_openbao_token,
-            note: set_note,
-            page_state: set_page_state,
-        },
-        status_resource,
-        auth,
-    );
+    watch_claim_results(claim_action, set_error, fields, status_resource, auth);
 
     let on_claim_submit = move |event: SubmitEvent| {
-        submit_claim(
-            &event,
-            openbao_token,
-            note,
-            status_signal,
-            claim_action,
-            set_error,
-            set_success,
-        );
+        submit_claim(&event, fields, status_signal, claim_action, set_error);
     };
 
     view! {
@@ -118,17 +93,11 @@ pub fn AdminClaimPage() -> impl IntoView {
             </div>
 
             {move || {
-                if page_state.get() == PageState::Success {
-                    view! { <AdminClaimSuccess success /> }.into_any()
-                } else {
                     status_resource
                         .get().map_or_else(|| view! { <Spinner /> }.into_any(), |result: Result<AdminStatusResponse, _>| match result {
                             Ok(status) => render_admin_forms(
                                 &status,
-                                openbao_token,
-                                set_openbao_token,
-                                note,
-                                set_note,
+                                fields,
                                 on_claim_submit,
                                 claim_action.pending().into(),
                                 auth.admin_elevation,
@@ -138,66 +107,26 @@ pub fn AdminClaimPage() -> impl IntoView {
                             }
                             .into_any(),
                         })
-                }
             }}
 
-            {move || {
-                if page_state.get() == PageState::Form {
-                     view! {
-                         {move || error.get().map(|err| view! { <Alert kind=AlertKind::Error message=err.to_string() /> })}
-                         {move || success.get().map(|msg| view! { <Alert kind=AlertKind::Success message=msg /> })}
-                     }.into_any()
-                } else {
-                    ().into_any()
-                }
-            }}
+            {move || error.get().map(|err| view! { <Alert kind=AlertKind::Error message=err.to_string() /> })}
         </div>
     }
 }
 
-/// Shows the post-claim navigation only after server-confirmed elevation.
-#[component]
-fn AdminClaimSuccess(success: ReadSignal<Option<String>>) -> impl IntoView {
-    let navigate = use_navigate();
-    view! {
-        <div class="space-y-4">
-            {move || success.get().map(|msg| view! { <Alert kind=AlertKind::Success message=msg /> })}
-            <div class="mt-4">
-                <button
-                    type="button"
-                    on:click=move |_| navigate(paths::ADMIN, leptos_router::NavigateOptions::default())
-                    class="inline-flex items-center px-5 py-2.5 text-sm font-medium text-white bg-green-600 rounded-lg hover:bg-green-700 focus:ring-4 focus:outline-none focus:ring-green-300 dark:bg-green-500 dark:hover:bg-green-600 dark:focus:ring-green-800 transition-all cursor-pointer"
-                >
-                    <Icon name=IconName::AdminPanel size=icon_size::INLINE class="mr-2" />
-                    "Go Admin"
-                </button>
-            </div>
-        </div>
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 fn render_admin_forms(
     status: &AdminStatusResponse,
-    openbao_token: ReadSignal<String>,
-    set_openbao_token: WriteSignal<String>,
-    note: ReadSignal<String>,
-    set_note: WriteSignal<String>,
+    fields: ClaimFields,
     on_claim_submit: impl Fn(SubmitEvent) + Copy + Send + 'static,
     claim_pending: Signal<bool>,
-    admin_elevation: RwSignal<Option<crate::features::auth::types::AdminElevateResponse>>,
+    admin_elevation: RwSignal<Option<AdminElevateResponse>>,
 ) -> impl IntoView {
-    let bootstrap_open = status.bootstrap_open;
+    let bootstrap = status.bootstrap_open && !status.operator;
     let operator = status.operator;
     let usable_passkeys = status.usable_passkeys;
-    let cooldown_message = if status.cooldown_seconds > 0 {
-        Some(format!(
-            "Cooldown active: {}s remaining.",
-            status.cooldown_seconds
-        ))
-    } else {
-        None
-    };
+    let offer_passkey = status.untrusted_passkeys > 0;
+    let cooldown_message = (status.cooldown_seconds > 0)
+        .then(|| format!("Cooldown active: {}s remaining.", status.cooldown_seconds));
     let has_active_token = Signal::derive(move || {
         admin_elevation
             .get()
@@ -212,75 +141,79 @@ fn render_admin_forms(
             {active_token_notice(admin_elevation)}
         </div>
 
-        {move || {
-            if has_active_token.get() {
-                ().into_any()
-            } else if bootstrap_open && !operator {
-                view! {
-                    <form class="space-y-4" on:submit=on_claim_submit>
-                        <div>
-                            <label for="openbao_token" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
-                                "OpenBao token"
-                            </label>
-                            <input
-                                id="openbao_token"
-                                type="password"
-                                autocomplete="off"
-                                class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
-                                on:input=move |event| set_openbao_token.set(event_target_value(&event))
-                                value=openbao_token.get()
-                                placeholder="s.xxxxx"
-                            />
-                        </div>
-                        <div>
-                            <label for="operator_note" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
-                                "Note"
-                            </label>
-                            <input
-                                id="operator_note"
-                                type="text"
-                                class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
-                                on:input=move |event| set_note.set(event_target_value(&event))
-                                value=note.get()
-                                placeholder="Initial operator"
-                            />
-                        </div>
-                        <Button button_type="submit" disabled=claim_pending>
-                            "Bootstrap operator"
-                        </Button>
-                        {move || claim_pending.get().then_some(view! { <Spinner /> })}
-                    </form>
-                }
-                .into_any()
-            } else if operator && !has_active_token.get() {
-                view! {
-                    {(usable_passkeys > 0).then(|| view! { <PasskeyElevation /> })}
-                    <form class="space-y-4" on:submit=on_claim_submit>
-                        <div>
-                            <label for="openbao_token" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
-                                "OpenBao token"
-                            </label>
-                            <input
-                                id="openbao_token"
-                                type="password"
-                                autocomplete="off"
-                                class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
-                                on:input=move |event| set_openbao_token.set(event_target_value(&event))
-                                value=openbao_token.get()
-                                placeholder="s.xxxxx"
-                            />
-                        </div>
-                        <Button button_type="submit" disabled=claim_pending>
-                            "Elevate"
-                        </Button>
-                        {move || claim_pending.get().then_some(view! { <Spinner /> })}
-                    </form>
-                }
-                .into_any()
-            } else {
-                ().into_any()
-            }
-        }}
+        {move || (!has_active_token.get() && (bootstrap || operator)).then(|| view! {
+            {(operator && usable_passkeys > 0).then(|| view! { <PasskeyElevation /> })}
+            <TokenForm fields bootstrap offer_passkey pending=claim_pending on_submit=on_claim_submit />
+        })}
+    }
+}
+
+/// Takes the OpenBao token, to name the first operator or to open the admin pages. With a passkey
+/// that does not open them yet, the person can make it do so in the same step.
+#[component]
+fn TokenForm(
+    fields: ClaimFields,
+    bootstrap: bool,
+    offer_passkey: bool,
+    pending: Signal<bool>,
+    on_submit: impl Fn(SubmitEvent) + Copy + Send + 'static,
+) -> impl IntoView {
+    const INPUT: &str = "bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500";
+    const LABEL: &str = "block mb-2 text-sm font-medium text-gray-900 dark:text-white";
+    let ClaimFields {
+        openbao_token,
+        note,
+        trust_passkey,
+    } = fields;
+    view! {
+        <form class="space-y-4" on:submit=on_submit>
+            <div>
+                <label for="openbao_token" class=LABEL>"OpenBao token"</label>
+                <input
+                    id="openbao_token"
+                    type="password"
+                    autocomplete="off"
+                    class=INPUT
+                    on:input=move |event| openbao_token.set(event_target_value(&event))
+                    prop:value=openbao_token
+                    placeholder="s.xxxxx"
+                />
+            </div>
+            {bootstrap.then(|| view! {
+                <div>
+                    <label for="operator_note" class=LABEL>"Note"</label>
+                    <input
+                        id="operator_note"
+                        type="text"
+                        class=INPUT
+                        on:input=move |event| note.set(event_target_value(&event))
+                        prop:value=note
+                        placeholder="Initial operator"
+                    />
+                </div>
+            })}
+            {offer_passkey.then(|| view! {
+                <label class="flex cursor-pointer items-start gap-3 rounded-lg p-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-700">
+                    <input
+                        id="trust_passkey"
+                        type="checkbox"
+                        class="mt-0.5 size-4 cursor-pointer"
+                        prop:checked=trust_passkey
+                        on:change=move |event| trust_passkey.set(event_target_checked(&event))
+                    />
+                    <span>
+                        <span class="font-medium text-gray-900 dark:text-white">"Use my passkey from now on"</span>
+                        <span class="block text-gray-600 dark:text-gray-300">
+                            "You confirm with your passkey now. Next time it opens the admin pages without a token."
+                        </span>
+                    </span>
+                </label>
+            })}
+            <Button button_type="submit" disabled=pending>
+                {if bootstrap { "Bootstrap operator" } else { "Elevate" }}
+            </Button>
+            {move || pending.get().then_some(view! { <Spinner /> })}
+        </form>
     }
 }
 
@@ -317,9 +250,7 @@ fn PasskeyElevation() -> impl IntoView {
 }
 
 /// Shows only a still-valid administrator elevation and its navigation link.
-fn active_token_notice(
-    admin_elevation: RwSignal<Option<crate::features::auth::types::AdminElevateResponse>>,
-) -> impl IntoView {
+fn active_token_notice(admin_elevation: RwSignal<Option<AdminElevateResponse>>) -> impl IntoView {
     view! {
             {move || {
                 admin_elevation
@@ -353,9 +284,11 @@ fn active_token_notice(
     }
 }
 
-/// Performs bootstrap only when server status requires it, then elevates with the same token.
-async fn perform_claim(input: ClaimInput) -> Result<ClaimOutcome, AppError> {
-    if input.status.bootstrap_open && !input.status.operator {
+/// Performs bootstrap only when server status requires it, then elevates with the same token, and
+/// with a passkey if the person wants to use one from now on.
+async fn perform_claim(input: ClaimInput) -> Result<AdminElevateResponse, AppError> {
+    let bootstrap = input.status.bootstrap_open && !input.status.operator;
+    if bootstrap {
         let request = AdminBootstrapRequest {
             openbao_token: input.token.clone(),
             note: input.note.clone(),
@@ -365,27 +298,26 @@ async fn perform_claim(input: ClaimInput) -> Result<ClaimOutcome, AppError> {
             return Err(AppError::Config("Bootstrap failed.".to_string()));
         }
     }
-    let response = client::admin_elevate(&AdminElevateRequest {
+    if input.trust_passkey {
+        return operator_passkey::trust(input.token).await;
+    }
+    client::admin_elevate(&AdminElevateRequest {
         openbao_token: input.token,
     })
-    .await?;
-    Ok(ClaimOutcome::Elevated(response))
+    .await
 }
 
 /// Validates the visible OpenBao token and current status before dispatching the claim.
 fn submit_claim(
     event: &SubmitEvent,
-    openbao_token: ReadSignal<String>,
-    note: ReadSignal<String>,
+    fields: ClaimFields,
     status_signal: Signal<Option<AdminStatusResponse>>,
-    claim_action: Action<ClaimInput, Result<ClaimOutcome, AppError>>,
+    claim_action: Action<ClaimInput, Result<AdminElevateResponse, AppError>>,
     set_error: WriteSignal<Option<AppError>>,
-    set_success: WriteSignal<Option<String>>,
 ) {
     event.prevent_default();
     set_error.set(None);
-    set_success.set(None);
-    let token = openbao_token.get_untracked();
+    let token = fields.openbao_token.get_untracked();
     if token.trim().is_empty() {
         set_error.set(Some(AppError::Config(
             "OpenBao token is required.".to_string(),
@@ -398,9 +330,12 @@ fn submit_claim(
         )));
         return;
     };
-    let note_value = note.get_untracked().trim().to_string();
+    let note_value = fields.note.get_untracked().trim().to_string();
+    // A box that is not shown any more does not count.
+    let trust_passkey = fields.trust_passkey.get_untracked() && status.untrusted_passkeys > 0;
     claim_action.dispatch(ClaimInput {
         status,
+        trust_passkey,
         token: token.trim().to_string(),
         note: if note_value.is_empty() {
             None
@@ -427,50 +362,35 @@ fn watch_bootstrap_status(
     });
 }
 
-/// Applies only the server-returned elevation result and refreshes session state.
+/// Opens the admin pages after success. After a failure it asks for the status again: the first of
+/// two steps may have worked, for example when the person then closed the passkey dialog, and the
+/// form has to offer what is left to do.
 fn watch_claim_results(
-    claim_action: Action<ClaimInput, Result<ClaimOutcome, AppError>>,
-    state: ClaimUiState,
+    claim_action: Action<ClaimInput, Result<AdminElevateResponse, AppError>>,
+    set_error: WriteSignal<Option<AppError>>,
+    fields: ClaimFields,
     status_resource: LocalResource<Result<AdminStatusResponse, AppError>>,
     auth: crate::features::auth::state::AuthContext,
 ) {
-    let ClaimUiState {
-        error: set_error,
-        success: set_success,
-        openbao_token: set_openbao_token,
-        note: set_note,
-        page_state: set_page_state,
-    } = state;
-    let auth_for_claim = auth;
-    Effect::new(move |_| {
-        if claim_action.pending().get() {
-            set_success.set(None); // Clear previous success messages when a new elevation starts
+    let navigate = use_navigate();
+    Effect::new(move |_| match claim_action.value().get() {
+        Some(Ok(elevation)) => {
+            fields.openbao_token.set(String::new());
+            fields.note.set(String::new());
+            auth.set_admin_elevation(elevation);
+            auth.refresh_session();
+            let page = if fields.trust_passkey.get_untracked() {
+                format!("{}?passkey=trusted", paths::ADMIN)
+            } else {
+                paths::ADMIN.to_owned()
+            };
+            navigate(&page, leptos_router::NavigateOptions::default());
         }
-        if let Some(result) = claim_action.value().get() {
-            match result {
-                Ok(outcome) => {
-                    set_error.set(None);
-                    set_openbao_token.set(String::new());
-                    set_note.set(String::new());
-                    match outcome {
-                        ClaimOutcome::Elevated(token) => {
-                            auth_for_claim.set_admin_elevation(token);
-                            // We set success state, but simpler logic below relies on has_active_token
-                            set_page_state.set(PageState::Success);
-                            set_success.set(Some(
-                                "Claimed successfully. You are now a platform operator."
-                                    .to_string(),
-                            ));
-                        }
-                    }
-                    status_resource.refetch();
-                    auth_for_claim.refresh_session();
-                }
-                Err(err) => {
-                    set_error.set(Some(err));
-                    set_success.set(None);
-                }
-            }
+        Some(Err(err)) => {
+            set_error.set(Some(err));
+            status_resource.refetch();
+            auth.refresh_session();
         }
+        None => {}
     });
 }

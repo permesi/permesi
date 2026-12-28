@@ -64,7 +64,7 @@ pub(crate) async fn pending_reset(
             Capability {
                 purpose: Purpose::PasswordReset,
                 user,
-                id,
+                verifier: Some(id),
                 revision,
                 deadline,
                 recipient: &recipient,

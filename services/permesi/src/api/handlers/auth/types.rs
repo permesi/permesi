@@ -170,6 +170,8 @@ pub struct AdminStatusResponse {
     /// Passkeys this account may use here: the trusted ones of an operator, or all while
     /// `bootstrap_open`.
     pub usable_passkeys: usize,
+    /// Passkeys this account could trust together with an OpenBao token.
+    pub untrusted_passkeys: usize,
     pub cooldown_seconds: u64,
 }
 
@@ -202,6 +204,18 @@ pub struct OperatorPasskeyStartResponse {
 #[derive(ToSchema, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OperatorPasskeyRequest {
+    pub auth_id: String,
+    /// `PublicKeyCredential` JSON returned by `navigator.credentials.get()`.
+    #[schema(value_type = Object)]
+    pub response: PublicKeyCredential,
+}
+
+/// One of the operator's passkeys together with the OpenBao token that lets them trust it. Never
+/// logged.
+#[derive(ToSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorPasskeyTrustRequest {
+    pub openbao_token: String,
     pub auth_id: String,
     /// `PublicKeyCredential` JSON returned by `navigator.credentials.get()`.
     #[schema(value_type = Object)]

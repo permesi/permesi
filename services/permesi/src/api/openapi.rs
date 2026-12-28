@@ -78,6 +78,11 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
                 .routes(routes!(auth::admin::admin_elevate))
                 .routes(routes!(auth::admin_passkey::operator_passkey_start))
                 .routes(routes!(auth::admin_passkey::operator_passkey_elevate))
+                .routes(routes!(
+                    auth::admin_passkey_trust::operator_passkey_trust_start
+                ))
+                .routes(routes!(auth::admin_passkey_trust::operator_passkey_trust))
+                .routes(routes!(auth::admin_passkey_trust::untrust_passkey))
                 .routes(routes!(auth::admin_passkey::operator_link))
                 .layer(DefaultBodyLimit::max(auth::admin::MAX_BODY_BYTES)),
         )

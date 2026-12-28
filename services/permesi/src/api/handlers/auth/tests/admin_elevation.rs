@@ -93,7 +93,11 @@ impl Fixture {
 
     /// The same server on another database login.
     pub(super) fn served_as(&self, pool: &PgPool) -> Result<(crate::api::AppState, Router)> {
-        let state = state(pool, &self.openbao, 3600)?;
+        let mut state = state(pool, &self.openbao, 3600)?;
+        state.auth = auth_with(
+            AuthConfig::new("https://permesi.dev".to_owned()),
+            RateLimiter::noop(),
+        );
         let served = crate::api::build_router(&state, crate::api::test_http_limits()?)?;
         Ok((state, served))
     }
@@ -179,7 +183,10 @@ fn replica_with_deadline(
     Ok(router(state))
 }
 
-fn auth_with(config: AuthConfig, limiter: RateLimiter) -> Arc<AuthState> {
+fn auth_with(mut config: AuthConfig, limiter: RateLimiter) -> Arc<AuthState> {
+    config.mail_writer = Some(crate::api::email::fixtures::writer());
+    let config =
+        config.with_registration(crate::api::handlers::auth::registration::Policy::development());
     Arc::new(AuthState::new(
         config,
         OpaqueState::from_seed(

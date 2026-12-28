@@ -4,14 +4,19 @@
 //! link and configured sender here. Composition preserves the link while encoding it for
 //! plain text and an HTML attribute; lettre handles the MIME wire representation.
 
-use super::{EmailMessage, payload::Purpose};
+use super::{
+    EmailMessage,
+    notice::{Notice, Text},
+    payload::Purpose,
+};
 use anyhow::{Result, anyhow, ensure};
 use lettre::{
     Address, Message,
     message::{Mailbox, MultiPart},
 };
 
-/// Render both alternatives from the same authenticated, server-built link.
+/// Render both alternatives from the same authenticated, server-built link. A security notice
+/// carries its text in front of the link.
 ///
 /// # Errors
 ///
@@ -25,35 +30,47 @@ pub(super) fn render(from: &Mailbox, message: &EmailMessage) -> Result<Message> 
         !message.message_id.chars().any(char::is_control),
         "invalid email message ID"
     );
-    let link = &message.link;
-    ensure!(!link.chars().any(char::is_control), "invalid email link");
-
-    let (subject, action, ignore) = match message.purpose {
+    let (text, link) = match message.purpose {
         Purpose::Verification => (
-            "Verify your Permesi email address",
-            "Verify your email address",
-            "If you did not request this account, ignore this email.",
+            Text {
+                subject: "Verify your Permesi email address".to_owned(),
+                intro: None,
+                action: "Verify your email address",
+                closing: "If you did not request this account, ignore this email.",
+            },
+            message.link.as_str(),
         ),
         Purpose::PasswordReset => (
-            "Reset your Permesi password",
-            "Reset your Permesi password",
-            "If you did not request this reset, ignore this email.",
+            Text {
+                subject: "Reset your Permesi password".to_owned(),
+                intro: None,
+                action: "Reset your Permesi password",
+                closing: "If you did not request this reset, ignore this email.",
+            },
+            message.link.as_str(),
+        ),
+        Purpose::SecurityNotice => {
+            let (notice, link) = Notice::open(&message.link)?;
+            (notice.text(), link)
+        }
+    };
+    ensure!(!link.chars().any(char::is_control), "invalid email link");
+    let Text {
+        subject,
+        intro,
+        action,
+        closing,
+    } = text;
+    let (plain, html) = match intro {
+        None => (format!("{action} using this link:"), String::new()),
+        Some(intro) => (
+            format!("{intro}\n\n{action}:"),
+            format!("<p>{}</p>", escape(&intro)),
         ),
     };
-    let plain = format!("{action} using this link:\n\n{link}\n\n{ignore}");
-
-    let mut href = String::with_capacity(link.len());
-    for ch in link.chars() {
-        match ch {
-            '&' => href.push_str("&amp;"),
-            '"' => href.push_str("&quot;"),
-            '\'' => href.push_str("&#39;"),
-            '<' => href.push_str("&lt;"),
-            '>' => href.push_str("&gt;"),
-            _ => href.push(ch),
-        }
-    }
-    let html = format!("<p><a href=\"{href}\">{action}</a></p><p>{ignore}</p>");
+    let plain = format!("{plain}\n\n{link}\n\n{closing}");
+    let href = escape(link);
+    let html = format!("{html}<p><a href=\"{href}\">{action}</a></p><p>{closing}</p>");
 
     Message::builder()
         .from(from.clone())
@@ -64,9 +81,25 @@ pub(super) fn render(from: &Mailbox, message: &EmailMessage) -> Result<Message> 
         .map_err(|_| anyhow!("invalid email message"))
 }
 
+/// Makes text safe inside an HTML element or a quoted attribute.
+fn escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{EmailMessage, Message, render};
+    use super::{EmailMessage, Message, Notice, render};
     use crate::{api::email::payload::Purpose, cli::commands::auth::FrontendUrls};
     use anyhow::{Context, Result, anyhow, ensure};
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -234,6 +267,27 @@ mod tests {
                     && mail.envelope().to() == [RECIPIENT.parse()?],
                 "unexpected SMTP envelope"
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn render_says_what_changed_before_the_link_of_a_notice() -> anyhow::Result<()> {
+        let link = "https://frontend.test/account/security";
+        let notice = Notice::ProviderConnected("A & B".into());
+        let mail = render(
+            &SENDER.parse()?,
+            &message(Purpose::SecurityNotice, notice.with_link(link)),
+        )?;
+        let (plain, html) = alternatives(&mail)?;
+        assert!(plain.starts_with("You can now sign in to your Permesi account with A & B."));
+        assert!(plain.lines().any(|line| line == link));
+        assert!(
+            html.starts_with("<p>You can now sign in to your Permesi account with A &amp; B.</p>")
+        );
+        assert!(html.contains(&format!("href=\"{link}\"")));
+        for text in [plain, html] {
+            assert!(text.contains("If this was not you"));
         }
         Ok(())
     }

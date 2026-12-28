@@ -51,3 +51,9 @@ pub async fn delete_credential(credential_id: &str, zero_token: &str) -> Result<
     )
     .await
 }
+
+/// Ends that a passkey opens the admin pages. It still signs the account in.
+pub async fn untrust(credential_id: &str) -> Result<(), AppError> {
+    let path = format!("/v1/me/webauthn/credentials/{credential_id}/trust");
+    delete_json_with_headers_with_credentials(&path, &[]).await
+}

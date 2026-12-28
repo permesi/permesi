@@ -101,6 +101,9 @@ impl AppState {
             keys: vec![key],
         };
         let origins = vec!["https://permesi.dev".to_string()];
+        let mut auth_config = AuthConfig::new("https://permesi.dev".to_string())
+            .with_registration(crate::api::handlers::auth::registration::Policy::development());
+        auth_config.mail_writer = Some(crate::api::email::fixtures::writer());
 
         let globals = GlobalArgs::new(openbao_url.clone(), transport.clone());
         let budget = || {
@@ -122,7 +125,7 @@ impl AppState {
                 &globals,
             )),
             auth: Arc::new(AuthState::new(
-                AuthConfig::new("https://permesi.dev".to_string()),
+                auth_config,
                 OpaqueState::from_seed(
                     [1u8; 32],
                     "auth.permesi.dev".to_string(),

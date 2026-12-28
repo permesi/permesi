@@ -47,6 +47,8 @@ pub struct PasskeyCredential {
     pub passkey_data: Vec<u8>,
     pub created_at: Timestamp,
     pub last_used_at: Option<Timestamp>,
+    /// Since when it opens the admin pages of this instance.
+    pub trusted_at: Option<Timestamp>,
 }
 
 impl<'r> FromRow<'r, PgRow> for PasskeyCredential {
@@ -58,6 +60,7 @@ impl<'r> FromRow<'r, PgRow> for PasskeyCredential {
             passkey_data: row.try_get("passkey_data")?,
             created_at: row.try_get("created_at")?,
             last_used_at: row.try_get("last_used_at")?,
+            trusted_at: row.try_get("trusted_at")?,
         })
     }
 }

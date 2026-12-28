@@ -67,7 +67,7 @@ try {
  await call('Page.navigate',{url:origin+'/console/admin/claim'});
  await wait("document.querySelector('input[placeholder=\"s.xxxxx\"]')");
  await evaluate("(()=>{const e=document.querySelector('input[placeholder=\"s.xxxxx\"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'fixture-step-up');e.dispatchEvent(new Event('input',{bubbles:true}));})()");
- await clickButton('Elevate');await wait(`${text('Admin elevation active until')}||${text('Claimed successfully')}`);await clickLink('/console/admin');await wait(text('Admin Dashboard'));await wait(text('Pool Size'));
+ await clickButton('Elevate');await wait("location.pathname==='/console/admin'");await wait(text('Admin Dashboard'));await wait(text('Pool Size'));
  // The list and the pages of an application whose name looks like HTML.
  const card="[...document.querySelectorAll('a')].find(e=>e.querySelector('h2')?.textContent==='Applications')";
  await wait(card);await evaluate(`(${card}).click()`);

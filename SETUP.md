@@ -760,4 +760,4 @@ The steps below need an OpenBao token. To hand the instance to somebody who has 
     - Sign in and select **Set up administration** on the account page, or visit `https://your-domain.com/console/admin/claim`.
     - Provide the OpenBao token.
     - While bootstrap is open, this claims the first **Platform Operator** for your signed-in account.
-3.  **Elevate**: Whenever you need to perform sensitive tasks, use the "Elevate" feature with a fresh OpenBao token to gain temporary admin privileges.
+3.  **Elevate**: Whenever you need to perform sensitive tasks, use the "Elevate" feature with a fresh OpenBao token to gain temporary admin privileges. To use your passkey instead from then on, tick "Use my passkey from now on"; see [operator designation](docs/operator-designation.md#opening-the-admin-pages-with-a-passkey).

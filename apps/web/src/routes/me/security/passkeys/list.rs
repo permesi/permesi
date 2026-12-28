@@ -1,6 +1,7 @@
 //! Persisted passkey rows and password-confirmed delete controls.
 //! Credential identifiers select a row; the server still verifies ownership.
 
+use super::admin_trust::AdminTrust;
 use crate::{
     app_lib::{AppError, theme::Theme},
     components::{
@@ -81,6 +82,7 @@ pub(super) fn PasskeyList(
                                                                     {cred.last_used_at.map_or_else(|| view! { <EmptyValue text="Never" /> }.into_any(), |at| view! { <DateTime value=at /> }.into_any())}
                                                                 </MetaItem>
                                                             </dl>
+                                                            {cred.trusted.then(|| view! { <AdminTrust credential_id=id.clone() passkeys /> })}
                                                         </div>
                                                     </div>
                                                     {remove_button}

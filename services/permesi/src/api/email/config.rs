@@ -167,7 +167,7 @@ impl DeliveryConfig {
     ) -> bool {
         match purpose {
             super::payload::Purpose::Verification => self.policy.permits(address),
-            super::payload::Purpose::PasswordReset => {
+            super::payload::Purpose::PasswordReset | super::payload::Purpose::SecurityNotice => {
                 self.policy.delivery_domain(address).is_some()
             }
         }

@@ -38,6 +38,7 @@ pub(super) enum Preflight {
 pub(super) struct ExpiredCounts {
     pub verification: u64,
     pub password_reset: u64,
+    pub security_notice: u64,
 }
 
 /// Run a bounded maintenance pass and expose its tallies only after commit.
@@ -46,21 +47,22 @@ pub(super) async fn maintain(pool: &PgPool, delivery: &DeliveryConfig) -> Result
         let mut tx =
             crate::api::handlers::auth::operations::begin(pool, delivery.database_timeout_ms)
                 .await?;
-        let (verification, password_reset): (i64, i64) = sqlx::query_as(
-            "SELECT verification, password_reset FROM public.maintain_email_outbox()",
+        let (verification, password_reset, security_notice): (i64, i64, i64) = sqlx::query_as(
+            "SELECT verification, password_reset, security_notice FROM public.maintain_email_outbox()",
         )
         .fetch_one(&mut *tx)
         .await?;
         let counts = ExpiredCounts {
             verification: u64::try_from(verification)?,
             password_reset: u64::try_from(password_reset)?,
+            security_notice: u64::try_from(security_notice)?,
         };
         tx.commit().await?;
         Ok(counts)
     })
     .await
 }
-/// Leases the job of this purpose that is due longest; the other purpose has its own sender.
+/// Leases the job of this purpose that is due longest; every other purpose has its own sender.
 /// A lost commit acknowledgement cannot authorize a send.
 /// PostgreSQL indexes the later of retry and lease expiry and ignores a null lease.
 /// A single statement cutoff lets an idle poll stop before the first future entry.
@@ -86,7 +88,7 @@ pub(super) async fn claim(
                  attempts=CASE WHEN attempts<9223372036854775807 THEN attempts+1 ELSE attempts END
              FROM candidate WHERE e.id=candidate.id
              RETURNING e.id,e.user_id,e.user_revision,
-                 COALESCE(e.verification_id,e.reset_id) AS verifier,e.to_email::text,e.message_id,
+                 COALESCE(e.verification_id,e.reset_id,e.id) AS verifier,e.to_email::text,e.message_id,
                  (extract(epoch FROM e.deliver_by)*1000000)::bigint AS deadline,
                  e.attempts,e.key_id,e.sealed_payload,candidate.recovered,
                  least(9223372036854775807, greatest(0,
@@ -123,7 +125,7 @@ pub(super) async fn preflight(pool: &PgPool, d: &DeliveryConfig, c: &Claim) -> R
     super::bounded(d,async {
       let budget_ms=i64::try_from(d.smtp.timeout.as_millis())? + d.database_timeout_ms + 1000;
       let mut tx=crate::api::handlers::auth::operations::begin(pool,d.database_timeout_ms).await?;
-      let row=sqlx::query("SELECT EXISTS(SELECT FROM email_live_capability v WHERE v.id=e.id) AS live, deliver_by<=clock_timestamp() OR EXISTS(SELECT FROM email_verification_tokens t WHERE t.id=e.verification_id AND t.expires_at<=clock_timestamp()) OR EXISTS(SELECT FROM password_reset_tokens t WHERE t.id=e.reset_id AND t.expires_at<=clock_timestamp()) AS expired,claim_expires_at>clock_timestamp()+$3*INTERVAL '1 millisecond' AS budget FROM email_outbox e WHERE e.id=$1 AND e.status='pending' AND e.claim_id=$2 AND e.claim_expires_at>clock_timestamp() AND e.purpose=$12 AND COALESCE(e.verification_id,e.reset_id)=$4 AND e.user_id=$5 AND e.user_revision=$6 AND e.to_email::text=$7 AND e.message_id=$8 AND (extract(epoch FROM e.deliver_by)*1000000)::bigint=$9 AND e.key_id=$10 AND e.sealed_payload=$11 FOR UPDATE").bind(c.identity.id).bind(c.lease).bind(budget_ms).bind(c.identity.verifier).bind(c.identity.user).bind(c.identity.revision).bind(&c.identity.recipient).bind(&c.identity.message_id).bind(c.identity.deadline_us).bind(&c.kid).bind(&c.sealed).bind(c.identity.purpose.name()).fetch_optional(&mut *tx).await?;
+      let row=sqlx::query("SELECT EXISTS(SELECT FROM email_live_capability v WHERE v.id=e.id) AS live, deliver_by<=clock_timestamp() OR EXISTS(SELECT FROM email_verification_tokens t WHERE t.id=e.verification_id AND t.expires_at<=clock_timestamp()) OR EXISTS(SELECT FROM password_reset_tokens t WHERE t.id=e.reset_id AND t.expires_at<=clock_timestamp()) AS expired,claim_expires_at>clock_timestamp()+$3*INTERVAL '1 millisecond' AS budget FROM email_outbox e WHERE e.id=$1 AND e.status='pending' AND e.claim_id=$2 AND e.claim_expires_at>clock_timestamp() AND e.purpose=$12 AND COALESCE(e.verification_id,e.reset_id,e.id)=$4 AND e.user_id=$5 AND e.user_revision=$6 AND e.to_email::text=$7 AND e.message_id=$8 AND (extract(epoch FROM e.deliver_by)*1000000)::bigint=$9 AND e.key_id=$10 AND e.sealed_payload=$11 FOR UPDATE").bind(c.identity.id).bind(c.lease).bind(budget_ms).bind(c.identity.verifier).bind(c.identity.user).bind(c.identity.revision).bind(&c.identity.recipient).bind(&c.identity.message_id).bind(c.identity.deadline_us).bind(&c.kid).bind(&c.sealed).bind(c.identity.purpose.name()).fetch_optional(&mut *tx).await?;
       let outcome = match row {
           None => Preflight::NotReady,
           Some(row) if row.try_get::<bool, _>("live")? && d.permits_recipient(c.identity.purpose, &c.identity.recipient) => {

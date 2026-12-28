@@ -187,15 +187,25 @@ returns generic 503 without
 SQL details; resend retains opaque 204 for ordinary unknown-account/cooldown cases, and answers
 429 only when its [network is blocked](authentication-operations.md#networks-that-keep-going-over-the-limit).
 
+## Security notices
+
+The owner of an account gets a mail when a passkey starts or stops opening the admin pages, and when a sign-in
+provider is connected or disconnected. It says what changed and links to **Account > Security**. It is queued in
+the transaction of the change, and a change that adds something is refused with 503 when the queue has no place.
+Ending something always works: if its mail cannot be queued, that is logged as an error and the change goes on.
+Ending all sessions or suspending the account does not stop a notice; changing the address does. An account
+without a confirmed address gets none. These changes need a recent password or passkey, and the limit on changes
+of sign-in methods bounds the number of mails.
+
 ## Email delivery
 
 Signup, resend and reset requests write their mail to one sealed outbox row in the
 same PostgreSQL transaction that creates the account state and the one-time link. A
 worker in each replica sends it afterwards, so a relay outage never fails the
-request and never loses the original link. The worker has one sender for verification mail and
-one for password resets, each with its own relay connection, so a flood of signups does not
-delay resets. The relay's own rate and connection limits still apply to both together: allow at
-least two connections per replica. Mail settings are required: there is no
+request and never loses the original link. The worker has one sender for verification mail, one
+for password resets and one for security notices, each with its own relay connection, so a flood of signups
+does not delay the others. The relay's own rate and connection limits still apply to all together: allow at
+least three connections per replica. Mail settings are required: there is no
 default relay and no delivery mode to switch.
 
 | Option | Environment variable | Notes |
@@ -216,13 +226,13 @@ The lease must exceed the send deadline plus two database phase budgets
 the two caps in PostgreSQL; a replica configured with different values refuses to
 start, so set them identically everywhere. Each pending or terminal message occupies
 a retained slot until purge: one day after it becomes terminal for verification mail,
-seven days for password resets. At the
+seven days for password resets and security notices. At the
 default cap, even a healthy relay can exhaust admission after 16,000 signups in a day.
 The daily limit per network keeps one network far below that. One account keeps at most four finished messages: when
 another one finishes, the oldest goes, so repeated requests for the same address cannot fill the
 queue. Messages that finish at the same moment can briefly leave more; the worker's regular
 maintenance removes them. Signup and verification mail may use four fifths of each cap; the last fifth
-is kept for password resets, which only go to verified accounts, so a flood of signups
+is kept for password resets and security notices, which only go to verified accounts, so a flood of signups
 cannot stop people from recovering theirs. Monitor `permesi_email_retained_depth` against
 `permesi_email_retained_capacity` as well as pending depth. The worker flags (poll interval, batch
 size, backoff) are listed in the [service README](../services/permesi/README.md#email-outbox-worker-flags).
@@ -323,7 +333,7 @@ recipient, purpose, token, expiry and Message-ID, so a reader of the database al
 cannot recover it. A terminal row (`smtp_accepted`, `smtp_rejected`, `expired` or `cancelled`) loses
 its payload and key id in the statement that records the outcome. PostgreSQL retains
 the recipient address, account ID, Message-ID and outcome until the terminal row is
-purged: after one day for verification mail, seven days for password resets. Restrict read access to this personal data. Backups, WAL
+purged: after one day for verification mail, seven days for password resets and security notices. Restrict read access to this personal data. Backups, WAL
 and replicas may still hold earlier ciphertext and recipient metadata.
 
 Rotate in two rollouts. First add the reader key to `keys` on every replica while

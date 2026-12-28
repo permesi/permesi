@@ -329,7 +329,7 @@ pub(super) async fn insert_verification_records(
             crate::api::email::producer::Capability {
                 purpose: crate::api::email::payload::Purpose::Verification,
                 user: user_id,
-                id,
+                verifier: Some(id),
                 revision,
                 recipient: email,
                 deadline,

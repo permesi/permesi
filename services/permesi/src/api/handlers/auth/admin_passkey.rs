@@ -17,7 +17,8 @@
 //!
 //! ## Security boundaries
 //! A passkey can be added with a recent password, so having one proves too little: only
-//! `trusted_at` counts, and only the link sets it. A challenge belongs to one account and one
+//! `trusted_at` counts. Only the link sets it, or an operator with an OpenBao token, in
+//! [`super::admin_passkey_trust`]. A challenge belongs to one account and one
 //! session, is consumed before the answer is checked, and requires user verification. The link
 //! works for the account that confirmed exactly its address, once, and only while this instance
 //! never had an operator. Neither the code nor its hash is logged, and a refusal does not say
@@ -58,7 +59,7 @@ use webauthn_rs::prelude::{AuthenticationResult, Passkey, PublicKeyCredential};
 const ELEVATION_SECONDS: i64 = 10 * 60;
 
 /// Reports a failed statement without its text and refuses the request.
-fn unavailable(step: &'static str) -> impl Fn(sqlx::Error) -> StatusCode {
+pub(super) fn unavailable(step: &'static str) -> impl Fn(sqlx::Error) -> StatusCode {
     move |err| {
         error!(
             "Failed to {step}: {}",
@@ -120,14 +121,23 @@ pub async fn operator_passkey_start(
         Ok(principal) => principal,
         Err(status) => return status.into_response(),
     };
-    let (origin, session) = match ceremony(&headers, &passkeys) {
+    match usable_passkeys(&pool, principal.user_id).await {
+        Ok(Some(stored)) => begin(&headers, &passkeys, principal.user_id, &stored).await,
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(err) => unavailable("read operator passkeys")(err).into_response(),
+    }
+}
+
+/// Answers with a challenge for these stored passkeys, bound to the account and the session.
+pub(super) async fn begin(
+    headers: &HeaderMap,
+    passkeys: &PasskeyService,
+    user: Uuid,
+    stored: &[Vec<u8>],
+) -> Response {
+    let (origin, session) = match ceremony(headers, passkeys) {
         Ok(ceremony) => ceremony,
         Err(response) => return *response,
-    };
-    let stored = match usable_passkeys(&pool, principal.user_id).await {
-        Ok(Some(stored)) => stored,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(err) => return unavailable("read operator passkeys")(err).into_response(),
     };
     let usable: Vec<Passkey> = stored
         .iter()
@@ -137,7 +147,7 @@ pub async fn operator_passkey_start(
         return (StatusCode::CONFLICT, "No usable passkey").into_response();
     }
     match passkeys
-        .operator_begin(principal.user_id, &origin, &session, &usable)
+        .operator_begin(user, &origin, &session, &usable)
         .await
     {
         Ok((auth_id, challenge)) => Json(OperatorPasskeyStartResponse {
@@ -431,7 +441,7 @@ async fn require_trusted(
 }
 
 /// The checked origin and the hash of the session the challenge belongs to.
-fn ceremony(
+pub(super) fn ceremony(
     headers: &HeaderMap,
     passkeys: &PasskeyService,
 ) -> Result<(String, Vec<u8>), Box<Response>> {

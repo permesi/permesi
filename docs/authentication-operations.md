@@ -263,7 +263,7 @@ Only peers inside explicit `--auth-trusted-proxy CIDR` networks
 (`PERMESI_AUTH_TRUSTED_PROXIES`, comma-separated) may supply one valid `X-Real-IP`.
 The edge must overwrite this header from the actual client connection, never copy
 an arbitrary forwarded chain. Invalid, duplicate or missing values fall back to
-the peer. Do not trust networks containing untrusted callers. Supplied HAProxy
+the peer. A range of every address, such as `0.0.0.0/0`, stops the start. Do not trust networks containing untrusted callers. Supplied HAProxy
 configurations overwrite `X-Real-IP` and strip spoofable inputs. By default no proxy
 is trusted, so an unconfigured proxy shares its peer's budget.
 
@@ -443,7 +443,8 @@ links, job ids or provider text:
   real attempt, `healthy` after an accepted submission, `degraded` after a transient,
   rejected, ambiguous or operational result. It is not a network probe.
 - `worker_heartbeat_timestamp_seconds` advances on every worker pass, idle or not. The
-  worker has a sender for each purpose; the value is of the one that is further behind.
+  worker has a sender for each purpose (`verify_email`, `password_reset` and `security_notice`, the mails about
+  passkeys and providers); the value is of the one that is furthest behind.
 - `retained_depth` and `retained_capacity` show shared slot usage and its limit, including terminal jobs awaiting purge.
 - `pending_depth`, `oldest_pending_seconds`, `live_leases`, `expired_leases` and
   `queue_snapshot_stale` describe the shared table. PostgreSQL is sampled every 15

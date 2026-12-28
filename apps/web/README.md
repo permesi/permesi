@@ -280,7 +280,8 @@ sequenceDiagram
   ## Admin Elevation Flow
   
   Platform operators must elevate their session to open the Admin Overview, Sign-in Activity and
-  Network Limits pages under `/console/admin`. Elevation is a short-lived step-up backed by OpenBao.
+  Network Limits pages under `/console/admin`. Elevation is a short-lived step-up with an OpenBao token,
+  or with a passkey that the operator made trusted. The diagram shows the token.
   
   ```mermaid
   sequenceDiagram
@@ -306,8 +307,9 @@ sequenceDiagram
   
   1. **OpenBao Step-up**: The operator provides an OpenBao token, which the API validates once and never stores. The token is not kept in the browser either.
   2. **Server-side Elevation**: The API records the elevation against the exact session, so every replica honours it and it ends with the session: logout, a password change, suspension or disabling the operator all end it. The browser receives only the expiry time and holds no admin credential.
-  3. **In-Memory Only**: The browser keeps the expiry strictly in memory. Reloading the page or closing the tab clears the elevation prompt state, requiring re-entry of an OpenBao token.
+  3. **In-Memory Only**: The browser keeps the expiry strictly in memory. After reloading the page or closing the tab the operator proves it again, with the token or the passkey.
   4. **Chained Bootstrap**: During the initial setup (zero operators), the UI automatically chains the bootstrap and elevation calls. Entering the OpenBao token once creates the first operator and immediately elevates the session.
+  5. **Passkey instead of a token**: With "Use my passkey from now on" the same form sends the token together with a passkey to `/v1/auth/admin/passkey/trust`. The passkey list under Security shows which passkey opens the admin pages, and ends it. See [operator designation](../../docs/operator-designation.md#opening-the-admin-pages-with-a-passkey).
 
   Endpoint auth split for admin:
   - `/v1/auth/admin/status`, `/v1/auth/admin/bootstrap`, and `/v1/auth/admin/elevate` use the session cookie (`credentials: include`).

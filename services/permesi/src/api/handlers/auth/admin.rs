@@ -31,6 +31,7 @@ use super::{
     AuthState,
     admin_elevation::{self, Access},
     admin_passkey::usable_passkeys,
+    admin_passkey_trust::untrusted,
     admin_rate_limit::{AdminRateLimitError, AdminRateLimiter},
     admin_storage::{
         BootstrapOutcome, FirstOperator, become_first_operator, had_operator, operator_enabled,
@@ -201,6 +202,13 @@ pub async fn admin_status(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
+    let untrusted_passkeys = match untrusted(&pool, principal.user_id).await {
+        Ok(untrusted) => untrusted.len(),
+        Err(err) => {
+            error!("Failed to read operator passkeys: {err}");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
     let operator = match operator_enabled(&pool, principal.user_id).await {
         Ok(enabled) => enabled,
         Err(err) => {
@@ -217,6 +225,7 @@ pub async fn admin_status(
         bootstrap_open: !had_operator,
         operator,
         usable_passkeys,
+        untrusted_passkeys,
         cooldown_seconds,
     };
     (StatusCode::OK, Json(response)).into_response()
@@ -628,7 +637,7 @@ pub(super) fn reject_large_body(headers: &HeaderMap) -> Option<StatusCode> {
     (length > MAX_BODY_BYTES).then_some(StatusCode::PAYLOAD_TOO_LARGE)
 }
 
-fn normalize_openbao_token(token: &str) -> Result<&str, String> {
+pub(super) fn normalize_openbao_token(token: &str) -> Result<&str, String> {
     let trimmed = token.trim();
     if trimmed.is_empty() {
         return Err("Missing bao token".to_string());
@@ -653,7 +662,7 @@ pub(super) fn attempt_refused(err: AdminRateLimitError) -> axum::response::Respo
 /// identity. Unauthorized or under-scoped attempts are recorded by the rate limiter;
 /// the token itself is never returned or logged. Error responses are boxed only to
 /// keep the async result small and do not change the response sent to the client.
-async fn validate_openbao_token(
+pub(super) async fn validate_openbao_token(
     admin_state: &AdminState,
     token: &str,
 ) -> Result<crate::openbao::step_up::OpenBaoTokenInfo, Box<axum::response::Response>> {

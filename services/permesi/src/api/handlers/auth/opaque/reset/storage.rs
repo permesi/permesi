@@ -62,7 +62,7 @@ pub(super) async fn request(
                 .bind(user).bind(revision).bind(hash_verification_token(&token)).bind(window.ttl).fetch_one(&mut *tx).await?;
             let link = format!("{}/reset-password#token={token}", config.mail_base_url());
             let job_id = slots.enqueue(&mut tx, config.mail_writer.as_ref().context("email writer unavailable")?,
-                Capability { purpose:Purpose::PasswordReset, user, id, revision, deadline, recipient:&recipient, link:&link }).await?;
+                Capability { purpose:Purpose::PasswordReset, user, verifier: Some(id), revision, deadline, recipient:&recipient, link:&link }).await?;
             enqueued = Some(EnqueueReceipt { job_id, purpose: Purpose::PasswordReset, cancelled: retired });
         }
         tx.commit().await?;

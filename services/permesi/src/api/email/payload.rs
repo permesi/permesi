@@ -41,12 +41,22 @@ pub(crate) struct Identity {
 pub(crate) enum Purpose {
     Verification,
     PasswordReset,
+    /// Tells the owner of an account what changed. It proves nothing and carries no token.
+    SecurityNotice,
 }
 impl Purpose {
+    /// Every purpose; each has its own sender and its own series of metrics.
+    pub(crate) const ALL: [Self; 3] = [
+        Self::Verification,
+        Self::PasswordReset,
+        Self::SecurityNotice,
+    ];
+
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Verification => "verify_email",
             Self::PasswordReset => "password_reset",
+            Self::SecurityNotice => "security_notice",
         }
     }
 }

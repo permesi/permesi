@@ -28,6 +28,9 @@ pub struct PasskeyCredentialSummary {
     pub label: Option<String>,
     pub created_at: Option<String>,
     pub last_used_at: Option<String>,
+    /// Whether it opens the admin pages without an OpenBao token.
+    #[serde(default)]
+    pub trusted: bool,
 }
 
 #[derive(Debug, Deserialize, Clone)]

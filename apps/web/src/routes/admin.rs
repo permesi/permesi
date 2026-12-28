@@ -7,13 +7,14 @@ use crate::{
     routes::paths,
 };
 use leptos::prelude::*;
-use leptos_router::components::A;
+use leptos_router::{components::A, hooks::use_query_map};
 
 /// Renders the admin dashboard with real-time system stats.
 #[component]
 pub fn AdminPage() -> impl IntoView {
     let auth = use_auth();
     let refresh = RwSignal::new(0_u32);
+    let passkey_trusted = use_query_map().with_untracked(|query| query.get("passkey").is_some());
 
     let infra = LocalResource::new(move || {
         // Tracked so the status reloads when the session is elevated again.
@@ -59,6 +60,9 @@ pub fn AdminPage() -> impl IntoView {
                 </button>
             </div>
 
+            {passkey_trusted.then(|| view! {
+                <crate::components::ui::Alert kind=crate::components::ui::AlertKind::Success message="Next time, your passkey opens these pages.".to_owned() />
+            })}
             <Suspense fallback=move || view! { <crate::components::ui::Spinner /> }.into_any()>
                 {move || match infra.get() {
                     Some(Ok(data)) => render_infra_grid(data).into_any(),

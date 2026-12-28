@@ -6,7 +6,7 @@ use super::{
 };
 use anyhow::{Result, ensure};
 use jiff_sqlx::Timestamp;
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::PgConnection;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -20,21 +20,18 @@ pub(crate) struct Slots {
     pending: i32,
 }
 impl Slots {
-    pub(crate) async fn reserve(
-        tx: &mut Transaction<'_, Postgres>,
-        purpose: Purpose,
-    ) -> Result<Self> {
+    pub(crate) async fn reserve(connection: &mut PgConnection, purpose: Purpose) -> Result<Self> {
         let (retained, pending) =
             sqlx::query_as("SELECT retained,pending FROM reserve_email_slots($1)")
-                .bind(purpose == Purpose::PasswordReset)
-                .fetch_one(&mut **tx)
+                .bind(purpose != Purpose::Verification)
+                .fetch_one(connection)
                 .await?;
         Ok(Self { retained, pending })
     }
     /// Bind the job to the exact persisted verifier and return the inserted job's ID.
     pub(crate) async fn enqueue(
         self,
-        tx: &mut Transaction<'_, Postgres>,
+        connection: &mut PgConnection,
         writer: &MailWriter,
         cap: Capability<'_>,
     ) -> Result<Uuid> {
@@ -44,15 +41,15 @@ impl Slots {
             id,
             user: cap.user,
             revision: cap.revision,
-            verifier: cap.id,
+            verifier: cap.verifier.unwrap_or(id),
             recipient: cap.recipient.to_owned(),
             deadline_us: cap.deadline.to_jiff().as_microsecond(),
             message_id: format!("<{id}@{}>", writer.domain),
         };
         let (kid, sealed) = writer.keys.seal(&identity, cap.link)?;
         sqlx::query("INSERT INTO email_outbox(id,to_email,purpose,user_id,user_revision,verification_id,reset_id,deliver_by,message_id,key_id,sealed_payload) VALUES($1,$2,$10,$3,$4,CASE WHEN $10='verify_email' THEN $5 END,CASE WHEN $10='password_reset' THEN $5 END,$6,$7,$8,$9)")
-            .bind(id).bind(cap.recipient).bind(cap.user).bind(cap.revision).bind(cap.id).bind(cap.deadline).bind(identity.message_id).bind(kid).bind(sealed).bind(cap.purpose.name()).execute(&mut **tx).await?;
-        let assigned=sqlx::query("UPDATE email_outbox_slot SET holder=$1 WHERE holder IS NULL AND ((kind='retained' AND slot_no=$2) OR (kind='pending' AND slot_no=$3))").bind(id).bind(self.retained).bind(self.pending).execute(&mut **tx).await?;
+            .bind(id).bind(cap.recipient).bind(cap.user).bind(cap.revision).bind(cap.verifier).bind(cap.deadline).bind(identity.message_id).bind(kid).bind(sealed).bind(cap.purpose.name()).execute(&mut *connection).await?;
+        let assigned=sqlx::query("UPDATE email_outbox_slot SET holder=$1 WHERE holder IS NULL AND ((kind='retained' AND slot_no=$2) OR (kind='pending' AND slot_no=$3))").bind(id).bind(self.retained).bind(self.pending).execute(connection).await?;
         ensure!(
             assigned.rows_affected() == 2,
             "outbox slot assignment failed"
@@ -63,7 +60,8 @@ impl Slots {
 pub(crate) struct Capability<'a> {
     pub purpose: Purpose,
     pub user: Uuid,
-    pub id: Uuid,
+    /// The stored token that the mail carries, for the purposes that have one.
+    pub verifier: Option<Uuid>,
     pub revision: Uuid,
     pub recipient: &'a str,
     pub deadline: Timestamp,

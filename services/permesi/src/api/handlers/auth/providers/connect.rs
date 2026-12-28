@@ -3,7 +3,8 @@
 //! Connecting adds a way to sign in, so it needs a full session with a recent password or passkey,
 //! when it starts and again when it is stored. The browser has to return with the same session.
 //! An outside account belongs to one account here, and an account has one per provider.
-//! Disconnecting never locks anybody out: every account has a password.
+//! Disconnecting never locks anybody out: every account has a password. The owner gets a mail about
+//! both. Without a place for it in the queue nothing is connected; disconnecting always works.
 
 use super::{
     super::{
@@ -11,6 +12,7 @@ use super::{
         authority_guard::{AuthorityGuard, FACTOR_RECENT_AUTH_SECONDS},
         hash_session_token, operations,
         principal::{Principal, require_auth},
+        security_notice,
         session::extract_session_token,
     },
     Failure, Provider, ProviderRedirect,
@@ -19,6 +21,7 @@ use super::{
     settings::{self, Stored},
     started, unavailable,
 };
+use crate::api::email::notice::Notice;
 use axum::{
     Json,
     extract::{Path, State},
@@ -103,7 +106,7 @@ pub(crate) async fn list_my_providers(
 
 /// Checks the person before any lock: the session, its last password or passkey, and the limits
 /// for changing how somebody signs in.
-async fn authorize(
+pub(in crate::api::handlers::auth) async fn authorize(
     headers: &HeaderMap,
     pool: &PgPool,
     auth: &AuthState,
@@ -264,7 +267,13 @@ pub(super) async fn store(
     )
     .await
     .map_err(storage)?;
-    guard.commit().await.map_err(storage)
+    let notice = Notice::ProviderConnected(visit.provider.name().into());
+    let queued = security_notice::queue(guard.connection(), visit.auth.config(), *user, &notice)
+        .await
+        .map_err(|error| unavailable("queue the notice of a connection", &error))?;
+    guard.commit().await.map_err(storage)?;
+    queued.committed(visit.auth.config());
+    Ok(())
 }
 
 /// Removes the connection. It works while the provider is disabled too.
@@ -303,7 +312,13 @@ pub(crate) async fn disconnect_provider(
             activity::Attempt::new(provider.method(), &Client::of(&headers)),
         )
         .await?;
+        let notice = Notice::ProviderDisconnected(provider.name().into());
+        let user = principal.user_id;
+        let queued =
+            security_notice::queue_if_possible(guard.connection(), auth.config(), user, &notice)
+                .await?;
         guard.commit().await?;
+        queued.committed(auth.config());
         Ok::<_, sqlx::Error>(StatusCode::NO_CONTENT)
     }
     .await;
