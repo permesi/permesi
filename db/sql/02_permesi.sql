@@ -445,6 +445,8 @@ CREATE TABLE IF NOT EXISTS oauth_grants (
 CREATE UNIQUE INDEX IF NOT EXISTS oauth_grants_active_idx
     ON oauth_grants (user_id, client_id, audience) WHERE revoked_at IS NULL;
 CREATE INDEX IF NOT EXISTS oauth_grants_client_idx ON oauth_grants (client_id);
+-- Revoked consents too: without it, deleting an account reads the whole table.
+CREATE INDEX IF NOT EXISTS oauth_grants_user_idx ON oauth_grants (user_id);
 CREATE INDEX IF NOT EXISTS oauth_grants_user_active_page_idx
     ON oauth_grants (user_id, created_at DESC, id DESC) WHERE revoked_at IS NULL;
 CREATE INDEX IF NOT EXISTS oauth_grants_application_active_idx
@@ -569,6 +571,8 @@ CREATE TABLE IF NOT EXISTS oauth_authorization_requests (
     FOREIGN KEY (client_id, redirect_uri) REFERENCES oauth_client_redirect_uris(client_id, redirect_uri) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS oauth_authorization_requests_expiry_idx ON oauth_authorization_requests(expires_at);
+CREATE INDEX IF NOT EXISTS oauth_authorization_requests_user_idx
+    ON oauth_authorization_requests(user_id) WHERE user_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS oauth_authorization_requests_open_idx
     ON oauth_authorization_requests(application_id, user_id, id) WHERE completed_at IS NULL;
 
@@ -599,6 +603,7 @@ CREATE TABLE IF NOT EXISTS oauth_authorization_codes (
     FOREIGN KEY (client_id, redirect_uri) REFERENCES oauth_client_redirect_uris(client_id, redirect_uri) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS oauth_authorization_codes_expiry_idx ON oauth_authorization_codes(expires_at);
+CREATE INDEX IF NOT EXISTS oauth_authorization_codes_grant_idx ON oauth_authorization_codes(grant_id);
 
 -- Browser handles cannot rewrite validated authority or switch the bound full session.
 CREATE OR REPLACE FUNCTION protect_oauth_authorization_request()
@@ -710,6 +715,7 @@ CREATE TABLE IF NOT EXISTS oauth_refresh_families (
 );
 CREATE INDEX IF NOT EXISTS oauth_refresh_families_user_idx ON oauth_refresh_families(user_id) WHERE revoked_at IS NULL;
 CREATE INDEX IF NOT EXISTS oauth_refresh_families_expiry_idx ON oauth_refresh_families(expires_at);
+CREATE INDEX IF NOT EXISTS oauth_refresh_families_grant_idx ON oauth_refresh_families(grant_id);
 CREATE INDEX IF NOT EXISTS oauth_refresh_families_application_idx
     ON oauth_refresh_families(application_id,user_id,id) WHERE revoked_at IS NULL;
 
@@ -1426,10 +1432,11 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE abandoned UUID;
 BEGIN
+    -- Sessions first: ending one also deletes its exchanges, and whoever ends one goes in that order.
+    DELETE FROM user_sessions WHERE expires_at < NOW() - INTERVAL '7 days';
     DELETE FROM webauthn_exchanges WHERE expires_at <= NOW();
     DELETE FROM opaque_exchanges WHERE expires_at <= NOW();
     DELETE FROM provider_exchanges WHERE expires_at <= NOW();
-    DELETE FROM user_sessions WHERE expires_at < NOW() - INTERVAL '7 days';
     DELETE FROM user_mfa_bootstrap_sessions WHERE expires_at < NOW();
     DELETE FROM user_mfa_challenge_sessions WHERE expires_at < NOW();
     DELETE FROM email_verification_tokens WHERE expires_at < NOW() - INTERVAL '7 days';
@@ -1615,6 +1622,7 @@ CREATE TABLE IF NOT EXISTS totp_audit_log (
 );
 
 CREATE INDEX IF NOT EXISTS idx_totp_audit_user_time ON totp_audit_log (user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_totp_audit_credential ON totp_audit_log (credential_id) WHERE credential_id IS NOT NULL;
 
 -- -----------------------------------------------------------------------------
 -- Security Keys (WebAuthn)
@@ -1643,6 +1651,7 @@ CREATE TABLE IF NOT EXISTS security_key_audit_log (
 );
 
 CREATE INDEX IF NOT EXISTS idx_security_key_audit_user_time ON security_key_audit_log (user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_security_key_audit_credential ON security_key_audit_log (credential_id) WHERE credential_id IS NOT NULL;
 
 -- -----------------------------------------------------------------------------
 -- Passkeys (WebAuthn)
@@ -1670,6 +1679,7 @@ CREATE TABLE IF NOT EXISTS passkey_audit_log (
 );
 
 CREATE INDEX IF NOT EXISTS idx_passkey_audit_user_time ON passkey_audit_log (user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_passkey_audit_credential ON passkey_audit_log (credential_id) WHERE credential_id IS NOT NULL;
 
 -- -----------------------------------------------------------------------------
 -- Sign-in providers

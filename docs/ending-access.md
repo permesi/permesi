@@ -127,8 +127,8 @@ factors and connected applications stay, so whoever knows a password can sign in
 too. An application that checks only signatures accepts tokens until they expire. The client secrets of
 applications stay as well; replace them if they leaked.
 
-A request that was accepted just before may still finish, for example saving a display name or a picture. It gives no
-new access: everything that does checks the session again.
+A request that was accepted just before may still finish, for example saving a display name or loading
+their own picture. Everything that gives new access checks the session again.
 
 While it runs, nobody can sign in: about four seconds for 100,000 accounts on a developer machine. Expect many
 sign-ins at the same moment afterwards. `sign_out_events` keeps who did it, when, and how many accounts and

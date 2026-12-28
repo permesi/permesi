@@ -303,3 +303,71 @@ async fn sign_everybody_out_takes_rows_in_the_order_of_the_cleanup() -> Result<(
     assert_eq!(state(&f.db).await?.0, 0);
     Ok(())
 }
+
+/// Ending a session also deletes its exchanges, so the cleanup takes sessions before exchanges. While
+/// it waits for an exchange, it already holds the old sessions.
+#[tokio::test]
+async fn cleanup_takes_sessions_before_exchanges() -> Result<()> {
+    let f = Fixture::new().await?;
+    sqlx::query(
+        "WITH s AS (INSERT INTO user_sessions(user_id,session_hash,created_at,auth_time,expires_at)
+                 VALUES($1,sha256('old'),now()-INTERVAL '9 days',now()-INTERVAL '9 days',now()-INTERVAL '8 days'))
+         INSERT INTO opaque_exchanges(id_hash,purpose,user_id,credential_hash,sealed_state,created_at,expires_at)
+             VALUES(sha256('old'),'login',$1,sha256('old'),decode(repeat('00',41),'hex'),
+                 now()-INTERVAL '9 minutes',now()-INTERVAL '4 minutes')",
+    )
+    .bind(f.second)
+    .execute(&f.db)
+    .await?;
+    let mut other = f.db.begin().await?;
+    sqlx::query("SELECT 1 FROM opaque_exchanges WHERE id_hash=sha256('old') FOR UPDATE")
+        .execute(&mut *other)
+        .await?;
+    let db = f.db.clone();
+    let cleanup = tokio::spawn(async move {
+        sqlx::query("SELECT cleanup_expired_tokens()")
+            .execute(&db)
+            .await
+    });
+    wait_for_a_lock(&f.db).await?;
+    let free: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM user_sessions WHERE session_hash=sha256('old') FOR UPDATE SKIP LOCKED",
+    )
+    .fetch_optional(&f.db)
+    .await?;
+    assert_eq!(free, None, "the cleanup must hold the old session first");
+    other.commit().await?;
+    cleanup.await??;
+    Ok(())
+}
+
+/// PostgreSQL looks for the rows that refer to a deleted one. Without an index it reads the whole
+/// table each time, and the cleanup deletes thousands of unconfirmed accounts one by one.
+#[tokio::test]
+async fn deleting_an_account_or_consent_finds_everything_through_an_index() -> Result<()> {
+    let f = Fixture::new().await?;
+    // These stay small: operators write them by hand, or they have a row per person at most.
+    let small = [
+        "platform_operators",
+        "user_roles",
+        "network_limits",
+        "network_bans",
+        "identity_provider_audit_log",
+    ];
+    let slow: Vec<String> = sqlx::query_scalar(
+        "SELECT conrelid::regclass::text||': '||pg_get_constraintdef(c.oid) FROM pg_constraint c
+         WHERE contype='f' AND confrelid=ANY(ARRAY['users','user_sessions','oauth_grants',
+                 'oauth_refresh_families','oauth_authorization_requests','passkeys','security_keys',
+                 'totp_credentials']::regclass[])
+             AND conrelid::regclass::text<>ALL($1)
+             AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=c.conrelid
+                 AND i.indkey[0]=ANY(c.conkey) AND (i.indpred IS NULL
+                     OR pg_get_expr(i.indpred,i.indrelid) ~ '^[(][a-z_]+ IS NOT NULL[)]$'))
+         ORDER BY 1",
+    )
+    .bind(small.map(str::to_owned).to_vec())
+    .fetch_all(&f.db)
+    .await?;
+    assert_eq!(slow, Vec::<String>::new());
+    Ok(())
+}
