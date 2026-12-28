@@ -13,7 +13,7 @@
 //!
 //! Size scale: [`size::INLINE`] for text actions, [`size::CONTROL`] for buttons and
 //! form controls, [`size::NAV`] for sidebar and tab navigation, [`size::CARD`] for
-//! cards and section headings, and [`size::EMPTY`] for empty and error states.
+//! cards and section headings, [`size::ENTRY`] for the account home, and [`size::EMPTY`] for empty and error states.
 //!
 //! Lucide has no phone-with-lock glyph, so `PhoneLock` below uses the same grid,
 //! stroke and caps. The mobile hamburger also keeps its small inline SVG.
@@ -38,6 +38,8 @@ pub mod size {
     pub const NAV: usize = 20;
     /// Cards, section headings, and dialog titles.
     pub const CARD: usize = 20;
+    /// Large entries of the account home.
+    pub const ENTRY: usize = 24;
     /// Empty, loading, and error states.
     pub const EMPTY: usize = 36;
 }

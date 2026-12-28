@@ -746,7 +746,7 @@ Once the services are ready, sign up with the configured frontend and verify the
     bao token create -policy=permesi-operators -ttl=10m
     ```
 2.  **Claim Admin**:
-    - Visit `https://your-domain.com/console/admin/claim`.
+    - Sign in and select **Set up administration** on the account page, or visit `https://your-domain.com/console/admin/claim`.
     - Provide the OpenBao token.
     - While bootstrap is open, this claims the first **Platform Operator** for your signed-in account.
 3.  **Elevate**: Whenever you need to perform sensitive tasks, use the "Elevate" feature with a fresh OpenBao token to gain temporary admin privileges.

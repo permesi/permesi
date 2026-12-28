@@ -1,12 +1,14 @@
 //! Shared layout wrapper with navigation and content container. It centralizes
 //! header markup, theme control and mobile menu so routes can focus on content.
+//! Only platform operators get the side navigation. Everybody else moves between the account home
+//! and its sections, which lead back to it.
 //! Navigation remains client-side; backend routes must enforce access control.
 
 use crate::app_lib::theme;
 use crate::components::{BrandMark, Icon, IconName, icon_size, layout::Sidebar};
 use crate::features::{
     auth::{client, state::use_auth},
-    navigation::{PersonalSection, header_breadcrumbs},
+    navigation::{PersonalSection, header_breadcrumbs, leads_back_to_account},
 };
 use crate::routes::paths;
 use gloo_timers::future::TimeoutFuture;
@@ -18,24 +20,44 @@ const HEADER_DIVIDER: &str = "hidden h-3.5 w-px shrink-0 bg-gray-300 md:block da
 /// Wraps routes with a header and main content container.
 #[component]
 pub fn AppShell(children: Children) -> impl IntoView {
-    let is_full_session = use_auth().is_full_session;
+    let auth = use_auth();
+    let location = use_location();
+    let side_navigation = Memo::new(move |_| auth.is_full_session.get() && auth.is_operator.get());
+    let back_link = Memo::new(move |_| {
+        auth.is_full_session.get()
+            && !auth.is_operator.get()
+            && leads_back_to_account(&location.pathname.get())
+    });
 
     view! {
         <div class="min-h-screen flex flex-col bg-white dark:bg-gray-900">
             <AppHeader />
 
             <div class="flex flex-1 overflow-hidden">
-                <Show when=move || is_full_session.get()>
+                <Show when=move || side_navigation.get()>
                     <Sidebar />
                 </Show>
 
                 <main class="flex-1 overflow-y-auto">
                     <div class="max-w-screen-xl mx-auto px-4 py-6">
+                        <Show when=move || back_link.get()><AccountBackLink /></Show>
                         {children()}
                     </div>
                 </main>
             </div>
         </div>
+    }
+}
+
+/// Leads from a section back to the account home, for people without the side navigation.
+#[component]
+fn AccountBackLink() -> impl IntoView {
+    view! {
+        <A href=paths::ACCOUNT
+            attr:class="mb-4 inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-2 text-sm font-medium text-gray-600 hover:bg-gray-100 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-gray-300 dark:hover:bg-gray-800 dark:hover:text-white">
+            <Icon name=IconName::Back size=icon_size::INLINE />
+            "Account"
+        </A>
     }
 }
 
@@ -181,7 +203,7 @@ fn HeaderNavigation(
                         class:hidden=move || !menu_open.get()
                     >
                         <ul class="flex flex-col gap-2 md:flex-row md:items-center">
-                            <Show when=move || is_full_session.get()>
+                            <Show when=move || is_full_session.get() && auth.is_operator.get()>
                                 <li class="border-b border-gray-200 pb-2 md:hidden dark:border-gray-700">
                                     <MobileMenuLinks set_menu_open=set_menu_open />
                                 </li>
@@ -267,10 +289,9 @@ fn HeaderNavigation(
     }
 }
 
-/// Mobile-only primary navigation mirroring the sidebar.
+/// Mobile-only primary navigation mirroring the sidebar, for platform operators.
 #[component]
 fn MobileMenuLinks(set_menu_open: WriteSignal<bool>) -> impl IntoView {
-    let auth = use_auth();
     view! {
         <div class="space-y-1">
             <p class="px-2 pt-1 text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">"Personal Account"</p>
@@ -280,16 +301,15 @@ fn MobileMenuLinks(set_menu_open: WriteSignal<bool>) -> impl IntoView {
             <MobilePersonalLink section=PersonalSection::Security href=paths::ACCOUNT_SECURITY icon=IconName::Security label="Security" set_menu_open=set_menu_open />
             <MobilePersonalLink section=PersonalSection::ConnectedApps href=paths::ACCOUNT_APPS icon=IconName::ConnectedApps label="Connected apps" set_menu_open=set_menu_open />
             <MobilePersonalLink section=PersonalSection::DataPrivacy href=paths::ACCOUNT_PRIVACY icon=IconName::Shield label="Data & privacy" set_menu_open=set_menu_open />
-            <Show when=move || auth.is_operator.get()>
                 <div class="mt-2 border-t border-gray-200 pt-2 dark:border-gray-700">
                     <p class="px-2 pt-1 text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">"Platform Admin"</p>
                     <MobileSectionLink href=paths::ADMIN icon=IconName::AdminPanel label="Admin Overview" set_menu_open=set_menu_open />
                     <MobileSectionLink href=paths::APPLICATIONS icon=IconName::AppWindow label="Applications" set_menu_open=set_menu_open />
                     <MobileSectionLink href=paths::USERS icon=IconName::Users label="Users" set_menu_open=set_menu_open />
+                    <MobileSectionLink href=paths::SIGN_IN_PROVIDERS icon=IconName::SignIn label="Sign-in Providers" set_menu_open=set_menu_open />
                     <MobileSectionLink href=paths::ADMIN_ACTIVITY icon=IconName::Health label="Sign-in Activity" set_menu_open=set_menu_open />
                     <MobileSectionLink href=paths::ADMIN_NETWORK_LIMITS icon=IconName::Waiting label="Network Limits" set_menu_open=set_menu_open />
                 </div>
-            </Show>
         </div>
     }
 }

@@ -1,9 +1,8 @@
 //! Context-aware side navigation separating the Personal Account from administration.
 //!
-//! Individuals land in the Personal Account context (`Overview`, `Personal info`,
-//! `Security`, `Connected apps`, `Data & privacy`) without developer jargon crowding
-//! primary navigation. Platform Admin links, applications first, appear only when the
-//! server marks the session as an operator; its pages lead back in one click.
+//! Only platform operators see it. They move between their own account and the Platform Admin
+//! links, applications first, and lead back in one click. Everybody else has the account home
+//! as navigation. The server marks a session as an operator and enforces every permission.
 
 use crate::app_lib::theme::Theme;
 use crate::components::{Icon, IconName, icon_size};
@@ -15,7 +14,7 @@ use crate::routes::paths;
 use leptos::{prelude::*, task::spawn_local};
 use leptos_router::{components::A, hooks::use_location};
 
-/// Renders context-aware sidebar navigation for authenticated full sessions.
+/// Renders context-aware sidebar navigation for the full sessions of platform operators.
 #[component]
 pub fn Sidebar() -> impl IntoView {
     let auth = use_auth();

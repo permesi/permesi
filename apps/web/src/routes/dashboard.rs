@@ -1,18 +1,19 @@
-//! Personal Account overview—the default post-login experience for every Permesi user.
+//! Account home, the first page after signing in for every Permesi user.
 //!
-//! Designed for individuals first: summarizes identity details, account security,
-//! connected applications, public profile visibility, and privacy boundaries in one
-//! scannable settings list using plain language. Platform operators
-//! get a second list for administration below it.
+//! Most people come here rarely, to change one thing. The page is therefore their only
+//! navigation: large entries that say what can be done behind each of them. The texts are fixed,
+//! and only something that needs action stands out. Platform operators have the side navigation
+//! as well, and a second list for administration where a phone hides it. On a server without an operator, a notice leads
+//! to the page where the first one is set up; the server alone decides who may become one there.
 
 use crate::{
-    app_lib::{AppError, Page},
+    app_lib::AppError,
     components::{Icon, IconName, StatusBadge, StatusTone, icon_size},
     features::{
-        auth::state::use_auth,
+        auth::{client as auth_client, state::use_auth},
         me::{
             client,
-            types::{MeProfile, MePublicProfileResponse, SavedGrantPage, SessionSummary},
+            types::{MeProfile, MePublicProfileResponse, UserImagesState},
         },
     },
     routes::paths,
@@ -20,18 +21,34 @@ use crate::{
 use leptos::prelude::*;
 use leptos_router::components::A;
 
-const ROW_LINK: &str = "group flex min-h-[56px] w-full min-w-0 cursor-pointer items-center gap-3.5 rounded-[inherit] px-4 py-3.5 transition-colors hover:bg-gray-50 focus-visible:relative focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none sm:px-5 dark:hover:bg-gray-700/50 dark:focus-visible:ring-blue-400";
+const ENTRY: &str = "group flex min-h-[72px] w-full min-w-0 cursor-pointer items-start gap-4 rounded-xl px-3 py-4 transition-colors hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-blue-600 dark:hover:bg-gray-800 dark:focus-visible:outline-blue-400";
 
-const LIST: &str = "divide-y divide-gray-200 rounded-xl border border-gray-200 bg-white dark:divide-gray-700 dark:border-gray-700 dark:bg-gray-800";
-
-/// Optional status pill paired with an account overview row.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct SectionBadge {
-    tone: StatusTone,
-    label: &'static str,
+/// Icon colour of an entry. Each one has a name of its own, so that people can find an entry and
+/// tell each other about it by its colour.
+#[derive(Clone, Copy)]
+enum EntryColour {
+    Green,
+    Blue,
+    Purple,
+    Orange,
+    Pink,
+    Grey,
 }
 
-/// Renders the personal account home screen at `/account` (and legacy `/console/dashboard`).
+impl EntryColour {
+    const fn classes(self) -> &'static str {
+        match self {
+            Self::Green => "bg-green-200 text-green-900 dark:bg-green-900 dark:text-green-100",
+            Self::Blue => "bg-blue-200 text-blue-900 dark:bg-blue-900 dark:text-blue-100",
+            Self::Purple => "bg-purple-200 text-purple-900 dark:bg-purple-900 dark:text-purple-100",
+            Self::Orange => "bg-orange-200 text-orange-900 dark:bg-orange-900 dark:text-orange-100",
+            Self::Pink => "bg-pink-200 text-pink-900 dark:bg-pink-900 dark:text-pink-100",
+            Self::Grey => "bg-gray-200 text-gray-800 dark:bg-gray-700 dark:text-gray-100",
+        }
+    }
+}
+
+/// Renders the account home at `/account` (and legacy `/console/dashboard`).
 #[component]
 pub fn DashboardPage() -> impl IntoView {
     let auth = use_auth();
@@ -41,90 +58,27 @@ pub fn DashboardPage() -> impl IntoView {
             auth.reconcile_if_unauthorized(&result);
             result
         });
-    let grants: LocalResource<Result<SavedGrantPage, AppError>> =
-        LocalResource::new(move || async move {
-            let result = client::list_oauth_grants(None).await;
-            auth.reconcile_if_unauthorized(&result);
-            result
-        });
-    let sessions: LocalResource<Result<Page<SessionSummary>, AppError>> =
-        LocalResource::new(move || async move {
-            let result = client::list_sessions(None).await;
-            auth.reconcile_if_unauthorized(&result);
-            result
-        });
-    let public_profile: LocalResource<Result<MePublicProfileResponse, AppError>> =
-        LocalResource::new(move || async move {
-            let result = client::fetch_public_profile_settings().await;
-            auth.reconcile_if_unauthorized(&result);
-            result
-        });
-
-    let greeting = move || {
-        profile
-            .get()
-            .and_then(Result::ok)
-            .and_then(|me| me.display_name)
-            .filter(|name| !name.trim().is_empty())
-            .map_or_else(
-                || "Welcome to your Permesi Account".to_owned(),
-                |name| format!("Welcome, {name}"),
-            )
-    };
-    let account_email = move || {
-        profile
-            .get()
-            .and_then(Result::ok)
-            .map(|me| me.email)
-            .or_else(|| auth.session.get().map(|session| session.email))
-            .unwrap_or_default()
-    };
+    let two_factor_missing =
+        Signal::derive(move || matches!(profile.get(), Some(Ok(me)) if !me.mfa_enabled));
 
     view! {
-        <div class="mx-auto w-full max-w-3xl space-y-6">
-            <header class="min-w-0 space-y-1">
-                <h1 class="break-words text-2xl font-semibold text-gray-900 dark:text-white">
-                    {greeting}
-                </h1>
-                <p class="break-all text-sm text-gray-600 dark:text-gray-300">
-                    {account_email}
-                </p>
-            </header>
+        <div class="mx-auto w-full max-w-lg space-y-8 pt-2 sm:pt-8">
+            <AccountHeader profile />
+            <Show when=move || !auth.is_operator.get()><FirstOperatorNotice /></Show>
 
             <section aria-label="Account sections">
-                <ul class=LIST>
-                    <AccountSectionRow
-                        href=paths::ACCOUNT_PROFILE
-                        icon=IconName::Identity
-                        title="Personal info"
-                        status=personal_info_status(profile)
-                    />
-                    <AccountSectionRow
-                        href=paths::ACCOUNT_SECURITY
-                        icon=IconName::Security
-                        title="Security"
-                        status=security_status(sessions)
-                        badge=security_badge(profile)
-                    />
-                    <AccountSectionRow
-                        href=paths::ACCOUNT_APPS
-                        icon=IconName::ConnectedApps
-                        title="Connected apps"
-                        status=connected_apps_status(grants)
-                    />
-                    <AccountSectionRow
-                        href=paths::ACCOUNT_PUBLIC
-                        icon=IconName::Globe
-                        title="Public profile"
-                        status=public_profile_status(public_profile)
-                        badge=public_profile_badge(public_profile)
-                    />
-                    <AccountSectionRow
-                        href=paths::ACCOUNT_PRIVACY
-                        icon=IconName::Shield
-                        title="Data & privacy"
-                        status=privacy_status(grants, public_profile)
-                    />
+                <ul class="space-y-1">
+                    <Entry href=paths::ACCOUNT_PROFILE icon=IconName::Identity colour=EntryColour::Green
+                        title="Personal info" description="Your name and language" />
+                    <Entry href=paths::ACCOUNT_SECURITY icon=IconName::Security colour=EntryColour::Blue
+                        title="Security" description="Password, passkeys and devices"
+                        action=("Add a second step to protect your account", two_factor_missing) />
+                    <Entry href=paths::ACCOUNT_APPS icon=IconName::ConnectedApps colour=EntryColour::Purple
+                        title="Connected apps" description="Apps you sign in to with Permesi" />
+                    <Entry href=paths::ACCOUNT_PUBLIC icon=IconName::Globe colour=EntryColour::Orange
+                        title="Public profile" description="What others can see about you" />
+                    <Entry href=paths::ACCOUNT_PRIVACY icon=IconName::Shield colour=EntryColour::Pink
+                        title="Data & privacy" description="What is stored and who can see it" />
                 </ul>
             </section>
 
@@ -133,232 +87,161 @@ pub fn DashboardPage() -> impl IntoView {
     }
 }
 
-/// Renders one full-row navigation link inside the account overview list.
+/// Photo or initial, name and e-mail address of the account. The photo leads to where it is changed.
 #[component]
-fn AccountSectionRow(
+fn AccountHeader(profile: LocalResource<Result<MeProfile, AppError>>) -> impl IntoView {
+    let auth = use_auth();
+    let public_profile: LocalResource<Result<MePublicProfileResponse, AppError>> =
+        LocalResource::new(move || async move {
+            let result = client::fetch_public_profile_settings().await;
+            auth.reconcile_if_unauthorized(&result);
+            result
+        });
+    let name = move || {
+        profile
+            .get()
+            .and_then(Result::ok)
+            .and_then(|me| me.display_name)
+            .filter(|name| !name.trim().is_empty())
+    };
+    let email = move || {
+        auth.session
+            .get()
+            .map_or_else(String::new, |session| session.email)
+    };
+    let photo = move || {
+        public_profile
+            .get()
+            .and_then(Result::ok)
+            .filter(|saved| saved.has_avatar && saved.user_images == UserImagesState::On)
+            .map(|saved| client::owner_avatar_preview_url(saved.avatar_version.as_deref()))
+    };
+    let initial = move || initial(&name().unwrap_or_else(email));
+
+    view! {
+        <header class="flex min-w-0 flex-col items-center gap-1 text-center">
+            <A href=paths::ACCOUNT_PUBLIC attr:aria-label="Change your photo"
+                attr:class="group relative mb-3 inline-flex size-22 cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-600 dark:focus-visible:outline-blue-400">
+                {move || photo().map_or_else(
+                    || view! {
+                        <span class="flex size-full items-center justify-center rounded-full bg-gray-200 text-4xl font-semibold text-gray-800 dark:bg-gray-700 dark:text-gray-100" aria-hidden="true">
+                            {initial}
+                        </span>
+                    }.into_any(),
+                    |url| view! { <img src=url alt="" class="size-full rounded-full object-cover" /> }.into_any(),
+                )}
+                <span class="absolute -bottom-0.5 -right-0.5 flex size-8 items-center justify-center rounded-full border border-gray-300 bg-white text-gray-700 shadow-sm transition-colors group-hover:bg-gray-100 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 dark:group-hover:bg-gray-700">
+                    <Icon name=IconName::Edit size=icon_size::INLINE />
+                </span>
+            </A>
+            <h1 class="max-w-full break-words text-3xl font-semibold text-gray-900 dark:text-white">
+                {move || name().unwrap_or_else(|| "Welcome to your Permesi Account".to_owned())}
+            </h1>
+            <p class="max-w-full break-all text-gray-600 dark:text-gray-300">{email}</p>
+        </header>
+    }
+}
+
+/// First letter or digit for the place of a missing photo.
+fn initial(name: &str) -> String {
+    name.chars()
+        .find(|character| character.is_alphanumeric())
+        .map_or_else(String::new, |character| character.to_uppercase().collect())
+}
+
+/// Leads to the setup of the first operator while the server has none. Shows nothing when the
+/// server has one or doesn't answer.
+#[component]
+fn FirstOperatorNotice() -> impl IntoView {
+    let status = LocalResource::new(|| async { auth_client::admin_status().await });
+    move || {
+        matches!(status.get(), Some(Ok(status)) if status.bootstrap_open).then(|| {
+            view! {
+                <section id="first-operator" aria-labelledby="first-operator-heading"
+                    class="space-y-3 rounded-xl border border-gray-200 bg-gray-50 p-5 dark:border-gray-700 dark:bg-gray-800">
+                    <div class="space-y-1">
+                        <h2 id="first-operator-heading" class="font-semibold text-gray-900 dark:text-white">
+                            "This server has no administrator yet"
+                        </h2>
+                        <p class="text-sm text-gray-600 dark:text-gray-300">
+                            "You need the key from the server's installation."
+                        </p>
+                    </div>
+                    <A href=paths::ADMIN_CLAIM
+                        attr:class="inline-flex min-h-11 cursor-pointer items-center rounded-lg bg-blue-700 px-4 text-sm font-medium text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600">
+                        "Set up administration"
+                    </A>
+                </section>
+            }
+        })
+    }
+}
+
+/// One large link to a section. `action` is shown while its signal is true.
+#[component]
+fn Entry(
     href: &'static str,
     icon: IconName,
+    colour: EntryColour,
     title: &'static str,
-    status: Signal<String>,
-    #[prop(optional)] badge: Option<Signal<Option<SectionBadge>>>,
+    description: &'static str,
+    #[prop(optional, into)] action: Option<(&'static str, Signal<bool>)>,
 ) -> impl IntoView {
     view! {
-        <li class="min-w-0 first:rounded-t-xl last:rounded-b-xl">
-            <A href=href attr:class=ROW_LINK>
-                <span class="flex size-10 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-700 transition-colors group-hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300 dark:group-hover:bg-blue-900/50">
-                    <Icon name=icon size=icon_size::CARD />
+        <li class="min-w-0">
+            <A href=href attr:class=ENTRY>
+                <span class=format!("flex size-12 shrink-0 items-center justify-center rounded-full {}", colour.classes())>
+                    <Icon name=icon size=icon_size::ENTRY />
                 </span>
-                <span class="flex min-w-0 flex-1 flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                    <span class="w-full min-w-0 sm:flex-1">
-                        <span class="block break-words text-base font-medium text-gray-900 dark:text-white">
-                            {title}
-                        </span>
-                        <span class="mt-0.5 block break-words text-sm text-gray-600 dark:text-gray-300">
-                            {move || status.get()}
-                        </span>
-                    </span>
-                    {badge.map(|signal| {
-                        move || {
-                            signal.get().map(|item| {
-                                view! {
-                                    <span class="max-w-full shrink-0">
-                                        <StatusBadge tone=item.tone label=item.label />
-                                    </span>
-                                }
-                            })
-                        }
-                    })}
+                <span class="min-w-0 flex-1">
+                    <span class="block break-words text-lg font-semibold text-gray-900 dark:text-white">{title}</span>
+                    <span class="block break-words text-gray-600 dark:text-gray-300">{description}</span>
+                    {action.map(|(label, needed)| move || needed.get().then(|| view! {
+                        <span class="mt-2 block"><StatusBadge tone=StatusTone::Warning label=label /></span>
+                    }))}
                 </span>
-                <Icon
-                    name=IconName::ChevronRight
-                    size=icon_size::CONTROL
-                    class="text-gray-400 transition-colors group-hover:text-gray-600 dark:text-gray-500 dark:group-hover:text-gray-300"
-                />
             </A>
         </li>
     }
 }
 
-/// Summarizes display name and language preference with loading and error fallbacks.
-fn personal_info_status(profile: LocalResource<Result<MeProfile, AppError>>) -> Signal<String> {
-    Signal::derive(move || match profile.get() {
-        Some(Ok(me)) => {
-            let name = me
-                .display_name
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| "No display name added yet".to_owned());
-            let locale = me
-                .locale
-                .filter(|value| !value.trim().is_empty())
-                .map_or_else(String::new, |value| format!(" · {value}"));
-            format!("{name}{locale}")
-        }
-        Some(Err(_)) => "View and update your name, email, and language preference.".to_owned(),
-        None => "Loading your personal information…".to_owned(),
-    })
-}
-
-/// Summarizes active session count and sign-in method controls.
-fn security_status(
-    sessions: LocalResource<Result<Page<SessionSummary>, AppError>>,
-) -> Signal<String> {
-    Signal::derive(move || match sessions.get() {
-        Some(Ok(list)) if list.items.len() == 1 => {
-            "1 active session · Password, passkeys, and sign-in methods".to_owned()
-        }
-        Some(Ok(list)) if !list.items.is_empty() => {
-            let count = list.count_label();
-            format!("{count} active sessions · Password, passkeys, and sign-in methods")
-        }
-        Some(Ok(_) | Err(_)) => {
-            "Password, passkeys, two-factor authentication, and sessions".to_owned()
-        }
-        None => "Checking active sessions…".to_owned(),
-    })
-}
-
-/// Reports whether multi-factor authentication is enabled once the profile loads.
-fn security_badge(
-    profile: LocalResource<Result<MeProfile, AppError>>,
-) -> Signal<Option<SectionBadge>> {
-    Signal::derive(move || match profile.get() {
-        Some(Ok(me)) if me.mfa_enabled => Some(SectionBadge {
-            tone: StatusTone::Positive,
-            label: "Two-factor enabled",
-        }),
-        Some(Ok(_)) => Some(SectionBadge {
-            tone: StatusTone::Warning,
-            label: "Add two-factor protection",
-        }),
-        Some(Err(_)) | None => None,
-    })
-}
-
-/// Summarizes approved third-party applications without OAuth protocol jargon.
-fn connected_apps_status(
-    grants: LocalResource<Result<SavedGrantPage, AppError>>,
-) -> Signal<String> {
-    Signal::derive(move || match grants.get() {
-        Some(Ok(page)) if page.grants.is_empty() => {
-            "No apps connected yet. Approved Sign in with Permesi apps appear here.".to_owned()
-        }
-        Some(Ok(page)) => {
-            let count = page.grants.len();
-            let suffix = if page.next_cursor.is_some() { "+" } else { "" };
-            let noun = if count == 1 && page.next_cursor.is_none() {
-                "active connection"
-            } else {
-                "active connections"
-            };
-            let names = page
-                .grants
-                .iter()
-                .take(2)
-                .map(|grant| grant.client_name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("{count}{suffix} {noun} ({names}).")
-        }
-        Some(Err(_)) => {
-            "Review which apps can access your account or remove access anytime.".to_owned()
-        }
-        None => "Checking connected apps…".to_owned(),
-    })
-}
-
-/// Summarizes public profile card and universal avatar visibility.
-fn public_profile_status(
-    public_profile: LocalResource<Result<MePublicProfileResponse, AppError>>,
-) -> Signal<String> {
-    Signal::derive(move || match public_profile.get() {
-        Some(Ok(p)) if p.profile_public => {
-            let handle = p.username.or(p.public_id).unwrap_or_default();
-            format!("Your public identity card is live at /{handle}.")
-        }
-        Some(Ok(p)) if p.avatar_public => {
-            "Universal avatar is published; profile page stays private.".to_owned()
-        }
-        Some(Ok(_)) => {
-            "Optional public profile card and universal avatar, off by default.".to_owned()
-        }
-        Some(Err(_)) => {
-            "Claim a username, upload a universal avatar, and choose what you publish.".to_owned()
-        }
-        None => "Checking public profile settings…".to_owned(),
-    })
-}
-
-/// Reports the publication state pill for the account's public profile.
-fn public_profile_badge(
-    public_profile: LocalResource<Result<MePublicProfileResponse, AppError>>,
-) -> Signal<Option<SectionBadge>> {
-    Signal::derive(move || match public_profile.get() {
-        Some(Ok(p)) if p.profile_public => Some(SectionBadge {
-            tone: StatusTone::Positive,
-            label: "Published",
-        }),
-        Some(Ok(p)) if p.avatar_public => Some(SectionBadge {
-            tone: StatusTone::Neutral,
-            label: "Avatar published",
-        }),
-        Some(Ok(_)) => Some(SectionBadge {
-            tone: StatusTone::Neutral,
-            label: "Private",
-        }),
-        Some(Err(_)) | None => None,
-    })
-}
-
-/// Summarizes app-sharing posture alongside public profile visibility.
-fn privacy_status(
-    grants: LocalResource<Result<SavedGrantPage, AppError>>,
-    public_profile: LocalResource<Result<MePublicProfileResponse, AppError>>,
-) -> Signal<String> {
-    Signal::derive(move || {
-        let public_note = match public_profile.get() {
-            Some(Ok(p)) if p.profile_public => "Public profile is on.",
-            Some(Ok(p)) if p.avatar_public => "Public profile is off (avatar published).",
-            Some(Ok(_)) => "Public profile is off.",
-            Some(Err(_)) => "Public profile status could not be loaded.",
-            None => "Checking public profile status…",
-        };
-        match grants.get() {
-            Some(Ok(page)) if page.grants.is_empty() => {
-                format!("No saved app connections right now. {public_note}")
-            }
-            Some(Ok(_)) => {
-                format!("Only information you approved is shared with apps. {public_note}")
-            }
-            Some(Err(_)) => {
-                "See what stays private, what you share, and how Permesi protects you.".to_owned()
-            }
-            None => format!("Checking privacy and app-sharing status. {public_note}"),
-        }
-    })
-}
-
-/// The same kind of list for platform operators, below their own account.
+/// The same kind of list for platform operators on a phone. Wider screens show the side navigation,
+/// which has the same links.
 #[component]
 fn AdministrationList() -> impl IntoView {
     view! {
-        <section aria-labelledby="administration-heading" class="space-y-3">
-            <h2 id="administration-heading" class="px-1 text-sm font-semibold text-gray-600 dark:text-gray-300">
+        <section aria-labelledby="administration-heading" class="space-y-2 md:hidden">
+            <h2 id="administration-heading" class="px-3 text-sm font-semibold text-gray-600 dark:text-gray-300">
                 "Administration"
             </h2>
-            <ul class=LIST>
-                <AccountSectionRow
-                    href=paths::APPLICATIONS
-                    icon=IconName::AppWindow
-                    title="Applications"
-                    status=Signal::stored("Websites and apps people sign in to".to_owned())
-                />
-                <AccountSectionRow
-                    href=paths::ADMIN
-                    icon=IconName::AdminPanel
-                    title="Platform admin"
-                    status=Signal::stored("System status, users, and sign-in activity".to_owned())
-                />
+            <ul class="space-y-1">
+                <Entry href=paths::ADMIN icon=IconName::AdminPanel colour=EntryColour::Grey
+                    title="Admin Overview" description="Whether this server is healthy, and its switches" />
+                <Entry href=paths::APPLICATIONS icon=IconName::AppWindow colour=EntryColour::Grey
+                    title="Applications" description="Websites and apps people sign in to" />
+                <Entry href=paths::USERS icon=IconName::Users colour=EntryColour::Grey
+                    title="Users" description="Everybody with an account here" />
+                <Entry href=paths::SIGN_IN_PROVIDERS icon=IconName::SignIn colour=EntryColour::Grey
+                    title="Sign-in Providers" description="Let people sign in with Google" />
+                <Entry href=paths::ADMIN_ACTIVITY icon=IconName::Health colour=EntryColour::Grey
+                    title="Sign-in Activity" description="Recent sign-ins and refused attempts" />
+                <Entry href=paths::ADMIN_NETWORK_LIMITS icon=IconName::Waiting colour=EntryColour::Grey
+                    title="Network Limits" description="Blocked and banned networks" />
             </ul>
         </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::initial;
+
+    #[test]
+    fn initial_takes_the_first_letter_or_digit() {
+        assert_eq!(initial("alice@example.test"), "A");
+        assert_eq!(initial("  (Émile)"), "É");
+        assert_eq!(initial("ßeta"), "SS");
+        assert_eq!(initial("7up"), "7");
+        assert_eq!(initial(" -"), "");
     }
 }

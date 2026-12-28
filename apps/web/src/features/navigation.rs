@@ -62,6 +62,17 @@ impl PersonalSection {
     }
 }
 
+/// Reports whether a page shows people without the side navigation a link back to their account:
+/// every account section except the overview itself, and the administration pages, which they reach
+/// to set up the first operator.
+#[must_use]
+pub fn leads_back_to_account(path: &str) -> bool {
+    match PersonalSection::from_path(path) {
+        Some(section) => section != PersonalSection::Overview,
+        None => NavigationContext::from_path(path) == NavigationContext::Administration,
+    }
+}
+
 /// Reports whether a root path segment is shaped like a username, ignoring case.
 ///
 /// Mirrors the backend's lookup rules to tell a possible profile from an unknown page.
@@ -238,6 +249,28 @@ fn title_case_segment(segment: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leads_back_to_account_from_inner_pages_only() {
+        for path in [
+            "/account/profile",
+            "/account/security/",
+            "/console/me",
+            "/console/admin/claim",
+        ] {
+            assert!(super::leads_back_to_account(path), "{path}");
+        }
+        for path in [
+            "/account",
+            "/account/",
+            "/console/dashboard",
+            "/",
+            "/alice",
+            "/health",
+        ] {
+            assert!(!super::leads_back_to_account(path), "{path}");
+        }
+    }
 
     #[test]
     fn profile_handles_are_told_apart_from_other_paths() {

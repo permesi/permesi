@@ -111,7 +111,7 @@ The startup check recognizes both ways Podman reports the default Mailpit entryp
 
 1. Open `/signup` on the web console and select **Create account** with a synthetic address such as `operator@example.test`. The default Mailpit setup accepts signup addresses only at the exact domains `example.test` and `permesi.test`. Other domains return `403 Registration not available`.
 2. Open Mailpit and find the verification message for that address. You can also open the message with `just signup-verify-url operator@example.test`. Follow the link in the same browser profile that started signup and select **Verify email**.
-3. Sign in to the web console with the verified account and open `/console/admin/claim` on the same HTTPS origin and port.
+3. Sign in to the web console with the verified account and select **Set up administration** on the account page. It appears while the server has no operator and opens `/console/admin/claim`.
 4. Copy the value of `PERMESI_OPERATOR_TOKEN` from your local `.envrc` into **OpenBao token** and select **Bootstrap operator**. If the token has expired, mint a fresh one with `just operator-token` in a private terminal. When the claim succeeds, select **Go Admin**.
 
 Bootstrap is available until the first platform operator is assigned. On later visits, use **Elevate** with a valid operator token to start a temporary admin session. See [Initial Platform Bootstrap](SETUP.md#7-initial-platform-bootstrap) for deployed environments.

@@ -78,7 +78,7 @@ const buildPublicDto=(originBase)=>({
  updated_at:publicProfile.updated_at,
 });
 const fallbackAvatarSvg='<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="64" fill="#0f172a"/><text x="64" y="76" text-anchor="middle" fill="#ffffff" font-size="48" font-family="sans-serif">N</text></svg>';
-let sessionIsOperator=false;let infraStatus=200;const infraAuthorization=[];
+let sessionIsOperator=false,bootstrapOpen=false;let infraStatus=200;const infraAuthorization=[];
 let lastLogin=time, loginTrackingComplete=true;
 let savedGrants=[{id:grantId,client_id:clientId,client_name:'Jobs reader',application_name:'Jobs application',scopes:['openid','profile','jobs:read','runs:read'],created_at:time}];
 let profileDisplayName=null, profileLocale=null;
@@ -139,7 +139,7 @@ const server=http.createServer(async(req,res)=>{
    const before=activeSessions.length;activeSessions=activeSessions.filter(s=>s.id!==sid);
    return activeSessions.length<before?send(204):send(404,'');
   }
-  if(p==='/v1/auth/admin/status')return send(200,{bootstrap_open:false,operator:sessionIsOperator,cooldown_seconds:0});
+  if(p==='/v1/auth/admin/status')return send(200,{bootstrap_open:bootstrapOpen,operator:sessionIsOperator,cooldown_seconds:0});
   if(p==='/v1/auth/admin/infra'&&req.method==='GET'){infraAuthorization.push(req.headers.authorization??null);return infraStatus===200?send(200,{database:{status:'ok',pool_size:5,active_connections:1,idle_connections:4,permesi_size_bytes:1024},openbao:{status:'ok',version:'fixture',sealed:false},platform:{operator_count:1,recent_attempts_count:null}}):send(infraStatus,'');}
   if(p==='/v1/auth/admin/human-check'){
    if(humanCheckStatus!==200)return send(humanCheckStatus);
@@ -436,6 +436,8 @@ try {
    element.click();
    return true;
  })()`, `enabled control ${text}`);
+ // People without the side navigation open a section from the account home.
+ const openSection=async href=>{if(await evaluate("location.pathname!=='/account'")){await click('Account');await wait("location.pathname==='/account'");}const entry=`document.querySelector('section[aria-label="Account sections"] a[href="${href}"]')`;await wait(entry);await evaluate(`${entry}.click()`);await wait(`location.pathname===${JSON.stringify(href)}`);};
  const fill=async(id,value)=>{await wait(`document.getElementById(${JSON.stringify(id)}) && !document.getElementById(${JSON.stringify(id)}).disabled`);return evaluate(`(()=>{const e=document.getElementById(${JSON.stringify(id)});if(!e)throw Error('Missing input');const proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);};
  const goto=async(p)=>{await call('Page.navigate',{url:origin+p});};
  await call('Runtime.enable');await call('Page.enable');await call('Page.bringToFront');
@@ -488,20 +490,30 @@ try {
  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  // Personal Account experience: overview, editable personal info (including clearing & validation), privacy boundaries, mobile nav, and active session sign-out.
  await goto('/account');await wait("document.body.innerText.includes('Welcome to your Permesi Account')");
- assert(!await evaluate("document.body.innerText.includes('Administration')"),'Only operators get the administration list');
- assert(await evaluate("document.querySelector('aside a[href=\"/account\"][aria-current=\"page\"]')!==null"),'Account overview must be active in Personal Account sidebar');
+ assert(await evaluate("document.querySelector('#administration-heading')===null"),'Only operators get the administration list');
+ assert(await evaluate("document.querySelector('aside')===null"),'People who are not operators get no side navigation');
+ assert.deepEqual(await evaluate("[...document.querySelectorAll('section[aria-label=\"Account sections\"] a')].map(e=>e.getAttribute('href'))"),['/account/profile','/account/security','/account/apps','/account/public','/account/privacy']);
+ // Each entry has an icon colour of its own.
+ assert.equal(await evaluate("new Set([...document.querySelectorAll('section[aria-label=\"Account sections\"] a > span:first-child')].map(e=>getComputedStyle(e).backgroundColor)).size"),5);
+ assert(await evaluate("document.querySelector('#first-operator')===null"),'A server with an operator does not ask for one');
+ // A new server leads whoever signs in to the setup of its first operator, and only there.
+ {const before=publicProfile;publicProfile={...before,has_avatar:true,avatar_version:'7'};
+ await goto('/account');await wait("document.querySelector('a[aria-label=\"Change your photo\"] img')?.naturalWidth>0");publicProfile=before;}
+ bootstrapOpen=true;await goto('/account');await wait("document.querySelector('#first-operator')?.innerText.includes('no administrator yet')");
+ await screenshots('account-first-operator');
+ await click('Set up administration');await wait("location.pathname==='/console/admin/claim'");
+ await click('Account');await wait("location.pathname==='/account'");bootstrapOpen=false;
  // Long unbroken display names must wrap cleanly on 390px mobile viewports and mobile menu must mark exactly one current page.
  profileDisplayName='VeryLongUnbrokenPersonalAccountDisplayNameForMobileWrapCheck'.repeat(2);
  await goto('/account');await wait("document.body.innerText.includes('VeryLongUnbrokenPersonalAccountDisplayNameForMobileWrapCheck')");
  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});await delay(100);
  assert(await evaluate('document.documentElement.scrollWidth <= 390'),'Account overview with long display name must fit 390px mobile viewport');
- await click('Open main menu');
- await wait("document.querySelectorAll('#navbar-default a[aria-current=\"page\"]').length === 1");
- assert.equal(await evaluate("document.querySelector('#navbar-default a[aria-current=\"page\"]').getAttribute('href')"),'/account','Mobile menu must mark only the active Personal Account page');
+ await click('Open main menu');await wait("document.querySelector('#navbar-default').innerText.includes('Sign Out')");
+ assert(await evaluate("document.querySelector('#navbar-default a[href=\"/account/security\"]')===null"),'The account home is the only navigation on a phone too');
  await click('Close main menu');
  profileDisplayName=null;
  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
- await click('Data & privacy');await wait("document.body.innerText.includes('Private to you') && document.body.innerText.includes('Shared with apps') && document.body.innerText.includes('Public profile') && document.body.innerText.includes('Your public profile and universal avatar are currently off.')");
+ await openSection('/account/privacy');await wait("document.body.innerText.includes('Private to you') && document.body.innerText.includes('Shared with apps') && document.body.innerText.includes('Public profile') && document.body.innerText.includes('Your public profile and universal avatar are currently off.')");
  assert.deepEqual(await evaluate("[...document.querySelectorAll('article h3')].map(e=>e.textContent.trim())"),['Private to you','Shared with apps','Public profile'],'Privacy tier cards must use semantic h3 headings');
  // Canonical open-door brand mark SVG must be present in the shared header and public logo asset.
  assert(await evaluate("Boolean(document.querySelector('header svg path[d*=\"M13 4.562v16.157\"]'))"),'Header must render the canonical open-door Permesi brand mark');
@@ -509,7 +521,7 @@ try {
  // Public profile & universal avatar management experience:
  // 1) Transient 500 surfaces a user-friendly error with Try again (never raw "Request failed (500)").
  failNextPublicProfileGet=true;
- await click('Public profile');await wait("document.body.innerText.includes(\"We couldn't load your public profile settings right now\")");
+ await goto('/account/public');await wait("document.body.innerText.includes(\"We couldn't load your public profile settings right now\")");
  assert(!await evaluate("document.body.innerText.includes('Request failed (500)') || document.body.innerText.includes('Internal server error')"),'Personal account UI must not expose raw HTTP 500 error copy');
  // 2) Retrying loads the welcoming empty state for an existing account without an initialized public profile.
  await click('Try again');await wait("document.body.innerText.includes('Set up your optional public profile') && document.body.innerText.includes('Create public profile')");
@@ -609,18 +621,14 @@ try {
  await goto('/console');await wait("location.pathname==='/account'");
  // Reset fixture public profile back to uninitialized private state before continuing remaining account tests.
  publicProfile={...publicProfile,state:'uninitialized',public_id:null,username:null,profile_public:false,avatar_public:false,headline:null,bio:null,website_url:null,links:[],profile_version:0};
- // Direct load of /account/profile must mark exactly one current page in desktop sidebar and mobile menu.
- await goto('/account/profile');await wait("document.body.innerText.includes('Basic info')");
- assert.equal(await evaluate("document.querySelectorAll('aside a[aria-current=\"page\"]').length"),1,'Direct load of /account/profile must mark only one desktop sidebar link current');
- assert.equal(await evaluate("document.querySelector('aside a[aria-current=\"page\"]').getAttribute('href')"),'/account/profile');
- await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});await delay(100);
- await click('Open main menu');
- await wait("document.querySelectorAll('#navbar-default a[aria-current=\"page\"]').length === 1");
- assert.equal(await evaluate("document.querySelector('#navbar-default a[aria-current=\"page\"]').getAttribute('href')"),'/account/profile','Direct load of /account/profile must mark only one mobile menu link current');
- await click('Close main menu');
  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
+ await openSection('/account/profile');await wait("document.body.innerText.includes('Basic info')");
  await click('Edit');
  await wait("document.activeElement?.id === 'profile-display-name'");
+ // The link back to the account home asks before it discards a draft, like the side navigation.
+ await fill('profile-display-name','Draft');await evaluate("window.leaveQuestions=0;window.confirm=()=>{window.leaveQuestions+=1;return false;}");
+ await click('Account');await wait('window.leaveQuestions===1');
+ assert.deepEqual(await evaluate("[location.pathname,document.querySelector('#profile-display-name').value]"),['/account/profile','Draft']);
  assert(await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='Refresh').disabled"),'Refresh must be disabled while editing personal info');
  await click('Cancel');
  await wait("document.activeElement?.textContent.trim() === 'Edit'");
@@ -636,7 +644,7 @@ try {
  // Clearing an existing value via PATCH /v1/me restores Not set cleanly.
  await click('Edit');await fill('profile-display-name','');await fill('profile-locale','');
  await click('Save changes');await wait("document.body.innerText.includes('Personal information saved.') && [...document.querySelectorAll('dd span.rounded')].filter(e=>e.textContent==='Not set').length===2");
- await click('Security');await wait("document.body.innerText.includes('Active sessions') && document.body.innerText.includes('Current session') && document.body.innerText.includes('Session 3')");
+ await openSection('/account/security');await wait("document.body.innerText.includes('Active sessions') && document.body.innerText.includes('Current session') && document.body.innerText.includes('Session 3')");
  await wait("document.body.innerText.includes('Recent activity') && document.body.innerText.includes('Refused password') && document.body.innerText.includes('3 in this hour') && document.body.innerText.includes('203.0.113.9')");
  assert(await evaluate("document.querySelector('button[aria-label=\"Sign out session (current)\"]')!==null"),'Current session button must satisfy WCAG Label-in-Name with distinct accessible name');
  await click('Sign out session (current)');
@@ -669,7 +677,26 @@ try {
  sessionIsOperator=true;await checkProviderSettings({goto,wait,click,fill,evaluate,call,requests});sessionIsOperator=false;
  // Applications: an empty list, a creation that needs every answer, and the values shown once.
  sessionIsOperator=true;
- await goto('/account');await wait("document.body.innerText.includes('Administration')");
+ await goto('/account');await wait("document.querySelector('aside a[href=\"/console/applications\"]')");
+ assert(await evaluate("document.querySelector('aside a[href=\"/account\"][aria-current=\"page\"]')!==null"),'Operators keep the side navigation');
+ assert(await evaluate("document.querySelector('#first-operator')===null"));
+ // The administration list stands in for the side navigation where a phone hides it, with the same links.
+ const administrationShown=()=>evaluate("document.querySelector('#administration-heading').getClientRects().length>0");
+ assert(!await administrationShown(),'The side navigation already shows the administration links');
+ assert.deepEqual(await evaluate("[...document.querySelectorAll('section[aria-labelledby=administration-heading] a')].map(e=>e.getAttribute('href'))"),await evaluate("[...document.querySelectorAll('aside a[href^=\"/console/\"]')].map(e=>e.getAttribute('href'))"));
+ await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});await delay(100);
+ assert(await administrationShown());
+ // Direct load of /account/profile must mark exactly one current page in desktop sidebar and mobile menu.
+ await goto('/account/profile');await wait("document.body.innerText.includes('Basic info')");
+ assert.equal(await evaluate("document.querySelectorAll('aside a[aria-current=\"page\"]').length"),1,'Direct load of /account/profile must mark only one desktop sidebar link current');
+ assert.equal(await evaluate("document.querySelector('aside a[aria-current=\"page\"]').getAttribute('href')"),'/account/profile');
+ await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});await delay(100);
+ await click('Open main menu');
+ await wait("document.querySelectorAll('#navbar-default a[aria-current=\"page\"]').length === 1");
+ assert.equal(await evaluate("document.querySelector('#navbar-default a[aria-current=\"page\"]').getAttribute('href')"),'/account/profile','Direct load of /account/profile must mark only one mobile menu link current');
+ await click('Close main menu');
+ await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
+ await goto('/account');await wait("document.querySelector('aside a[href=\"/console/applications\"]')");
  assert.equal(await evaluate('window.PERMESI_CONFIG.token_base_url'),origin,'Admission requests must stay on the owned fixture origin');
  await screenshots('account-overview');
  await goto('/console');await wait("location.pathname==='/console/applications' && document.body.innerText.includes('No applications yet')");
