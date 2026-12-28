@@ -113,7 +113,12 @@ impl AckLock {
     /// Fences any completion before PostgreSQL evaluates the lease predicate, including a stale CAS.
     pub(super) async fn fence_statement(fixture: &Fixture) -> Result<Self> {
         let mut tx = fixture.pool.begin().await?;
-        sqlx::query("LOCK TABLE email_outbox IN SHARE MODE NOWAIT")
+        // An idle worker looks for mail and may write at this very moment. That passes at once, and
+        // the reply this fences is only released afterwards.
+        sqlx::query("SET LOCAL lock_timeout='500ms'")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("LOCK TABLE email_outbox IN SHARE MODE")
             .execute(&mut *tx)
             .await
             .map_err(|_| anyhow::anyhow!("Cannot fence stale CAS evaluation"))?;
