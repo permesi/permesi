@@ -49,7 +49,7 @@ pub fn SignUpPage() -> impl IntoView {
             }
         >
             {move || {
-                if auth.is_authenticated.get() {
+                if auth.is_full_session.get() {
                     view! { <AlreadySignedInPanel /> }.into_any()
                 } else {
                     view! { <SignupForm /> }.into_any()

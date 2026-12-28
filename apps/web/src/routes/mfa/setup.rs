@@ -6,7 +6,7 @@
 //! 3. Verify the first TOTP token.
 //! 4. Display recovery codes and wait for acknowledgement before OAuth resume or dashboard navigation.
 //!
-//! Enrollment updates the verified session immediately without unloading the one-time codes.
+//! The codes appear as soon as the server sends them; the new session is read when the person continues.
 
 use crate::{
     app_lib::AppError,
@@ -25,7 +25,6 @@ use leptos_router::hooks::use_navigate;
 /// Session authority stays server-side; OAuth navigation never preempts the one-time display.
 #[component]
 pub fn MfaSetupPage() -> impl IntoView {
-    let auth = use_auth();
     let (code, set_code) = signal(String::new());
 
     let (error, set_error) = signal::<Option<AppError>>(None);
@@ -38,13 +37,19 @@ pub fn MfaSetupPage() -> impl IntoView {
         Action::new_local(move |(code, credential_id): &(String, String)| {
             let code = code.clone();
             let credential_id = credential_id.clone();
-            async move { finish_enrollment(code, credential_id).await }
+            async move {
+                client::mfa_totp_enroll_finish(&MfaTotpEnrollFinishRequest {
+                    code,
+                    credential_id,
+                })
+                .await
+            }
         });
 
     Effect::new(move |_| {
-        if let Some(Ok((codes, session))) = enroll_finish_action.value().get() {
+        if let Some(Ok(codes)) = enroll_finish_action.value().get() {
+            // The codes exist only in this answer, so nothing that can fail may come before them.
             set_recovery_codes.set(Some(codes));
-            auth.set_session_preserving_mfa(session);
         } else if let Some(Err(err)) = enroll_finish_action.value().get() {
             set_error.set(Some(err));
         }
@@ -70,32 +75,18 @@ pub fn MfaSetupPage() -> impl IntoView {
                             let credential_id = data.credential_id.clone();
                             view! {
                                 <div class="space-y-6">
-                                    <div class="flex justify-center bg-white p-4 rounded-lg">
-                                        <img src=data.qr_code_url alt="MFA QR Code" class="w-64 h-64" />
-                                    </div>
-                                    <div class="text-center space-y-1">
-                                        <p class="text-sm text-gray-600 dark:text-gray-400">
-                                            "Scan this QR code with your authenticator"
-                                        </p>
-                                        <p class="text-xs text-gray-500 dark:text-gray-400">
-                                            "(like "
-                                            <a href="https://ente.io/auth" target="_blank" rel="noopener noreferrer" class="text-blue-500 hover:underline">"Ente Auth"</a>
-                                            ", "
-                                            <a href="https://authy.com/" target="_blank" rel="noopener noreferrer" class="text-blue-500 hover:underline">"Authy"</a>
-                                            ")"
-                                        </p>
-                                        <p class="text-xs font-mono text-gray-500 break-all pt-2">
-                                            "Secret: " {data.secret}
-                                        </p>
-                                    </div>
+                                    {authenticator_secret(data.qr_code_url, data.secret)}
 
                                     <div class="space-y-4">
                                         <div>
-                                            <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
+                                            <label for="mfa_setup_code" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
                                                 "Verification Code"
                                             </label>
                                             <input
+                                                id="mfa_setup_code"
                                                 type="text"
+                                                inputmode="numeric"
+                                                autocomplete="one-time-code"
                                                 class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
                                                 on:input=move |ev| set_code.set(event_target_value(&ev))
                                             />
@@ -133,26 +124,28 @@ pub fn MfaSetupPage() -> impl IntoView {
     }
 }
 
-/// Finishes TOTP enrollment and loads the resulting session before exposing codes.
-async fn finish_enrollment(
-    code: String,
-    credential_id: String,
-) -> Result<
-    (
-        RecoveryCodesResponse,
-        crate::features::auth::types::UserSession,
-    ),
-    AppError,
-> {
-    let recovery_codes = client::mfa_totp_enroll_finish(&MfaTotpEnrollFinishRequest {
-        code,
-        credential_id,
-    })
-    .await?;
-    let session = client::fetch_session().await?.ok_or_else(|| {
-        AppError::Config("Enrollment succeeded but session not found.".to_string())
-    })?;
-    Ok((recovery_codes, session))
+/// Shows the new secret as a picture and as text, for apps that cannot scan.
+fn authenticator_secret(qr_code_url: String, secret: String) -> impl IntoView {
+    view! {
+                                    <div class="flex justify-center bg-white p-4 rounded-lg">
+                                        <img src=qr_code_url alt="MFA QR Code" class="w-64 h-64" />
+                                    </div>
+                                    <div class="text-center space-y-1">
+                                        <p class="text-sm text-gray-600 dark:text-gray-400">
+                                            "Scan this QR code with your authenticator"
+                                        </p>
+                                        <p class="text-xs text-gray-500 dark:text-gray-400">
+                                            "(like "
+                                            <a href="https://ente.io/auth" target="_blank" rel="noopener noreferrer" class="text-blue-500 hover:underline">"Ente Auth"</a>
+                                            ", "
+                                            <a href="https://authy.com/" target="_blank" rel="noopener noreferrer" class="text-blue-500 hover:underline">"Authy"</a>
+                                            ")"
+                                        </p>
+                                        <p class="text-xs font-mono text-gray-500 break-all pt-2">
+                                            "Secret: " {secret}
+                                        </p>
+                                    </div>
+    }
 }
 
 /// Keeps one-time recovery codes visible until the user explicitly continues.
@@ -160,6 +153,24 @@ async fn finish_enrollment(
 fn RecoveryCodesPanel(codes: RecoveryCodesResponse) -> impl IntoView {
     let auth = use_auth();
     let navigate = use_navigate();
+    // Enrollment replaced the session, possibly a limited one, so its new state is needed first.
+    let proceed = Action::new_local(move |(): &()| async move {
+        client::fetch_session()
+            .await?
+            .ok_or_else(|| AppError::Config("Your session has ended. Sign in again.".to_string()))
+    });
+    Effect::new(move |_| {
+        if let Some(Ok(session)) = proceed.value().get() {
+            auth.set_session_preserving_mfa(session);
+            if !auth.is_full_session.get_untracked()
+                || !crate::features::auth::authorization::resume_after_authentication(
+                    &crate::app_lib::config::AppConfig::load().api_base_url,
+                )
+            {
+                navigate(paths::ACCOUNT, leptos_router::NavigateOptions::default());
+            }
+        }
+    });
     view! {
         <div class="space-y-6">
             <Alert kind=AlertKind::Info message="MFA has been successfully enabled. Please save these recovery codes in a safe place. You will need them if you lose access to your authenticator app.".to_string() />
@@ -168,15 +179,10 @@ fn RecoveryCodesPanel(codes: RecoveryCodesResponse) -> impl IntoView {
                     {codes.codes.into_iter().map(|code| view! { <div class="p-2 bg-white dark:bg-gray-900 rounded border border-gray-100 dark:border-gray-700 shadow-sm">{code}</div> }).collect::<Vec<_>>()}
                 </div>
             </div>
-            <Button on:click=move |_| {
-                if !auth.is_full_session.get_untracked() || !crate::features::auth::authorization::resume_after_authentication(
-                    &crate::app_lib::config::AppConfig::load().api_base_url,
-                ) {
-                    navigate(paths::ACCOUNT, leptos_router::NavigateOptions::default());
-                }
-            }>
+            <Button disabled=proceed.pending() on:click=move |_| { proceed.dispatch(()); }>
                 "I've saved my codes - Continue"
             </Button>
+            {move || proceed.value().get().and_then(Result::err).map(|err| view! { <Alert kind=AlertKind::Error message=err.to_string() /> })}
         </div>
     }
 }

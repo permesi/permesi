@@ -10,6 +10,14 @@ use crate::features::auth::{
 };
 use leptos::{prelude::*, task::spawn_local};
 
+/// Set in local storage while a session cookie may exist, so that a visitor without one causes no
+/// request. It says nothing about who is signed in; the server decides that.
+const SIGNED_IN_MARKER: &str = "permesi_logged_in";
+
+fn local_storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
+
 /// True once another account was found signed in and this page is being reloaded. Drafts
 /// belong to the previous account, so nothing may offer to keep them.
 #[derive(Clone, Copy)]
@@ -24,6 +32,8 @@ pub struct AuthContext {
     pub is_full_session: Signal<bool>,
     pub is_operator: Signal<bool>,
     pub is_loading: RwSignal<bool>,
+    /// True while the server could not be asked whether somebody is signed in.
+    pub is_unreachable: RwSignal<bool>,
     /// True once browser navigation to `/authorize/resume` has been initiated so
     /// reactive layout guards do not hijack the transition back to `/account`.
     pub oauth_resuming: RwSignal<bool>,
@@ -52,6 +62,7 @@ impl AuthContext {
             is_full_session,
             is_operator,
             is_loading,
+            is_unreachable: RwSignal::new(false),
             oauth_resuming,
         }
     }
@@ -82,6 +93,10 @@ impl AuthContext {
     /// Updates a verified server session without leaving an MFA recovery/enrollment flow.
     /// This changes presentation only; the server still enforces session authentication.
     pub fn set_session_preserving_mfa(&self, session: UserSession) {
+        if let Some(storage) = local_storage() {
+            let _ = storage.set_item(SIGNED_IN_MARKER, "true");
+        }
+        self.is_unreachable.set(false);
         self.session.set(Some(session));
     }
 
@@ -90,11 +105,46 @@ impl AuthContext {
         self.admin_elevation.set(Some(elevation));
     }
 
-    /// Clears the in-memory session, typically on logout.
+    /// Forgets the session after the server ended it.
     pub fn clear_session(&self) {
+        if let Some(storage) = local_storage() {
+            let _ = storage.remove_item(SIGNED_IN_MARKER);
+        }
         self.session.set(None);
         self.admin_elevation.set(None);
         self.oauth_resuming.set(false);
+    }
+
+    /// Ends the session on the server, and only then here. After a failure the person is still
+    /// signed in, and the page has to say so: somebody else may use this computer next.
+    pub async fn sign_out(&self) -> Result<(), crate::app_lib::AppError> {
+        client::logout().await?;
+        self.clear_session();
+        Ok(())
+    }
+
+    /// Asks the server who is signed in, when the page opens and after a failed attempt.
+    pub fn load_session(&self) {
+        let auth = *self;
+        let expected = local_storage()
+            .and_then(|storage| storage.get_item(SIGNED_IN_MARKER).ok().flatten())
+            .is_some_and(|value| value == "true");
+        auth.is_loading.set(true);
+        spawn_local(async move {
+            if expected {
+                match client::fetch_session().await {
+                    Ok(Some(session)) => {
+                        auth.set_session(session);
+                    }
+                    Ok(None) | Err(crate::app_lib::AppError::Http { status: 401, .. }) => {
+                        auth.is_unreachable.set(false);
+                        auth.clear_session();
+                    }
+                    Err(_) => auth.is_unreachable.set(true),
+                }
+            }
+            auth.is_loading.set(false);
+        });
     }
 
     /// Forgets the elevation; the server-side grant ends with the session or its expiry.
@@ -247,35 +297,7 @@ pub fn AuthProvider(children: Children) -> impl IntoView {
         }
     });
 
-    let auth_for_fetch = auth;
-    spawn_local(async move {
-        let storage = web_sys::window()
-            .and_then(|w| w.local_storage().ok())
-            .flatten();
-        let should_fetch = storage
-            .as_ref()
-            .and_then(|s| s.get_item("permesi_logged_in").ok().flatten())
-            .is_some_and(|v| v == "true");
-
-        if should_fetch {
-            match client::fetch_session().await {
-                Ok(Some(session)) => {
-                    auth_for_fetch.set_session(session);
-                }
-                Ok(None) => {
-                    // Session is invalid or expired; clear the marker.
-                    if let Some(s) = storage {
-                        let _ = s.remove_item("permesi_logged_in");
-                    }
-                }
-                Err(_) => {
-                    // Network error or timeout; keep the marker so we retry next time,
-                    // but we can't set the session now.
-                }
-            }
-        }
-        auth_for_fetch.is_loading.set(false);
-    });
+    auth.load_session();
 
     view! { {children()} }
 }

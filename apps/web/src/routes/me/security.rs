@@ -39,12 +39,12 @@ fn factor_mutation_error(error: &AppError) -> String {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct SecurityStatus {
-    pub password_configured: bool,
-    pub passkey_count: u32,
-    pub two_factor_enabled: bool,
-    pub totp_enabled: bool,
+/// The second factors of the account, as far as this page shows them.
+#[derive(Clone, PartialEq)]
+struct SecurityStatus {
+    two_factor_enabled: bool,
+    totp_enabled: bool,
+    recovery_codes_left: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -66,10 +66,9 @@ pub fn MeSecurityPage() -> impl IntoView {
             .get()
             .and_then(std::result::Result::ok)
             .map(|me| SecurityStatus {
-                password_configured: true, // Always true for now as we only support password auth
-                passkey_count: 0,
                 two_factor_enabled: me.mfa_enabled,
                 totp_enabled: me.totp_enabled,
+                recovery_codes_left: me.recovery_codes_left,
             })
     });
 
@@ -97,7 +96,7 @@ pub fn MeSecurityPage() -> impl IntoView {
                                         "Sign-in methods"
                                     </h2>
                                     <div class="border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-                                        <PasswordSection email configured=status.password_configured />
+                                        <PasswordSection email />
 
                                         <PasskeysSection />
 
@@ -194,9 +193,10 @@ fn TwoFactorSection(
 
                 <AuthenticatorSection email enabled=status.two_factor_enabled totp_enabled=status.totp_enabled profile />
 
-                <SecurityKeysSection />
+                <SecurityKeysSection profile />
 
-                <RecoveryCodesSection email enabled=status.two_factor_enabled && status.totp_enabled />
+                // Codes belong to the account, not to the authenticator app: they also help after a lost key.
+                {status.two_factor_enabled.then(|| view! { <RecoveryCodesSection email left=status.recovery_codes_left profile /> })}
             </div>
         </section>
     }

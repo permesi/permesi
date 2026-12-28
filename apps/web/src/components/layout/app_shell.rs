@@ -5,9 +5,11 @@
 //! Navigation remains client-side; backend routes must enforce access control.
 
 use crate::app_lib::theme;
-use crate::components::{BrandMark, Icon, IconName, icon_size, layout::Sidebar};
+use crate::components::{
+    Alert, AlertKind, BrandMark, Icon, IconName, SIGN_OUT_FAILED, icon_size, layout::Sidebar,
+};
 use crate::features::{
-    auth::{client, state::use_auth},
+    auth::state::use_auth,
     navigation::{PersonalSection, header_breadcrumbs, leads_back_to_account},
 };
 use crate::routes::paths;
@@ -65,6 +67,7 @@ fn AccountBackLink() -> impl IntoView {
 #[component]
 fn AppHeader() -> impl IntoView {
     let (menu_open, set_menu_open) = signal(false);
+    let sign_out_failed = RwSignal::new(false);
     let is_full_session = use_auth().is_full_session;
     let toggle_menu = move |_| {
         set_menu_open.update(|open| *open = !*open);
@@ -76,7 +79,6 @@ fn AppHeader() -> impl IntoView {
                     <button
                         type="button"
                         class="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-gray-600 hover:bg-gray-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 md:hidden dark:text-gray-200 dark:hover:bg-gray-700 dark:focus-visible:outline-blue-400"
-                        data-collapse-toggle="navbar-default"
                         aria-controls="navbar-default"
                         aria-expanded=move || menu_open.get().to_string()
                         on:click=toggle_menu
@@ -105,9 +107,12 @@ fn AppHeader() -> impl IntoView {
                         <Show when=move || is_full_session.get()>
                             <span class=format!("{HEADER_DIVIDER} ml-1 mr-3") aria-hidden="true"></span>
                         </Show>
-                        <HeaderNavigation menu_open=menu_open set_menu_open=set_menu_open />
+                        <HeaderNavigation menu_open=menu_open set_menu_open=set_menu_open sign_out_failed />
                     </div>
                 </div>
+                {move || sign_out_failed.get().then(|| view! {
+                    <div class="px-4 pb-2.5 sm:px-6"><Alert kind=AlertKind::Error message=SIGN_OUT_FAILED.to_owned() /></div>
+                })}
             </header>
     }
 }
@@ -183,6 +188,7 @@ fn HeaderBrand(set_menu_open: WriteSignal<bool>) -> impl IntoView {
 fn HeaderNavigation(
     menu_open: ReadSignal<bool>,
     set_menu_open: WriteSignal<bool>,
+    sign_out_failed: RwSignal<bool>,
 ) -> impl IntoView {
     let auth = use_auth();
     let is_authenticated = auth.is_authenticated;
@@ -265,9 +271,12 @@ fn HeaderNavigation(
                                             data-leaves-page=""
                                             class="inline-flex items-center gap-1 text-sm font-medium text-gray-700 hover:text-black dark:text-gray-200 dark:hover:text-white cursor-pointer"
                                             on:click=move |_| {
+                                                sign_out_failed.set(false);
                                                 spawn_local(async move {
-                                                    let _ = client::logout().await;
-                                                    auth.clear_session();
+                                                    if auth.sign_out().await.is_err() {
+                                                        sign_out_failed.set(true);
+                                                        return;
+                                                    }
                                                     // Clearing the session closes any editor. Let that
                                                     // finish, so its warning does not ask a second time.
                                                     TimeoutFuture::new(0).await;

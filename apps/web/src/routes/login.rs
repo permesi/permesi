@@ -37,7 +37,7 @@ pub fn LoginPage() -> impl IntoView {
     view! {
         <ProviderReturn />
         {move || {
-            if auth.is_authenticated.get() {
+            if auth.is_full_session.get() {
                 view! {
                     {expired_authorization.then(|| view! { <Alert kind=AlertKind::Info message="The authorization request expired. Start sign-in again from the application; this login cannot resume it.".to_owned() /> })}
                     <AlreadySignedInPanel />
@@ -61,12 +61,6 @@ fn accept_login<N>(
     let resumed_oauth = auth.set_session(session.clone());
     match session.session_kind {
         SessionKind::Full => {
-            if let Some(storage) = web_sys::window()
-                .and_then(|w| w.local_storage().ok())
-                .flatten()
-            {
-                let _ = storage.set_item("permesi_logged_in", "true");
-            }
             if !resumed_oauth {
                 navigate(paths::ACCOUNT, leptos_router::NavigateOptions::default());
             }

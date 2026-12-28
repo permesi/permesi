@@ -1,4 +1,10 @@
-use crate::components::ui::{ElevationPrompt, Spinner};
+//! Access to the operator pages, as the server reports it.
+
+use crate::app_lib::AppError;
+use crate::components::{
+    Unreachable,
+    ui::{ElevationPrompt, Spinner},
+};
 use crate::features::auth::{client, state::use_auth};
 use crate::routes::{NotFoundContent, paths};
 use leptos::prelude::*;
@@ -18,9 +24,7 @@ pub fn AdminLayout() -> impl IntoView {
         let user_id = status_key.get();
         async move {
             if user_id.is_none() {
-                return Err(crate::app_lib::AppError::Config(
-                    "Sign in required.".to_string(),
-                ));
+                return Err(AppError::Config("Sign in required.".to_string()));
             }
             client::admin_status().await
         }
@@ -53,7 +57,11 @@ pub fn AdminLayout() -> impl IntoView {
                                     view! { <ElevationPrompt /> }.into_any()
                                 }
                             }
-                            // Deny access with a 404 UX if not allowed or on error.
+                            // No answer is not a refusal.
+                            Some(Err(AppError::Timeout(_) | AppError::Network(_) | AppError::Http { status: 500.., .. })) => {
+                                view! { <Unreachable retry=move |()| status.refetch() /> }.into_any()
+                            }
+                            // Deny access with a 404 UX if not allowed.
                             Some(_) => view! { <NotFoundContent /> }.into_any(),
                             // Loading state (should be handled by Suspense).
                             None => {

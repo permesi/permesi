@@ -12520,7 +12520,8 @@
           "roles",
           "scopes",
           "mfa_enabled",
-          "totp_enabled"
+          "totp_enabled",
+          "recovery_codes_left"
         ],
         "properties": {
           "created_at": {
@@ -12546,6 +12547,11 @@
           },
           "mfa_enabled": {
             "type": "boolean"
+          },
+          "recovery_codes_left": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Recovery codes that are still unused."
           },
           "roles": {
             "type": "array",

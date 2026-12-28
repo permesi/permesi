@@ -6,7 +6,7 @@ use crate::{
         client,
         types::{MePublicProfileResponse, UserImagesState, profile_fields::Field},
     },
-    routes::oauth::common::LINK,
+    routes::{oauth::common::LINK, public_profile::ProfileDocuments},
 };
 use leptos::prelude::*;
 
@@ -76,9 +76,11 @@ fn Card(saved: MePublicProfileResponse) -> impl IntoView {
                     <span class="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200">{link.label}</span>
                 }).collect_view()}
             </div>
-            <p class="flex items-center gap-1.5 border-t border-gray-200 pt-3 text-xs font-medium text-gray-500 dark:border-gray-700 dark:text-gray-400">
-                <BrandMark size=14 />"Permesi"
-            </p>
+            <div class="flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 pt-3 text-xs text-gray-500 dark:border-gray-700 dark:text-gray-400">
+                <p class="flex items-center gap-1.5 font-medium"><BrandMark size=14 />"Permesi"</p>
+                // The addresses answer only while the profile is on.
+                <ProfileDocuments public_id=saved.public_id.filter(|_| saved.profile_public) />
+            </div>
         </div>
     }
 }

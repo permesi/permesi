@@ -221,14 +221,8 @@ fn retry_error(err: AppError) -> AppError {
 }
 
 /// Brings this tab in line with the server, which cleared the session cookie when it
-/// accepted the reset. Only the in-memory session and the sign-in marker are removed;
+/// accepted the reset. The in-memory session and the sign-in marker are removed;
 /// nothing is written.
 fn forget_local_session(auth: AuthContext) {
     auth.clear_session();
-    if let Some(storage) = web_sys::window()
-        .and_then(|window| window.local_storage().ok())
-        .flatten()
-    {
-        let _ = storage.remove_item("permesi_logged_in");
-    }
 }

@@ -22,7 +22,9 @@ pub(super) const SECURITY_KEYS_ID: &str = "security-keys";
 
 /// Manages hardware MFA keys with per-mutation reauthentication and local feedback.
 #[component]
-pub(super) fn SecurityKeysSection() -> impl IntoView {
+pub(super) fn SecurityKeysSection(
+    profile: LocalResource<Result<crate::features::me::types::MeProfile, AppError>>,
+) -> impl IntoView {
     let auth = use_auth();
     // Security keys signals
     let security_keys =
@@ -51,6 +53,8 @@ pub(super) fn SecurityKeysSection() -> impl IntoView {
             set_show_delete_key_form.set(None);
             set_delete_key_password.set(String::new());
             security_keys.refetch();
+            // The first key turns two-factor authentication on, and the last one may turn it off.
+            profile.refetch();
         }
     });
 
@@ -81,6 +85,8 @@ pub(super) fn SecurityKeysSection() -> impl IntoView {
             set_show_add_key_form.set(false);
             set_new_key_label.set(String::new());
             security_keys.refetch();
+            // The first key turns two-factor authentication on, and the last one may turn it off.
+            profile.refetch();
         }
     });
 
@@ -96,8 +102,10 @@ pub(super) fn SecurityKeysSection() -> impl IntoView {
                                                         </p>
                                                         <p class="text-xs text-gray-500 dark:text-gray-400">
                                                             {move || match security_keys.get() {
+                                                                Some(Ok(keys)) if keys.len() == 1 => "1 security key configured".to_string(),
                                                                 Some(Ok(keys)) => format!("{} security keys configured", keys.len()),
-                                                                _ => "0 security keys configured".to_string(),
+                                                                Some(Err(_)) => "We couldn't load your security keys.".to_string(),
+                                                                None => "Loading your security keys…".to_string(),
                                                             }}
                                                         </p>
                                                     </div>

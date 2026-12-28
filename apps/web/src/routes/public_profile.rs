@@ -84,8 +84,6 @@ fn PublicIdentityCard(data: PublicProfileResponse) -> impl IntoView {
         .next()
         .map_or('P', |c| c.to_ascii_uppercase())
         .to_string();
-    let json_href = client::public_profile_document_url(&data.public_id, "profile.json");
-    let vcard_href = client::public_profile_document_url(&data.public_id, "vcard");
 
     // Keep browser tab title aligned with published public identity.
     if let Some(document) = web_sys::window().and_then(|w| w.document()) {
@@ -181,12 +179,34 @@ fn PublicIdentityCard(data: PublicProfileResponse) -> impl IntoView {
                     <span aria-hidden="true">"·"</span>
                     <span>{BRAND_TAGLINE}</span>
                 </a>
-                <div class="flex items-center gap-3">
-                    <a href=json_href rel="noopener noreferrer" class=LINK>"JSON"</a>
-                    <a href=vcard_href rel="noopener noreferrer" class=LINK>"vCard"</a>
-                </div>
+                <ProfileDocuments public_id=Some(data.public_id) />
             </footer>
         </article>
+    }
+}
+
+/// The profile for programs and address books, on the public page and in its preview. Without a
+/// public ID to link to, only the names appear.
+#[component]
+pub(super) fn ProfileDocuments(public_id: Option<String>) -> impl IntoView {
+    let documents = match public_id {
+        Some(id) => [("JSON", "profile.json"), ("vCard", "vcard")].map(|(label, document)| {
+            (
+                label,
+                Some(client::public_profile_document_url(&id, document)),
+            )
+        }),
+        None => [("JSON", None), ("vCard", None)],
+    };
+    view! {
+        <div class="flex items-center gap-3">
+            {documents.map(|(label, address)| match address {
+                Some(address) => view! {
+                    <a href=address target="_blank" rel="noopener noreferrer" class=LINK>{label}</a>
+                }.into_any(),
+                None => view! { <span>{label}</span> }.into_any(),
+            }).collect_view()}
+        </div>
     }
 }
 

@@ -219,11 +219,13 @@ fn render_admin_forms(
                 view! {
                     <form class="space-y-4" on:submit=on_claim_submit>
                         <div>
-                            <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
+                            <label for="openbao_token" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
                                 "OpenBao token"
                             </label>
                             <input
+                                id="openbao_token"
                                 type="password"
+                                autocomplete="off"
                                 class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
                                 on:input=move |event| set_openbao_token.set(event_target_value(&event))
                                 value=openbao_token.get()
@@ -231,10 +233,11 @@ fn render_admin_forms(
                             />
                         </div>
                         <div>
-                            <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
+                            <label for="operator_note" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
                                 "Note"
                             </label>
                             <input
+                                id="operator_note"
                                 type="text"
                                 class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
                                 on:input=move |event| set_note.set(event_target_value(&event))
@@ -254,11 +257,13 @@ fn render_admin_forms(
                     {(usable_passkeys > 0).then(|| view! { <PasskeyElevation /> })}
                     <form class="space-y-4" on:submit=on_claim_submit>
                         <div>
-                            <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
+                            <label for="openbao_token" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
                                 "OpenBao token"
                             </label>
                             <input
+                                id="openbao_token"
                                 type="password"
+                                autocomplete="off"
                                 class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
                                 on:input=move |event| set_openbao_token.set(event_target_value(&event))
                                 value=openbao_token.get()

@@ -104,6 +104,8 @@ const fixtureFailures=[];
 // null answers 404, as a server from before this setting does; a number fails with that status.
 let passwordResetEnabled=null;
 let holdLogout=null, unloadQuestions=0;
+// Outages of single endpoints, and the second factors of the account.
+let sessionDown=false,logoutDown=false,totpEnabled=true,recoveryCodesLeft=8;
 const server=http.createServer(async(req,res)=>{
  try {
  const url=new URL(req.url,'http://localhost');
@@ -123,10 +125,11 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/v1/auth/mfa/recovery'&&req.method==='POST'){assert.equal(input.code,'TEST-RECOVERY');sessionKind='mfa_bootstrap';return send(200,null);}
   if(p==='/v1/auth/mfa/totp/enroll/start'){return send(200,{secret:'JBSWY3DPEHPK3PXP',qr_code_url:'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E',credential_id:'test-enrollment'});}
   if(p==='/v1/auth/mfa/totp/enroll/finish'){assert.equal(input.code,'123456');sessionKind='full';return send(200,{codes:['TEST-RECOVERY-CODE']});}
-  if(p==='/v1/auth/logout'&&req.method==='POST'){await holdLogout;sessionKind='none';return send(204);}
+  if(p==='/v1/auth/logout'&&req.method==='POST'){await holdLogout;if(logoutDown)return send(503,'');sessionKind='none';return send(204);}
   if(p==='/v1/auth/settings'){assert.equal(req.headers.cookie,undefined);if(passwordResetEnabled===null)return send(404,'');return typeof passwordResetEnabled==='number'?send(passwordResetEnabled,''):send(200,{password_reset_enabled:passwordResetEnabled});}
+  if(p==='/v1/auth/session'&&sessionDown)return send(503,'');
   if(p==='/v1/auth/session')return sessionKind==='none'||(sessionKind==='mfa_challenge'&&exhaustMfaChallenge)?send(401,''):send(200,{user_id:sessionUser?.id??profileId,email:sessionUser?.email??'ui@example.test',is_operator:sessionIsOperator,session_kind:sessionKind,totp_enabled:true,webauthn_enabled:lockTotpCodes});
-  if(p==='/v1/me'&&req.method==='GET')return send(200,{id:profileId,email:'ui@example.test',display_name:profileDisplayName,locale:profileLocale,created_at:time,updated_at:time,roles:[],scopes:[],mfa_enabled:true,totp_enabled:true});
+  if(p==='/v1/me'&&req.method==='GET')return send(200,{id:profileId,email:'ui@example.test',display_name:profileDisplayName,locale:profileLocale,created_at:time,updated_at:time,roles:[],scopes:[],mfa_enabled:true,totp_enabled:totpEnabled,recovery_codes_left:recoveryCodesLeft});
   if(p==='/v1/me'&&req.method==='DELETE'){
    const refusal=accountDeletion.shift();
    if(refusal)return send(refusal==='last_operator'?409:401,{error:{code:refusal,message:'Raw server message'}});
@@ -136,7 +139,7 @@ const server=http.createServer(async(req,res)=>{
    if(input.locale!==undefined&&input.locale.trim()!==''&&!/^[A-Za-z0-9-]+$/.test(input.locale.trim()))return send(400,'Locale must be a valid BCP 47 language tag (letters, digits, and hyphens, up to 32 characters).');
    if(input.display_name!==undefined)profileDisplayName=input.display_name.trim()===''?null:input.display_name.trim();
    if(input.locale!==undefined)profileLocale=input.locale.trim()===''?null:input.locale.trim();
-   return send(200,{id:profileId,email:'ui@example.test',display_name:profileDisplayName,locale:profileLocale,created_at:time,updated_at:time,roles:[],scopes:[],mfa_enabled:true,totp_enabled:true});
+   return send(200,{id:profileId,email:'ui@example.test',display_name:profileDisplayName,locale:profileLocale,created_at:time,updated_at:time,roles:[],scopes:[],mfa_enabled:true,totp_enabled:totpEnabled,recovery_codes_left:recoveryCodesLeft});
   }
   if(p==='/v1/me/activity')return send(200,{items:[{id:profileId,kind:'login',outcome:'failed',method:'password',attempts:3,created_at:time,last_at:time,ip_address:'203.0.113.9'}],next_cursor:null});
   if(p==='/v1/me/sessions'&&req.method==='GET')return send(200,{items:activeSessions,next_cursor:null});
@@ -464,7 +467,7 @@ try {
  });
  await click('Transient fixture control');
  assert.equal(await evaluate('document.body.dataset.clicked'), 'yes');
- await call('Page.addScriptToEvaluateOnNewDocument',{source:"if(location.protocol!=='chrome-error:')localStorage.setItem('permesi_logged_in','true');"});
+ const presetMarker=await call('Page.addScriptToEvaluateOnNewDocument',{source:"if(location.protocol!=='chrome-error:')localStorage.setItem('permesi_logged_in','true');"});
  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  const captureMetadata=async(name)=>{
   for(const width of [1280,390]){
@@ -602,6 +605,7 @@ try {
  await click('Turn on');await wait("document.querySelector('#profile-status').innerText.includes('Everyone can see this')");
  await click('See how others see it');await wait("document.querySelector('#profile-preview').open&&document.querySelector('#profile-card').innerText.includes('Open-source identity engineer')");
  assert(!await evaluate("/Private bio|Lisbon/.test(document.querySelector('#profile-card').innerText)"),'The preview hides what others do not see');
+ assert.deepEqual(await evaluate("[...document.querySelectorAll('#profile-card a')].map(link=>[link.textContent,new URL(link.href).pathname])"),[['JSON',`/${publicId}/profile.json`],['vCard',`/${publicId}/vcard`]],'The preview offers the same documents as the page');
  await click('Close dialog');
  await evaluate("document.querySelector('#profile-addresses').open=true");
  await wait(`document.body.textContent.includes(location.origin+'/alice') && document.body.textContent.includes('/a/${publicId}')`);
@@ -1130,7 +1134,7 @@ try {
  // Enrollment must preserve one-time recovery codes until the user acknowledges them.
  sessionKind='mfa_bootstrap';
  await goto('/login?oauth_request=55555555-5555-4555-8555-555555555555&oauth_expires='+(Date.now()+600000));
- await wait("document.body.innerText.includes('Already Signed In')");
+ await wait("document.querySelector('main input[type=email]')");
  await goto('/console/mfa/setup');await wait("document.body.innerText.includes('Verify and Enable')");
  const beforeEnrollmentResume=requests.filter(value=>value.path==='/authorize/resume').length;
  await evaluate("(()=>{const input=document.querySelector('input[type=text]');input.value='123456';input.dispatchEvent(new Event('input',{bubbles:true}));})()");
@@ -1142,14 +1146,14 @@ try {
  // Expired locators must never survive login initialization.
  sessionKind='mfa_challenge';
  await goto('/login?oauth_request=33333333-3333-4333-8333-333333333333&oauth_expires=1');
- await wait("document.body.innerText.includes('Already Signed In')");
+ await wait("document.querySelector('main input[type=email]')");
  assert.equal(await evaluate("sessionStorage.getItem('permesi_oauth_request')"),null,'Expired authorization locator must be discarded');
  assert(await evaluate("document.body.innerText.includes('The authorization request expired.')"));
  // Only the opaque handle survives the existing restricted-session/MFA routes.
  const authorizationHandle='33333333-3333-4333-8333-333333333333';
  sessionKind='mfa_challenge';
  await goto('/login?oauth_request='+authorizationHandle+'&oauth_expires='+(Date.now()+600000));
- await wait("document.body.innerText.includes('Already Signed In')");
+ await wait("document.querySelector('main input[type=email]')");
  assert.equal(await evaluate("sessionStorage.getItem('permesi_oauth_request')"),authorizationHandle);
  assert.equal(await evaluate("location.pathname"),'/login');
  const beforeChallenge=requests.filter(value=>value.path==='/authorize/resume').length;
@@ -1167,7 +1171,7 @@ try {
  // Recovery authentication must finish re-enrollment before returning to the client.
  sessionKind='mfa_challenge';
  await goto('/login?oauth_request='+authorizationHandle+'&oauth_expires='+(Date.now()+600000));
- await wait("document.body.innerText.includes('Already Signed In')");
+ await wait("document.querySelector('main input[type=email]')");
  await goto('/console/mfa/challenge');await wait("document.body.innerText.includes('Two-factor check')");
  const beforeRecovery=requests.filter(value=>value.path==='/authorize/resume').length;
  await click('Use a recovery code');
@@ -1206,7 +1210,7 @@ try {
  // Leaving login/MFA abandons the handle; normal console sessions do not resume it.
  sessionKind='mfa_challenge';
  await goto('/login?oauth_request='+authorizationHandle+'&oauth_expires='+(Date.now()+600000));
- await wait("document.body.innerText.includes('Already Signed In')");
+ await wait("document.querySelector('main input[type=email]')");
  const beforeAbandon=requests.filter(value=>value.path==='/authorize/resume').length;
  sessionKind='full';
  await goto('/account');await wait("location.pathname==='/account' && document.querySelector('main h1')");
@@ -1272,7 +1276,7 @@ try {
  await wait("location.pathname==='/' && document.querySelector('main a[href=\"/signup\"]')");assert.equal(deletions(),3);
  // Verify landing page visual hierarchy and restrained brand mark usage across desktop, dark mode, and mobile.
  await wait("document.body.innerText.includes('One door to your apps.')");
- assert(await evaluate("document.querySelector('main').innerText.replaceAll('\\u00a0',' ').includes('Sign in to your apps with one Permesi account. See what each one asks for before you let it in.')"),'Landing page must say in plain words what an account is for');
+ assert(await evaluate("document.querySelector('main').innerText.replaceAll('\\u00a0',' ').includes('Sign in to your apps with one Permesi account.')"),'Landing page must say in plain words what an account is for');
  assert(!await evaluate("document.querySelector('main').innerText.includes('Permesi —')"),'Landing tagline must omit the redundant Permesi prefix');
  assert(await evaluate("Boolean(document.querySelector('header svg path[d*=\"M13 4.562v16.157\"]'))"),'Landing header must preserve canonical open-door brand mark');
  assert.equal(await evaluate("document.querySelectorAll('main svg path[d*=\"M13 4.562v16.157\"]').length"),1,'Landing main content must render only the hero brand mark (not inside action buttons)');
@@ -1539,6 +1543,35 @@ try {
    assert.equal(await evaluate('location.pathname'),'/account/profile');
   }
   sessionUser=null;
+ }
+ {
+  // From here the app itself has to remember that somebody is signed in.
+  await call('Page.removeScriptToEvaluateOnNewDocument',{identifier:presetMarker.identifier});
+  const marker=()=>evaluate("localStorage.getItem('permesi_logged_in')");
+  sessionKind='mfa_challenge';await goto('/console/mfa/challenge');await wait("document.body.innerText.includes('Two-factor check')");
+  await evaluate("localStorage.removeItem('permesi_logged_in')");
+  await fill('mfa_code','123');await click('Use a recovery code');
+  await wait("document.querySelector('#mfa_code').value===''&&document.querySelector('label[for=mfa_code]').innerText==='Recovery code'");
+  await fill('mfa_code','TEST-RECOVERY');await click('Verify');await wait("location.pathname==='/console/mfa/setup'&&document.querySelector('#mfa_setup_code')");
+  assert.equal(await marker(),'true','A limited session is remembered too');
+  await goto('/console/mfa/setup');await wait("document.querySelector('#mfa_setup_code')");
+  // The one-time codes appear even when the next request fails, and stay until the session is known.
+  sessionDown=true;await fill('mfa_setup_code','123456');await click('Verify and Enable');
+  await wait("document.body.innerText.includes('TEST-RECOVERY-CODE')");
+  await click("I've saved my codes - Continue");await wait("[...document.querySelectorAll('main [role=alert]')].some(alert=>alert.innerText.includes('503'))");
+  assert(await evaluate("document.body.innerText.includes('TEST-RECOVERY-CODE')"),'The codes stay visible after a failed request');
+  sessionDown=false;await click("I've saved my codes - Continue");await wait("location.pathname==='/account'");
+  // An outage is not a missing page.
+  sessionDown=true;await goto('/account');await wait(`document.body.innerText.includes("We can't reach the server")`);
+  assert(!await evaluate("document.body.innerText.includes('Page not found')"));
+  sessionDown=false;await click('Try again');await wait("document.querySelector('header').innerText.includes('ui@example.test')");
+  // Signing out that failed must not look like it worked.
+  logoutDown=true;await click('Sign Out');await wait("document.querySelector('header [role=alert]')?.innerText.includes('You are still signed in')");
+  assert.equal(await evaluate('location.pathname'),'/account');assert.equal(await marker(),'true');
+  // A security key alone needs recovery codes just as much as an app does.
+  totpEnabled=false;recoveryCodesLeft=0;await goto('/account/security');await wait("document.body.innerText.includes('You have none. Create them now')");
+  await click('Create');await wait("document.querySelector('#recovery_password').closest('form').innerText.includes('Create codes')");
+  logoutDown=false;await click('Sign Out');await wait("location.pathname==='/'");assert.equal(await marker(),null);
  }
  assert.deepEqual(exceptions,[]);
  assert.deepEqual(fixtureFailures,[]);

@@ -70,11 +70,14 @@ pub fn MfaChallengePage() -> impl IntoView {
                 <div class="mt-6 space-y-6">
                     <Show when=move || !challenge_exhausted.get() && (totp_enabled() || show_recovery.get())>
                         <div>
-                            <label class="block mb-2 text-sm font-medium text-slate-700">
+                            <label for="mfa_code" class="block mb-2 text-sm font-medium text-slate-700">
                                 {move || if show_recovery.get() { "Recovery code" } else { "Verification code" }}
                             </label>
                             <input
+                                id="mfa_code"
                                 type="text"
+                                autocomplete=move || if show_recovery.get() { "off" } else { "one-time-code" }
+                                prop:value=code
                                 class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
                                 on:input=move |ev| set_code.set(event_target_value(&ev))
                                 on:keydown=move |ev| {
@@ -106,6 +109,7 @@ pub fn MfaChallengePage() -> impl IntoView {
                         <button
                             on:click=move |_| {
                                 set_show_recovery.update(|v| *v = !*v);
+                                set_code.set(String::new());
                                 set_error.set(None);
                             }
                             class="text-sm font-medium text-slate-600 underline decoration-slate-300 underline-offset-4 transition hover:text-slate-900 cursor-pointer"
@@ -186,11 +190,8 @@ fn ChallengeRestart(reason: &'static str) -> impl IntoView {
                 set_error.set(None);
                 let navigate = navigation.get_value();
                 spawn_local(async move {
-                    match client::logout().await {
-                        Ok(()) => {
-                            auth.clear_session();
-                            navigate(paths::LOGIN, leptos_router::NavigateOptions::default());
-                        }
+                    match auth.sign_out().await {
+                        Ok(()) => navigate(paths::LOGIN, leptos_router::NavigateOptions::default()),
                         Err(err) => set_error.set(Some(err)),
                     }
                     set_pending.set(false);
@@ -274,12 +275,6 @@ fn watch_challenge_results(
             match result {
                 Ok(session) => {
                     let resumed_oauth = auth.set_session(session);
-                    if let Some(storage) = web_sys::window()
-                        .and_then(|w| w.local_storage().ok())
-                        .flatten()
-                    {
-                        let _ = storage.set_item("permesi_logged_in", "true");
-                    }
                     if !resumed_oauth {
                         navigate_for_auth(
                             paths::ACCOUNT,
@@ -310,13 +305,6 @@ fn watch_challenge_results(
                         );
                     } else {
                         let resumed_oauth = auth.set_session(session);
-                        // Success: The server issued a full session cookie.
-                        if let Some(storage) = web_sys::window()
-                            .and_then(|w| w.local_storage().ok())
-                            .flatten()
-                        {
-                            let _ = storage.set_item("permesi_logged_in", "true");
-                        }
                         if !resumed_oauth {
                             navigate_for_verify(
                                 paths::ACCOUNT,

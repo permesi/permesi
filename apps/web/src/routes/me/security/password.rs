@@ -32,7 +32,7 @@ struct ChangePasswordInput {
 
 /// Owns the password-rotation ceremony and clears the old session on success.
 #[component]
-pub(super) fn PasswordSection(email: StoredValue<String>, configured: bool) -> impl IntoView {
+pub(super) fn PasswordSection(email: StoredValue<String>) -> impl IntoView {
     let auth = use_auth();
     let (current_password, set_current_password) = signal(String::new());
     let (new_password, set_new_password) = signal(String::new());
@@ -51,12 +51,6 @@ pub(super) fn PasswordSection(email: StoredValue<String>, configured: bool) -> i
             match result {
                 Ok(()) => {
                     auth_for_effect.clear_session();
-                    if let Some(storage) = web_sys::window()
-                        .and_then(|w| w.local_storage().ok())
-                        .flatten()
-                    {
-                        let _ = storage.remove_item("permesi_logged_in");
-                    }
                     let navigate = use_navigate();
                     navigate(paths::LOGIN, leptos_router::NavigateOptions::default());
                 }
@@ -76,11 +70,7 @@ pub(super) fn PasswordSection(email: StoredValue<String>, configured: bool) -> i
                                                             "Password"
                                                         </p>
                                                         <p class="text-xs text-gray-500 dark:text-gray-400">
-                                                            {if configured {
-                                                                "Password is set"
-                                                            } else {
-                                                                "No password set"
-                                                            }}
+                                                            "Password is set"
                                                         </p>
                                                     </div>
                                                 </div>

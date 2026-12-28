@@ -1,15 +1,22 @@
+//! Tells a signed-in person on the sign-in and sign-up pages who they are, and lets them leave.
+
 use crate::{
-    components::{Icon, IconName, icon_size},
-    features::auth::{client, state::use_auth},
+    components::{Alert, AlertKind, Icon, IconName, icon_size},
+    features::auth::state::use_auth,
     routes::paths,
 };
 use leptos::{prelude::*, task::spawn_local};
 use leptos_router::components::A;
 
+/// Said wherever signing out fails, because the session is still open then.
+pub(crate) const SIGN_OUT_FAILED: &str =
+    "We couldn't sign you out. You are still signed in; please try again.";
+
 /// Renders the signed-in state for auth routes (login/signup).
 #[component]
 pub fn AlreadySignedInPanel() -> impl IntoView {
     let auth = use_auth();
+    let failed = RwSignal::new(false);
     let user_email = Signal::derive(move || auth.session.get().map_or_default(|s| s.email));
 
     view! {
@@ -40,15 +47,11 @@ pub fn AlreadySignedInPanel() -> impl IntoView {
                 </A>
                 <button
                     on:click=move |_| {
-                        let auth = auth;
+                        failed.set(false);
                         spawn_local(async move {
-                            let _ = client::logout().await;
-                            auth.clear_session();
-                            if let Some(storage) = web_sys::window()
-                                .and_then(|w| w.local_storage().ok())
-                                .flatten()
-                            {
-                                let _ = storage.remove_item("permesi_logged_in");
+                            if auth.sign_out().await.is_err() {
+                                failed.set(true);
+                                return;
                             }
                             if let Some(window) = web_sys::window() {
                                 let _ = window.location().set_href("/");
@@ -59,6 +62,7 @@ pub fn AlreadySignedInPanel() -> impl IntoView {
                 >
                     "Sign Out"
                 </button>
+                {move || failed.get().then(|| view! { <Alert kind=AlertKind::Error message=SIGN_OUT_FAILED.to_owned() /> })}
             </div>
         </div>
     }

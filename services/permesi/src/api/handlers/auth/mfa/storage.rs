@@ -47,6 +47,26 @@ pub async fn load_mfa_state<'a>(
     .transpose()
 }
 
+/// Which second factors an account can sign in with.
+pub struct SecondFactors {
+    pub totp: bool,
+    pub security_key: bool,
+}
+
+/// Reads the factors themselves. Recovery codes are no factor, and neither is an enrollment that
+/// was never confirmed.
+pub async fn load_second_factors(pool: &PgPool, user_id: Uuid) -> Result<SecondFactors> {
+    let (totp, security_key) = sqlx::query_as(
+        "SELECT EXISTS(SELECT FROM totp_credentials WHERE user_id=$1 AND confirmed_at IS NOT NULL),
+                EXISTS(SELECT FROM security_keys WHERE user_id=$1)",
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await
+    .context("failed to load second factors")?;
+    Ok(SecondFactors { totp, security_key })
+}
+
 /// Upsert MFA state and active recovery batch for a user.
 pub async fn upsert_mfa_state<'a>(
     executor: impl sqlx::Executor<'a, Database = sqlx::Postgres>,

@@ -1,4 +1,6 @@
-use crate::components::layout::AppShell;
+//! Pages that need a session: account, console and second-factor steps.
+
+use crate::components::{Unreachable, layout::AppShell};
 use crate::features::auth::state::use_auth;
 use crate::routes::{NotFoundPage, paths};
 use leptos::prelude::*;
@@ -44,7 +46,10 @@ pub fn AuthLayout() -> impl IntoView {
                     }
                 }
             }
-        } else if !auth.is_loading.get() && path == paths::MFA_CHALLENGE {
+        } else if !auth.is_loading.get()
+            && !auth.is_unreachable.get()
+            && path == paths::MFA_CHALLENGE
+        {
             // An exhausted or expired challenge cannot resolve a session on reload.
             navigate(paths::LOGIN, leptos_router::NavigateOptions::default());
         }
@@ -64,7 +69,11 @@ pub fn AuthLayout() -> impl IntoView {
         >
             <Show
                 when=move || has_session.get()
-                fallback=|| view! { <NotFoundPage /> }
+                fallback=move || if auth.is_unreachable.get() {
+                    view! { <Unreachable retry=move |()| auth.load_session() /> }.into_any()
+                } else {
+                    view! { <NotFoundPage /> }.into_any()
+                }
             >
                 // AppShell and Outlet must remain stable to avoid re-mounting nested routes
                 // when session properties change.

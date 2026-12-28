@@ -48,6 +48,8 @@ pub struct MeResponse {
     pub scopes: Vec<String>,
     pub mfa_enabled: bool,
     pub totp_enabled: bool,
+    /// Recovery codes that are still unused.
+    pub recovery_codes_left: i64,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -108,6 +110,7 @@ pub async fn get_me(headers: HeaderMap, pool: State<PgPool>) -> impl IntoRespons
                 scopes: principal.scopes,
                 mfa_enabled: profile.mfa_enabled,
                 totp_enabled: profile.totp_enabled,
+                recovery_codes_left: profile.recovery_codes_left,
             };
             (StatusCode::OK, Json(response)).into_response()
         }
@@ -158,6 +161,7 @@ pub async fn patch_me(
                 scopes: principal.scopes,
                 mfa_enabled: profile.mfa_enabled,
                 totp_enabled: profile.totp_enabled,
+                recovery_codes_left: profile.recovery_codes_left,
             };
             (StatusCode::OK, Json(response)).into_response()
         }
@@ -465,18 +469,20 @@ pub async fn disable_totp(
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let remaining = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM security_keys WHERE user_id=$1)",
+    // While a security key remains, the recovery codes stay: the person can still lose that key.
+    let remaining = sqlx::query_as::<_, (bool, Option<Uuid>)>(
+        "SELECT EXISTS(SELECT FROM security_keys WHERE user_id=$1),
+                (SELECT recovery_batch_id FROM user_mfa_state WHERE user_id=$1)",
     )
     .bind(principal.user_id)
     .fetch_one(guard.connection())
     .await;
-    let state = match remaining {
-        Ok(true) => MfaState::Enabled,
-        Ok(false) => MfaState::Disabled,
+    let (state, recovery_batch) = match remaining {
+        Ok((true, batch)) => (MfaState::Enabled, batch),
+        Ok((false, _)) => (MfaState::Disabled, None),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
-    if mfa::storage::upsert_mfa_state(guard.connection(), principal.user_id, state, None)
+    if mfa::storage::upsert_mfa_state(guard.connection(), principal.user_id, state, recovery_batch)
         .await
         .is_err()
         || record_factor_change(&mut guard, &headers, principal.user_id, "disable")
@@ -515,6 +521,7 @@ struct MeProfileRow {
     updated_at: String,
     mfa_enabled: bool,
     totp_enabled: bool,
+    recovery_codes_left: i64,
 }
 
 async fn fetch_profile(pool: &PgPool, user_id: Uuid) -> Result<Option<MeProfileRow>, sqlx::Error> {
@@ -526,7 +533,9 @@ async fn fetch_profile(pool: &PgPool, user_id: Uuid) -> Result<Option<MeProfileR
             to_char(users.created_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
             to_char(users.updated_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at,
             COALESCE(user_mfa_state.state = 'enabled', FALSE) AS mfa_enabled,
-            (user_mfa_state.recovery_batch_id IS NOT NULL) AS totp_enabled
+            EXISTS(SELECT FROM totp_credentials WHERE user_id = users.id AND confirmed_at IS NOT NULL) AS totp_enabled,
+            (SELECT count(*) FROM user_mfa_recovery_codes AS code WHERE code.user_id = users.id
+                AND code.batch_id = user_mfa_state.recovery_batch_id AND code.used_at IS NULL) AS recovery_codes_left
         FROM users
         LEFT JOIN user_mfa_state ON user_mfa_state.user_id = users.id
         WHERE users.id = $1
@@ -544,6 +553,7 @@ async fn fetch_profile(pool: &PgPool, user_id: Uuid) -> Result<Option<MeProfileR
         updated_at: row.get("updated_at"),
         mfa_enabled: row.get("mfa_enabled"),
         totp_enabled: row.get("totp_enabled"),
+        recovery_codes_left: row.get("recovery_codes_left"),
     }))
 }
 
@@ -571,7 +581,9 @@ async fn update_profile(
         SELECT
             updated.*,
             COALESCE(user_mfa_state.state = 'enabled', FALSE) AS mfa_enabled,
-            (user_mfa_state.recovery_batch_id IS NOT NULL) AS totp_enabled
+            EXISTS(SELECT FROM totp_credentials WHERE user_id = (updated.id)::uuid AND confirmed_at IS NOT NULL) AS totp_enabled,
+            (SELECT count(*) FROM user_mfa_recovery_codes AS code WHERE code.user_id = (updated.id)::uuid
+                AND code.batch_id = user_mfa_state.recovery_batch_id AND code.used_at IS NULL) AS recovery_codes_left
         FROM updated
         LEFT JOIN user_mfa_state ON user_mfa_state.user_id = (updated.id)::uuid
     "#;
@@ -591,6 +603,7 @@ async fn update_profile(
         updated_at: row.get("updated_at"),
         mfa_enabled: row.get("mfa_enabled"),
         totp_enabled: row.get("totp_enabled"),
+        recovery_codes_left: row.get("recovery_codes_left"),
     }))
 }
 

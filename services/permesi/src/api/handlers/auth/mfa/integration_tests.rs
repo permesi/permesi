@@ -212,11 +212,31 @@ fn app_router(auth_state: AuthState, pool: PgPool, totp_service: TotpService) ->
             delete(crate::api::handlers::me::disable_totp),
         )
         .route("/v1/me", get(crate::api::handlers::me::get_me))
+        .route(
+            "/v1/auth/session",
+            get(crate::api::handlers::auth::session::session),
+        )
         .with_state(MfaTestState {
             auth: std::sync::Arc::new(auth_state),
             pool,
             totp: totp_service,
         })
+}
+
+fn get_request(token: &str, path: &str) -> Result<Request<Body>> {
+    Ok(Request::builder()
+        .uri(path)
+        .header(COOKIE, format!("__Host-permesi_session={token}"))
+        .body(Body::empty())?)
+}
+
+/// Reads one JSON resource that the signed-in person owns.
+async fn get_json(app: &Router, token: &str, path: &str) -> Result<serde_json::Value> {
+    let response = app.clone().oneshot(get_request(token, path)?).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    Ok(serde_json::from_slice(
+        &to_bytes(response.into_body(), usize::MAX).await?,
+    )?)
 }
 
 /// Builds one cookie-bound MFA proof request for cross-instance HTTP regressions.
@@ -642,6 +662,15 @@ async fn totp_deletion_preserves_security_key() -> Result<()> {
     // 2. Enable MFA with TOTP (recovery batch)
     let batch_id = Uuid::new_v4();
     super::storage::upsert_mfa_state(&ctx.pool, user_id, MfaState::Enabled, Some(batch_id)).await?;
+    // One unused code of this batch, and one of a batch that a newer one replaced.
+    sqlx::query(
+        "INSERT INTO user_mfa_recovery_codes(user_id,batch_id,code_hash)
+         VALUES($1,$2,'current'),($1,uuidv4(),'replaced')",
+    )
+    .bind(user_id)
+    .bind(batch_id)
+    .execute(&ctx.pool)
+    .await?;
 
     let app = app_router(auth_state(), ctx.pool.clone(), ctx.totp_service.clone());
 
@@ -664,10 +693,12 @@ async fn totp_deletion_preserves_security_key() -> Result<()> {
         .await?
         .ok_or_else(|| anyhow!("MFA state not found"))?;
     assert_eq!(state.state, MfaState::Enabled);
-    assert!(
-        state.recovery_batch_id.is_none(),
-        "Recovery batch should be cleared"
-    );
+    // The person can still lose the remaining key, so the codes stay valid.
+    assert_eq!(state.recovery_batch_id, Some(batch_id));
+    let me = get_json(&app, &token, "/v1/me").await?;
+    assert_eq!(me.pointer("/mfa_enabled"), Some(&json!(true)));
+    assert_eq!(me.pointer("/totp_enabled"), Some(&json!(false)));
+    assert_eq!(me.pointer("/recovery_codes_left"), Some(&json!(1)));
 
     Ok(())
 }
@@ -719,59 +750,55 @@ async fn totp_deletion_disables_mfa_when_no_keys() -> Result<()> {
     Ok(())
 }
 
+/// The sign-in page offers exactly the factors that exist: recovery codes are not an app, and an
+/// enrollment that was never finished is not one either.
 #[tokio::test]
-async fn session_response_includes_mfa_flags() -> Result<()> {
+async fn session_response_names_only_existing_factors() -> Result<()> {
     let Some(ctx) = TestContext::new().await? else {
         return Ok(());
     };
-
     let email = "flags@example.com";
     let user_id = insert_active_user(&ctx.pool, email).await?;
     let token = insert_session(&ctx.pool, user_id).await?;
+    let app = app_router(auth_state(), ctx.pool.clone(), ctx.totp_service.clone());
 
-    // 1. Setup both factors
-    let cred_id = vec![1u8, 3, 3, 7];
+    super::storage::upsert_mfa_state(&ctx.pool, user_id, MfaState::Enabled, Some(Uuid::new_v4()))
+        .await?;
     sqlx::query(
         "INSERT INTO security_keys (credential_id, user_id, label, public_key, sign_count) VALUES ($1, $2, 'test', $3, 0)"
     )
-    .bind(&cred_id)
+    .bind(vec![1u8, 3, 3, 7])
     .bind(user_id)
     .bind(vec![0u8; 32])
     .execute(&ctx.pool)
     .await?;
+    let (_, _, credential) = ctx.totp_service.enroll_begin(user_id, email, None).await?;
+    let session = get_json(&app, &token, "/v1/auth/session").await?;
+    assert_eq!(session.pointer("/totp_enabled"), Some(&json!(false)));
+    assert_eq!(session.pointer("/webauthn_enabled"), Some(&json!(true)));
 
-    let batch_id = Uuid::new_v4();
-    super::storage::upsert_mfa_state(&ctx.pool, user_id, MfaState::Enabled, Some(batch_id)).await?;
+    crate::totp::repo::TotpRepo::confirm_credential(&ctx.pool, user_id, credential).await?;
+    let session = get_json(&app, &token, "/v1/auth/session").await?;
+    assert_eq!(session.pointer("/totp_enabled"), Some(&json!(true)));
+    Ok(())
+}
 
-    // 2. Fetch session
-    let app = Router::new()
-        .route(
-            "/v1/auth/session",
-            get(crate::api::handlers::auth::session::session),
-        )
-        .with_state(SessionTestState {
-            auth: std::sync::Arc::new(auth_state()),
-            pool: ctx.pool.clone(),
-        });
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/v1/auth/session")
-                .header(COOKIE, format!("__Host-permesi_session={token}"))
-                .body(Body::empty())?,
-        )
+/// Factors that cannot be read are an outage, never "this account has none".
+#[tokio::test]
+async fn session_response_reports_unreadable_factors() -> Result<()> {
+    let Some(ctx) = TestContext::new().await? else {
+        return Ok(());
+    };
+    let user_id = insert_active_user(&ctx.pool, "unreadable@example.com").await?;
+    let token = insert_session(&ctx.pool, user_id).await?;
+    let app = app_router(auth_state(), ctx.pool.clone(), ctx.totp_service.clone());
+    sqlx::query("ALTER TABLE security_keys RENAME TO security_keys_gone")
+        .execute(&ctx.pool)
         .await?;
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), usize::MAX).await?;
-    let session: crate::api::handlers::auth::types::SessionResponse =
-        serde_json::from_slice(&body)?;
-
-    assert!(session.totp_enabled);
-    assert!(session.webauthn_enabled);
-
+    let response = app
+        .oneshot(get_request(&token, "/v1/auth/session")?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     Ok(())
 }
 

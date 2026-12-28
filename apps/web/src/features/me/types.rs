@@ -17,6 +17,9 @@ pub struct MeProfile {
     pub scopes: Vec<String>,
     pub mfa_enabled: bool,
     pub totp_enabled: bool,
+    /// Unused recovery codes; `None` from a server that doesn't report them yet.
+    #[serde(default)]
+    pub recovery_codes_left: Option<u32>,
 }
 
 /// Request body for `PATCH /v1/me`. Omitted fields keep their current server value.

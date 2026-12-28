@@ -130,7 +130,7 @@ fn removal_form(state: RemovalForm) -> impl IntoView {
                                                                     </p>
                                                                 </div>
                                                                 <p class="text-xs text-red-700 dark:text-red-300 mb-4">
-                                                                    "This will disable two-factor authentication for your account. Please enter your password to confirm."
+                                                                    "Signing in will no longer accept codes from this app. Without a security key, two-factor authentication is off afterwards. Enter your password to confirm."
                                                                 </p>
                                                                 <div>
                                                                     <label class="block mb-1 text-xs font-medium text-red-900 dark:text-red-200" for="delete_password">

@@ -208,7 +208,10 @@ fn LandingPage() -> impl IntoView {
                 }.into_any()
             } else if auth.is_authenticated.get() {
                 // Redirect to personal account overview if authenticated
-                navigate(paths::ACCOUNT, leptos_router::NavigateOptions::default());
+                navigate(
+                    paths::ACCOUNT,
+                    leptos_router::NavigateOptions { replace: true, ..Default::default() },
+                );
                 ().into_any()
             } else {
                 view! { <WelcomePage /> }.into_any()
@@ -250,7 +253,7 @@ fn WelcomePage() -> impl IntoView {
                 {BRAND_TAGLINE}
             </p>
             <p class="text-sm text-balance text-gray-600 dark:text-gray-400 mb-8 max-w-md">
-                "Sign\u{a0}in to your apps with one Permesi account. See what each one asks for before you let it\u{a0}in."
+                "Sign\u{a0}in to your apps with one Permesi account."
             </p>
             <div class="mx-auto flex w-full max-w-sm flex-col gap-3 sm:flex-row justify-center">
                 <A
