@@ -1,15 +1,26 @@
 # Sign-in providers
 
-People can sign in with an account they already have at a provider. **Google** is supported today. Nothing
-about your registration there is built in: an operator enters the client ID and secret that Google gave to this
-instance, and can turn it off again at any time.
+People can sign in with an account they already have somewhere else. An operator chooses where: nothing is on until
+the operator enters the registration that the provider gave to this instance.
+
+| Provider | For whom | Server | What Permesi reads |
+| --- | --- | --- | --- |
+| Google | Gmail and Google Workspace | Fixed | ID token |
+| Microsoft | Outlook, Hotmail, Xbox and Microsoft 365 | Fixed | ID token |
+| GitHub | Developers | Fixed | The account's number |
+| GitLab | Developers | GitLab.com or your own | ID token |
+| Discord | Communities | Fixed | The account's number |
+| Permesi | People with an account on another Permesi | The other server | ID token |
 
 A person first connects the provider to their account under **Security**, while signed in with a password or
 passkey. Permesi never creates an account for somebody who comes from a provider and never matches accounts
 by e-mail address. Otherwise whoever controls an address at the provider could take over the account that uses
-the same address here.
+the same address here. Permesi asks for nothing but the permanent identifier: no name, address or contacts.
 
-## Set up Google
+Applications notice nothing of this. They send people to Permesi as before, and the sign-in page offers the providers
+that are on.
+
+## Set one up
 
 You need to be a [platform operator](operator-designation.md), and the server needs `PERMESI_OIDC_ISSUER`.
 
@@ -17,32 +28,89 @@ You need to be a [platform operator](operator-designation.md), and the server ne
 2. Prepare OpenBao. The client secret is encrypted with the Transit key `identity-providers`. On a deployment
    that is older than this feature, apply the [OpenTofu module](../openbao/contrib/opentofu/README.md) again; it
    creates the key and lets Permesi use it.
-3. Let the API servers open HTTPS connections to `oauth2.googleapis.com`. With the
-   [Helm chart](https://github.com/permesi/permesi-helm), add it to the egress rules if you restrict egress.
-4. In the Permesi console open **Platform Admin → Sign-in Providers** and copy the return address. It is always
-   `<issuer>/v1/auth/provider/google/callback`.
-5. In the [Google Cloud console](https://console.cloud.google.com/auth/overview) choose or create a project and
-   open **Google Auth Platform**:
-   1. **Branding:** enter the name people should see, a support address, your website and its privacy policy.
-   2. **Audience:** choose **External** so that people outside of your own Google organization can use it. While
-      the status is **Testing**, only the [test users you list](https://support.google.com/cloud/answer/15549945)
-      can sign in. Choose **Publish app** when you are ready.
-   3. **Clients:** choose **Create client** and the type **Web application**. Under **Authorized redirect URIs**
-      add the return address from step 4, character by character. JavaScript origins stay empty.
-   4. Copy the client ID and the client secret. Google shows the secret only now.
-6. Enter both in the Permesi console, tick **People can use it** and save. The console asks for your password if
-   you have not entered it in the last ten minutes.
-7. Connect your own Google account under **Account → Security**, sign out, and choose **Continue with Google**.
+3. If you restrict outgoing connections, let the API servers reach the provider over HTTPS. With the
+   [Helm chart](https://github.com/permesi/permesi-helm), add it to the egress rules.
 
-Permesi asks Google only for the scope `openid`, so it receives a permanent identifier and no name, address or
-contacts. Use a separate Google client for each environment.
+   | Provider | Hosts |
+   | --- | --- |
+   | Google | `oauth2.googleapis.com` |
+   | Microsoft | `login.microsoftonline.com` |
+   | GitHub | `github.com`, `api.github.com` |
+   | GitLab, Permesi | The server you enter |
+   | Discord | `discord.com` |
+
+4. In the Permesi console open **Platform Admin → Sign-in Providers** and open the provider. The page shows the steps
+   at the provider and the return address to enter there. It is always `<issuer>/v1/auth/provider/<provider>/callback`.
+5. Enter the client ID and secret, keep **People can use it** ticked and save. The console asks for your password if
+   you have not entered it in the last ten minutes.
+6. Connect your own account under **Account → Security**, sign out, and sign in with it.
+
+Use a registration of its own for each environment, and only for Permesi.
+
+### Google
+
+1. In the [Google Cloud console](https://console.cloud.google.com/auth/overview) choose or create a project and
+   open **Google Auth Platform**.
+2. **Branding:** enter the name people should see, a support address, your website and its privacy policy.
+3. **Audience:** choose **External** so that people outside of your own Google organization can use it. While
+   the status is **Testing**, only the [test users you list](https://support.google.com/cloud/answer/15549945)
+   can sign in. Choose **Publish app** when you are ready.
+4. **Clients:** choose **Create client** and the type **Web application**. Under **Authorized redirect URIs**
+   add the return address, character by character. JavaScript origins stay empty.
+5. Copy the client ID and the client secret. Google shows the secret only now.
+
+### Microsoft
+
+1. In the [Microsoft Entra admin center](https://entra.microsoft.com) open **Entra ID → App registrations** and choose
+   [**New registration**](https://learn.microsoft.com/entra/identity-platform/quickstart-register-app).
+2. As **Supported account types** choose **Any Entra ID Tenant + Personal Microsoft accounts**. Permesi supports only
+   this type.
+3. Add the return address as a redirect URI of the type **Web**.
+4. Copy the **Application (client) ID**, create a client secret, and copy its value. Its ID is not the secret.
+
+A secret of Microsoft expires. Note the day and enter a new one before it. Microsoft also gives a person
+[another identifier for every client ID](https://learn.microsoft.com/entra/identity-platform/id-token-claims-reference),
+so with another registration everybody has to disconnect and connect again. A company can require that its administrator
+allows an app first.
+
+### GitHub
+
+Under **Settings → Developer settings → OAuth apps** of your account or organization choose **New OAuth app**, and enter
+the return address as **Authorization callback URL**. Then generate a client secret. A GitHub App is something else and is
+not needed. Permesi asks for [no scope](https://docs.github.com/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps),
+which allows reading public information only.
+
+### GitLab
+
+Add an [application](https://docs.gitlab.com/integration/oauth_provider/) for your user, a group or the whole server, with
+the return address as redirect URI, **Confidential** ticked and only the scope `openid`. For a server of your own, replace
+`https://gitlab.com` with its address.
+
+### Discord
+
+Create an application in the [developer portal](https://discord.com/developers/applications). Its **OAuth2** page
+has the client ID and secret, and the list of redirects for the return address. Permesi asks for the scope `identify`.
+
+### Another Permesi
+
+On the other server an operator creates an [application](connect-your-first-app.md) of the kind **Website with a server**
+with the return address as its callback address, and decides there who may sign in. Enter its client ID and secret here
+together with the address of that server, which is its `PERMESI_OIDC_ISSUER`.
+
+### The address of a server
+
+For GitLab and Permesi an operator enters the address: `https://` and a name, without a port or path. Permesi connects to it
+only when the name leads to public addresses, checks this for every connection, and never follows a redirect. Otherwise an
+operator could make the server reach services that only it can reach. If your GitLab or Permesi is inside of your own network, set
+`--provider-private-addresses`; ports and plain IP addresses are allowed then too. TLS is always verified.
+
+The address can't change while people are connected, because another server could give the same identifier to somebody else.
 
 ### Change or turn it off
 
-- **New secret:** create a second one at Google, enter it here, then delete the old one there. The field is
+- **New secret:** create a second one at the provider, enter it here, then delete the old one there. The field is
   always empty because the server never returns the secret; leaving it empty keeps the stored one.
-- **New client ID:** it always needs its own secret. Google's identifiers do not depend on the client, so people
-  stay connected.
+- **New client ID:** it always needs its own secret. People stay connected, except with Microsoft.
 - **Off:** nobody can start or finish signing in with it, and connections stay. Sessions that exist go on.
 
 Every change is recorded in `identity_provider_audit_log` with the operator and without the secret, for a year. If
@@ -53,32 +121,33 @@ are under way; saving the same settings again, without entering a secret, does n
 
 | Action | Needs |
 | --- | --- |
-| Connect | A session with a password or passkey proof of the last ten minutes, when it starts and again when Google answers |
-| Sign in | The connected Google account, then the second factor if the account has one. A recovery code needs a sign-in with the password or a passkey |
+| Connect | A session with a password or passkey proof of the last ten minutes, when it starts and again when the provider answers |
+| Sign in | The connected account, then the second factor if the account has one. A recovery code needs a sign-in with the password or a passkey |
 | Disconnect | A password or passkey proof of the last ten minutes. It works while the provider is turned off |
 
-An account has one connection per provider, and a Google account belongs to one account here. Everybody keeps
-their password, so disconnecting or losing the Google account locks nobody out.
+An account has one connection per provider, and an account at a provider belongs to one account here. Everybody keeps
+their password, so disconnecting or losing the account there locks nobody out.
 
-A sign-in with Google is a full sign-in for applications, but no proof of the password: changing the password, a
-factor, a connection, an application or an operator asks for the password first. So somebody who takes over a Google
-account cannot take over the account here for good. For the same reason Google doesn't sign in an account that
+A sign-in with a provider is a full sign-in for applications, but no proof of the password: changing the password, a
+factor, a connection, an application or an operator asks for the password first. So somebody who takes over an account
+at a provider cannot take over the account here for good. For the same reason a provider doesn't sign in an account that
 still has to set up a required second factor: that takes the password or a passkey. See
 [session lifecycle](mfa-lifecycle.md).
 
 A password reset keeps the connection, like passkeys. If somebody else had access to an account, its owner should
-also look at **Security** and disconnect a Google account and remove passkeys that aren't theirs.
+also look at **Security** and disconnect a provider and remove passkeys that aren't theirs.
 
 Connecting and disconnecting appear in the [activity](sign-in-activity.md) of the account.
 
 ## How it works
 
 1. The page asks the server to start. The server stores one row in `provider_exchanges`, sets a cookie for this
-   browser (`__Host-permesi_provider`, `HttpOnly`, `Secure`, `SameSite=Lax`) and answers with Google's address.
-2. Google sends the browser to the return address with a one-time code.
+   browser (`__Host-permesi_provider`, `HttpOnly`, `Secure`, `SameSite=Lax`) and answers with the provider's address.
+2. The provider sends the browser to the return address with a one-time code.
 3. The server deletes the row that `state` and the cookie name together, and commits that before it uses the code.
    Every answer therefore works once, in the browser that started it.
-4. It exchanges the code for an ID token outside of any database transaction, using PKCE, and checks the claims.
+4. It exchanges the code outside of any database transaction, using PKCE, and learns which account it is: from the claims of
+   an ID token, or from the provider's account address with an access token that it then forgets.
 5. One transaction locks the account, the connection and the settings, and issues the session or stores the connection. A
    change of the settings, a suspended account or an ended session since step 1 refuses it.
 6. The browser goes to `/login` or `/account/security` with `provider=done` or a fixed `provider_error`. These
@@ -89,25 +158,30 @@ The row holds `state`, the cookie and the session only as hashes, next to the pr
 connection, the account. The PKCE verifier and the nonce are derived from the cookie's random value, so a copy
 of the database cannot complete a sign-in.
 
-**Why no signature check:** the ID token comes directly from Google's token endpoint over verified TLS.
+**Why no signature check:** the ID token comes directly from the provider's token endpoint over verified TLS.
 [OpenID Connect Core 3.1.3.7](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation) allows this
 to replace checking the signature, and the keys to check it with would come over the same kind of connection. All other
-rules apply: issuer, audience, authorized party, expiry, issue time, nonce and a usable identifier. The return must
-also name Google as its issuer (`iss`, RFC 9207). No ID token is ever accepted from a browser.
+rules apply: issuer, audience, authorized party, expiry, issue time, nonce and a usable identifier. No ID token
+is ever accepted from a browser. Microsoft has an issuer for every tenant; the token must belong to the tenant that its issuer
+names, and the tenant is stored with the identifier.
+
+**One provider can't answer for another:** each has its own return address, and a pending round trip belongs to one provider.
+Google, Discord and Permesi also name themselves in the return (`iss`, RFC 9207), and Permesi refuses it if they don't. Any
+other name is refused for every provider.
 
 ### Errors on the page
 
 | `provider_error` | Meaning |
 | --- | --- |
-| `cancelled` | The person declined at Google |
-| `not_connected` | Nobody can sign in with this Google account. The answer is the same for a suspended account |
-| `taken` | The Google account is connected to another account here |
+| `cancelled` | The person declined at the provider |
+| `not_connected` | Nobody can sign in with this account. The answer is the same for a suspended account |
+| `taken` | It is connected to another account here |
 | `reauthenticate` | The password is needed again before connecting |
 | `password_needed` | The account must set up its second factor first, with its password or a passkey |
 | `failed` | The return doesn't belong to this browser, was used, took too long, or its token is not valid |
-| `unavailable` | Google, OpenBao or the database did not answer, a limit was reached, or Google refused the client. The server's log says which |
+| `unavailable` | The provider, OpenBao or the database did not answer, a limit was reached, or the provider refused the client ID, secret or return address. The server's log says which |
 
-If Google itself shows `redirect_uri_mismatch`, the return address differs from the one in the console.
+If the provider itself shows an error about the redirect URI, the return address there differs from the one in the console.
 
 ## Settings and limits
 
@@ -115,6 +189,7 @@ If Google itself shows `redirect_uri_mismatch`, the return address differs from 
 | --- | --- | --- |
 | `--provider-timeout-seconds` / `PERMESI_PROVIDER_TIMEOUT_SECONDS` | `5` (1–10) | How long to wait for the provider |
 | `--provider-login-ttl-seconds` / `PERMESI_PROVIDER_LOGIN_TTL_SECONDS` | `600` (60–3600) | How long somebody may take at the provider |
+| `--provider-private-addresses` / `PERMESI_PROVIDER_PRIVATE_ADDRESSES` | off | Let an entered server address lead into a private network |
 
 Starting, and returning with the cookie of a round trip, count against the network limit `provider_login`, which grows and can be raised like the
 one for passwords. One network can hold only its share of pending sign-ins, and the oldest one goes when there are too
@@ -129,3 +204,27 @@ many. Both are described in [authentication operations](authentication-operation
 | `GET /v1/auth/provider/{provider}/callback` | The provider sends the browser here |
 | `GET /v1/me/providers`, `POST` and `DELETE /v1/me/providers/{provider}` | The owner of the account |
 | `GET /v1/admin/providers`, `PUT /v1/admin/providers/{provider}` | Enabled platform operators |
+
+## Add a provider
+
+A provider is one file with facts, one icon and one line. There is no code to write, no page to change and no database change.
+
+1. Check that the provider supports the authorization code flow for a server with a secret, and tells who signed in with
+   either an ID token (OpenID Connect) or an address that returns a permanent `id`. An identifier that can be given to somebody else,
+   such as a name or an e-mail address, is not enough.
+2. In `services/permesi/src/api/handlers/auth/providers/catalog/` copy the file of a similar provider: `google.rs` for an ID token,
+   `github.rs` for an account address, `gitlab.rs` if operators enter the server. Fill in the addresses from the provider's own
+   documentation, and link it.
+3. Put its icon beside it as an SVG that looks right on white. Only shapes are allowed, and the brand's rules must allow the use.
+4. Add its name to the `catalog!` list in `mod.rs`. The order there is the order people see.
+5. Add its case to `CASES` in `auth/tests/providers/every.rs`: the same facts once more, written down independently. The tests then
+   run it through a complete sign-in and all refusals:
+
+   ```sh
+   cargo test --locked -p permesi --all-features --lib -- provider catalog
+   ```
+
+6. Try it with a real registration, and add it to the tables above.
+
+If a provider needs something these files can't say, extend the shared code in `oidc.rs`, `user_endpoint.rs` or `wire.rs` with an
+option that names what it does. Never make a check weaker for all providers to fit one.

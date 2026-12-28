@@ -120,6 +120,14 @@ async fn discovery_jwks_uri_publishes_keys_that_verify_issued_tokens() -> Result
     )?;
     assert_eq!(identity["iss"], issuer);
     assert_eq!(access["iss"], issuer);
+    // Another Permesi server that has this one as its sign-in provider accepts the token too.
+    let read = |issuer, nonce| {
+        let token = body["id_token"].as_str().unwrap_or_default();
+        crate::api::handlers::auth::providers::subject_from_permesi(token, issuer, &client, nonce)
+    };
+    assert_eq!(read(issuer, "discovery-nonce"), Ok(f.user.to_string()));
+    assert!(read(issuer, "another").is_err());
+    assert!(read("https://other.test", "discovery-nonce").is_err());
     Ok(())
 }
 

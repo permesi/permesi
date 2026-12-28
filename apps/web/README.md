@@ -60,7 +60,7 @@ separate account types:
   - `/console/applications`: Applications, `/new` to create one, and per application the overview,
     `/people`, `/clients`, `/clients/:client_id` and `/scopes`. **Activity** opens Sign-in Activity
     filtered to that application.
-  - `/console/providers`: The registration at a [sign-in provider](../../docs/sign-in-providers.md) such as Google.
+  - `/console/providers`: The [sign-in providers](../../docs/sign-in-providers.md) with the steps and the form for each registration.
     The client secret is only ever sent, never shown.
   - `/console/admin*`, `/console/users*`: Operator-only platform administration. `/console` leads operators
     to the applications and everybody else to `/account`.

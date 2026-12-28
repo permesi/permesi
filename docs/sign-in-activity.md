@@ -7,8 +7,8 @@ Permesi records who signed in, how, from which address and country, and with wha
 
 | Kind | When | Methods |
 | --- | --- | --- |
-| `login` | A login succeeded, was refused, or was started and never completed | `password`, `passkey`, `totp`, `security_key`, `recovery_code`, `google` |
-| `provider_connected`, `provider_disconnected` | The owner connected or disconnected a [sign-in provider](sign-in-providers.md) | `google` |
+| `login` | A login succeeded, was refused, or was started and never completed | `password`, `passkey`, `totp`, `security_key`, `recovery_code`, `provider:<name>` such as `provider:google` |
+| `provider_connected`, `provider_disconnected` | The owner connected or disconnected a [sign-in provider](sign-in-providers.md) | `provider:<name>` |
 | `app_sign_in` | An application received an authorization code; includes its application | `existing_session`, or `new_session` when the login happened after this request began, in this tab or another |
 | `password_reset` | A reset link was used to set a new password | `email_link` |
 | `session_ended` | One action ended one or more sessions | `user`, `operator`, `password_change`, `recovery_code`, `system` |

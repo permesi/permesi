@@ -121,7 +121,7 @@ pub(super) async fn redeem(
 
 /// Applies the claim rules of `OpenID` Connect Core 3.1.3.7 to a token that came directly from
 /// the provider, and returns its `sub`. Only one audience is accepted: this registration.
-fn subject(
+pub(super) fn subject(
     token: &str,
     issuer: ExpectedIssuer<'_>,
     client_id: &str,

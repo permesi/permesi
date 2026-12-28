@@ -83,7 +83,7 @@ Key invariants:
 - **Client-side OPAQUE:** User passwords never leave the browser. PostgreSQL stores permanent registration records (`opaque_registration_record`) and transient, single-attempt, XChaCha20-Poly1305 AEAD-sealed ceremony rows (`opaque_exchanges`).
 - **Discoverable Passkeys & Hardware Keys:** All four WebAuthn ceremonies persist sealed `webauthn-rs` state in `webauthn_exchanges` with SHA-256 reference hashes and database-clock expiry.
 - **Atomic consumption & identity locking:** Finish handlers delete and return the pending exchange row before interpreting the proof, then lock the user and credential rows in PostgreSQL before checking `users.status`, `authentication_not_before`, and MFA state.
-- **Outside providers:** A connected [Google account](sign-in-providers.md) can replace the password at sign-in, never the second factor. Its round trip is a hashed single-use row in `provider_exchanges` bound to a browser cookie, and the session does not count as a recent password proof.
+- **Outside providers:** A connected [account at a provider](sign-in-providers.md), such as Google or Microsoft, can replace the password at sign-in, never the second factor. Its round trip is a hashed single-use row in `provider_exchanges` bound to a browser cookie, and the session does not count as a recent password proof.
 - **Consistent MFA enforcement:** If TOTP or security keys are enabled on an account, password, passkey and provider logins issue a scoped MFA challenge session backed by a shared PostgreSQL failure counter before issuing a replacement full session cookie.
 
 ## Cryptography Summary

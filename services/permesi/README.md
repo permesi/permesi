@@ -345,6 +345,7 @@ Operators enter the provider itself, such as Google, in the console; see
 
 - `--provider-timeout-seconds` / `PERMESI_PROVIDER_TIMEOUT_SECONDS` (default `5`)
 - `--provider-login-ttl-seconds` / `PERMESI_PROVIDER_LOGIN_TTL_SECONDS` (default `600`)
+- `--provider-private-addresses` / `PERMESI_PROVIDER_PRIVATE_ADDRESSES` (default off)
 
 ### MFA config flags
 

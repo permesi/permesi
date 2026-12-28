@@ -188,6 +188,19 @@ impl Provider {
     }
 }
 
+/// Reads a real ID token of this service the way another Permesi server would.
+#[cfg(test)]
+pub(crate) fn subject_from_permesi(
+    id_token: &str,
+    issuer: &str,
+    client_id: &str,
+    nonce: &str,
+) -> Result<String, &'static str> {
+    let now = jiff::Timestamp::now().as_second();
+    let issuer = ExpectedIssuer::Entered(issuer);
+    oidc::subject(id_token, issuer, client_id, nonce, now)
+}
+
 /// Matches the database constraint.
 const MAX_ADDRESS_BYTES: usize = 255;
 

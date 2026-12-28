@@ -116,7 +116,7 @@ While locked, the answer is `429` with `Retry-After` even for the right code, an
 the countdown. Attempts during a lock don't count and don't extend it. A guesser gets about ten
 codes a day.
 
-Only somebody who has the password or a connected [Google account](sign-in-providers.md) can cause this
+Only somebody who has the password or a connected [account at a provider](sign-in-providers.md) can cause this
 lock. The owner can still sign in with a security key or a recovery code, and should change the password
-or disconnect the Google account; the activity shows which one was used. Setting up a new authenticator starts
+or disconnect the provider; the activity shows which one was used. Setting up a new authenticator starts
 without a lock. Replicas older than this version neither count nor lock.
