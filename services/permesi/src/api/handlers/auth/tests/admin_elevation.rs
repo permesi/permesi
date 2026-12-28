@@ -1161,3 +1161,38 @@ async fn runtime_role_can_record_and_replace_a_grant_but_not_move_or_delete_one(
     assert_eq!(infra(&router, Some(&kept)).await?, StatusCode::OK);
     Ok(())
 }
+
+/// Whoever is signed out or suspended while OpenBao checks the token does not become operator.
+#[tokio::test]
+async fn token_claim_rechecks_account_and_session_after_openbao() -> Result<()> {
+    let f = Fixture::new().await?;
+    f.openbao_token(3600, Duration::from_millis(700)).await;
+    let app = f.replica(DEFAULT_TTL)?;
+    for sql in [
+        "DELETE FROM user_sessions WHERE user_id=$1",
+        "UPDATE users SET status='disabled' WHERE id=$1",
+    ] {
+        let id = user(&f.db.pool).await?;
+        let cookie = storage::insert_session(&f.db.pool, id, 3600).await?;
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/auth/admin/bootstrap")
+            .header(COOKIE, format!("__Host-permesi_session={cookie}"))
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"openbao_token":"s.operator"}).to_string(),
+            ))?;
+        let meanwhile = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            sqlx::query(sql).bind(id).execute(&f.db.pool).await
+        };
+        let (answer, ended) = tokio::join!(app.clone().oneshot(request), meanwhile);
+        assert_eq!(ended?.rows_affected(), 1);
+        assert_eq!(answer?.status(), StatusCode::UNAUTHORIZED, "{sql}");
+        let operators: i64 = sqlx::query_scalar("SELECT count(*) FROM platform_operators")
+            .fetch_one(&f.db.pool)
+            .await?;
+        assert_eq!(operators, 0, "{sql}");
+    }
+    Ok(())
+}

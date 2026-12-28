@@ -137,7 +137,7 @@ fn ConfirmButton(code: StoredValue<String>) -> impl IntoView {
     });
     view! {
         <p class="text-sm text-gray-600 dark:text-gray-300">
-            "Confirm with the passkey you want to use for the admin pages. Add a second one later, in case you lose it."
+            "Confirm with the passkey you want to use for the admin pages. Only this one will open them, so choose one you will not lose."
         </p>
         <Button on_click=move |_| { set_error.set(None); confirm.dispatch(()); } disabled=confirm.pending()>
             "Confirm with passkey"

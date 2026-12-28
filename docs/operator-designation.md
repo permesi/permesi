@@ -95,7 +95,8 @@ operators, applications and sign-in providers need no admin elevation.
 `POST /v1/auth/admin/passkey/start` gives the session a challenge that counts once, and
 `POST /v1/auth/admin/passkey/elevate` takes the answer. User verification is required. The
 elevation remembers its passkey: when the passkey is removed or no longer trusted, the pages close.
-An operator cannot remove the last passkey that opens them. The limits on attempts are the same as
+An operator cannot remove the last passkey that opens them. A second passkey is no replacement
+yet: after losing the trusted one, the admin pages need an OpenBao token. The limits on attempts are the same as
 for OpenBao tokens. The audit history keeps with each `bootstrap` and `elevate` whether an OpenBao
 token, the link or a passkey was used.
 

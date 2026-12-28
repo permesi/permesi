@@ -4599,7 +4599,7 @@
             }
           },
           "403": {
-            "description": "The link does not work: unknown, ended, used, replaced, or made for another address.",
+            "description": "Foreign origin, or the link does not work: unknown, ended, replaced, or made for another address.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4609,7 +4609,7 @@
             }
           },
           "404": {
-            "description": "This instance already had an operator.",
+            "description": "This instance already had an operator, for example because the link was used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4875,7 +4875,7 @@
             }
           },
           "403": {
-            "description": "Not an enabled operator, or the passkey is not a trusted one.",
+            "description": "Foreign origin, not an enabled operator, or the passkey is not a trusted one.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4941,7 +4941,7 @@
             }
           },
           "400": {
-            "description": "Missing or foreign origin, or passkeys are only a preview here.",
+            "description": "Missing origin, or passkeys are only a preview here.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4952,6 +4952,16 @@
           },
           "401": {
             "description": "Missing or invalid session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Foreign origin.",
             "content": {
               "application/json": {
                 "schema": {
