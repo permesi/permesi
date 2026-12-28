@@ -43,7 +43,7 @@ pub struct AppState {
 
     /// Last bounded background readiness observation.
     pub observation: service_utils::health::Observation,
-    /// Operator limits for hierarchy mutation handlers and their transactions.
+    /// Operator limits for application mutation handlers and their transactions.
     pub tenant_mutations: super::tenant::MutationPolicy,
     /// OPAQUE, session, MFA, and rate-limit state for the auth endpoints.
     pub auth: Arc<AuthState>,

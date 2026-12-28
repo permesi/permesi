@@ -48,7 +48,7 @@ trusted proxy setting, and the country from a header that proxy sends; without o
 | Any user | Account → Security → Recent activity | `GET /v1/me/activity` | Everything recorded about their own account |
 | Platform operator | Admin → Sign-in Activity | `GET /v1/admin/activity` | Every record on the platform |
 
-The Activity page of an application is the operator list filtered by that application.
+An application's **Activity** link opens the operator list filtered by that application.
 
 Lists have 50 records a page, newest first. They are ordered by the time a record was created,
 which never changes, so paging does not repeat or skip records. The operator list
@@ -91,8 +91,5 @@ clears its attempt. Deleting an account deletes its records, and the runtime rol
 
 ## Upgrade
 
-Apply `db/sql/02_permesi.sql` before starting the new version, which refuses to start without the
-table. The previous version keeps working with the new schema, but the logins it handles are not
-recorded. To have no gap, stop every old replica before starting the new version.
-Update the backend and the web application together, because the user list changed its format. During a rolling update, a password login started by the new version and finished by the
-old one stays counted as `incomplete`.
+Moving from 0.6 to 0.7.0 requires a fresh database. Follow the [setup guide](../SETUP.md#moving-from-06-to-070)
+and update the backend and web application together.

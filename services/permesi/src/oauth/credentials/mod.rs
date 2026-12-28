@@ -1,9 +1,10 @@
 //! Confidential-client credential lifecycle, separate from user consent and token issuance.
 //!
 //! Flow Overview: session management resolves an application, hashing runs in
-//! bounded blocking workers without database locks after a short preflight, then a PostgreSQL transaction rechecks
-//! membership/ancestry and serializes one current plus one retiring credential. Only
-//! issuance returns plaintext. Verification reloads and locks current shared authority
+//! bounded blocking workers without database locks after a short preflight, then a PostgreSQL
+//! transaction rechecks the operator's authority and the client's application and serializes
+//! one current plus one retiring credential. Only issuance returns plaintext.
+//! Verification reloads and locks current shared authority
 //! after hashing; the caller retains the transaction through eventual code redemption.
 //! Worker permits are availability controls, never replica-local credential state.
 

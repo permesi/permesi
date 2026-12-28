@@ -510,7 +510,7 @@ async fn update_user_profile(
 }
 
 /// Deletes only after global delete authorization; dependent history blocks deletion atomically.
-/// Foreign-key conflicts disclose no tenant, grant or token identifiers. The caller commits
+/// Foreign-key conflicts disclose no application, grant or token identifiers. The caller commits
 /// the deletion together with its audit row.
 async fn delete_user_record(
     connection: &mut PgConnection,

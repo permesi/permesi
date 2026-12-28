@@ -88,7 +88,7 @@ impl Filters {
 #[derive(Clone, Debug, Deserialize)]
 pub struct Account {
     pub id: String,
-    /// Absent when the person did not share it with the application.
+    /// The current account email, when available.
     pub email: Option<String>,
 }
 

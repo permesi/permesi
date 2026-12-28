@@ -37,9 +37,10 @@ Permesi separates two navigation contexts for the same authenticated person with
 separate account types:
 
 - **Personal Account** (default post-login experience):
-  - `/account` (and legacy `/console/dashboard`): Account overview summarizing identity,
-    security & sessions, connected apps, and data & privacy as one list, plus an Administration list
-    for platform operators.
+  - `/account` (and legacy `/console/dashboard`): Account overview with fixed links to Personal info,
+    Security, Connected apps, Public profile, and Data & privacy. People without operator access
+    navigate from this page and return using the **Account** link. Operators also have an
+    **Administration** section and side navigation.
   - `/account/profile` (and legacy `/console/me`): Personal info with inline editing of
     display name and language/locale via `PATCH /v1/me` (including clearing values and
     dirty-state/unload protection), plus read-only account metadata.
@@ -55,13 +56,15 @@ separate account types:
     checks, client-side square `<canvas>` avatar cropper & upload/delete, per-attribute
     visibility controls (`FieldVisibility`), independent public profile vs. universal
     avatar publication switches, live identity card preview, and copyable share/embed URLs.
-- **Administration** (platform operators only; everybody else gets the 404 page and no request is sent):
+- **Administration** (platform operators, with first-operator setup available while bootstrap is open):
   - `/console/applications`: Applications, `/new` to create one, and per application the overview,
-    `/people`, `/clients`, `/clients/:client_id` and `/scopes`.
+    `/people`, `/clients`, `/clients/:client_id` and `/scopes`. **Activity** opens Sign-in Activity
+    filtered to that application.
   - `/console/providers`: The registration at a [sign-in provider](../../docs/sign-in-providers.md) such as Google.
     The client secret is only ever sent, never shown.
   - `/console/admin*`, `/console/users*`: Operator-only platform administration. `/console` leads operators
     to the applications and everybody else to `/account`.
+    **Set up administration** on the account overview leads to `/console/admin/claim` while bootstrap is open.
 - **Public & Auth**:
   - `/`: Landing page featuring the canonical open-door `BrandMark` hero lockup, concise tagline,
     and semantic Sign in / Create account links (routes authenticated sessions to `/account`)
@@ -91,7 +94,7 @@ Refresh refetches these server-owned values without changing login history.
 
 ## Applications console
 
-An application has one row of pages: Overview, Who can sign in, Clients, Scopes and Activity, which is the
+An application has links for Overview, Who can sign in, Clients, Scopes and Activity, which opens the
 platform's sign-in activity filtered by this application. What each of them does is described in
 [Applications](../../docs/applications.md#console).
 
@@ -276,7 +279,8 @@ sequenceDiagram
   
   ## Admin Elevation Flow
   
-  Platform operators must elevate their session to access administrative routes. This flow ensures that the infrastructure view requires a short-lived step-up backed by OpenBao.
+  Platform operators must elevate their session to open the Admin Overview, Sign-in Activity and
+  Network Limits pages under `/console/admin`. Elevation is a short-lived step-up backed by OpenBao.
   
   ```mermaid
   sequenceDiagram

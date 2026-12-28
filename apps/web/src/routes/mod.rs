@@ -56,7 +56,6 @@ use leptos_router::{
 };
 
 /// Type-safe route definitions and helpers.
-#[allow(dead_code)]
 pub mod paths {
     pub const LANDING: &str = "/";
     pub const LOGIN: &str = "/login";
@@ -74,11 +73,8 @@ pub mod paths {
     pub const ACCOUNT_APPS: &str = "/account/apps";
     pub const ACCOUNT_PRIVACY: &str = "/account/privacy";
 
-    // Administration, and older addresses of account pages, under /console
-    pub const DASHBOARD: &str = "/console/dashboard";
+    // Administration and the older personal info address under /console
     pub const ME: &str = "/console/me";
-    pub const ME_SECURITY: &str = "/console/me/security";
-    pub const ME_CONNECTED_APPS: &str = "/console/me/connected-apps";
     pub const MFA_SETUP: &str = "/console/mfa/setup";
     pub const MFA_CHALLENGE: &str = "/console/mfa/challenge";
     pub const ADMIN: &str = "/console/admin";

@@ -3,7 +3,7 @@
 //! This module provides endpoints for starting and finishing the OPAQUE PAKE
 //! registration flow. Both endpoints apply server-owned signup eligibility independently;
 //! finish atomically stores only a pending user, hashed verifier and protected email outbox.
-//! Admission is not proof of mailbox control, tenant membership or user consent.
+//! Admission is not proof of mailbox control, application access or user consent.
 //!
 //! A signup for an address whose account is still unverified replaces that pending record,
 //! and finish binds the record to the registering browser with a cookie (see

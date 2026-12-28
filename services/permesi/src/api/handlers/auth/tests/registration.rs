@@ -437,7 +437,7 @@ async fn verification_expiring_during_lock_wait_fails_closed() -> Result<()> {
     Ok(())
 }
 
-/// Trusted status, role, scope and membership fields cannot be smuggled into signup DTOs.
+/// Rejects browser-supplied status, verification, roles, scopes and the legacy organization ID.
 #[test]
 fn signup_dtos_reject_browser_supplied_authority() {
     for field in [

@@ -2,7 +2,7 @@
 //!
 //! Flow Overview: create labeled containers, wait for local readiness, apply the
 //! repository schemas, bootstrap least-privilege dynamic database roles and fresh
-//! OPAQUE/key material. No fixture user, membership, session or grant is inserted.
+//! OPAQUE/key material. No fixture user, application access entry, session or grant is inserted.
 
 use crate::{
     error::{Failure, Result, Safe, check},

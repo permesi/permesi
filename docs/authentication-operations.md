@@ -427,7 +427,7 @@ signup, reserved-domain rejection, pending-account activation, bounded user-row
 coordination and the sealed durable outbox with verified-TLS SMTP delivery
 ([email delivery](registration-security.md#email-delivery)). Email network operations run
 after a durable claim commits, so a slow provider holds no database locks or pooled
-connection. Domain admission, mail verification and application ownership checks
+connection. Domain admission, mail verification and application access checks
 are independent trust decisions.
 
 ## Email delivery metrics

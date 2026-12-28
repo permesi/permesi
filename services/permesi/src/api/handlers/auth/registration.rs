@@ -2,7 +2,7 @@
 //!
 //! Flow Overview: dispatch validates registration mode and exact domain lists. Both
 //! OPAQUE endpoints and transactional insertion apply this policy independently.
-//! Domain eligibility is not mailbox verification, tenant membership or user consent.
+//! Domain eligibility is not mailbox verification, application access or user consent.
 
 use anyhow::{Context, Result, ensure};
 use clap::ArgMatches;
@@ -125,7 +125,7 @@ impl Policy {
     }
 
     /// Authorizes only new registration, including the confirmation of one that is still pending;
-    /// never authentication, membership or delegated scopes. A refused domain covers its
+    /// never authentication, application access or delegated scopes. A refused domain covers its
     /// subdomains; accounts that are already active there keep signing in and resetting.
     pub(crate) fn permits(&self, email: &str) -> bool {
         self.mode != Mode::Closed
@@ -282,7 +282,7 @@ pub(super) async fn bounded<T>(
 #[cfg(test)]
 mod configuration_tests {
     use super::*;
-    /// Every mode/exception is dispatch-validated and domain matching never grants tenant authority.
+    /// Every mode/exception is dispatch-validated and domain matching never grants application access.
     #[test]
     fn registration_policy_modes_and_development_exceptions_are_explicit() -> Result<()> {
         let parse = |args: &[&str]| -> Result<Policy> {

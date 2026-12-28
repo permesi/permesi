@@ -5,7 +5,7 @@
 //! The link must arrive with the signup-binding cookie of the browser that registered
 //! the pending record (see `signup_binding`); without it nothing is consumed or activated.
 //! Resend serializes status/cooldown and enqueue against activation. Mailbox proof
-//! never overrides disabled state or supplies tenant/application authorization.
+//! never overrides disabled state or grants application access.
 
 use axum::{
     Json,

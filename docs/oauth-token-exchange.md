@@ -24,7 +24,7 @@ cross-origin access follows the existing configured CORS boundary; no wildcard i
 
 The service owns one PostgreSQL transaction from current client authentication through
 redemption, signing, hash-only receipt insertion and commit. Current/retiring secret
-verification is bounded Argon2id, followed by shared client/credential/ancestor locks
+verification is bounded Argon2id, followed by shared client, credential and application locks
 and an expiration check. The code redeemer locks its hash row, verifies exact client,
 redirect, S256, expiry, unused state, configured issuer/audience, active user,
 the application and its access rule, original grant, current user authorization revision and scope edges. The HTTP form never selects
@@ -153,5 +153,5 @@ retain verification keys through token lifetimes, downstream caches and rollback
 Run `just oauth-scenario-build`, then `target/debug/permesi-oauth-scenario --suite token`
 for the disposable real-service checks. See [scenario coverage](oauth-scenarios.md)
 for HTTP/SQL/browser distinctions, artifacts and cleanup. Unit and router tests additionally
-exercise deadline/signing rollback, expired codes, inactive membership, wrong bindings,
+exercise deadline/signing rollback, expired codes, lost application access, wrong bindings,
 claim verification and concurrent single-use issuance with real PostgreSQL and OpenBao.

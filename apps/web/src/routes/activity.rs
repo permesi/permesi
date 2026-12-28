@@ -50,35 +50,27 @@ pub(crate) fn MyActivitySection() -> impl IntoView {
 #[component]
 pub(crate) fn AdminActivityPage() -> impl IntoView {
     view! { <RequireAdmin children=move || view! {
-        <FilteredActivity
-            source=Source::Platform
-            title="Sign-in activity"
-            description="Sign-ins, refused attempts, password resets and revoked access for every account."
-        />
+        <FilteredActivity />
     } /> }
 }
 
-/// A titled list with filters taken from the page address.
+/// Lists platform sign-in activity with filters taken from the page address.
 #[component]
-fn FilteredActivity(
-    source: Source,
-    title: &'static str,
-    description: &'static str,
-) -> impl IntoView {
+fn FilteredActivity() -> impl IntoView {
     let query = use_query_map();
     let filters = Memo::new(move |_| {
         let query = query.read();
         Filters::from_lookup(|name| query.get(name))
     });
     view! {
-        <section class="space-y-6 text-gray-900 dark:text-white" aria-label=title>
+        <section class="space-y-6 text-gray-900 dark:text-white" aria-label="Sign-in activity">
             <div>
-                <h1 class="text-2xl font-semibold">{title}</h1>
-                <p class="text-sm text-gray-500 dark:text-gray-400">{description}</p>
+                <h1 class="text-2xl font-semibold">"Sign-in activity"</h1>
+                <p class="text-sm text-gray-500 dark:text-gray-400">"Sign-ins, refused attempts, password resets and revoked access for every account."</p>
             </div>
             <FilterForm filters />
             <div class="rounded-lg border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800">
-                <ActivityList source filters=filters.into() />
+                <ActivityList source=Source::Platform filters=filters.into() />
             </div>
         </section>
     }

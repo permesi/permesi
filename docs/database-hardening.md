@@ -57,7 +57,7 @@ configuration and must be protected separately.
 The composite foreign keys from `oauth_refresh_families` and
 `oauth_token_issuances` to `oauth_grants` use immediate `ON DELETE RESTRICT`.
 Reapplying the schema upgrades existing cascading constraints without removing rows.
-Even a user deletion that would otherwise cascade through membership and grants
+Even a user deletion that would otherwise cascade through application access entries and grants
 cannot erase retained refresh lineage or receipts. Administrative user deletion
 continues to work for unreferenced users; dependent records produce a generic HTTP
 409 with no application, grant or token identifiers. Deleting a user or

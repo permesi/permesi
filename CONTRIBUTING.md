@@ -41,7 +41,7 @@ full before a first contribution:
   clap, and validated again in `cli/dispatch/mod.rs`. Do not hard-code values.
 - **Test it.** Add a regression test with every bug fix. For anything
   security-sensitive, cover the malformed, missing, expired, replayed,
-  mismatched, unauthorized and cross-tenant cases and assert that the protected
+  mismatched, unauthorized and cross-application cases and assert that the protected
   state did not change. A skipped dependency or an empty test filter is not
   coverage.
 - **Document it.** A change to behavior, flow or an endpoint is incomplete

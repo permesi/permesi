@@ -1,7 +1,7 @@
 //! OIDC `UserInfo` adapter using an exact issued access token, never a session cookie.
 //!
 //! Flow Overview: GET or POST accepts only a bounded Authorization Bearer header.
-//! The domain resolves the token's hash-only receipt and current tenant authority,
+//! The domain resolves the token's hash-only receipt and current application access,
 //! then releases only claims selected by the issued OIDC scopes. Query/body tokens,
 //! duplicate credentials and all untrusted JWT payloads are rejected or ignored.
 

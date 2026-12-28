@@ -13,14 +13,13 @@ the same address here.
 
 You need to be a [platform operator](operator-designation.md), and the server needs `PERMESI_OIDC_ISSUER`.
 
-1. On a deployment that is older than this feature, first [upgrade the database](../SETUP.md#upgrading-the-database)
-   and Permesi. The new version doesn't start on the old tables, also if you don't use Google.
+1. Use the 0.7.0 database schema. For a 0.6 deployment, follow [Moving from 0.6 to 0.7.0](../SETUP.md#moving-from-06-to-070).
 2. Prepare OpenBao. The client secret is encrypted with the Transit key `identity-providers`. On a deployment
    that is older than this feature, apply the [OpenTofu module](../openbao/contrib/opentofu/README.md) again; it
    creates the key and lets Permesi use it.
 3. Let the API servers open HTTPS connections to `oauth2.googleapis.com`. With the
    [Helm chart](https://github.com/permesi/permesi-helm), add it to the egress rules if you restrict egress.
-4. In the Permesi console open **Platform admin → Sign-in providers** and copy the return address. It is always
+4. In the Permesi console open **Platform Admin → Sign-in Providers** and copy the return address. It is always
    `<issuer>/v1/auth/provider/google/callback`.
 5. In the [Google Cloud console](https://console.cloud.google.com/auth/overview) choose or create a project and
    open **Google Auth Platform**:

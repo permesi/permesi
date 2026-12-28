@@ -3,7 +3,7 @@
 //! Flow Overview: fetch real Genesis admission, register an OPAQUE account, read
 //! its verification capability only from the isolated outbox, then establish a real
 //! session through the browser or native OPAQUE proofs. Both paths verify session
-//! kind and identity server-side. Fixture hierarchy, scopes and clients are created
+//! kind and identity server-side. Fixture applications, scopes and clients are created
 //! through management APIs. Cookies and proofs are never persisted or reported.
 
 use crate::{

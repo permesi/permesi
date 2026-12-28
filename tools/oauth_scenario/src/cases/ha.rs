@@ -17,7 +17,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-/// Replaces every configured process, keeping sessions and pending authority bound to the original user/client/tenant.
+/// Replaces every configured process, keeping sessions and pending authority bound to the original user, client and application.
 pub async fn rolling_restart(context: &mut Context<'_>, fixture: &Fixture) -> Result<()> {
     let anonymous = Api::anonymous(context.api.origin.clone(), context.api.client.clone());
     let client = fixture.app()?.public.client_id.to_string();
@@ -94,7 +94,7 @@ pub async fn rolling_restart(context: &mut Context<'_>, fixture: &Fixture) -> Re
 
 /// Loses the last backend before redemption, then verifies surviving code/refresh races and recovered replay rejection.
 pub async fn replica_outage(context: &mut Context<'_>, fixture: &Fixture) -> Result<()> {
-    // Independent tenant/client consent keeps the pending code control from narrowing offline authority.
+    // Consent for a separate application and client keeps the pending code control from narrowing offline authority.
     let offline_fixture = Fixture::create(
         context.api,
         context.manifest,

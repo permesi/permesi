@@ -3,7 +3,7 @@
 //! Flow Overview: readers acquire a shared PostgreSQL advisory lock before authority
 //! row locks; writers check application ownership before acquiring the exclusive lock. Unlike overlapping
 //! row-share holders, queued advisory writers prevent later readers from bypassing
-//! revocation. Row locks still protect ancestry and database integrity. The stable
+//! revocation. Row locks still protect application and client state. The stable
 //! domain-separated public-client key works across replicas; collisions only serialize
 //! unrelated clients and confer no authority.
 

@@ -7,7 +7,7 @@
 use crate::app_lib::theme::Theme;
 use crate::components::{Icon, IconName, icon_size};
 use crate::features::{
-    auth::{client, state::use_auth},
+    auth::client,
     navigation::{NavigationContext, PersonalSection},
 };
 use crate::routes::paths;
@@ -17,7 +17,6 @@ use leptos_router::{components::A, hooks::use_location};
 /// Renders context-aware sidebar navigation for the full sessions of platform operators.
 #[component]
 pub fn Sidebar() -> impl IntoView {
-    let auth = use_auth();
     let location = use_location();
     let nav_context =
         Signal::derive(move || NavigationContext::from_path(&location.pathname.get()));
@@ -37,9 +36,9 @@ pub fn Sidebar() -> impl IntoView {
             <nav aria-label="Primary" class="flex-1 px-4 py-6 space-y-6">
                 <Show
                     when=move || nav_context.get() == NavigationContext::PersonalAccount
-                    fallback=move || view! { <AdministrationNav is_operator=auth.is_operator /> }
+                    fallback=move || view! { <AdministrationNav /> }
                 >
-                    <PersonalAccountNav is_operator=auth.is_operator />
+                    <PersonalAccountNav />
                 </Show>
             </nav>
 
@@ -73,7 +72,7 @@ pub fn Sidebar() -> impl IntoView {
 /// Primary sidebar links for an individual's Permesi account, with the
 /// operator tools below a clear boundary.
 #[component]
-fn PersonalAccountNav(is_operator: Signal<bool>) -> impl IntoView {
+fn PersonalAccountNav() -> impl IntoView {
     view! {
         <div class="space-y-6">
             <div>
@@ -90,9 +89,7 @@ fn PersonalAccountNav(is_operator: Signal<bool>) -> impl IntoView {
                 </div>
             </div>
 
-            <Show when=move || is_operator.get()>
-                <PlatformAdminSection />
-            </Show>
+            <PlatformAdminSection />
         </div>
     }
 }
@@ -100,7 +97,7 @@ fn PersonalAccountNav(is_operator: Signal<bool>) -> impl IntoView {
 /// Sidebar navigation of the administration pages, with a one-click return path to the
 /// user's Personal Account.
 #[component]
-fn AdministrationNav(is_operator: Signal<bool>) -> impl IntoView {
+fn AdministrationNav() -> impl IntoView {
     view! {
         <div class="space-y-6">
             <div class="border-b border-gray-100 pb-4 dark:border-gray-800">
@@ -113,9 +110,7 @@ fn AdministrationNav(is_operator: Signal<bool>) -> impl IntoView {
                 </A>
             </div>
 
-            <Show when=move || is_operator.get()>
-                <PlatformAdminSection />
-            </Show>
+            <PlatformAdminSection />
         </div>
     }
 }
@@ -206,7 +201,7 @@ fn PersonalLink(
     }
 }
 
-/// Highlights one admin section; overview/claim retain their own state outside inspection.
+/// Highlights one admin section, including Admin Overview on the claim page.
 #[component]
 fn SidebarLink(href: &'static str, icon: IconName, label: &'static str) -> impl IntoView {
     let location = use_location();

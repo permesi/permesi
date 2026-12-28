@@ -396,7 +396,7 @@ async fn authorize_accepts_the_advertised_query_response_mode() -> Result<()> {
 }
 
 #[tokio::test]
-async fn authorize_rejects_unknown_disabled_deleted_clients_and_inactive_ancestors() -> Result<()> {
+async fn authorize_rejects_invalid_clients_and_paused_applications() -> Result<()> {
     let f = Fixture::new().await?;
     direct_rejection(
         &f.start(&[("client_id", Some(Uuid::new_v4().to_string()))])
@@ -421,15 +421,15 @@ async fn authorize_rejects_unknown_disabled_deleted_clients_and_inactive_ancesto
         .bind(f.client_internal)
         .execute(&f.pool)
         .await?;
-    for (update, restore, id) in [(
-        "UPDATE applications SET disabled_at=clock_timestamp() WHERE id=$1",
-        "UPDATE applications SET disabled_at=NULL WHERE id=$1",
-        f.application,
-    )] {
-        sqlx::query(update).bind(id).execute(&f.pool).await?;
-        direct_rejection(&f.start(&[]).await?);
-        sqlx::query(restore).bind(id).execute(&f.pool).await?;
-    }
+    sqlx::query("UPDATE applications SET disabled_at=clock_timestamp() WHERE id=$1")
+        .bind(f.application)
+        .execute(&f.pool)
+        .await?;
+    direct_rejection(&f.start(&[]).await?);
+    sqlx::query("UPDATE applications SET disabled_at=NULL WHERE id=$1")
+        .bind(f.application)
+        .execute(&f.pool)
+        .await?;
     assert_eq!(f.start(&[]).await?.status, StatusCode::OK);
     Ok(())
 }

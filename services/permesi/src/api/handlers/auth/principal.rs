@@ -327,9 +327,9 @@ mod tests {
         }
     }
 
-    /// User-management capabilities must never confer cross-tenant inspection authority.
+    /// User-management scopes grant neither application management nor sign-in activity access.
     #[test]
-    fn user_management_scopes_do_not_authorize_tenant_inspection() {
+    fn user_management_scopes_grant_neither_application_management_nor_activity_access() {
         for scopes in [
             vec![],
             vec![SCOPE_USERS_WRITE],

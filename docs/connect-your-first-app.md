@@ -24,7 +24,8 @@ Open **Applications** in the console (`/console/applications`) and choose **Crea
 5. **What may it ask people for?** Your software always learns a permanent account ID. Choose profile or
    e-mail address only if it needs them.
 
-If you have not entered your password in the last ten minutes, the console asks for it.
+If you have not entered your password in the last ten minutes, the console asks for it. After
+verifying it, select **Create application** again.
 
 ## 3. Copy the values
 

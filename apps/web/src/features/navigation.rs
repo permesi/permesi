@@ -8,7 +8,7 @@
 //! All helpers here control presentation only; backend APIs remain authoritative
 //! for authentication and operator permissions.
 
-/// Top-level workspace context shown in the sidebar and header.
+/// Personal account or administration context for the sidebar and header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavigationContext {
     PersonalAccount,

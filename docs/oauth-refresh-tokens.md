@@ -25,10 +25,10 @@ only its SHA-256 hash, predecessor hash, family, issuance/expiry and consumption
 persist. No raw refresh token is logged or stored. Families are independent of code/request
 retention, so pruning a short-lived code cannot remove a still-live refresh family.
 
-Client authentication and active ancestry locks precede token lookup. Rotation then
-locks the current user before the family and token, matching password/recovery lifecycle
-writers. It rechecks active membership, unrevoked exact grant and every original scope's
-current registry identity, allow-list and consent edge. The original family scope set
+Client authentication and locks on the active client and its application precede token lookup.
+Rotation then locks the current user before the family and token, matching password/recovery
+lifecycle writers. It rechecks account status, application access, the exact unrevoked grant
+and every original scope's current registry identity, allow-list and consent edge. The original family scope set
 is never expanded. A supplied scope must be a nonempty, unique, case-sensitive subset
 with OIDC protocol dependencies preserved. It narrows this access token; the replacement
 refresh token retains the original consented family scope set, as

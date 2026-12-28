@@ -442,7 +442,7 @@ async fn oauth_clients_and_scope_edges_cannot_cross_applications() -> Result<()>
     let Some(f) = Fixture::new().await? else {
         return Ok(());
     };
-    let client = f.client("tenant-client").await?;
+    let client = f.client("application-client").await?;
     let other_app = insert_application(&f.db.pool, f.owner, "Other").await?;
     let other_base = format!("/v1/applications/{other_app}");
     let suffix = format!("/clients/{}", id(&client, "client_id")?);

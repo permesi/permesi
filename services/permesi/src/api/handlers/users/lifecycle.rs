@@ -3,7 +3,7 @@
 //! Flow Overview: authenticate a full session, lock actor/target identities in UUID order,
 //! recheck the exact recent session and enabled operator record, then change status,
 //! retire authority and append an audit event in the same bounded transaction.
-//! Suspension is global, not a tenant-manager capability. Reactivation restores only
+//! Suspension applies to the whole instance. Reactivation restores only
 //! account eligibility; old sessions, proofs, grants and refresh families remain invalid.
 //! Offline resource servers still accept already-issued JWTs until their normal expiry.
 

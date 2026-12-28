@@ -127,8 +127,8 @@ Application names are unique among applications that are not deleted.
 Operators find applications under Platform admin → Applications (`/console/applications`). The page
 for a new one asks for the name, who can sign in, the kind of client and its callback address, and shows
 beside the form what people will see. Afterwards it shows the client ID, issuer, audience and, once, the
-secret. An application has the pages Overview, Who can sign in, Clients, Scopes and Activity; the
-last one is [sign-in activity](sign-in-activity.md) filtered by this application.
+secret. An application has pages for Overview, Who can sign in, Clients and Scopes. The Activity
+link opens [sign-in activity](sign-in-activity.md) filtered by this application.
 
 When a change needs a recent sign-in, the dialog asks for the password and keeps what was entered.
 Confirming the password never repeats the change by itself. Deleting asks for the exact name. One-time

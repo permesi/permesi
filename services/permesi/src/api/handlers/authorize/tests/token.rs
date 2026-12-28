@@ -471,7 +471,7 @@ async fn exchange(
     Ok((status, serde_json::from_slice(&bytes)?))
 }
 
-/// Builds only supported code-exchange fields; no session or tenant authority is supplied.
+/// Builds only supported code-exchange fields; no session or application authority is supplied.
 fn fields<'a>(
     code: &'a str,
     client: &'a str,

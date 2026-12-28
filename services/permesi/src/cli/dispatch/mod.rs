@@ -127,10 +127,10 @@ fn tenant_mutation_policy(
     crate::api::tenant::MutationPolicy::new(
         *matches
             .get_one::<i64>("tenant-lock-timeout-ms")
-            .context("missing tenant lock timeout")?,
+            .context("missing application lock timeout")?,
         *matches
             .get_one::<u64>("tenant-mutation-timeout-ms")
-            .context("missing tenant mutation timeout")?,
+            .context("missing application mutation timeout")?,
     )
 }
 
@@ -1215,7 +1215,7 @@ mod tests {
 
     /// Clap bounds and dispatch revalidation must both reject invalid operator budgets.
     #[test]
-    fn tenant_mutation_budgets_are_validated_by_clap_and_dispatch() -> Result<()> {
+    fn application_mutation_budgets_are_validated_by_clap_and_dispatch() -> Result<()> {
         temp_env::with_vars(
             [
                 ("PERMESI_TENANT_LOCK_TIMEOUT_MS", None::<&str>),

@@ -524,7 +524,6 @@ mod tests {
                 let target = path
                     .split('/')
                     .map(|part| match part {
-                        "{org_slug}" | "{project_slug}" | "{env_slug}" => "sample",
                         "{provider}" => "google",
                         part if part.starts_with('{') => "6f1c2b7e-0a4d-4c55-9a53-1f2f3c4d5e6f",
                         part => part,
