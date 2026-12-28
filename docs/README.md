@@ -14,7 +14,7 @@ This directory holds the engineering, security, protocol, and operational docume
 
 - [System Architecture](architecture.md) — Split-trust design (`genesis` edge mint + `permesi` core authority), local PASERK verification, cryptography, multi-replica state, and authority boundaries.
 - [Applications](applications.md) — Who can sign in, pausing and deleting, people, API, listings and size limits, console, and the audit log.
-- [Ending access](ending-access.md) — For application developers: how long a token counts, asking Permesi whether it still does, and what ends it.
+- [Ending access](ending-access.md) — For application developers: how long a token counts, asking Permesi whether it still does, what ends it, and being told when it does.
 - [Deadlines for Changes to Applications](mutation-deadlines.md) — Configurable handler/lock deadlines and cancellation-safe PostgreSQL transaction startup.
 - [A Second Instance on the Same Servers](second-instance.md) — Another Permesi and Genesis on one PostgreSQL cluster and one OpenBao, with its own database names, OpenBao namespace and state, and what the two still share.
 - [Backup and Recovery](backup-recovery.md) — What to back up from PostgreSQL and OpenBao, how to restore both on new servers, what to watch, and `just rehearse-recovery`, which proves it.

@@ -46,6 +46,8 @@ pub struct ClientResponse {
     pub created_at: String,
     pub updated_at: String,
     pub disabled_at: Option<String>,
+    /// Told when somebody's access ends.
+    pub backchannel_logout_uri: Option<String>,
 }
 
 impl ClientResponse {
@@ -67,13 +69,16 @@ pub struct CreateClientRequest {
     pub client_type: ClientType,
 }
 
-/// Only names and lifecycle state can change after creation.
-#[derive(Clone, Debug, Serialize)]
+/// Only the name, the lifecycle state and the sign-out address can change after creation.
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct PatchClientRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
+    /// An empty string removes the address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backchannel_logout_uri: Option<String>,
 }
 
 /// Replaces the complete exact-match redirect allow-list atomically.

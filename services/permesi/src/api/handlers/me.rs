@@ -5,6 +5,7 @@
 
 pub(crate) mod deletion;
 pub mod grants;
+pub(crate) mod sign_out;
 
 use crate::api::timestamp::rfc3339;
 use axum::{

@@ -720,6 +720,13 @@ fn oauth_request_args(command: Command) -> Command {
                 .help("Token requests per client/IP pair per shared window"),
         )
         .arg(
+            Arg::new("logout-private-addresses")
+                .long("logout-private-addresses")
+                .env("PERMESI_LOGOUT_PRIVATE_ADDRESSES")
+                .action(clap::ArgAction::SetTrue)
+                .help("Let the sign-out address of an application lead into a private network. Operators can then make this server connect to HTTPS services there"),
+        )
+        .arg(
             Arg::new("oauth-introspection-rate-attempts")
                 .long("oauth-introspection-rate-attempts")
                 .env("PERMESI_OAUTH_INTROSPECTION_RATE_ATTEMPTS")

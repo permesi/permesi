@@ -59,7 +59,7 @@ Store the account ID (`sub`) as the identity, never the e-mail address: an addre
 If your app has an API that accepts access tokens, checking the signature is enough for ordinary requests.
 It still accepts the token for up to five minutes after somebody was suspended or disconnected your app.
 Before a payment, a deletion or a change of rights, ask Permesi whether the token still counts:
-[Ending access](ending-access.md).
+[Ending access](ending-access.md). There you also find how Permesi can tell your app to end its own session.
 
 ## If it doesn't work
 

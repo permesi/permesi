@@ -1,6 +1,7 @@
 //! Active session inspection and individual session revocation for the current account.
 //!
-//! Backed by `GET /v1/me/sessions` and `DELETE /v1/me/sessions/{sid}`. If revoking a
+//! Backed by `GET /v1/me/sessions`, `DELETE /v1/me/sessions/{sid}` and `DELETE /v1/me/sessions`,
+//! which also ends the access of applications. If revoking a
 //! session invalidates the current browser session, the subsequent refresh reconciles
 //! local auth state with the server instead of showing a stale view.
 
@@ -14,7 +15,10 @@ use crate::{
         auth::state::use_auth,
         me::{client, types::SessionSummary},
     },
-    routes::oauth::common::{DESTRUCTIVE, SECONDARY},
+    routes::{
+        oauth::common::{DESTRUCTIVE, SECONDARY},
+        paths,
+    },
 };
 use leptos::prelude::*;
 
@@ -45,6 +49,8 @@ pub(super) fn SessionsSection() -> impl IntoView {
                         "Signed-in browsers and devices currently holding a valid session for your account."
                     </p>
                 </div>
+                <div class="flex flex-wrap items-center gap-2">
+                <SignOutEverywhere />
                 <button
                     type="button"
                     on:click=move |_| {
@@ -57,6 +63,7 @@ pub(super) fn SessionsSection() -> impl IntoView {
                     <Icon name=IconName::Refresh size=icon_size::INLINE />
                     "Refresh"
                 </button>
+                </div>
             </div>
 
             <div class="p-6 space-y-4">
@@ -112,6 +119,65 @@ pub(super) fn SessionsSection() -> impl IntoView {
                 </Suspense>
             </div>
         </section>
+    }
+}
+
+/// Ends all sessions and the access of all applications after a confirmation.
+#[component]
+fn SignOutEverywhere() -> impl IntoView {
+    let auth = use_auth();
+    let open = RwSignal::new(false);
+    let error = RwSignal::new(String::new());
+    let end = Action::new_local(move |(): &()| client::sign_out_everywhere());
+    let navigate = leptos_router::hooks::use_navigate();
+    Effect::new(move |_| {
+        if let Some(result) = end.value().get() {
+            match result {
+                Ok(()) => {
+                    auth.clear_session();
+                    navigate(paths::LOGIN, leptos_router::NavigateOptions::default());
+                }
+                Err(AppError::Http { status: 401, .. }) => {
+                    open.set(false);
+                    auth.reconcile_session_after_refusal();
+                }
+                Err(err) => error.set(err.friendly_message(
+                    "We couldn't sign you out everywhere right now. Please try again in a moment.",
+                )),
+            }
+        }
+    });
+    view! {
+        <button type="button" class=DESTRUCTIVE on:click=move |_| { error.set(String::new()); open.set(true); }>
+            <Icon name=IconName::SignOut size=icon_size::INLINE />
+            "Sign out everywhere"
+        </button>
+        <Dialog id="sign-out-everywhere" title="Sign out everywhere" icon=IconName::SignOut open=open busy=end.pending()>
+            <form class="space-y-4" on:submit=move |ev| {
+                ev.prevent_default();
+                if !end.pending().get_untracked() {
+                    end.dispatch(());
+                }
+            }>
+                <p class="text-sm text-gray-700 dark:text-gray-200">
+                    "This signs you out of every browser and device, also this one, and ends what connected apps can do for you until you sign in to them again. An app that can't be told may keep its own session a little longer. Your apps stay connected."
+                </p>
+                <p class="text-sm text-gray-700 dark:text-gray-200">
+                    "If somebody may know your password, change it instead. That signs you out everywhere too."
+                </p>
+                {move || (!error.get().is_empty()).then(|| view! {
+                    <Alert kind=AlertKind::Error message=error.get() />
+                })}
+                <div class="flex flex-wrap justify-end gap-3">
+                    <button type="button" class=SECONDARY disabled=move || end.pending().get() on:click=move |_| open.set(false)>
+                        "Cancel"
+                    </button>
+                    <button type="submit" class=DESTRUCTIVE disabled=move || end.pending().get()>
+                        {move || if end.pending().get() { "Signing out…" } else { "Sign out of everything" }}
+                    </button>
+                </div>
+            </form>
+        </Dialog>
     }
 }
 

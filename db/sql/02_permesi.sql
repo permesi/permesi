@@ -284,6 +284,10 @@ CREATE TABLE IF NOT EXISTS oauth_clients (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     disabled_at TIMESTAMPTZ,
     deleted_at TIMESTAMPTZ,
+    -- Where the application learns that somebody's access ended.
+    backchannel_logout_uri TEXT COLLATE "C"
+        CHECK (char_length(backchannel_logout_uri) <= 2048)
+        CHECK (backchannel_logout_uri ~ '^https://[^/?#[:space:][:cntrl:]]+[^#[:space:][:cntrl:]]*$'),
     UNIQUE (id, application_id),
     UNIQUE (id, client_type),
     CHECK (deleted_at IS NULL OR disabled_at IS NOT NULL)
@@ -696,7 +700,7 @@ CREATE TABLE IF NOT EXISTS oauth_refresh_families (
     expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at>issued_at AND expires_at<=issued_at+INTERVAL '90 days'),
     idle_ttl_seconds BIGINT NOT NULL CHECK (idle_ttl_seconds BETWEEN 1 AND 7776000),
     revoked_at TIMESTAMPTZ CHECK (revoked_at>=issued_at),
-    revocation_reason TEXT CHECK (revocation_reason IN ('reuse','authority','password','recovery','client','suspension')),
+    revocation_reason TEXT CHECK (revocation_reason IN ('reuse','authority','password','recovery','client','suspension','sign_out')),
     CHECK ((revoked_at IS NULL)=(revocation_reason IS NULL)),
     CHECK ('openid'=ANY(scope_names) AND 'offline_access'=ANY(scope_names)),
     FOREIGN KEY (grant_id,client_id,application_id,user_id,audience)
@@ -897,6 +901,72 @@ CREATE TRIGGER update_users_updated_at
 
 -- Mail to an account that is gone, and the address on it, go too. A message that is being sent this
 -- moment is skipped, so nobody waits: maintenance removes its row a day after the attempt.
+-- Messages that tell an application to end its own sessions of a person (OpenID Connect
+-- Back-Channel Logout). They are written in the transaction that ends the access and signed when
+-- delivered, so neither an application nor OpenBao can hold up a suspension or a deletion.
+-- No foreign keys: a message outlives a deleted account, and locking the client here would wait
+-- for an operator who is changing it.
+CREATE TABLE IF NOT EXISTS oauth_logout_messages (
+    id UUID PRIMARY KEY DEFAULT uuidv4(),
+    client_id UUID NOT NULL,
+    subject UUID NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    -- Also the end of a claim: a server that dies while delivering leaves the message due again.
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS oauth_logout_messages_due_idx
+    ON oauth_logout_messages (client_id, next_attempt_at, id);
+CREATE INDEX IF NOT EXISTS oauth_logout_messages_created_idx ON oauth_logout_messages (created_at);
+
+-- A new password, a recovery, a suspension, signing out everywhere and a deletion end every access
+-- token of the person while the saved consent may stay.
+CREATE OR REPLACE FUNCTION queue_logout_of_user()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    INSERT INTO oauth_logout_messages (client_id, subject)
+    SELECT c.id, OLD.id FROM oauth_clients c
+    WHERE c.backchannel_logout_uri IS NOT NULL AND EXISTS (SELECT 1 FROM oauth_grants g
+        WHERE g.client_id = c.id AND g.user_id = OLD.id AND g.revoked_at IS NULL);
+    RETURN OLD;
+END;
+$$;
+REVOKE ALL ON FUNCTION queue_logout_of_user() FROM PUBLIC;
+DROP TRIGGER IF EXISTS queue_logout_of_user ON users;
+CREATE TRIGGER queue_logout_of_user AFTER UPDATE ON users
+    FOR EACH ROW WHEN (OLD.authorization_revision IS DISTINCT FROM NEW.authorization_revision)
+    EXECUTE FUNCTION queue_logout_of_user();
+DROP TRIGGER IF EXISTS queue_logout_of_deleted_user ON users;
+CREATE TRIGGER queue_logout_of_deleted_user BEFORE DELETE ON users
+    FOR EACH ROW EXECUTE FUNCTION queue_logout_of_user();
+
+-- Every other end of access revokes the saved consent: disconnecting an application, losing the
+-- right to sign in to it, and pausing, deleting or reconfiguring it.
+CREATE OR REPLACE FUNCTION queue_logout_of_grants()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    INSERT INTO oauth_logout_messages (client_id, subject)
+    SELECT DISTINCT c.id, ended.user_id
+    FROM ended JOIN held ON held.id = ended.id JOIN oauth_clients c ON c.id = ended.client_id
+    WHERE held.revoked_at IS NULL AND ended.revoked_at IS NOT NULL
+        AND c.backchannel_logout_uri IS NOT NULL;
+    RETURN NULL;
+END;
+$$;
+REVOKE ALL ON FUNCTION queue_logout_of_grants() FROM PUBLIC;
+DROP TRIGGER IF EXISTS queue_logout_of_grants ON oauth_grants;
+CREATE TRIGGER queue_logout_of_grants AFTER UPDATE ON oauth_grants
+    REFERENCING OLD TABLE AS held NEW TABLE AS ended
+    FOR EACH STATEMENT EXECUTE FUNCTION queue_logout_of_grants();
+
 CREATE OR REPLACE FUNCTION delete_mail_of_deleted_user()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -2168,7 +2238,8 @@ BEGIN
         -- Identifiers, issuer, audience and type of a registration never change.
         GRANT UPDATE (name,access,disabled_at,deleted_at) ON TABLE applications TO permesi_runtime;
         GRANT UPDATE (status,assigned_by) ON TABLE application_users TO permesi_runtime;
-        GRANT UPDATE (name,disabled_at,deleted_at) ON TABLE oauth_clients TO permesi_runtime;
+        GRANT UPDATE (name,disabled_at,deleted_at,backchannel_logout_uri) ON TABLE oauth_clients TO permesi_runtime;
+        GRANT DELETE, UPDATE (attempts,next_attempt_at) ON TABLE oauth_logout_messages TO permesi_runtime;
         GRANT UPDATE (revoked_at) ON TABLE oauth_grants TO permesi_runtime;
         GRANT UPDATE (country,asn,times,blocked_at,blocked_until) ON TABLE network_blocks TO permesi_runtime;
         GRANT UPDATE (closed_at) ON TABLE network_limit_requests TO permesi_runtime;

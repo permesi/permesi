@@ -68,7 +68,8 @@ Old cookies, pending proofs, authorization codes, saved consent and refresh fami
 remain unusable after reactivation. Fresh login and consent are required. Current
 UserInfo also rejects stale authorization revisions. A resource that
 validates only the signature and claims of an already-issued access JWT accepts it until it
-expires. One that [asks Permesi](ending-access.md) refuses it at once.
+expires. One that [asks Permesi](ending-access.md) refuses it at once,
+and applications with a sign-out address are told.
 
 Persistent role assignments, entries of applications and an enabled platform-operator
 designation are retained. If a suspended operator is reactivated, a fresh login can

@@ -11,7 +11,7 @@
 //! within that transaction. Limited MFA authority, full-session reauthentication,
 //! OAuth authorization and refresh issuance never record an interactive login.
 
-use crate::api::handlers::auth::Client;
+use crate::{api::handlers::auth::Client, oauth::tokens::UserRevocation};
 use anyhow::{Context, Result, anyhow};
 use jiff_sqlx::Timestamp;
 use sqlx::{PgConnection, PgPool, Row};
@@ -810,13 +810,56 @@ pub(super) async fn rotate_password_and_clear_sessions_on(
         return Ok(None);
     };
 
-    let cancelled = crate::oauth::tokens::revoke_user_authority(
-        &mut *connection,
+    let cancelled = end_all_authority(
+        connection,
         user_id,
-        crate::oauth::tokens::UserRevocation::Password(replaced),
+        UserRevocation::Password(replaced),
+        super::activity::Cause::PasswordChange,
         client,
     )
     .await?;
+    Ok(Some(cancelled))
+}
+
+/// Ends every session of the caller's account, everything an application may do for it and every
+/// sign-in that has begun. The account keeps its password, factors and connected applications.
+/// Returns the pending reset emails cancelled, to be counted after the commit.
+pub(crate) async fn sign_out_everywhere(
+    connection: &mut PgConnection,
+    user_id: Uuid,
+    client: &Client,
+) -> Result<u64> {
+    let replaced: Uuid = sqlx::query_scalar(
+        "UPDATE users SET authorization_revision=uuidv4() WHERE id=$1
+         RETURNING OLD.authorization_revision",
+    )
+    .bind(user_id)
+    .fetch_one(&mut *connection)
+    .await
+    .context("failed to end delegated authority")?;
+    let cause = super::activity::Cause::User;
+    end_all_authority(
+        connection,
+        user_id,
+        UserRevocation::SignOut(replaced),
+        cause,
+        client,
+    )
+    .await
+}
+
+/// The part that a new password and signing out everywhere share. The caller has replaced the
+/// authorization revision, holds the user lock and commits.
+async fn end_all_authority(
+    connection: &mut PgConnection,
+    user_id: Uuid,
+    revocation: UserRevocation,
+    cause: super::activity::Cause,
+    client: &Client,
+) -> Result<u64> {
+    let cancelled =
+        crate::oauth::tokens::revoke_user_authority(&mut *connection, user_id, revocation, client)
+            .await?;
 
     let query = "DELETE FROM user_sessions WHERE user_id = $1";
     let span = tracing::info_span!(
@@ -832,14 +875,7 @@ pub(super) async fn rotate_password_and_clear_sessions_on(
         .await
         .context("failed to delete user sessions")?
         .rows_affected();
-    super::activity::sessions_ended(
-        &mut *connection,
-        user_id,
-        super::activity::Cause::PasswordChange,
-        ended,
-        client,
-    )
-    .await;
+    super::activity::sessions_ended(&mut *connection, user_id, cause, ended, client).await;
 
     for query in [
         "DELETE FROM user_mfa_bootstrap_sessions WHERE user_id=$1",
@@ -855,7 +891,7 @@ pub(super) async fn rotate_password_and_clear_sessions_on(
             .context("failed to revoke pending authentication authority")?;
     }
 
-    Ok(Some(cancelled))
+    Ok(cancelled)
 }
 
 /// Ends the presented session and records it when possible.

@@ -89,8 +89,10 @@ fn ClientConfiguration(
     let name_dirty = RwSignal::new(false);
     let redirects_dirty = RwSignal::new(false);
     let scopes_dirty = RwSignal::new(false);
-    let any_dirty =
-        Signal::derive(move || name_dirty.get() || redirects_dirty.get() || scopes_dirty.get());
+    let address_dirty = RwSignal::new(false);
+    let any_dirty = Signal::derive(move || {
+        name_dirty.get() || redirects_dirty.get() || scopes_dirty.get() || address_dirty.get()
+    });
     use_unsaved_changes_guard(any_dirty);
     view! { <div class="space-y-6">
         <div class=CARD><EntityHeader icon=IconName::Clients>{move || client.get().name}</EntityHeader>
@@ -121,6 +123,7 @@ fn ClientConfiguration(
         </Show>
         <RedirectEditor paths=paths.clone() id=id.clone() initial=redirects dirty_out=redirects_dirty />
         <ScopeAssignment paths=paths.clone() id=id initial=allowed registry=registry dirty_out=scopes_dirty />
+        <super::sign_out_address::SignOutAddress paths=paths.clone() client=client dirty_out=address_dirty />
         <ClientLifecycle paths=paths client=client />
     </div> }
 }
@@ -149,7 +152,7 @@ fn ClientSettings(
                 &id,
                 &PatchClientRequest {
                     name: Some(name),
-                    disabled: None,
+                    ..PatchClientRequest::default()
                 },
             )
             .await
@@ -485,8 +488,8 @@ fn ClientLifecycle(paths: ApplicationPaths, client: RwSignal<ClientResponse>) ->
                 &path,
                 &id,
                 &PatchClientRequest {
-                    name: None,
                     disabled: Some(disabled),
+                    ..PatchClientRequest::default()
                 },
             )
             .await

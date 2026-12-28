@@ -42,6 +42,8 @@ pub struct Client {
     pub updated_at: Timestamp,
     pub disabled_at: Option<Timestamp>,
     pub deleted_at: Option<Timestamp>,
+    /// Where the application learns that somebody's access ended.
+    pub backchannel_logout_uri: Option<String>,
 }
 
 impl sqlx::FromRow<'_, PgRow> for Client {
@@ -67,6 +69,7 @@ impl sqlx::FromRow<'_, PgRow> for Client {
             updated_at: row.try_get("updated_at")?,
             disabled_at: row.try_get("disabled_at")?,
             deleted_at: row.try_get("deleted_at")?,
+            backchannel_logout_uri: row.try_get("backchannel_logout_uri")?,
         })
     }
 }

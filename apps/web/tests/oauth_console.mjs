@@ -140,6 +140,7 @@ const server=http.createServer(async(req,res)=>{
   }
   if(p==='/v1/me/activity')return send(200,{items:[{id:profileId,kind:'login',outcome:'failed',method:'password',attempts:3,created_at:time,last_at:time,ip_address:'203.0.113.9'}],next_cursor:null});
   if(p==='/v1/me/sessions'&&req.method==='GET')return send(200,{items:activeSessions,next_cursor:null});
+  if(p==='/v1/me/sessions'&&req.method==='DELETE'){sessionKind='none';return send(204);}
   if(p.startsWith('/v1/me/sessions/')&&req.method==='DELETE'){
    const sid=p.slice('/v1/me/sessions/'.length);
    if(return404NextSessionRevoke){return404NextSessionRevoke=false;activeSessions=activeSessions.filter(s=>s.id!==sid);return send(404,'');}
@@ -334,6 +335,7 @@ const server=http.createServer(async(req,res)=>{
    if(denyNextLifecycle && req.method==='PATCH' && input.disabled!==undefined){denyNextLifecycle=false;await new Promise(resolve=>setTimeout(resolve,1500));return send(404,'');}
    if(req.method==='GET')return send(200,clients[0]);
    if(req.method==='DELETE'){clients=[];return send(204);}
+   if(input.backchannel_logout_uri!==undefined){if(requireRecentApplicationAuthentication)return send(401,stale);clients[0].backchannel_logout_uri=input.backchannel_logout_uri||null;}
    if(input.name)clients[0].name=input.name;
    if('disabled' in input)clients[0].disabled_at=input.disabled?time:null;
    return send(200,clients[0]);
@@ -725,6 +727,10 @@ try {
  await click(`Sign out session 2 started at ${time}`);await wait("document.querySelector('dialog[open]')");
  await click('End session');await wait("document.body.innerText.includes('That session has already ended.')");
  assert.equal(activeSessions.length,1);
+ await click('Sign out everywhere');await wait("document.querySelector('#sign-out-everywhere').open");
+ await evaluate("[...document.querySelectorAll('#sign-out-everywhere button')].find(e=>e.textContent.trim()==='Cancel').click()");await wait("!document.querySelector('#sign-out-everywhere').open");assert.equal(sessionKind,'full','Cancelling must end nothing');
+ await click('Sign out everywhere');await wait("document.querySelector('#sign-out-everywhere').open");await click('Sign out of everything');
+ await wait("location.pathname==='/login'");assert.equal(sessionKind,'none');sessionKind='full';
  // People who are not operators get no application page, and the page asks the server nothing.
  for(const hidden of ['/console/applications','/console/applications/new',route]) {
   await goto(hidden);await wait("document.body.innerText.includes('404')");
@@ -929,6 +935,11 @@ try {
   await reopen();
  }
  await fill('client-edit-name','renamed-web');await click('Save Name');await wait("document.body.innerText.includes('Client name saved.')");
+ await fill('sign-out-address','https://app.example/signed-out');await wait("document.body.innerText.includes('sign-out address modified')");
+ requireRecentApplicationAuthentication=true;await click('Save Sign-out Address');await wait("document.querySelector('#sign-out-address-reauth').open");assert(!clients[0].backchannel_logout_uri);
+ await evaluate("[...document.querySelectorAll('#sign-out-address-reauth button')].find(e=>e.textContent==='Cancel').click()");await wait("!document.querySelector('#sign-out-address-reauth').open");requireRecentApplicationAuthentication=false;
+ await click('Save Sign-out Address');await wait("document.body.innerText.includes('Sign-out address saved.')");assert.equal(clients[0].backchannel_logout_uri,'https://app.example/signed-out');
+ await fill('sign-out-address','');await click('Save Sign-out Address');await wait("document.body.innerText.includes('Sign-out address removed.')");assert.equal(clients[0].backchannel_logout_uri,null);
  await evaluate('window.scrollTo(0, 0)');
  const themeEdge = await evaluateWith(() => {
   const toggle = document.querySelector('#theme-toggle');

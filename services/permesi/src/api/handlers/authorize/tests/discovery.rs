@@ -130,6 +130,8 @@ async fn discovery_contains_required_members_and_only_implemented_capabilities()
             "email_verified"
         ])
     );
+    assert_eq!(metadata["backchannel_logout_supported"], true);
+    assert_eq!(metadata["backchannel_logout_session_supported"], false);
     // Public clients cannot ask about tokens.
     assert_eq!(
         metadata["introspection_endpoint_auth_methods_supported"],

@@ -26,6 +26,7 @@ pub mod config;
 pub mod credentials;
 pub mod grant;
 pub(crate) mod locking;
+pub(crate) mod logout;
 pub mod oidc;
 pub mod redirect_uri;
 pub mod scope;

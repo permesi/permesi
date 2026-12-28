@@ -143,6 +143,12 @@ async fn sensitive_application_changes_need_a_recent_sign_in() -> Result<()> {
             &client,
             Some(json!({"name":"Renamed","disabled":false})),
         ),
+        (
+            "PATCH",
+            &client,
+            Some(json!({"backchannel_logout_uri":"https://app.example/out"})),
+        ),
+        ("PATCH", &client, Some(json!({"backchannel_logout_uri":""}))),
     ] {
         let (status, answer) = request(&f.router, method, path, &f.token, body).await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
@@ -156,6 +162,39 @@ async fn sensitive_application_changes_need_a_recent_sign_in() -> Result<()> {
         .call("PATCH", "", &f.token, Some(json!({"disabled":true})))
         .await?;
     assert_eq!(disabled.0, StatusCode::OK);
+    Ok(())
+}
+
+#[tokio::test]
+async fn client_sign_out_address_is_checked_kept_and_removed() -> Result<()> {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let client = f.client("told").await?;
+    let client = format!("{}/clients/{}", f.base, id(&client, "client_id")?);
+    let patch = |body: Value| request(&f.router, "PATCH", &client, &f.token, Some(body));
+    let address = "https://app.example/signed-out?tenant=1";
+    let (status, saved) = patch(json!({"backchannel_logout_uri": address})).await?;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved.get("backchannel_logout_uri"), Some(&json!(address)));
+    for refused in [
+        "http://app.example/",
+        "https://10.0.0.1/",
+        "https://[::1]/",
+        "https://app.example:8443/",
+        "https://user@app.example/",
+        "https://app.example/#a",
+        "https://app.example/ a",
+        "app.example",
+    ] {
+        let answer = patch(json!({"backchannel_logout_uri": refused})).await?;
+        assert_eq!(answer.0, StatusCode::BAD_REQUEST, "{refused}");
+    }
+    // Another change leaves it alone, and an empty one removes it.
+    let (_, renamed) = patch(json!({"name":"Renamed"})).await?;
+    assert_eq!(renamed.get("backchannel_logout_uri"), Some(&json!(address)));
+    let (_, removed) = patch(json!({"backchannel_logout_uri":""})).await?;
+    assert_eq!(removed.get("backchannel_logout_uri"), Some(&Value::Null));
     Ok(())
 }
 

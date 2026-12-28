@@ -60,6 +60,7 @@ counting as soon as one of these changes is committed:
 | --- | --- |
 | The account is suspended or deleted | Every token of the person |
 | The password is changed or reset | Every token of the person |
+| The person signs out everywhere | Every token of the person |
 | The person disconnects the application | The person's tokens for that client |
 | The person may no longer sign in to the application | The person's tokens for that application |
 | The application is paused or deleted, or the client disabled or deleted | All its tokens |
@@ -68,8 +69,35 @@ counting as soon as one of these changes is committed:
 | `/revoke` with the refresh token | The refresh tokens of that sign-in and the access tokens that came from them |
 | A refresh token or a code is used twice | The same, because two parties hold it |
 
-Signing out of Permesi is not in this list. It ends the browser session at Permesi, and the applications
-stay connected.
+Signing out of Permesi in one browser is not in this list. It ends that browser session, and the
+applications keep their access. **Sign out everywhere** under **Security** (`DELETE /v1/me/sessions`) ends
+every session and every token of the person. The applications stay connected, so signing in again asks for no
+new consent.
+
+## Be told when access ends
+
+Your application usually has a session of its own, which no token check ends. Give its client a **sign-out
+address** in the console, and Permesi tells it when somebody's access ended. This is
+[OpenID Connect Back-Channel Logout](https://openid.net/specs/openid-connect-backchannel-1_0.html), which many
+libraries support.
+
+1. The change that ends access writes a message in the same transaction: everything about a person or an
+   application in the table above, but not `/revoke` and reuse, which concern a single sign-in.
+2. Within a few seconds, Permesi sends `POST` with the form field `logout_token` to your address.
+3. Check the token like an ID token: signature, `iss`, `aud` (your client ID), `iat` and `exp`. Its header has
+   `typ` `logout+jwt`, `events` contains `http://schemas.openid.net/event/backchannel-logout`, and there is no
+   `nonce`. Refuse it otherwise.
+4. End all your sessions of the person in `sub`, also if there are none, and answer `200`.
+
+After any other answer Permesi tries again: after 10 seconds, then twice as long each time, up to an hour, for
+one day. You may get a message twice. One that could not be delivered within a day is dropped and logged with
+the client ID. So the message makes your application fast, and `/introspect` makes it certain.
+
+The address must be HTTPS with a host name that leads to a public address, on the usual port. If your
+applications run in the same private network, start Permesi with `--logout-private-addresses`
+(`PERMESI_LOGOUT_PRIVATE_ADDRESSES=true`). Operators can then make the server connect to HTTPS services there.
+Whoever restricts outgoing connections has to allow these addresses. A message names the person only by the
+account ID and gives no reason; changing the address needs a recent sign-in.
 
 ## Limits
 

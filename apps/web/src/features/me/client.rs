@@ -45,6 +45,11 @@ pub async fn revoke_session(session_id: &str) -> Result<(), AppError> {
     delete_json_with_headers_with_credentials(&format!("/v1/me/sessions/{encoded}"), &[]).await
 }
 
+/// End every session of the account, also this one, and the access of all applications.
+pub async fn sign_out_everywhere() -> Result<(), AppError> {
+    delete_json_with_headers_with_credentials("/v1/me/sessions", &[]).await
+}
+
 /// List the user's registered security keys.
 pub async fn list_security_keys() -> Result<Vec<SecurityKeySummary>, AppError> {
     get_json_with_credentials("/v1/me/mfa/security-keys").await

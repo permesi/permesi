@@ -2172,7 +2172,7 @@
         "tags": [
           "oauth-clients"
         ],
-        "summary": "Updates name or disabled state for operators; identifiers and classification are immutable.\nEnabling again needs a recent sign-in.",
+        "summary": "Updates name, disabled state or sign-out address for operators; identifiers and classification\nare immutable. Enabling again and changing the address need a recent sign-in.",
         "operationId": "patch_client",
         "parameters": [
           {
@@ -2226,7 +2226,7 @@
             }
           },
           "401": {
-            "description": "Missing or invalid full session, or no recent sign-in for enabling.",
+            "description": "Missing or invalid full session, or no recent sign-in for enabling or a sign-out address.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8806,6 +8806,43 @@
             "session_cookie": []
           }
         ]
+      },
+      "delete": {
+        "tags": [
+          "me"
+        ],
+        "summary": "Ends all sessions of the caller, also this one, and the access of all applications. They stay\nconnected, so signing in to one again asks for no new consent.",
+        "operationId": "sign_out_everywhere_me",
+        "responses": {
+          "204": {
+            "description": "Signed out everywhere. The session cookie is cleared."
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
       }
     },
     "/v1/me/sessions/{sid}": {
@@ -11105,6 +11142,12 @@
           "application_id": {
             "type": "string"
           },
+          "backchannel_logout_uri": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "client_id": {
             "type": "string",
             "description": "Public identifier used in management paths and future protocol requests."
@@ -11361,6 +11404,9 @@
         "allOf": [
           {
             "$ref": "#/components/schemas/TokenSecurityMetadata"
+          },
+          {
+            "$ref": "#/components/schemas/LogoutMetadata"
           },
           {
             "type": "object",
@@ -11833,6 +11879,22 @@
               "null"
             ],
             "description": "Written by an unknown visitor: show it as text and don't trust what it says."
+          }
+        }
+      },
+      "LogoutMetadata": {
+        "type": "object",
+        "description": "`OpenID` Connect Back-Channel Logout: messages name the person, not one session.",
+        "required": [
+          "backchannel_logout_supported",
+          "backchannel_logout_session_supported"
+        ],
+        "properties": {
+          "backchannel_logout_session_supported": {
+            "type": "boolean"
+          },
+          "backchannel_logout_supported": {
+            "type": "boolean"
           }
         }
       },
@@ -12813,6 +12875,12 @@
                 "application_id": {
                   "type": "string"
                 },
+                "backchannel_logout_uri": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "client_id": {
                   "type": "string",
                   "description": "Public identifier used in management paths and future protocol requests."
@@ -13127,6 +13195,13 @@
       "PatchClientRequest": {
         "type": "object",
         "properties": {
+          "backchannel_logout_uri": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "HTTPS address that is told when somebody's access ends. An empty string removes it."
+          },
           "disabled": {
             "type": [
               "boolean",

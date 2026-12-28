@@ -17,6 +17,7 @@ mod access;
 /// Combines a production-router fixture with real nonexportable transit signing.
 mod containment;
 mod introspection;
+mod logout;
 mod refresh;
 mod revocation;
 mod userinfo;

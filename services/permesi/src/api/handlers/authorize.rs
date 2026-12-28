@@ -93,6 +93,10 @@ fn issuer_metadata(oauth: &OAuthState) -> Response {
             id_token_signing_alg_values_supported: vec!["RS256"],
             code_challenge_methods_supported: vec!["S256"],
             grant_types_supported: vec!["authorization_code", "refresh_token"],
+            logout: crate::oauth::oidc::LogoutMetadata {
+                backchannel_logout_supported: true,
+                backchannel_logout_session_supported: false,
+            },
             token_security: TokenSecurityMetadata {
                 token_endpoint_auth_methods_supported: vec!["client_secret_basic", "none"],
                 revocation_auth_methods: vec!["client_secret_basic", "none"],

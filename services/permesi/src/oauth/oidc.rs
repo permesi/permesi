@@ -168,9 +168,18 @@ pub(crate) struct Discovery {
     pub grant_types_supported: Vec<&'static str>,
     #[serde(flatten)]
     pub token_security: TokenSecurityMetadata,
+    #[serde(flatten)]
+    pub logout: LogoutMetadata,
     pub request_parameter_supported: bool,
     pub request_uri_parameter_supported: bool,
     pub claims_parameter_supported: bool,
+}
+
+/// `OpenID` Connect Back-Channel Logout: messages name the person, not one session.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct LogoutMetadata {
+    pub backchannel_logout_supported: bool,
+    pub backchannel_logout_session_supported: bool,
 }
 
 /// Implemented client authentication and issuer identification capabilities.

@@ -54,7 +54,7 @@ pub(crate) mod session;
 mod session_kind;
 mod signup_binding;
 mod state;
-mod storage;
+pub(crate) mod storage;
 pub(crate) mod types;
 mod utils;
 pub(crate) mod verification;

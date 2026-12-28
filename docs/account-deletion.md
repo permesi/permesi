@@ -25,7 +25,8 @@ most 6 more minutes. The files of a picture that an operator removed earlier sta
 [review period](public-identity.md#removing-one-accounts-image), 30 days by default.
 
 **Applications:** they can't use or renew their access any more. An access token is refused by Permesi at once, but an application that only checks the
-signature accepts it until it expires, 5 minutes by default. What an application stored itself is not in Permesi's hands.
+signature accepts it until it expires, 5 minutes by default. Applications with a
+[sign-out address](ending-access.md#be-told-when-access-ends) are told to end their sessions of the person. What an application stored itself is not in Permesi's hands.
 
 ## What stays, and for how long
 
@@ -40,6 +41,7 @@ leads to nobody. Applications know the same ID as `sub`, so a person who signs u
 | Blocked pictures, as a hash of the file | They stay blocked, whoever uploaded them first | Until unblocked |
 | Who became or stopped being a platform operator | Decides who may approve the next one | As long as the instance |
 | What the person did as an operator: network limits and bans, switches, applications | History of the instance | As long as that history |
+| Messages to applications that the access ended, with the account ID | Applications end their own sessions | Until delivered, 1 day at most |
 | The public username, without the account | Nobody can pose as the previous owner | 90 days |
 
 Raised network limits and bans keep working after the operator who set them left; the console then shows no name.

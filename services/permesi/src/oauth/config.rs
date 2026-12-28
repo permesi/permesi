@@ -18,6 +18,8 @@ pub struct OAuthConfig {
     pub request_ttl: i64,
     pub lock_timeout_ms: i64,
     pub jwks_cache_ttl: i64,
+    /// Whether applications may be told about ended access at an address in a private network.
+    pub logout_private_addresses: bool,
     pub credentials: super::credentials::CredentialConfig,
     pub tokens: super::tokens::TokenConfig,
 }
@@ -61,6 +63,7 @@ impl OAuthConfig {
             request_ttl,
             lock_timeout_ms,
             jwks_cache_ttl,
+            logout_private_addresses: matches.get_flag("logout-private-addresses"),
             credentials: super::credentials::CredentialConfig::from_matches(matches)?,
             tokens: super::tokens::TokenConfig::from_matches(matches)?,
         })
@@ -76,6 +79,7 @@ impl OAuthConfig {
             request_ttl: 600,
             lock_timeout_ms: 1000,
             jwks_cache_ttl: 30,
+            logout_private_addresses: false,
             credentials: super::credentials::CredentialConfig::for_tests(),
             tokens: super::tokens::TokenConfig::for_tests(),
         }

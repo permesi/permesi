@@ -281,7 +281,15 @@ async fn lock_client(
     Ok(client)
 }
 
-/// Updates display/lifecycle fields after ownership lookup and bounded exclusive coordination.
+/// Fields that keep their value when they are `None`. An empty sign-out address removes it.
+#[derive(Default)]
+pub(crate) struct ClientChange {
+    pub name: Option<String>,
+    pub disabled: Option<bool>,
+    pub backchannel_logout_uri: Option<String>,
+}
+
+/// Updates display/lifecycle fields and the sign-out address after ownership lookup and bounded exclusive coordination.
 /// Client type and identifiers cannot be changed.
 /// Disabling irreversibly revokes credentials and saved grants; re-enabling does not restore them
 /// and needs a recent sign-in, which the context carries.
@@ -289,19 +297,30 @@ pub(crate) async fn patch_client(
     pool: &PgPool,
     context: &ApplicationContext,
     client_id: Uuid,
-    lock_timeout_ms: i64,
-    name: Option<String>,
-    disabled: Option<bool>,
+    config: &super::config::OAuthConfig,
+    change: ClientChange,
 ) -> Result<Client, Error> {
-    if name.is_none() && disabled.is_none() {
+    let ClientChange {
+        name,
+        disabled,
+        backchannel_logout_uri: address,
+    } = change;
+    if name.is_none() && disabled.is_none() && address.is_none() {
         return Err(ValidationError("At least one client field is required.").into());
     }
+    let address = match address {
+        Some(value) if !value.is_empty() => Some(super::logout::validate_uri(
+            value,
+            config.logout_private_addresses,
+        )?),
+        other => other,
+    };
     let name = name
         .as_deref()
         .map(super::client::validate_name)
         .transpose()?;
     let mut tx = service_utils::database::begin(pool).await?;
-    let client = lock_client(&mut tx, context, client_id, lock_timeout_ms).await?;
+    let client = lock_client(&mut tx, context, client_id, config.lock_timeout_ms).await?;
     if disabled == Some(true) {
         revoke_grants(&mut tx, client.id).await?;
         sqlx::query("UPDATE oauth_client_secrets SET revoked_at = NOW() WHERE client_id = $1 AND revoked_at IS NULL")
@@ -309,9 +328,10 @@ pub(crate) async fn patch_client(
     }
     let updated = sqlx::query_as(
         "UPDATE oauth_clients SET name = COALESCE($2, name), disabled_at = CASE
-         WHEN $3 = TRUE THEN COALESCE(disabled_at, NOW()) WHEN $3 = FALSE THEN NULL ELSE disabled_at END
+         WHEN $3 = TRUE THEN COALESCE(disabled_at, NOW()) WHEN $3 = FALSE THEN NULL ELSE disabled_at END,
+         backchannel_logout_uri = CASE WHEN $4::text IS NULL THEN backchannel_logout_uri ELSE NULLIF($4, '') END
          WHERE id = $1 RETURNING *",
-    ).bind(client.id).bind(name).bind(disabled).fetch_one(&mut *tx).await?;
+    ).bind(client.id).bind(name).bind(disabled).bind(address).fetch_one(&mut *tx).await?;
     let action = match disabled {
         Some(true) => "client_disable",
         Some(false) => "client_enable",

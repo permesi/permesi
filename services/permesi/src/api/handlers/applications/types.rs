@@ -170,6 +170,8 @@ pub(crate) struct CreateClientRequest {
 pub(crate) struct PatchClientRequest {
     pub name: Option<String>,
     pub disabled: Option<bool>,
+    /// HTTPS address that is told when somebody's access ends. An empty string removes it.
+    pub backchannel_logout_uri: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -195,6 +197,7 @@ pub(crate) struct ClientResponse {
     pub created_at: String,
     pub updated_at: String,
     pub disabled_at: Option<String>,
+    pub backchannel_logout_uri: Option<String>,
 }
 
 impl From<Client> for ClientResponse {
@@ -209,6 +212,7 @@ impl From<Client> for ClientResponse {
             created_at: rfc3339(client.created_at),
             updated_at: rfc3339(client.updated_at),
             disabled_at: client.disabled_at.map(rfc3339),
+            backchannel_logout_uri: client.backchannel_logout_uri,
         }
     }
 }

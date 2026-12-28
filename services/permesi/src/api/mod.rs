@@ -203,6 +203,7 @@ pub async fn new(
             true
         });
     let shared_auth = Arc::clone(&auth_state);
+    let courier_oauth = Arc::clone(&oauth_state);
     let operations = auth_state.config().operations().clone();
     let public_identity = Arc::clone(&config.public_identity);
     let make_budget = |limits| Arc::new(service_utils::work_limit::Budget::new(limits));
@@ -238,11 +239,7 @@ pub async fn new(
         public_identity,
         workers.child_token(),
     );
-    let activity_worker = auth::activity::spawn_purge_worker(
-        pool.clone(),
-        config.activity_retention,
-        workers.child_token(),
-    );
+    let others = spawn_workers(&pool, config.activity_retention, courier_oauth, &workers)?;
     let email_worker = email::spawn_outbox_worker(
         pool.clone(),
         config.email_delivery,
@@ -259,7 +256,7 @@ pub async fn new(
         workers,
         email_worker,
         avatar_worker,
-        activity_worker,
+        others,
     )
     .await
 }
@@ -315,6 +312,23 @@ fn build_auth_state(
     ))
 }
 
+/// Workers that run whatever the configuration says, with the name to log when one won't stop.
+type Workers = [(&'static str, JoinHandle<()>); 2];
+
+fn spawn_workers(
+    pool: &sqlx::PgPool,
+    retention: auth::activity::Retention,
+    oauth: Arc<crate::oauth::oidc::OAuthState>,
+    stop: &CancellationToken,
+) -> Result<Workers> {
+    let logout = crate::oauth::logout::Courier::new(pool.clone(), oauth)?;
+    let activity = auth::activity::spawn_purge_worker(pool.clone(), retention, stop.child_token());
+    Ok([
+        ("sign-in activity cleanup", activity),
+        ("sign-out messages", logout.spawn(stop.child_token())),
+    ])
+}
+
 /// Reads what operators change at runtime before the first request, and keeps it fresh.
 async fn follow_operator_settings(
     pool: &sqlx::PgPool,
@@ -331,10 +345,9 @@ async fn serve_with_workers(
     workers: CancellationToken,
     email_worker: JoinHandle<()>,
     avatar_worker: Option<JoinHandle<()>>,
-    activity_worker: JoinHandle<()>,
+    others: Workers,
 ) -> Result<()> {
-    let served =
-        metrics.serve_alongside(iam, workers, email_worker, avatar_worker, activity_worker);
+    let served = metrics.serve_alongside(iam, workers, email_worker, avatar_worker, others);
     Box::pin(served).await
 }
 

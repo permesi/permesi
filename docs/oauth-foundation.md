@@ -113,7 +113,7 @@ UUIDs. All of them need a full session of an enabled platform operator.
 | Method | Suffix | Behavior |
 | --- | --- | --- |
 | POST, GET | `/clients` | Create a client registration or list them, [50 at a time](applications.md#listings-and-size-limits) |
-| GET, PATCH, DELETE | `/clients/{client_id}` | Inspect, update name/disabled state, or soft-delete |
+| GET, PATCH, DELETE | `/clients/{client_id}` | Inspect, update name, disabled state or the [sign-out address](ending-access.md#be-told-when-access-ends), or soft-delete |
 | GET, PUT | `/clients/{client_id}/redirect-uris` | Inspect or atomically replace exact redirects |
 | GET, PUT | `/clients/{client_id}/scopes` | Inspect or atomically replace delegated scope names |
 | POST, GET | `/scopes` | Define an API scope or list API/protocol entries |

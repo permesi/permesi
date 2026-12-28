@@ -325,6 +325,17 @@ BEGIN
             OR NOT has_function_privilege(pg_temp.runtime_role(),'oauth_access_token_live(uuid)','EXECUTE') THEN
             RAISE EXCEPTION 'invalid runtime access token revocation privileges';
         END IF;
+        -- Only the triggers write messages, and nobody can point one at another person.
+        IF has_table_privilege(pg_temp.runtime_role(),'oauth_logout_messages','INSERT')
+            OR has_column_privilege(pg_temp.runtime_role(),'oauth_logout_messages','subject','UPDATE')
+            OR has_column_privilege(pg_temp.runtime_role(),'oauth_logout_messages','client_id','UPDATE')
+            OR has_function_privilege(pg_temp.runtime_role(),'queue_logout_of_user()','EXECUTE')
+            OR has_function_privilege(pg_temp.runtime_role(),'queue_logout_of_grants()','EXECUTE')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'oauth_logout_messages','SELECT')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'oauth_logout_messages','DELETE')
+            OR NOT has_column_privilege(pg_temp.runtime_role(),'oauth_logout_messages','next_attempt_at','UPDATE') THEN
+            RAISE EXCEPTION 'invalid runtime sign-out message privileges';
+        END IF;
         IF has_table_privilege(pg_temp.runtime_role(),'oauth_client_secrets','DELETE')
             OR has_table_privilege(pg_temp.runtime_role(),'oauth_client_secrets','TRUNCATE') THEN
             RAISE EXCEPTION 'runtime role may erase credential revocation history';

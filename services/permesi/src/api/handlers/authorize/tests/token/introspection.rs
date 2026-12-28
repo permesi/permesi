@@ -154,7 +154,7 @@ async fn introspection_describes_only_access_tokens_of_the_callers_application()
 }
 
 /// The payload of a token this test just received.
-fn claims_of(token: &str) -> Result<Value> {
+pub(super) fn claims_of(token: &str) -> Result<Value> {
     let payload = token.split('.').nth(1).context("payload")?;
     Ok(serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload)?)?)
 }
@@ -295,7 +295,7 @@ async fn introspection_and_userinfo_end_with_the_access() -> Result<()> {
     Ok(())
 }
 
-async fn userinfo_status(router: &Router, access: &str) -> Result<StatusCode> {
+pub(super) async fn userinfo_status(router: &Router, access: &str) -> Result<StatusCode> {
     let bearer = format!("Bearer {access}");
     Ok(
         userinfo::call_userinfo(router, "GET", "/userinfo", Some(&bearer), "")

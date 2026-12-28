@@ -293,6 +293,7 @@ fn permesi_path(path: &str) -> bool {
                 | "/token"
                 | "/userinfo"
                 | "/revoke"
+                | "/introspect"
         )
 }
 
@@ -549,6 +550,7 @@ mod tests {
                 "/v1/auth/opaque/reauth/finish",
                 "/userinfo",
                 "/revoke",
+                "/introspect",
                 "/admission/token",
             ] {
                 let request = Request::builder()

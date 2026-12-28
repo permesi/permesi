@@ -10,6 +10,7 @@ mod credentials;
 mod detail;
 pub(super) mod reauth;
 mod scopes;
+mod sign_out_address;
 
 pub(crate) use clients::ClientsPage;
 pub(crate) use detail::ClientDetailPage;

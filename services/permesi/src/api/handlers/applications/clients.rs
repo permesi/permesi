@@ -155,7 +155,7 @@ pub(crate) async fn get_client(
     responses(
         (status = 200, description = "Operation succeeded.", body = ClientResponse),
         (status = 400, description = "Invalid input or OAuth configuration."),
-        (status = 401, description = "Missing or invalid full session, or no recent sign-in for enabling."),
+        (status = 401, description = "Missing or invalid full session, or no recent sign-in for enabling or a sign-out address."),
                 (status = 403, description = "Enabled platform operator required."),
 (status = 404, description = "Resource inaccessible or absent."),
         (status = 415, description = "JSON content type required."),
@@ -165,8 +165,8 @@ pub(crate) async fn get_client(
         (status = 503, description = "Database deadline exhausted.")
     ), tag = "oauth-clients"
 )]
-/// Updates name or disabled state for operators; identifiers and classification are immutable.
-/// Enabling again needs a recent sign-in.
+/// Updates name, disabled state or sign-out address for operators; identifiers and classification
+/// are immutable. Enabling again and changing the address need a recent sign-in.
 pub(crate) async fn patch_client(
     Path(path): Path<ClientPath>,
     headers: HeaderMap,
@@ -174,8 +174,9 @@ pub(crate) async fn patch_client(
     State(oauth): State<Arc<OAuthState>>,
     Json(payload): Json<PatchClientRequest>,
 ) -> Response {
-    // Like resuming an application, enabling gives access back.
-    let resolved = if payload.disabled == Some(false) {
+    // Like resuming an application, enabling gives access back. The address receives the IDs of
+    // people, like a return address.
+    let resolved = if payload.disabled == Some(false) || payload.backchannel_logout_uri.is_some() {
         resolve_sensitive_change(&pool, &headers, &path.application).await
     } else {
         resolve_application(&pool, &headers, &path.application).await
@@ -188,9 +189,12 @@ pub(crate) async fn patch_client(
         &pool,
         &context,
         path.client_id,
-        oauth.config.lock_timeout_ms,
-        payload.name,
-        payload.disabled,
+        &oauth.config,
+        service::ClientChange {
+            name: payload.name,
+            disabled: payload.disabled,
+            backchannel_logout_uri: payload.backchannel_logout_uri,
+        },
     )
     .await
     {
