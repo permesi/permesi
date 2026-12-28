@@ -11,6 +11,7 @@ visitor that connects directly.
 
 import json
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
@@ -137,6 +138,18 @@ def check_application(source, target, paths):
         assert values(headers, "X-Content-Type-Options") == ["nosniff"], path
 
 
+def check_asset_caching(source, target):
+    """Files with a hash in the name never change, so browsers keep them; the page itself is asked for again."""
+    _, headers, index = request(source, target, "/index.html")
+    assert not any("immutable" in value for value in values(headers, "Cache-Control")), headers
+    assets = set(re.findall(r"/[\w.-]+-[0-9a-f]{8,}(?:_bg)?\.(?:css|js|wasm)", index))
+    assert {asset.rsplit(".", 1)[1] for asset in assets} == {"css", "js", "wasm"}, assets
+    for asset in assets:
+        status, headers, _ = request(source, target, asset, method="HEAD")
+        assert status == 200, (asset, status)
+        assert any("immutable" in value for value in values(headers, "Cache-Control")), (asset, headers)
+
+
 def check_security_headers(headers):
     """Forwarded answers and the proxy's own errors carry each security header once."""
     for name, value in (("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"), ("Referrer-Policy", "no-referrer"),
@@ -249,6 +262,7 @@ def main():
                 ready(name)
 
             check_application("visitor", "plain", APP + PATHS)
+            check_asset_caching("visitor", "plain")
             check_application("visitor", "web", APP)
             # The API is not there yet: these addresses fail, and the application works.
             status, headers, _ = request("visitor", "web", "/alice.keys")
