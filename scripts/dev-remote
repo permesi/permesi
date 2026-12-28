@@ -21,7 +21,8 @@ set -eu
 #      certs/mkcert-root.pem (0644). HAProxy restarts only when the leaf changed, so
 #      rerunning the script is a no-op.
 #   4. Forward the laptop's PERMESI_HTTPS_PORT to the same port on the VM, plus the
-#      Jaeger (16686) and OpenBao (8200) UIs unless --no-ui, over that connection.
+#      Jaeger (16686), OpenBao (8200) and Mailpit (8025) UIs unless --no-ui, over that
+#      connection.
 #   5. With --start, build the dev session on the VM (Herdr workspace, tmux fallback)
 #      without attaching, then attach to it through the same connection. Detaching
 #      leaves both the session and the tunnel running.
@@ -36,11 +37,9 @@ set -eu
 #   added to its trust store. Trusting the laptop CA on the laptop is a one-time,
 #   explicit `mkcert -install`; this script never changes a trust store itself.
 #
-# Captured mail stays on the VM: Mailpit listens only on the VM's loopback (SMTP 1025,
-# UI and API 8025) and is not forwarded. To read it from the laptop, open an explicit,
-# loopback-only forward for as long as you need it and close it afterwards:
-#   ssh -N -L 127.0.0.1:8025:127.0.0.1:8025 <ssh-host>
-# then browse http://127.0.0.1:8025. Never publish these ports on another interface.
+# Every forward listens on loopback at both ends. Captured mail contains verification links,
+# so never publish Mailpit (UI and API 8025) on another interface; its SMTP port (1025) is
+# not forwarded.
 #
 # CORS and WebAuthn compare origins including the port, so the laptop port, the remote
 # HAProxy port and PERMESI_HTTPS_PORT must be the same number. The script refuses to
@@ -64,7 +63,7 @@ Usage:
   scripts/dev-remote --stop|--status <ssh-host>
 
   --start       build the dev session on the VM, then attach to it
-  --no-ui       do not forward the Jaeger (16686) and OpenBao (8200) UIs
+  --no-ui       do not forward the Jaeger (16686), OpenBao (8200) and Mailpit (8025) UIs
   --renew-cert  issue a new TLS leaf even if the current one is still valid
   --stop        close the SSH connection and its forwards
   --status      report whether the SSH connection is up
@@ -353,11 +352,20 @@ fi
 if ! ssh_exec -S "$ctl" -O forward -L "localhost:${port}:127.0.0.1:${port}" "$host" >/dev/null 2>&1; then
     die "could not forward local port ${port}. If a laptop-local stack holds it, run \`just stop\` here, or pick another PERMESI_HTTPS_PORT on both ends."
 fi
+pages=""
 if [ "$ui" = 1 ]; then
-    for ui_port in 16686 8200; do
+    for ui_port in 16686 8200 8025; do
         if ! ssh_exec -S "$ctl" -O forward -L "localhost:${ui_port}:127.0.0.1:${ui_port}" "$host" >/dev/null 2>&1; then
             echo "  ! local port ${ui_port} is busy; skipped that UI forward (use --no-ui to silence)" >&2
+            continue
         fi
+        case "$ui_port" in
+        16686) name="Jaeger " ;;
+        8200) name="OpenBao" ;;
+        8025) name="Mail   " ;;
+        esac
+        pages="${pages}  ${name}      http://localhost:${ui_port}
+"
     done
 fi
 
@@ -370,11 +378,7 @@ echo "Forwarding to ${host}:"
 echo "  Web console  https://permesi.localhost${suffix}"
 echo "  API          https://auth.permesi.localhost${suffix}/health"
 echo "  Genesis      https://genesis.permesi.localhost${suffix}/health"
-if [ "$ui" = 1 ]; then
-    echo "  Jaeger       http://localhost:16686"
-    echo "  OpenBao        http://localhost:8200"
-fi
-echo "  Mail capture stays on the VM (not forwarded): ssh -N -L 127.0.0.1:8025:127.0.0.1:8025 ${host}"
+printf '%s' "$pages"
 echo "  Stop         scripts/dev-remote --stop ${host}"
 
 # 5. Build the dev session on the VM, then attach through the same connection.

@@ -165,11 +165,7 @@ scripts/dev-remote --stop user@vm     # close the SSH tunnel; remote services ke
 
 `just remote-start <vm> [remote-repo-path]` wraps this flow (defaulting to port `8443` and `~/permesi`). Disable automatic IDE port forwarding (such as `"remote.autoForwardPorts": false` in VS Code) so CORS and passkey origins stay on the exact forwarded port.
 
-To read Mailpit from your laptop, open a separate loopback-only SSH forward to the VM and then browse `http://127.0.0.1:8025`. Close the tunnel when finished.
-
-```bash
-ssh -N -L 127.0.0.1:8025:127.0.0.1:8025 user@vm
-```
+The Jaeger, OpenBao and Mailpit pages are forwarded too, on your laptop's loopback only. Open captured mail at `http://localhost:8025`. If your laptop already uses one of these ports, the script says so and leaves that page out; `scripts/dev-remote --no-ui` leaves out all three.
 
 ## OpenBao Dependency
 
