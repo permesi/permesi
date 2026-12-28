@@ -250,7 +250,7 @@ fn WelcomePage() -> impl IntoView {
                 {BRAND_TAGLINE}
             </p>
             <p class="text-sm text-balance text-gray-600 dark:text-gray-400 mb-8 max-w-md">
-                "One account for the web. Be yourself, sign\u{a0}in easily, and share only what you choose."
+                "Sign\u{a0}in to your apps with one Permesi account. See what each one asks for before you let it\u{a0}in."
             </p>
             <div class="mx-auto flex w-full max-w-sm flex-col gap-3 sm:flex-row justify-center">
                 <A
@@ -274,6 +274,8 @@ fn WelcomePage() -> impl IntoView {
         </div>
         <div class="fixed inset-x-0 bottom-0 hidden border-t border-gray-200 bg-white/80 text-xs text-gray-500 backdrop-blur dark:border-gray-800 dark:bg-gray-900/80 sm:block">
             <div class="mx-auto flex max-w-3xl items-center justify-center px-4 py-2 font-mono">
+                <span class="mr-2">"Open-source identity and access management"</span>
+                <span class="mr-2 text-[10px]" aria-hidden="true">"|"</span>
                 <A href={paths::HEALTH} attr:class="flex items-center gap-2 hover:text-gray-800 dark:hover:text-gray-300 transition-colors">
                     <span>{concat!("v", env!("CARGO_PKG_VERSION"))}</span>
                     <span class="text-[10px] mx-1">"|"</span>

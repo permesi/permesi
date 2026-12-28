@@ -1,7 +1,7 @@
 {
   "name": "Permesi",
   "short_name": "Permesi",
-  "description": "Permesi — Your identity, everywhere.",
+  "description": "Permesi — One door to your apps.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#ffffff",

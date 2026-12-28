@@ -1271,8 +1271,8 @@ try {
  await click('Delete account');await fill('delete-account-confirmation','ui@example.test');await confirmDeletion();
  await wait("location.pathname==='/' && document.querySelector('main a[href=\"/signup\"]')");assert.equal(deletions(),3);
  // Verify landing page visual hierarchy and restrained brand mark usage across desktop, dark mode, and mobile.
- await wait("document.body.innerText.includes('Your identity, everywhere.')");
- assert(await evaluate("document.querySelector('main').innerText.replaceAll('\\u00a0',' ').includes('One account for the web. Be yourself, sign in easily, and share only what you choose.')"),'Landing page must say in plain words what an account is for');
+ await wait("document.body.innerText.includes('One door to your apps.')");
+ assert(await evaluate("document.querySelector('main').innerText.replaceAll('\\u00a0',' ').includes('Sign in to your apps with one Permesi account. See what each one asks for before you let it in.')"),'Landing page must say in plain words what an account is for');
  assert(!await evaluate("document.querySelector('main').innerText.includes('Permesi —')"),'Landing tagline must omit the redundant Permesi prefix');
  assert(await evaluate("Boolean(document.querySelector('header svg path[d*=\"M13 4.562v16.157\"]'))"),'Landing header must preserve canonical open-door brand mark');
  assert.equal(await evaluate("document.querySelectorAll('main svg path[d*=\"M13 4.562v16.157\"]').length"),1,'Landing main content must render only the hero brand mark (not inside action buttons)');

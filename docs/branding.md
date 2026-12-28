@@ -1,6 +1,6 @@
 # Permesi Brand & Visual Identity
 
-**Tagline:** `Your identity, everywhere.` (Browser `<title>` / metadata: `Permesi — Your identity, everywhere.`)
+**Tagline:** `One door to your apps.` (Browser `<title>` / metadata: `Permesi — One door to your apps.`)
 
 Permesi is consolidated under a single brand across personal identity, universal avatars, Sign in with Permesi, and the Developer Console:
 
@@ -40,8 +40,8 @@ The Permesi logo is a minimalist, monochromatic open-door outline derived from t
 
 ### Web Frontend (`apps/web/src/components/ui/brand.rs`)
 
-- `BRAND_TAGLINE` — Concise tagline constant (`"Your identity, everywhere."`) displayed under the wordmark and in public card footers without repeating the brand name.
-- `BRAND_PAGE_TITLE` — Full document `<title>` constant (`"Permesi — Your identity, everywhere."`) for standalone browser tabs and metadata.
+- `BRAND_TAGLINE` — Concise tagline constant (`"One door to your apps."`) displayed under the wordmark and in public card footers without repeating the brand name.
+- `BRAND_PAGE_TITLE` — Full document `<title>` constant (`"Permesi — One door to your apps."`) for standalone browser tabs and metadata.
 - `<BrandMark />` — Standalone open-door SVG mark with configurable pixel size and accessible label/decorative mode.
 - `<BrandWordmark />` — Horizontal lockup pairing `<BrandMark />` with the `Permesi` wordmark for standalone surfaces without `AppShell`.
 

@@ -6,10 +6,10 @@
 use leptos::prelude::*;
 
 /// Concise Permesi tagline displayed beneath the wordmark and on public cards.
-pub(crate) const BRAND_TAGLINE: &str = "Your identity, everywhere.";
+pub(crate) const BRAND_TAGLINE: &str = "One door to your apps.";
 
 /// Full document `<title>` combining brand name and tagline where no adjacent wordmark appears.
-pub(crate) const BRAND_PAGE_TITLE: &str = "Permesi — Your identity, everywhere.";
+pub(crate) const BRAND_PAGE_TITLE: &str = "Permesi — One door to your apps.";
 
 /// Renders the canonical monochromatic Permesi open-door brand mark inline.
 ///

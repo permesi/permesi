@@ -1,6 +1,6 @@
 # Permesi
 
-**Permesi — Your identity, everywhere.**
+**Permesi — One door to your apps.**
 
 Open-source, privacy-first digital identity platform combining a first-class OpenID Connect (OIDC) identity provider, optional public profiles, and a universal avatar service.
 
