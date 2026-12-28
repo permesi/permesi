@@ -20,12 +20,12 @@
 
 use leptos::prelude::*;
 use lucide_leptos::{
-    Activity, AppWindow, ArrowLeft, CalendarDays, Check, ChevronRight, CircleAlert, CircleCheck,
-    CircleUser, Clock3, Copy, Database, FingerprintPattern, Globe, GraphStar, Hourglass, House,
-    IdCardLanyard, Info, KeyRound, LayoutPanelLeft, ListChecks, Lock, LogIn, LogOut, Mail, Moon,
-    Pencil, RectangleEllipsis, RefreshCw, RotateCcw, Settings2, Shield, ShieldCheck, ShieldKeyhole,
-    ShieldUser, Smartphone, Sun, Tag, Trash, TriangleAlert, Unlink, UserKey, UserRound,
-    UserRoundPlus, UserX, Users, X,
+    Activity, AppWindow, ArrowLeft, Ban, CalendarDays, Check, ChevronRight, CircleAlert,
+    CircleCheck, CircleUser, Clock3, Copy, Database, FingerprintPattern, Globe, GraphStar,
+    Hourglass, House, IdCardLanyard, Inbox, Info, KeyRound, LayoutPanelLeft, ListChecks, Lock,
+    LogIn, LogOut, Mail, Moon, Pencil, RectangleEllipsis, RefreshCw, RotateCcw, Settings2, Shield,
+    ShieldAlert, ShieldCheck, ShieldKeyhole, ShieldUser, Smartphone, Sun, Tag, Trash, TrendingUp,
+    TriangleAlert, Unlink, UserKey, UserRound, UserRoundPlus, UserX, Users, X,
 };
 
 /// Icon pixel sizes for the contexts used across the console.
@@ -47,6 +47,8 @@ pub mod size {
 pub enum IconName {
     Authentication,
     Back,
+    Ban,
+    Blocked,
     Cancel,
     Clients,
     Credentials,
@@ -62,8 +64,10 @@ pub enum IconName {
     Operator,
     AppWindow,
     Overview,
+    Raise,
     Recovery,
     Refresh,
+    Requests,
     Scopes,
     Security,
     KeyRound,
@@ -108,6 +112,8 @@ pub fn Icon(
     let svg = match name {
         IconName::Authentication => view! { <FingerprintPattern size=size /> }.into_any(),
         IconName::Back => view! { <ArrowLeft size=size /> }.into_any(),
+        IconName::Ban => view! { <Ban size=size /> }.into_any(),
+        IconName::Blocked => view! { <ShieldAlert size=size /> }.into_any(),
         IconName::Cancel => view! { <X size=size /> }.into_any(),
         IconName::Clients => view! { <KeyRound size=size /> }.into_any(),
         IconName::Credentials => view! { <RectangleEllipsis size=size /> }.into_any(),
@@ -123,8 +129,10 @@ pub fn Icon(
         IconName::Operator => view! { <ShieldCheck size=size /> }.into_any(),
         IconName::AppWindow => view! { <AppWindow size=size /> }.into_any(),
         IconName::Overview => view! { <LayoutPanelLeft size=size /> }.into_any(),
+        IconName::Raise => view! { <TrendingUp size=size /> }.into_any(),
         IconName::Recovery => view! { <RotateCcw size=size /> }.into_any(),
         IconName::Refresh => view! { <RefreshCw size=size /> }.into_any(),
+        IconName::Requests => view! { <Inbox size=size /> }.into_any(),
         IconName::Scopes => view! { <ListChecks size=size /> }.into_any(),
         IconName::Security => view! { <ShieldKeyhole size=size /> }.into_any(),
         IconName::KeyRound => view! { <KeyRound size=size /> }.into_any(),

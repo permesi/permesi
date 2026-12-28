@@ -5,7 +5,10 @@
 use super::admin_network_bans::{BanDialog, BannedNetworks};
 use crate::{
     app_lib::AppError,
-    components::{Alert, AlertKind, DateTime, Spinner, StatusBadge, StatusTone, ui::Dialog},
+    components::{
+        Alert, AlertKind, DateTime, Icon, IconName, Spinner, StatusBadge, StatusTone, icon_size,
+        ui::Dialog,
+    },
     features::auth::{
         RequireAdmin, client,
         state::use_auth,
@@ -14,7 +17,7 @@ use crate::{
             RaisedLimit,
         },
     },
-    routes::oauth::common::{INPUT, LABEL, SECONDARY},
+    routes::oauth::common::{DESTRUCTIVE, INPUT, LABEL, SECONDARY},
 };
 use leptos::prelude::*;
 
@@ -22,6 +25,50 @@ pub(super) const CARD: &str = "min-w-0 space-y-4 rounded-lg border border-gray-2
 pub(super) const ROW: &str = "flex flex-wrap items-center justify-between gap-3 py-3";
 pub(super) const EMPTY: &str = "text-sm text-gray-500 dark:text-gray-400";
 pub(super) const DETAIL: &str = "text-sm text-gray-600 dark:text-gray-300";
+
+/// Colour of the icon beside a section title.
+#[derive(Clone, Copy)]
+pub(super) enum SectionTone {
+    Request,
+    Blocked,
+    Banned,
+    Raised,
+}
+
+impl SectionTone {
+    const fn classes(self) -> &'static str {
+        match self {
+            Self::Request => "bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300",
+            Self::Blocked => "bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300",
+            Self::Banned => "bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300",
+            Self::Raised => {
+                "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+            }
+        }
+    }
+}
+
+/// Title of one list with its icon and a line that explains it. `id` names the section.
+#[component]
+pub(super) fn SectionTitle(
+    id: &'static str,
+    icon: IconName,
+    tone: SectionTone,
+    title: &'static str,
+    description: &'static str,
+) -> impl IntoView {
+    view! {
+        <div class="flex items-center gap-3.5">
+            <span class=format!("flex size-10 shrink-0 items-center justify-center rounded-lg {}", tone.classes())>
+                <Icon name=icon size=icon_size::CARD />
+            </span>
+            <div class="min-w-0">
+                <h2 id=id class="text-lg font-medium">{title}</h2>
+                <p class=EMPTY>{description}</p>
+            </div>
+        </div>
+    }
+}
 
 /// Blocked networks, requests and raised limits, for elevated operators.
 #[component]
@@ -120,9 +167,15 @@ fn NetworkLimitsPage() -> impl IntoView {
                     </p>
                 </div>
                 <div class="flex flex-wrap gap-3">
-                    <button type="button" class=SECONDARY on:click=move |_| { state.refetch(); }>"Refresh"</button>
-                    <button type="button" class=SECONDARY on:click=move |_| controls.raise.run(String::new())>"Raise a limit"</button>
-                    <button type="button" class=SECONDARY on:click=move |_| controls.ban.run(String::new())>"Ban a network"</button>
+                    <button type="button" class=SECONDARY on:click=move |_| { state.refetch(); }>
+                        <Icon name=IconName::Refresh />"Refresh"
+                    </button>
+                    <button type="button" class=SECONDARY on:click=move |_| controls.raise.run(String::new())>
+                        <Icon name=IconName::Raise />"Raise a limit"
+                    </button>
+                    <button type="button" class=DESTRUCTIVE on:click=move |_| controls.ban.run(String::new())>
+                        <Icon name=IconName::Ban />"Ban a network"
+                    </button>
                 </div>
             </div>
             <div aria-live="polite">
@@ -170,7 +223,9 @@ fn Lists(limits: NetworkLimits, controls: Controls) -> impl IntoView {
     } = limits;
     view! {
         <section id="limit-requests" class=CARD aria-labelledby="limit-requests-heading">
-            <h2 id="limit-requests-heading" class="text-lg font-medium">"Requests"</h2>
+            <SectionTitle id="limit-requests-heading" icon=IconName::Requests tone=SectionTone::Request
+                title="Requests"
+                description="People who were blocked and asked for a higher limit." />
             {if requests.is_empty() {
                 view! { <p class=EMPTY>"Nobody is asking for a higher limit."</p> }.into_any()
             } else {
@@ -182,8 +237,9 @@ fn Lists(limits: NetworkLimits, controls: Controls) -> impl IntoView {
             }}
         </section>
         <section id="blocked-networks" class=CARD aria-labelledby="blocked-networks-heading">
-            <h2 id="blocked-networks-heading" class="text-lg font-medium">"Blocked networks"</h2>
-            <p class=EMPTY>"Each further block of the same network lasts longer. Entries disappear after 30 days."</p>
+            <SectionTitle id="blocked-networks-heading" icon=IconName::Blocked tone=SectionTone::Blocked
+                title="Blocked networks"
+                description="Each further block of the same network lasts longer. Entries disappear after 30 days." />
             {if blocked.is_empty() {
                 view! { <p class=EMPTY>"No network went over a limit."</p> }.into_any()
             } else {
@@ -196,7 +252,9 @@ fn Lists(limits: NetworkLimits, controls: Controls) -> impl IntoView {
         </section>
         <BannedNetworks banned controls />
         <section id="raised-limits" class=CARD aria-labelledby="raised-limits-heading">
-            <h2 id="raised-limits-heading" class="text-lg font-medium">"Raised limits"</h2>
+            <SectionTitle id="raised-limits-heading" icon=IconName::Raise tone=SectionTone::Raised
+                title="Raised limits"
+                description="Networks that may make more attempts for a while." />
             {if raised.is_empty() {
                 view! { <p class=EMPTY>"Every network has the normal limit."</p> }.into_any()
             } else {
@@ -235,9 +293,9 @@ fn RequestRow(request: LimitRequest, controls: Controls) -> impl IntoView {
             </div>
             <div class="flex flex-wrap gap-2">
                 <button type="button" class=SECONDARY disabled=controls.busy
-                    on:click=move |_| controls.raise.run(network.get_value())>"Raise limit"</button>
+                    on:click=move |_| controls.raise.run(network.get_value())><Icon name=IconName::Raise />"Raise limit"</button>
                 <button type="button" class=SECONDARY disabled=controls.busy
-                    on:click=move |_| controls.change.run(NetworkLimitChange::Dismiss { network: network.get_value() })>"Dismiss"</button>
+                    on:click=move |_| controls.change.run(NetworkLimitChange::Dismiss { network: network.get_value() })><Icon name=IconName::Cancel />"Dismiss"</button>
             </div>
         </li>
     }
@@ -277,12 +335,12 @@ fn BlockedRow(network: BlockedNetwork, controls: Controls) -> impl IntoView {
                         on:click=move |_| controls.change.run(NetworkLimitChange::Unblock {
                             network: name.get_value(),
                             action: action.get_value(),
-                        })>"Unblock"</button>
+                        })><Icon name=IconName::Check />"Unblock"</button>
                 })}
                 <button type="button" class=SECONDARY disabled=controls.busy
-                    on:click=move |_| controls.raise.run(name.get_value())>"Raise limit"</button>
-                <button type="button" class=SECONDARY disabled=controls.busy
-                    on:click=move |_| controls.ban.run(name.get_value())>"Ban"</button>
+                    on:click=move |_| controls.raise.run(name.get_value())><Icon name=IconName::Raise />"Raise limit"</button>
+                <button type="button" class=DESTRUCTIVE disabled=controls.busy
+                    on:click=move |_| controls.ban.run(name.get_value())><Icon name=IconName::Ban />"Ban"</button>
             </div>
         </li>
     }
@@ -304,7 +362,7 @@ fn RaisedRow(limit: RaisedLimit, controls: Controls) -> impl IntoView {
                 </p>
             </div>
             <button type="button" class=SECONDARY disabled=controls.busy
-                on:click=move |_| controls.change.run(NetworkLimitChange::Remove { target: target.get_value() })>"End now"</button>
+                on:click=move |_| controls.change.run(NetworkLimitChange::Remove { target: target.get_value() })><Icon name=IconName::Cancel />"End now"</button>
         </li>
     }
 }
@@ -399,6 +457,7 @@ fn RaiseDialog(
                     <button type="button" class=SECONDARY disabled=controls.busy
                         on:click=move |_| open.set(false)>"Cancel"</button>
                     <button type="submit" class=SECONDARY disabled=controls.busy>
+                        <Icon name=IconName::Raise />
                         {move || if controls.busy.get() { "Raising…" } else { "Raise limit" }}
                     </button>
                 </div>

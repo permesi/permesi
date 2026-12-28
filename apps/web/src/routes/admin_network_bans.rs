@@ -1,11 +1,11 @@
 //! Banned networks on the operator page: the list and the form for a new ban. The server decides
 //! which bans it accepts, for example none that would lock out the operator who asks.
 
-use super::admin_network_limits::{CARD, Controls, DETAIL, EMPTY, ROW};
+use super::admin_network_limits::{CARD, Controls, DETAIL, EMPTY, ROW, SectionTitle, SectionTone};
 use crate::{
-    components::{Alert, AlertKind, DateTime, StatusBadge, StatusTone, ui::Dialog},
+    components::{Alert, AlertKind, DateTime, Icon, IconName, StatusBadge, StatusTone, ui::Dialog},
     features::auth::types::{NetworkBan, NetworkLimitChange},
-    routes::oauth::common::{INPUT, LABEL, SECONDARY},
+    routes::oauth::common::{DESTRUCTIVE, INPUT, LABEL, SECONDARY},
 };
 use leptos::prelude::*;
 
@@ -13,8 +13,9 @@ use leptos::prelude::*;
 pub(super) fn BannedNetworks(banned: Vec<NetworkBan>, controls: Controls) -> impl IntoView {
     view! {
         <section id="banned-networks" class=CARD aria-labelledby="banned-networks-heading">
-            <h2 id="banned-networks-heading" class="text-lg font-medium">"Banned networks"</h2>
-            <p class=EMPTY>"Every request from these networks is refused, not only sign-ins."</p>
+            <SectionTitle id="banned-networks-heading" icon=IconName::Ban tone=SectionTone::Banned
+                title="Banned networks"
+                description="Every request from these networks is refused, not only sign-ins." />
             {if banned.is_empty() {
                 view! { <p class=EMPTY>"No network is banned."</p> }.into_any()
             } else {
@@ -42,7 +43,7 @@ fn BanRow(ban: NetworkBan, controls: Controls) -> impl IntoView {
                 <p class=DETAIL>"By " {ban.created_by} ", until " <DateTime value=ban.expires_at /></p>
             </div>
             <button type="button" class=SECONDARY disabled=controls.busy
-                on:click=move |_| controls.change.run(NetworkLimitChange::LiftBan { target: target.get_value() })>"Lift ban"</button>
+                on:click=move |_| controls.change.run(NetworkLimitChange::LiftBan { target: target.get_value() })><Icon name=IconName::Check />"Lift ban"</button>
         </li>
     }
 }
@@ -109,7 +110,8 @@ pub(super) fn BanDialog(
                 <div class="flex flex-wrap justify-end gap-3">
                     <button type="button" class=SECONDARY disabled=controls.busy
                         on:click=move |_| open.set(false)>"Cancel"</button>
-                    <button type="submit" class=SECONDARY disabled=controls.busy>
+                    <button type="submit" class=DESTRUCTIVE disabled=controls.busy>
+                        <Icon name=IconName::Ban />
                         {move || if controls.busy.get() { "Banning…" } else { "Ban network" }}
                     </button>
                 </div>
