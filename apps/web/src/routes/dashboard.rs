@@ -48,7 +48,7 @@ impl EntryColour {
     }
 }
 
-/// Renders the account home at `/account` (and legacy `/console/dashboard`).
+/// Renders the account home at `/account`.
 #[component]
 pub fn DashboardPage() -> impl IntoView {
     let auth = use_auth();

@@ -245,14 +245,14 @@ fn HeaderNavigation(
                                             if is_full_session.get() {
                                                 user_info.get().map(|(_user_id, email)| {
                                                     view! {
-                                                        <A
-                                                            href={paths::ME}
-                                                            {..}
+                                                        // A plain link: the menu entry alone names the current page.
+                                                        <a
+                                                            href={paths::ACCOUNT_PROFILE}
                                                             class="text-sm font-medium text-gray-700 hover:text-black dark:text-gray-200 dark:hover:text-white cursor-pointer"
                                                             on:click=move |_| set_menu_open.set(false)
                                                         >
                                                             {email}
-                                                        </A>
+                                                        </a>
                                                         <span class=HEADER_DIVIDER aria-hidden="true"></span>
                                                     }
                                                 })
@@ -314,7 +314,7 @@ fn MobileMenuLinks(set_menu_open: WriteSignal<bool>) -> impl IntoView {
     }
 }
 
-/// Mobile Personal Account link with alias-aware single `aria-current="page"`.
+/// Mobile Personal Account link with a single `aria-current="page"`.
 #[component]
 fn MobilePersonalLink(
     section: PersonalSection,

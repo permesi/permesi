@@ -26,7 +26,7 @@ use crate::{
 use leptos::prelude::*;
 use leptos_router::components::A;
 
-/// Renders personal identity details and inline profile editing (`/account/profile` and `/console/me`).
+/// Renders personal identity details and inline profile editing (`/account/profile`).
 #[component]
 pub fn MePage() -> impl IntoView {
     let auth = use_auth();

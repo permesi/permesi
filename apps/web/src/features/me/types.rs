@@ -36,8 +36,7 @@ pub struct SessionSummary {
     pub last_seen_at: Option<String>,
     pub expires_at: String,
     /// `Some(true)` for the caller's current session, `Some(false)` for another session,
-    /// or `None` when an older API version omits the field during rollout.
-    #[serde(default)]
+    /// `None` when the caller has no session of its own.
     pub current: Option<bool>,
 }
 
@@ -170,11 +169,10 @@ pub struct PublicIdentityUrls {
 }
 
 /// Lifecycle state of an authenticated user's optional public identity record.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PublicProfileState {
     Uninitialized,
-    #[default]
     Initialized,
 }
 
@@ -187,19 +185,17 @@ impl PublicProfileState {
 }
 
 /// Whether an operator currently allows user-uploaded images on this server.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UserImagesState {
-    #[default]
     On,
     Off,
 }
 
 /// Whether this account may upload a photo.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AvatarUploadsState {
-    #[default]
     Allowed,
     /// An operator removed the account's photo and has not allowed another one.
     Blocked,
@@ -208,20 +204,13 @@ pub enum AvatarUploadsState {
 /// Authenticated user's editable public identity configuration (`GET`/`PUT /v1/me/public-profile`).
 #[derive(Clone, Debug, Deserialize)]
 pub struct MePublicProfileResponse {
-    /// Defaults to `Initialized` so mixed-version deployments reading a legacy API response
-    /// (which always returned a persisted row without `state`) deserialize cleanly.
-    #[serde(default)]
     pub state: PublicProfileState,
     pub public_id: Option<String>,
     pub username: Option<String>,
     pub profile_public: bool,
     pub avatar_public: bool,
     pub has_avatar: bool,
-    /// Defaults to `On` for servers from before the platform-wide switch existed.
-    #[serde(default)]
     pub user_images: UserImagesState,
-    /// Defaults to `Allowed` for servers from before operators could remove one photo.
-    #[serde(default)]
     pub avatar_uploads: AvatarUploadsState,
     /// When an operator last removed a photo of this account; absent while it has one.
     #[serde(default)]

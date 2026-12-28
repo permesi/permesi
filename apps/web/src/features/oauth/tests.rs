@@ -705,15 +705,6 @@ fn me_update_and_session_summary_dtos_match_openapi_contracts()
     assert!(session.last_seen_at.is_none());
     assert_eq!(session.current, Some(true));
 
-    // Mixed-version API responses omitting `current` must deserialize as unknown (`None`).
-    let legacy_session: SessionSummary = serde_json::from_value(json!({
-        "id": "55555555-5555-4555-8555-555555555555",
-        "created_at": "2026-10-05T07:04:00Z",
-        "last_seen_at": null,
-        "expires_at": "2026-10-12T07:04:00Z"
-    }))?;
-    assert_eq!(legacy_session.current, None);
-
     let required = openapi
         .pointer("/components/schemas/SessionSummary/required")
         .and_then(Value::as_array)
@@ -791,8 +782,7 @@ fn public_identity_update_request_matches_openapi() -> Result<(), Box<dyn std::e
 }
 
 #[test]
-fn public_identity_uninitialized_and_legacy_dtos_match_openapi()
--> Result<(), Box<dyn std::error::Error>> {
+fn public_identity_uninitialized_dtos_match_openapi() -> Result<(), Box<dyn std::error::Error>> {
     use crate::me_types::{AvatarUploadResponse, MePublicProfileResponse, PublicProfileState};
 
     let openapi: Value =
@@ -808,13 +798,15 @@ fn public_identity_uninitialized_and_legacy_dtos_match_openapi()
 
     let uninitialized_json = json!({
         "state": "uninitialized",
+        "user_images": "on",
+        "avatar_uploads": "allowed",
         "public_id": null,
         "username": null,
         "profile_public": false,
         "avatar_public": false,
         "has_avatar": false,
         "avatar_version": null,
-        "display_name": "Legacy User",
+        "display_name": "New User",
         "headline": null,
         "bio": null,
         "location": null,
@@ -840,45 +832,6 @@ fn public_identity_uninitialized_and_legacy_dtos_match_openapi()
     assert!(uninit.public_id.is_none());
     assert!(uninit.urls.is_none());
     assert_eq!(uninit.profile_version, 0);
-
-    // Mixed-version compatibility: older API responses omit `state` and always have a persisted row.
-    let legacy_json = json!({
-        "public_id": "11111111-1111-4111-8111-111111111111",
-        "username": "alice",
-        "profile_public": true,
-        "avatar_public": false,
-        "has_avatar": false,
-        "avatar_version": null,
-        "display_name": "Alice Example",
-        "headline": null,
-        "bio": null,
-        "location": null,
-        "website_url": null,
-        "links": [],
-        "visibility": {
-            "display_name": "public",
-            "avatar": "public",
-            "headline": "private",
-            "bio": "private",
-            "location": "private",
-            "website": "private",
-            "links": "private"
-        },
-        "profile_version": 3,
-        "username_quarantine_days": 90,
-        "username_changed_at": null,
-        "updated_at": "2026-10-05T07:04:00Z",
-        "urls": {
-            "profile": "https://permesi.com/alice",
-            "stable_profile": "https://permesi.com/11111111-1111-4111-8111-111111111111",
-            "stable_profile_json": "https://permesi.com/11111111-1111-4111-8111-111111111111/profile.json",
-            "stable_vcard": "https://permesi.com/11111111-1111-4111-8111-111111111111/vcard",
-            "stable_avatar": "https://permesi.com/a/11111111-1111-4111-8111-111111111111?s=128"
-        }
-    });
-    let legacy: MePublicProfileResponse = serde_json::from_value(legacy_json)?;
-    assert_eq!(legacy.state, PublicProfileState::Initialized);
-    assert_eq!(legacy.profile_version, 3);
 
     let uploaded: AvatarUploadResponse = serde_json::from_value(json!({
         "public_id": "11111111-1111-4111-8111-111111111111",

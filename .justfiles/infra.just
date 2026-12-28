@@ -721,9 +721,6 @@ restart: stop start
 remote-start host repo="permesi" port="8443":
   PERMESI_HTTPS_PORT="{{port}}" "{{root}}/scripts/dev-remote" --start "{{host}}" "{{repo}}"
 
-# Backward-compatible aliases for the renamed start recipes
-alias start-http := start
-
 # Full dev stack over TLS: infra, then genesis, permesi, web and a spare shell in a
 # dev session (Herdr workspace, tmux fallback; see _dev-session).
 [doc("Start infra and genesis, permesi and web in a Herdr workspace (tmux fallback)")]
@@ -1469,14 +1466,6 @@ doctor:
     if (( leaked + leaked_nets > 0 )); then
       warn "${leaked} leaked test container(s) and ${leaked_nets} test network(s): run \`just test-clean\`"
     fi
-    for legacy in jaeger; do
-      if podman container exists "$legacy" 2>/dev/null; then
-        nets="$(podman container inspect "$legacy" --format '{{{{range $k, $v := .NetworkSettings.Networks}}{{{{$k}} {{{{end}}' 2>/dev/null)"
-        if [[ " ${nets} " == *" {{net}} "* ]]; then
-          warn "legacy container '${legacy}' from the old permesi flow is still around: podman rm -f ${legacy}"
-        fi
-      fi
-    done
     for ctr in ${(f)"$(podman ps --filter label={{stack_label}} --format '{{{{.Names}}' 2>/dev/null)"}; do
       nets="$(podman container inspect "$ctr" --format '{{{{range $k, $v := .NetworkSettings.Networks}}{{{{$k}} {{{{end}}' 2>/dev/null)"
       if [[ " ${nets} " != *" {{net}} "* ]]; then

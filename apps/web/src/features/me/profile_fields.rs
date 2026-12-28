@@ -190,6 +190,7 @@ mod tests {
 
     fn profile() -> Result<MePublicProfileResponse, serde_json::Error> {
         serde_json::from_value(serde_json::json!({
+            "state": "initialized", "user_images": "on", "avatar_uploads": "allowed",
             "public_id": null, "username": "alice", "profile_public": false, "avatar_public": false,
             "has_avatar": true, "avatar_version": null, "display_name": "Alice",
             "headline": "Engineer", "bio": "About me", "location": "Remote",

@@ -159,7 +159,7 @@ fn PlatformAdminSection() -> impl IntoView {
     }
 }
 
-/// Highlights one personal account section across canonical `/account/*` and legacy `/console/*` paths.
+/// Highlights one personal account section under `/account`.
 #[component]
 fn PersonalLink(
     section: PersonalSection,

@@ -207,9 +207,10 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/v1/me/webauthn/register/options'||p==='/v1/auth/opaque/reauth/start')return send(401,'Fixture password proof rejected.');
   if(p==='/v1/me/oauth/grants'&&req.method==='GET')return send(200,{grants:savedGrants,next_cursor:null});
   if(p===`/v1/me/oauth/grants/${grantId}`&&req.method==='DELETE'){savedGrants=[];return send(204);}
+  const profileAnswer=()=>({...publicProfile,user_images:userImagesOn?'on':'off',avatar_uploads:avatarUploads,avatar_removed_at:avatarRemovedAt,username_withdrawn:usernameWithdrawn,username_withdrawn_at:usernameWithdrawn&&time,display_name:profileDisplayName,urls:buildPublicUrls(reqOrigin)});
   if(p==='/v1/me/public-profile'&&req.method==='GET'){
    if(failNextPublicProfileGet){failNextPublicProfileGet=false;return send(500,{error:{code:'internal_error',message:'Internal server error.'}});}
-   return send(200,{...publicProfile,user_images:userImagesOn?'on':'off',avatar_uploads:avatarUploads,avatar_removed_at:avatarRemovedAt,username_withdrawn:usernameWithdrawn,username_withdrawn_at:usernameWithdrawn&&time,display_name:profileDisplayName,urls:buildPublicUrls(reqOrigin)});
+   return send(200,profileAnswer());
   }
   if(p==='/v1/me/public-profile'&&req.method==='PUT'){
    if(input.expected_version!==undefined&&input.expected_version!==publicProfile.profile_version){
@@ -233,7 +234,7 @@ const server=http.createServer(async(req,res)=>{
     profile_version:publicProfile.profile_version===0?1:publicProfile.profile_version+1,
     updated_at:time,
    };
-   return send(200,{...publicProfile,display_name:profileDisplayName,urls:buildPublicUrls(reqOrigin)});
+   return send(200,profileAnswer());
   }
   if(p==='/v1/me/public-profile/username-available'&&req.method==='GET'){
    const raw=(url.searchParams.get('username')??'').trim().toLowerCase();
@@ -481,7 +482,7 @@ try {
   }
   await call('Emulation.setEmulatedMedia',{features:[]});await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  };
- await goto('/console/me');await wait("document.querySelector('button[aria-label=\"Copy user ID\"]') && document.querySelectorAll('time').length===2");await captureMetadata('me-metadata');
+ await goto('/account/profile');await wait("document.querySelector('button[aria-label=\"Copy user ID\"]') && document.querySelectorAll('time').length===2");await captureMetadata('me-metadata');
  assert(await evaluate("[...document.querySelectorAll('dd span.rounded')].filter(e=>e.textContent==='Not set').length===2"),'Missing profile values use neutral pills');
  assert(await evaluate("['Joined','Last Updated'].every(label=>[...document.querySelectorAll('dt')].some(e=>e.textContent===label))"),'Profile timestamp labels match administrator user metadata');
  await call('Emulation.setDeviceMetricsOverride',{width:390,height:950,deviceScaleFactor:1,mobile:false});
@@ -728,7 +729,7 @@ try {
   assert.equal(await evaluate("document.querySelectorAll('a[href^=\"/console/applications\"]').length"),0);
  }
  assert(!requests.some(value=>value.path.startsWith('/v1/applications')));
- await goto('/console/me/connected-apps');await wait("document.body.innerText.includes('Jobs reader') && document.body.innerText.includes('runs:read')");
+ await goto('/account/apps');await wait("document.body.innerText.includes('Jobs reader') && document.body.innerText.includes('runs:read')");
  assert(await evaluate("document.body.innerText.includes('Every approved connection receives your account ID (sub) in issued tokens.') && document.body.innerText.includes('Your display name, if set (locale is not shared)')"),'Connected apps must display baseline sub disclosure and accurate visible scope descriptions');
  assert(await evaluate("document.body.innerText.includes('Jobs application')"),'The application must be named');
  await click('Revoke access');await wait("document.querySelector('dialog[open]') && document.body.innerText.includes('Permesi stops sharing profile data immediately')");
@@ -931,7 +932,7 @@ try {
   const toggle = document.querySelector('#theme-toggle');
   const account = document.querySelector('#navbar-default');
   const signOut = [...account.querySelectorAll('button')].find(button => button.textContent.trim() === 'Sign Out');
-  const email = account.querySelector('a[href="/console/me"]');
+  const email = [...account.querySelectorAll('a')].find(link => link.textContent.includes('@'));
   const themeIcon = [...toggle.querySelectorAll('svg')].find(icon => icon.getClientRects().length);
   const hitArea = toggle.getBoundingClientRect();
   const circle = toggle.firstElementChild.getBoundingClientRect();
@@ -1195,7 +1196,7 @@ try {
  await wait("document.body.innerText.includes('Already Signed In')");
  const beforeAbandon=requests.filter(value=>value.path==='/authorize/resume').length;
  sessionKind='full';
- await goto('/console/dashboard');await wait("document.body.innerText.includes('Dashboard')");
+ await goto('/account');await wait("location.pathname==='/account' && document.querySelector('main h1')");
  assert.equal(await evaluate("sessionStorage.getItem('permesi_oauth_request')"),null);
  assert.equal(requests.filter(value=>value.path==='/authorize/resume').length,beforeAbandon);
  const beforeInvalid=requests.filter(value=>value.path==='/authorize/resume').length;

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 
 export async function checkSecuritySettings({goto,wait,click,fill,evaluate,call,requests}) {
- await goto('/console/me/security');
+ await goto('/account/security');
  await wait("document.body.innerText.includes('Fixture passkey') && document.body.innerText.includes('Fixture hardware key')");
  for (const label of ['Password','Passkeys','Authenticator app','Recovery codes','Security keys']) {
   assert(await evaluate(`document.body.innerText.includes(${JSON.stringify(label)})`),`Missing security section: ${label}`);

@@ -219,7 +219,7 @@ mod tests {
         assert!(automatic_resume_path("/console/mfa/challenge"));
         assert!(!automatic_resume_path("/console/mfa/setup"));
         assert!(!authorization_path("/account"));
-        assert!(!authorization_path("/console/dashboard"));
+        assert!(!authorization_path("/account"));
         assert!(!authorization_path("/login/other"));
         assert!(request_deadline("2000", 1000.0));
         for expiry in ["1000", "999", "NaN", "inf", "", "garbage"] {

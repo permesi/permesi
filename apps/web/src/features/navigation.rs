@@ -1,8 +1,8 @@
-//! Pure navigation context, route-alias matching, and breadcrumb helpers shared
+//! Pure navigation context, route matching, and breadcrumb helpers shared
 //! between the browser UI and native host tests.
 //!
 //! Permesi separates two navigation contexts for the same authenticated person:
-//! - **Personal Account** (`/account*` and legacy `/console/dashboard`, `/console/me*`)
+//! - **Personal Account** (`/account*`)
 //! - **Administration** (`/console/applications*`, `/console/admin*`, `/console/users*`, `/console/providers`)
 //!
 //! All helpers here control presentation only; backend APIs remain authoritative
@@ -35,7 +35,7 @@ impl NavigationContext {
     }
 }
 
-/// Identifies each personal account section across both `/account/*` and legacy `/console/*` aliases.
+/// Identifies each personal account section under `/account`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PersonalSection {
     Overview,
@@ -47,15 +47,15 @@ pub enum PersonalSection {
 }
 
 impl PersonalSection {
-    /// Resolves the active personal account section for any canonical or legacy route path.
+    /// Resolves the active personal account section of a path.
     #[must_use]
     pub fn from_path(path: &str) -> Option<Self> {
         match path.trim_end_matches('/') {
-            "/account" | "/console/dashboard" => Some(Self::Overview),
-            "/account/profile" | "/console/me" => Some(Self::PersonalInfo),
+            "/account" => Some(Self::Overview),
+            "/account/profile" => Some(Self::PersonalInfo),
             "/account/public" => Some(Self::PublicProfile),
-            "/account/security" | "/console/me/security" => Some(Self::Security),
-            "/account/apps" | "/console/me/connected-apps" => Some(Self::ConnectedApps),
+            "/account/security" => Some(Self::Security),
+            "/account/apps" => Some(Self::ConnectedApps),
             "/account/privacy" => Some(Self::DataPrivacy),
             _ => None,
         }
@@ -143,20 +143,19 @@ pub fn header_breadcrumbs(path: &str) -> Vec<String> {
     match trimmed {
         "" | "/" => return vec!["Account".to_owned()],
         "/account" => return vec!["Account".to_owned(), "Overview".to_owned()],
-        "/account/profile" | "/console/me" => {
+        "/account/profile" => {
             return vec!["Account".to_owned(), "Personal info".to_owned()];
         }
         "/account/public" => {
             return vec!["Account".to_owned(), "Public profile".to_owned()];
         }
-        "/account/security" | "/console/me/security" => {
+        "/account/security" => {
             return vec!["Account".to_owned(), "Security".to_owned()];
         }
-        "/account/apps" | "/console/me/connected-apps" => {
+        "/account/apps" => {
             return vec!["Account".to_owned(), "Connected apps".to_owned()];
         }
         "/account/privacy" => return vec!["Account".to_owned(), "Data & privacy".to_owned()],
-        "/console/dashboard" => return vec!["Dashboard".to_owned()],
         "/console/applications" => return vec!["Admin".to_owned(), "Applications".to_owned()],
         "/console/users" => return vec!["Admin".to_owned(), "Users".to_owned()],
         "/console/providers" => {
@@ -255,19 +254,11 @@ mod tests {
         for path in [
             "/account/profile",
             "/account/security/",
-            "/console/me",
             "/console/admin/claim",
         ] {
             assert!(super::leads_back_to_account(path), "{path}");
         }
-        for path in [
-            "/account",
-            "/account/",
-            "/console/dashboard",
-            "/",
-            "/alice",
-            "/health",
-        ] {
+        for path in ["/account", "/account/", "/", "/alice", "/health"] {
             assert!(!super::leads_back_to_account(path), "{path}");
         }
     }
@@ -317,10 +308,6 @@ mod tests {
             "/account/security",
             "/account/apps",
             "/account/privacy",
-            "/console/dashboard",
-            "/console/me",
-            "/console/me/security",
-            "/console/me/connected-apps",
         ] {
             assert_eq!(
                 NavigationContext::from_path(personal),
@@ -346,13 +333,9 @@ mod tests {
     }
 
     #[test]
-    fn personal_sections_match_canonical_and_legacy_routes() {
+    fn personal_sections_match_their_routes() {
         assert_eq!(
             PersonalSection::from_path("/account"),
-            Some(PersonalSection::Overview)
-        );
-        assert_eq!(
-            PersonalSection::from_path("/console/dashboard"),
             Some(PersonalSection::Overview)
         );
         assert_eq!(
@@ -360,23 +343,11 @@ mod tests {
             Some(PersonalSection::PersonalInfo)
         );
         assert_eq!(
-            PersonalSection::from_path("/console/me"),
-            Some(PersonalSection::PersonalInfo)
-        );
-        assert_eq!(
             PersonalSection::from_path("/account/security"),
             Some(PersonalSection::Security)
         );
         assert_eq!(
-            PersonalSection::from_path("/console/me/security"),
-            Some(PersonalSection::Security)
-        );
-        assert_eq!(
             PersonalSection::from_path("/account/apps"),
-            Some(PersonalSection::ConnectedApps)
-        );
-        assert_eq!(
-            PersonalSection::from_path("/console/me/connected-apps"),
             Some(PersonalSection::ConnectedApps)
         );
         assert_eq!(
@@ -393,7 +364,6 @@ mod tests {
     #[test]
     fn header_breadcrumbs_reflect_personal_and_administration_hierarchies() {
         assert_eq!(header_breadcrumbs("/account"), ["Account", "Overview"]);
-        assert_eq!(header_breadcrumbs("/console/dashboard"), ["Dashboard"]);
         assert_eq!(
             header_breadcrumbs("/account/privacy"),
             ["Account", "Data & privacy"]

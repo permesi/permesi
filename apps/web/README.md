@@ -209,8 +209,8 @@ original session. The Web API/payloads and explicit final deletion confirmation 
 
 `just web-test-browser` additionally runs the compiled console against real PostgreSQL,
 OPAQUE handlers and signed admission verification through an isolated loopback fixture.
-It covers wrong/correct password proofs, explicit final confirmation, new projects, role
-loss, account switching. The fixture never changes production TLS policy.
+It covers wrong/correct password proofs, explicit final confirmation, role
+loss and account switching. The fixture never changes production TLS policy.
 
 Confirmation dialogs ignore queued close events from an earlier opening if the browser has already reopened the dialog. Pending requests remain visible until they settle; browser regressions cover immediate reopening as well as repeated Escape.
 

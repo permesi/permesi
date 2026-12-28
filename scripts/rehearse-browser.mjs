@@ -106,7 +106,7 @@ const steps = {
     await until(signedIn, "password sign-in failed");
   },
   async "add-passkey"() {
-    await open("/console/me/security");
+    await open("/account/security");
     // Clicked too early, the page asks for another click.
     await until(async () => {
       if (await says("Passkey created.")) return true;

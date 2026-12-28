@@ -88,7 +88,7 @@ try {
  // A proof that completes after its page was left must not submit anything.
  await fixture('stale');await reauth();finishing=false;await verify();
  for(let i=0;i<120&&!finishing;i++)await delay(80);assert(finishing,'Proof must reach the real finish handler');
- const left=deletes;await call('Page.navigate',{url:origin+'/console/dashboard'});await wait("document.body.innerText.includes('Dashboard')");await delay(500);
+ const left=deletes;await call('Page.navigate',{url:origin+'/account'});await wait("location.pathname==='/account' && document.querySelector('main h1')");await delay(500);
  assert.equal(deletes,left);assert(!await evaluate(proof));
  // An operator who loses that role during the proof cannot delete any more.
  await fixture('stale');await goto();await open();await reauth();await verify();await wait(`${dialog}.open`);

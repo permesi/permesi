@@ -73,8 +73,7 @@ pub mod paths {
     pub const ACCOUNT_APPS: &str = "/account/apps";
     pub const ACCOUNT_PRIVACY: &str = "/account/privacy";
 
-    // Administration and the older personal info address under /console
-    pub const ME: &str = "/console/me";
+    // Administration and the second factor under /console
     pub const MFA_SETUP: &str = "/console/mfa/setup";
     pub const MFA_CHALLENGE: &str = "/console/mfa/challenge";
     pub const ADMIN: &str = "/console/admin";
@@ -129,10 +128,6 @@ pub fn AppRoutes() -> impl IntoView {
             // Administration, second-factor pages, and older addresses of account pages
             <ParentRoute path=path!("console") view=|| view! { <AuthLayout/> }>
                 <Route path=path!("") view=ConsoleIndex />
-                <Route path=path!("dashboard") view=DashboardPage />
-                <Route path=path!("me") view=MePage />
-                <Route path=path!("me/security") view=MeSecurityPage />
-                <Route path=path!("me/connected-apps") view=ConnectedAppsPage />
                 <Route path=path!("mfa/setup") view=MfaSetupPage />
                 <Route path=path!("mfa/challenge") view=MfaChallengePage />
 
