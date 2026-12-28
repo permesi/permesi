@@ -1,8 +1,9 @@
 # Deadlines for changes to applications
 
 Changes to applications and to the people allowed in them take row locks in PostgreSQL. This policy
-bounds creating, changing and deleting an application and adding, changing or removing a person. OAuth
-client configuration and protocol exchanges have their own limit, `--oauth-lock-timeout-ms`. No
+bounds creating, changing and deleting an application and adding, changing or removing a person. Changing
+an OAuth client and protocol exchanges have their own limit, `--oauth-lock-timeout-ms`. Creating a client and
+changing scopes use the limits of the connection pool. No
 process-local coordination or sticky session is required. The settings kept the names they had before 0.7.0.
 
 | CLI flag | Environment variable | Default | Accepted range |

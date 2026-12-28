@@ -80,7 +80,7 @@ pub(crate) async fn revoke_user_grant(
     grant_id: Uuid,
     client: &Client,
 ) -> Result<bool, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = service_utils::database::begin(pool).await?;
     // The ownership check is part of both statements. Families go first, as everywhere.
     sqlx::query(
         "WITH live AS MATERIALIZED (SELECT id FROM oauth_refresh_families

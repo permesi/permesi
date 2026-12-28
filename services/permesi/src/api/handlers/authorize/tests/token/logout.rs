@@ -10,6 +10,8 @@ use std::sync::Mutex;
 struct Apps {
     received: Arc<Mutex<Vec<(String, String)>>>,
     broken: Arc<Mutex<Vec<String>>>,
+    /// Takes the message and never answers.
+    hanging: Arc<Mutex<Option<String>>>,
 }
 
 impl Apps {
@@ -27,6 +29,13 @@ impl Apps {
                 let token = url::form_urlencoded::parse(&body)
                     .find(|(name, _)| name == "logout_token")
                     .map_or_else(String::new, |(_, token)| token.into_owned());
+                let hangs = apps
+                    .hanging
+                    .lock()
+                    .is_ok_and(|hanging| hanging.as_ref() == Some(&path));
+                if hangs {
+                    std::future::pending::<()>().await;
+                }
                 if apps
                     .broken
                     .lock()
@@ -138,7 +147,7 @@ async fn logout_messages_follow_every_end_of_access() -> Result<()> {
             .execute(&t.f.pool)
             .await?;
         assert!(queued(&t).await? > 0, "{event}");
-        while courier.deliver_batch().await? > 0 {}
+        while courier.deliver_due().await? > 0 {}
         assert_eq!(queued(&t).await?, 0, "after: {event}");
         let received = apps.take();
         assert_eq!(received.len(), 1, "{event}");
@@ -222,24 +231,81 @@ async fn logout_messages_are_tried_again_without_holding_up_other_applications()
     .bind(healthy)
     .execute(&t.f.pool)
     .await?;
-    courier.deliver_batch().await?;
+    courier.deliver_due().await?;
     let received = apps.take();
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].0, "/healthy.example/");
     assert_eq!(queued(&t).await?, 40);
-    // Four were tried, and each waits about ten seconds.
+    // Each was tried once and waits about ten seconds.
     let waiting: (i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE attempts=1 AND next_attempt_at BETWEEN now()+INTERVAL '5 seconds' AND now()+INTERVAL '11 seconds'),
                 count(*) FILTER (WHERE attempts=0) FROM oauth_logout_messages",
     )
     .fetch_one(&t.f.pool)
     .await?;
-    assert_eq!(waiting, (4, 36));
+    assert_eq!(waiting, (40, 0));
     apps.break_only(&[]);
     wait_for_retry(&t).await?;
-    while courier.deliver_batch().await? > 0 {}
+    while courier.deliver_due().await? > 0 {}
     assert_eq!(apps.take().len(), 40);
     assert_eq!(queued(&t).await?, 0);
+    Ok(())
+}
+
+/// An application that accepts connections and never answers costs the others nothing.
+#[tokio::test]
+async fn logout_messages_do_not_wait_for_an_application_that_hangs() -> Result<()> {
+    let t = TokenFixture::new().await?;
+    let apps = Apps::default();
+    let address = apps.serve().await?;
+    let state = runtime_state(&t.f).await?;
+    let courier = Arc::new(Courier::for_tests_with_timeout(
+        state.pool,
+        state.oauth,
+        address,
+        Duration::from_mins(1),
+    )?);
+    register(&t, "https://hanging.example/").await?;
+    if let Ok(mut hanging) = apps.hanging.lock() {
+        *hanging = Some("/hanging.example/".to_owned());
+    }
+    let healthy: Uuid = sqlx::query_scalar(
+        "INSERT INTO oauth_clients(application_id,name,client_type,backchannel_logout_uri)
+         VALUES($1,'Healthy','confidential','https://healthy.example/') RETURNING id",
+    )
+    .bind(t.f.application)
+    .fetch_one(&t.f.pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO oauth_logout_messages(client_id,subject)
+         SELECT c.id,uuidv4() FROM oauth_clients c,generate_series(1,40)
+         WHERE c.id=$1 OR c.client_id=$2",
+    )
+    .bind(healthy)
+    .bind(t.f.client)
+    .execute(&t.f.pool)
+    .await?;
+    // It cannot finish while four messages hang, so it is stopped from outside.
+    let delivery = tokio::spawn(async move { courier.deliver_due().await });
+    let mut received = 0;
+    for _ in 0..200 {
+        received += apps.take().len();
+        if received == 40 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!delivery.is_finished());
+    delivery.abort();
+    assert_eq!(received, 40, "every message of the healthy application");
+    let hanging: (i64, i64) = sqlx::query_as(
+        "SELECT count(*),count(*) FILTER (WHERE attempts=1) FROM oauth_logout_messages
+         WHERE client_id<>$1",
+    )
+    .bind(healthy)
+    .fetch_one(&t.f.pool)
+    .await?;
+    assert_eq!(hanging, (40, 4), "a few at a time for the hanging one");
     Ok(())
 }
 
@@ -262,9 +328,9 @@ async fn logout_messages_survive_a_server_that_dies_and_are_shared_between_serve
         .bind(1)
         .execute(&t.f.pool)
         .await?;
-    assert_eq!(one.deliver_batch().await?, 0);
+    assert_eq!(one.deliver_due().await?, 0);
     wait_for_retry(&t).await?;
-    assert_eq!(one.deliver_batch().await?, 1);
+    assert_eq!(one.deliver_due().await?, 1);
     assert_eq!(apps.take().len(), 1);
 
     sqlx::query(queue)
@@ -275,7 +341,7 @@ async fn logout_messages_survive_a_server_that_dies_and_are_shared_between_serve
         .execute(&t.f.pool)
         .await?;
     let drain = |courier: Arc<Courier>| async move {
-        while courier.deliver_batch().await? > 0 {}
+        while courier.deliver_due().await? > 0 {}
         Ok::<_, anyhow::Error>(())
     };
     let (first, second) = tokio::join!(drain(one), drain(two));
@@ -313,7 +379,7 @@ async fn logout_messages_about_one_person_merge_into_the_newest() -> Result<()> 
     .bind(t.f.client)
     .execute(&t.f.pool)
     .await?;
-    courier.deliver_batch().await?;
+    courier.deliver_due().await?;
     let left: (i64, bool) = sqlx::query_as(
         "SELECT count(*),bool_and(created_at>now()-INTERVAL '1 hour') FROM oauth_logout_messages",
     )
@@ -335,7 +401,7 @@ async fn logout_messages_do_not_reach_private_addresses() -> Result<()> {
         .bind(t.f.user)
         .execute(&t.f.pool)
         .await?;
-    assert_eq!(courier.deliver_batch().await?, 1);
+    assert_eq!(courier.deliver_due().await?, 1);
     assert_eq!(queued(&t).await?, 1);
     Ok(())
 }

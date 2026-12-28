@@ -23,7 +23,7 @@ use anyhow::{Context, Result, ensure};
 use secrecy::ExposeSecret;
 use serde::Serialize;
 use sqlx::{FromRow, PgPool, Row as _, postgres::PgRow};
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, warn};
@@ -34,8 +34,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longer than signing and delivering a batch can take.
 const CLAIM_SECONDS: i32 = 60;
 /// How many messages one server delivers at the same time.
-const BATCH: i64 = 16;
-/// How many of them go to one client, so that a slow application does not hold up the others.
+const BATCH: usize = 16;
+/// How many of them go to one client. The next ones follow when these are done, so a slow
+/// application holds up only itself.
 const PER_CLIENT: i64 = 4;
 /// The specification recommends at most two minutes.
 const TOKEN_SECONDS: i64 = 120;
@@ -132,7 +133,17 @@ impl Courier {
         oauth: Arc<OAuthState>,
         stand_in: String,
     ) -> Result<Self> {
-        let http = outbound::client(Duration::from_millis(500)).https_only(false);
+        Self::for_tests_with_timeout(pool, oauth, stand_in, Duration::from_millis(500))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_tests_with_timeout(
+        pool: PgPool,
+        oauth: Arc<OAuthState>,
+        stand_in: String,
+        timeout: Duration,
+    ) -> Result<Self> {
+        let http = outbound::client(timeout).https_only(false);
         Ok(Self {
             pool,
             oauth,
@@ -164,54 +175,79 @@ impl Courier {
         if let Err(error) = self.expire().await {
             error!("Could not delete old sign-out messages: {error}");
         }
+        if let Err(error) = self.deliver_due().await {
+            error!("Could not deliver sign-out messages: {error:#}");
+        }
+    }
+
+    /// Delivers everything that is due and returns how much that was. A free place goes to the
+    /// next message at once, so nobody waits for an application that does not answer. Messages
+    /// that cannot be signed wait until their claim ends.
+    pub(crate) async fn deliver_due(self: &Arc<Self>) -> Result<usize> {
+        let mut deliveries = JoinSet::new();
+        // Clients with messages under way, and how many.
+        let mut busy: HashMap<Uuid, usize> = HashMap::new();
+        let mut size = 0;
         loop {
-            match self.deliver_batch().await {
-                Ok(0) => return,
-                Ok(_) => {}
-                Err(error) => {
-                    error!("Could not deliver sign-out messages: {error:#}");
-                    return;
+            let claimed = self
+                .claim(BATCH.saturating_sub(deliveries.len()), &busy)
+                .await?;
+            if !claimed.is_empty() {
+                size += claimed.len();
+                let key = Arc::new(self.oauth.signing_key().await?);
+                for message in claimed {
+                    *busy.entry(message.client).or_default() += 1;
+                    let (courier, key) = (Arc::clone(self), Arc::clone(&key));
+                    deliveries.spawn(async move { courier.attempt(&key, &message).await });
                 }
+            }
+            // The next claim can find something new only when a client has all its places back.
+            loop {
+                let Some(finished) = deliveries.join_next().await else {
+                    return Ok(size);
+                };
+                let client = finished.context("sign-out delivery")??;
+                let left = busy.get(&client).map_or(0, |count| count.saturating_sub(1));
+                if left == 0 {
+                    busy.remove(&client);
+                    break;
+                }
+                busy.insert(client, left);
             }
         }
     }
 
-    /// Claims and delivers one batch and returns its size. Messages of a batch that cannot be
-    /// signed wait until their claim ends.
-    pub(crate) async fn deliver_batch(self: &Arc<Self>) -> Result<usize> {
-        let claimed = self.claim().await?;
-        if claimed.is_empty() {
-            return Ok(0);
+    /// Tries one message, notes the result and returns its client.
+    async fn attempt(
+        &self,
+        key: &super::oidc::SigningKey,
+        message: &Message,
+    ) -> Result<Uuid, sqlx::Error> {
+        let delivered = self.deliver(key, message).await;
+        if let Err(error) = &delivered {
+            warn!(client_id = %message.client, attempt = message.attempts,
+                "A sign-out message was not accepted: {error:#}");
         }
-        let size = claimed.len();
-        let key = Arc::new(self.oauth.signing_key().await?);
-        let mut deliveries = JoinSet::new();
-        for message in claimed {
-            let (courier, key) = (Arc::clone(self), Arc::clone(&key));
-            deliveries.spawn(async move {
-                let delivered = courier.deliver(&key, &message).await;
-                if let Err(error) = &delivered {
-                    warn!(client_id = %message.client, attempt = message.attempts,
-                        "A sign-out message was not accepted: {error:#}");
-                }
-                courier.finish(&message, delivered.is_ok()).await
-            });
-        }
-        while let Some(finished) = deliveries.join_next().await {
-            finished.context("sign-out delivery")??;
-        }
-        Ok(size)
+        self.finish(message, delivered.is_ok()).await?;
+        Ok(message.client)
     }
 
     /// Takes messages that are due, a few for each client in a random order of clients. Several
-    /// messages about the same person for the same client become one.
-    async fn claim(&self) -> Result<Vec<Message>, sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
+    /// messages about the same person for the same client become one. Clients that are `busy` with
+    /// earlier ones are left out.
+    async fn claim(
+        &self,
+        places: usize,
+        busy: &HashMap<Uuid, usize>,
+    ) -> Result<Vec<Message>, sqlx::Error> {
+        let busy: Vec<Uuid> = busy.keys().copied().collect();
+        let mut tx = service_utils::database::begin(&self.pool).await?;
         let mut claimed: Vec<Message> = sqlx::query_as(
             "WITH due AS MATERIALIZED (
                  SELECT m.id, c.client_id AS client, c.backchannel_logout_uri AS address
                  FROM (SELECT id, client_id, backchannel_logout_uri FROM oauth_clients
-                     WHERE backchannel_logout_uri IS NOT NULL ORDER BY random()) c
+                     WHERE backchannel_logout_uri IS NOT NULL AND client_id <> ALL($4)
+                     ORDER BY random()) c
                  CROSS JOIN LATERAL (SELECT q.id FROM oauth_logout_messages q
                      WHERE q.client_id = c.id AND q.next_attempt_at <= statement_timestamp()
                      ORDER BY q.next_attempt_at, q.id LIMIT $2 FOR UPDATE SKIP LOCKED) m
@@ -222,9 +258,10 @@ impl Courier {
              RETURNING q.id, q.attempts, q.subject, due.client, due.address,
                  floor(EXTRACT(EPOCH FROM clock_timestamp()))::bigint AS now",
         )
-        .bind(BATCH)
+        .bind(i64::try_from(places).unwrap_or(i64::MAX))
         .bind(PER_CLIENT)
         .bind(f64::from(CLAIM_SECONDS))
+        .bind(&busy)
         .fetch_all(&mut *tx)
         .await?;
         if !claimed.is_empty() {
