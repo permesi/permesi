@@ -2,7 +2,7 @@
 
 Releases before 0.7.0 are described on the [releases page](https://github.com/permesi/permesi/releases).
 
-## Unreleased
+## [0.7.0] - 2026-12-28
 
 0.7.0 is a new starting point. One instance is one space with applications; organizations, projects and
 environments are gone.
