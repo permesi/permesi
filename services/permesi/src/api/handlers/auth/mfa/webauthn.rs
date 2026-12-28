@@ -9,7 +9,10 @@ use crate::{
         activity::{Attempt, Method},
         authority_guard::{AuthorityGuard, Policy},
         mfa::{MfaState, storage as mfa_storage},
-        principal::{require_any_auth, require_mfa_challenge},
+        principal::{
+            enrollment_needs_password, reauthentication_required, require_any_auth,
+            require_mfa_challenge,
+        },
         session::extract_session_token,
         types::{
             WebauthnAuthenticateFinishRequest, WebauthnAuthenticateStartResponse,
@@ -59,6 +62,9 @@ pub async fn register_start(
         Ok(principal) => principal,
         Err(status) => return status.into_response(),
     };
+    if enrollment_needs_password(&principal, &headers) {
+        return reauthentication_required();
+    }
 
     if let Err(status) = super::super::operations::factor_admission(
         &auth_state,

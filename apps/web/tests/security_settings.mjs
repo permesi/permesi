@@ -27,11 +27,11 @@ export async function checkSecuritySettings({goto,wait,click,fill,evaluate,call,
  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',unmodifiedText:'\r',windowsVirtualKeyCode:13});
  await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
  await click('Delete');await fill('delete_password','fixture-current-password');
- await click('Remove method');await wait("document.querySelector('#delete_password').closest('form').innerText.includes('Fixture password proof rejected.')");
+ await click('Remove method');await wait("document.querySelector('#delete_password').closest('form').innerText.includes('That password is not correct, or your session has expired.')");
  await click('Cancel');
  await click('Regenerate');await fill('recovery_password','fixture-current-password');
  await evaluate("document.querySelector('#recovery_password').closest('form').requestSubmit()");
- await wait("document.querySelector('#recovery_password').closest('form').innerText.includes('Fixture password proof rejected.')");
+ await wait("document.querySelector('#recovery_password').closest('form').innerText.includes('That password is not correct, or your session has expired.')");
  await click('Cancel');
 
  for (const [label,input,submit] of [
@@ -42,7 +42,7 @@ export async function checkSecuritySettings({goto,wait,click,fill,evaluate,call,
   await fill(input,'fixture-current-password');
   // Both row forms submit through their original password-proof action.
   await evaluate(`document.getElementById(${JSON.stringify(input)}).closest('form').requestSubmit()`);
-  await wait(`document.getElementById(${JSON.stringify(input)}).closest('form').innerText.includes('Fixture password proof rejected.')`);
+  await wait(`document.getElementById(${JSON.stringify(input)}).closest('form').innerText.includes('That password is not correct, or your session has expired.')`);
   assert(await evaluate(`document.getElementById(${JSON.stringify(input)}).closest('form').innerText.includes(${JSON.stringify(submit)})`));
   await click('Cancel');
  }

@@ -37,11 +37,14 @@ struct Changes {
     saved: RwSignal<Option<MePublicKeysResponse>>,
     error: RwSignal<String>,
     reauth: RwSignal<bool>,
+    /// The password was just verified, and the refused change was not sent again.
+    verified: RwSignal<bool>,
 }
 
 impl Changes {
     /// Shows the outcome of one change; tells whether it was saved.
     fn finish(self, result: Result<MePublicKeysResponse, AppError>) -> bool {
+        self.verified.set(false);
         match result {
             Ok(keys) => {
                 self.error.set(String::new());
@@ -73,6 +76,7 @@ pub(super) fn PublicKeysSection(editor: Editor) -> impl IntoView {
         saved: RwSignal::new(None),
         error: RwSignal::new(String::new()),
         reauth: RwSignal::new(false),
+        verified: RwSignal::new(false),
     };
     // The addresses of the keys follow the username, and the page being on decides who sees them.
     // The public ID appears with the profile, which `AddKey` can create: its answer is newer than
@@ -109,7 +113,12 @@ pub(super) fn PublicKeysSection(editor: Editor) -> impl IntoView {
                     <Alert kind=AlertKind::Error message=message />
                 })}
             </div>
-            <ReauthenticateDialog id="public-keys-reauth" error_id="public-keys-reauth-error" open=changes.reauth verified=move |()| {} />
+            <ReauthenticateDialog id="public-keys-reauth" error_id="public-keys-reauth-error" open=changes.reauth verified=move |()| changes.verified.set(true) />
+            <div aria-live="polite">
+                {move || changes.verified.get().then(|| view! {
+                    <Alert kind=AlertKind::Info message="Password verified. Please make your change again.".to_owned() />
+                })}
+            </div>
         </section>
     }
 }

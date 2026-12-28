@@ -11,7 +11,10 @@ use crate::{
         auth::RequireAdmin,
         users::{client, types::UserDetail},
     },
-    routes::paths,
+    routes::{
+        oauth::reauth::{ReauthenticateDialog, needs_reauthentication},
+        paths,
+    },
 };
 use leptos::prelude::*;
 use leptos_router::{components::A, hooks::use_params, params::Params};
@@ -27,6 +30,7 @@ struct UserParams {
 pub fn UserDetailPage() -> impl IntoView {
     let params = use_params::<UserParams>();
     let params_for_fetch = params;
+    let role_message = RwSignal::new(String::new());
     let user = LocalResource::new(move || {
         let id = params_for_fetch
             .get()
@@ -40,12 +44,6 @@ pub fn UserDetailPage() -> impl IntoView {
 
             client::get_user(&id).await
         }
-    });
-
-    let params_for_effect = params;
-    Effect::new(move |_| {
-        let _ = params_for_effect.get();
-        user.refetch();
     });
 
     view! {
@@ -79,7 +77,7 @@ pub fn UserDetailPage() -> impl IntoView {
                 <Suspense fallback=move || view! { <Spinner /> }.into_any()>
                     {move || match user.get() {
                         Some(Ok(detail)) => {
-                            render_user_detail(detail, Callback::new(move |()| user.refetch())).into_any()
+                            render_user_detail(detail, role_message, Callback::new(move |()| user.refetch())).into_any()
                         }
                         Some(Err(err)) => {
                             view! { <Alert kind=AlertKind::Error message=err.to_string() /> }.into_any()
@@ -93,7 +91,11 @@ pub fn UserDetailPage() -> impl IntoView {
 }
 
 /// Displays a fetched user record and its platform-role action.
-fn render_user_detail(detail: UserDetail, on_success: Callback<()>) -> impl IntoView {
+fn render_user_detail(
+    detail: UserDetail,
+    role_message: RwSignal<String>,
+    on_success: Callback<()>,
+) -> impl IntoView {
     let display_name = detail.display_name.clone();
     let locale = detail.locale.clone();
     let role = detail.role.clone().unwrap_or_else(|| "user".to_string());
@@ -143,6 +145,7 @@ fn render_user_detail(detail: UserDetail, on_success: Callback<()>) -> impl Into
                     </div>
                     <div class="p-6">
                         <RoleManager
+                            success=role_message
                             user_id=detail.id.clone()
                             current_role=role
                             on_success=on_success
@@ -185,21 +188,18 @@ fn render_user_detail(detail: UserDetail, on_success: Callback<()>) -> impl Into
     }
 }
 
-/// The page itself loaded, so a 401 here means the sign-in is too old for this change.
-fn role_error(error: &AppError) -> String {
-    if matches!(error, AppError::Http { status: 401, .. }) {
-        "Sign in again before changing a role.".to_owned()
-    } else {
-        error.to_string()
-    }
-}
-
 /// Edits the platform role with the existing server-authorized action.
 #[component]
-fn RoleManager(user_id: String, current_role: String, on_success: Callback<()>) -> impl IntoView {
+fn RoleManager(
+    user_id: String,
+    current_role: String,
+    /// Belongs to the page: a change loads the person again and builds this part anew.
+    success: RwSignal<String>,
+    on_success: Callback<()>,
+) -> impl IntoView {
     let (selected_role, set_selected_role) = signal(current_role.clone());
     let (error, set_error) = signal::<Option<AppError>>(None);
-    let (success, set_success) = signal(String::new());
+    let reauth = RwSignal::new(false);
 
     let update_action = Action::new_local(move |(id, role): &(String, String)| {
         let id = id.clone();
@@ -212,11 +212,15 @@ fn RoleManager(user_id: String, current_role: String, on_success: Callback<()>) 
             match result {
                 Ok(()) => {
                     set_error.set(None);
-                    set_success.set("Platform role updated.".to_owned());
+                    success.set("Platform role updated.".to_owned());
                     on_success.run(());
                 }
+                Err(err) if needs_reauthentication(&err) => {
+                    success.set(String::new());
+                    reauth.set(true);
+                }
                 Err(err) => {
-                    set_success.set(String::new());
+                    success.set(String::new());
                     set_error.set(Some(err));
                 }
             }
@@ -239,7 +243,7 @@ fn RoleManager(user_id: String, current_role: String, on_success: Callback<()>) 
                         class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full sm:w-64 p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
                         on:change=move |ev| {
                             set_selected_role.set(event_target_value(&ev));
-                            set_success.set(String::new());
+                            success.set(String::new());
                         }
                     >
                         <option value="none" selected=move || selected_role.get() == "none" disabled=true>
@@ -260,7 +264,7 @@ fn RoleManager(user_id: String, current_role: String, on_success: Callback<()>) 
                         disabled=move || update_action.pending().get() || selected_role.get() == current_role || selected_role.get() == "none"
                         on_click=move |_| {
                             set_error.set(None);
-                            set_success.set(String::new());
+                            success.set(String::new());
                             update_action.dispatch((user_id.clone(), selected_role.get_untracked()));
                         }
                     >
@@ -277,8 +281,11 @@ fn RoleManager(user_id: String, current_role: String, on_success: Callback<()>) 
             </div>
 
             <Show when=move || error.get().is_some()>
-                <Alert kind=AlertKind::Error message=error.get().map_or_else(String::new, |err| role_error(&err)) />
+                <Alert kind=AlertKind::Error message=error.get().map_or_else(String::new, |err| err.to_string()) />
             </Show>
+            <ReauthenticateDialog id="role-reauth" error_id="role-reauth-error" open=reauth verified=move |()| {
+                success.set("Password verified. Press Update Role again.".to_owned());
+            } />
 
             <p class="text-xs text-gray-500 dark:text-gray-400">
                 "Warning: Changing platform roles affects global permissions for this user."

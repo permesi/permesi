@@ -486,6 +486,8 @@ async fn mfa_totp_enroll_start_rejects_stale_full_session() -> Result<()> {
     let rejected = app.clone().oneshot(request()?).await?;
     assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
     assert!(rejected.headers().get(SET_COOKIE).is_none());
+    let body = axum::body::to_bytes(rejected.into_body(), 4096).await?;
+    assert!(String::from_utf8_lossy(&body).contains("reauthentication_required"));
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM totp_credentials WHERE user_id=$1")
             .bind(user)

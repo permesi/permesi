@@ -39,6 +39,15 @@ fn factor_mutation_error(error: &AppError) -> String {
     }
 }
 
+/// What a form that asks for the password says when the server refuses.
+fn password_error(error: &AppError) -> String {
+    if matches!(error, AppError::Http { status: 401, .. }) {
+        "That password is not correct, or your session has expired.".to_owned()
+    } else {
+        error.to_string()
+    }
+}
+
 /// The second factors of the account, as far as this page shows them.
 #[derive(Clone, PartialEq)]
 struct SecurityStatus {

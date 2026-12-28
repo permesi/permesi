@@ -25,7 +25,8 @@ use self::deletion::Erasure;
 use super::auth::{
     AuthState,
     authority_guard::AuthorityGuard,
-    principal::{Permission, Principal, holds_permission, require_auth},
+    authority_guard::FACTOR_RECENT_AUTH_SECONDS,
+    principal::{Permission, Principal, holds_permission, reauthentication_required, require_auth},
 };
 
 /// Most accounts one `GET /v1/users` response carries.
@@ -291,6 +292,9 @@ async fn sensitive_change(
     let target =
         Uuid::parse_str(target.trim()).map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
     ensure_permission(&principal, permission).map_err(IntoResponse::into_response)?;
+    if !principal.recent_auth_ok(FACTOR_RECENT_AUTH_SECONDS) {
+        return Err(reauthentication_required());
+    }
     let mut guard = AuthorityGuard::acquire_for_target(
         pool,
         headers,
@@ -770,6 +774,8 @@ mod tests {
         let roles = "SELECT count(*) FROM user_roles WHERE user_id=$1";
         let reply = promote().await.into_response();
         assert_eq!(reply.status(), StatusCode::UNAUTHORIZED, "stale sign-in");
+        let body = axum::body::to_bytes(reply.into_body(), 4096).await?;
+        assert!(String::from_utf8_lossy(&body).contains("reauthentication_required"));
         let held: i64 = sqlx::query_scalar(roles)
             .bind(other)
             .fetch_one(&admin)

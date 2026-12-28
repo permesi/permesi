@@ -13,13 +13,21 @@
 //! - Role and scope decisions are derived only from server-side database state.
 //!   Client input is never trusted for authorization.
 
-use axum::http::{HeaderMap, StatusCode};
+use axum::{
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
 use jiff::Timestamp;
+use service_utils::api_error::ApiError;
 use sqlx::{PgPool, Row};
 use tracing::error;
 use uuid::Uuid;
 
-use super::{session::authenticate_session, session_kind::SessionKind};
+use super::{
+    authority_guard::FACTOR_RECENT_AUTH_SECONDS,
+    session::{authenticate_session, extract_session_token},
+    session_kind::SessionKind,
+};
 
 const SCOPE_PLATFORM_ADMIN: &str = "platform:admin";
 const SCOPE_USERS_WRITE: &str = "users:write";
@@ -51,6 +59,26 @@ impl Principal {
             Timestamp::now().as_second().saturating_sub(proved) <= max_age_seconds
         })
     }
+}
+
+/// Asks for the password again before a change, and says so in a way the web app can act on.
+/// Nothing was changed.
+pub(crate) fn reauthentication_required() -> Response {
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "reauthentication_required",
+        "Your last sign-in was a while ago. Verify your password before this change.",
+    )
+    .into_response()
+}
+
+/// Whether a full session may start to add a factor. A limited session has no recent proof to
+/// renew: the locked session of [`super::authority_guard::Policy::Enrollment`] decides about it,
+/// as it does again about a full one.
+pub(crate) fn enrollment_needs_password(principal: &Principal, headers: &HeaderMap) -> bool {
+    let full = extract_session_token(headers)
+        .is_some_and(|token| SessionKind::from_token(&token) == SessionKind::Full);
+    full && !principal.recent_auth_ok(FACTOR_RECENT_AUTH_SECONDS)
 }
 
 /// Logical permissions available in the platform.

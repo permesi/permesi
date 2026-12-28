@@ -16,7 +16,10 @@ use crate::{
         state::use_auth,
         types::{MfaTotpEnrollFinishRequest, RecoveryCodesResponse},
     },
-    routes::paths,
+    routes::{
+        oauth::reauth::{ReauthenticateDialog, needs_reauthentication},
+        paths,
+    },
 };
 use leptos::prelude::*;
 use leptos_router::hooks::use_navigate;
@@ -55,8 +58,11 @@ pub fn MfaSetupPage() -> impl IntoView {
         }
     });
 
+    let reauth = RwSignal::new(false);
+
     view! {
         <div class="max-w-md mx-auto space-y-8 py-8">
+            <ReauthenticateDialog id="mfa-setup-reauth" error_id="mfa-setup-reauth-error" open=reauth verified=move |()| enroll_data.refetch() />
             <div class="text-center">
                 <h1 class="text-2xl font-bold text-gray-900 dark:text-white">
                     "Setup Multi-Factor Authentication"
@@ -108,6 +114,14 @@ pub fn MfaSetupPage() -> impl IntoView {
                                             error.get().map(|err| view! { <ErrorNotice error=err on_end=move |()| set_error.set(None) /> })
                                         }}
                                     </div>
+                                </div>
+                            }.into_any()
+                        }
+                        Some(Err(err)) if needs_reauthentication(&err) => {
+                            view! {
+                                <div class="space-y-4 text-center">
+                                    <p class="text-sm text-gray-600 dark:text-gray-400">"Your last sign-in was a while ago. Verify your password to continue."</p>
+                                    <Button on:click=move |_| reauth.set(true)>"Verify Password"</Button>
                                 </div>
                             }.into_any()
                         }

@@ -237,6 +237,8 @@ async fn register_options_returns_public_key() -> anyhow::Result<()> {
         )
         .await?;
     assert_eq!(stale.status(), StatusCode::UNAUTHORIZED);
+    let body = axum::body::to_bytes(stale.into_body(), 4096).await?;
+    assert!(String::from_utf8_lossy(&body).contains("reauthentication_required"));
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM webauthn_exchanges WHERE user_id=$1")
             .bind(user_id)

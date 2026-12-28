@@ -3,7 +3,7 @@
 //! Flow Overview: The section collects browser-local input, completes the existing
 //! authentication ceremony and calls its session-authenticated mutation API.
 
-use super::factor_mutation_error;
+use super::{factor_mutation_error, password_error};
 use crate::{
     app_lib::{AppError, theme::Theme},
     components::{
@@ -14,6 +14,7 @@ use crate::{
         auth::{client as auth_client, opaque::reauthenticate, state::use_auth},
         me::client,
     },
+    routes::oauth::reauth::{ReauthenticateDialog, needs_reauthentication},
 };
 use leptos::{ev::SubmitEvent, prelude::*};
 
@@ -89,8 +90,22 @@ pub(super) fn SecurityKeysSection(
             profile.refetch();
         }
     });
+    let reauth = RwSignal::new(false);
+    let verified = RwSignal::new(false);
+    Effect::new(move |_| {
+        if let Some(Err(error)) = add_key_action.value().get()
+            && needs_reauthentication(&error)
+        {
+            verified.set(false);
+            reauth.set(true);
+        }
+    });
 
     view! {
+                                        <ReauthenticateDialog id="security-key-reauth" error_id="security-key-reauth-error" open=reauth verified=move |()| {
+                                            add_key_action.value().set(None);
+                                            verified.set(true);
+                                        } />
                                         // Security Keys Row
                                         <div id=SECURITY_KEYS_ID class=Theme::ROW>
                                             <div class="flex items-center justify-between">
@@ -122,7 +137,7 @@ pub(super) fn SecurityKeysSection(
                                             </div>
 
                                             <Show when=move || show_add_key_form.get()>
-                                                {add_key_form(AddKeyForm { new_key_label, set_new_key_label, add_key_action })}
+                                                {add_key_form(AddKeyForm { new_key_label, set_new_key_label, add_key_action, verified })}
                                             </Show>
                                         </div>
 
@@ -136,6 +151,7 @@ struct AddKeyForm {
     new_key_label: ReadSignal<String>,
     set_new_key_label: WriteSignal<String>,
     add_key_action: Action<String, Result<(), AppError>>,
+    verified: RwSignal<bool>,
 }
 
 /// Renders the confirmation form using only its owning section's state.
@@ -144,6 +160,7 @@ fn add_key_form(state: AddKeyForm) -> impl IntoView {
         new_key_label,
         set_new_key_label,
         add_key_action,
+        verified,
     } = state;
     view! {
     <form
@@ -154,6 +171,7 @@ fn add_key_form(state: AddKeyForm) -> impl IntoView {
                                                             if label.trim().is_empty() {
                                                                 return;
                                                             }
+                                                            verified.set(false);
                                                             add_key_action.dispatch(label);
                                                         }
                                                     >
@@ -188,6 +206,9 @@ fn add_key_form(state: AddKeyForm) -> impl IntoView {
                                                         <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-2">
                                                             "After clicking register, follow your browser's instructions to touch or insert your hardware key."
                                                         </p>
+                                                        {move || verified.get().then(|| view! {
+                                                            <Alert kind=AlertKind::Info message="Password verified. Press Register hardware key again.".to_owned() />
+                                                        })}
                                                         {move || {
                                                             add_key_action
                                                                 .value()
@@ -275,7 +296,7 @@ fn delete_key_form(state: KeyRemoval) -> impl IntoView {
                                                                                             .get()
                                                                                             .and_then(std::result::Result::err)
                                                                                             .map(|err| {
-                                                                                                view! { <div class="mt-4"><Alert kind=AlertKind::Error message=err.to_string() /></div> }
+                                                                                                view! { <div class="mt-4"><Alert kind=AlertKind::Error message=password_error(&err) /></div> }
                                                                                             })
                                                                                     }}
                                                                                 </form>
@@ -345,6 +366,9 @@ fn key_list(state: KeyRows) -> impl IntoView {
                                         on:click={
                                             let credential_id = credential_id.clone();
                                             move |_| {
+                                                // Nothing of an earlier attempt belongs to this key.
+                                                set_delete_key_password.set(String::new());
+                                                delete_key_action.value().set(None);
                                                 set_show_delete_key_form.set(Some(credential_id.clone()));
                                             }
                                         }

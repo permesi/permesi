@@ -18,7 +18,10 @@ use crate::{
             },
         },
     },
-    routes::paths,
+    routes::{
+        oauth::reauth::{ReauthenticateDialog, needs_reauthentication},
+        paths,
+    },
 };
 use js_sys::Date;
 use leptos::{prelude::*, task::spawn_local};
@@ -46,7 +49,9 @@ pub(super) fn CreatePasskeyControl(
     let (create_pending, set_create_pending) = signal(false);
     let create_disabled = Signal::derive(move || create_pending.get());
 
+    let reauth = RwSignal::new(false);
     let registration = Registration {
+        reauth,
         supported,
         passkeys,
         create_pending,
@@ -76,6 +81,7 @@ pub(super) fn CreatePasskeyControl(
     }
 
     view! {
+            <ReauthenticateDialog id="passkey-reauth" error_id="passkey-reauth-error" open=reauth verified=move |()| prepare_options(registration, true) />
             <div class=Theme::ROW>
                 <div class="flex items-center justify-between">
                     <div class="flex items-center space-x-3">
@@ -151,6 +157,8 @@ fn challenge_timeout_ms(challenge: &serde_json::Value) -> Option<f64> {
 
 #[derive(Clone, Copy)]
 struct Registration {
+    /// Opens the password dialog.
+    reauth: RwSignal<bool>,
     supported: bool,
     passkeys: LocalResource<Result<PasskeyCredentialListResponse, AppError>>,
     create_pending: ReadSignal<bool>,
@@ -174,6 +182,7 @@ fn prepare_options(state: Registration, announce: bool) {
         set_prepared_at,
         set_preview_mode,
         set_feedback,
+        reauth,
         ..
     } = state;
 
@@ -198,6 +207,13 @@ fn prepare_options(state: Registration, announce: bool) {
                         AlertKind::Info,
                         "Passkey request ready. Click Create passkey to continue.".to_string(),
                     )));
+                }
+            }
+            Err(err) if needs_reauthentication(&err) => {
+                // The page prepares by itself when it opens. Only a click asks for the password.
+                if announce {
+                    set_feedback.set(None);
+                    reauth.set(true);
                 }
             }
             Err(err) => {

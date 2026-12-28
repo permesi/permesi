@@ -57,6 +57,9 @@ pub(super) fn PasskeyList(
                                                     aria-label="Remove passkey"
                                                     title="Remove passkey"
                                                     on:click=move |_| {
+                                                        // Nothing of an earlier attempt belongs to this one.
+                                                        set_delete_passkey_password.set(String::new());
+                                                        delete_action.value().set(None);
                                                         set_show_delete_passkey_form
                                                             .set(Some(id_for_click.clone()));
                                                     }
@@ -177,7 +180,7 @@ fn delete_form(state: DeleteForm) -> impl IntoView {
                                                                         .get()
                                                                         .and_then(std::result::Result::err)
                                                                         .map(|err| {
-                                                                            view! { <div class="mt-4"><Alert kind=AlertKind::Error message=err.to_string() /></div> }
+                                                                            view! { <div class="mt-4"><Alert kind=AlertKind::Error message=super::super::password_error(&err) /></div> }
                                                                         })
                                                                 }}
                                                             </form>

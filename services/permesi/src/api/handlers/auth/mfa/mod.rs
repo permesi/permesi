@@ -38,7 +38,10 @@ use crate::{
         AuthState,
         activity::{self, Attempt, Method},
         authority_guard::{AuthorityGuard, Policy},
-        principal::{require_any_auth, require_mfa_challenge},
+        principal::{
+            enrollment_needs_password, reauthentication_required, require_any_auth,
+            require_mfa_challenge,
+        },
         rate_limit::RateLimitAction,
         session::session_cookie_with_ttl,
         storage::insert_mfa_bootstrap_session_on,
@@ -224,6 +227,9 @@ pub async fn totp_enroll_start(
         Ok(principal) => principal,
         Err(status) => return status.into_response(),
     };
+    if enrollment_needs_password(&principal, &headers) {
+        return reauthentication_required();
+    }
 
     if let Err(status) = super::operations::factor_admission(
         &auth_state,

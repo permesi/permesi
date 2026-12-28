@@ -105,7 +105,7 @@ const fixtureFailures=[];
 let passwordResetEnabled=null;
 let holdLogout=null, unloadQuestions=0;
 // Outages of single endpoints, and the second factors of the account.
-let sessionDown=false,logoutDown=false,totpEnabled=true,recoveryCodesLeft=8;
+let factorsStale=false,holdSession=null,sessionDown=false,logoutDown=false,totpEnabled=true,recoveryCodesLeft=8;
 const server=http.createServer(async(req,res)=>{
  try {
  const url=new URL(req.url,'http://localhost');
@@ -123,10 +123,12 @@ const server=http.createServer(async(req,res)=>{
   const provider=providerReply(req.method,p,input);if(provider)return send(...provider);
   if(p==='/v1/auth/mfa/totp/verify'&&req.method==='POST'){if(lockTotpCodes){res.setHeader('Retry-After','86400');return send(429,'Rate limited');}if(exhaustMfaChallenge)return send(429,{error:{code:'mfa_challenge_exhausted',message:'MFA challenge exhausted. Sign in again.'}});assert.equal(input.code,'123456');sessionKind='full';return send(200,null);}
   if(p==='/v1/auth/mfa/recovery'&&req.method==='POST'){assert.equal(input.code,'TEST-RECOVERY');sessionKind='mfa_bootstrap';return send(200,null);}
+  if(factorsStale&&['/v1/auth/mfa/totp/enroll/start','/v1/auth/mfa/webauthn/register/start','/v1/me/webauthn/register/options'].includes(p))return send(401,{error:{code:'reauthentication_required',message:'Verify your password before this change.'}});
   if(p==='/v1/auth/mfa/totp/enroll/start'){return send(200,{secret:'JBSWY3DPEHPK3PXP',qr_code_url:'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E',credential_id:'test-enrollment'});}
   if(p==='/v1/auth/mfa/totp/enroll/finish'){assert.equal(input.code,'123456');sessionKind='full';return send(200,{codes:['TEST-RECOVERY-CODE']});}
   if(p==='/v1/auth/logout'&&req.method==='POST'){await holdLogout;if(logoutDown)return send(503,'');sessionKind='none';return send(204);}
   if(p==='/v1/auth/settings'){assert.equal(req.headers.cookie,undefined);if(passwordResetEnabled===null)return send(404,'');return typeof passwordResetEnabled==='number'?send(passwordResetEnabled,''):send(200,{password_reset_enabled:passwordResetEnabled});}
+  if(p==='/v1/auth/session')await holdSession;
   if(p==='/v1/auth/session'&&sessionDown)return send(503,'');
   if(p==='/v1/auth/session')return sessionKind==='none'||(sessionKind==='mfa_challenge'&&exhaustMfaChallenge)?send(401,''):send(200,{user_id:sessionUser?.id??profileId,email:sessionUser?.email??'ui@example.test',is_operator:sessionIsOperator,session_kind:sessionKind,totp_enabled:true,webauthn_enabled:lockTotpCodes});
   if(p==='/v1/me'&&req.method==='GET')return send(200,{id:profileId,email:'ui@example.test',display_name:profileDisplayName,locale:profileLocale,created_at:time,updated_at:time,roles:[],scopes:[],mfa_enabled:true,totp_enabled:totpEnabled,recovery_codes_left:recoveryCodesLeft});
@@ -177,6 +179,7 @@ const server=http.createServer(async(req,res)=>{
    return send(200,networkLimits);
   }
   if(p===`/v1/users/${publicId}`)return send(200,{id:publicId,email:'older@example.test',display_name:null,locale:'en-US',role:null,created_at:time,updated_at:time,last_login_at:null,login_tracking_complete:true});
+  if(p===`/v1/users/${publicId}/role`)return factorsStale?send(401,{error:{code:'reauthentication_required',message:'Verify your password before this change.'}}):send(204);
   if(p===`/v1/users/${publicId}/operator`)return send(200,{designation:'disabled',pending_enable:false,requested_by_me:false,requested_by_email:null,requested_reason:null,requested_at:null,can_approve:false});
   if(p===`/v1/auth/admin/users/${profileId}/username`)return req.method==='GET'?send(200,{username:'own-name',profile_version:1,last_withdrawal:null}):send(409);
   if(p===`/v1/auth/admin/users/${publicId}/username`){
@@ -1565,6 +1568,40 @@ try {
   sessionDown=true;await goto('/account');await wait(`document.body.innerText.includes("We can't reach the server")`);
   assert(!await evaluate("document.body.innerText.includes('Page not found')"));
   sessionDown=false;await click('Try again');await wait("document.querySelector('header').innerText.includes('ui@example.test')");
+  // Ten minutes after the sign-in, adding a factor asks for the password instead of ending there.
+  factorsStale=true;
+  const asks=id=>wait(`document.querySelector('#${id}-password')?.offsetParent&&document.body.innerText.includes('Verify your password')`);
+  await goto('/console/mfa/setup');await click('Verify Password');await asks('mfa-setup-reauth');
+  await goto('/account/security');await wait("document.body.innerText.includes('Use a passkey to sign in without a password.')");
+  await delay(300);assert(!await evaluate("document.querySelector('#passkey-reauth-password')?.offsetParent"),'Opening the page asks for nothing');
+  await click('Create passkey');await asks('passkey-reauth');
+  await goto('/account/security');await wait("document.querySelector('[aria-label=\"Remove security key\"]')");
+  await click('Add');await fill('key_label','Spare key');await click('Register hardware key');await asks('security-key-reauth');
+  await goto('/console/admin/claim');await stepUp();await click('Users');await wait("document.body.innerText.includes('profile@example.test')");
+  await click('Next');await click('older@example.test');await wait("document.querySelector('#user-platform-role')");
+  const chooseRole=()=>evaluate("(()=>{const e=document.querySelector('#user-platform-role');e.value='admin';e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()");
+  await chooseRole();await click('Update Role');await asks('role-reauth');
+  // The person is loaded again after the change, and the message stays.
+  await click('Cancel');factorsStale=false;await click('Update Role');await wait("document.body.innerText.includes('Platform role updated.')");
+  await delay(400);assert(await evaluate("document.body.innerText.includes('Platform role updated.')"),'The confirmation stays');
+  factorsStale=false;
+  // A refused password is explained, and the next form starts without the old error.
+  await goto('/account/security');await wait("document.querySelector('[aria-label=\"Remove passkey\"]')");
+  await evaluate("document.querySelector('[aria-label=\"Remove passkey\"]').click()");
+  await fill('delete_passkey_password','wrong');await evaluate("document.querySelector('#delete_passkey_password').closest('form').requestSubmit()");
+  await wait("document.body.innerText.includes('That password is not correct, or your session has expired.')");
+  await evaluate("document.querySelector('[aria-label=\"Remove passkey\"]').click()");
+  await wait("!document.body.innerText.includes('That password is not correct')");
+  // The answer that nobody is signed in may arrive late. It must not take away what somebody typed.
+  for(const [page,fields] of [['/login',['email','password']],['/signup',['email','password','confirm_password']]]){
+   let answer;holdSession=new Promise(resolve=>{answer=resolve;});sessionKind='none';
+   await goto(page);if(page==='/login')await click('Use password instead');
+   for(const field of fields)await fill(field,`${field}@example.test`);
+   answer();holdSession=null;await delay(400);
+   for(const field of fields)assert.equal(await evaluate(`document.getElementById('${field}')?.value`),`${field}@example.test`,`${page} lost ${field}`);
+  }
+  sessionKind='full';await evaluate("localStorage.setItem('permesi_logged_in','true')");
+  await goto('/account');await wait("document.querySelector('header').innerText.includes('ui@example.test')");
   // Signing out that failed must not look like it worked.
   logoutDown=true;await click('Sign Out');await wait("document.querySelector('header [role=alert]')?.innerText.includes('You are still signed in')");
   assert.equal(await evaluate('location.pathname'),'/account');assert.equal(await marker(),'true');

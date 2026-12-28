@@ -65,6 +65,8 @@ pub(super) fn RecoveryCodesSection(
                                                     </div>
                                                     <button
                                                         on:click=move |_| {
+                                                            set_recovery_password.set(String::new());
+                                                            regenerate_codes_action.value().set(None);
                                                             set_show_recovery_codes_form.update(|v| *v = !*v);
                                                             set_regenerated_codes.set(None);
                                                         }
@@ -162,7 +164,7 @@ fn recovery_form(
                 .get()
                 .and_then(std::result::Result::err)
                 .map(|err| {
-                    view! { <div class="mt-4"><Alert kind=AlertKind::Error message=err.to_string() /></div> }
+                    view! { <div class="mt-4"><Alert kind=AlertKind::Error message=super::password_error(&err) /></div> }
                 })
         }}
     </form> }

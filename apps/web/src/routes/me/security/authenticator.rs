@@ -3,7 +3,7 @@
 //! Flow Overview: The section collects browser-local input, completes the existing
 //! authentication ceremony and calls its session-authenticated mutation API.
 
-use super::MfaAuthInput;
+use super::{MfaAuthInput, password_error};
 use crate::{
     app_lib::{AppError, theme::Theme},
     components::{Alert, AlertKind, Icon, IconName, Spinner, icon_size},
@@ -59,7 +59,11 @@ pub(super) fn AuthenticatorSection(
                                                         </div>
                                                         <div class="flex items-center space-x-4">
                                                             <Show when=move || totp_enabled>
-                                                                {authenticator_menu(set_show_delete_totp_form)}
+                                                                {authenticator_menu(Callback::new(move |()| {
+                                                                    set_delete_password.set(String::new());
+                                                                    disable_totp_action.value().set(None);
+                                                                    set_show_delete_totp_form.set(true);
+                                                                }))}
                                                             </Show>
 
                                                             <Show when=move || !totp_enabled>
@@ -172,7 +176,7 @@ fn removal_form(state: RemovalForm) -> impl IntoView {
                                                                         .get()
                                                                         .and_then(std::result::Result::err)
                                                                         .map(|err| {
-                                                                            view! { <div class="mt-4"><Alert kind=AlertKind::Error message=err.to_string() /></div> }
+                                                                            view! { <div class="mt-4"><Alert kind=AlertKind::Error message=password_error(&err) /></div> }
                                                                         })
                                                                 }}
                                                             </form>
@@ -180,7 +184,7 @@ fn removal_form(state: RemovalForm) -> impl IntoView {
 }
 
 /// Opens factor edit/removal controls; mutations still require server-side proof.
-fn authenticator_menu(set_show_delete_totp_form: WriteSignal<bool>) -> impl IntoView {
+fn authenticator_menu(remove: Callback<()>) -> impl IntoView {
     view! { <div class="relative inline-block text-left">
         {
             let (show_menu, set_show_menu) = signal(false);
@@ -220,7 +224,7 @@ fn authenticator_menu(set_show_delete_totp_form: WriteSignal<bool>) -> impl Into
                                 on:click={
                                     move |_| {
                                         set_show_menu.set(false);
-                                        set_show_delete_totp_form.set(true);
+                                        remove.run(());
                                     }
                                 }
                                 class="flex w-full items-center px-4 py-2 text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 cursor-pointer text-left"
