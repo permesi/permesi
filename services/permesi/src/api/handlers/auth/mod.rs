@@ -33,6 +33,7 @@ pub(crate) mod admin_avatar_moderation;
 mod admin_elevation;
 pub(crate) mod admin_human_check;
 pub(crate) mod admin_network_limits;
+pub(crate) mod admin_passkey;
 mod admin_rate_limit;
 mod admin_storage;
 pub(crate) mod admin_user_images;
@@ -69,7 +70,10 @@ pub use state::ResetWindow;
 pub use state::{AuthConfig, AuthState, OpaqueState};
 #[cfg(test)]
 pub(crate) use utils::generate_session_token;
-pub(crate) use utils::{Client, extract_client_ip, hash_session_token};
+pub(crate) use utils::{
+    Client, extract_client_ip, generate_verification_token, hash_session_token, normalize_email,
+    valid_email,
+};
 
 #[cfg(test)]
 mod tests;

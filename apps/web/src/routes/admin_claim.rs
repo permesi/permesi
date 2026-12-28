@@ -6,7 +6,9 @@
 
 use crate::{
     app_lib::AppError,
-    components::{Alert, AlertKind, Button, DateTime, Icon, IconName, Spinner, icon_size},
+    components::{
+        Alert, AlertKind, Button, DateTime, ErrorNotice, Icon, IconName, Spinner, icon_size,
+    },
     features::auth::{
         client::{self, is_token_expired},
         state::use_auth,
@@ -111,7 +113,7 @@ pub fn AdminClaimPage() -> impl IntoView {
                     "Admin Claim"
                 </h1>
                 <p class="text-sm text-gray-600 dark:text-gray-300">
-                    "Use a short-lived OpenBao token to bootstrap or elevate platform admin privileges."
+                    "The admin pages need one more proof: a trusted passkey or a short-lived OpenBao token."
                 </p>
             </div>
 
@@ -187,6 +189,7 @@ fn render_admin_forms(
 ) -> impl IntoView {
     let bootstrap_open = status.bootstrap_open;
     let operator = status.operator;
+    let usable_passkeys = status.usable_passkeys;
     let cooldown_message = if status.cooldown_seconds > 0 {
         Some(format!(
             "Cooldown active: {}s remaining.",
@@ -248,6 +251,7 @@ fn render_admin_forms(
                 .into_any()
             } else if operator && !has_active_token.get() {
                 view! {
+                    {(usable_passkeys > 0).then(|| view! { <PasskeyElevation /> })}
                     <form class="space-y-4" on:submit=on_claim_submit>
                         <div>
                             <label class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
@@ -272,6 +276,38 @@ fn render_admin_forms(
                 ().into_any()
             }
         }}
+    }
+}
+
+/// Opens the admin pages with a trusted passkey, for operators without an OpenBao token.
+#[component]
+fn PasskeyElevation() -> impl IntoView {
+    let auth = use_auth();
+    let navigate = use_navigate();
+    let (error, set_error) = signal::<Option<AppError>>(None);
+    let elevate = Action::new_local(|(): &()| crate::features::operator_passkey::prove(None));
+    Effect::new(move |_| match elevate.value().get() {
+        Some(Ok(elevation)) => {
+            auth.set_admin_elevation(elevation);
+            navigate(paths::ADMIN, leptos_router::NavigateOptions::default());
+        }
+        Some(Err(err)) => set_error.set(Some(err)),
+        None => {}
+    });
+    view! {
+        <div class="space-y-4">
+            <Button
+                on_click=move |_| { set_error.set(None); elevate.dispatch(()); }
+                disabled=elevate.pending()
+            >
+                "Use passkey"
+            </Button>
+            {move || elevate.pending().get().then(|| view! { <Spinner /> })}
+            {move || error.get().map(|error| view! {
+                <ErrorNotice error on_end=move |()| set_error.set(None) />
+            })}
+            <p class="text-sm text-gray-600 dark:text-gray-300">"Or use an OpenBao token."</p>
+        </div>
     }
 }
 

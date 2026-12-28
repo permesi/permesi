@@ -147,7 +147,7 @@ const server=http.createServer(async(req,res)=>{
    const before=activeSessions.length;activeSessions=activeSessions.filter(s=>s.id!==sid);
    return activeSessions.length<before?send(204):send(404,'');
   }
-  if(p==='/v1/auth/admin/status')return send(200,{bootstrap_open:bootstrapOpen,operator:sessionIsOperator,cooldown_seconds:0});
+  if(p==='/v1/auth/admin/status')return send(200,{bootstrap_open:bootstrapOpen,operator:sessionIsOperator,usable_passkeys:0,cooldown_seconds:0});
   if(p==='/v1/auth/admin/infra'&&req.method==='GET'){infraAuthorization.push(req.headers.authorization??null);return infraStatus===200?send(200,{database:{status:'ok',pool_size:5,active_connections:1,idle_connections:4,permesi_size_bytes:1024},openbao:{status:'ok',version:'fixture',sealed:false},platform:{operator_count:1,recent_attempts_count:null}}):send(infraStatus,'');}
   if(p==='/v1/auth/admin/human-check'){
    if(humanCheckStatus!==200)return send(humanCheckStatus);

@@ -17,7 +17,8 @@ use crate::{
         OpaqueLoginFinishRequest, OpaqueLoginStartRequest, OpaqueLoginStartResponse,
         OpaquePasswordFinishRequest, OpaquePasswordStartRequest, OpaquePasswordStartResponse,
         OpaqueReauthFinishRequest, OpaqueReauthStartRequest, OpaqueSignupFinishRequest,
-        OpaqueSignupStartRequest, OpaqueSignupStartResponse, PasskeyLoginFinishRequest,
+        OpaqueSignupStartRequest, OpaqueSignupStartResponse, OperatorLinkRequest,
+        OperatorPasskeyRequest, OperatorPasskeyStartResponse, PasskeyLoginFinishRequest,
         PasskeyLoginStartRequest, PasskeyLoginStartResponse, PasswordResetFinishRequest,
         PasswordResetRequest, PasswordResetStartRequest, PasswordResetStartResponse,
         RecoveryCodesResponse, ResendVerificationRequest, UserImagesSwitch, UserSession,
@@ -371,6 +372,27 @@ pub async fn admin_elevate(
     request: &AdminElevateRequest,
 ) -> Result<AdminElevateResponse, AppError> {
     post_json_with_headers_with_credentials_response("/v1/auth/admin/elevate", request, &[]).await
+}
+
+/// Asks for a passkey challenge as an operator, or as the one who may become the first.
+pub async fn operator_passkey_start() -> Result<OperatorPasskeyStartResponse, AppError> {
+    let path = "/v1/auth/admin/passkey/start";
+    post_json_with_headers_with_credentials_response(path, &serde_json::json!({}), &[]).await
+}
+
+/// Steps the current session up with a trusted passkey; the response gives the expiry.
+pub async fn operator_passkey_elevate(
+    request: &OperatorPasskeyRequest,
+) -> Result<AdminElevateResponse, AppError> {
+    let path = "/v1/auth/admin/passkey/elevate";
+    post_json_with_headers_with_credentials_response(path, request, &[]).await
+}
+
+/// Becomes the first operator with a one-time link and a passkey.
+pub async fn operator_link(
+    request: &OperatorLinkRequest,
+) -> Result<AdminElevateResponse, AppError> {
+    post_json_with_headers_with_credentials_response("/v1/auth/admin/link", request, &[]).await
 }
 
 /// Checks if an expiration timestamp string (ISO format) is in the past.

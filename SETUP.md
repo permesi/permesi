@@ -731,6 +731,9 @@ describes the deployment values.
 
 Once the services are ready, sign up with the configured frontend and verify the email. Then sign in with that account.
 
+The steps below need an OpenBao token. To hand the instance to somebody who has none, make a
+[one-time link](docs/operator-designation.md#the-first-operator) with `permesi operator-link` instead.
+
 1.  **Generate Operator Token**: Create a short-lived OpenBao token with the `permesi-operators` policy:
     ```bash
     bao token create -policy=permesi-operators -ttl=10m

@@ -1,4 +1,4 @@
-use crate::cli::actions::{Action, server};
+use crate::cli::actions::{Action, operator_link, server};
 use anyhow::Result;
 
 /// Execute the provided action.
@@ -8,6 +8,7 @@ use anyhow::Result;
 /// Returns an error if the action fails.
 pub async fn execute(action: Action) -> Result<()> {
     match action {
-        Action::Server(args) => server::execute(args).await,
+        Action::Server(args) => server::execute(*args).await,
+        Action::OperatorLink(args) => operator_link::execute(*args).await,
     }
 }

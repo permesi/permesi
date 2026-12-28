@@ -14,6 +14,8 @@
 //! 2. The handler takes the identity and exact-session locks of `AuthorityGuard` and
 //!    calls [`grant`] on that transaction. It rechecks the account, the session and the
 //!    operator designation and writes the session's one row, replacing an earlier grant.
+//!    An operator with a trusted passkey uses `POST /v1/auth/admin/passkey/elevate`
+//!    instead, which calls [`grant_with_passkey`]; see `admin_passkey`.
 //! 3. `GET /v1/auth/admin/infra` calls [`authorize`] with the session cookie's hash.
 //!    One statement decides from the session, the account, the designation and the grant.
 //!    The user image switch uses the same check, on its own transaction when it changes.
@@ -107,6 +109,58 @@ pub(super) async fn grant(
     ttl_seconds: i64,
     deadline: Timestamp,
 ) -> Result<Option<Timestamp>> {
+    record(
+        connection,
+        user,
+        session_hash,
+        ttl_seconds,
+        Earned::Token(deadline),
+    )
+    .await
+}
+
+/// As [`grant`], for a session that has just proved a trusted passkey. The row names that
+/// passkey, so removing it, or no longer trusting it, ends the elevation.
+///
+/// The caller must also hold the lock of the passkey and must have verified the proof.
+///
+/// # Errors
+/// Returns an error if the statement fails; the caller's transaction must then roll back.
+pub(super) async fn grant_with_passkey(
+    connection: &mut PgConnection,
+    user: Uuid,
+    session_hash: &[u8],
+    ttl_seconds: i64,
+    credential: &[u8],
+) -> Result<Option<Timestamp>> {
+    record(
+        connection,
+        user,
+        session_hash,
+        ttl_seconds,
+        Earned::Passkey(credential),
+    )
+    .await
+}
+
+/// What somebody proved, with what bounds or carries the elevation.
+enum Earned<'a> {
+    Token(Timestamp),
+    Passkey(&'a [u8]),
+}
+
+/// Writes the one grant of a session and its permanent record in one statement.
+async fn record(
+    connection: &mut PgConnection,
+    user: Uuid,
+    session_hash: &[u8],
+    ttl_seconds: i64,
+    earned: Earned<'_>,
+) -> Result<Option<Timestamp>> {
+    let (deadline, credential, method) = match earned {
+        Earned::Token(deadline) => (Some(deadline), None, "openbao_token"),
+        Earned::Passkey(credential) => (None, Some(credential), "passkey"),
+    };
     if ttl_seconds <= 0 {
         return Ok(None);
     }
@@ -127,19 +181,20 @@ pub(super) async fn grant(
             JOIN platform_operators po ON po.user_id = s.user_id AND po.enabled
         ),
         granted AS (
-            INSERT INTO platform_operator_elevations (session_id, operator_revision, created_at, expires_at)
-            SELECT id, token_revision, now, expires_at
+            INSERT INTO platform_operator_elevations (session_id, operator_revision, created_at, expires_at, credential_id)
+            SELECT id, token_revision, now, expires_at, $5
             FROM candidate
             WHERE expires_at > now
             ON CONFLICT (session_id) DO UPDATE
                 SET operator_revision = EXCLUDED.operator_revision,
                     created_at = EXCLUDED.created_at,
-                    expires_at = EXCLUDED.expires_at
+                    expires_at = EXCLUDED.expires_at,
+                    credential_id = EXCLUDED.credential_id
             RETURNING expires_at
         ),
         recorded AS (
-            INSERT INTO platform_operator_audit_log (actor_id, target_id, action, reason)
-            SELECT $1, $1, 'elevate', 'administrative' FROM granted
+            INSERT INTO platform_operator_audit_log (actor_id, target_id, action, reason, method)
+            SELECT $1, $1, 'elevate', 'administrative', $6 FROM granted
         )
         SELECT expires_at FROM granted
     ";
@@ -154,6 +209,8 @@ pub(super) async fn grant(
         .bind(session_hash)
         .bind(ttl_seconds)
         .bind(deadline)
+        .bind(credential)
+        .bind(method)
         .fetch_optional(connection)
         .instrument(span)
         .await
@@ -174,11 +231,13 @@ pub(super) async fn authorize<'e>(db: impl PgExecutor<'e>, session_hash: &[u8]) 
     let query = r"
         SELECT (po.enabled
                 AND e.operator_revision = po.token_revision
-                AND e.expires_at > clock_timestamp()) IS TRUE AS elevated
+                AND e.expires_at > clock_timestamp()
+                AND (e.credential_id IS NULL OR p.trusted_at IS NOT NULL)) IS TRUE AS elevated
         FROM user_sessions s
         JOIN users u ON u.id = s.user_id AND u.status = 'active'
         LEFT JOIN platform_operators po ON po.user_id = s.user_id
         LEFT JOIN platform_operator_elevations e ON e.session_id = s.id
+        LEFT JOIN passkeys p ON p.credential_id = e.credential_id
         WHERE s.session_hash = $1
           AND s.expires_at > clock_timestamp()
     ";

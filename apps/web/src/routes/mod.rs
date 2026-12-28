@@ -16,6 +16,7 @@ mod me;
 mod mfa;
 mod not_found;
 mod oauth;
+mod operator_link;
 mod password_reset;
 mod public_profile;
 mod sign_in_providers;
@@ -38,6 +39,7 @@ pub(crate) use me::{
 pub(crate) use mfa::{MfaChallengePage, MfaSetupPage};
 pub(crate) use not_found::{NotFoundContent, NotFoundPage};
 use oauth::{ClientDetailPage, ClientsPage, ScopesPage};
+pub(crate) use operator_link::OperatorLinkPage;
 pub(crate) use password_reset::{ForgotPasswordPage, ResetPasswordPage};
 pub(crate) use public_profile::PublicProfilePage;
 pub(crate) use signup::SignUpPage;
@@ -64,6 +66,8 @@ pub mod paths {
     pub const FORGOT_PASSWORD: &str = "/forgot-password";
     pub const RESET_PASSWORD: &str = "/reset-password";
     pub const HEALTH: &str = "/health";
+    /// Where the one-time link for the first operator leads.
+    pub const OPERATOR_LINK: &str = "/operator";
 
     // Personal account routes (primary user-facing experience)
     pub const ACCOUNT: &str = "/account";
@@ -113,6 +117,7 @@ pub fn AppRoutes() -> impl IntoView {
                 <Route path=path!("verify-email") view=VerifyEmailPage />
                 <Route path=path!("forgot-password") view=ForgotPasswordPage />
                 <Route path=path!("reset-password") view=ResetPasswordPage />
+                <Route path=path!("operator") view=OperatorLinkPage />
             </ParentRoute>
 
             // Personal account routes (default authenticated experience)

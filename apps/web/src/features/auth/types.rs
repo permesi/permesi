@@ -247,6 +247,8 @@ pub struct RecoveryCodesResponse {
 pub struct AdminStatusResponse {
     pub bootstrap_open: bool,
     pub operator: bool,
+    /// Passkeys of this account that open the admin pages, or could become the first that does.
+    pub usable_passkeys: usize,
     pub cooldown_seconds: u64,
 }
 
@@ -265,6 +267,27 @@ pub struct AdminBootstrapResponse {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AdminElevateRequest {
     pub openbao_token: String,
+}
+
+/// Challenge for an operator's passkey, valid for this session and once.
+#[derive(Clone, Deserialize)]
+pub struct OperatorPasskeyStartResponse {
+    pub auth_id: String,
+    pub challenge: serde_json::Value,
+}
+
+#[derive(Clone, Serialize)]
+pub struct OperatorPasskeyRequest {
+    pub auth_id: String,
+    pub response: serde_json::Value,
+}
+
+/// The code of the one-time link with the passkey it shall trust. Never logged or stored.
+#[derive(Clone, Serialize)]
+pub struct OperatorLinkRequest {
+    pub code: String,
+    pub auth_id: String,
+    pub response: serde_json::Value,
 }
 
 /// The server holds the elevation against the session; the browser keeps only its expiry.

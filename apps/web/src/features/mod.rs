@@ -8,6 +8,7 @@ pub(crate) mod auth;
 pub(crate) mod me;
 pub(crate) mod navigation;
 pub(crate) mod oauth;
+pub(crate) mod operator_passkey;
 pub(crate) mod passkeys;
 pub(crate) mod providers;
 pub(crate) mod users;

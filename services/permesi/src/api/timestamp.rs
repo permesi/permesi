@@ -4,7 +4,7 @@ use jiff::tz::Offset;
 use jiff_sqlx::Timestamp;
 
 /// Formats UTC with a numeric offset and the existing 0/3/6/9 fractional digit convention.
-pub(super) fn rfc3339(timestamp: Timestamp) -> String {
+pub(crate) fn rfc3339(timestamp: Timestamp) -> String {
     let timestamp = timestamp.to_jiff();
     let nanos = timestamp.subsec_nanosecond();
     let precision = if nanos == 0 {

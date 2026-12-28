@@ -422,13 +422,15 @@ pub async fn list_credentials(
         (status = 204, description = "Passkey deleted"),
         (status = 400, description = "Invalid credential id or missing zero token"),
         (status = 401, description = "Unauthorized or recent authentication required"),
-        (status = 404, description = "Not found")
+        (status = 404, description = "Not found"),
+        (status = 409, description = "The only passkey that opens the admin pages for this operator")
     ),
     tag = "me"
 )]
 /// Delete a registered passkey by credential id.
 ///
-/// Requires a full session and a valid zero token; not supported in preview mode.
+/// Requires a full session and a valid zero token; not supported in preview mode. An enabled
+/// operator keeps the last passkey that opens the admin pages.
 pub async fn delete_credential(
     Path(credential_id_b64): Path<String>,
     headers: HeaderMap,
@@ -485,6 +487,17 @@ pub async fn delete_credential(
         Ok(guard) => guard,
         Err(status) => return status.into_response(),
     };
+    match is_last_trusted(guard.connection(), principal.user_id, &credential_id).await {
+        Ok(false) => {}
+        Ok(true) => {
+            return (
+                StatusCode::CONFLICT,
+                "This passkey opens the admin pages and is the only one that does",
+            )
+                .into_response();
+        }
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
     let deleted = sqlx::query("DELETE FROM passkeys WHERE user_id=$1 AND credential_id=$2")
         .bind(principal.user_id)
         .bind(&credential_id)
@@ -508,6 +521,24 @@ pub async fn delete_credential(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// Whether an enabled operator would lose the only passkey that opens the admin pages. The caller
+/// holds the lock of the account, so that two removals cannot both find the other one left.
+async fn is_last_trusted(
+    connection: &mut PgConnection,
+    user: Uuid,
+    credential: &[u8],
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM platform_operators WHERE user_id=$1 AND enabled)
+            AND EXISTS (SELECT FROM passkeys WHERE user_id=$1 AND credential_id=$2 AND trusted_at IS NOT NULL)
+            AND NOT EXISTS (SELECT FROM passkeys WHERE user_id=$1 AND credential_id<>$2 AND trusted_at IS NOT NULL)",
+    )
+    .bind(user)
+    .bind(credential)
+    .fetch_one(connection)
+    .await
 }
 
 fn extract_origin(

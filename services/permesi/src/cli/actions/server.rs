@@ -529,7 +529,10 @@ mod tests {
         args.openbao_secret_id = Some("secret-id-value".to_string());
         args.openbao_wrapped_token = Some("wrapped-token-value".to_string());
         let direct = format!("{args:?}");
-        let shown = format!("{direct} {:#?}", crate::cli::actions::Action::Server(args));
+        let shown = format!(
+            "{direct} {:#?}",
+            crate::cli::actions::Action::Server(Box::new(args))
+        );
         for secret in [
             "dsn-password",
             "dsn-user",

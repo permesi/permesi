@@ -105,6 +105,7 @@ web-test-browser-built dist_dir="dist":
     api::handlers::authorize::tests::authorize_browser_real_postgres_consent_and_redirect
     api::handlers::auth::tests::application_deletion::application_deletion_browser_real_opaque_and_postgres
     api::handlers::applications::tests::browser::applications_browser_real_postgres
+    api::handlers::auth::tests::admin_passkey::operator_link_browser_real_postgres_and_passkey
   )
   # libtest exits successfully when a filter matches nothing; require every exact test first.
   for test_name in "${tests[@]}"; do

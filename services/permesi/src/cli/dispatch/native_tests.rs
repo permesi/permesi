@@ -43,7 +43,9 @@ fn frontend_prefix_dispatches_with_oidc_and_origin_only_passkeys() -> Result<()>
                 base,
             ],
         )?;
-        let Action::Server(args) = handler(&parsed)?;
+        let Action::Server(args) = handler(&parsed)? else {
+            anyhow::bail!("not a server action");
+        };
         assert_eq!(args.oauth.issuer, "https://issuer.test");
         assert_eq!(args.passkeys.rp_id(), "frontend.test");
         assert_eq!(
@@ -177,7 +179,9 @@ fn native_auth_dispatches_projected_token_without_approle() -> Result<()> {
             "/run/projected/jwt",
         ],
     )?;
-    let Action::Server(args) = handler(&parsed)?;
+    let Action::Server(args) = handler(&parsed)? else {
+        anyhow::bail!("not a server action");
+    };
     let config = args
         .openbao_kubernetes
         .context("missing Kubernetes login config")?;
@@ -305,7 +309,10 @@ fn openbao_namespace_reaches_the_agent_connection_only() -> Result<()> {
                 "--openbao-secret-id",
                 "secret",
             ],
-        )?)?;
+        )?)?
+        else {
+            anyhow::bail!("not a server action");
+        };
         Ok(format!("{:?}", args.openbao_target))
     };
     assert!(start("/tmp/openbao.sock", "shop")?.contains("Some(\"shop\")"));

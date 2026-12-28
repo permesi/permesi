@@ -5,7 +5,7 @@
 
 use crate::api::email_metrics::{EmailMetricsAddr, InvalidEmailMetricsAddr};
 use crate::cli::actions::{Action, server::Args};
-use crate::cli::commands::{admission, auth, database, openbao, tls};
+use crate::cli::commands::{admission, auth, database, openbao, operator_link, tls};
 use anyhow::{Context, Result, anyhow};
 
 #[cfg(test)]
@@ -563,11 +563,41 @@ fn openbao_target(matches: &clap::ArgMatches, url: &str) -> Result<openbao_clien
     Ok(target)
 }
 
-/// Map validated CLI matches to a server action.
+/// Revalidates the settings of `permesi operator-link`.
+fn operator_link(matches: &clap::ArgMatches) -> Result<Action> {
+    let text = |name: &str| matches.get_one::<String>(name).context("missing argument");
+    let valid_hours = *matches
+        .get_one::<i32>(operator_link::ARG_VALID_HOURS)
+        .context("missing --valid-hours")?;
+    anyhow::ensure!((1..=168).contains(&valid_hours), "invalid --valid-hours");
+    let frontend = matches
+        .get_one::<auth::FrontendUrls>(operator_link::ARG_FRONTEND)
+        .context("missing --frontend-base-url")?;
+    Ok(Action::OperatorLink(Box::new(
+        crate::cli::actions::operator_link::Args {
+            database: database::connection_target(matches, text(operator_link::ARG_DSN)?)?,
+            email: operator_link::address(text(operator_link::ARG_EMAIL)?)
+                .map_err(|err| anyhow!(err))?,
+            valid_hours,
+            frontend: frontend.origin().to_owned(),
+        },
+    )))
+}
+
+/// Map validated CLI matches to an action: the server, unless a subcommand was given.
 ///
 /// # Errors
 /// Returns an error if required arguments are missing or inconsistent.
 pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
+    if let Some((operator_link::NAME, matches)) = matches.subcommand() {
+        operator_link(matches)
+    } else {
+        server(matches)
+    }
+}
+
+/// Collects and revalidates the server's settings.
+fn server(matches: &clap::ArgMatches) -> Result<Action> {
     let port = matches.get_one::<u16>("port").copied().unwrap_or(8080);
     let dsn = matches
         .get_one::<String>("dsn")
@@ -606,7 +636,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
     let email_delivery = crate::api::email::DeliveryConfig::from_matches(matches)?;
     let (admission_refresh, admission_max_age) = admission_timing(matches)?;
     let admission_iat_leeway = admission_iat_leeway(matches)?;
-    Ok(Action::Server(Args {
+    Ok(Action::Server(Box::new(Args {
         public_limits: work_limits(matches, "public")?,
         protocol_limits: work_limits(matches, "protocol")?,
 
@@ -672,7 +702,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         openbao_kv_mount,
         openbao_kv_path: openbao_opts.kv_path,
         openbao_transit_mount,
-    }))
+    })))
 }
 
 #[cfg(test)]
@@ -695,6 +725,45 @@ fn smtp_fixture_command() -> clap::Command {
 mod tests {
     use super::*;
 
+    /// The link command needs none of the server's settings, and refuses what cannot work.
+    #[test]
+    fn operator_link_needs_only_its_own_settings() -> Result<()> {
+        let parse = |options: &[&str]| -> Result<Action> {
+            let base = [
+                "permesi",
+                "operator-link",
+                "--dsn=postgres://maker:secret@localhost/permesi",
+                "--frontend-base-url=https://permesi.dev",
+            ];
+            let matches = smtp_fixture_command()
+                .mut_args(|arg| arg.env(None::<&str>))
+                .try_get_matches_from(base.iter().chain(options).copied())?;
+            handler(&matches)
+        };
+        let action = parse(&["--email= Alice@Example.com "])?;
+        assert!(!format!("{action:?}").contains("secret"));
+        let Action::OperatorLink(args) = action else {
+            anyhow::bail!("not the link command");
+        };
+        assert_eq!(
+            (
+                args.email.as_str(),
+                args.valid_hours,
+                args.frontend.as_str()
+            ),
+            ("alice@example.com", 24, "https://permesi.dev")
+        );
+        for refused in [
+            &[][..],
+            &["--email=nobody"],
+            &["--email=alice@example.com", "--valid-hours=0"],
+            &["--email=alice@example.com", "--valid-hours=169"],
+        ] {
+            assert!(parse(refused).is_err(), "{refused:?}");
+        }
+        Ok(())
+    }
+
     /// An installation that raised the limit of one network before the total existed must still
     /// start, and a total below that limit must not.
     #[test]
@@ -716,7 +785,9 @@ mod tests {
             let matches = smtp_fixture_command()
                 .mut_args(|arg| arg.env(None::<&str>))
                 .try_get_matches_from(base.iter().chain(options).copied())?;
-            let Action::Server(args) = handler(&matches)?;
+            let Action::Server(args) = handler(&matches)? else {
+                anyhow::bail!("not a server action");
+            };
             Ok((
                 args.auth_rate_limit_account_attempts,
                 args.auth_rate_limit_account_total,
@@ -762,7 +833,9 @@ mod tests {
             let matches = command
                 .clone()
                 .try_get_matches_from(base.into_iter().chain(option))?;
-            let Action::Server(args) = handler(&matches)?;
+            let Action::Server(args) = handler(&matches)? else {
+                anyhow::bail!("not a server action");
+            };
             let expected = value
                 .map(str::parse::<std::net::SocketAddr>)
                 .transpose()?
@@ -1205,7 +1278,9 @@ mod tests {
                     "secret",
                 ];
                 let dispatched = |matches: &clap::ArgMatches| -> Result<i64> {
-                    let Action::Server(args) = handler(matches)?;
+                    let Action::Server(args) = handler(matches)? else {
+                        anyhow::bail!("not a server action");
+                    };
                     Ok(args.admission_iat_leeway)
                 };
                 let matches = smtp_fixture_command().try_get_matches_from(base)?;
@@ -1400,7 +1475,9 @@ mod tests {
 
         // Default (no S3 flags) disables avatar uploads while keeping public profiles active.
         let matches = command.clone().try_get_matches_from(base)?;
-        let Action::Server(args) = handler(&matches)?;
+        let Action::Server(args) = handler(&matches)? else {
+            anyhow::bail!("not a server action");
+        };
         assert_eq!(
             args.public_identity.public_base_url,
             "https://auth.example.com"
@@ -1415,14 +1492,18 @@ mod tests {
             base.into_iter()
                 .chain(["--public-base-url", "https://permesi.com/"]),
         )?;
-        let Action::Server(args) = handler(&matches)?;
+        let Action::Server(args) = handler(&matches)? else {
+            anyhow::bail!("not a server action");
+        };
         assert_eq!(args.public_identity.public_base_url, "https://permesi.com");
 
         // On split deployments machine URLs use the issuer and profile pages the frontend.
         let matches = command
             .clone()
             .try_get_matches_from(base.into_iter().chain([]))?;
-        let Action::Server(args) = handler(&matches)?;
+        let Action::Server(args) = handler(&matches)? else {
+            anyhow::bail!("not a server action");
+        };
         assert_eq!(
             args.public_identity.profile_json_url(uuid::Uuid::nil()),
             "https://auth.example.com/00000000-0000-0000-0000-000000000000/profile.json"
@@ -1489,7 +1570,9 @@ mod tests {
                     "--avatar-base-url",
                     avatar,
                 ]))?;
-            let Action::Server(args) = handler(&matches)?;
+            let Action::Server(args) = handler(&matches)? else {
+                anyhow::bail!("not a server action");
+            };
             anyhow::Ok(args.public_identity)
         };
         let identity = split("https://avatars.example.net")?;
@@ -1545,7 +1628,9 @@ mod tests {
                         "--avatar-s3-bucket",
                         "",
                     ]))?;
-                let Action::Server(args) = handler(&blank_s3)?;
+                let Action::Server(args) = handler(&blank_s3)? else {
+                    anyhow::bail!("not a server action");
+                };
                 assert!(matches!(
                     *args.public_identity.avatar_store,
                     crate::public_identity::AvatarStore::Disabled
@@ -1592,7 +1677,9 @@ mod tests {
                         "--avatar-s3-timeout-seconds",
                         "12",
                     ]))?;
-                let Action::Server(args) = handler(&valid_s3)?;
+                let Action::Server(args) = handler(&valid_s3)? else {
+                    anyhow::bail!("not a server action");
+                };
                 assert!(matches!(
                     *args.public_identity.avatar_store,
                     crate::public_identity::AvatarStore::S3(_)
@@ -1625,7 +1712,9 @@ mod tests {
             let matches = command
                 .clone()
                 .try_get_matches_from(base.into_iter().chain(extra.iter().copied()))?;
-            let Action::Server(args) = handler(&matches)?;
+            let Action::Server(args) = handler(&matches)? else {
+                anyhow::bail!("not a server action");
+            };
             anyhow::Ok(args.public_identity)
         };
         let bucket = [

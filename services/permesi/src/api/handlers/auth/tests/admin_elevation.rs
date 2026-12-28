@@ -86,6 +86,46 @@ impl Fixture {
         Ok((Arc::clone(&state.auth), router(state)))
     }
 
+    /// The server as it is served, together with its state, for tests that need its services.
+    pub(super) fn served_state(&self) -> Result<(crate::api::AppState, Router)> {
+        self.served_as(&self.db.pool)
+    }
+
+    /// The same server on another database login.
+    pub(super) fn served_as(&self, pool: &PgPool) -> Result<(crate::api::AppState, Router)> {
+        let state = state(pool, &self.openbao, 3600)?;
+        let served = crate::api::build_router(&state, crate::api::test_http_limits()?)?;
+        Ok((state, served))
+    }
+
+    /// As [`Self::served_state`], for a real browser that opens the web app at `origin`.
+    pub(super) fn served_at(
+        &self,
+        origin: &str,
+        admission: Arc<crate::api::handlers::AdmissionVerifier>,
+    ) -> Result<Router> {
+        let mut state = state(&self.db.pool, &self.openbao, 3600)?;
+        state.admission = admission;
+        // The web app is configured with an HTTPS address; the browser's one is allowed beside it.
+        let config = AuthConfig::new("https://permesi.dev".to_owned())
+            .with_cors_allowed_origins(vec![origin.to_owned()]);
+        state.auth = auth_with(config, RateLimiter::noop());
+        state.passkeys = Arc::new(crate::webauthn::PasskeyService::new(
+            crate::webauthn::PasskeyConfig::new(
+                "localhost".to_owned(),
+                "Permesi".to_owned(),
+                vec![origin.to_owned()],
+                Duration::from_mins(5),
+                false,
+            )?,
+            100,
+            self.db.pool.clone(),
+            &[1; 32],
+            1000,
+        )?);
+        crate::api::build_router(&state, crate::api::test_http_limits()?)
+    }
+
     /// One replica behind the trusted proxy 10.0.0.0/24, which reports the provider in `cf-asn`:
     /// its state, the router as it is served, and the routes alone for tests that set the
     /// verified address themselves.

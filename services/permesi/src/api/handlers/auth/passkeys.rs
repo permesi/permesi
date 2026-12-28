@@ -431,6 +431,24 @@ async fn update_passkey_after_auth(
     request_id: &str,
     client: &Client,
 ) -> Result<(), HandlerError> {
+    record_passkey_use(connection, user_id, auth_result, request_id, client).await?;
+    info!(
+        user_id = %user_id,
+        request_id = %request_id,
+        "passkey login verified"
+    );
+    Ok(())
+}
+
+/// Saves the counter of a verified passkey and records the use. The caller locked the account and
+/// commits, so a refused operation leaves no trace of a successful proof.
+pub(super) async fn record_passkey_use(
+    connection: &mut PgConnection,
+    user_id: Uuid,
+    auth_result: &AuthenticationResult,
+    request_id: &str,
+    client: &Client,
+) -> Result<(), HandlerError> {
     let credential_id = auth_result.cred_id().as_slice();
     let passkey_row = sqlx::query_as::<_, PasskeyCredential>(
         "SELECT * FROM passkeys WHERE user_id=$1 AND credential_id=$2",
@@ -467,12 +485,6 @@ async fn update_passkey_after_auth(
     sqlx::query("INSERT INTO passkey_audit_log (user_id,credential_id,action,ip_address) VALUES ($1,$2,'verify_success',$3::inet)")
         .bind(user_id).bind(credential_id).bind(client.ip())
         .execute(&mut *connection).await.map_err(|_| Box::new(login_storage_error()))?;
-
-    info!(
-        user_id = %user_id,
-        request_id = %request_id,
-        "passkey login verified"
-    );
 
     Ok(())
 }

@@ -320,6 +320,64 @@ impl PasskeyService {
         Ok((auth_id, challenge))
     }
 
+    /// Challenges one signed-in account to prove one of `passkeys`, with user verification. The
+    /// caller chooses them on the server; the challenge names them and no other is accepted.
+    pub(crate) async fn operator_begin(
+        &self,
+        user_id: Uuid,
+        origin: &str,
+        session_hash: &[u8],
+        passkeys: &[Passkey],
+    ) -> Result<(Uuid, RequestChallengeResponse)> {
+        let webauthn = self.webauthn_for_origin(origin)?;
+        let (challenge, authentication) = webauthn.start_passkey_authentication(passkeys)?;
+        let binding = Binding {
+            purpose: Purpose::PasskeyOperator,
+            origin,
+            user: Some(user_id),
+            session: Some(session_hash),
+        };
+        let auth_id = self.exchanges.put(binding, &authentication).await?;
+        Ok((auth_id, challenge))
+    }
+
+    /// Consumes the challenge of exactly this account and session, then verifies the answer. The
+    /// result names the proved passkey; whether it is still stored and trusted is for the caller
+    /// to check under its locks.
+    pub(crate) async fn operator_finish(
+        &self,
+        auth_id: Uuid,
+        user_id: Uuid,
+        origin: &str,
+        session_hash: &[u8],
+        response: &PublicKeyCredential,
+    ) -> Result<AuthenticationResult, PasskeyAuthenticationError> {
+        let binding = Binding {
+            purpose: Purpose::PasskeyOperator,
+            origin,
+            user: Some(user_id),
+            session: Some(session_hash),
+        };
+        let taken = self
+            .exchanges
+            .take::<PasskeyAuthentication>(auth_id, binding)
+            .await;
+        let authentication = taken.map_err(|error| {
+            if error
+                .downcast_ref::<super::exchange::ExchangeError>()
+                .is_some()
+            {
+                PasskeyAuthenticationError::NotFound
+            } else {
+                PasskeyAuthenticationError::Unavailable
+            }
+        })?;
+        self.webauthn_for_origin(origin)
+            .map_err(|_| PasskeyAuthenticationError::OriginMismatch)?
+            .finish_passkey_authentication(response, &authentication)
+            .map_err(PasskeyAuthenticationError::Webauthn)
+    }
+
     /// Extract the opaque user handle and credential ID from an assertion.
     ///
     /// The returned identifiers are untrusted until the handler loads the

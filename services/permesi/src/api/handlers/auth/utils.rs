@@ -12,7 +12,7 @@ use std::{net::IpAddr, sync::LazyLock};
 use super::AuthConfig;
 
 /// Normalize an email for lookup/uniqueness checks.
-pub(super) fn normalize_email(email: &str) -> String {
+pub(crate) fn normalize_email(email: &str) -> String {
     email.trim().to_lowercase()
 }
 
@@ -39,7 +39,7 @@ const MAX_EMAIL_CHARS: usize = 255;
 
 /// Basic email format check on already-normalized input, bounded before anything is hashed,
 /// matched or looked up with it.
-pub(super) fn valid_email(email_normalized: &str) -> bool {
+pub(crate) fn valid_email(email_normalized: &str) -> bool {
     // Compiled once: this runs on every signup, login and resend request.
     static PATTERN: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new(r"^[^@\s]+@[^@\s]+\.[^@\s]+$").ok());
@@ -52,7 +52,7 @@ pub(super) fn valid_email(email_normalized: &str) -> bool {
 /// Create a new verification token for email links.
 ///
 /// The verifier table stores its hash; the protected outbox carries the delivery link.
-pub(super) fn generate_verification_token() -> Result<String> {
+pub(crate) fn generate_verification_token() -> Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).context("failed to generate verification token")?;
     Ok(general_purpose::URL_SAFE_NO_PAD.encode(bytes))

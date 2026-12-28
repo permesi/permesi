@@ -1,3 +1,4 @@
+pub mod operator_link;
 pub mod server;
 
 // Internal "interpreter" for `Action`.
@@ -6,7 +7,8 @@ mod run;
 
 #[derive(Debug)]
 pub enum Action {
-    Server(server::Args),
+    Server(Box<server::Args>),
+    OperatorLink(Box<operator_link::Args>),
 }
 
 impl Action {

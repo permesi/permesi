@@ -10,7 +10,7 @@ Permesi replicas; an admin elevation is not required and adds nothing to them.
 The console shows the requester, reason and request time for pending approvals,
 and lets the actor choose a fixed audit reason; it does not accept free-form
 incident text.
-Admin elevation, the OpenBao step-up that opens the infrastructure status and the
+Admin elevation, the step-up that opens the infrastructure status and the
 user image switch, is recorded in PostgreSQL against the exact session. Every replica
 reads the same record, and it is deleted with the session.
 
@@ -39,6 +39,65 @@ also checks that the operator account is currently active, so suspension blocks 
 otherwise valid elevation. Account status transitions rotate the revision,
 preventing old elevations from reviving after reactivation. Global roles
 and saved OAuth grants are untouched by designation changes.
+
+## The first operator
+
+Two ways lead to the first operator, and only while nobody ever ran this instance. The history
+counts, so deleting the only operator does not open them again.
+
+- Somebody with an OpenBao token of the operator policy enters it at `/console/admin/claim`.
+- The infrastructure operator makes a one-time link for one person, who needs no OpenBao token.
+
+To hand an instance over with a link:
+
+1. Choose the person's email address. Their account may exist already or be created later.
+2. Run the command with a database login that may make links:
+
+   ```bash
+   PERMESI_OPERATOR_LINK_DSN='postgres://...' permesi operator-link \
+     --email alice@example.com --frontend-base-url https://auth.example.com
+   ```
+
+   It prints the link once. The link works for 24 hours, or for `--valid-hours` from 1 to 168.
+3. Send the link another way than to that mailbox. Whoever has both the link and the mailbox can
+   use it.
+4. The person signs in with that address, adds a passkey under **Security**, opens the link and
+   confirms with the passkey. Somebody who has no account signs up first; sign-up must be open then.
+5. Together name at least two more operators soon, as described above.
+
+The code stands behind the `#` of the link, so no server or proxy sees it in an address. The page
+moves it into memory and clears the address bar before anything else. PostgreSQL keeps only its
+SHA-256 hash, the address and the end. A new link ends the one before. One transaction checks the
+code, the confirmed address, the session and the passkey, names the operator, trusts exactly that
+passkey, spends the link and opens the admin pages. A refusal changes nothing and does not say
+which condition failed.
+
+The service's own database login cannot make a link; `create_operator_link` refuses it. Give the
+command a login that can do nothing else:
+
+```sql
+CREATE ROLE permesi_operator_link LOGIN PASSWORD '...';
+GRANT CONNECT ON DATABASE permesi TO permesi_operator_link;
+GRANT USAGE ON SCHEMA public TO permesi_operator_link;
+GRANT EXECUTE ON FUNCTION create_operator_link(BYTEA,TEXT,INTEGER) TO permesi_operator_link;
+```
+
+On the development stack, `just operator-link alice@example.test` does all of step 2.
+
+## Opening the admin pages with a passkey
+
+An operator with a trusted passkey opens the admin pages with it instead of an OpenBao token, for
+ten minutes at most and only for that session. A passkey can be added with a recent password, so
+having one is not enough: only a trusted one counts, and today only the link above trusts one. An
+operator who was named by another operator therefore still needs an OpenBao token here. Naming
+operators, applications and sign-in providers need no admin elevation.
+
+`POST /v1/auth/admin/passkey/start` gives the session a challenge that counts once, and
+`POST /v1/auth/admin/passkey/elevate` takes the answer. User verification is required. The
+elevation remembers its passkey: when the passkey is removed or no longer trusted, the pages close.
+An operator cannot remove the last passkey that opens them. The limits on attempts are the same as
+for OpenBao tokens. The audit history keeps with each `bootstrap` and `elevate` whether an OpenBao
+token, the link or a passkey was used.
 
 ## Admin elevation
 
@@ -112,6 +171,6 @@ delegated OAuth scope.
 ## Testing
 
 Runtime-role PostgreSQL and HTTP tests cover distinct-operator approvals, the
-one-time bootstrap exception, request expiry, replay, concurrent approval,
+one-time bootstrap exception, the one-time link and its refusals, passkey elevation, request expiry, replay, concurrent approval,
 cross-replica state, rollback, exact recent-session checks, fixed audit reasons,
 and suspension token retirement.

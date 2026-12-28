@@ -11,6 +11,8 @@
 //! - OpenBao tokens are never persisted or logged.
 //! - The session and the operator designation in PostgreSQL authorize; the OpenBao
 //!   policy is the additional factor an elevation or the first bootstrap requires.
+//! - Instead of the token, a one-time link and a trusted passkey do the same; see
+//!   `admin_passkey`.
 //! - An elevation is short-lived, requires step-up for each issuance, belongs to one
 //!   session and ends with it; see `admin_elevation` for the storage rules.
 
@@ -28,9 +30,11 @@ use uuid::Uuid;
 use super::{
     AuthState,
     admin_elevation::{self, Access},
+    admin_passkey::usable_passkeys,
     admin_rate_limit::{AdminRateLimitError, AdminRateLimiter},
     admin_storage::{
-        BootstrapOutcome, bootstrap_operator, operator_enabled, platform_operator_count,
+        BootstrapOutcome, FirstOperator, become_first_operator, had_operator, operator_enabled,
+        platform_operator_count,
     },
     authority_guard::{AuthorityGuard, Policy},
     principal::require_auth,
@@ -183,10 +187,17 @@ pub async fn admin_status(
         Err(status) => return status.into_response(),
     };
 
-    let count = match platform_operator_count(&pool).await {
-        Ok(count) => count,
+    let had_operator = match had_operator(&*pool).await {
+        Ok(had_operator) => had_operator,
         Err(err) => {
-            error!("Failed to count platform operators: {err}");
+            error!("Failed to read the operator history: {err}");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    let usable_passkeys = match usable_passkeys(&pool, principal.user_id).await {
+        Ok(usable) => usable.map_or(0, |usable| usable.len()),
+        Err(err) => {
+            error!("Failed to read operator passkeys: {err}");
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
@@ -203,8 +214,9 @@ pub async fn admin_status(
         .await;
 
     let response = AdminStatusResponse {
-        bootstrap_open: count == 0,
+        bootstrap_open: !had_operator,
         operator,
+        usable_passkeys,
         cooldown_seconds,
     };
     (StatusCode::OK, Json(response)).into_response()
@@ -330,6 +342,7 @@ pub(super) async fn require_elevation(
 pub async fn admin_bootstrap(
     headers: HeaderMap,
     pool: State<sqlx::PgPool>,
+    auth_state: State<Arc<AuthState>>,
     admin_state: State<Arc<AdminState>>,
     payload: Option<Json<AdminBootstrapRequest>>,
 ) -> impl IntoResponse {
@@ -345,15 +358,13 @@ pub async fn admin_bootstrap(
         Err(status) => return status.into_response(),
     };
 
-    let count = match platform_operator_count(&pool).await {
-        Ok(count) => count,
+    match had_operator(&*pool).await {
+        Ok(false) => {}
+        Ok(true) => return StatusCode::NOT_FOUND.into_response(),
         Err(err) => {
-            error!("Failed to count platform operators: {err}");
+            error!("Failed to read the operator history: {err}");
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
-    };
-    if count != 0 {
-        return StatusCode::NOT_FOUND.into_response();
     }
 
     if !principal.recent_auth_ok(admin_state.config().recent_auth_seconds()) {
@@ -371,7 +382,7 @@ pub async fn admin_bootstrap(
         .await
     {
         Ok(id) => id,
-        Err(err) => return rate_limit_response(err),
+        Err(err) => return attempt_refused(err),
     };
 
     let token = match normalize_openbao_token(&request.openbao_token) {
@@ -391,8 +402,28 @@ pub async fn admin_bootstrap(
         .map(str::trim)
         .filter(|value| !value.is_empty());
 
-    match bootstrap_operator(&pool, principal.user_id, note).await {
+    // The answer of OpenBao can take long enough for the session to end or the account to be
+    // suspended, so both are checked again under their locks.
+    let mut guard = match AuthorityGuard::acquire_recent_full(
+        &pool,
+        &headers,
+        principal.user_id,
+        auth_state.config().opaque_exchange_timeout_ms(),
+        admin_state.config().recent_auth_seconds(),
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(status) => return status.into_response(),
+    };
+    let user = principal.user_id;
+    let named = become_first_operator(guard.connection(), user, FirstOperator::ByToken, note).await;
+    match named {
         Ok(BootstrapOutcome::Inserted) => {
+            if let Err(err) = guard.commit().await {
+                error!("Failed to commit the first operator: {err}");
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
             admin_state.rate_limiter().record_success(attempt_id).await;
             let response = AdminBootstrapResponse {
                 ok: true,
@@ -400,7 +431,9 @@ pub async fn admin_bootstrap(
             };
             (StatusCode::OK, Json(response)).into_response()
         }
-        Ok(BootstrapOutcome::Closed) => StatusCode::NOT_FOUND.into_response(),
+        Ok(BootstrapOutcome::Closed | BootstrapOutcome::LinkRefused) => {
+            StatusCode::NOT_FOUND.into_response()
+        }
         Err(err) => {
             error!("Failed to bootstrap operator: {err}");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -459,7 +492,7 @@ pub async fn admin_elevate(
         .await
     {
         Ok(id) => id,
-        Err(err) => return rate_limit_response(err),
+        Err(err) => return attempt_refused(err),
     };
 
     let token = match normalize_openbao_token(&request.openbao_token) {
@@ -578,7 +611,7 @@ async fn record_elevation(
     Ok(expires_at)
 }
 
-fn reject_large_body(headers: &HeaderMap) -> Option<StatusCode> {
+pub(super) fn reject_large_body(headers: &HeaderMap) -> Option<StatusCode> {
     let length = headers
         .get(CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
@@ -597,7 +630,7 @@ fn normalize_openbao_token(token: &str) -> Result<&str, String> {
     Ok(trimmed)
 }
 
-fn rate_limit_response(err: AdminRateLimitError) -> axum::response::Response {
+pub(super) fn attempt_refused(err: AdminRateLimitError) -> axum::response::Response {
     match err {
         AdminRateLimitError::Limited | AdminRateLimitError::Cooldown { .. } => {
             (StatusCode::TOO_MANY_REQUESTS, err.to_string()).into_response()
@@ -835,6 +868,8 @@ mod tests {
             create_transport(&server.uri()),
         )?);
 
+        let auth = crate::api::AppState::for_tests(pool.clone())?.auth;
+
         // 3. Prepare Request
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(COOKIE, format!("__Host-permesi_session={token}").parse()?);
@@ -848,6 +883,7 @@ mod tests {
         let response = admin_bootstrap(
             headers,
             State(pool.clone()),
+            State(auth),
             State(state),
             Some(Json(payload)),
         )

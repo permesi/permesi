@@ -290,7 +290,10 @@ impl Services {
             .try_get_matches_from(args)
             .safe("Cannot parse isolated service policy.")?;
         let Action::Server(args) = permesi::cli::dispatch::handler(&matches)
-            .safe("Cannot validate isolated service policy.")?;
+            .safe("Cannot validate isolated service policy.")?
+        else {
+            return Err(Failure::harness("Service arguments gave another action."));
+        };
         Policy::from_matches(&matches, args.oauth, args.auth_rate_limit_ip_attempts)
     }
 

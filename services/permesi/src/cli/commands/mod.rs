@@ -4,6 +4,7 @@ pub mod database;
 pub mod http;
 pub mod logging;
 pub mod openbao;
+pub mod operator_link;
 pub mod tls;
 
 /// Whole-operation persistence deadline for signup, verification and resend.
@@ -507,7 +508,10 @@ pub fn new() -> Command {
     let command = database::with_args(command);
     let command = public_identity_args(command);
     let command = http::with_args(command);
+    // A subcommand needs none of the server's settings.
     logging::with_args(command)
+        .subcommand(operator_link::command())
+        .subcommand_negates_reqs(true)
 }
 
 fn work_limit_args(mut command: Command) -> Command {

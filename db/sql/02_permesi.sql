@@ -154,11 +154,58 @@ CREATE TABLE IF NOT EXISTS platform_operator_audit_log (
     action TEXT NOT NULL CHECK (action IN ('bootstrap','request_enable','enable','disable','elevate')),
     reason TEXT NOT NULL CHECK (reason IN ('administrative','incident_recovery','suspected_compromise')),
     requested_by UUID,
+    -- What somebody proved to become the first operator or to open the admin pages.
+    method TEXT CHECK (method IN ('openbao_token','operator_link','passkey')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    CHECK (method IS NULL OR action IN ('bootstrap','elevate')),
     CHECK ((action IN ('bootstrap','elevate'))=(actor_id=target_id)),
     CHECK ((action='enable')=(requested_by IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS platform_operator_audit_target_idx ON platform_operator_audit_log(target_id,created_at);
+
+-- Whether anybody ever ran this instance. The history counts as well: the first operator may have
+-- deleted their account, and that must not let a stranger become the first one again.
+CREATE OR REPLACE FUNCTION had_platform_operator() RETURNS BOOLEAN
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
+    SELECT EXISTS (SELECT FROM platform_operators)
+        OR EXISTS (SELECT FROM platform_operator_audit_log WHERE action IN ('bootstrap','enable'))
+$$;
+
+-- The one link that can make somebody the first operator. Only the hash of its code is known here.
+CREATE TABLE IF NOT EXISTS operator_link (
+    only_one BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (only_one),
+    code_hash BYTEA NOT NULL CHECK (octet_length(code_hash)=32),
+    email CITEXT NOT NULL CHECK (email::text=LOWER(TRIM(email::text)) AND char_length(email) BETWEEN 3 AND 255),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at>created_at AND expires_at<=created_at+INTERVAL '7 days')
+);
+
+-- Called by `permesi operator-link`. It runs with the rights of the owner, so that a database login
+-- can be allowed to do this and nothing else. A new link ends the one before. The lock is the one
+-- of every other change of who runs this instance.
+CREATE OR REPLACE FUNCTION create_operator_link(link_hash BYTEA, address TEXT, valid_seconds INTEGER)
+RETURNS TIMESTAMPTZ
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE
+    ends TIMESTAMPTZ;
+BEGIN
+    IF link_hash IS NULL OR address IS NULL OR valid_seconds IS NULL OR valid_seconds NOT BETWEEN 60 AND 604800 THEN
+        RAISE EXCEPTION 'An operator link needs a code, an address and 60 to 604800 seconds'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    PERFORM pg_advisory_xact_lock(4201111);
+    IF had_platform_operator() THEN
+        RAISE EXCEPTION 'This instance already had an operator' USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
+    INSERT INTO operator_link AS link (code_hash, email, created_at, expires_at)
+    SELECT link_hash, address::citext, now, now+valid_seconds*INTERVAL '1 second'
+    FROM (SELECT clock_timestamp() AS now) AS clock
+    ON CONFLICT (only_one) DO UPDATE SET code_hash=EXCLUDED.code_hash, email=EXCLUDED.email,
+        created_at=EXCLUDED.created_at, expires_at=EXCLUDED.expires_at
+    RETURNING link.expires_at INTO ends;
+    RETURN ends;
+END $$;
+REVOKE ALL ON FUNCTION create_operator_link(BYTEA,TEXT,INTEGER) FROM PUBLIC;
 
 -- Who deleted which account. The IDs are plain values: a reference would either block the
 -- deletion or disappear with it. No address or name is kept.
@@ -1059,7 +1106,7 @@ CREATE TABLE IF NOT EXISTS platform_operator_elevations (
 -- WebAuthn protocol state is transient, sealed, and consumed before proof checking.
 CREATE TABLE IF NOT EXISTS webauthn_exchanges (
     id_hash BYTEA PRIMARY KEY CHECK (octet_length(id_hash)=32),
-    purpose TEXT NOT NULL CHECK (purpose IN ('passkey_registration','passkey_login','security_key_registration','security_key_authentication')),
+    purpose TEXT NOT NULL CHECK (purpose IN ('passkey_registration','passkey_login','passkey_operator','security_key_registration','security_key_authentication')),
     origin TEXT NOT NULL CHECK (length(origin) BETWEEN 1 AND 2048),
     rp_id TEXT NOT NULL CHECK (length(rp_id) BETWEEN 1 AND 253),
     user_id UUID REFERENCES users(id) ON DELETE CASCADE,
@@ -1663,10 +1710,19 @@ CREATE TABLE IF NOT EXISTS passkeys (
     label TEXT,
     passkey_data BYTEA NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    last_used_at TIMESTAMPTZ
+    last_used_at TIMESTAMPTZ,
+    -- Since when it opens the admin pages. Adding a passkey takes only a password, so having one
+    -- is not enough: the first one is trusted together with the link that names the operator.
+    trusted_at TIMESTAMPTZ
 );
 
 CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys (user_id);
+
+-- The passkey that opened the admin pages, if it was one. Removing it closes them.
+ALTER TABLE platform_operator_elevations ADD COLUMN IF NOT EXISTS
+    credential_id BYTEA REFERENCES passkeys(credential_id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS platform_operator_elevations_credential_idx
+    ON platform_operator_elevations (credential_id) WHERE credential_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS passkey_audit_log (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
@@ -2308,7 +2364,7 @@ BEGIN
         -- A repeated step-up replaces the session's grant in place. Rows are removed only
         -- by the session cascade, which runs with the table owner's privileges.
         GRANT INSERT ON TABLE platform_operator_elevations TO permesi_runtime;
-        GRANT UPDATE (operator_revision,expires_at,created_at) ON TABLE platform_operator_elevations TO permesi_runtime;
+        GRANT UPDATE (operator_revision,expires_at,created_at,credential_id) ON TABLE platform_operator_elevations TO permesi_runtime;
         GRANT UPDATE (requested_by,requested_at,reason) ON TABLE platform_operator_enable_requests TO permesi_runtime;
         GRANT UPDATE (scope_id) ON TABLE oauth_grant_scopes TO permesi_runtime;
         GRANT UPDATE (revoked_at,revocation_reason) ON TABLE oauth_refresh_families TO permesi_runtime;
@@ -2323,6 +2379,11 @@ BEGIN
             record_sign_in_event(TEXT,TEXT,UUID[],UUID,INET,TEXT) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION purge_sign_in_activity(INTEGER,INTEGER),
             record_sign_in_event(TEXT,TEXT,UUID[],UUID,INET,TEXT) TO permesi_runtime;
+        -- The service only spends a link. Making one is for whoever runs the servers.
+        GRANT DELETE ON TABLE operator_link TO permesi_runtime;
+        REVOKE ALL ON FUNCTION create_operator_link(BYTEA,TEXT,INTEGER) FROM PUBLIC,permesi_runtime;
+        REVOKE ALL ON FUNCTION had_platform_operator() FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION had_platform_operator() TO permesi_runtime;
         REVOKE ALL ON FUNCTION sign_everybody_out(UUID) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION sign_everybody_out(UUID) TO permesi_runtime;
         REVOKE ALL ON FUNCTION cleanup_expired_tokens() FROM PUBLIC;

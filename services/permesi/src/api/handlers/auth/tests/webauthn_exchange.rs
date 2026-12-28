@@ -444,29 +444,41 @@ async fn webauthn_dependency_errors_are_503_and_capacity_has_retry_after() -> Re
 }
 
 /// A minimal test-only authenticator with real RSA signatures and UV/UP assertions.
-struct Authenticator {
+pub(super) struct Authenticator {
     key: PrivateKey,
-    id: Vec<u8>,
+    pub(super) id: Vec<u8>,
     counter: u32,
+    host: &'static str,
+    /// Whether it says that it verified the person, by a PIN or a fingerprint.
+    pub(super) verifies: bool,
 }
 
 impl Authenticator {
     fn new() -> Result<Self> {
+        Self::for_host("example.com")
+    }
+
+    pub(super) fn for_host(host: &'static str) -> Result<Self> {
         Ok(Self {
             key: PrivateKey::new(&mut rand::rngs::SysRng, 2048)?,
             id: Uuid::new_v4().as_bytes().to_vec(),
             counter: 0,
+            host,
+            verifies: true,
         })
     }
 
     /// Encodes browser client data without borrowing authority from the service state.
-    fn client_data(challenge: &Value, kind: &str) -> Result<Vec<u8>> {
+    fn client_data(&self, challenge: &Value, kind: &str) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(
-            &json!({"type":kind,"challenge":challenge.pointer("/publicKey/challenge").context("challenge field")?,"origin":ORIGIN,"crossOrigin":false}),
+            &json!({"type":kind,"challenge":challenge.pointer("/publicKey/challenge").context("challenge field")?,"origin":format!("https://{}", self.host),"crossOrigin":false}),
         )?)
     }
 
-    fn register(&self, challenge: &impl serde::Serialize) -> Result<RegisterPublicKeyCredential> {
+    pub(super) fn register(
+        &self,
+        challenge: &impl serde::Serialize,
+    ) -> Result<RegisterPublicKeyCredential> {
         let challenge = serde_json::to_value(challenge)?;
         let public = self.key.to_public_key();
         let cose = Cbor::Map(std::collections::BTreeMap::from([
@@ -475,7 +487,7 @@ impl Authenticator {
             (Cbor::Integer(-1), Cbor::Bytes(public.n_bytes().into_vec())),
             (Cbor::Integer(-2), Cbor::Bytes(public.e_bytes().into_vec())),
         ]));
-        let mut data = Sha256::digest(b"example.com").to_vec();
+        let mut data = Sha256::digest(self.host).to_vec();
         data.push(0x45); // user presence, verification, and attested credential data
         data.extend(0u32.to_be_bytes());
         data.extend([0; 16]);
@@ -491,19 +503,19 @@ impl Authenticator {
             ),
         ]));
         Ok(serde_json::from_value(
-            json!({"id":URL_SAFE_NO_PAD.encode(&self.id),"rawId":URL_SAFE_NO_PAD.encode(&self.id),"type":"public-key","response":{"attestationObject":URL_SAFE_NO_PAD.encode(serde_cbor_2::to_vec(&attest)?),"clientDataJSON":URL_SAFE_NO_PAD.encode(Self::client_data(&challenge,"webauthn.create")?)}}),
+            json!({"id":URL_SAFE_NO_PAD.encode(&self.id),"rawId":URL_SAFE_NO_PAD.encode(&self.id),"type":"public-key","response":{"attestationObject":URL_SAFE_NO_PAD.encode(serde_cbor_2::to_vec(&attest)?),"clientDataJSON":URL_SAFE_NO_PAD.encode(self.client_data(&challenge,"webauthn.create")?)}}),
         )?)
     }
 
-    fn authenticate(
+    pub(super) fn authenticate(
         &mut self,
         challenge: &impl serde::Serialize,
         user: Uuid,
     ) -> Result<PublicKeyCredential> {
         self.counter += 1;
-        let client = Self::client_data(&serde_json::to_value(challenge)?, "webauthn.get")?;
-        let mut data = Sha256::digest(b"example.com").to_vec();
-        data.push(0x05);
+        let client = self.client_data(&serde_json::to_value(challenge)?, "webauthn.get")?;
+        let mut data = Sha256::digest(self.host).to_vec();
+        data.push(if self.verifies { 0x05 } else { 0x01 });
         data.extend(self.counter.to_be_bytes());
         let mut signed = data.clone();
         signed.extend(Sha256::digest(&client));

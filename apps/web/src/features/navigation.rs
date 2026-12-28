@@ -175,8 +175,10 @@ pub fn header_breadcrumbs(path: &str) -> Vec<String> {
 
     let relative = trimmed.strip_prefix("/console").unwrap_or(trimmed);
 
-    if !matches!(trimmed, "/console" | "/forgot-password" | "/reset-password")
-        && let Some(profile) = trimmed.strip_prefix('/')
+    if !matches!(
+        trimmed,
+        "/console" | "/forgot-password" | "/reset-password" | "/operator"
+    ) && let Some(profile) = trimmed.strip_prefix('/')
     {
         if is_public_id(profile) {
             return vec!["Public profile".to_owned()];

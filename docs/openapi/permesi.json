@@ -4550,6 +4550,112 @@
         ]
       }
     },
+    "/v1/auth/admin/link": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Makes the account the first operator with a one-time link and a passkey, all or nothing.",
+        "operationId": "operator_link",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The account is the first operator, the passkey is trusted and the session is elevated until `expires_at`. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminElevateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or ended session, or a passkey answer that is not valid for it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The link does not work: unknown, ended, used, replaced, or made for another address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This instance already had an operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited or in cooldown.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authentication storage unavailable. Nothing changed unless only the acknowledgement was lost.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/auth/admin/network-limits": {
       "get": {
         "tags": [
@@ -4704,6 +4810,188 @@
           },
           "503": {
             "description": "Database unavailable. The change was not made unless only the commit's acknowledgement was lost.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/admin/passkey/elevate": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Opens the admin pages for this session with a trusted passkey, instead of an OpenBao token.\nRequires an enabled operator, rechecked together with the passkey when the grant is written.",
+        "operationId": "operator_passkey_elevate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorPasskeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The session is elevated until `expires_at`, ten minutes at most. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminElevateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or ended session, or a passkey answer that is not valid for it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an enabled operator, or the passkey is not a trusted one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited or in cooldown.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authentication storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/admin/passkey/start": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Starts the passkey proof an operator needs. The challenge grants nothing by itself.",
+        "operationId": "operator_passkey_start",
+        "responses": {
+          "200": {
+            "description": "Passkey challenge for this session. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorPasskeyStartResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing or foreign origin, or passkeys are only a preview here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This instance already had an operator and the account is none.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The account has no passkey it may use here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many unfinished challenges.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authentication storage unavailable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8957,7 +9245,7 @@
           "me"
         ],
         "summary": "Delete a registered passkey by credential id.",
-        "description": "Requires a full session and a valid zero token; not supported in preview mode.",
+        "description": "Requires a full session and a valid zero token; not supported in preview mode. An enabled\noperator keeps the last passkey that opens the admin pages.",
         "operationId": "delete_credential",
         "parameters": [
           {
@@ -9004,6 +9292,16 @@
           },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The only passkey that opens the admin pages for this operator",
             "content": {
               "application/json": {
                 "schema": {
@@ -10767,11 +11065,13 @@
         "required": [
           "bootstrap_open",
           "operator",
+          "usable_passkeys",
           "cooldown_seconds"
         ],
         "properties": {
           "bootstrap_open": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Nobody ever ran this instance, so an OpenBao token or a one-time link names the first operator."
           },
           "cooldown_seconds": {
             "type": "integer",
@@ -10780,6 +11080,11 @@
           },
           "operator": {
             "type": "boolean"
+          },
+          "usable_passkeys": {
+            "type": "integer",
+            "description": "Passkeys this account may use here: the trusted ones of an operator, or all while\n`bootstrap_open`.",
+            "minimum": 0
           }
         }
       },
@@ -12734,6 +13039,59 @@
           "version": {
             "type": "string"
           }
+        }
+      },
+      "OperatorLinkRequest": {
+        "type": "object",
+        "description": "The code of a one-time link together with the passkey it shall trust. Never logged.",
+        "required": [
+          "code",
+          "auth_id",
+          "response"
+        ],
+        "properties": {
+          "auth_id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "response": {
+            "type": "object",
+            "description": "`PublicKeyCredential` JSON returned by `navigator.credentials.get()`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OperatorPasskeyRequest": {
+        "type": "object",
+        "required": [
+          "auth_id",
+          "response"
+        ],
+        "properties": {
+          "auth_id": {
+            "type": "string"
+          },
+          "response": {
+            "type": "object",
+            "description": "`PublicKeyCredential` JSON returned by `navigator.credentials.get()`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OperatorPasskeyStartResponse": {
+        "type": "object",
+        "description": "Challenge for `navigator.credentials.get()`, bound to the account and the session.",
+        "required": [
+          "auth_id",
+          "challenge"
+        ],
+        "properties": {
+          "auth_id": {
+            "type": "string"
+          },
+          "challenge": {}
         }
       },
       "OperatorReason": {

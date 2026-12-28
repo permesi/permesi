@@ -58,7 +58,7 @@ mod ingress;
 pub mod mutation;
 mod openapi;
 mod state;
-mod timestamp;
+pub(crate) mod timestamp;
 
 #[doc(hidden)]
 pub use email::external_smtp_smoke;

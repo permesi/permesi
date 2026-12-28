@@ -35,7 +35,7 @@ const FIRST_EXPANSION: &str = "SELECT (SELECT count(*) FROM platform_operators)=
     AND NOT EXISTS (SELECT FROM platform_operator_audit_log WHERE action='enable')";
 
 /// Serializes every change of who runs this instance.
-pub(super) const DESIGNATION_LOCK_ID: i64 = 4_201_111;
+pub(crate) const DESIGNATION_LOCK_ID: i64 = 4_201_111;
 
 /// Fixed audit reason; arbitrary text is excluded from operator history.
 #[derive(Clone, Copy, Deserialize, ToSchema)]

@@ -116,6 +116,11 @@ hashed references and current user/session/subject bindings. Its runtime permiss
 single-attempt consumption match the shared exchange boundary described in
 [WebAuthn exchanges](../../docs/webauthn-exchanges.md).
 
+The first operator can be named by a one-time link. `operator_link` keeps the hash of its code, one
+row at most. The runtime role can read and spend it but not make one: `create_operator_link` runs
+with the rights of the owner and is granted to nobody by default. See
+[the first operator](../../docs/operator-designation.md#the-first-operator).
+
 Sign-in providers add `identity_providers` with the encrypted client secret, the append-only
 `identity_provider_audit_log`, `user_identities` with the connected accounts, and the transient
 `provider_exchanges`. The runtime role can neither delete a registration nor move a connection to

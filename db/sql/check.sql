@@ -147,6 +147,9 @@ BEGIN
     IF to_regclass('public.platform_operator_elevations') IS NULL THEN
         RAISE EXCEPTION 'Missing permesi table: platform_operator_elevations';
     END IF;
+    IF to_regclass('public.operator_link') IS NULL THEN
+        RAISE EXCEPTION 'Missing permesi table: operator_link';
+    END IF;
     IF to_regclass('public.webauthn_exchanges') IS NULL THEN
         RAISE EXCEPTION 'Missing permesi table: webauthn_exchanges';
     END IF;

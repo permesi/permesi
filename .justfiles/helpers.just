@@ -58,6 +58,16 @@ genesis-token:
   print(json.dumps(output, indent=2, sort_keys=True))
   PY
 
+# The link is printed once and works once. It needs an empty instance that never had an operator.
+[doc("Print the one-time link that makes one account the first operator of the running dev stack")]
+operator-link email:
+  #!/usr/bin/env zsh
+  set -euo pipefail
+  cargo run --quiet --locked --features telemetry -p permesi -- operator-link \
+    --email {{quote(email)}} \
+    --dsn "postgres://postgres@localhost:5432/permesi" \
+    --frontend-base-url "https://permesi.localhost{{https_suffix}}"
+
 # Open the private capture UI, not the capability. The original browser follows the link.
 [doc("Open the newest verification email for an exact synthetic recipient in private Mailpit")]
 signup-verify-url recipient:

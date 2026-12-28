@@ -164,8 +164,12 @@ pub struct WebauthnAuthenticateFinishRequest {
 
 #[derive(ToSchema, Serialize, Deserialize, Debug)]
 pub struct AdminStatusResponse {
+    /// Nobody ever ran this instance, so an OpenBao token or a one-time link names the first operator.
     pub bootstrap_open: bool,
     pub operator: bool,
+    /// Passkeys this account may use here: the trusted ones of an operator, or all while
+    /// `bootstrap_open`.
+    pub usable_passkeys: usize,
     pub cooldown_seconds: u64,
 }
 
@@ -186,6 +190,33 @@ pub struct AdminBootstrapResponse {
 #[serde(deny_unknown_fields)]
 pub struct AdminElevateRequest {
     pub openbao_token: String,
+}
+
+/// Challenge for `navigator.credentials.get()`, bound to the account and the session.
+#[derive(ToSchema, Serialize)]
+pub struct OperatorPasskeyStartResponse {
+    pub auth_id: String,
+    pub challenge: serde_json::Value,
+}
+
+#[derive(ToSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorPasskeyRequest {
+    pub auth_id: String,
+    /// `PublicKeyCredential` JSON returned by `navigator.credentials.get()`.
+    #[schema(value_type = Object)]
+    pub response: PublicKeyCredential,
+}
+
+/// The code of a one-time link together with the passkey it shall trust. Never logged.
+#[derive(ToSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorLinkRequest {
+    pub code: String,
+    pub auth_id: String,
+    /// `PublicKeyCredential` JSON returned by `navigator.credentials.get()`.
+    #[schema(value_type = Object)]
+    pub response: PublicKeyCredential,
 }
 
 /// The elevation is held server-side against the session; nothing here is a credential.
