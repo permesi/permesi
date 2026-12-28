@@ -46,14 +46,17 @@ impl AuthContext {
         admin_elevation: RwSignal<Option<AdminElevateResponse>>,
         is_loading: RwSignal<bool>,
     ) -> Self {
-        let is_authenticated = Signal::derive(move || session.get().is_some());
-        let is_full_session = Signal::derive(move || {
+        // They tell only of a real change. The session is stored again after every answer of the
+        // server, and a page that is rebuilt for that loses what somebody typed.
+        let is_authenticated = Memo::new(move |_| session.get().is_some()).into();
+        let is_full_session = Memo::new(move |_| {
             session
                 .get()
                 .is_some_and(|s| s.session_kind == crate::features::auth::types::SessionKind::Full)
-        });
+        })
+        .into();
         let is_operator =
-            Signal::derive(move || session.get().is_some_and(|session| session.is_operator));
+            Memo::new(move |_| session.get().is_some_and(|session| session.is_operator)).into();
         let oauth_resuming = RwSignal::new(false);
         Self {
             session,
