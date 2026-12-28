@@ -173,8 +173,8 @@ RETURNING uuid;
 SQL
 ```
 
-Run the insert once per frontend and environment; environments don't share an ID. Set `PERMESI_CLIENT_ID` to the returned UUID
-when building the frontend and reuse it for later builds. The disposable local
+Run the insert once per frontend and environment; environments don't share an ID. Set the returned UUID as `client_id` in the
+[`config.js`](apps/web/README.md#settings-of-an-instance) of the web app and keep it for later releases. The disposable local
 stack configures its own test client.
 
 ### Upgrading the database

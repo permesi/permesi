@@ -66,10 +66,13 @@ Use separate servers when the pairs belong to different parties.
    the shell as in [SETUP.md](../SETUP.md#running-opentofu), without `VAULT_NAMESPACE`, then:
 
    ```bash
+   tofu workspace new shop
    export BAO_NAMESPACE=shop TF_VAR_instance=shop
    tofu init -lockfile=readonly
-   tofu workspace new shop
    ```
+
+   Keep this order. `tofu init` reads the state of the selected workspace, and the key of the new namespace
+   cannot decrypt the state of the first pair.
 
    Run the apply snippet of SETUP.md with the new owner passwords and the DNS names of the new pair.
    The token stays one of the root namespace, because OpenBao accepts rate limits only there. The plan
@@ -95,8 +98,7 @@ Use separate servers when the pairs belong to different parties.
    }
    ```
 
-   The Agent that the Helm chart runs has no setting for this yet, so run your own next to the
-   services. With [single-use SecretIDs](../openbao/README.md#agent-approle-with-single-use-secretids)
+   With the Helm charts, `openbao.namespace: shop` does this and step 7's namespace settings. With [single-use SecretIDs](../openbao/README.md#agent-approle-with-single-use-secretids)
    the Agent of the issuer needs the same line, and the issuer helper `--namespace shop`. For [Kubernetes auth](../openbao/README.md#agent-with-kubernetes-auth) create the auth mount inside
    the namespace.
 
