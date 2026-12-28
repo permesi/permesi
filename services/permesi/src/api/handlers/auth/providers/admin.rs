@@ -35,7 +35,21 @@ const MAX_VALUE_BYTES: usize = 255;
 /// A provider as operators see it.
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct ProviderSettings {
+    #[schema(value_type = String)]
     provider: Provider,
+    name: &'static str,
+    /// An SVG image as a `data:` address.
+    icon: String,
+    /// What the provider is and whom it is for.
+    summary: &'static str,
+    /// How to register this server there, step by step.
+    setup: &'static [&'static str],
+    /// Where the registration starts, if that is the same for everybody.
+    console: Option<&'static str>,
+    /// Whether the server of the provider has to be entered.
+    asks_address: bool,
+    /// The stored server, or the usual one as a suggestion.
+    address: Option<String>,
     enabled: bool,
     client_id: Option<String>,
     /// Whether a client secret is stored. It is never shown again.
@@ -50,7 +64,9 @@ pub(crate) struct ProviderSettings {
 pub(crate) struct ProviderChange {
     enabled: bool,
     client_id: String,
-    /// Needed the first time and with another client ID. Without it the stored one stays.
+    /// The server of the provider, for one that asks for it: `https://` and its name.
+    address: Option<String>,
+    /// Needed the first time and with another client ID or server. Without it the stored one stays.
     #[schema(value_type = Option<String>, write_only)]
     client_secret: Option<SecretString>,
 }
@@ -58,6 +74,16 @@ pub(crate) struct ProviderChange {
 fn answer(providers: &Providers, provider: Provider, stored: Option<Stored>) -> ProviderSettings {
     ProviderSettings {
         provider,
+        name: provider.name(),
+        icon: provider.icon(),
+        summary: provider.0.summary,
+        setup: provider.0.setup,
+        console: provider.0.console,
+        asks_address: provider.0.asks_address(),
+        address: stored
+            .as_ref()
+            .and_then(|stored| stored.address.clone())
+            .or_else(|| provider.0.usual_address().map(str::to_owned)),
         enabled: stored.as_ref().is_some_and(|stored| stored.enabled),
         has_secret: stored.is_some(),
         client_id: stored.map(|stored| stored.client_id),
@@ -111,7 +137,7 @@ pub(crate) async fn list_provider_settings(
         return no_issuer();
     };
     let mut list = Vec::new();
-    for provider in Provider::ALL {
+    for provider in Provider::all() {
         match Stored::read(&pool, provider).await {
             Ok(stored) => list.push(answer(providers, provider, stored)),
             Err(error) => return storage("read", &error),
@@ -122,13 +148,13 @@ pub(crate) async fn list_provider_settings(
 
 /// Stores the registration, or enables and disables the provider.
 #[utoipa::path(put, path = "/v1/admin/providers/{provider}",
-    params(("provider" = Provider, Path, description = "The provider.")),
+    params(("provider" = String, Path, description = "The provider.")),
     request_body = ProviderChange,
     responses((status = 200, description = "Stored.", body = ProviderSettings),
         (status = 400, description = "Malformed JSON, or an unusable client ID or secret."),
         (status = 401, description = "No session, or no recent password or passkey."),
         (status = 403, description = "Not an enabled platform operator."),
-        (status = 409, description = "This server has no issuer address, or the secret is missing."),
+        (status = 409, description = "This server has no issuer address, the secret is missing, or people are connected to another server."),
         (status = 422, description = "Invalid request."),
         (status = 503, description = "OpenBao or the database is unavailable.")),
     tag = "admin")]
@@ -161,10 +187,22 @@ pub(crate) async fn put_provider_settings(
         )
         .into_response();
     }
+    let address = change.address.as_deref();
+    if address.is_some() != provider.0.asks_address()
+        || address.is_some_and(|address| !providers.accepts_address(address))
+    {
+        return ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_provider_address",
+            "Enter the address of the server as https:// and its name, without anything after it.",
+        )
+        .into_response();
+    }
     // Encrypted before any lock: OpenBao may be slow.
     let sealed = match secret {
         Some(secret) => {
-            match settings::seal(&providers.globals, provider, &change.client_id, secret).await {
+            let globals = &providers.globals;
+            match settings::seal(globals, provider, &change.client_id, address, secret).await {
                 Ok(sealed) => Some(sealed),
                 Err(error) => return storage("encrypt the secret of", &error),
             }
@@ -204,6 +242,39 @@ fn usable(value: &str) -> bool {
         && value.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
+/// Refuses another server while people are connected to the stored one. Their identifiers were
+/// given out by that server, and another one could give the same identifier to somebody else.
+///
+/// The lock comes first, in a statement of its own: a connection that is being stored holds the row,
+/// and the count has to see it.
+async fn keep_connected_server(
+    guard: &mut AuthorityGuard,
+    provider: Provider,
+    change: &ProviderChange,
+) -> Result<Option<Response>, sqlx::Error> {
+    let stored: Option<Option<String>> =
+        sqlx::query_scalar("SELECT address FROM identity_providers WHERE provider=$1 FOR UPDATE")
+            .bind(provider.id())
+            .fetch_optional(guard.connection())
+            .await?;
+    if stored.is_none_or(|address| address == change.address) {
+        return Ok(None);
+    }
+    let connected: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT FROM user_identities WHERE provider=$1)")
+            .bind(provider.id())
+            .fetch_one(guard.connection())
+            .await?;
+    Ok(connected.then(|| {
+        ApiError::new(
+            StatusCode::CONFLICT,
+            "provider_address_in_use",
+            "People are connected to the current server, so its address can't change.",
+        )
+        .into_response()
+    }))
+}
+
 /// Rechecks the operator and the session under their locks, then writes settings and history.
 async fn write(
     guard: &mut AuthorityGuard,
@@ -221,32 +292,38 @@ async fn write(
     if operator.is_none() {
         return Ok(Err(StatusCode::FORBIDDEN.into_response()));
     }
+    if let Some(refused) = keep_connected_server(guard, provider, change).await? {
+        return Ok(Err(refused));
+    }
     let secret_replaced = sealed.is_some();
     let written = if let Some(sealed) = sealed {
         sqlx::query(
-            "INSERT INTO identity_providers (provider,client_id,client_secret,enabled)
-             VALUES ($1,$2,$3,$4)
+            "INSERT INTO identity_providers (provider,client_id,client_secret,enabled,address)
+             VALUES ($1,$2,$3,$4,$5)
              ON CONFLICT (provider) DO UPDATE SET client_id=EXCLUDED.client_id,
                 client_secret=EXCLUDED.client_secret,enabled=EXCLUDED.enabled,
+                address=EXCLUDED.address,
                 revision=uuidv4(),updated_at=clock_timestamp()",
         )
-        .bind(provider.name())
+        .bind(provider.id())
         .bind(&change.client_id)
         .bind(sealed)
         .bind(change.enabled)
+        .bind(&change.address)
         .execute(guard.connection())
         .await?
     } else {
-        // The stored secret belongs to the stored client ID. Saving the same settings again
+        // The stored secret belongs to the stored client ID and server. Saving the same settings again
         // doesn't end the sign-ins that are under way.
         sqlx::query(
             "UPDATE identity_providers SET enabled=$3,updated_at=clock_timestamp(),
                 revision=CASE WHEN enabled=$3 THEN revision ELSE uuidv4() END
-             WHERE provider=$1 AND client_id=$2",
+             WHERE provider=$1 AND client_id=$2 AND address IS NOT DISTINCT FROM $4",
         )
-        .bind(provider.name())
+        .bind(provider.id())
         .bind(&change.client_id)
         .bind(change.enabled)
+        .bind(&change.address)
         .execute(guard.connection())
         .await?
     };
@@ -267,14 +344,15 @@ async fn write(
         }));
     }
     sqlx::query(
-        "INSERT INTO identity_provider_audit_log (provider,client_id,enabled,secret_replaced,actor_id)
-         VALUES ($1,$2,$3,$4,$5)",
+        "INSERT INTO identity_provider_audit_log (provider,client_id,enabled,secret_replaced,actor_id,address)
+         VALUES ($1,$2,$3,$4,$5,$6)",
     )
-    .bind(provider.name())
+    .bind(provider.id())
     .bind(&change.client_id)
     .bind(change.enabled)
     .bind(secret_replaced)
     .bind(actor)
+    .bind(&change.address)
     .execute(guard.connection())
     .await?;
     Ok(Ok(()))

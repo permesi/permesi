@@ -1609,13 +1609,22 @@ CREATE INDEX IF NOT EXISTS idx_passkey_audit_user_time ON passkey_audit_log (use
 -- Operators enter the registration that the provider gave them. The secret is encrypted with a
 -- key that stays in OpenBao. Every change makes a new revision, which ends pending round trips.
 CREATE TABLE IF NOT EXISTS identity_providers (
-    provider TEXT PRIMARY KEY CHECK (provider IN ('google')),
+    -- Which ones exist is the server's business: adding one changes no table.
+    provider TEXT PRIMARY KEY CONSTRAINT identity_providers_provider_check
+        CHECK (provider ~ '^[a-z][a-z0-9_]{1,31}$'),
     client_id TEXT NOT NULL CHECK (length(client_id) BETWEEN 1 AND 255),
     client_secret TEXT NOT NULL CHECK (client_secret LIKE 'vault:v%' AND length(client_secret) <= 2048),
     enabled BOOLEAN NOT NULL,
     revision UUID NOT NULL DEFAULT uuidv4(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    -- The provider's own server, when operators have to say which one it is.
+    address TEXT CHECK (length(address) BETWEEN 1 AND 255)
 );
+ALTER TABLE identity_providers ADD COLUMN IF NOT EXISTS address TEXT
+    CHECK (length(address) BETWEEN 1 AND 255);
+ALTER TABLE identity_providers DROP CONSTRAINT IF EXISTS identity_providers_provider_check;
+ALTER TABLE identity_providers ADD CONSTRAINT identity_providers_provider_check
+    CHECK (provider ~ '^[a-z][a-z0-9_]{1,31}$');
 
 CREATE TABLE IF NOT EXISTS identity_provider_audit_log (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
@@ -1624,8 +1633,10 @@ CREATE TABLE IF NOT EXISTS identity_provider_audit_log (
     enabled BOOLEAN NOT NULL,
     secret_replaced BOOLEAN NOT NULL,
     actor_id UUID REFERENCES users(id) ON DELETE SET NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    address TEXT
 );
+ALTER TABLE identity_provider_audit_log ADD COLUMN IF NOT EXISTS address TEXT;
 
 -- The account of a person at a provider. Only the provider's permanent identifier counts, never
 -- an email address: an address can belong to somebody else later.
@@ -2007,11 +2018,12 @@ CREATE TABLE IF NOT EXISTS sign_in_activity (
     outcome TEXT NOT NULL CHECK (outcome IN
         ('success','failed','incomplete','second_factor_required')),
     method TEXT NOT NULL CHECK (method IN
-        ('password','passkey','totp','security_key','recovery_code','google',
+        ('password','passkey','totp','security_key','recovery_code',
          -- An app sign-in either reused an earlier session or followed a login made for it.
          'existing_session','new_session','email_link',
          -- Who or what ended a session or an application's access.
-         'user','operator','application','password_change','system')),
+         'user','operator','application','password_change','system')
+        OR method ~ '^provider:[a-z][a-z0-9_]{1,31}$'),
     user_id UUID REFERENCES users(id) ON DELETE CASCADE,
     application_id UUID REFERENCES applications(id) ON DELETE CASCADE,
     -- NULL when unknown, or when one unknown-account slot counted several addresses.
@@ -2036,9 +2048,10 @@ ALTER TABLE sign_in_activity
         ('login','app_sign_in','password_reset','session_ended','app_access_revoked',
          'provider_connected','provider_disconnected')),
     ADD CONSTRAINT sign_in_activity_method_check CHECK (method IN
-        ('password','passkey','totp','security_key','recovery_code','google',
+        ('password','passkey','totp','security_key','recovery_code',
          'existing_session','new_session','email_link',
-         'user','operator','application','password_change','system'));
+         'user','operator','application','password_change','system')
+        OR method ~ '^provider:[a-z][a-z0-9_]{1,31}$');
 CREATE UNIQUE INDEX IF NOT EXISTS sign_in_activity_bucket_idx
     ON sign_in_activity (bucket_start,kind,outcome,method,user_id,bucket_key)
     NULLS NOT DISTINCT WHERE bucket_start IS NOT NULL;
@@ -2189,7 +2202,7 @@ BEGIN
             user_mfa_bootstrap_sessions,user_mfa_challenge_sessions,totp_credentials,security_keys,passkeys,
             username_reservations,user_avatars,avatar_storage_deletions,network_limits,network_bans,
             user_public_keys,application_users,user_identities,provider_exchanges TO permesi_runtime;
-        GRANT UPDATE (client_id,client_secret,enabled,revision,updated_at) ON TABLE identity_providers TO permesi_runtime;
+        GRANT UPDATE (client_id,client_secret,enabled,revision,updated_at,address) ON TABLE identity_providers TO permesi_runtime;
         -- Whose account it is at the provider never changes; somebody connects it again instead.
         GRANT UPDATE (last_used_at) ON TABLE user_identities TO permesi_runtime;
         -- Identifiers, issuer, audience and type of a registration never change.

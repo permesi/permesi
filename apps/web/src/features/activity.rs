@@ -103,6 +103,9 @@ pub struct Entry {
     pub kind: String,
     pub outcome: String,
     pub method: String,
+    /// The name of the provider, when the method is one.
+    #[serde(default)]
+    pub provider_name: Option<String>,
     pub attempts: i32,
     pub created_at: String,
     pub last_at: String,
@@ -144,13 +147,15 @@ impl Entry {
     }
 
     fn method_name(&self) -> &str {
+        if let Some(name) = &self.provider_name {
+            return name;
+        }
         match self.method.as_str() {
             "password" => "password",
             "passkey" => "passkey",
             "totp" => "authenticator code",
             "security_key" => "security key",
             "recovery_code" => "recovery code",
-            "google" => "Google",
             other => other,
         }
     }
@@ -158,18 +163,19 @@ impl Entry {
     fn login_title(&self) -> String {
         let method = self.method_name();
         // A provider has a name, everything else is a thing.
-        let with = if self.method == "google" {
+        let provider = self.provider_name.is_some();
+        let with = if provider {
             method.to_owned()
         } else {
             article(method)
         };
         match self.outcome.as_str() {
             "success" => format!("Signed in with {with}"),
-            "second_factor_required" if self.method == "google" => {
+            "second_factor_required" if provider => {
                 format!("Confirmed by {method}, second step needed to sign in")
             }
             "second_factor_required" => format!("Correct {method}, second step needed to sign in"),
-            "failed" if self.method == "google" => format!("Refused sign-in with {method}"),
+            "failed" if provider => format!("Refused sign-in with {method}"),
             "failed" => format!("Refused {method}"),
             _ => format!("Sign-in with {with} started but not completed"),
         }
@@ -227,6 +233,7 @@ mod tests {
             kind: kind.to_owned(),
             outcome: outcome.to_owned(),
             method: method.to_owned(),
+            provider_name: (method == "provider:example").then(|| "Example".to_owned()),
             attempts: 1,
             created_at: String::new(),
             last_at: String::new(),
@@ -259,13 +266,23 @@ mod tests {
                 "password_change",
                 "Access removed from all applications because the password changed",
             ),
-            ("login", "success", "google", "Signed in with Google"),
-            ("login", "failed", "google", "Refused sign-in with Google"),
+            (
+                "login",
+                "success",
+                "provider:example",
+                "Signed in with Example",
+            ),
+            (
+                "login",
+                "failed",
+                "provider:example",
+                "Refused sign-in with Example",
+            ),
             (
                 "provider_connected",
                 "success",
-                "google",
-                "Connected Google",
+                "provider:example",
+                "Connected Example",
             ),
             ("something_new", "success", "x", "something new"),
         ] {

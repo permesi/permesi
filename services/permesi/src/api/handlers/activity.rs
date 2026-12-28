@@ -23,7 +23,10 @@ use sqlx::{PgPool, Postgres, QueryBuilder, Row, postgres::PgRow};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::auth::principal::{Permission, require_auth};
+use super::auth::{
+    activity::provider_name,
+    principal::{Permission, require_auth},
+};
 use crate::api::timestamp::rfc3339;
 
 /// Most records one response carries.
@@ -97,7 +100,11 @@ pub struct ActivityEntry {
     pub id: String,
     pub kind: String,
     pub outcome: String,
+    /// A provider is `provider:` and its identifier.
     pub method: String,
+    /// The name of that provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
     /// Attempts counted together, which is 1 except for unsuccessful logins.
     pub attempts: i32,
     pub created_at: String,
@@ -309,11 +316,13 @@ fn entry(row: &PgRow, scope: Scope) -> Result<ActivityEntry, sqlx::Error> {
         }),
         None => None,
     };
+    let method: String = row.try_get("method")?;
     Ok(ActivityEntry {
         id: row.try_get::<Uuid, _>("id")?.to_string(),
         kind: row.try_get("kind")?,
         outcome: row.try_get("outcome")?,
-        method: row.try_get("method")?,
+        provider_name: provider_name(&method).map(str::to_owned),
+        method,
         attempts: row.try_get("attempts")?,
         created_at: rfc3339(row.try_get("created_at")?),
         last_at: rfc3339(row.try_get("last_at")?),

@@ -1,5 +1,6 @@
 //! Signing in with an outside provider: PostgreSQL, a real `OpenBao` for the client secret, the
-//! production routes, and a stand-in for Google that answers with the token each case needs.
+//! production routes, and a stand-in for the providers that answers as each case needs. The cases
+//! here use Google; `every` runs all providers of the catalog through a round trip.
 
 use super::{
     application_deletion::{EMAIL, Fixture, call, router},
@@ -27,6 +28,8 @@ const CONNECTION: &str = "/v1/me/providers/google";
 const CALLBACK: &str = "/v1/auth/provider/google/callback";
 const COOKIE_NAME: &str = "__Host-permesi_provider";
 
+mod every;
+
 type Query = BTreeMap<String, String>;
 
 struct Lab {
@@ -37,6 +40,8 @@ struct Lab {
 
 /// A round trip as the browser holds it between leaving and returning.
 struct Trip {
+    /// Where the browser went, without parameters.
+    address: String,
     cookie: String,
     sent: Query,
 }
@@ -84,7 +89,7 @@ impl Lab {
         globals.set_token(SecretString::from("root-token"));
         globals.openbao_transit_mount = "transit/permesi".into();
         let google = MockServer::start().await;
-        let providers = Providers::for_tests(globals, format!("{}/token", google.uri()))?;
+        let providers = Providers::for_tests(globals, google.uri())?;
         f.router = Router::new();
         let auth = Arc::into_inner(std::mem::replace(&mut f.state.auth, auth_state()))
             .context("the state is shared")?;
@@ -145,8 +150,8 @@ impl Lab {
         let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 65536).await?)?;
         let address = body.get("url").and_then(Value::as_str).context("address")?;
         let url = url::Url::parse(address)?;
-        assert!(address.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"));
         Ok(Trip {
+            address: address.split('?').next().unwrap_or_default().to_owned(),
             cookie,
             sent: url.query_pairs().into_owned().collect(),
         })
@@ -158,12 +163,22 @@ impl Lab {
     }
 
     async fn land_as(&self, token: &str, cookie: Option<&str>, query: &str) -> Result<Landing> {
+        self.land_at(CALLBACK, token, cookie, query).await
+    }
+
+    async fn land_at(
+        &self,
+        callback: &str,
+        token: &str,
+        cookie: Option<&str>,
+        query: &str,
+    ) -> Result<Landing> {
         let mut cookies = format!("__Host-permesi_session={token}");
         if let Some(value) = cookie {
             cookies = format!("{cookies}; {COOKIE_NAME}={value}");
         }
         let request = Request::builder()
-            .uri(format!("{CALLBACK}?{query}"))
+            .uri(format!("{callback}?{query}"))
             .header(COOKIE, cookies)
             .body(Body::empty())?;
         let response = self.f.router.clone().oneshot(request).await?;
@@ -305,17 +320,38 @@ async fn provider_settings_need_a_recent_operator_and_hide_the_secret() -> Resul
 
     let (status, written) = lab.configure(true).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        written,
-        json!({"provider":"google","enabled":true,"client_id":CLIENT_ID,"has_secret":true,
-            "redirect_uri":"https://issuer.test/v1/auth/provider/google/callback"})
-    );
+    for (name, value) in [
+        ("provider", json!("google")),
+        ("name", json!("Google")),
+        ("enabled", json!(true)),
+        ("client_id", json!(CLIENT_ID)),
+        ("has_secret", json!(true)),
+        ("asks_address", json!(false)),
+        ("address", json!(null)),
+        (
+            "redirect_uri",
+            json!("https://issuer.test/v1/auth/provider/google/callback"),
+        ),
+    ] {
+        assert_eq!(written.get(name), Some(&value), "{name}");
+    }
+    assert!(!written.to_string().contains(CLIENT_SECRET));
     let (_, read) = lab.send("GET", "/v1/admin/providers", None).await?;
-    assert_eq!(read, json!([written]));
-    assert_eq!(
-        lab.send("GET", public, None).await?.1,
-        json!({"providers":["google"]})
-    );
+    let read = read.as_array().context("a list")?;
+    assert_eq!(read.first(), Some(&written));
+    for other in read.iter().skip(1) {
+        assert_eq!(other.get("enabled"), Some(&json!(false)), "{other}");
+        assert_eq!(other.get("has_secret"), Some(&json!(false)), "{other}");
+    }
+    let (_, offered) = lab.send("GET", public, None).await?;
+    for (pointer, value) in [
+        ("/providers/0/provider", Some("google")),
+        ("/providers/0/name", Some("Google")),
+        ("/providers/1/provider", None),
+    ] {
+        let found = offered.pointer(pointer).and_then(Value::as_str);
+        assert_eq!(found, value, "{pointer}");
+    }
     let stored: String = sqlx::query_scalar("SELECT client_secret FROM identity_providers")
         .fetch_one(lab.pool())
         .await?;
@@ -415,11 +451,14 @@ async fn provider_connects_and_signs_in_without_a_local_proof() -> Result<()> {
     );
 
     let activity: Vec<(String, String)> = sqlx::query_as(
-        "SELECT kind,method FROM sign_in_activity WHERE method='google' ORDER BY created_at",
+        "SELECT kind,method FROM sign_in_activity WHERE method='provider:google' ORDER BY created_at",
     )
     .fetch_all(lab.pool())
     .await?;
-    let expected = [("provider_connected", "google"), ("login", "google")];
+    let expected = [
+        ("provider_connected", "provider:google"),
+        ("login", "provider:google"),
+    ];
     assert_eq!(
         activity,
         expected.map(|(kind, how)| (kind.into(), how.into()))
@@ -610,7 +649,7 @@ async fn provider_signs_in_only_an_active_connected_account() -> Result<()> {
     late.refused("/login", "not_connected");
     assert!(lab.sign_in(SUBJECT).await?.session.is_some());
     let refused: i64 = lab
-        .count("SELECT COALESCE(sum(attempts),0)::bigint FROM sign_in_activity WHERE method='google' AND outcome='failed'")
+        .count("SELECT COALESCE(sum(attempts),0)::bigint FROM sign_in_activity WHERE method='provider:google' AND outcome='failed'")
         .await?;
     assert_eq!(refused, 4);
 

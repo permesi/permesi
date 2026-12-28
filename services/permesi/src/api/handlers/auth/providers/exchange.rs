@@ -8,7 +8,7 @@
 
 use super::{
     super::{AuthConfig, Client, SubjectKey, operations, rate_limit::client_subject},
-    Failure, Provider, Providers, google, unavailable,
+    Failure, Provider, Providers, unavailable,
 };
 use anyhow::{Context, Result};
 use axum::http::{
@@ -150,6 +150,8 @@ pub(super) enum Starter<'a> {
 /// The provider's settings when the round trip started. Any change since then ends it.
 pub(super) struct Registration<'a> {
     pub(super) client_id: &'a str,
+    /// The server, for a provider whose address operators enter.
+    pub(super) address: Option<&'a str>,
     pub(super) revision: Uuid,
 }
 
@@ -234,7 +236,7 @@ pub(super) async fn start(
     )
     .bind(Sha256::digest(state).to_vec())
     .bind(browser.hash())
-    .bind(provider.name())
+    .bind(provider.id())
     .bind(registration.revision)
     .bind(purpose.name())
     .bind(user)
@@ -244,15 +246,15 @@ pub(super) async fn start(
     .execute(&mut *connection)
     .await?;
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(browser.verifier()?));
-    let url = match provider {
-        Provider::Google => google::Google::authorization_url(
-            registration.client_id,
+    let url = provider
+        .authorization_url(
+            registration,
             &providers.redirect_uri(provider),
             &URL_SAFE_NO_PAD.encode(state),
             &browser.nonce()?,
             &challenge,
-        ),
-    };
+        )
+        .context("the server address is missing")?;
     Ok(Started {
         url,
         cookie: browser.cookie(config, ttl)?,
@@ -295,7 +297,7 @@ pub(super) async fn take(
         )
         .bind(Sha256::digest(&state).to_vec())
         .bind(browser.hash())
-        .bind(provider.name())
+        .bind(provider.id())
         .fetch_optional(&mut *tx)
         .await?;
         tx.commit().await?;

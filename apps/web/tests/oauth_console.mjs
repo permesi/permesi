@@ -733,7 +733,7 @@ try {
  sessionKind='none';await checkPasskeySignIn({goto,wait,click,evaluate,requests});sessionKind='full';
  await checkProviderSignIn({goto,wait,click,evaluate,requests,session:kind=>{sessionKind=kind;}});
  await checkProviderConnection({goto,wait,click,evaluate,requests});
- sessionIsOperator=true;await checkProviderSettings({goto,wait,click,fill,evaluate,call,requests});sessionIsOperator=false;
+ sessionIsOperator=true;await checkProviderSettings({goto,wait,click,fill,evaluate,call,requests,screenshots});sessionIsOperator=false;
  // Applications: an empty list, a creation that needs every answer, and the values shown once.
  sessionIsOperator=true;
  await goto('/account');await wait("document.querySelector('aside a[href=\"/console/applications\"]')");

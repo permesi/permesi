@@ -1,4 +1,4 @@
-//! Signing in with an account at an outside provider, today Google.
+//! Signing in with an account at an outside provider. [`catalog`] says which ones there are.
 //!
 //! An operator enters the registration of this instance at the provider. A person who already has
 //! an account connects it to theirs while signed in, and can use it to sign in from then on. It
@@ -7,11 +7,12 @@
 //!
 //! Flow Overview:
 //! 1) `login` or `connect` starts a round trip: one row in `provider_exchanges`, a cookie for this
-//!    browser, and the address at the provider the browser goes to (`OpenID` Connect
+//!    browser, and the address at the provider the browser goes to (OAuth
 //!    authorization code flow with PKCE).
 //! 2) The provider sends the browser to `callback`. Cookie, state and issuer have to match the
 //!    row, which is consumed before anything else happens.
-//! 3) The server exchanges the code for an ID token and validates its claims.
+//! 3) The server exchanges the code and learns which account it is: from an ID token in [`oidc`],
+//!    or from the provider's account address in [`user_endpoint`].
 //! 4) One transaction locks the account, the connection and the provider's settings, and issues
 //!    the session or stores the connection.
 //!
@@ -21,12 +22,20 @@
 //! learns nothing but one of a few fixed results.
 
 pub(crate) mod admin;
+mod catalog;
 pub(crate) mod connect;
 mod exchange;
-mod google;
 pub(crate) mod login;
+mod oidc;
 mod settings;
+mod user_endpoint;
+mod wire;
 
+use self::{
+    catalog::{Description, Identity, Server},
+    oidc::ExpectedIssuer,
+    wire::{Destination, RedeemError, Redemption, Wire},
+};
 use crate::cli::globals::GlobalArgs;
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -36,32 +45,157 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
-use serde::{Deserialize, Serialize};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use std::time::Duration;
 use utoipa::ToSchema;
 
-/// A supported provider. Its name is part of addresses and stored rows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Provider {
-    Google,
+/// A provider of the catalog. In addresses, answers and stored rows it is its identifier, and an
+/// unknown one is refused before anything else happens.
+#[derive(Clone, Copy)]
+pub(crate) struct Provider(&'static Description);
+
+impl std::fmt::Debug for Provider {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.id())
+    }
+}
+
+impl PartialEq for Provider {
+    fn eq(&self, other: &Self) -> bool {
+        self.id() == other.id()
+    }
+}
+
+impl Eq for Provider {}
+
+impl Serialize for Provider {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.id())
+    }
+}
+
+impl<'de> Deserialize<'de> for Provider {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        Self::find(&id).ok_or_else(|| D::Error::custom("unknown provider"))
+    }
 }
 
 impl Provider {
-    pub(super) const ALL: [Self; 1] = [Self::Google];
+    pub(crate) fn all() -> impl Iterator<Item = Self> {
+        Description::all().iter().map(Self)
+    }
 
-    /// Stable value in the database.
-    pub(super) const fn name(self) -> &'static str {
-        match self {
-            Self::Google => "google",
-        }
+    pub(crate) fn find(id: &str) -> Option<Self> {
+        Self::all().find(|provider| provider.id() == id)
+    }
+
+    /// Stable value in addresses and the database.
+    pub(crate) const fn id(self) -> &'static str {
+        self.0.id
+    }
+
+    /// The name people know.
+    pub(crate) const fn name(self) -> &'static str {
+        self.0.name
+    }
+
+    /// The icon as an address for an image. An image never runs scripts and loads nothing.
+    fn icon(self) -> String {
+        format!("data:image/svg+xml;base64,{}", STANDARD.encode(self.0.icon))
     }
 
     const fn method(self) -> super::activity::Method {
-        match self {
-            Self::Google => super::activity::Method::Google,
+        super::activity::Method::Provider(self)
+    }
+
+    /// The address of the provider for one of its paths, with the server that operators entered.
+    fn addresses(self, entered: Option<&str>) -> Option<Addresses> {
+        match &self.0.server {
+            Server::Fixed {
+                authorize, token, ..
+            } => Some(Addresses {
+                authorize: (*authorize).to_owned(),
+                token: (*token).to_owned(),
+                destination: Destination::Known,
+            }),
+            Server::Operated {
+                authorize_path,
+                token_path,
+                ..
+            } => entered.map(|server| Addresses {
+                authorize: format!("{server}{authorize_path}"),
+                token: format!("{server}{token_path}"),
+                destination: Destination::Entered,
+            }),
         }
     }
+
+    fn issuer(self, entered: Option<&str>) -> Option<ExpectedIssuer<'_>> {
+        match &self.0.server {
+            Server::Fixed { issuer, .. } => Some(ExpectedIssuer::Known(issuer)),
+            Server::Operated { .. } => entered.map(ExpectedIssuer::Entered),
+        }
+    }
+
+    /// Whether a response with this `iss` can come from the provider (RFC 9207). It has to be right
+    /// whenever it is there. A provider that never sends one is told apart by its own return address
+    /// here, which the consumed round trip is bound to.
+    fn answers(self, entered: Option<&str>, issuer: Option<&str>) -> bool {
+        match issuer {
+            Some(issuer) => self
+                .issuer(entered)
+                .is_some_and(|expected| expected.answers(issuer)),
+            None => !self.0.names_issuer,
+        }
+    }
+
+    /// The sign-in page. It asks for nothing but the permanent identifier.
+    fn authorization_url(
+        self,
+        registration: &exchange::Registration<'_>,
+        redirect_uri: &str,
+        state: &str,
+        nonce: &str,
+        challenge: &str,
+    ) -> Option<String> {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query
+            .append_pair("response_type", "code")
+            .append_pair("client_id", registration.client_id)
+            .append_pair("redirect_uri", redirect_uri)
+            .append_pair("state", state)
+            .append_pair("code_challenge", challenge)
+            .append_pair("code_challenge_method", "S256");
+        match self.0.identity {
+            Identity::IdToken { .. } => {
+                query
+                    .append_pair("scope", "openid")
+                    .append_pair("nonce", nonce);
+            }
+            Identity::UserEndpoint { scope, .. } => {
+                if let Some(scope) = scope {
+                    query.append_pair("scope", scope);
+                }
+            }
+        }
+        if self.0.choose_account {
+            query.append_pair("prompt", "select_account");
+        }
+        let address = self.addresses(registration.address)?.authorize;
+        Some(format!("{address}?{}", query.finish()))
+    }
+}
+
+/// Matches the database constraint.
+const MAX_ADDRESS_BYTES: usize = 255;
+
+/// Where the browser and this server go.
+struct Addresses {
+    authorize: String,
+    token: String,
+    destination: Destination,
 }
 
 /// Limits of a round trip, validated by the command line and again here.
@@ -69,6 +203,7 @@ impl Provider {
 pub struct Settings {
     timeout: Duration,
     ttl_seconds: i64,
+    private_addresses: bool,
 }
 
 impl Settings {
@@ -80,10 +215,14 @@ impl Settings {
         let ttl = matches
             .get_one::<i64>("provider-login-ttl-seconds")
             .context("--provider-login-ttl-seconds is missing")?;
-        Self::new(*timeout, *ttl)
+        Self::new(
+            *timeout,
+            *ttl,
+            matches.get_flag("provider-private-addresses"),
+        )
     }
 
-    fn new(timeout_seconds: u64, ttl_seconds: i64) -> Result<Self> {
+    fn new(timeout_seconds: u64, ttl_seconds: i64, private_addresses: bool) -> Result<Self> {
         ensure!(
             (1..=10).contains(&timeout_seconds) && (60..=3600).contains(&ttl_seconds),
             "invalid limits for signing in with a provider"
@@ -91,6 +230,7 @@ impl Settings {
         Ok(Self {
             timeout: Duration::from_secs(timeout_seconds),
             ttl_seconds,
+            private_addresses,
         })
     }
 
@@ -99,6 +239,7 @@ impl Settings {
         Self {
             timeout: Duration::from_secs(crate::cli::commands::DEFAULT_PROVIDER_TIMEOUT_SECONDS),
             ttl_seconds: crate::cli::commands::DEFAULT_PROVIDER_LOGIN_TTL_SECONDS,
+            private_addresses: false,
         }
     }
 }
@@ -107,7 +248,7 @@ impl Settings {
 pub(crate) struct Providers {
     issuer: String,
     settings: Settings,
-    google: google::Google,
+    wire: Wire,
     globals: GlobalArgs,
     subject_key: super::SubjectKey,
 }
@@ -122,23 +263,23 @@ impl Providers {
     ) -> Result<Self> {
         Ok(Self {
             issuer,
-            google: google::Google::new(settings.timeout)?,
+            wire: Wire::new(settings.timeout, settings.private_addresses)?,
             settings,
             globals,
             subject_key,
         })
     }
 
-    /// Talks to a stand-in for Google at `token_url`.
+    /// Talks to one stand-in for all providers.
     #[cfg(test)]
-    pub(crate) fn for_tests(globals: GlobalArgs, token_url: String) -> Result<Self> {
+    pub(crate) fn for_tests(globals: GlobalArgs, stand_in: String) -> Result<Self> {
         let mut providers = Self::new(
             "https://issuer.test".to_owned(),
-            Settings::new(1, 600)?,
+            Settings::new(1, 600, false)?,
             globals,
             super::SubjectKey::derive(&[9; 32])?,
         )?;
-        providers.google = google::Google::for_tests(token_url)?;
+        providers.wire = Wire::for_tests(stand_in)?;
         Ok(providers)
     }
 
@@ -147,8 +288,48 @@ impl Providers {
         format!(
             "{}/v1/auth/provider/{}/callback",
             self.issuer,
-            provider.name()
+            provider.id()
         )
+    }
+
+    /// Whether operators can enter this server: an exact HTTPS origin, and by default one with a
+    /// name on the usual port. Where the name leads to is checked with every connection.
+    fn accepts_address(&self, address: &str) -> bool {
+        address.len() <= MAX_ADDRESS_BYTES
+            && crate::oauth::config::parse_issuer(address).is_ok()
+            && (self.settings.private_addresses
+                || url::Url::parse(address).is_ok_and(|url| {
+                    url.port().is_none() && matches!(url.host(), Some(url::Host::Domain(_)))
+                }))
+    }
+
+    /// Exchanges a code and returns the permanent identifier of the account at the provider.
+    async fn redeem(
+        &self,
+        provider: Provider,
+        entered: Option<&str>,
+        redemption: &Redemption<'_>,
+    ) -> Result<String, RedeemError> {
+        let missing = || RedeemError::Unavailable("the server address is missing".to_owned());
+        let addresses = provider.addresses(entered).ok_or_else(missing)?;
+        // The option may have changed since the address was stored.
+        if entered.is_some_and(|address| !self.accepts_address(address)) {
+            return Err(RedeemError::Unavailable(
+                "the server address is not allowed".to_owned(),
+            ));
+        }
+        match provider.0.identity {
+            Identity::IdToken { client, .. } => {
+                let issuer = provider.issuer(entered).ok_or_else(missing)?;
+                let Addresses {
+                    token, destination, ..
+                } = &addresses;
+                oidc::redeem(&self.wire, *destination, token, client, issuer, redemption).await
+            }
+            Identity::UserEndpoint { address, id, .. } => {
+                user_endpoint::redeem(&self.wire, &addresses.token, address, id, redemption).await
+            }
+        }
     }
 }
 

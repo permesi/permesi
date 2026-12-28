@@ -14,6 +14,7 @@ mod human_check;
 mod icon;
 mod meta;
 mod pager;
+mod provider_icon;
 mod spinner;
 mod status_badge;
 mod unsaved_changes;
@@ -33,6 +34,7 @@ pub(crate) use human_check::HumanCheck;
 pub(crate) use icon::{Icon, IconName, size as icon_size};
 pub(crate) use meta::MetaItem;
 pub(crate) use pager::{PageCursor, Pager};
+pub(crate) use provider_icon::ProviderIcon;
 pub(crate) use spinner::Spinner;
 pub(crate) use status_badge::{StatusBadge, StatusTone};
 pub(crate) use unsaved_changes::{

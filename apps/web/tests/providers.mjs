@@ -9,26 +9,34 @@ const reauthenticate = [401, {error: {code: 'reauthentication_required', message
 let active = false;
 let recent = true;
 let connected = false;
-let settings = {provider: 'google', enabled: false, client_id: null, has_secret: false, redirect_uri: returnAddress};
+const icon = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#4285F4"/></svg>').toString('base64');
+const google = {provider: 'google', name: 'Google', icon};
+let settings = {...google, summary: 'Personal Gmail accounts.', setup: ['Create a client.', 'Copy the client ID and secret.'], console: 'https://provider.invalid/console', asks_address: false, address: null, enabled: false, client_id: null, has_secret: false, redirect_uri: returnAddress};
+// This app has never heard of it, and it runs on a server of its own.
+let another = {...settings, provider: 'example_id', name: 'Example ID', summary: 'An account that nobody knows.', console: null, asks_address: true, address: 'https://id.example.test', redirect_uri: 'https://issuer.example.test/v1/auth/provider/example_id/callback'};
 
 /** Answers the provider endpoints while one of the checks below runs. */
 export function providerReply(method, path, input) {
   if (!active) return null;
   switch (`${method} ${path}`) {
-    case 'GET /v1/auth/providers': return [200, {providers: ['google']}];
+    case 'GET /v1/auth/providers': return [200, {providers: [google]}];
     case 'POST /v1/auth/provider/google/login': return [200, {url: elsewhere}];
     case 'POST /v1/auth/mfa/recovery': return [403, {error: {code: 'password_needed', message: 'Sign in with your passkey or password to use a recovery code.'}}];
-    case 'GET /v1/me/providers': return [200, [{provider: 'google', enabled: true, connected, connected_at: connected ? time : null, last_used_at: null}]];
+    case 'GET /v1/me/providers': return [200, [{...google, enabled: true, connected, connected_at: connected ? time : null, last_used_at: null}]];
     case 'POST /v1/me/providers/google': return recent ? [200, {url: elsewhere}] : reauthenticate;
     case 'DELETE /v1/me/providers/google':
       if (!recent) return reauthenticate;
       connected = false;
       return [204];
-    case 'GET /v1/admin/providers': return [200, [settings]];
+    case 'GET /v1/admin/providers': return [200, [settings, another]];
     case 'PUT /v1/admin/providers/google':
       if (!recent) return reauthenticate;
       settings = {...settings, enabled: input.enabled, client_id: input.client_id, has_secret: true};
       return [200, settings];
+    case 'PUT /v1/admin/providers/example_id':
+      if (input.address === 'https://used.example.test') return [409, {error: {code: 'provider_address_in_use', message: 'People are connected to the current server.'}}];
+      another = {...another, enabled: input.enabled, client_id: input.client_id, address: input.address, has_secret: true};
+      return [200, another];
     default: return null;
   }
 }
@@ -124,10 +132,18 @@ export async function checkProviderConnection({goto, wait, click, evaluate, requ
 }
 
 /** The console of an operator. */
-export async function checkProviderSettings({goto, wait, click, fill, evaluate, call, requests}) {
+export async function checkProviderSettings({goto, wait, click, fill, evaluate, call, requests, screenshots}) {
   active = true;
   await goto('/console/providers');
-  await wait(`${says('Not set up')} && document.getElementById('provider-redirect').textContent===${JSON.stringify(returnAddress)}`);
+  const open = name => `[...document.querySelectorAll('button[aria-expanded]')].find(row=>row.innerText.includes(${JSON.stringify(name)}))`;
+  await wait(`${open('Google')} && ${open('Example ID')}`);
+  assert.equal(await evaluate("document.querySelectorAll('form').length"), 0, 'The list comes first');
+  assert.equal(await evaluate("[...document.querySelectorAll('li img')].filter(image=>image.naturalWidth>0).length"), 2, 'Every icon is drawn');
+  await screenshots('providers');
+  await evaluate(`${open('Google')}.click()`);
+  await wait(`${says('Create a client.')} && document.getElementById('provider-redirect').textContent===${JSON.stringify(returnAddress)}`);
+  assert.equal(await evaluate("document.getElementById('provider-server')"), null);
+  await screenshots('provider-setup');
   const changes = () => requests.filter(request => request.method === 'PUT' && request.path === '/v1/admin/providers/google').map(request => request.input);
   await fill('provider-client-id', ' instance.example ');
   await click('Save');
@@ -135,7 +151,7 @@ export async function checkProviderSettings({goto, wait, click, fill, evaluate, 
   assert.equal(changes().length, 0, 'The first time needs a secret');
 
   await fill('provider-client-secret', 'fixture-secret');
-  await evaluate("document.getElementById('provider-enabled').click()");
+  assert.equal(await evaluate("document.getElementById('provider-enabled').checked"), true, 'A first registration is meant to be used');
   recent = false;
   await click('Save');
   await wait("document.querySelector('dialog[open]')?.innerText.includes('Verify your password')");
@@ -150,9 +166,28 @@ export async function checkProviderSettings({goto, wait, click, fill, evaluate, 
 
   await evaluate("document.getElementById('provider-enabled').click()");
   await click('Save');
-  await wait("[...document.querySelectorAll('form span')].some(badge=>badge.textContent.trim()==='Off')");
+  await wait("[...document.querySelectorAll('button[aria-expanded] span')].some(badge=>badge.textContent.trim()==='Off')");
   assert.deepEqual(changes().at(-1), {enabled: false, client_id: 'instance.example'}, 'An empty field keeps the stored secret');
   await fill('provider-client-id', 'another.example');
+  await wait("document.getElementById('provider-client-secret').required");
+
+
+  // Another row closes this one, and the secret that was typed there is gone.
+  await fill('provider-client-secret', 'half-typed');
+  await evaluate(`${open('Example ID')}.click()`);
+  await wait("document.getElementById('provider-server')?.value==='https://id.example.test'");
+  assert.equal(await evaluate("document.getElementById('provider-client-secret').value"), '');
+  const others = () => requests.filter(request => request.method === 'PUT' && request.path === '/v1/admin/providers/example_id').map(request => request.input);
+  await fill('provider-server', 'https://used.example.test/');
+  await fill('provider-client-id', 'example-client');
+  await fill('provider-client-secret', 'example-secret');
+  await click('Save');
+  await wait(says('People are connected to the current server.'));
+  await fill('provider-server', 'https://own.example.test/');
+  await click('Save');
+  await wait(says('Saved.'));
+  assert.deepEqual(others().at(-1), {enabled: true, client_id: 'example-client', address: 'https://own.example.test', client_secret: 'example-secret'});
+  await fill('provider-server', 'https://third.example.test');
   await wait("document.getElementById('provider-client-secret').required");
 
   await call('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: false});

@@ -15,9 +15,9 @@ use super::{
     },
     Failure, Provider, ProviderRedirect, Providers, back_to, connect,
     exchange::{self, Pending, Purpose, Registration, StartError, Starter},
-    google::{self, RedeemError, Redemption},
     settings::{self, Stored},
     started, unavailable,
+    wire::{RedeemError, Redemption},
 };
 use crate::api::handlers::AdmissionVerifier;
 use axum::{
@@ -31,7 +31,7 @@ use axum::{
 };
 use serde::Serialize;
 use sqlx::{PgPool, Postgres, Transaction};
-use std::{collections::HashMap, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
 use tracing::{error, warn};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -39,7 +39,17 @@ use uuid::Uuid;
 /// Providers that people can use here.
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct ProviderList {
-    providers: Vec<Provider>,
+    providers: Vec<AvailableProvider>,
+}
+
+/// One button of the sign-in page.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct AvailableProvider {
+    #[schema(value_type = String)]
+    provider: Provider,
+    name: &'static str,
+    /// An SVG image as a `data:` address.
+    icon: String,
 }
 
 /// Lists the providers operators enabled. The answer is the same for everybody.
@@ -53,9 +63,13 @@ pub(crate) async fn list_providers(
 ) -> Response {
     let mut list = Vec::new();
     if auth.providers().is_some() {
-        for provider in Provider::ALL {
+        for provider in Provider::all() {
             match Stored::enabled(&pool, provider).await {
-                Ok(Some(_)) => list.push(provider),
+                Ok(Some(_)) => list.push(AvailableProvider {
+                    provider,
+                    name: provider.name(),
+                    icon: provider.icon(),
+                }),
                 Ok(None) => {}
                 Err(error) => {
                     error!("Failed to list the sign-in providers: {error}");
@@ -73,7 +87,7 @@ pub(crate) async fn list_providers(
 
 /// Starts to sign in. The page then opens the returned address.
 #[utoipa::path(post, path = "/v1/auth/provider/{provider}/login",
-    params(("provider" = Provider, Path, description = "The provider."),
+    params(("provider" = String, Path, description = "The provider."),
         ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")),
     responses((status = 200, description = "Address of the provider's sign-in page.", body = ProviderRedirect),
         (status = 400, description = "Invalid admission token."),
@@ -115,6 +129,7 @@ pub(crate) async fn start_login(
             provider,
             &Registration {
                 client_id: &stored.client_id,
+                address: stored.address.as_deref(),
                 revision: stored.revision,
             },
             &Starter::Anyone(&client),
@@ -148,34 +163,29 @@ pub(super) fn start_refused(error: &StartError) -> Response {
 /// The parameters that count. Others, such as `scope`, are ignored.
 struct Answer {
     state: String,
+    /// Who says it sent this (RFC 9207). It is compared before `result` is believed.
+    issuer: Option<String>,
     result: Result<String, Failure>,
 }
 
 impl Answer {
-    /// Refuses repeated parameters and any issuer but the provider's own (RFC 9207), which
-    /// Google always sends, also with an error.
-    fn parse(provider: Provider, query: &str) -> Result<Self, Failure> {
+    /// Refuses repeated parameters.
+    fn parse(query: &str) -> Result<Self, Failure> {
         let mut values = HashMap::new();
         for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
             if values.insert(name, value).is_some() {
                 return Err(Failure::Failed);
             }
         }
-        let issuer = match provider {
-            Provider::Google => google::ISSUER,
-        };
         let state = values.remove("state").ok_or(Failure::Failed)?;
-        let result = if values.get("iss").is_none_or(|sent| sent != issuer) {
-            Err(Failure::Failed)
-        } else {
-            match (values.remove("code"), values.remove("error")) {
-                (Some(code), None) if !code.is_empty() => Ok(code.into_owned()),
-                (None, Some(error)) if error == "access_denied" => Err(Failure::Cancelled),
-                _ => Err(Failure::Failed),
-            }
+        let result = match (values.remove("code"), values.remove("error")) {
+            (Some(code), None) if !code.is_empty() => Ok(code.into_owned()),
+            (None, Some(error)) if error == "access_denied" => Err(Failure::Cancelled),
+            _ => Err(Failure::Failed),
         };
         Ok(Self {
             state: state.into_owned(),
+            issuer: values.remove("iss").map(Cow::into_owned),
             result,
         })
     }
@@ -184,7 +194,7 @@ impl Answer {
 /// Where the provider returns to. It always answers with a redirect to the console, and the page
 /// there reads the result from `provider` or `provider_error`.
 #[utoipa::path(get, path = "/v1/auth/provider/{provider}/callback",
-    params(("provider" = Provider, Path, description = "The provider."),
+    params(("provider" = String, Path, description = "The provider."),
         ("state" = Option<String>, Query, description = "Set by this server when the round trip started."),
         ("code" = Option<String>, Query, description = "One-time code of the provider."),
         ("error" = Option<String>, Query, description = "Why the provider sent no code."),
@@ -262,7 +272,7 @@ impl Visit<'_> {
         query: &str,
         browser: &exchange::Browser,
     ) -> Result<(Answer, Pending), Failure> {
-        let answer = Answer::parse(self.provider, query)?;
+        let answer = Answer::parse(query)?;
         let timeout = self.auth.config().opaque_exchange_timeout_ms();
         let pending =
             exchange::take(self.pool, timeout, self.provider, &answer.state, browser).await?;
@@ -271,7 +281,7 @@ impl Visit<'_> {
 
     /// Returns the cookies of the new session, or none after connecting.
     async fn finish(&self, answer: Answer, pending: Pending) -> Result<HeaderMap, Failure> {
-        let subject = self.redeem(&answer.result?, &pending).await?;
+        let subject = self.redeem(answer, &pending).await?;
         match pending.purpose {
             Purpose::Login => self.sign_in(&subject, &pending).await,
             Purpose::Connect => {
@@ -281,13 +291,18 @@ impl Visit<'_> {
         }
     }
 
-    /// Exchanges the code outside of any transaction.
-    async fn redeem(&self, code: &str, pending: &Pending) -> Result<String, Failure> {
+    /// Checks who answered, and exchanges the code outside of any transaction.
+    async fn redeem(&self, answer: Answer, pending: &Pending) -> Result<String, Failure> {
         let stored = Stored::enabled(self.pool, self.provider)
             .await
             .map_err(|error| unavailable("read the settings", &error))?
             .filter(|stored| stored.revision == pending.revision)
             .ok_or(Failure::Failed)?;
+        let address = stored.address.as_deref();
+        if !self.provider.answers(address, answer.issuer.as_deref()) {
+            return Err(Failure::Failed);
+        }
+        let code = answer.result?;
         let secret = settings::unseal(&self.providers.globals, self.provider, &stored)
             .await
             .map_err(|error| unavailable("read the client secret", &error))?;
@@ -296,19 +311,23 @@ impl Visit<'_> {
         let derived =
             |value: anyhow::Result<String>| value.map_err(|error| unavailable("derive", &error));
         let redemption = Redemption {
-            code,
+            code: &code,
             client_id: &stored.client_id,
             client_secret: &secret,
             redirect_uri: &self.providers.redirect_uri(self.provider),
             verifier: &derived(browser.verifier())?,
             nonce: &derived(browser.nonce())?,
         };
-        let redeemed = match self.provider {
-            Provider::Google => self.providers.google.redeem(&redemption).await,
-        };
+        let redeemed = self
+            .providers
+            .redeem(self.provider, address, &redemption)
+            .await;
         redeemed.map_err(|error| match error {
             RedeemError::Refused(reason) => {
-                warn!("Sign-in provider: refused, {reason}");
+                warn!(
+                    provider = self.provider.id(),
+                    "Sign-in provider: refused, {reason}"
+                );
                 Failure::Failed
             }
             RedeemError::Unavailable(reason) => unavailable("exchange the code", &reason),
@@ -355,7 +374,7 @@ impl Visit<'_> {
         let owner: Option<Uuid> = sqlx::query_scalar(
             "SELECT user_id FROM user_identities WHERE provider=$1 AND subject=$2",
         )
-        .bind(self.provider.name())
+        .bind(self.provider.id())
         .bind(subject)
         .fetch_optional(&mut *tx)
         .await
@@ -375,7 +394,7 @@ impl Visit<'_> {
             "UPDATE user_identities SET last_used_at=clock_timestamp()
              WHERE provider=$1 AND subject=$2 AND user_id=$3",
         )
-        .bind(self.provider.name())
+        .bind(self.provider.id())
         .bind(subject)
         .bind(owner)
         .execute(&mut *tx)

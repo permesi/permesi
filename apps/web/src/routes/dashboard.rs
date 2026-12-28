@@ -222,7 +222,7 @@ fn AdministrationList() -> impl IntoView {
                 <Entry href=paths::USERS icon=IconName::Users colour=EntryColour::Grey
                     title="Users" description="Everybody with an account here" />
                 <Entry href=paths::SIGN_IN_PROVIDERS icon=IconName::SignIn colour=EntryColour::Grey
-                    title="Sign-in Providers" description="Let people sign in with Google" />
+                    title="Sign-in Providers" description="Google, Microsoft, GitHub and others" />
                 <Entry href=paths::ADMIN_ACTIVITY icon=IconName::Health colour=EntryColour::Grey
                     title="Sign-in Activity" description="Recent sign-ins and refused attempts" />
                 <Entry href=paths::ADMIN_NETWORK_LIMITS icon=IconName::Waiting colour=EntryColour::Grey

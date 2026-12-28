@@ -21,6 +21,8 @@ const TRANSIT_KEY: &str = "identity-providers";
 pub(super) struct Stored {
     pub(super) client_id: String,
     pub(super) client_secret: String,
+    /// The server, for a provider whose address operators enter.
+    pub(super) address: Option<String>,
     pub(super) enabled: bool,
     pub(super) revision: Uuid,
 }
@@ -30,20 +32,22 @@ impl Stored {
         executor: impl sqlx::PgExecutor<'e>,
         provider: Provider,
     ) -> Result<Option<Self>, sqlx::Error> {
-        let row: Option<(String, String, bool, Uuid)> = sqlx::query_as(
-            "SELECT client_id,client_secret,enabled,revision FROM identity_providers WHERE provider=$1",
+        let row: Option<(String, String, Option<String>, bool, Uuid)> = sqlx::query_as(
+            "SELECT client_id,client_secret,address,enabled,revision
+             FROM identity_providers WHERE provider=$1",
         )
-        .bind(provider.name())
+        .bind(provider.id())
         .fetch_optional(executor)
         .await?;
-        Ok(
-            row.map(|(client_id, client_secret, enabled, revision)| Self {
+        Ok(row.map(
+            |(client_id, client_secret, address, enabled, revision)| Self {
                 client_id,
                 client_secret,
+                address,
                 enabled,
                 revision,
-            }),
-        )
+            },
+        ))
     }
 
     /// The registration if operators enabled it.
@@ -67,7 +71,7 @@ pub(super) async fn hold(
     let current: Option<Uuid> = sqlx::query_scalar(
         "SELECT revision FROM identity_providers WHERE provider=$1 AND enabled FOR SHARE",
     )
-    .bind(provider.name())
+    .bind(provider.id())
     .fetch_optional(connection)
     .await
     .map_err(|error| unavailable("lock the settings", &error))?;
@@ -78,15 +82,15 @@ pub(super) async fn hold(
     }
 }
 
-/// Binds a ciphertext to its row: a copied one cannot be used for another registration.
-fn context(provider: Provider, client_id: &str) -> String {
-    Base64::encode_string(
-        format!(
-            "permesi/identity-provider/v1|{}|{client_id}",
-            provider.name()
-        )
-        .as_bytes(),
-    )
+/// Binds a ciphertext to its row: a copied one cannot be used for another registration, nor sent
+/// to another server.
+fn context(provider: Provider, client_id: &str, address: Option<&str>) -> String {
+    let mut context = format!("permesi/identity-provider/v1|{}|{client_id}", provider.id());
+    if let Some(address) = address {
+        context.push('|');
+        context.push_str(address);
+    }
+    Base64::encode_string(context.as_bytes())
 }
 
 /// Encrypts a new client secret.
@@ -94,13 +98,14 @@ pub(super) async fn seal(
     globals: &GlobalArgs,
     provider: Provider,
     client_id: &str,
+    address: Option<&str>,
     secret: &SecretString,
 ) -> Result<String> {
     let plaintext = Zeroizing::new(Base64::encode_string(secret.expose_secret().as_bytes()));
     let sealed = transit(
         globals,
         "encrypt",
-        &json!({"plaintext": plaintext.as_str(), "associated_data": context(provider, client_id)}),
+        &json!({"plaintext": plaintext.as_str(), "associated_data": context(provider, client_id, address)}),
         "ciphertext",
     )
     .await?;
@@ -123,7 +128,7 @@ pub(super) async fn unseal(
             "decrypt",
             &json!({
                 "ciphertext": stored.client_secret,
-                "associated_data": context(provider, &stored.client_id),
+                "associated_data": context(provider, &stored.client_id, stored.address.as_deref()),
             }),
             "plaintext",
         )

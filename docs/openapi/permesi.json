@@ -1207,7 +1207,7 @@
             "description": "The provider.",
             "required": true,
             "schema": {
-              "$ref": "#/components/schemas/Provider"
+              "type": "string"
             }
           }
         ],
@@ -1263,7 +1263,7 @@
             }
           },
           "409": {
-            "description": "This server has no issuer address, or the secret is missing.",
+            "description": "This server has no issuer address, the secret is missing, or people are connected to another server.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6997,7 +6997,7 @@
             "description": "The provider.",
             "required": true,
             "schema": {
-              "$ref": "#/components/schemas/Provider"
+              "type": "string"
             }
           },
           {
@@ -7068,7 +7068,7 @@
             "description": "The provider.",
             "required": true,
             "schema": {
-              "$ref": "#/components/schemas/Provider"
+              "type": "string"
             }
           },
           {
@@ -8126,7 +8126,7 @@
             "description": "The provider.",
             "required": true,
             "schema": {
-              "$ref": "#/components/schemas/Provider"
+              "type": "string"
             }
           }
         ],
@@ -8211,7 +8211,7 @@
             "description": "The provider.",
             "required": true,
             "schema": {
-              "$ref": "#/components/schemas/Provider"
+              "type": "string"
             }
           }
         ],
@@ -10453,10 +10453,18 @@
             "description": "Time of the latest attempt counted here."
           },
           "method": {
-            "type": "string"
+            "type": "string",
+            "description": "A provider is `provider:` and its identifier."
           },
           "outcome": {
             "type": "string"
+          },
+          "provider_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of that provider."
           }
         }
       },
@@ -10691,6 +10699,27 @@
         "properties": {
           "password_reset_enabled": {
             "type": "boolean"
+          }
+        }
+      },
+      "AvailableProvider": {
+        "type": "object",
+        "description": "One button of the sign-in page.",
+        "required": [
+          "provider",
+          "name",
+          "icon"
+        ],
+        "properties": {
+          "icon": {
+            "type": "string",
+            "description": "An SVG image as a `data:` address."
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
           }
         }
       },
@@ -11059,6 +11088,8 @@
         "description": "One provider as the owner of the account sees it.",
         "required": [
           "provider",
+          "name",
+          "icon",
           "enabled",
           "connected"
         ],
@@ -11077,14 +11108,21 @@
             "type": "boolean",
             "description": "Whether people can use it now. A connection outlives an operator disabling the provider."
           },
+          "icon": {
+            "type": "string",
+            "description": "An SVG image as a `data:` address."
+          },
           "last_used_at": {
             "type": [
               "string",
               "null"
             ]
           },
+          "name": {
+            "type": "string"
+          },
           "provider": {
-            "$ref": "#/components/schemas/Provider"
+            "type": "string"
           }
         }
       },
@@ -12996,13 +13034,6 @@
           }
         }
       },
-      "Provider": {
-        "type": "string",
-        "description": "A supported provider. Its name is part of addresses and stored rows.",
-        "enum": [
-          "google"
-        ]
-      },
       "ProviderChange": {
         "type": "object",
         "description": "The wanted settings.",
@@ -13011,6 +13042,13 @@
           "client_id"
         ],
         "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The server of the provider, for one that asks for it: `https://` and its name."
+          },
           "client_id": {
             "type": "string"
           },
@@ -13019,7 +13057,7 @@
               "string",
               "null"
             ],
-            "description": "Needed the first time and with another client ID. Without it the stored one stays.",
+            "description": "Needed the first time and with another client ID or server. Without it the stored one stays.",
             "writeOnly": true
           },
           "enabled": {
@@ -13038,7 +13076,7 @@
           "providers": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Provider"
+              "$ref": "#/components/schemas/AvailableProvider"
             }
           }
         }
@@ -13061,16 +13099,39 @@
         "description": "A provider as operators see it.",
         "required": [
           "provider",
+          "name",
+          "icon",
+          "summary",
+          "setup",
+          "asks_address",
           "enabled",
           "has_secret",
           "redirect_uri"
         ],
         "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The stored server, or the usual one as a suggestion."
+          },
+          "asks_address": {
+            "type": "boolean",
+            "description": "Whether the server of the provider has to be entered."
+          },
           "client_id": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "console": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the registration starts, if that is the same for everybody."
           },
           "enabled": {
             "type": "boolean"
@@ -13079,12 +13140,30 @@
             "type": "boolean",
             "description": "Whether a client secret is stored. It is never shown again."
           },
+          "icon": {
+            "type": "string",
+            "description": "An SVG image as a `data:` address."
+          },
+          "name": {
+            "type": "string"
+          },
           "provider": {
-            "$ref": "#/components/schemas/Provider"
+            "type": "string"
           },
           "redirect_uri": {
             "type": "string",
             "description": "The return address to enter at the provider, character by character."
+          },
+          "setup": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "How to register this server there, step by step."
+          },
+          "summary": {
+            "type": "string",
+            "description": "What the provider is and whom it is for."
           }
         }
       },

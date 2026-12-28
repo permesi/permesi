@@ -7,7 +7,7 @@
 
 use crate::{
     app_lib::AppError,
-    components::{Alert, AlertKind, ErrorNotice},
+    components::{Alert, AlertKind, ErrorNotice, ui::ProviderIcon},
     features::{
         auth::{client, state::use_auth, token},
         providers::{self, Failure, Outcome, Provider},
@@ -44,13 +44,15 @@ pub(super) fn ProviderSignIn() -> impl IntoView {
         {move || list.get().filter(|list| !list.is_empty()).map(|list| view! {
             <div class="space-y-3 border-t border-slate-100 pt-4">
                 {list.into_iter().map(|provider| {
-                    let label = format!("Continue with {}", provider.label());
+                    let label = format!("Continue with {}", provider.name);
+                    let icon = provider.icon();
                     view! {
                         <button type="button"
-                            class="w-full cursor-pointer rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-70"
+                            class="flex w-full cursor-pointer items-center justify-center gap-3 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-70"
                             disabled=blocked
                             on:click=move |_| { error.set(None); start.dispatch(provider.clone()); }>
-                            {label}
+                            <ProviderIcon icon size="size-5 border-0" />
+                            <span>{label}</span>
                         </button>
                     }
                 }).collect_view()}

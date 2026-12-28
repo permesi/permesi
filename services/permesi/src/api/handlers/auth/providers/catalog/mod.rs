@@ -1,0 +1,130 @@
+//! The outside providers people can sign in with: one file and one icon for each.
+//!
+//! To add one, copy the file of a similar provider, put its icon beside it, and add its name to the
+//! [`catalog!`] list below. Nothing else knows a provider by name: the sign-in page, the security
+//! page, the operators' list with its instructions, the activity records and the API all read this
+//! list, and the tests at the end and in `auth/tests/providers.rs` run every entry through a complete
+//! sign-in and every refusal.
+//!
+//! An entry holds facts and no code, so it cannot weaken a check. The rules are in `oidc.rs`,
+//! `user_endpoint.rs` and `wire.rs`. A provider that needs something they don't do gets it there,
+//! as an option that says what it means for security. Names and addresses come from the provider's
+//! own documentation; never change the issuer of an entry that is in use, because people are
+//! connected by an identifier that only this issuer guarantees.
+
+/// Declares the modules and collects their entries, in the order people see them.
+macro_rules! catalog {
+    ($($module:ident),+ $(,)?) => {
+        $(mod $module;)+
+        static ALL: &[Description] = &[$($module::PROVIDER),+];
+    };
+}
+
+catalog!(google, microsoft, github, gitlab, discord, permesi);
+
+/// One provider.
+pub(super) struct Description {
+    /// Part of addresses and stored rows; it never changes. Lowercase letters, digits and `_`.
+    pub(super) id: &'static str,
+    /// The name people know.
+    pub(super) name: &'static str,
+    /// What it is and whom it is for, in a sentence or two for operators.
+    pub(super) summary: &'static str,
+    /// How to register this server there, one action for each step. The page shows the return
+    /// address and the fields for the client ID and secret beside it.
+    pub(super) setup: &'static [&'static str],
+    /// Where the registration starts. None when every server has its own.
+    pub(super) console: Option<&'static str>,
+    /// The file beside the entry: a square SVG that looks right on white.
+    pub(super) icon: &'static str,
+    pub(super) server: Server,
+    pub(super) identity: Identity,
+    /// Whether every answer names its issuer (RFC 9207). Only with `true` is a missing one refused;
+    /// a wrong one always is.
+    pub(super) names_issuer: bool,
+    /// Whether the provider documents `prompt=select_account`, which always lets the person choose
+    /// the account instead of silently taking the one they used last.
+    pub(super) choose_account: bool,
+}
+
+/// Where the provider is.
+pub(super) enum Server {
+    /// The same addresses for everybody.
+    Fixed {
+        issuer: Issuer,
+        authorize: &'static str,
+        token: &'static str,
+    },
+    /// Operators enter the address of the server, which is also its issuer.
+    Operated {
+        /// Filled in at first, for software that also has a well-known public server.
+        usual: Option<&'static str>,
+        authorize_path: &'static str,
+        token_path: &'static str,
+    },
+}
+
+/// Who signs the provider's statements.
+pub(super) enum Issuer {
+    Is(&'static str),
+    /// Named with or without its scheme in ID tokens, as Google documents.
+    IsOrBare(&'static str),
+    /// Every customer has an issuer of its own: `before`, the `tid` claim, `after`. An identifier
+    /// is only unique within one of them, so the tenant is stored in front of it.
+    PerTenant {
+        before: &'static str,
+        after: &'static str,
+    },
+}
+
+/// How the provider says who signed in.
+pub(super) enum Identity {
+    /// `OpenID` Connect: an ID token beside the access token.
+    IdToken { client: ClientAuthentication },
+    /// Plain OAuth: an address that describes the owner of an access token, with the permanent
+    /// identifier in the field `id`.
+    UserEndpoint {
+        address: &'static str,
+        /// The least that lets the address answer.
+        scope: Option<&'static str>,
+        id: IdForm,
+    },
+}
+
+/// How the client ID and secret travel to the token endpoint (RFC 6749, section 2.3.1).
+#[derive(Clone, Copy)]
+pub(super) enum ClientAuthentication {
+    Form,
+    Basic,
+}
+
+/// How the field `id` looks. Anything else is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum IdForm {
+    /// A positive JSON integer.
+    Number,
+    /// A string of digits.
+    Digits,
+}
+
+impl Description {
+    pub(super) const fn all() -> &'static [Self] {
+        ALL
+    }
+
+    /// Whether operators enter the address of the server.
+    pub(super) const fn asks_address(&self) -> bool {
+        matches!(self.server, Server::Operated { .. })
+    }
+
+    /// The address to offer before one is stored.
+    pub(super) const fn usual_address(&self) -> Option<&'static str> {
+        match self.server {
+            Server::Operated { usual, .. } => usual,
+            Server::Fixed { .. } => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -8,7 +8,8 @@
 use crate::{
     app_lib::theme::Theme,
     components::{
-        Alert, AlertKind, DateTime, Icon, IconName, StatusBadge, StatusTone, icon_size, ui::Dialog,
+        Alert, AlertKind, DateTime, IconName, StatusBadge, StatusTone,
+        ui::{Dialog, ProviderIcon},
     },
     features::{
         auth::state::use_auth,
@@ -92,7 +93,8 @@ fn ProviderRow(
     reauth: RwSignal<bool>,
     changed: Callback<&'static str>,
 ) -> impl IntoView {
-    let label = StoredValue::new(connection.provider.label().to_owned());
+    let label = StoredValue::new(connection.provider.name.clone());
+    let icon = connection.provider.icon();
     let provider = StoredValue::new(connection.provider);
     let (connected, enabled) = (connection.connected, connection.enabled);
     let open = RwSignal::new(false);
@@ -141,7 +143,7 @@ fn ProviderRow(
         <div class=Theme::ROW>
             <div class="flex flex-wrap items-center justify-between gap-3">
                 <div class="flex min-w-0 items-center space-x-3">
-                    <Icon name=IconName::SignIn size=icon_size::CARD class=Theme::ICON />
+                    <ProviderIcon icon />
                     <div class="min-w-0">
                         <p class="flex flex-wrap items-center gap-2 text-sm font-medium text-gray-900 dark:text-white">
                             {label.get_value()}

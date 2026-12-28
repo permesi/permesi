@@ -35,7 +35,11 @@ use utoipa::ToSchema;
 /// One provider as the owner of the account sees it.
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct ConnectedProvider {
+    #[schema(value_type = String)]
     provider: Provider,
+    name: &'static str,
+    /// An SVG image as a `data:` address.
+    icon: String,
     /// Whether people can use it now. A connection outlives an operator disabling the provider.
     enabled: bool,
     connected: bool,
@@ -60,7 +64,7 @@ pub(crate) async fn list_my_providers(
         Err(status) => return status.into_response(),
     };
     let mut list = Vec::new();
-    for provider in Provider::ALL {
+    for provider in Provider::all() {
         let found = async {
             let enabled =
                 auth.providers().is_some() && Stored::enabled(&pool, provider).await?.is_some();
@@ -69,7 +73,7 @@ pub(crate) async fn list_my_providers(
                     "SELECT created_at,last_used_at FROM user_identities WHERE user_id=$1 AND provider=$2",
                 )
                 .bind(principal.user_id)
-                .bind(provider.name())
+                .bind(provider.id())
                 .fetch_optional(&pool)
                 .await?;
             Ok::<_, sqlx::Error>((enabled, connection))
@@ -80,6 +84,8 @@ pub(crate) async fn list_my_providers(
                 let time = |at: jiff_sqlx::Timestamp| at.to_jiff().to_string();
                 list.push(ConnectedProvider {
                     provider,
+                    name: provider.name(),
+                    icon: provider.icon(),
                     enabled,
                     connected: connection.is_some(),
                     connected_at: connection.map(|(at, _)| time(at)),
@@ -141,7 +147,7 @@ fn reauthenticate() -> Response {
 
 /// Starts to connect. The page then opens the returned address.
 #[utoipa::path(post, path = "/v1/me/providers/{provider}",
-    params(("provider" = Provider, Path, description = "The provider.")),
+    params(("provider" = String, Path, description = "The provider.")),
     responses((status = 200, description = "Address of the provider's sign-in page.", body = ProviderRedirect),
         (status = 401, description = "No session, or no recent password or passkey."),
         (status = 404, description = "This provider is not enabled."),
@@ -173,7 +179,7 @@ pub(crate) async fn connect_provider(
             "SELECT EXISTS(SELECT FROM user_identities WHERE user_id=$1 AND provider=$2)",
         )
         .bind(principal.user_id)
-        .bind(provider.name())
+        .bind(provider.id())
         .fetch_one(guard.connection())
         .await?;
         if connected {
@@ -186,6 +192,7 @@ pub(crate) async fn connect_provider(
             provider,
             &Registration {
                 client_id: &stored.client_id,
+                address: stored.address.as_deref(),
                 revision: stored.revision,
             },
             &Starter::Person {
@@ -239,7 +246,7 @@ pub(super) async fn store(
          ON CONFLICT DO NOTHING",
     )
     .bind(user)
-    .bind(visit.provider.name())
+    .bind(visit.provider.id())
     .bind(subject)
     .execute(guard.connection())
     .await
@@ -262,7 +269,7 @@ pub(super) async fn store(
 
 /// Removes the connection. It works while the provider is disabled too.
 #[utoipa::path(delete, path = "/v1/me/providers/{provider}",
-    params(("provider" = Provider, Path, description = "The provider.")),
+    params(("provider" = String, Path, description = "The provider.")),
     responses((status = 204, description = "Disconnected."),
         (status = 401, description = "No session, or no recent password or passkey."),
         (status = 404, description = "Not connected."),
@@ -282,7 +289,7 @@ pub(crate) async fn disconnect_provider(
     let result = async {
         let removed = sqlx::query("DELETE FROM user_identities WHERE user_id=$1 AND provider=$2")
             .bind(principal.user_id)
-            .bind(provider.name())
+            .bind(provider.id())
             .execute(guard.connection())
             .await?
             .rows_affected();

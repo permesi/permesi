@@ -361,6 +361,7 @@ BEGIN
         IF NOT has_table_privilege(pg_temp.runtime_role(),'identity_providers','INSERT')
             OR NOT has_column_privilege(pg_temp.runtime_role(),'identity_providers','enabled','UPDATE')
             OR NOT has_column_privilege(pg_temp.runtime_role(),'identity_providers','client_secret','UPDATE')
+            OR NOT has_column_privilege(pg_temp.runtime_role(),'identity_providers','address','UPDATE')
             OR has_column_privilege(pg_temp.runtime_role(),'identity_providers','provider','UPDATE')
             OR has_table_privilege(pg_temp.runtime_role(),'identity_providers','DELETE')
             OR NOT has_table_privilege(pg_temp.runtime_role(),'identity_provider_audit_log','INSERT')
@@ -381,6 +382,10 @@ BEGIN
         INSERT INTO identity_providers (provider,client_id,client_secret,enabled) VALUES ('google','verify','plain',TRUE)
         ON CONFLICT (provider) DO UPDATE SET client_secret=EXCLUDED.client_secret;
         RAISE EXCEPTION 'expected encrypted provider secret constraint';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    BEGIN
+        INSERT INTO identity_providers (provider,client_id,client_secret,enabled) VALUES ('Not a name','verify','vault:v1:x',TRUE);
+        RAISE EXCEPTION 'expected a plain provider identifier';
     EXCEPTION WHEN check_violation THEN NULL; END;
     INSERT INTO identity_providers (provider,client_id,client_secret,enabled) VALUES ('google','verify','vault:v1:x',TRUE)
     ON CONFLICT (provider) DO NOTHING;

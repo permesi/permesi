@@ -206,7 +206,7 @@ pub(crate) const DEFAULT_PROVIDER_TIMEOUT_SECONDS: u64 = 5;
 pub(crate) const DEFAULT_PROVIDER_LOGIN_TTL_SECONDS: i64 = 600;
 
 /// Limits for signing in with an outside provider. Operators enter the provider itself.
-fn provider_args() -> [Arg; 2] {
+fn provider_args() -> [Arg; 3] {
     [
         Arg::new("provider-timeout-seconds")
             .long("provider-timeout-seconds")
@@ -220,6 +220,11 @@ fn provider_args() -> [Arg; 2] {
             .default_value("600")
             .value_parser(clap::value_parser!(i64).range(60..=3600))
             .help("How long somebody may take at a sign-in provider before they have to start again (60..=3600)"),
+        Arg::new("provider-private-addresses")
+            .long("provider-private-addresses")
+            .env("PERMESI_PROVIDER_PRIVATE_ADDRESSES")
+            .action(clap::ArgAction::SetTrue)
+            .help("Let the address of a sign-in provider that operators enter lead into a private network. Operators can then make this server connect to HTTPS services there"),
     ]
 }
 

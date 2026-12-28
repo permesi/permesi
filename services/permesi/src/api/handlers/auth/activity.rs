@@ -18,7 +18,7 @@
 use super::utils::Client;
 use anyhow::{Context, Result};
 use sqlx::{Connection as _, PgConnection, PgPool};
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 use uuid::Uuid;
@@ -47,6 +47,19 @@ impl Retention {
     }
 }
 
+/// Marks a stored method as a provider.
+const PROVIDER_PREFIX: &str = "provider:";
+
+/// The name people know of the provider in a stored method. One that this version does not have
+/// anymore keeps its identifier.
+pub(crate) fn provider_name(method: &str) -> Option<&str> {
+    let id = method.strip_prefix(PROVIDER_PREFIX)?;
+    match super::providers::Provider::find(id) {
+        Some(provider) => Some(provider.name()),
+        None => Some(id),
+    }
+}
+
 /// How an account was proven. Names are stored and must match the database constraint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Method {
@@ -56,20 +69,22 @@ pub(crate) enum Method {
     SecurityKey,
     RecoveryCode,
     /// An outside provider confirmed the first factor.
-    Google,
+    Provider(super::providers::Provider),
 }
 
 impl Method {
-    /// Stable database value.
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
+    /// Stable database value. A provider adds its own name behind `provider:`.
+    pub(crate) fn name(self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Self::Password => "password",
             Self::Passkey => "passkey",
             Self::Totp => "totp",
             Self::SecurityKey => "security_key",
             Self::RecoveryCode => "recovery_code",
-            Self::Google => "google",
-        }
+            Self::Provider(provider) => {
+                return Cow::Owned(format!("{PROVIDER_PREFIX}{}", provider.id()));
+            }
+        })
     }
 }
 

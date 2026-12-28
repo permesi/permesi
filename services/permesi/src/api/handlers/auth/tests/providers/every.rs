@@ -1,0 +1,537 @@
+//! Every provider of the catalog, with the requests it documents written out here once more. A
+//! wrong address or a forgotten check in an entry fails here, before anybody registers anything.
+
+use super::*;
+use crate::api::handlers::auth::providers::Provider;
+use base64::engine::general_purpose::STANDARD;
+use wiremock::matchers::{header, path};
+
+const TENANT: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
+/// How the provider says who signed in.
+#[derive(Clone, Copy, PartialEq)]
+enum Says {
+    /// An ID token with this issuer.
+    Token(&'static str),
+    /// The field `id` at this address.
+    Account(&'static str, Kind),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Number,
+    Text,
+}
+
+struct Case {
+    id: &'static str,
+    /// What an operator enters, for a provider that asks.
+    server: Option<&'static str>,
+    authorize: &'static str,
+    token: &'static str,
+    basic: bool,
+    scope: Option<&'static str>,
+    choose_account: bool,
+    /// The `iss` of the return, if the provider sends one.
+    returns: Option<&'static str>,
+    says: Says,
+}
+
+const CASES: [Case; 6] = [
+    Case {
+        id: "google",
+        server: None,
+        authorize: "https://accounts.google.com/o/oauth2/v2/auth",
+        token: "/oauth2.googleapis.com/token",
+        basic: false,
+        scope: Some("openid"),
+        choose_account: true,
+        returns: Some("https://accounts.google.com"),
+        says: Says::Token("https://accounts.google.com"),
+    },
+    Case {
+        id: "microsoft",
+        server: None,
+        authorize: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+        token: "/login.microsoftonline.com/common/oauth2/v2.0/token",
+        basic: false,
+        scope: Some("openid"),
+        choose_account: true,
+        returns: None,
+        says: Says::Token(
+            "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0",
+        ),
+    },
+    Case {
+        id: "github",
+        server: None,
+        authorize: "https://github.com/login/oauth/authorize",
+        token: "/github.com/login/oauth/access_token",
+        basic: false,
+        scope: None,
+        choose_account: true,
+        returns: None,
+        says: Says::Account("/api.github.com/user", Kind::Number),
+    },
+    Case {
+        id: "gitlab",
+        server: Some("https://gitlab.com"),
+        authorize: "https://gitlab.com/oauth/authorize",
+        token: "/gitlab.com/oauth/token",
+        basic: false,
+        scope: Some("openid"),
+        choose_account: false,
+        returns: None,
+        says: Says::Token("https://gitlab.com"),
+    },
+    Case {
+        id: "discord",
+        server: None,
+        authorize: "https://discord.com/oauth2/authorize",
+        token: "/discord.com/api/oauth2/token",
+        basic: false,
+        scope: Some("identify"),
+        choose_account: false,
+        returns: Some("https://discord.com"),
+        says: Says::Account("/discord.com/api/v10/users/@me", Kind::Text),
+    },
+    Case {
+        id: "permesi",
+        server: Some("https://sign-in.example.test"),
+        authorize: "https://sign-in.example.test/authorize",
+        token: "/sign-in.example.test/token",
+        basic: true,
+        scope: Some("openid"),
+        choose_account: false,
+        returns: Some("https://sign-in.example.test"),
+        says: Says::Token("https://sign-in.example.test"),
+    },
+];
+
+impl Case {
+    fn login(&self) -> String {
+        format!("/v1/auth/provider/{}/login", self.id)
+    }
+
+    fn callback(&self) -> String {
+        format!("/v1/auth/provider/{}/callback", self.id)
+    }
+
+    fn connection(&self) -> String {
+        format!("/v1/me/providers/{}", self.id)
+    }
+
+    fn settings(&self) -> String {
+        format!("/v1/admin/providers/{}", self.id)
+    }
+
+    async fn configure(&self, lab: &Lab, server: Option<&str>) -> Result<(StatusCode, Value)> {
+        let body = json!({"enabled":true,"client_id":CLIENT_ID,"client_secret":CLIENT_SECRET,
+            "address":server});
+        lab.send("PUT", &self.settings(), Some(body)).await
+    }
+
+    /// The return of the browser for this trip, with `issuer` as who sent it.
+    fn query(trip: &Trip, issuer: Option<&str>) -> Result<String> {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query
+            .append_pair("state", trip.sent("state")?)
+            .append_pair("code", "one-time");
+        if let Some(issuer) = issuer {
+            query.append_pair("iss", issuer);
+        }
+        Ok(query.finish())
+    }
+
+    /// The claims this provider sends for `subject`.
+    fn claims(issuer: &str, trip: &Trip, subject: &str) -> Result<Value> {
+        let mut claims = claims(trip, subject)?;
+        let all = claims.as_object_mut().context("claims")?;
+        all.insert("iss".into(), json!(issuer));
+        all.insert("tid".into(), json!(TENANT));
+        Ok(claims)
+    }
+
+    /// Lets the provider confirm `subject`, as an account or in a token.
+    async fn confirms(&self, lab: &Lab, trip: &Trip, subject: &str) -> Result<()> {
+        let answer = match self.says {
+            Says::Token(issuer) => token(&Self::claims(issuer, trip, subject)?),
+            Says::Account(..) => ResponseTemplate::new(200)
+                .set_body_json(json!({"access_token":"one-use","token_type":"bearer"})),
+        };
+        lab.google.reset().await;
+        Mock::given(method("POST"))
+            .and(path(self.token))
+            .and(header("accept", "application/json"))
+            .respond_with(answer)
+            .mount(&lab.google)
+            .await;
+        if let Says::Account(address, kind) = self.says {
+            let id = match kind {
+                Kind::Number => json!(subject.parse::<u64>()?),
+                Kind::Text => json!(subject),
+            };
+            Mock::given(method("GET"))
+                .and(path(address))
+                .and(header("authorization", "Bearer one-use"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":id})))
+                .mount(&lab.google)
+                .await;
+        }
+        Ok(())
+    }
+
+    async fn land(&self, lab: &Lab, trip: &Trip, query: &str) -> Result<Landing> {
+        let token = &lab.f.token;
+        lab.land_at(&self.callback(), token, Some(&trip.cookie), query)
+            .await
+    }
+
+    async fn round_trip(&self, lab: &Lab, from: &str, subject: &str) -> Result<Landing> {
+        let trip = lab.leave(from).await?;
+        self.confirms(lab, &trip, subject).await?;
+        self.land(lab, &trip, &Self::query(&trip, self.returns)?)
+            .await
+    }
+
+    /// The browser is sent with what the provider documents, and nothing that names a person.
+    fn left_correctly(&self, trip: &Trip) -> Result<()> {
+        assert_eq!(trip.address, self.authorize, "{}", self.id);
+        let sent = |name: &str| trip.sent.get(name).map(String::as_str);
+        assert_eq!(sent("response_type"), Some("code"));
+        assert_eq!(sent("client_id"), Some(CLIENT_ID));
+        assert_eq!(sent("code_challenge_method"), Some("S256"));
+        assert_eq!(sent("scope"), self.scope, "{}", self.id);
+        assert_eq!(
+            sent("prompt"),
+            self.choose_account.then_some("select_account"),
+            "{}",
+            self.id
+        );
+        assert_eq!(
+            sent("nonce").is_some(),
+            matches!(self.says, Says::Token(_)),
+            "{}",
+            self.id
+        );
+        assert_eq!(
+            sent("redirect_uri"),
+            Some(format!("https://issuer.test{}", self.callback()).as_str())
+        );
+        assert!(!trip.sent("state")?.is_empty() && !trip.sent("code_challenge")?.is_empty());
+        Ok(())
+    }
+
+    /// The client ID and secret travel in one place, the way the provider accepts.
+    async fn exchanged_correctly(&self, lab: &Lab) -> Result<()> {
+        let requests = lab.google.received_requests().await.context("requests")?;
+        let expected = if matches!(self.says, Says::Token(_)) {
+            1
+        } else {
+            2
+        };
+        assert_eq!(requests.len(), expected, "{}", self.id);
+        let request = requests.first().context("request")?;
+        assert_eq!(request.url.path(), self.token);
+        let form: Query = url::form_urlencoded::parse(&request.body)
+            .into_owned()
+            .collect();
+        let field = |name: &str| form.get(name).map(String::as_str);
+        assert_eq!(field("grant_type"), Some("authorization_code"));
+        assert_eq!(field("code"), Some("one-time"));
+        assert!(field("code_verifier").is_some());
+        let authorization = request
+            .headers
+            .get("authorization")
+            .map(|value| value.to_str().map(str::to_owned))
+            .transpose()?;
+        if self.basic {
+            let pair = STANDARD.encode(format!("{CLIENT_ID}:{CLIENT_SECRET}"));
+            assert_eq!(authorization, Some(format!("Basic {pair}")));
+            assert_eq!((field("client_id"), field("client_secret")), (None, None));
+        } else {
+            assert_eq!(authorization, None);
+            assert_eq!(field("client_id"), Some(CLIENT_ID));
+            assert_eq!(field("client_secret"), Some(CLIENT_SECRET));
+        }
+        Ok(())
+    }
+}
+
+/// Adding a provider means adding its case here.
+#[test]
+fn every_provider_has_a_case() {
+    let catalog: Vec<_> = Provider::all().map(Provider::id).collect();
+    let cases: Vec<_> = CASES.iter().map(|case| case.id).collect();
+    assert_eq!(catalog, cases);
+}
+
+#[tokio::test]
+async fn every_provider_connects_and_signs_in() -> Result<()> {
+    let lab = Lab::without_provider().await?;
+    lab.f.confirm().await?;
+    for case in &CASES {
+        let id = case.id;
+        let (status, body) = case.configure(&lab, case.server).await?;
+        assert_eq!(status, StatusCode::OK, "{id}: {body}");
+        let trip = lab.leave(&case.login()).await?;
+        case.left_correctly(&trip)?;
+        let landing = case.round_trip(&lab, &case.login(), "4711").await?;
+        landing.refused("/login", "not_connected");
+
+        let landing = case.round_trip(&lab, &case.connection(), "4711").await?;
+        assert_eq!(
+            landing.location,
+            "https://permesi.dev/account/security?provider=done"
+        );
+        let landing = case.round_trip(&lab, &case.login(), "4711").await?;
+        assert_eq!(landing.location, "https://permesi.dev/login?provider=done");
+        assert!(landing.session.is_some(), "{id}");
+        case.exchanged_correctly(&lab).await?;
+        let landing = case.round_trip(&lab, &case.login(), "4712").await?;
+        landing.refused("/login", "not_connected");
+    }
+    // The same number is another account at every provider, and has the tenant where it needs one.
+    let subjects: Vec<(String, String)> =
+        sqlx::query_as("SELECT provider,subject FROM user_identities ORDER BY provider")
+            .fetch_all(lab.pool())
+            .await?;
+    assert_eq!(subjects.len(), CASES.len());
+    for (provider, subject) in &subjects {
+        let expected = if provider == "microsoft" {
+            format!("{TENANT}:4711")
+        } else {
+            "4711".to_owned()
+        };
+        assert_eq!(*subject, expected, "{provider}");
+    }
+    let (_, activity) = lab.send("GET", "/v1/me/activity", None).await?;
+    let entries = activity
+        .get("items")
+        .and_then(Value::as_array)
+        .context("items")?;
+    for case in &CASES {
+        let method = format!("provider:{}", case.id);
+        let entry = entries
+            .iter()
+            .find(|entry| entry.get("method") == Some(&json!(method)))
+            .with_context(|| format!("no activity of {}", case.id))?;
+        let name = Provider::find(case.id).map(Provider::name);
+        assert_eq!(entry.get("provider_name"), Some(&json!(name)));
+    }
+    Ok(())
+}
+
+/// Every provider refuses what does not come from it, whatever its protocol.
+#[tokio::test]
+async fn every_provider_refuses_what_it_did_not_say() -> Result<()> {
+    let lab = Lab::without_provider().await?;
+    lab.f.confirm().await?;
+    for case in &CASES {
+        let id = case.id;
+        assert_eq!(case.configure(&lab, case.server).await?.0, StatusCode::OK);
+        let landing = case.round_trip(&lab, &case.connection(), "4711").await?;
+        assert!(landing.location.ends_with("provider=done"), "{id}");
+        let sessions = "SELECT count(*) FROM user_sessions";
+        let before = lab.count(sessions).await?;
+
+        // Another sender, and none from a provider that always names itself. No code is used.
+        let mut senders = vec![Some("https://evil.example"), Some("")];
+        if case.returns.is_some() {
+            senders.push(None);
+        }
+        for sender in senders {
+            let trip = lab.leave(&case.login()).await?;
+            case.confirms(&lab, &trip, "4711").await?;
+            let landing = case.land(&lab, &trip, &Case::query(&trip, sender)?).await?;
+            landing.refused("/login", "failed");
+            assert_eq!(lab.calls_to_google().await, 0, "{id} {sender:?}");
+        }
+
+        // One network may only hold a few pending trips, and these are left open on purpose.
+        lab.run("DELETE FROM provider_exchanges").await?;
+        // The return address of every other provider refuses this trip.
+        for other in CASES.iter().filter(|other| other.id != id) {
+            let trip = lab.leave(&case.login()).await?;
+            case.confirms(&lab, &trip, "4711").await?;
+            let query = Case::query(&trip, other.returns)?;
+            let landing = other.land(&lab, &trip, &query).await?;
+            landing.refused("/login", "failed");
+            assert_eq!(lab.calls_to_google().await, 0, "{id} at {}", other.id);
+            lab.run("DELETE FROM provider_exchanges").await?;
+        }
+
+        // An error is an error with any status, whatever else the answer holds.
+        for (status, error, expected) in [
+            (400, "invalid_grant", "failed"),
+            (200, "bad_verification_code", "failed"),
+            (401, "invalid_client", "unavailable"),
+            (200, "incorrect_client_credentials", "unavailable"),
+            (404, "Not Found", "unavailable"),
+        ] {
+            let trip = lab.leave(&case.login()).await?;
+            let id_token = match case.says {
+                Says::Token(issuer) => {
+                    let claims = Case::claims(issuer, &trip, "4711")?.to_string();
+                    format!("e30.{}.c2ln", URL_SAFE_NO_PAD.encode(claims))
+                }
+                Says::Account(..) => String::new(),
+            };
+            lab.google_says(ResponseTemplate::new(status).set_body_json(
+                json!({"error":error,"access_token":"one-use","id_token":id_token}),
+            ))
+            .await;
+            let query = Case::query(&trip, case.returns)?;
+            let landing = case.land(&lab, &trip, &query).await?;
+            landing.refused("/login", expected);
+            assert_eq!(lab.calls_to_google().await, 1, "{id}: {error}");
+        }
+        assert_eq!(lab.count(sessions).await?, before, "{id}");
+    }
+    Ok(())
+}
+
+/// Tokens of another tenant, and accounts without the documented identifier.
+#[tokio::test]
+async fn every_identity_has_the_documented_form() -> Result<()> {
+    let lab = Lab::without_provider().await?;
+    lab.f.confirm().await?;
+    for case in &CASES {
+        assert_eq!(case.configure(&lab, case.server).await?.0, StatusCode::OK);
+        let query = |trip: &Trip| Case::query(trip, case.returns);
+        match case.says {
+            Says::Token(issuer) => {
+                let mut wrong = vec![
+                    ("iss", json!("https://evil.example")),
+                    ("nonce", json!("x")),
+                ];
+                if case.id == "microsoft" {
+                    let other = "11111111-2222-4333-8444-555555555555";
+                    wrong.push(("tid", json!(other)));
+                    wrong.push(("tid", json!(null)));
+                    wrong.push((
+                        "iss",
+                        json!(format!("https://login.microsoftonline.com/{other}/v2.0")),
+                    ));
+                }
+                for (name, value) in wrong {
+                    let trip = lab.leave(&case.login()).await?;
+                    let mut claims = Case::claims(issuer, &trip, "4711")?;
+                    let all = claims.as_object_mut().context("claims")?;
+                    all.insert(name.into(), value);
+                    lab.google_says(token(&claims)).await;
+                    let landing = case.land(&lab, &trip, &query(&trip)?).await?;
+                    landing.refused("/login", "failed");
+                }
+            }
+            Says::Account(address, kind) => {
+                let other = match kind {
+                    Kind::Number => json!("4711"),
+                    Kind::Text => json!(4711),
+                };
+                for (status, body, expected) in [
+                    (200, json!({"id":other}), "failed"),
+                    (200, json!({"id":null}), "failed"),
+                    (200, json!({"login":"alice"}), "unavailable"),
+                    (401, json!({"id":4711}), "unavailable"),
+                    (302, json!({"id":4711}), "unavailable"),
+                ] {
+                    let trip = lab.leave(&case.login()).await?;
+                    case.confirms(&lab, &trip, "4711").await?;
+                    let first = Mock::given(method("GET")).and(path(address));
+                    first
+                        .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                        .with_priority(1)
+                        .mount(&lab.google)
+                        .await;
+                    let landing = case.land(&lab, &trip, &query(&trip)?).await?;
+                    landing.refused("/login", expected);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Operators choose a server only where one is asked for, and never replace one that people use.
+#[tokio::test]
+async fn provider_server_is_exact_and_stays_while_people_use_it() -> Result<()> {
+    let lab = Lab::without_provider().await?;
+    lab.f.confirm().await?;
+    let [google, .., permesi] = &CASES;
+    let (status, body) = google.configure(&lab, Some("https://evil.example")).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    for wrong in [
+        None,
+        Some(""),
+        Some("http://sign-in.example.test"),
+        Some("https://sign-in.example.test/"),
+        Some("https://sign-in.example.test/path"),
+        Some("https://sign-in.example.test?x"),
+        Some("https://sign-in.example.test:8443"),
+        Some("https://user@sign-in.example.test"),
+        Some("https://Sign-In.example.test"),
+        Some("https://127.0.0.1"),
+        Some("https://[::1]"),
+        Some("https://169.254.169.254"),
+        Some("https://2130706433"),
+        Some("sign-in.example.test"),
+    ] {
+        let (status, body) = permesi.configure(&lab, wrong).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong:?}: {body}");
+    }
+    assert_eq!(
+        permesi.configure(&lab, permesi.server).await?.0,
+        StatusCode::OK
+    );
+
+    // The stored secret is never sent to another server.
+    let other = "https://other.example.test";
+    let without_secret = json!({"enabled":true,"client_id":CLIENT_ID,"address":other});
+    let answer = lab
+        .send("PUT", &permesi.settings(), Some(without_secret))
+        .await?;
+    assert_eq!(answer.0, StatusCode::CONFLICT);
+    assert!(answer.1.to_string().contains("client_secret_required"));
+    assert_eq!(
+        permesi.configure(&lab, Some(other)).await?.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        permesi.configure(&lab, permesi.server).await?.0,
+        StatusCode::OK
+    );
+
+    let landing = permesi
+        .round_trip(&lab, &permesi.connection(), "4711")
+        .await?;
+    assert!(landing.location.ends_with("provider=done"));
+    let (status, body) = permesi.configure(&lab, Some(other)).await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        body.to_string().contains("provider_address_in_use"),
+        "{body}"
+    );
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT address FROM identity_providers WHERE provider='permesi'")
+            .fetch_one(lab.pool())
+            .await?;
+    assert_eq!(stored.as_deref(), permesi.server);
+    let landing = permesi.round_trip(&lab, &permesi.login(), "4711").await?;
+    assert!(
+        landing.session.is_some(),
+        "the refused change disturbed nobody"
+    );
+    let (status, _) = lab.send("DELETE", &permesi.connection(), None).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        permesi.configure(&lab, Some(other)).await?.0,
+        StatusCode::OK
+    );
+    let history: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT address FROM identity_provider_audit_log ORDER BY created_at")
+            .fetch_all(lab.pool())
+            .await?;
+    assert_eq!(history.last(), Some(&Some(other.to_owned())));
+    Ok(())
+}

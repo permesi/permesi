@@ -16,22 +16,25 @@ use crate::app_lib::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-/// A provider by the name the server uses. A newer server may know more of them.
+/// A provider as the server describes it. This app knows none by name, so a server can offer new
+/// ones without a change here.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(transparent)]
-pub struct Provider(String);
+pub struct Provider {
+    /// Its part of addresses.
+    #[serde(rename = "provider")]
+    pub id: String,
+    /// The name people know.
+    pub name: String,
+    icon: String,
+}
 
 impl Provider {
-    /// The name people know.
-    pub fn label(&self) -> &str {
-        match self.0.as_str() {
-            "google" => "Google",
-            other => other,
-        }
-    }
-
-    pub fn name(&self) -> &str {
-        &self.0
+    /// The icon for an image. Nothing but a picture that is part of the answer is ever shown, so
+    /// the page asks no other server for it.
+    pub fn icon(&self) -> Option<String> {
+        self.icon
+            .starts_with("data:image/svg+xml;base64,")
+            .then(|| self.icon.clone())
     }
 }
 
@@ -108,6 +111,7 @@ struct Redirect {
 /// A provider as the owner of the account sees it.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Connection {
+    #[serde(flatten)]
     pub provider: Provider,
     pub enabled: bool,
     pub connected: bool,
@@ -118,11 +122,22 @@ pub struct Connection {
 /// A provider as operators see it. The server never sends the secret.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Settings {
+    #[serde(flatten)]
     pub provider: Provider,
     pub enabled: bool,
     pub client_id: Option<String>,
     pub has_secret: bool,
     pub redirect_uri: String,
+    /// What the provider is and whom it is for.
+    pub summary: String,
+    /// How to register this server there, step by step.
+    pub setup: Vec<String>,
+    /// Where the registration starts, if that is the same for everybody.
+    pub console: Option<String>,
+    /// Whether the provider's own server has to be entered.
+    pub asks_address: bool,
+    /// The stored server, or the usual one as a suggestion.
+    pub address: Option<String>,
 }
 
 /// The wanted settings. `Debug` is left out because of the secret.
@@ -130,6 +145,8 @@ pub struct Settings {
 pub struct Change {
     pub enabled: bool,
     pub client_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<String>,
 }
@@ -144,7 +161,7 @@ pub async fn available() -> Result<Vec<Provider>, AppError> {
 /// Starts to sign in and returns where to go. The answer sets the cookie that the return needs.
 pub async fn start_login(provider: &Provider, zero_token: &str) -> Result<String, AppError> {
     let headers = [("X-Permesi-Zero-Token".to_owned(), zero_token.to_owned())];
-    let path = format!("/v1/auth/provider/{}/login", provider.name());
+    let path = format!("/v1/auth/provider/{}/login", provider.id);
     let answer: Redirect =
         post_json_with_headers_with_credentials_response(&path, &json!({}), &headers).await?;
     Ok(answer.url)
@@ -167,7 +184,7 @@ pub async fn disconnect(provider: &Provider) -> Result<(), AppError> {
 }
 
 fn own(provider: &Provider) -> String {
-    format!("/v1/me/providers/{}", provider.name())
+    format!("/v1/me/providers/{}", provider.id)
 }
 
 /// Settings of every provider this server supports, for operators.
@@ -176,7 +193,7 @@ pub async fn settings() -> Result<Vec<Settings>, AppError> {
 }
 
 pub async fn change(provider: &Provider, change: &Change) -> Result<Settings, AppError> {
-    put_json_with_credentials(&format!("/v1/admin/providers/{}", provider.name()), change).await
+    put_json_with_credentials(&format!("/v1/admin/providers/{}", provider.id), change).await
 }
 
 /// Leaves this site for the provider. Only an HTTPS address is opened.
@@ -212,10 +229,28 @@ mod tests {
     }
 
     #[test]
+    fn provider_shows_only_a_picture_from_the_answer() -> Result<(), serde_json::Error> {
+        let read = |icon: &str| {
+            serde_json::from_value::<Provider>(json!({"provider":"x","name":"X","icon":icon}))
+        };
+        assert!(read("data:image/svg+xml;base64,PHN2Zy8+")?.icon().is_some());
+        for icon in [
+            "https://example.test/x.svg",
+            "javascript:x",
+            "data:text/html,x",
+            "",
+        ] {
+            assert_eq!(read(icon)?.icon(), None, "{icon}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn change_sends_no_empty_secret() -> Result<(), serde_json::Error> {
         let change = Change {
             enabled: true,
             client_id: "id".to_owned(),
+            address: None,
             client_secret: None,
         };
         assert_eq!(
