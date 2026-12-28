@@ -164,7 +164,7 @@ fn FirstOperatorNotice() -> impl IntoView {
                             "This server has no administrator yet"
                         </h2>
                         <p class="text-sm text-gray-600 dark:text-gray-300">
-                            "You need the key from the server's installation."
+                            "Did you receive a link to run this server? Open it. Otherwise you need the key from the server's installation."
                         </p>
                     </div>
                     <A href=paths::ADMIN_CLAIM

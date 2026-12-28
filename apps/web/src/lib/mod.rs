@@ -42,6 +42,13 @@ pub(crate) const GIT_COMMIT_HASH: &str = match built_info::GIT_COMMIT_HASH {
     None => "unknown",
 };
 
+/// Address of a guide in this repository, as it was when this web app was built. A link to `main`
+/// would miss guides that are not released yet and describe a newer version later.
+pub(crate) fn guide_url(path: &str) -> String {
+    let version = built_info::GIT_COMMIT_HASH.unwrap_or("main");
+    format!("https://github.com/permesi/permesi/blob/{version}/{path}")
+}
+
 pub(crate) use api::{
     delete_json_with_headers_with_credentials, get_json_with_base, get_json_with_credentials,
     get_optional_json_with_credentials, get_public_json, post_empty_with_credentials,

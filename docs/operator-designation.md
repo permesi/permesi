@@ -59,8 +59,12 @@ To hand an instance over with a link:
    ```
 
    It prints the link once. The link works for 24 hours, or for `--valid-hours` from 1 to 168.
-3. Send the link another way than to that mailbox. Whoever has both the link and the mailbox can
-   use it.
+3. Give the person the link. The link alone is useless: it also takes an account with that
+   confirmed address and a passkey. Whoever has both the link and the mailbox can use it, though,
+   so a page that needs another sign-in is the safest place for it. When you email it, keep
+   `--valid-hours` short and ask the person another way to confirm that they are in. Somebody else
+   was faster if the page refuses the link and the instance already has an operator; replace the
+   instance then, while it is still empty.
 4. The person signs in with that address, adds a passkey under **Security**, opens the link and
    confirms with the passkey. Somebody who has no account signs up first; sign-up must be open then.
 5. Together name at least two more operators soon, as described above.

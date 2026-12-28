@@ -1,6 +1,7 @@
 // Signing in with, connecting and setting up an outside provider. The provider itself is an
 // address that can't exist: the checks look at what this app does before leaving and on return.
 import assert from 'node:assert/strict';
+import {access} from 'node:fs/promises';
 
 const elsewhere = 'https://provider.invalid/sign-in?state=fixture';
 const returnAddress = 'https://issuer.example.test/v1/auth/provider/google/callback';
@@ -139,6 +140,11 @@ export async function checkProviderSettings({goto, wait, click, fill, evaluate, 
   await wait(`${open('Google')} && ${open('Example ID')}`);
   assert.equal(await evaluate("document.querySelectorAll('form').length"), 0, 'The list comes first');
   assert.equal(await evaluate("[...document.querySelectorAll('li img')].filter(image=>image.naturalWidth>0).length"), 2, 'Every icon is drawn');
+  // The guide of this build: `main` has only what is released.
+  const guide = await evaluate("[...document.querySelectorAll('a')].find(link=>link.innerText.includes('Read the guide')).href");
+  const [, version, file] = guide.match(/^https:\/\/github\.com\/permesi\/permesi\/blob\/([0-9a-f]{40})\/(docs\/.+)$/) ?? [];
+  assert(version, `The guide link names the built commit: ${guide}`);
+  await access(new URL(`../../../${file}`, import.meta.url));
   await screenshots('providers');
   await evaluate(`${open('Google')}.click()`);
   await wait(`${says('Create a client.')} && document.getElementById('provider-redirect').textContent===${JSON.stringify(returnAddress)}`);

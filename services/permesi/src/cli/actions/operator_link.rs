@@ -78,7 +78,7 @@ pub(crate) async fn write_link(args: Args, out: &mut impl Write) -> Result<()> {
     };
     writeln!(
         out,
-        "{frontend}/operator#token={code}\n\nFor {email}, once, until {}. Do not send it to that mailbox.",
+        "{frontend}/operator#token={code}\n\nFor {email}, once, until {}. Whoever can read that mailbox and has this link can use it first: ask the person to confirm that they are in.",
         crate::api::timestamp::rfc3339(ends)
     )?;
     Ok(())

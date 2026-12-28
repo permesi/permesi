@@ -35,7 +35,7 @@ pub fn address(value: &str) -> Result<String, &'static str> {
 pub fn command() -> Command {
     Command::new(NAME)
         .about("Print a one-time link that makes one person the first operator of this instance")
-        .long_about("Print a one-time link that makes one person the first operator of this instance. The person signs in with exactly the given address and confirms with a passkey. It works only while the instance never had an operator, and a new link ends the one before. Whoever has the link and the mailbox can use it: do not send the link to that mailbox.")
+        .long_about("Print a one-time link that makes one person the first operator of this instance. The person signs in with exactly the given address and confirms with a passkey. It works only while the instance never had an operator, and a new link ends the one before. Whoever has the link and can read the mailbox can use it, so when you email the link, keep the time short and ask the person to confirm that they are in.")
         .arg(
             Arg::new(ARG_EMAIL)
                 .long(ARG_EMAIL)
