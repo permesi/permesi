@@ -9,6 +9,7 @@
 //! Worker permits are availability controls, never replica-local credential state.
 
 mod crypto;
+mod reader;
 mod storage;
 
 use anyhow::{Context, Result, ensure};
@@ -23,6 +24,7 @@ use uuid::Uuid;
 use super::service::ApplicationContext;
 use crate::api::mutation::record_change;
 use crypto::{ClientSecret, hash_secret, verify_secret};
+pub(crate) use reader::ReaderProof;
 
 /// Validated nonsecret hashing/rotation policy; management works with OIDC disabled.
 #[derive(Clone, Debug)]
@@ -178,6 +180,7 @@ impl AuthenticatedClient {
 pub struct CredentialService {
     config: CredentialConfig,
     workers: Arc<Semaphore>,
+    verified: Arc<reader::Verified>,
     /// Test scheduling barriers prove rechecks after released preflight authority.
     #[cfg(test)]
     pub(crate) after_preflight: Option<Arc<tokio::sync::Barrier>>,
@@ -191,6 +194,7 @@ impl CredentialService {
     pub(crate) fn new(config: CredentialConfig) -> Self {
         Self {
             workers: Arc::new(Semaphore::new(config.workers)),
+            verified: Arc::default(),
             config,
             #[cfg(test)]
             after_preflight: None,

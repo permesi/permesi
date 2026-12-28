@@ -268,26 +268,14 @@ async fn revocation_confidential_client_requires_current_basic_secret() -> Resul
     Ok(())
 }
 
-/// Known access and ID JWTs report unsupported type instead of falsely claiming revocation.
+/// An ID token reports an unsupported type instead of falsely claiming revocation.
 #[tokio::test]
-async fn revocation_reports_issued_access_type_without_touching_refresh() -> Result<()> {
+async fn revocation_reports_an_id_token_without_touching_refresh() -> Result<()> {
     let t = TokenFixture::new().await?;
     let issued = refresh::issue(&t).await?;
-    let access = issued["access_token"].as_str().context("access token")?;
     let id_token = issued["id_token"].as_str().context("ID token")?;
     let refresh_token = issued["refresh_token"].as_str().context("refresh token")?;
     let client = t.f.client.to_string();
-    let (status, body) = revoke(
-        &t.f.router,
-        &[("token", access), ("client_id", &client)],
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&body)?,
-        json!({"error":"unsupported_token_type"})
-    );
     let (status, body) = revoke(
         &t.f.router,
         &[("token", id_token), ("client_id", &client)],
@@ -304,7 +292,7 @@ async fn revocation_reports_issued_access_type_without_touching_refresh() -> Res
         .bind(t.f.application).bind(other).execute(&t.f.pool).await?;
     let (status, body) = revoke(
         &t.f.router,
-        &[("token", access), ("client_id", &other.to_string())],
+        &[("token", id_token), ("client_id", &other.to_string())],
         None,
     )
     .await?;

@@ -9,6 +9,8 @@ pub const ARG_CORS_ALLOWED_ORIGINS: &str = "cors-allowed-origins";
 pub const ARG_EMAIL_TOKEN_TTL: &str = "email-token-ttl-seconds";
 pub const ARG_EMAIL_RESEND_COOLDOWN: &str = "email-resend-cooldown-seconds";
 pub const ARG_SESSION_TTL: &str = "session-ttl-seconds";
+/// A browser left behind somewhere must not stay signed in for longer than this.
+pub(crate) const MAX_SESSION_TTL: i64 = 30 * 24 * 60 * 60;
 pub const ARG_MAX_SESSIONS: &str = "max-sessions-per-account";
 /// Generous for one person, and far below what a script would pile up.
 pub const DEFAULT_MAX_SESSIONS: i64 = 50;
@@ -319,10 +321,10 @@ fn with_auth_email_args(command: Command) -> Command {
         .arg(
             Arg::new(ARG_SESSION_TTL)
                 .long(ARG_SESSION_TTL)
-                .help("Session cookie TTL in seconds")
+                .help("How long a sign-in lasts in seconds, at most 30 days")
                 .env("PERMESI_SESSION_TTL_SECONDS")
                 .default_value("604800")
-                .value_parser(clap::value_parser!(i64)),
+                .value_parser(clap::value_parser!(i64).range(60..=MAX_SESSION_TTL)),
         )
         .arg(
             Arg::new(ARG_MAX_SESSIONS)

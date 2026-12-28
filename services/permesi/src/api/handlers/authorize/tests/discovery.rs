@@ -61,6 +61,7 @@ async fn discovery_documents_derive_every_url_from_a_custom_issuer() -> Result<(
             ("authorization_endpoint", "/authorize"),
             ("token_endpoint", "/token"),
             ("revocation_endpoint", "/revoke"),
+            ("introspection_endpoint", "/introspect"),
             ("userinfo_endpoint", "/userinfo"),
             ("jwks_uri", "/.well-known/jwks.json"),
         ] {
@@ -129,12 +130,16 @@ async fn discovery_contains_required_members_and_only_implemented_capabilities()
             "email_verified"
         ])
     );
+    // Public clients cannot ask about tokens.
+    assert_eq!(
+        metadata["introspection_endpoint_auth_methods_supported"],
+        json!(["client_secret_basic"])
+    );
     assert_eq!(metadata["request_parameter_supported"], false);
     assert_eq!(metadata["request_uri_parameter_supported"], false);
     assert_eq!(metadata["claims_parameter_supported"], false);
     for unimplemented in [
         "end_session_endpoint",
-        "introspection_endpoint",
         "registration_endpoint",
         "device_authorization_endpoint",
         "pushed_authorization_request_endpoint",

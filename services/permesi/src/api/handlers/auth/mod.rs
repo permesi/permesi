@@ -61,10 +61,8 @@ pub(crate) mod verification;
 mod zero_token;
 
 pub use admin::{AdminConfig, AdminState};
-#[cfg(test)]
-pub(crate) use rate_limit::RateLimitDecision;
 pub(crate) use rate_limit::Refusal;
-pub(crate) use rate_limit::{RateLimitAction, client_subject};
+pub(crate) use rate_limit::{RateLimitAction, RateLimitDecision, client_subject};
 pub use rate_limit::{RateLimitConfig, RateLimiter, SubjectKey};
 pub(crate) use session_kind::SessionKind;
 pub use state::ResetWindow;

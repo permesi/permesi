@@ -40,7 +40,8 @@ requests, refresh families and saved consent of every client of this application
 not touched. Getting access back needs new consent.
 
 An access token that was already issued stays valid until it expires for a resource server that checks
-only its signature, five minutes by default. `/userinfo` refuses it at once.
+only its signature, five minutes by default. `/userinfo` and `/introspect` refuse it at once; see
+[Ending access](ending-access.md).
 
 ## Pausing and deleting
 

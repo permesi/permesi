@@ -101,9 +101,9 @@ non-authoritative `token_type_hint`. Public clients
 supply `client_id`; confidential clients use HTTP Basic. After current client
 authentication, an exact hashed refresh token from any generation irreversibly revokes
 its family in one transaction. Unknown, expired, already revoked and
-other-client tokens all return the same empty 200 response. An exact issued access
-or ID JWT for that client receives `unsupported_token_type`, so a caller is never told that
-the already signed JWT was revoked. A distinct shared PostgreSQL revocation budget
+other-client tokens all return the same empty 200 response. An issued access token
+of that client is ended by itself, and its refresh family stays. An issued ID token receives
+`unsupported_token_type`: nobody asks Permesi about it again, so ending it would change nothing. A distinct shared PostgreSQL revocation budget
 prevents issuance traffic from exhausting this action's budget. Malformed requests,
 failed client authentication and dependency failures do not
 report token state. Revocation and rotation use the same client, user and family lock
@@ -113,12 +113,10 @@ The authenticated client's lookup treats a token issued to another client as inv
 for this caller. This keeps cross-client token existence private while ensuring that
 the other client's token is never changed.
 
-Already signed access/ID JWTs remain valid until their short expiry under the current
-offline verifier policy. The endpoint does not revoke access JWTs or ID tokens.
-Limited UserInfo rechecks the issued access-token receipt, signing proof, current
-access rule and credential revision before disclosing scope-bound profile claims.
-Immediate resource-server revocation, introspection, refresh-family management UI and
-sender-constrained tokens remain separate work.
+Revoking a refresh token, and using one twice, also ends the access tokens that came from it. Whoever
+checks only a signature accepts those until they expire; [Ending access](ending-access.md) describes
+how an application asks instead. Refresh-family management UI and sender-constrained tokens remain
+separate work.
 This implementation does not claim OIDC certification or cross-browser/multi-host load coverage.
 
 ## Validation

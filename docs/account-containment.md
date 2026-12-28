@@ -66,10 +66,9 @@ assertions without discarding other users' challenges.
 
 Old cookies, pending proofs, authorization codes, saved consent and refresh families
 remain unusable after reactivation. Fresh login and consent are required. Current
-UserInfo also rejects stale authorization revisions. An already-issued signed access
-JWT may still be accepted by a resource that validates only its signature and claims
-until normal expiration. Authenticated introspection and immediate access-token
-revocation remain a separate milestone; suspension does not add them.
+UserInfo also rejects stale authorization revisions. A resource that
+validates only the signature and claims of an already-issued access JWT accepts it until it
+expires. One that [asks Permesi](ending-access.md) refuses it at once.
 
 Persistent role assignments, entries of applications and an enabled platform-operator
 designation are retained. If a suspended operator is reactivated, a fresh login can

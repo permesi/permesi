@@ -318,6 +318,13 @@ BEGIN
             OR NOT has_table_privilege(pg_temp.runtime_role(),'oauth_token_issuances','INSERT') THEN
             RAISE EXCEPTION 'invalid runtime token receipt privileges';
         END IF;
+        IF has_any_column_privilege(pg_temp.runtime_role(),'oauth_access_revocations','UPDATE')
+            OR has_table_privilege(pg_temp.runtime_role(),'oauth_access_revocations','DELETE')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'oauth_access_revocations','SELECT')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'oauth_access_revocations','INSERT')
+            OR NOT has_function_privilege(pg_temp.runtime_role(),'oauth_access_token_live(uuid)','EXECUTE') THEN
+            RAISE EXCEPTION 'invalid runtime access token revocation privileges';
+        END IF;
         IF has_table_privilege(pg_temp.runtime_role(),'oauth_client_secrets','DELETE')
             OR has_table_privilege(pg_temp.runtime_role(),'oauth_client_secrets','TRUNCATE') THEN
             RAISE EXCEPTION 'runtime role may erase credential revocation history';

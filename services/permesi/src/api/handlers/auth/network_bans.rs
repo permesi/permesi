@@ -100,7 +100,7 @@ pub(crate) async fn refuse_banned(
     {
         return next.run(request).await;
     }
-    if matches!(path, "/token" | "/revoke") {
+    if crate::api::handlers::token::answers_in_oauth_format(path) {
         return crate::api::handlers::token::denied_response();
     }
     let mut response = ApiError::new(

@@ -333,6 +333,7 @@ fn oauth_router() -> OpenApiRouter<AppState> {
             OpenApiRouter::new()
                 .routes(routes!(token::token))
                 .routes(routes!(token::revoke))
+                .routes(routes!(token::introspect))
                 .layer(axum::middleware::map_response(token::prevent_cache)),
         )
         .merge(
@@ -692,12 +693,11 @@ mod tests {
         ] {
             assert!(spec.paths.paths.contains_key(&format!("{base}{suffix}")));
         }
-        for path in ["/introspect", "/jwks"] {
-            assert!(!spec.paths.paths.contains_key(path));
-        }
+        assert!(!spec.paths.paths.contains_key("/jwks"));
         for path in [
             "/token",
             "/revoke",
+            "/introspect",
             "/userinfo",
             "/authorize",
             "/authorize/resume",

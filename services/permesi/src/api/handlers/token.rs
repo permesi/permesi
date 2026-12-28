@@ -2,14 +2,22 @@
 //!
 //! Flow Overview: enforce a complete-request deadline and body limit, parse strict form /
 //! Basic inputs, apply distinct shared PostgreSQL budgets, and call the transaction-owned
-//! exchange or refresh-family revocation. Only committed issuance reaches JSON.
+//! exchange, revocation or introspection. Only committed issuance reaches JSON.
 //! Every response prevents caching and contains no
 //! redirects, SQL/OpenBao diagnostics, submitted secrets or internal authorization details.
 
-use super::auth::{AuthState, RateLimitAction, RateLimitConfig, client_subject, extract_client_ip};
+use super::auth::{
+    AuthState, RateLimitAction, RateLimitConfig, RateLimitDecision, client_subject,
+    extract_client_ip,
+};
 use crate::oauth::{
+    credentials::{CredentialError, ReaderProof},
     oidc::OAuthState,
-    tokens::{self, TokenError, TokenResponse, request},
+    tokens::{
+        self, TokenError, TokenResponse,
+        introspection::{Introspection, introspect as introspect_token},
+        request::{self, ClientAuthentication},
+    },
 };
 use axum::{
     Json,
@@ -21,6 +29,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse as _, Response},
 };
+use secrecy::ExposeSecret as _;
 use serde::Serialize;
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
@@ -64,8 +73,9 @@ pub(crate) async fn token(
     }
 }
 
-#[utoipa::path(post,path="/revoke",request_body(content=String,content_type="application/x-www-form-urlencoded",description="RFC 7009 token plus optional token_type_hint; public clients send client_id and confidential clients use HTTP Basic"),responses((status=200,description="No revocable refresh token remains for this client"),(status=400,description="Malformed request or issued access/ID token cannot be revoked",body=TokenFailure),(status=401,description="Invalid HTTP Basic client authentication",body=TokenFailure),(status=429,description="Shared revocation budget exhausted",body=TokenFailure),(status=503,description="Revocation dependency unavailable",body=TokenFailure)),tag="oauth")]
-/// Revokes only refresh-token families after current client authentication.
+#[utoipa::path(post,path="/revoke",request_body(content=String,content_type="application/x-www-form-urlencoded",description="RFC 7009 token plus optional token_type_hint; public clients send client_id and confidential clients use HTTP Basic"),responses((status=200,description="The token no longer counts, or this client never had it"),(status=400,description="Malformed request or an ID token, which cannot be revoked",body=TokenFailure),(status=401,description="Invalid HTTP Basic client authentication",body=TokenFailure),(status=429,description="Shared revocation budget exhausted",body=TokenFailure),(status=503,description="Revocation dependency unavailable",body=TokenFailure)),tag="oauth")]
+/// Ends an access token, or a refresh token with its whole family, after current client
+/// authentication.
 /// Unknown, rotated, expired and already revoked tokens never disclose their status.
 pub(crate) async fn revoke(
     State(pool): State<PgPool>,
@@ -85,6 +95,111 @@ pub(crate) async fn revoke(
     match result {
         Ok(()) => no_cache(StatusCode::OK.into_response()),
         Err(error) => failure(error, supplied_auth),
+    }
+}
+
+/// The OAuth endpoints for applications' servers, which answer in RFC 6749's error format.
+pub(crate) fn answers_in_oauth_format(path: &str) -> bool {
+    matches!(path, "/token" | "/revoke" | "/introspect")
+}
+
+#[utoipa::path(post,path="/introspect",request_body(content=String,content_type="application/x-www-form-urlencoded",description="RFC 7662 token plus optional token_type_hint; confidential clients only, with HTTP Basic"),responses((status=200,description="Whether this access token of the caller's application still counts now",body=Introspection),(status=400,description="Malformed request or no client authentication",body=TokenFailure),(status=401,description="Invalid HTTP Basic client authentication",body=TokenFailure),(status=429,description="Shared introspection budget exhausted",body=TokenFailure),(status=503,description="No answer possible; treat the token as not active",body=TokenFailure)),tag="oauth")]
+/// Tells a confidential client whether an access token of its application still counts.
+/// Tokens of other applications, refresh and ID tokens and made-up ones all get the same answer.
+pub(crate) async fn introspect(
+    State(pool): State<PgPool>,
+    State(oauth): State<Arc<OAuthState>>,
+    State(auth): State<Arc<AuthState>>,
+    request: Request,
+) -> Response {
+    let supplied_auth = request
+        .headers()
+        .contains_key(axum::http::header::AUTHORIZATION);
+    let result = tokio::time::timeout(
+        Duration::from_millis(oauth.config.tokens.timeout_ms),
+        handle_introspection(&pool, &oauth, &auth, request),
+    )
+    .await
+    .unwrap_or(Err(TokenError::Unavailable));
+    match result {
+        Ok(answer) => no_cache(Json(answer).into_response()),
+        Err(error) => failure(error, supplied_auth),
+    }
+}
+
+/// Charges its own budgets, so asking often never takes from token requests or the reverse.
+/// Only a secret that this process has not verified before costs a slow hash; those attempts
+/// have the smaller budget of the token endpoint.
+async fn handle_introspection(
+    pool: &PgPool,
+    oauth: &OAuthState,
+    auth: &AuthState,
+    request: Request,
+) -> Result<Introspection, TokenError> {
+    let (parts, body) = request.into_parts();
+    let ip = extract_client_ip(&parts.headers);
+    let policy = &oauth.config.tokens;
+    let limiter = auth.rate_limiter().configured(RateLimitConfig::new(
+        policy.rate_window,
+        policy.introspection_attempts,
+        policy.introspection_attempts,
+    ));
+    allowed(
+        limiter
+            .check_ip(ip.as_deref(), RateLimitAction::Introspection)
+            .await,
+    )?;
+    let body = axum::body::to_bytes(body, policy.max_body_bytes)
+        .await
+        .map_err(|_| TokenError::InvalidRequest)?;
+    let (request, authentication) = request::parse_revocation(&parts.headers, &body)?;
+    let ClientAuthentication::Basic { client, secret } = authentication else {
+        return Err(TokenError::InvalidClient);
+    };
+    let proof = oauth
+        .credentials
+        .reader(pool, client, secret.expose_secret())
+        .await
+        .map_err(client_error)?;
+    let application = match proof {
+        ReaderProof::Proved { application } => application,
+        ReaderProof::Unproved(candidate) => {
+            let limiter = auth.rate_limiter().configured(RateLimitConfig::new(
+                policy.rate_window,
+                policy.ip_attempts,
+                policy.client_ip_attempts,
+            ));
+            let subject = format!("token-client/{client}/ip/{}", client_subject(ip.as_deref()));
+            allowed(
+                limiter
+                    .check_email(&subject, RateLimitAction::IntrospectionProof)
+                    .await,
+            )?;
+            oauth
+                .credentials
+                .prove(candidate)
+                .await
+                .map_err(client_error)?
+        }
+    };
+    introspect_token(pool, oauth, application, &request).await
+}
+
+/// Turns a spent budget into its protocol error.
+fn allowed(decision: RateLimitDecision) -> Result<(), TokenError> {
+    match decision {
+        RateLimitDecision::Allowed => Ok(()),
+        RateLimitDecision::Limited(_) => Err(TokenError::Limited),
+        RateLimitDecision::Unavailable => Err(TokenError::Unavailable),
+    }
+}
+
+/// Says only whether the client was refused or could not be checked.
+fn client_error(error: CredentialError) -> TokenError {
+    match error {
+        CredentialError::Unavailable => TokenError::Unavailable,
+        CredentialError::Database(error) => error.into(),
+        _ => TokenError::InvalidClient,
     }
 }
 
@@ -136,7 +251,7 @@ async fn handle_revocation(
             TokenError::Limited
         });
     }
-    tokens::revoke_refresh(pool, oauth, request, authentication).await
+    tokens::revoke_token(pool, oauth, request, authentication).await
 }
 
 /// Bounds memory and throttles before Argon2 or signing; uses no browser authority.
@@ -234,11 +349,11 @@ fn failure(error: TokenError, supplied_auth: bool) -> Response {
     no_cache(response)
 }
 
-/// Answers `/token` and `/revoke` in the OAuth error format when the server-wide request
+/// Answers the endpoints for applications' servers in the OAuth error format when the server-wide request
 /// deadline cut the handler off. That deadline's bare `503` would otherwise become the API
 /// envelope, whose `error` member is an object and not the string RFC 6749 requires.
 pub(crate) async fn deadline_response(request: Request, next: Next) -> Response {
-    let oauth = matches!(request.uri().path(), "/token" | "/revoke");
+    let oauth = answers_in_oauth_format(request.uri().path());
     let response = next.run(request).await;
     // The handlers' own errors already have a body type.
     if oauth

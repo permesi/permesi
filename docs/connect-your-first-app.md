@@ -54,6 +54,13 @@ sign in. Permesi asks for your consent, and your app shows up under **Connected 
 
 Store the account ID (`sub`) as the identity, never the e-mail address: an address can belong to somebody else later.
 
+## 5. Decide how fast access must end
+
+If your app has an API that accepts access tokens, checking the signature is enough for ordinary requests.
+It still accepts the token for up to five minutes after somebody was suspended or disconnected your app.
+Before a payment, a deletion or a change of rights, ask Permesi whether the token still counts:
+[Ending access](ending-access.md).
+
 ## If it doesn't work
 
 | What you see | Usual cause |

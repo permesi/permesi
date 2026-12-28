@@ -16,6 +16,7 @@ use test_support::openbao::OpenBaoContainer;
 mod access;
 /// Combines a production-router fixture with real nonexportable transit signing.
 mod containment;
+mod introspection;
 mod refresh;
 mod revocation;
 mod userinfo;

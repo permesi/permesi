@@ -9,9 +9,11 @@
 //! verifier revokes the refresh family of the first. Authentication proofs cannot escape into a different transaction.
 //! The same client proof can revoke only its own hash-matched refresh lineage under
 //! client, user and family locks. JWTs carry delegated authority for one application; they never
-//! authenticate Permesi sessions or become immediately retractable through `/revoke`.
+//! authenticate Permesi sessions. Whoever checks only their signature accepts them until they
+//! expire; `introspection` answers whether one still counts.
 
 mod claims;
+pub(crate) mod introspection;
 mod refresh;
 pub(crate) mod request;
 mod storage;
@@ -42,6 +44,7 @@ pub struct TokenConfig {
     pub(crate) rate_window: i64,
     pub(crate) ip_attempts: i64,
     pub(crate) client_ip_attempts: i64,
+    pub(crate) introspection_attempts: i64,
     pub(crate) access_ttl: i64,
     pub(crate) id_ttl: i64,
     pub(crate) refresh_absolute_ttl: i64,
@@ -63,6 +66,9 @@ impl TokenConfig {
             client_ip_attempts: *matches
                 .get_one::<i64>("oauth-token-rate-client-ip-attempts")
                 .context("missing token client/IP budget")?,
+            introspection_attempts: *matches
+                .get_one::<i64>("oauth-introspection-rate-attempts")
+                .context("missing introspection budget")?,
             access_ttl: *matches
                 .get_one::<i64>("oauth-access-token-ttl-seconds")
                 .context("missing access TTL")?,
@@ -88,6 +94,7 @@ impl TokenConfig {
             (1..=3600).contains(&policy.rate_window)
                 && (1..=100_000).contains(&policy.ip_attempts)
                 && (1..=100_000).contains(&policy.client_ip_attempts)
+                && (1..=1_000_000).contains(&policy.introspection_attempts)
                 && (1..=3600).contains(&policy.access_ttl)
                 && (1..=3600).contains(&policy.id_ttl)
                 && (1..=7_776_000).contains(&policy.refresh_absolute_ttl)
@@ -106,6 +113,7 @@ impl TokenConfig {
             rate_window: 60,
             ip_attempts: 120,
             client_ip_attempts: 30,
+            introspection_attempts: 6000,
             access_ttl: 300,
             id_ttl: 300,
             refresh_absolute_ttl: 2_592_000,
@@ -310,9 +318,9 @@ impl PendingIssuance<'_> {
     }
 }
 
-/// Authenticates the client and commits a hash-only refresh-family revocation.
+/// Authenticates the client and commits the end of one access token or a whole refresh family.
 /// Unknown or already revoked bearers produce the same success as a live bearer.
-pub(crate) async fn revoke_refresh(
+pub(crate) async fn revoke_token(
     pool: &PgPool,
     oauth: &OAuthState,
     request: RevocationRequest,

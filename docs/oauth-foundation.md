@@ -318,7 +318,7 @@ consumption UPDATE. The token service owns the transaction and commits
 consumption and token persistence/issuance together; rollback restores the code after
 failed issuance. Two service instances with separate pools can issue/resume/redeem against
 the same database. Concurrent committed redemptions have one winner. Confidential client authentication happens before this helper in the transaction-owning token guard; it does not authenticate
-clients or issue tokens. Wrong bindings do not consume a valid code. Already-issued JWT revocation on replay remains deferred with the resource-server/introspection policy; tokens have bounded lifetimes.
+clients or issue tokens. Wrong bindings do not consume a valid code. A replay with the right verifier also ends the tokens of the first use; see [Ending access](ending-access.md).
 
 Start, resume and consent share the PostgreSQL-backed IP limiter's independent
 `authorize` action and existing auth IP/window settings. Each stored request also uses
@@ -419,7 +419,7 @@ The document advertises only implemented behavior:
 - Claims: `sub`, `iss`, `aud`, `exp`, `iat`, `auth_time`, `nonce`, `at_hash`, `name`,
   `email` and `email_verified`.
 - `request`, `request_uri` and `claims` parameters are explicitly unsupported. There is
-  no end-session, introspection, registration, device or PAR endpoint.
+  no end-session, registration, device or PAR endpoint.
 
 OIDC conformance and additional claim disclosure remain separately tracked; protocol
 metadata does not claim certification.
@@ -564,12 +564,11 @@ See the [controlled beta tracker](https://github.com/permesi/permesi/issues/22) 
 
 - **Client & scope management:** Application-owned public and confidential clients, exact redirect URI allow-lists, `<resource>:<action>` API scopes, immutable OIDC system scopes, and confidential-client secret creation/rotation/revocation.
 - **Authorization Code + S256 PKCE:** Durable PostgreSQL authorization requests across login/MFA, binding to one application and its audience, minimal consent and saved grants, hashed single-use codes, RFC 9207 `iss` callback parameters, and Connected apps user self-service grant review/revocation (`/v1/me/oauth/grants`).
-- **Token exchange & OIDC:** Transactional `POST /token` with OpenBao-signed RS256 access tokens (`at+jwt`) and OIDC ID tokens, `/.well-known/jwks.json` (alias `/jwks.json`) with single-flight caching and forced refresh, accurate OIDC and RFC 8414 discovery, [rotating refresh-token families](oauth-refresh-tokens.md), `POST /revoke` for refresh families, and header-only `GET`/`POST /userinfo`.
+- **Token exchange & OIDC:** Transactional `POST /token` with OpenBao-signed RS256 access tokens (`at+jwt`) and OIDC ID tokens, `/.well-known/jwks.json` (alias `/jwks.json`) with single-flight caching and forced refresh, accurate OIDC and RFC 8414 discovery, [rotating refresh-token families](oauth-refresh-tokens.md), `POST /revoke` for access tokens and refresh families, [`POST /introspect`](ending-access.md) for applications that must know at once, and header-only `GET`/`POST /userinfo`.
 - **Shared multi-replica state & governance:** AEAD-sealed PostgreSQL [OPAQUE](opaque-exchanges.md) and [WebAuthn](webauthn-exchanges.md) ceremonies, [MFA lifecycle](mfa-lifecycle.md), [shared admission quotas](authentication-operations.md), [applications with an access rule](applications.md) and [bounded mutation deadlines](mutation-deadlines.md), [database least privilege](database-hardening.md), [account containment](account-containment.md), and the [isolated multi-replica OAuth scenario suite](oauth-scenarios.md) (including `openidconnect-rs` and Better Auth fixtures).
 
 ### Planned
 
-- **Introspection & immediate access-token revocation:** Authenticated resource-server policy for revoking or introspecting already-issued JWTs before expiration.
 - **Additional grant types:** `client_credentials` (M2M, requiring explicit service-principal and resource policy) and Device Authorization flow.
 - **Broader governance & UX:** Administrator grant/family management views and consent history without widening consent.
 - **Operations & conformance:** Formal OIDC certification/conformance testing, Firefox/Safari browser coverage, multi-host load/fault testing (including PostgreSQL MultiXact churn under shared application locks and fair writer coordination).

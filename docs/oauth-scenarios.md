@@ -277,7 +277,7 @@ Public key sets are limited to 32 RSA-2048–4096 keys, cached for 60 seconds wi
 single-flight refresh and a two-second unknown-key/failure cooldown. Token headers
 cannot choose key URLs or relax algorithm/type policy. Unknown IDs never allocate
 negative cache entries. Issued JWTs remain usable after client disable until expiration;
-this fixture does not implement live grant lookup, introspection or immediate revocation.
+this fixture verifies offline and does not call `/introspect`.
 Unit tests use ephemeral RSA keys to prove rejection of correctly signed bad issuer,
 audience, time, nonce, hash, scope and JOSE controls. Separate tests cover transport
 limits, failed/coalesced fetches and explicit/drop listener cleanup. The listener is
@@ -353,6 +353,6 @@ bounded waits and secret-free reporting intact as scenarios grow.
 
 Broader scenario coverage for WebAuthn/passkey browser flows, MFA-required variants,
 Firefox/Safari, multi-host load/fault tests, additional third-party OIDC clients,
-introspection/immediate JWT revocation, device authorization, and M2M grants remains
+device authorization, and M2M grants remains
 tracked in [open issues](https://github.com/permesi/permesi/issues). Current scenarios preserve default MFA policy and
 require a genuine full session; they do not establish formal OIDC conformance.

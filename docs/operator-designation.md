@@ -98,9 +98,8 @@ insert audit rows but cannot update or delete them.
 An account suspension still does not silently change its operator designation.
 Incident responders should disable a compromised operator separately before account
 reactivation. Suspension clears any pending designation request involving the
-account. Already-issued offline-validated OAuth access JWTs remain valid until
-normal expiration; immediate revocation requires the separately tracked resource
-server/introspection policy. Operator designation does not itself confer any
+account. A resource that validates OAuth access JWTs offline accepts issued ones until they
+expire; see [Ending access](ending-access.md). Operator designation does not itself confer any
 delegated OAuth scope.
 
 ## Testing

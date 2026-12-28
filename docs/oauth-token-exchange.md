@@ -3,8 +3,8 @@
 `POST /token` exchanges an issued authorization code for an OpenBao-signed RS256 access
 token and, when `openid` was granted, an OIDC ID token. It also implements
 `grant_type=refresh_token` with [hashed rotating families](oauth-refresh-tokens.md) after
-explicit offline consent. UserInfo and refresh-family revocation are implemented; introspection and the
-client-credentials machine grant remain separate milestones. This implementation does
+explicit offline consent. UserInfo, revocation and [introspection](ending-access.md) are implemented; the
+client-credentials machine grant remains a separate milestone. This implementation does
 not claim OIDC certification.
 
 Send `application/x-www-form-urlencoded` with `grant_type`, `code`, the exact original
@@ -132,6 +132,7 @@ Runtime settings are clap-defined and revalidated at dispatch:
 | `PERMESI_OAUTH_TOKEN_RATE_WINDOW_SECONDS` / `--oauth-token-rate-window-seconds` | 60 s | 1–3600 s |
 | `PERMESI_OAUTH_TOKEN_RATE_IP_ATTEMPTS` / `--oauth-token-rate-ip-attempts` | 120 | 1–100000 |
 | `PERMESI_OAUTH_TOKEN_RATE_CLIENT_IP_ATTEMPTS` / `--oauth-token-rate-client-ip-attempts` | 30 | 1–100000 |
+| `PERMESI_OAUTH_INTROSPECTION_RATE_ATTEMPTS` / `--oauth-introspection-rate-attempts` | 6000 | 1–1000000 |
 | `PERMESI_OAUTH_ACCESS_TOKEN_TTL_SECONDS` / `--oauth-access-token-ttl-seconds` | 300 s | 1–3600 s |
 | `PERMESI_OIDC_ID_TOKEN_TTL_SECONDS` / `--oidc-id-token-ttl-seconds` | 300 s | 1–3600 s |
 | `PERMESI_OAUTH_TOKEN_TIMEOUT_MS` / `--oauth-token-timeout-ms` | 5000 ms | 1–30000 ms |
@@ -139,11 +140,8 @@ Runtime settings are clap-defined and revalidated at dispatch:
 
 The existing explicit issuer/resource audience, code TTL, lock timeout, credential
 policy and JWKS TTL remain applicable. All replicas must use the same deployment
-policy. Signed JWTs remain usable until their expiration unless a resource server
-independently revalidates current grant/resource authority. Disabling a client or
-deleting an application blocks new issuance; it does not remotely erase a signed token.
-Likewise replay is denied, but automatic revocation of already-issued JWTs on code
-replay is deferred with resource-server/introspection policy. Keep short lifetimes and
+policy. A resource that checks only the signature accepts a JWT until it expires, whatever happened since.
+[Ending access](ending-access.md) describes what ends a token and how a resource asks about it. Keep short lifetimes and
 retain verification keys through token lifetimes, downstream caches and rollback windows.
 
 ## Testing

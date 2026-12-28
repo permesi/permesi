@@ -387,9 +387,8 @@ operation expiry and replay protection; public endpoints need their own narrowly
 scoped authorization policy. A human check and verified mail do not replace those checks.
 
 Offline signature verification alone cannot observe a newly disabled account or
-revoked grant. Existing signed access tokens retain their bounded lifetime;
-immediate access-token revocation/introspection is separately tracked. High-risk
-consumers must choose an authoritative current-state check rather than assuming
+revoked grant. Applications can [ask Permesi](ending-access.md) whether a token still
+counts. High-risk consumers must choose an authoritative current-state check rather than assuming
 that possession of any valid JWT proves ongoing eligibility. The current access
 and ID tokens do not carry an email-verification claim; applications needing it
 must use the existing authenticated, scoped UserInfo response and bind its subject

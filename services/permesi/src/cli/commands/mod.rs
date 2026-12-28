@@ -720,6 +720,14 @@ fn oauth_request_args(command: Command) -> Command {
                 .help("Token requests per client/IP pair per shared window"),
         )
         .arg(
+            Arg::new("oauth-introspection-rate-attempts")
+                .long("oauth-introspection-rate-attempts")
+                .env("PERMESI_OAUTH_INTROSPECTION_RATE_ATTEMPTS")
+                .default_value("6000")
+                .value_parser(clap::value_parser!(i64).range(1..=1_000_000))
+                .help("Token introspections per IP per shared window"),
+        )
+        .arg(
             Arg::new("oidc-id-token-ttl-seconds")
                 .long("oidc-id-token-ttl-seconds")
                 .env("PERMESI_OIDC_ID_TOKEN_TTL_SECONDS")

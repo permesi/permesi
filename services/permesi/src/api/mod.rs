@@ -619,6 +619,7 @@ fn is_protocol_route(path: &str) -> bool {
         path,
         "/token"
             | "/revoke"
+            | "/introspect"
             | "/userinfo"
             | "/jwks.json"
             | "/.well-known/jwks.json"
@@ -676,7 +677,7 @@ async fn limit_public_work(
     };
     let Some(_permit) = budget.enter_for(ingress::client_address(request.headers())) else {
         tracing::debug!(route = path, "public work rejected");
-        if matches!(path, "/token" | "/revoke") {
+        if handlers::token::answers_in_oauth_format(path) {
             return handlers::token::limited_response();
         }
         return (
@@ -899,7 +900,13 @@ mod tests {
 
     #[test]
     fn protocol_routes_cover_the_oauth_endpoints_only() {
-        for path in ["/token", "/revoke", "/userinfo", "/authorize/consent"] {
+        for path in [
+            "/token",
+            "/revoke",
+            "/introspect",
+            "/userinfo",
+            "/authorize/consent",
+        ] {
             assert!(super::is_protocol_route(path), "{path}");
         }
         for path in [
@@ -1529,7 +1536,7 @@ mod tests {
             .config
             .issuer = "https://auth.example.com".to_owned();
         let app = super::build_router(&state, limits)?;
-        for path in ["/token", "/revoke"] {
+        for path in ["/token", "/revoke", "/introspect"] {
             let request = axum::http::Request::post(path)
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(axum::body::Body::new(Stalled))?;

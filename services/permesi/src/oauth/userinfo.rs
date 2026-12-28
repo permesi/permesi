@@ -200,17 +200,12 @@ async fn load_receipt(pool: &PgPool, issuer: &str, hash: &[u8]) -> Result<PgRow,
                 pp.website_url,
                 (ua.user_id IS NOT NULL) AS has_avatar
          FROM oauth_token_issuances i
-         JOIN users u ON u.id=i.user_id AND u.status='active'
-            AND u.authorization_revision=i.authorization_revision
+         JOIN users u ON u.id=i.user_id
          LEFT JOIN user_public_profiles pp ON pp.user_id=u.id
          LEFT JOIN user_avatars ua ON ua.user_id=u.id
-         JOIN oauth_grants g ON g.id=i.grant_id AND g.user_id=i.user_id AND g.revoked_at IS NULL
-         JOIN oauth_clients c ON c.id=i.client_id AND c.application_id=i.application_id
-            AND c.deleted_at IS NULL AND c.disabled_at IS NULL
-         JOIN applications a ON a.id=i.application_id AND a.audience=i.audience
+         JOIN oauth_clients c ON c.id=i.client_id
          WHERE i.access_token_hash=$1 AND i.issuer=$2
-           AND i.issued_at<=clock_timestamp() AND i.access_expires_at>clock_timestamp()
-           AND application_access_allowed(i.application_id,i.user_id)
+           AND oauth_access_token_live(i.access_jti)
            AND 'openid'=ANY(i.scope_names)
          LIMIT 1",
     )
@@ -224,7 +219,10 @@ async fn load_receipt(pool: &PgPool, issuer: &str, hash: &[u8]) -> Result<PgRow,
 
 /// Authorizes only exact signed claims from this receipt, including scopes.
 /// Internal principal roles/scopes never participate in this delegated decision.
-fn check_receipt(row: &PgRow, claims: &AccessClaims) -> Result<Vec<String>, UserInfoError> {
+pub(super) fn check_receipt(
+    row: &PgRow,
+    claims: &AccessClaims,
+) -> Result<Vec<String>, UserInfoError> {
     let subject: Uuid = row
         .try_get("user_id")
         .map_err(|_| UserInfoError::Unavailable)?;

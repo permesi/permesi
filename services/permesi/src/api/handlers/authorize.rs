@@ -67,6 +67,7 @@ fn issuer_metadata(oauth: &OAuthState) -> Response {
             authorization_endpoint: format!("{issuer}/authorize"),
             token_endpoint: format!("{issuer}/token"),
             revocation_endpoint: format!("{issuer}/revoke"),
+            introspection_endpoint: format!("{issuer}/introspect"),
             userinfo_endpoint: format!("{issuer}/userinfo"),
             jwks_uri: format!("{issuer}{JWKS_PATH}"),
             scopes_supported: vec!["openid", "profile", "email", "offline_access"],
@@ -95,6 +96,7 @@ fn issuer_metadata(oauth: &OAuthState) -> Response {
             token_security: TokenSecurityMetadata {
                 token_endpoint_auth_methods_supported: vec!["client_secret_basic", "none"],
                 revocation_auth_methods: vec!["client_secret_basic", "none"],
+                introspection_auth_methods: vec!["client_secret_basic"],
                 authorization_response_iss_parameter_supported: true,
             },
             request_parameter_supported: false,

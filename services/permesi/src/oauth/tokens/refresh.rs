@@ -61,7 +61,7 @@ pub(super) async fn create(
     insert_token(tx, oauth, family, None).await
 }
 
-/// Revokes the family a consumed code created, because a second redemption means that two parties
+/// Ends the access token and the family a consumed code created, because a second redemption means that two parties
 /// hold the code. The caller must have authenticated `client` and must commit when this returns
 /// true, although the request itself fails.
 ///
@@ -86,18 +86,19 @@ pub(super) async fn revoke_reused_code(
             TokenError::InvalidClient
         }
     })?;
-    let issued: Option<(Uuid, Uuid, String, String)> = sqlx::query_as(
-        "SELECT f.id,f.user_id,c.code_challenge,c.code_challenge_method
-         FROM oauth_authorization_codes c JOIN oauth_refresh_families f ON f.source_code_hash=c.code_hash
+    let issued: Option<(Uuid, Option<Uuid>, Uuid, String, String)> = sqlx::query_as(
+        "SELECT i.access_jti,f.id,c.user_id,c.code_challenge,c.code_challenge_method
+         FROM oauth_authorization_codes c JOIN oauth_token_issuances i ON i.code_hash=c.code_hash
+         LEFT JOIN oauth_refresh_families f ON f.source_code_hash=c.code_hash AND f.revoked_at IS NULL
          WHERE c.code_hash=$1 AND c.client_id=$2 AND c.redirect_uri=$3
-           AND c.consumed_at IS NOT NULL AND f.revoked_at IS NULL",
+           AND c.consumed_at IS NOT NULL",
     )
     .bind(code.hash())
     .bind(context.id)
     .bind(&request.redirect_uri)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((family, user, challenge, method)) = issued else {
+    let Some((jti, family, user, challenge, method)) = issued else {
         return Ok(false);
     };
     if !PkceChallenge::parse(&challenge, &method).is_ok_and(|value| value.matches(&verifier)) {
@@ -107,7 +108,10 @@ pub(super) async fn revoke_reused_code(
         .bind(user)
         .execute(&mut **tx)
         .await?;
-    revoke(tx, family, "reuse").await?;
+    end_access_token(tx, jti).await?;
+    if let Some(family) = family {
+        revoke(tx, family, "reuse").await?;
+    }
     Ok(true)
 }
 
@@ -298,7 +302,19 @@ async fn revoke(
     Ok(())
 }
 
-/// Revokes the presented client's entire lineage, including a rotated successor.
+/// Ends one access token for everybody who asks Permesi about it. Its refresh family stays.
+async fn end_access_token(tx: &mut Transaction<'_, Postgres>, jti: Uuid) -> Result<(), TokenError> {
+    sqlx::query(
+        "INSERT INTO oauth_access_revocations(access_jti) VALUES($1) ON CONFLICT DO NOTHING",
+    )
+    .bind(jti)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Ends the presented access token, or the presented refresh token's entire lineage, including a
+/// rotated successor and the access tokens that came from it.
 /// Lookup is hash-only and bound to the client; unknown, expired and foreign tokens are indistinguishable.
 /// The client lock precedes user and family locks, matching rotation on every replica.
 pub(super) async fn revoke_presented(
@@ -319,20 +335,20 @@ pub(super) async fn revoke_presented(
     }
     let raw = request.token.expose_secret();
     let Ok(token) = SecretValue::parse(raw) else {
-        let issued: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM oauth_token_issuances
+        let issued: Option<(Uuid, bool)> = sqlx::query_as(
+            "SELECT access_jti,access_token_hash=$1 FROM oauth_token_issuances
              WHERE (access_token_hash=$1 OR id_token_hash=$1)
-               AND client_id=$2 AND application_id=$3)",
+               AND client_id=$2 AND application_id=$3",
         )
         .bind(Sha256::digest(raw.as_bytes()).to_vec())
         .bind(context.id)
         .bind(application)
-        .fetch_one(&mut **tx)
+        .fetch_optional(&mut **tx)
         .await?;
-        return if issued {
-            Err(TokenError::UnsupportedTokenType)
-        } else {
-            Ok(())
+        return match issued {
+            Some((jti, true)) => end_access_token(tx, jti).await,
+            Some((_, false)) => Err(TokenError::UnsupportedTokenType),
+            None => Ok(()),
         };
     };
     let identity: Option<(Uuid, Uuid)> = sqlx::query_as(

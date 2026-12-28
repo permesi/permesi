@@ -3,6 +3,7 @@
 use argon2::{Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use secrecy::{ExposeSecret, SecretString};
+use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use super::{CredentialConfig, CredentialError};
@@ -37,6 +38,14 @@ impl ClientSecret {
             id,
             value: value.to_owned().into(),
         })
+    }
+}
+
+impl ClientSecret {
+    /// Recognizes a secret that was verified before. Its 256 random bits cannot be guessed from
+    /// the digest, so this needs no slow hash.
+    pub(super) fn fingerprint(&self) -> [u8; 32] {
+        Sha256::digest(self.value.expose_secret().as_bytes()).into()
     }
 }
 

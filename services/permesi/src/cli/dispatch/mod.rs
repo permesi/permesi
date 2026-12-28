@@ -67,6 +67,15 @@ fn normalize_openbao_mount(arg: &str, value: &str) -> Result<String> {
     Ok(normalized)
 }
 
+/// Accepts a sign-in lifetime between a minute and the documented maximum.
+fn session_ttl(seconds: i64) -> Result<i64> {
+    anyhow::ensure!(
+        (60..=auth::MAX_SESSION_TTL).contains(&seconds),
+        "invalid sign-in lifetime"
+    );
+    Ok(seconds)
+}
+
 fn require_positive(arg: &str, value: i64) -> Result<i64> {
     if value > 0 {
         Ok(value)
@@ -632,7 +641,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         email_token_ttl_seconds: auth_opts.email_token_ttl_seconds,
         email_resend_cooldown_seconds: auth_opts.email_resend_cooldown_seconds,
         password_reset: password_reset_policy(matches)?,
-        session_ttl_seconds: auth_opts.session_ttl_seconds,
+        session_ttl_seconds: session_ttl(auth_opts.session_ttl_seconds)?,
         max_sessions: require_positive(auth::ARG_MAX_SESSIONS, auth_opts.max_sessions)?,
         known_browser_ttl_seconds: require_positive(
             auth::ARG_KNOWN_BROWSER_TTL,

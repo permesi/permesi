@@ -823,6 +823,46 @@ DROP TRIGGER IF EXISTS validate_oauth_token_issuance ON oauth_token_issuances;
 CREATE TRIGGER validate_oauth_token_issuance BEFORE INSERT ON oauth_token_issuances
     FOR EACH ROW EXECUTE FUNCTION validate_oauth_token_issuance();
 
+-- An access token that was ended by itself. Everything else that ends one is a change elsewhere,
+-- which oauth_access_token_live() finds.
+CREATE TABLE IF NOT EXISTS oauth_access_revocations (
+    access_jti UUID PRIMARY KEY REFERENCES oauth_token_issuances(access_jti) ON DELETE CASCADE,
+    revoked_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+-- Whether an issued access token still stands for its person at its application. UserInfo and
+-- introspection both ask this, so they cannot disagree. The signature is checked separately.
+CREATE OR REPLACE FUNCTION oauth_access_token_live(jti UUID)
+RETURNS BOOLEAN
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM oauth_token_issuances i
+        JOIN users u ON u.id = i.user_id AND u.status = 'active'
+            AND u.authorization_revision = i.authorization_revision
+        JOIN oauth_grants g ON g.id = i.grant_id AND g.user_id = i.user_id AND g.revoked_at IS NULL
+        JOIN oauth_clients c ON c.id = i.client_id AND c.application_id = i.application_id
+            AND c.deleted_at IS NULL AND c.disabled_at IS NULL
+        JOIN applications a ON a.id = i.application_id AND a.audience = i.audience
+        WHERE i.access_jti = jti
+            AND i.issued_at <= clock_timestamp() AND i.access_expires_at > clock_timestamp()
+            AND application_access_allowed(i.application_id, i.user_id)
+            AND NOT EXISTS (SELECT 1 FROM oauth_access_revocations r WHERE r.access_jti = i.access_jti)
+            -- The refresh family it belongs to: ended by the application, or because a token was reused.
+            AND NOT EXISTS (SELECT 1 FROM oauth_refresh_families f
+                WHERE f.source_code_hash = i.code_hash AND f.revoked_at IS NOT NULL)
+            AND (i.refresh_hash IS NULL OR EXISTS (SELECT 1 FROM oauth_refresh_tokens t
+                JOIN oauth_refresh_families f ON f.id = t.family_id
+                WHERE t.token_hash = i.refresh_hash AND f.revoked_at IS NULL))
+            -- Every scope must still exist, belong to the client and be covered by the consent.
+            AND NOT EXISTS (SELECT 1 FROM unnest(i.scope_names) AS held(name)
+                WHERE NOT EXISTS (SELECT 1 FROM oauth_grant_scopes gs
+                    JOIN oauth_scopes s ON s.id = gs.scope_id
+                    WHERE gs.grant_id = i.grant_id AND s.name = held.name))
+    );
+$$;
+
 CREATE OR REPLACE FUNCTION update_updated_at_column()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -2109,7 +2149,7 @@ BEGIN
         GRANT INSERT ON TABLE platform_operators,platform_operator_enable_requests,
             platform_operator_audit_log,role_audit_log,user_lifecycle_audit_log,user_deletion_audit_log,user_profile_audit_log,application_audit_log,oauth_grant_scopes,
             applications,application_users,oauth_clients,oauth_grants,
-            oauth_client_secrets,oauth_token_issuances,oauth_refresh_families,oauth_refresh_tokens,
+            oauth_client_secrets,oauth_token_issuances,oauth_access_revocations,oauth_refresh_families,oauth_refresh_tokens,
             opaque_exchanges,webauthn_exchanges,admin_attempts,totp_audit_log,
             security_key_audit_log,passkey_audit_log,user_image_switch_events,human_check_events,
             avatar_moderation_events,username_withdrawal_events,sign_in_activity,
@@ -2158,6 +2198,8 @@ BEGIN
         GRANT EXECUTE ON FUNCTION cleanup_expired_tokens() TO permesi_runtime;
         REVOKE ALL ON FUNCTION application_access_allowed(UUID,UUID) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION application_access_allowed(UUID,UUID) TO permesi_runtime;
+        REVOKE ALL ON FUNCTION oauth_access_token_live(UUID) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION oauth_access_token_live(UUID) TO permesi_runtime;
         GRANT EXECUTE ON FUNCTION oauth_scope_ids_valid(UUID[]),oauth_scope_names_valid(TEXT[]) TO permesi_runtime;
         ALTER DEFAULT PRIVILEGES REVOKE ALL ON TABLES FROM permesi_runtime, PUBLIC;
         ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM permesi_runtime, PUBLIC;

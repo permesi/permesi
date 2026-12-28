@@ -124,7 +124,7 @@ pub(super) async fn read_body_first(
     request: Request,
     next: Next,
 ) -> Response {
-    let oauth = matches!(request.uri().path(), "/token" | "/revoke");
+    let oauth = super::handlers::token::answers_in_oauth_format(request.uri().path());
     let route = request
         .extensions()
         .get::<MatchedPath>()
