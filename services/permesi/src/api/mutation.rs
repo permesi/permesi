@@ -123,15 +123,15 @@ impl MutationPolicy {
     pub fn new(lock_timeout_ms: i64, timeout_ms: u64) -> Result<Self> {
         ensure!(
             (1..=10_000).contains(&lock_timeout_ms),
-            "--tenant-lock-timeout-ms must be between 1 and 10000"
+            "--application-lock-timeout-ms must be between 1 and 10000"
         );
         ensure!(
             (1..=30_000).contains(&timeout_ms),
-            "--tenant-mutation-timeout-ms must be between 1 and 30000"
+            "--application-change-timeout-ms must be between 1 and 30000"
         );
         ensure!(
             u64::try_from(lock_timeout_ms)? <= timeout_ms,
-            "--tenant-lock-timeout-ms must not exceed --tenant-mutation-timeout-ms"
+            "--application-lock-timeout-ms must not exceed --application-change-timeout-ms"
         );
         Ok(Self {
             lock_timeout_ms,

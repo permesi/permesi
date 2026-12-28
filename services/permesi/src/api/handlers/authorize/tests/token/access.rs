@@ -86,7 +86,7 @@ async fn tokens_of_one_application_are_refused_by_another() -> Result<()> {
         .await?;
     t.f.operator(operator).await?;
     let context = crate::oauth::service::ApplicationContext::resolved(first_application, operator);
-    let policy = crate::api::tenant::MutationPolicy::for_tests();
+    let policy = crate::api::mutation::MutationPolicy::for_tests();
     crate::oauth::application::put_person(
         &t.f.pool,
         policy,

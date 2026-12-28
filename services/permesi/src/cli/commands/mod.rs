@@ -654,14 +654,6 @@ fn oauth_args(command: Command) -> Command {
                 ),
         )
         .arg(
-            Arg::new("oauth-audience")
-                .long("oauth-audience")
-                .env("PERMESI_OAUTH_AUDIENCE")
-                .hide(true)
-                .value_parser(crate::oauth::config::reject_audience)
-                .help("Removed in 0.7.0: every application has its own audience"),
-        )
-        .arg(
             Arg::new("oidc-signing-key")
                 .long("oidc-signing-key")
                 .env("PERMESI_OIDC_SIGNING_KEY")
@@ -764,17 +756,17 @@ fn oauth_request_args(command: Command) -> Command {
                 .value_parser(clap::value_parser!(i64).range(1..=10_000)),
         )
         .arg(
-            Arg::new("tenant-lock-timeout-ms")
-                .long("tenant-lock-timeout-ms")
-                .env("PERMESI_TENANT_LOCK_TIMEOUT_MS")
+            Arg::new("application-lock-timeout-ms")
+                .long("application-lock-timeout-ms")
+                .env("PERMESI_APPLICATION_LOCK_TIMEOUT_MS")
                 .default_value("1000")
                 .value_parser(clap::value_parser!(i64).range(1..=10_000))
                 .help("Maximum lock wait when an application is changed (milliseconds)"),
         )
         .arg(
-            Arg::new("tenant-mutation-timeout-ms")
-                .long("tenant-mutation-timeout-ms")
-                .env("PERMESI_TENANT_MUTATION_TIMEOUT_MS")
+            Arg::new("application-change-timeout-ms")
+                .long("application-change-timeout-ms")
+                .env("PERMESI_APPLICATION_CHANGE_TIMEOUT_MS")
                 .default_value("5000")
                 .value_parser(clap::value_parser!(u64).range(1..=30_000))
                 .help(

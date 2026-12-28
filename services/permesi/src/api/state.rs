@@ -44,7 +44,7 @@ pub struct AppState {
     /// Last bounded background readiness observation.
     pub observation: service_utils::health::Observation,
     /// Operator limits for application mutation handlers and their transactions.
-    pub tenant_mutations: super::tenant::MutationPolicy,
+    pub application_changes: super::mutation::MutationPolicy,
     /// OPAQUE, session, MFA, and rate-limit state for the auth endpoints.
     pub auth: Arc<AuthState>,
     /// Shared OAuth policy and OpenBao verification key source.
@@ -116,7 +116,7 @@ impl AppState {
             protocol_budget: budget()?,
             management_budget: budget()?,
             observation: service_utils::health::Observation::default(),
-            tenant_mutations: super::tenant::MutationPolicy::for_tests(),
+            application_changes: super::mutation::MutationPolicy::for_tests(),
             oauth: Arc::new(crate::oauth::oidc::OAuthState::new(
                 crate::oauth::config::OAuthConfig::disabled(),
                 &globals,

@@ -88,8 +88,3 @@ which refuses a retention under 30 days and never deletes a record created more 
 that. A trigger rejects changes to completed records. Hourly counters move by one attempt at a time,
 and counters of refused attempts never go down. `incomplete` counters can, because a proven password
 clears its attempt. Deleting an account deletes its records, and the runtime role can delete accounts.
-
-## Upgrade
-
-Moving from 0.6 to 0.7.0 requires a fresh database. Follow the [setup guide](../SETUP.md#moving-from-06-to-070)
-and update the backend and web application together.

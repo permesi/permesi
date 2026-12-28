@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    api::tenant::MutationPolicy,
+    api::mutation::MutationPolicy,
     oauth::{
         application::{self, Change},
         service::{ApplicationContext, Error},
@@ -57,7 +57,7 @@ fn router(f: &Fixture, policy: MutationPolicy) -> Result<Router> {
 /// Uses a dedicated pool to distinguish its acquire deadline from the outer handler budget.
 fn router_with_pool(pool: &PgPool, policy: MutationPolicy) -> Result<Router> {
     let mut state = state(pool)?;
-    state.tenant_mutations = policy;
+    state.application_changes = policy;
     let (router, _) = crate::api::router().split_for_parts();
     Ok(service_utils::api_error::with_error_envelope(
         router.with_state(state),

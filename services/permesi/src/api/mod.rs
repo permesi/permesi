@@ -55,9 +55,9 @@ pub(crate) mod handlers;
 mod avatar_host;
 mod browser;
 mod ingress;
+pub mod mutation;
 mod openapi;
 mod state;
-pub mod tenant;
 mod timestamp;
 
 #[doc(hidden)]
@@ -118,7 +118,7 @@ pub struct AppConfig {
     /// Opt-in OAuth issuer and bounded transaction lifetimes.
     pub oauth: crate::oauth::config::OAuthConfig,
     /// Deadlines of application changes, independent of OAuth protocol configuration.
-    pub tenant_mutations: tenant::MutationPolicy,
+    pub application_changes: mutation::MutationPolicy,
     /// Public identity profiles and universal avatar configuration.
     pub public_identity: Arc<crate::public_identity::PublicIdentityConfig>,
 }
@@ -217,7 +217,7 @@ pub async fn new(
             management_budget: make_budget(config.protocol_limits),
             protocol_budget: make_budget(config.protocol_limits),
             observation,
-            tenant_mutations: config.tenant_mutations,
+            application_changes: config.application_changes,
             oauth: oauth_state,
             auth: auth_state,
             admin: admin_state,

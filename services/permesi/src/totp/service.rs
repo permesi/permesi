@@ -81,8 +81,7 @@ impl TotpService {
         // 3. Encrypt secret (binding AAD to ID)
         let credential_id = Uuid::new_v4();
 
-        let ciphertext =
-            crypto::encrypt_seed(&dek_bytes, &secret_bytes, None, user_id, credential_id)?;
+        let ciphertext = crypto::encrypt_seed(&dek_bytes, &secret_bytes, user_id, credential_id)?;
 
         // 4. Store in DB
         TotpRepo::create_credential_on(
@@ -160,13 +159,8 @@ impl TotpService {
             .get_dek(cred.dek_id)
             .ok_or_else(|| anyhow!("DEK not available (rotated out?)"))?;
 
-        let secret_bytes = crypto::decrypt_seed(
-            &dek_bytes,
-            &cred.seed_ciphertext,
-            None,
-            user_id,
-            credential_id,
-        )?;
+        let secret_bytes =
+            crypto::decrypt_seed(&dek_bytes, &cred.seed_ciphertext, user_id, credential_id)?;
 
         let totp = build_totp(secret_bytes, &self.issuer, "user")?;
 
@@ -247,7 +241,6 @@ impl TotpService {
         let secret_bytes = crypto::decrypt_seed(
             &dek_bytes,
             &cred.seed_ciphertext,
-            None,
             user_id,
             cred.credential_id,
         )?;

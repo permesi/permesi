@@ -21,7 +21,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use super::service::ApplicationContext;
-use crate::api::tenant::record_change;
+use crate::api::mutation::record_change;
 use crypto::{ClientSecret, hash_secret, verify_secret};
 
 /// Validated nonsecret hashing/rotation policy; management works with OIDC disabled.

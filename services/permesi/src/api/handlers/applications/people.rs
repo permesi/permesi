@@ -10,7 +10,7 @@ use super::{
         PutPersonRequest,
     },
 };
-use crate::{api::tenant::MutationPolicy, oauth::application};
+use crate::{api::mutation::MutationPolicy, oauth::application};
 use axum::{
     Json,
     extract::{Path, Query, State},

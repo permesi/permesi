@@ -4,7 +4,7 @@ use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::{AuthenticatedClient, CredentialError, SecretMetadata};
-use crate::api::tenant::{lock_application, lock_operator};
+use crate::api::mutation::{lock_application, lock_operator};
 use crate::oauth::{
     authorization::storage::lock_client, client::ClientType, service::ApplicationContext,
 };

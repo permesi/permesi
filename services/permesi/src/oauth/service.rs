@@ -17,7 +17,7 @@ use super::{
     scope::{ApplicationScope, OAuthScope, PROTOCOL_SCOPES, ScopeRecord},
 };
 use crate::api::handlers::auth::{activity, authority_guard::FACTOR_RECENT_AUTH_SECONDS};
-use crate::api::tenant::{lock_application, lock_operator, record_change};
+use crate::api::mutation::{lock_application, lock_operator, record_change};
 
 const CLIENT_PAGE_SIZE: usize = 50;
 

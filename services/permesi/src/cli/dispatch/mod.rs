@@ -121,15 +121,15 @@ fn mfa_required(matches: &clap::ArgMatches) -> Result<bool> {
 }
 
 /// Revalidates the budgets and deadline ordering of application changes after clap parsing.
-fn tenant_mutation_policy(
+fn application_change_policy(
     matches: &clap::ArgMatches,
-) -> Result<crate::api::tenant::MutationPolicy> {
-    crate::api::tenant::MutationPolicy::new(
+) -> Result<crate::api::mutation::MutationPolicy> {
+    crate::api::mutation::MutationPolicy::new(
         *matches
-            .get_one::<i64>("tenant-lock-timeout-ms")
+            .get_one::<i64>("application-lock-timeout-ms")
             .context("missing application lock timeout")?,
         *matches
-            .get_one::<u64>("tenant-mutation-timeout-ms")
+            .get_one::<u64>("application-change-timeout-ms")
             .context("missing application mutation timeout")?,
     )
 }
@@ -172,7 +172,7 @@ fn pending_state_limit(value: u64) -> Result<usize> {
 }
 
 /// Revalidate auth selection at dispatch; Kubernetes settings never activate fallback.
-/// Auto sockets retain Agent behavior, including ignored legacy `AppRole` arguments.
+/// Auto sockets retain Agent behavior, including ignored `AppRole` arguments.
 pub(crate) fn openbao_auth(
     matches: &clap::ArgMatches,
 ) -> Result<Option<openbao_client::kubernetes::KubernetesAuth>> {
@@ -595,7 +595,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
     let database = database::connection_target(matches, &dsn)?;
     let oauth = crate::oauth::config::OAuthConfig::from_matches(matches)?;
     let http = http_limits(matches, &oauth)?;
-    let tenant_mutations = tenant_mutation_policy(matches)?;
+    let application_changes = application_change_policy(matches)?;
     let public_identity = public_identity_config(matches, &auth_opts, &oauth)?;
 
     let registration = crate::api::handlers::auth::registration::Policy::from_matches(matches)?;
@@ -619,7 +619,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         db_pool,
         http,
         oauth,
-        tenant_mutations,
+        application_changes,
         public_identity,
         openbao_url: openbao_opts.url,
         openbao_target,
@@ -1218,8 +1218,8 @@ mod tests {
     fn application_mutation_budgets_are_validated_by_clap_and_dispatch() -> Result<()> {
         temp_env::with_vars(
             [
-                ("PERMESI_TENANT_LOCK_TIMEOUT_MS", None::<&str>),
-                ("PERMESI_TENANT_MUTATION_TIMEOUT_MS", None::<&str>),
+                ("PERMESI_APPLICATION_LOCK_TIMEOUT_MS", None::<&str>),
+                ("PERMESI_APPLICATION_CHANGE_TIMEOUT_MS", None::<&str>),
             ],
             || {
                 let base = [
@@ -1242,33 +1242,33 @@ mod tests {
                     ("1", "30001"),
                 ] {
                     let args = base.into_iter().chain([
-                        "--tenant-lock-timeout-ms",
+                        "--application-lock-timeout-ms",
                         lock,
-                        "--tenant-mutation-timeout-ms",
+                        "--application-change-timeout-ms",
                         total,
                     ]);
                     assert!(smtp_fixture_command().try_get_matches_from(args).is_err());
                     // Programmatic matches can bypass clap's range validators; dispatch cannot.
                     let matches = smtp_fixture_command()
-                        .mut_arg("tenant-lock-timeout-ms", |arg| {
+                        .mut_arg("application-lock-timeout-ms", |arg| {
                             arg.value_parser(clap::value_parser!(i64))
                         })
-                        .mut_arg("tenant-mutation-timeout-ms", |arg| {
+                        .mut_arg("application-change-timeout-ms", |arg| {
                             arg.value_parser(clap::value_parser!(u64))
                         })
                         .try_get_matches_from(base.into_iter().chain([
-                            "--tenant-lock-timeout-ms",
+                            "--application-lock-timeout-ms",
                             lock,
-                            "--tenant-mutation-timeout-ms",
+                            "--application-change-timeout-ms",
                             total,
                         ]))?;
                     assert!(handler(&matches).is_err());
                 }
                 let matches =
                     smtp_fixture_command().try_get_matches_from(base.into_iter().chain([
-                        "--tenant-lock-timeout-ms",
+                        "--application-lock-timeout-ms",
                         "1000",
-                        "--tenant-mutation-timeout-ms",
+                        "--application-change-timeout-ms",
                         "999",
                     ]))?;
                 assert!(handler(&matches).is_err());

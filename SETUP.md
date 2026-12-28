@@ -188,8 +188,7 @@ One supported way exists: an offline upgrade from one release to the next, with 
 | revision 3, which 0.7.0 creates | applied again; nothing is lost |
 | 0.6 or older, newer, or not Permesi | refused, unchanged |
 
-0.6 cannot be upgraded. 0.7.0 replaced organizations, projects and environments by
-[applications](docs/applications.md) and starts on an [empty database](#moving-from-06-to-070).
+0.7.0 starts on an empty database. A database of 0.6 cannot be upgraded.
 
 1. If user images are on, turn them off in the console.
 2. Stop every Permesi replica. Nobody can sign in until step 5. Genesis can keep running; its
@@ -217,7 +216,7 @@ message says which:
 | Message | What to do |
 | --- | --- |
 | `Permesi is still connected to this database` | stop the remaining replicas, or wait until their connections are gone |
-| `This database belongs to Permesi 0.6 or older` | [start with an empty database](#moving-from-06-to-070) |
+| `This database belongs to Permesi 0.6 or older` | start with an empty database |
 | `Schema revision … cannot be upgraded to …` | upgrade through the releases in between; a newer revision needs its own release |
 | `Run the upgrade as the role that owns the Permesi tables` | connect as `openbao_permesi` |
 | `canceling statement due to lock timeout` | something else uses the tables, such as a backup; repeat afterwards |
@@ -228,33 +227,6 @@ lost then. Installing an older version without restoring is not supported.
 
 The service compares the revision when it starts and refuses an older one. Upgrades with old and
 new replicas running together are not supported yet.
-
-### Moving from 0.6 to 0.7.0
-
-Accounts, organizations and OAuth clients of 0.6 are not taken over. Everyone signs up again, and every
-application gets a new client ID.
-
-1. Stop Permesi and take a [backup](docs/backup-recovery.md). Without it there is no way back to 0.6.
-2. Replace the Permesi database by an empty one as the administrator, then run
-   [`00_init.sql`](#3-database-configuration-postgres-19) again. Genesis keeps its database, and the
-   client ID of the web application stays valid.
-
-   ```sql
-   DROP DATABASE permesi WITH (FORCE);
-   CREATE DATABASE permesi OWNER openbao_permesi;
-   ```
-
-   For a [second instance](docs/second-instance.md) named `shop`, use `shop_permesi` and
-   `openbao_shop_permesi`, and run `00_init.sql` with `-v instance=shop`. Create
-   its database yourself as above: `00_init.sql` refuses a named instance whose roles exist without it.
-   The owners keep their passwords, and `00_init.sql` signs in with them.
-3. Apply the [OpenTofu module](openbao/contrib/opentofu/README.md) of 0.7.0.
-4. Remove `PERMESI_OAUTH_AUDIENCE` / `--oauth-audience` and `PERMESI_TENANT_SLUG_ATTEMPTS` from the
-   configuration. The server refuses to start with the first one: every application has its own audience now.
-5. Start Permesi and its web application of 0.7.0, sign up and
-   [claim the first operator](#7-initial-platform-bootstrap).
-6. Create the applications under Platform admin → Applications. Give each of your apps the new client ID, and
-   each API that checks access tokens the audience shown there. The tokens have no `organization_id` anymore.
 
 ### pg_cron setup (one-time)
 
@@ -709,9 +681,8 @@ For the first two paths, expect status `308` and a `Location` that points at the
 
 ### Deploying with Helm
 
-Use matching application images, canonical SQL and the durable-SMTP
-`permesi-helm` chart. The published 0.6.1 image and SQL pins predate this
-contract. Treat those artifacts as prototype snapshots. For unpublished builds, prepare a candidate fixture from the exact
+Use application images, SQL files and a
+`permesi-helm` chart of the same version. For unpublished builds, prepare a candidate fixture from the exact
 application commit and all three locally built image digests. The chart
 repository documents the [candidate procedure](https://github.com/permesi/permesi-helm/blob/sandbox/docs/install-guide.md#qualifying-candidate-application-images).
 

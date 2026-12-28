@@ -14,7 +14,6 @@ use uuid::Uuid;
 pub fn encrypt_seed(
     dek: &[u8],
     seed: &[u8],
-    tenant_id: Option<Uuid>, // Optional if not strict multi-tenant yet, but good for AAD
     user_id: Uuid,
     credential_id: Uuid,
 ) -> Result<Vec<u8>> {
@@ -25,7 +24,7 @@ pub fn encrypt_seed(
     getrandom::fill(&mut nonce_bytes)?;
     let nonce = Nonce::from(nonce_bytes);
 
-    let aad = construct_aad(tenant_id, user_id, credential_id);
+    let aad = construct_aad(user_id, credential_id);
     let payload = Payload {
         msg: seed,
         aad: &aad,
@@ -50,7 +49,6 @@ pub fn encrypt_seed(
 pub fn decrypt_seed(
     dek: &[u8],
     data: &[u8],
-    tenant_id: Option<Uuid>,
     user_id: Uuid,
     credential_id: Uuid,
 ) -> Result<Vec<u8>> {
@@ -65,7 +63,7 @@ pub fn decrypt_seed(
     let cipher = ChaCha20Poly1305::new_from_slice(dek)
         .map_err(|error| anyhow::anyhow!("Invalid DEK length: {error}"))?;
 
-    let aad = construct_aad(tenant_id, user_id, credential_id);
+    let aad = construct_aad(user_id, credential_id);
     let payload = Payload {
         msg: ciphertext,
         aad: &aad,
@@ -78,10 +76,8 @@ pub fn decrypt_seed(
     Ok(plaintext)
 }
 
-fn construct_aad(tenant_id: Option<Uuid>, user_id: Uuid, credential_id: Uuid) -> Vec<u8> {
-    // AAD = "totp-seed:v1|tenant_id|user_id|credential_id"
-    let tid = tenant_id.unwrap_or_default();
-    format!("totp-seed:v1|{tid}|{user_id}|{credential_id}").into_bytes()
+fn construct_aad(user_id: Uuid, credential_id: Uuid) -> Vec<u8> {
+    format!("totp-seed:v1|{user_id}|{credential_id}").into_bytes()
 }
 
 #[cfg(test)]
@@ -101,11 +97,11 @@ mod tests {
         let user_id = Uuid::new_v4();
         let credential_id = Uuid::new_v4();
 
-        let encrypted = encrypt_seed(&dek, seed, None, user_id, credential_id).unwrap();
+        let encrypted = encrypt_seed(&dek, seed, user_id, credential_id).unwrap();
         assert_ne!(encrypted, seed);
         assert!(encrypted.len() > seed.len());
 
-        let decrypted = decrypt_seed(&dek, &encrypted, None, user_id, credential_id).unwrap();
+        let decrypted = decrypt_seed(&dek, &encrypted, user_id, credential_id).unwrap();
         assert_eq!(decrypted, seed);
     }
 
@@ -117,10 +113,10 @@ mod tests {
         let user_id = Uuid::new_v4();
         let credential_id = Uuid::new_v4();
 
-        let encrypted = encrypt_seed(&dek, seed, None, user_id, credential_id).unwrap();
+        let encrypted = encrypt_seed(&dek, seed, user_id, credential_id).unwrap();
 
         // Try decrypt with wrong credential_id
-        let result = decrypt_seed(&dek, &encrypted, None, user_id, Uuid::new_v4());
+        let result = decrypt_seed(&dek, &encrypted, user_id, Uuid::new_v4());
         assert!(result.is_err());
     }
 
@@ -132,7 +128,7 @@ mod tests {
         let user_id = Uuid::new_v4();
         let credential_id = Uuid::new_v4();
 
-        let mut encrypted = encrypt_seed(&dek, seed, None, user_id, credential_id).unwrap();
+        let mut encrypted = encrypt_seed(&dek, seed, user_id, credential_id).unwrap();
 
         // Tamper with last byte
         let len = encrypted.len();
@@ -140,7 +136,7 @@ mod tests {
             *byte ^= 0xFF;
         }
 
-        let result = decrypt_seed(&dek, &encrypted, None, user_id, credential_id);
+        let result = decrypt_seed(&dek, &encrypted, user_id, credential_id);
         assert!(result.is_err());
     }
 }

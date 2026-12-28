@@ -179,8 +179,6 @@ opaque, and protocol scopes are system-managed exceptions. Any valid single-colo
 application name is interpreted according to this convention; actions are free-form
 OAuth-safe strings, not a vocabulary inferred by the server.
 
-This tightens the previous API, which allowed opaque application names. Before
-upgrading another installation, audit existing application names for this format.
 No rows, assignments, or grants are automatically renamed or deleted. Nonconforming
 rows remain visible for explicit cleanup but cannot be newly assigned to clients.
 Existing assignments remain until explicitly removed; the console shows unsupported
@@ -350,8 +348,7 @@ without path, trailing slash, userinfo, query or fragment. Without it protocol r
 applications cannot be created. The access tokens of an application carry its own audience,
 `<issuer>/apps/<application ID>`, shown in the console and by the API; ID
 tokens use the requesting public client ID as `aud`, not this resource audience.
-`PERMESI_OAUTH_AUDIENCE` / `--oauth-audience`, one audience for everything, was removed in 0.7.0, and the
-server refuses to start while it is set. Clap validates values and dispatch validates them again.
+Clap validates values and dispatch validates them again.
 The issuer must be the public origin that serves Permesi itself (production:
 `https://auth.permesi.com`), not the frontend: every advertised endpoint is derived
 from it, and `/authorize` reads the host-only `__Host-permesi_session` cookie set by that
@@ -585,4 +582,4 @@ See the [controlled beta tracker](https://github.com/permesi/permesi/issues/22) 
 - **Reverse-proxy log hygiene:** Consent's `Referrer-Policy: same-origin` preserves incoming query parameters on same-origin POSTs (without carrying authorization codes); configure reverse-proxy access logs to strip query strings and `Referer` headers.
 - **Ambiguous commit acknowledgements:** If a connection drops during a credential-issuance or token-exchange `COMMIT`, the server may have committed without delivering the response. Clients must not blindly retry issuance; refresh credential metadata (or start a fresh authorization flow) to reconcile state.
 - **Key retirement:** Never trim or retire previous `oidc-signing` versions in OpenBao until all issued token lifetimes, downstream JWKS caches, and rollback windows have elapsed.
-- **Application lock contention:** Authorization and redemption take the application row with a `SHARE` lock; sustained overlapping readers can hold back a change to that application until `--tenant-lock-timeout-ms` returns `503`. Fair coordination remains planned.
+- **Application lock contention:** Authorization and redemption take the application row with a `SHARE` lock; sustained overlapping readers can hold back a change to that application until `--application-lock-timeout-ms` returns `503`. Fair coordination remains planned.

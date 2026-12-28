@@ -24,7 +24,7 @@ fn normalize_openbao_mount(arg: &str, value: &str) -> Result<String> {
 }
 
 /// Revalidate auth selection at dispatch; Kubernetes settings never activate fallback.
-/// Auto sockets retain Agent behavior, including ignored legacy `AppRole` arguments.
+/// Auto sockets retain Agent behavior, including ignored `AppRole` arguments.
 pub(crate) fn openbao_auth(
     matches: &clap::ArgMatches,
 ) -> Result<Option<openbao_client::kubernetes::KubernetesAuth>> {

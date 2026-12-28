@@ -32,7 +32,7 @@ use super::{
 };
 use crate::api::{
     handlers::auth::activity,
-    tenant::{MutationPolicy, record_change, record_transition},
+    mutation::{MutationPolicy, record_change, record_transition},
 };
 
 const PAGE_SIZE: usize = 50;

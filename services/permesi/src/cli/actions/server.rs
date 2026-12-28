@@ -28,7 +28,7 @@ pub struct Args {
     pub db_pool: PoolConfig,
     pub http: service_utils::http_limits::HttpLimits,
     pub oauth: crate::oauth::config::OAuthConfig,
-    pub tenant_mutations: api::tenant::MutationPolicy,
+    pub application_changes: api::mutation::MutationPolicy,
     pub public_identity: std::sync::Arc<crate::public_identity::PublicIdentityConfig>,
     pub openbao_url: String,
     pub openbao_target: openbao_client::OpenBaoTarget,
@@ -262,7 +262,7 @@ fn build_app_config(args: &Args, openbao_addr: String) -> api::AppConfig {
         database: args.db_pool,
         http: args.http,
         oauth: args.oauth.clone(),
-        tenant_mutations: args.tenant_mutations,
+        application_changes: args.application_changes,
         public_identity: std::sync::Arc::clone(&args.public_identity),
     }
 }
@@ -632,7 +632,7 @@ mod tests {
             admission_max_age: Duration::from_secs(60),
             admission_iat_leeway: 5,
             oauth: crate::oauth::config::OAuthConfig::disabled(),
-            tenant_mutations: api::tenant::MutationPolicy::for_tests(),
+            application_changes: api::mutation::MutationPolicy::for_tests(),
             admission_issuer: None,
             admission_audience: None,
             tls_pem_bundle: None,

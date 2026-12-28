@@ -227,8 +227,8 @@ Applications belong to the instance and are managed by enabled platform operator
 `assigned`, with one exception per person. See [Applications](../../docs/applications.md) for the API, the rules
 and what pausing and deleting do.
 
-Changes use `PERMESI_TENANT_LOCK_TIMEOUT_MS` (default 1000 ms, 1–10000)
-and `PERMESI_TENANT_MUTATION_TIMEOUT_MS` (default 5000 ms, 1–30000); the lock budget
+Changes use `PERMESI_APPLICATION_LOCK_TIMEOUT_MS` (default 1000 ms, 1–10000)
+and `PERMESI_APPLICATION_CHANGE_TIMEOUT_MS` (default 5000 ms, 1–30000); the lock budget
 cannot exceed the handler budget. PostgreSQL limits are transaction-local and preserve
 stricter existing database limits. Exhaustion returns generic 503; reconcile ambiguous
 outcomes before deliberate retry. See [mutation deadlines](../../docs/mutation-deadlines.md)

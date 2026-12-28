@@ -15,7 +15,7 @@ use super::{
 use crate::{
     api::{
         handlers::auth::{AuthState, RateLimitAction},
-        tenant::MutationPolicy,
+        mutation::MutationPolicy,
     },
     oauth::{
         application::{self, Change},

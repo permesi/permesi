@@ -7,8 +7,8 @@ process-local coordination or sticky session is required. The settings kept the 
 
 | CLI flag | Environment variable | Default | Accepted range |
 | --- | --- | --- | --- |
-| `--tenant-lock-timeout-ms` | `PERMESI_TENANT_LOCK_TIMEOUT_MS` | 1000 ms | 1–10000 ms |
-| `--tenant-mutation-timeout-ms` | `PERMESI_TENANT_MUTATION_TIMEOUT_MS` | 5000 ms | 1–30000 ms |
+| `--application-lock-timeout-ms` | `PERMESI_APPLICATION_LOCK_TIMEOUT_MS` | 1000 ms | 1–10000 ms |
+| `--application-change-timeout-ms` | `PERMESI_APPLICATION_CHANGE_TIMEOUT_MS` | 5000 ms | 1–30000 ms |
 
 The lock budget cannot exceed the handler budget. Clap validates these values; dispatch
 independently revalidates the ranges and their relationship before constructing router
@@ -46,7 +46,7 @@ keep their 401, 403, 404 and 409 answers.
 Pausing or deleting an application, or restricting it to assigned people, ends the saved consent of
 everybody affected in the same transaction. In a local test 80,000 people took 2.6 seconds, and 200,000 did
 not fit into the default 5 seconds: the answer was 503 and nothing changed. Raise
-`--tenant-mutation-timeout-ms` for an application of that size. Until then, disabling each of its clients
+`--application-change-timeout-ms` for an application of that size. Until then, disabling each of its clients
 stops sign-ins and has no such deadline. Changing one person does not depend on the number of people.
 
 Transient or ambiguous mutations are never automatically replayed. A deadline or lost

@@ -99,14 +99,6 @@ pub(crate) fn parse_issuer(value: &str) -> Result<String> {
     Ok(value.to_owned())
 }
 
-/// Refuses the server-wide audience that applications replaced. A leftover setting would
-/// otherwise be ignored in silence while resource servers still expect its value.
-pub(crate) fn reject_audience(_: &str) -> Result<String> {
-    anyhow::bail!(
-        "--oauth-audience and PERMESI_OAUTH_AUDIENCE were removed in 0.7.0: every application has its own audience"
-    )
-}
-
 /// Prevents transit path injection by limiting the operator-selected key to one segment.
 pub(crate) fn parse_key_name(value: &str) -> Result<String> {
     ensure!(
@@ -178,7 +170,6 @@ mod cli_tests {
                 ("PERMESI_TLS_PEM_BUNDLE", None::<&str>),
                 ("PERMESI_PORT", None),
                 ("PERMESI_OIDC_ISSUER", None),
-                ("PERMESI_OAUTH_AUDIENCE", None),
                 ("PERMESI_OAUTH_CODE_TTL_SECONDS", None),
                 ("PERMESI_OAUTH_REQUEST_TTL_SECONDS", None),
                 ("PERMESI_OAUTH_LOCK_TIMEOUT_MS", None),
@@ -193,14 +184,6 @@ mod cli_tests {
                 ("PERMESI_FRONTEND_BASE_URL", Some("https://permesi.dev")),
             ],
             || -> Result<()> {
-                let mut args = arguments();
-                args.extend(["--oauth-audience", "jobs-api"]);
-                let refused = crate::cli::commands::new().try_get_matches_from(args);
-                assert!(refused.is_err_and(|e| e.to_string().contains("removed in 0.7.0")));
-                temp_env::with_var("PERMESI_OAUTH_AUDIENCE", Some("jobs-api"), || {
-                    let refused = crate::cli::commands::new().try_get_matches_from(arguments());
-                    assert!(refused.is_err_and(|e| e.to_string().contains("removed in 0.7.0")));
-                });
                 let mut args = arguments();
                 args.extend([
                     "--oidc-issuer",
