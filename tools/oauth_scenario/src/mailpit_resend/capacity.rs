@@ -32,7 +32,8 @@ pub(super) async fn assert_uniform(
         protected_counts(infra).await? == before,
         "Ineligible resend changed protected state.",
     )?;
-    sqlx::query("UPDATE email_outbox_policy SET pending_cap=1,retained_cap=1")
+    // The smallest policy leaves verification mail one slot, which the first account holds.
+    sqlx::query("UPDATE email_outbox_policy SET pending_cap=2,retained_cap=2")
         .execute(&infra.pool)
         .await
         .safe("Cannot select isolated fixture capacity.")?;
