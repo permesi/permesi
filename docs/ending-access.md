@@ -71,7 +71,7 @@ counting as soon as one of these changes is committed:
 
 Signing out of Permesi in one browser is not in this list. It ends that browser session, and the
 applications keep their access. **Sign out everywhere** under **Security** (`DELETE /v1/me/sessions`) ends
-every session and every token of the person. The applications stay connected, so signing in again asks for no
+every session and every token of the person, and a sign-in that is under way elsewhere can't finish. The applications stay connected, so signing in again asks for no
 new consent.
 
 ## Be told when access ends
@@ -82,7 +82,8 @@ address** in the console, and Permesi tells it when somebody's access ended. Thi
 libraries support.
 
 1. The change that ends access writes a message in the same transaction: everything about a person or an
-   application in the table above, but not `/revoke` and reuse, which concern a single sign-in.
+   application in the table above. `/revoke` and reuse concern a single sign-in, and after a scope is deleted
+   from the application its people still have access, so these send none.
 2. Within a few seconds, Permesi sends `POST` with the form field `logout_token` to your address.
 3. Check the token like an ID token: signature, `iss`, `aud` (your client ID), `iat` and `exp`. Its header has
    `typ` `logout+jwt`, `events` contains `http://schemas.openid.net/event/backchannel-logout`, and there is no
@@ -90,7 +91,7 @@ libraries support.
 4. End all your sessions of the person in `sub`, also if there are none, and answer `200`.
 
 After any other answer Permesi tries again: after 10 seconds, then twice as long each time, up to an hour, for
-one day. You may get a message twice. One that could not be delivered within a day is dropped and logged with
+one day. Removing the address also drops the messages that are waiting. You may get a message twice. One that could not be delivered within a day is dropped and logged with
 the client ID. So the message makes your application fast, and `/introspect` makes it certain.
 
 The address must be HTTPS with a host name that leads to a public address, on the usual port. If your

@@ -193,7 +193,17 @@ async fn client_sign_out_address_is_checked_kept_and_removed() -> Result<()> {
     // Another change leaves it alone, and an empty one removes it.
     let (_, renamed) = patch(json!({"name":"Renamed"})).await?;
     assert_eq!(renamed.get("backchannel_logout_uri"), Some(&json!(address)));
-    let (_, removed) = patch(json!({"backchannel_logout_uri":""})).await?;
+    // Messages that wait for this address go with it, also those of the same request.
+    sqlx::query("INSERT INTO oauth_logout_messages(client_id,subject) SELECT id,uuidv4() FROM oauth_clients")
+        .execute(&f.db.pool)
+        .await?;
+    let (_, removed) = patch(json!({"backchannel_logout_uri":"","disabled":true})).await?;
+    let waiting: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM oauth_logout_messages m JOIN oauth_clients c ON c.id=m.client_id WHERE c.name='Renamed'",
+    )
+    .fetch_one(&f.db.pool)
+    .await?;
+    assert_eq!(waiting, 0);
     assert_eq!(removed.get("backchannel_logout_uri"), Some(&Value::Null));
     Ok(())
 }

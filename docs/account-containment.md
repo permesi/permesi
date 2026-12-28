@@ -56,8 +56,8 @@ Reactivation restores verified accounts to `active` and unverified accounts to
 The operator must separately verify the incident resolution before requesting
 recovery; the API does not establish external identity, KYC or resource ownership.
 
-Every status transition also advances a database-clock `authentication_not_before`
-cutoff. OPAQUE and discoverable passkey login carry their authenticated exchange
+Every status transition, new password, recovery and sign-out everywhere also advances a
+database-clock `authentication_not_before` cutoff. OPAQUE and discoverable passkey login carry their authenticated exchange
 creation time through proof verification and compare it while holding current
 identity authority. A proof consumed before suspension cannot finish after
 reactivation, even though its exchange row is already gone. Anonymous passkey

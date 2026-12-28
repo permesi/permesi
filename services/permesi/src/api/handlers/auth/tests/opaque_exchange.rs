@@ -2148,6 +2148,43 @@ async fn opaque_schema_reapplication_preserves_pending_exchange_and_runtime_perm
     Ok(())
 }
 
+/// The password still fits after signing out everywhere, so only the time of the proof tells a
+/// sign-in that was under way from a new one.
+#[tokio::test]
+async fn sign_out_everywhere_stops_a_sign_in_that_already_proved_itself() -> Result<()> {
+    let f = Fixture::new(Duration::from_secs(300), 100)
+        .await?
+        .context("this regression requires PostgreSQL")?;
+    let take = |id| {
+        let pool = f.db.pool.clone();
+        async move {
+            let auth = auth_state();
+            let opaque = auth.opaque();
+            opaque
+                .take_login_state(&pool, id, ExchangePurpose::Login, 1000)
+                .await?
+                .context("real sealed proof")
+        }
+    };
+    let state = take(f.proof(None).await?.id).await?;
+    let identity = state.identity.context("bound identity")?;
+    let mut tx = f.db.pool.begin().await?;
+    super::super::storage::sign_out_everywhere(
+        &mut tx,
+        f.user,
+        &crate::api::handlers::auth::Client::default(),
+    )
+    .await?;
+    tx.commit().await?;
+    let late = lock_identity(&f.db.pool, &identity, state.created_at, 1000).await?;
+    assert!(late.is_none());
+    let state = take(f.proof(None).await?.id).await?;
+    let identity = state.identity.context("bound identity")?;
+    let fresh = lock_identity(&f.db.pool, &identity, state.created_at, 1000).await?;
+    assert!(fresh.is_some(), "a new sign-in works");
+    Ok(())
+}
+
 /// A consumed proof and a still-pending proof both remain unusable after status recovery.
 #[tokio::test]
 async fn opaque_login_containment_cutoff_rejects_consumed_and_pending_old_proofs() -> Result<()> {

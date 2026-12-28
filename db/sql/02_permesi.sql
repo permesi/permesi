@@ -87,12 +87,13 @@ CREATE OR REPLACE FUNCTION advance_user_authorization_revision() RETURNS TRIGGER
 LANGUAGE plpgsql AS $$
 BEGIN
     IF NEW.status IS DISTINCT FROM OLD.status THEN
-        NEW.authentication_not_before := clock_timestamp();
         NEW.authorization_revision := uuidv4();
     END IF;
     IF NEW.opaque_registration_record IS DISTINCT FROM OLD.opaque_registration_record
         OR NEW.authorization_revision IS DISTINCT FROM OLD.authorization_revision THEN
         NEW.authorization_revision := uuidv4();
+        -- A sign-in that proved itself before this moment must not finish afterwards.
+        NEW.authentication_not_before := clock_timestamp();
     END IF;
     RETURN NEW;
 END $$;

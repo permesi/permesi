@@ -326,12 +326,19 @@ pub(crate) async fn patch_client(
         sqlx::query("UPDATE oauth_client_secrets SET revoked_at = NOW() WHERE client_id = $1 AND revoked_at IS NULL")
             .bind(client.id).execute(&mut *tx).await?;
     }
-    let updated = sqlx::query_as(
+    let updated: Client = sqlx::query_as(
         "UPDATE oauth_clients SET name = COALESCE($2, name), disabled_at = CASE
          WHEN $3 = TRUE THEN COALESCE(disabled_at, NOW()) WHEN $3 = FALSE THEN NULL ELSE disabled_at END,
          backchannel_logout_uri = CASE WHEN $4::text IS NULL THEN backchannel_logout_uri ELSE NULLIF($4, '') END
          WHERE id = $1 RETURNING *",
     ).bind(client.id).bind(name).bind(disabled).bind(address).fetch_one(&mut *tx).await?;
+    if updated.backchannel_logout_uri.is_none() {
+        // Whoever removes the address wants no more messages, also not after adding another one.
+        sqlx::query("DELETE FROM oauth_logout_messages WHERE client_id = $1")
+            .bind(client.id)
+            .execute(&mut *tx)
+            .await?;
+    }
     let action = match disabled {
         Some(true) => "client_disable",
         Some(false) => "client_enable",

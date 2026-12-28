@@ -292,6 +292,37 @@ async fn logout_messages_survive_a_server_that_dies_and_are_shared_between_serve
     Ok(())
 }
 
+/// Two messages about one person become one, and the newest stays: it has a day left.
+#[tokio::test]
+async fn logout_messages_about_one_person_merge_into_the_newest() -> Result<()> {
+    let t = TokenFixture::new().await?;
+    let apps = Apps::default();
+    let courier = courier(&t, &apps.serve().await?).await?;
+    register(&t, "https://app.example/").await?;
+    apps.break_only(&["/app.example/"]);
+    // Both orders of the random IDs, because one of them would pass by luck.
+    sqlx::query(
+        "INSERT INTO oauth_logout_messages(id,client_id,subject,created_at)
+         SELECT v.id::uuid,c.id,v.subject::uuid,now()-v.age*INTERVAL '1 hour' FROM oauth_clients c,(VALUES
+             ('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-0000000000aa',23),
+             ('00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-0000000000aa',0),
+             ('00000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-0000000000bb',0),
+             ('00000000-0000-4000-8000-000000000004','00000000-0000-4000-8000-0000000000bb',23)
+         ) v(id,subject,age) WHERE c.client_id=$1",
+    )
+    .bind(t.f.client)
+    .execute(&t.f.pool)
+    .await?;
+    courier.deliver_batch().await?;
+    let left: (i64, bool) = sqlx::query_as(
+        "SELECT count(*),bool_and(created_at>now()-INTERVAL '1 hour') FROM oauth_logout_messages",
+    )
+    .fetch_one(&t.f.pool)
+    .await?;
+    assert_eq!(left, (2, true));
+    Ok(())
+}
+
 /// The client of production refuses a name that leads to this machine, and logs name no address.
 #[tokio::test]
 async fn logout_messages_do_not_reach_private_addresses() -> Result<()> {

@@ -229,13 +229,15 @@ impl Courier {
         .await?;
         if !claimed.is_empty() {
             let ids: Vec<Uuid> = claimed.iter().map(|message| message.id).collect();
-            // Each of these was committed before this claim, so the claimed message covers it.
+            // Each of these was committed before this claim, so the claimed message covers it. The
+            // newest stays, because its day to be delivered ends last.
             let covered: Vec<Uuid> = sqlx::query_scalar(
                 "DELETE FROM oauth_logout_messages WHERE id IN (
                      SELECT q.id FROM oauth_logout_messages q
                      JOIN oauth_logout_messages k ON k.client_id = q.client_id
-                         AND k.subject = q.subject AND k.id <> q.id
-                     WHERE k.id = ANY($1) AND (q.id <> ALL($1) OR k.id < q.id)
+                         AND k.subject = q.subject
+                         AND (q.created_at, q.id) < (k.created_at, k.id)
+                     WHERE k.id = ANY($1)
                      FOR UPDATE OF q SKIP LOCKED) RETURNING id",
             )
             .bind(&ids)
