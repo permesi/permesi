@@ -3,7 +3,9 @@
 //! Flow Overview:
 //! 1) The provider confirms a permanent identifier and, if it answers for it, an address.
 //! 2) An unknown identifier gets an account in the transaction of its first sign-in, if the settings
-//!    of the provider or a rule of an application let it in. Nothing remains of a refused one.
+//!    of the provider or a rule of an application let it in. Somebody whom no rule names, because the
+//!    provider is open to anyone, also needs what the signup form needs: a signup mode that accepts
+//!    the address, and the human check where one is on. Nothing remains of a refused one.
 //! 3) Every later sign-in stores what the provider confirms now and asks the same rules again.
 //!
 //! Security boundary: the permanent identifier says who somebody is, and the address only whether
@@ -44,6 +46,10 @@ pub(super) struct Address {
 }
 
 impl Address {
+    pub(super) fn email(&self) -> &str {
+        &self.email
+    }
+
     /// Reads the claims `email`, `email_verified` and `hd`. A verified address alone is not enough:
     /// the provider may only have sent a mail there once, long before it belonged to somebody else.
     pub(super) fn confirmed(
@@ -318,6 +324,24 @@ pub(super) async fn admitted(connection: &mut PgConnection, user: Uuid) -> Resul
         .fetch_one(connection)
         .await
         .map_err(storage)
+}
+
+/// Whether an operator named this person: by address, by company, or for one application. Without
+/// that only a provider that is open to anyone lets them in, and then the rules for strangers apply
+/// too. Call it after [`admitted`], which ties the rules for the address to the person.
+pub(super) async fn named(connection: &mut PgConnection, user: Uuid) -> Result<bool, Failure> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM user_origins o JOIN entry_rules r ON r.provider=o.provider
+             LEFT JOIN applications a ON a.id=r.application_id
+             WHERE o.user_id=$1
+                 AND ((r.kind='address' AND r.value=o.address AND r.subject=o.subject)
+                     OR (r.kind='domain' AND r.value=o.organization))
+                 AND (r.application_id IS NULL OR (a.disabled_at IS NULL AND a.deleted_at IS NULL)))",
+    )
+    .bind(user)
+    .fetch_one(connection)
+    .await
+    .map_err(|error| unavailable("read who may enter", &error))
 }
 
 /// Whether this account belongs to a company, so that only its provider may sign it in and nothing

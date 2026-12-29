@@ -1,7 +1,8 @@
 # Human check
 
 Permesi can ask visitors to show that they are human before they sign up, resend a verification link
-or request a password reset. It uses
+or request a password reset, and before a [sign-in provider](sign-in-providers.md) that is open to
+anyone creates a new account. It uses
 [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) with **your own** keys. No keys
 are built into Permesi, and your site does not have to be hosted at Cloudflare.
 
@@ -107,10 +108,15 @@ Set the same values on every replica.
    finish a signup without one. The ticket can be sent again in that time; the rate and mail limits
    apply to every use. A stricter mode applies to signups that start after it.
 
+A sign-in provider says only at the end whether somebody is new. A new person who needs the check comes
+back to the sign-in page with `check_needed`, passes the check there and goes to the provider once more.
+The server remembers in that round trip that the token was accepted; it still accepts the round trip only
+once and from the same browser. People who have an account, or whom an operator listed, never get there.
+
 A refused token answers 403 `challenge_failed`, also with the site key, and the page offers a new check. If Cloudflare gives
 no usable answer in time, the answer is 503 `challenge_unavailable`. Visitors who must be asked cannot
-continue during such an outage; choose Off to let everybody through. Signing in never asks
-for the check, and requests that wait for Cloudflare may use only half of `--public-max-in-flight`; the
+continue during such an outage; choose Off to let everybody through. Signing in to an existing account
+never asks for the check, and requests that wait for Cloudflare may use only half of `--public-max-in-flight`; the
 rest get the same 503 at once. With that option at 1 there is no half, so keep it higher.
 
 Permesi does not send the visitor's address to Cloudflare. A visitor who is asked does load the widget

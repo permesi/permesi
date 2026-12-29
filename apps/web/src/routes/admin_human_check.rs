@@ -82,7 +82,7 @@ pub(super) fn HumanCheckCard(refresh: RwSignal<u32>) -> impl IntoView {
                 }}
             </div>
             <p class="text-sm text-gray-500 dark:text-gray-400">
-                "Asks visitors to show that they are human before they sign up, resend a verification link or reset a password. Signing in never needs it."
+                "Asks visitors to show that they are human before they sign up, resend a verification link or reset a password, and before a provider that is open to anyone gives them a new account. Signing in to an account never needs it."
             </p>
             <div aria-live="polite">
                 {move || {

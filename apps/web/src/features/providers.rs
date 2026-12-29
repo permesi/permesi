@@ -52,6 +52,7 @@ pub enum Outcome {
 pub enum Failure {
     Cancelled,
     NotConnected,
+    CheckNeeded,
     Taken,
     Reauthenticate,
     PasswordNeeded,
@@ -67,6 +68,7 @@ impl Outcome {
             return Some(Self::Failed(match error.as_str() {
                 "cancelled" => Failure::Cancelled,
                 "not_connected" => Failure::NotConnected,
+                "check_needed" => Failure::CheckNeeded,
                 "taken" => Failure::Taken,
                 "reauthenticate" => Failure::Reauthenticate,
                 "password_needed" => Failure::PasswordNeeded,
@@ -85,6 +87,9 @@ impl Failure {
             Self::Cancelled => "You cancelled. Nothing was changed.",
             Self::NotConnected => {
                 "We can't sign you in with this account. If you already have an account here, sign in with your passkey or password, then connect it under Security. Otherwise ask the person who runs this site."
+            }
+            Self::CheckNeeded => {
+                "You are new here. Continue with the same account once more and confirm that you are human. Then your account is created."
             }
             Self::Taken => {
                 "It is already connected to another account here. Disconnect it there first."
@@ -234,12 +239,26 @@ pub async fn available() -> Result<Vec<Provider>, AppError> {
         .map(|list| list.providers)
 }
 
+/// What to tell the server about a sign-in that starts.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Login {
+    /// The server said that this person is new and has to pass the human check.
+    pub new_account: bool,
+    /// Token of that check, once it is passed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub challenge_token: Option<String>,
+}
+
 /// Starts to sign in and returns where to go. The answer sets the cookie that the return needs.
-pub async fn start_login(provider: &Provider, zero_token: &str) -> Result<String, AppError> {
+pub async fn start_login(
+    provider: &Provider,
+    login: &Login,
+    zero_token: &str,
+) -> Result<String, AppError> {
     let headers = [("X-Permesi-Zero-Token".to_owned(), zero_token.to_owned())];
     let path = format!("/v1/auth/provider/{}/login", provider.id);
     let answer: Redirect =
-        post_json_with_headers_with_credentials_response(&path, &json!({}), &headers).await?;
+        post_json_with_headers_with_credentials_response(&path, login, &headers).await?;
     Ok(answer.url)
 }
 
@@ -318,6 +337,10 @@ mod tests {
         assert_eq!(
             read("provider_error", "taken"),
             Some(Outcome::Failed(Failure::Taken))
+        );
+        assert_eq!(
+            read("provider_error", "check_needed"),
+            Some(Outcome::Failed(Failure::CheckNeeded))
         );
         assert_eq!(
             read("provider_error", "<b>call this number</b>"),

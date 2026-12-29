@@ -30,6 +30,7 @@ const COOKIE_NAME: &str = "__Host-permesi_provider";
 
 mod every;
 mod newcomers;
+mod strangers;
 
 type Query = BTreeMap<String, String>;
 
@@ -115,6 +116,16 @@ impl Lab {
     ) -> Result<(StatusCode, Value)> {
         let f = &self.f;
         call(&f.router, &f.token, &f.admission, method, path, body).await
+    }
+
+    /// Restarts the service with something changed; the database stays.
+    fn restart(&mut self, change: impl FnOnce(AuthState) -> AuthState) -> Result<()> {
+        self.f.router = Router::new();
+        let auth = Arc::into_inner(std::mem::replace(&mut self.f.state.auth, auth_state()))
+            .context("the state is shared")?;
+        self.f.state.auth = Arc::new(change(auth));
+        self.f.router = router(&self.f.state);
+        Ok(())
     }
 
     async fn configure(&self, enabled: bool) -> Result<(StatusCode, Value)> {
@@ -943,11 +954,7 @@ async fn provider_return_counts_only_with_a_cookie() -> Result<()> {
         RateLimitConfig::new(600, 100, 50),
         crate::api::handlers::auth::SubjectKey::derive(&[9; 32])?,
     );
-    lab.f.router = Router::new();
-    let auth = Arc::into_inner(std::mem::replace(&mut lab.f.state.auth, auth_state()))
-        .context("the state is shared")?;
-    lab.f.state.auth = Arc::new(auth.with_rate_limiter(limiter));
-    lab.f.router = router(&lab.f.state);
+    lab.restart(|auth| auth.with_rate_limiter(limiter))?;
     let counted = "SELECT COALESCE(sum(attempts),0)::bigint FROM auth_rate_limits WHERE action='provider_login'";
     let query = "state=x&iss=https%3A%2F%2Faccounts.google.com&code=x";
     for _ in 0..3 {

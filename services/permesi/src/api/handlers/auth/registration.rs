@@ -135,14 +135,29 @@ impl Policy {
             })
     }
 
-    /// Whether somebody may come in with an address that a sign-in provider confirmed. The signup
-    /// mode does not apply, because operators decide about the provider; refused domains do. No mail
-    /// has to reach the address.
+    /// Whether an address that a sign-in provider confirmed can be used here at all: refused domains
+    /// can't. No mail has to reach the address. A new account for somebody whom no operator named also
+    /// needs [`Self::accepts_stranger_from_provider`].
     pub(crate) fn accepts_from_provider(&self, email: &str) -> bool {
         email
             .rsplit_once('@')
             .and_then(|(_, domain)| parse_domain(domain).ok())
             .is_some_and(|domain| !within(&domain, &self.refused))
+    }
+
+    /// Authorizes a new account for somebody whom no operator named, only because a sign-in provider is
+    /// open to anyone: the signup mode decides as it does for the form, so that a provider is no way
+    /// around it. Whether a mail can reach the address does not matter, unlike in [`Self::permits`].
+    pub(crate) fn accepts_stranger_from_provider(&self, email: &str) -> bool {
+        self.accepts_from_provider(email)
+            && match self.mode {
+                Mode::Public => true,
+                Mode::Restricted => email
+                    .rsplit_once('@')
+                    .and_then(|(_, domain)| parse_domain(domain).ok())
+                    .is_some_and(|domain| self.allowed.contains(&domain)),
+                Mode::Closed => false,
+            }
     }
 
     /// Returns the canonical DNS domain of an address the SMTP transport can deliver to.
@@ -183,6 +198,16 @@ impl Policy {
     pub(crate) fn closed(self) -> Self {
         Self {
             mode: Mode::Closed,
+            ..self
+        }
+    }
+
+    /// The same policy after an operator restricted registration to these domains.
+    #[cfg(test)]
+    pub(crate) fn restricted(self, domains: &[&str]) -> Self {
+        Self {
+            mode: Mode::Restricted,
+            allowed: domains.iter().map(|&domain| domain.into()).collect(),
             ..self
         }
     }

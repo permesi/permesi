@@ -139,12 +139,13 @@ pub(super) struct Started {
 
 /// Who starts the round trip.
 pub(super) enum Starter<'a> {
-    Anyone(&'a Client),
-    /// A person whose session was just checked and is locked on this connection.
-    Person {
-        user: Uuid,
-        session_hash: &'a [u8],
+    Anyone {
+        client: &'a Client,
+        /// Whether they just showed that they are human.
+        human: bool,
     },
+    /// A person whose session was just checked and is locked on this connection.
+    Person { user: Uuid, session_hash: &'a [u8] },
 }
 
 /// The provider's settings when the round trip started. Any change since then ends it.
@@ -183,15 +184,17 @@ pub(super) async fn start(
     starter: &Starter<'_>,
 ) -> Result<Started, StartError> {
     let limits = config.operations();
-    let (purpose, user, session_hash, tag) = match starter {
-        Starter::Anyone(client) => {
+    let (purpose, user, session_hash, human, tag) = match starter {
+        Starter::Anyone { client, human } => {
             let network = client_subject(client.ip());
-            (Purpose::Login, None, None, format!("provider:ip:{network}"))
+            let tag = format!("provider:ip:{network}");
+            (Purpose::Login, None, None, *human, tag)
         }
         Starter::Person { user, session_hash } => (
             Purpose::Connect,
             Some(*user),
             Some(*session_hash),
+            false,
             format!("provider:user:{user}"),
         ),
     };
@@ -232,8 +235,8 @@ pub(super) async fn start(
     sqlx::query(
         "INSERT INTO provider_exchanges
             (state_hash,browser_hash,provider,revision,purpose,user_id,session_hash,subject_tag,
-             created_at,expires_at)
-         SELECT $1,$2,$3,$4,$5,$6,$7,$8,started,started+$9*INTERVAL '1 second'
+             human,created_at,expires_at)
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$10,started,started+$9*INTERVAL '1 second'
          FROM clock_timestamp() AS started",
     )
     .bind(Sha256::digest(state).to_vec())
@@ -245,6 +248,7 @@ pub(super) async fn start(
     .bind(session_hash)
     .bind(tag.as_slice())
     .bind(ttl)
+    .bind(human)
     .execute(&mut *connection)
     .await?;
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(browser.verifier()?));
@@ -274,10 +278,20 @@ pub(super) struct Pending {
     pub(super) created_at: Timestamp,
     /// The account and the session that asked to connect.
     pub(super) person: Option<(Uuid, Vec<u8>)>,
+    /// Whether this browser passed the human check right before it left.
+    pub(super) human: bool,
 }
 
-/// Purpose, revision, creation time, person, session, and whether it is still valid.
-type Row = (String, Uuid, Timestamp, Option<Uuid>, Option<Vec<u8>>, bool);
+/// Purpose, revision, creation time, person, session, human check, and whether it is still valid.
+type Row = (
+    String,
+    Uuid,
+    Timestamp,
+    Option<Uuid>,
+    Option<Vec<u8>>,
+    bool,
+    bool,
+);
 
 /// Consumes the round trip that `state` and the browser's cookie name together, and commits that
 /// before the caller uses it, so no answer can be used twice. A wrong cookie consumes nothing.
@@ -294,7 +308,7 @@ pub(super) async fn take(
         let row: Option<Row> = sqlx::query_as(
             "DELETE FROM provider_exchanges
              WHERE state_hash=$1 AND browser_hash=$2 AND provider=$3
-             RETURNING purpose,revision,created_at,user_id,session_hash,
+             RETURNING purpose,revision,created_at,user_id,session_hash,human,
                  expires_at>clock_timestamp() AS live",
         )
         .bind(Sha256::digest(&state).to_vec())
@@ -307,7 +321,8 @@ pub(super) async fn take(
     }
     .await
     .map_err(|error| unavailable("read a round trip", &error))?;
-    let (purpose, revision, created_at, user, session_hash, live) = row.ok_or(Failure::Failed)?;
+    let (purpose, revision, created_at, user, session_hash, human, live) =
+        row.ok_or(Failure::Failed)?;
     if !live {
         return Err(Failure::Failed);
     }
@@ -321,5 +336,6 @@ pub(super) async fn take(
         revision,
         created_at,
         person: user.zip(session_hash),
+        human,
     })
 }

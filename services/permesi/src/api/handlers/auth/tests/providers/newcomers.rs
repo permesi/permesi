@@ -10,15 +10,15 @@ use crate::api::handlers::auth::{
 };
 use crate::oauth::authorization::storage::access_allowed;
 
-const ALICE: &str = "200000000000000000001";
-const BOB: &str = "200000000000000000002";
-const DONE: &str = "https://permesi.dev/login?provider=done";
+pub(super) const ALICE: &str = "200000000000000000001";
+pub(super) const BOB: &str = "200000000000000000002";
+pub(super) const DONE: &str = "https://permesi.dev/login?provider=done";
 
-fn gmail(address: &str) -> Value {
+pub(super) fn gmail(address: &str) -> Value {
     json!({"email":address,"email_verified":true})
 }
 
-fn company(address: &str) -> Value {
+pub(super) fn company(address: &str) -> Value {
     json!({"email":address,"email_verified":true,"hd":"company.example"})
 }
 
@@ -29,12 +29,17 @@ fn at(answer: &Value, pointer: &str) -> Value {
 
 impl Lab {
     /// Signs in as `subject` with these claims about the address, without any session before.
-    async fn enter(&self, subject: &str, about: &Value) -> Result<Landing> {
+    pub(super) async fn enter(&self, subject: &str, about: &Value) -> Result<Landing> {
         let trip = self.leave(LOGIN).await?;
         self.arrive(&trip, subject, about).await
     }
 
-    async fn arrive(&self, trip: &Trip, subject: &str, about: &Value) -> Result<Landing> {
+    pub(super) async fn arrive(
+        &self,
+        trip: &Trip,
+        subject: &str,
+        about: &Value,
+    ) -> Result<Landing> {
         let mut said = claims(trip, subject)?;
         if let (Some(said), Some(about)) = (said.as_object_mut(), about.as_object()) {
             said.extend(about.clone());
@@ -44,7 +49,7 @@ impl Lab {
             .await
     }
 
-    async fn enters(&self, subject: &str, about: &Value) -> Result<(Uuid, String)> {
+    pub(super) async fn enters(&self, subject: &str, about: &Value) -> Result<(Uuid, String)> {
         let landing = self.enter(subject, about).await?;
         assert_eq!(landing.location, DONE, "{about}");
         let user = sqlx::query_scalar("SELECT user_id FROM user_identities WHERE subject=$1")
@@ -54,7 +59,7 @@ impl Lab {
         Ok((user, landing.session.context("session")?))
     }
 
-    async fn stays_out(&self, subject: &str, about: &Value) -> Result<()> {
+    pub(super) async fn stays_out(&self, subject: &str, about: &Value) -> Result<()> {
         let before = self.count("SELECT count(*) FROM users").await?;
         let sessions = self.count("SELECT count(*) FROM user_sessions").await?;
         self.enter(subject, about)
@@ -68,7 +73,12 @@ impl Lab {
         Ok(())
     }
 
-    async fn rule(&self, application: Option<Uuid>, kind: &str, value: &str) -> Result<Uuid> {
+    pub(super) async fn rule(
+        &self,
+        application: Option<Uuid>,
+        kind: &str,
+        value: &str,
+    ) -> Result<Uuid> {
         Ok(sqlx::query_scalar(
             "INSERT INTO entry_rules (provider,application_id,kind,value) VALUES ('google',$1,$2,$3)
              RETURNING id",
@@ -80,7 +90,7 @@ impl Lab {
         .await?)
     }
 
-    async fn application(&self, name: &str, access: &str) -> Result<Uuid> {
+    pub(super) async fn application(&self, name: &str, access: &str) -> Result<Uuid> {
         Ok(sqlx::query_scalar(
             "INSERT INTO applications (name,access,issuer,created_by)
              VALUES ($1,$2,'https://issuer.test',$3) RETURNING id",

@@ -169,7 +169,7 @@ fn EntryFields(
             NewPeople::Anyone,
             "anyone",
             "Anyone",
-            "Everybody with such an account can then use every application that is open to anyone with an account.",
+            "Everybody with such an account can then use every application that is open to anyone with an account. New accounts follow the signup mode of this server: if signup is closed, only people you list come in.",
         ),
     ];
     saved.with_untracked(|saved| saved.entry.is_some()).then(|| view! {

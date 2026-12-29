@@ -20,7 +20,7 @@ use crate::{
 };
 use leptos::prelude::*;
 use password::LoginForm;
-use provider::ProviderReturn;
+use provider::{Newcomer, ProviderReturn};
 
 /// Session returned after the server has established its authentication cookie.
 #[derive(Clone)]
@@ -33,6 +33,8 @@ struct LoginResult {
 #[component]
 pub fn LoginPage() -> impl IntoView {
     let auth = use_auth();
+    // Read before anything clears the address, and kept while the form comes and goes.
+    provide_context(Newcomer::from_address());
     let expired_authorization = crate::features::auth::authorization::expired_request_hint();
     view! {
         <ProviderReturn />

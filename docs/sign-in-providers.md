@@ -132,6 +132,17 @@ choose who may do that:
 | **Only addresses and companies I list** | `alice@gmail.com`, or `@example.com` for everybody whose account that company manages |
 | **Anyone** | Everybody with a Google account. They can then use every application that is open to anyone with an account |
 
+**Anyone** follows the signup of this server for people who are new, so it is no way around it:
+
+- With `--signup-mode closed` nobody new comes in this way. With `restricted`, only addresses of the allowed domains do.
+  People you list, here or in an application, still come in: naming them is your decision. Accounts that exist go on
+  signing in.
+- Every new person counts like a signup of their network, and where a [human check](human-check.md) is on, they may have
+  to pass it. They come back to the sign-in page for it and then go to Google once more. Nobody who has an account, or
+  whom you listed, is ever asked.
+
+Domains in `--signup-refused-domain` can't come in at all.
+
 An application can let in addresses and companies of its own, on its page **Who can sign in**. That also works while the
 provider's choice is **Nobody**. These people get this application and no other. So "only alice@gmail.com may use this
 application" is one entry there. Somebody blocked in an application stays blocked, whatever a list says.

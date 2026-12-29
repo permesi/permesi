@@ -1,5 +1,6 @@
 //! Optional check that a person, not a script, asks for the mails anyone can cause: signup,
-//! resending the verification link and requesting a password reset. Sign-in never needs it.
+//! resending the verification link and requesting a password reset. A new account through a sign-in
+//! provider that is open to anyone needs it too. Signing in to an account never does.
 //!
 //! Flow Overview:
 //! 1. The deployment sets a site key and stores the secret in OpenBao. Without them this module
@@ -11,9 +12,12 @@
 //!    again with the token, which is verified here with the provider.
 //! 4. An accepted signup start returns a ticket for its email address. Signup finish needs that
 //!    ticket, so finish cannot be used without a start that passed.
+//! 5. A sign-in provider tells only at the end whether somebody is new. A stranger who still needs
+//!    the check is sent back to the sign-in page, passes it there and goes to the provider again.
+//!    The new round trip remembers that, see `providers::exchange`.
 //!
 //! Security boundary: whether a check is needed depends on the caller's network and the mode,
-//! never on the address or an account, and it is decided before an account is looked up. In
+//! never on the address or an account, and the forms ask before an account is looked up. In
 //! automatic mode only the network that causes the requests is asked; there is no trigger for
 //! the whole service, because a stranger could set it off on purpose. A provider that cannot be
 //! reached refuses these requests; it never lets them through. The check comes after the
@@ -123,6 +127,8 @@ pub(super) enum Purpose {
     Signup,
     Resend,
     Reset,
+    /// A new account through a sign-in provider.
+    Provider,
 }
 
 impl Purpose {
@@ -132,6 +138,7 @@ impl Purpose {
             Self::Signup => "signup",
             Self::Resend => "resend",
             Self::Reset => "reset",
+            Self::Provider => "provider",
         }
     }
 }
@@ -145,6 +152,15 @@ pub(super) enum Refused {
     Failed,
     /// The provider gave no usable answer.
     Unavailable,
+}
+
+/// Why a request may go on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Passed {
+    /// Nobody had to be asked. A token that came along was not looked at.
+    NotAsked,
+    /// The provider accepted the token.
+    Verified,
 }
 
 /// A refused request, with the widget the page has to show when solving it helps.
@@ -161,6 +177,13 @@ pub(crate) struct ChallengeEnvelope {
     /// Load the provider's script only when this is present.
     #[serde(skip_serializing_if = "Option::is_none")]
     human_check: Option<PublicSettings>,
+}
+
+impl Refusal {
+    /// Whether passing the check would help, unlike when nobody can say.
+    pub(super) fn wants_check(&self) -> bool {
+        self.reason != Refused::Unavailable
+    }
 }
 
 impl IntoResponse for Refusal {
@@ -365,9 +388,9 @@ impl AuthState {
         client: &Client,
         purpose: Purpose,
         token: Option<&str>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<Passed, Refusal> {
         let Some(check) = self.human_check() else {
-            return Ok(());
+            return Ok(Passed::NotAsked);
         };
         self.passes(check, client, purpose, token)
             .await
@@ -380,9 +403,9 @@ impl AuthState {
         client: &Client,
         purpose: Purpose,
         token: Option<&str>,
-    ) -> Result<(), Refused> {
+    ) -> Result<Passed, Refused> {
         match check.mode() {
-            Mode::Off => return Ok(()),
+            Mode::Off => return Ok(Passed::NotAsked),
             Mode::Automatic => {
                 let within = self
                     .rate_limiter()
@@ -393,13 +416,16 @@ impl AuthState {
                         Refused::Unavailable
                     })?;
                 if within {
-                    return Ok(());
+                    return Ok(Passed::NotAsked);
                 }
             }
             Mode::Always => {}
         }
         match token.map(str::trim).filter(|token| !token.is_empty()) {
-            Some(token) => check.verify(token, purpose).await,
+            Some(token) => check
+                .verify(token, purpose)
+                .await
+                .map(|()| Passed::Verified),
             None => Err(Refused::Required),
         }
     }

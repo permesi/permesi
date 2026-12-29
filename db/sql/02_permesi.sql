@@ -2079,6 +2079,8 @@ CREATE TABLE IF NOT EXISTS provider_exchanges (
     CHECK ((purpose = 'connect') = (user_id IS NOT NULL)),
     CHECK ((purpose = 'connect') = (session_hash IS NOT NULL))
 );
+-- Whether the browser passed the human check right before it left, which a new account may need.
+ALTER TABLE provider_exchanges ADD COLUMN IF NOT EXISTS human BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS provider_exchanges_expires_idx ON provider_exchanges (expires_at);
 CREATE INDEX IF NOT EXISTS provider_exchanges_subject_idx ON provider_exchanges (subject_tag);
 CREATE INDEX IF NOT EXISTS provider_exchanges_user_idx ON provider_exchanges (user_id);

@@ -528,6 +528,13 @@ impl AuthState {
         self
     }
 
+    /// The same server after an operator changed who may sign up.
+    #[cfg(test)]
+    pub(super) fn with_signup_policy(mut self, policy: super::registration::Policy) -> Self {
+        self.config.registration = policy;
+        self
+    }
+
     pub(crate) fn providers(&self) -> Option<&super::providers::Providers> {
         self.providers.as_ref()
     }

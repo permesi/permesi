@@ -18,7 +18,9 @@ needed to reproduce the IAM abuse cases.
 `--signup-mode` (`PERMESI_SIGNUP_MODE`) defaults to `public`. `restricted` requires
 one or more `--signup-allowed-domain` values (`PERMESI_SIGNUP_ALLOWED_DOMAINS`,
 comma-separated); matching is exact and does not include subdomains implicitly.
-`closed` denies new registrations while existing accounts retain their login flow. The
+`closed` denies new registrations while existing accounts retain their login flow. A
+[sign-in provider](sign-in-providers.md#let-people-in-without-registering) that is open to anyone
+follows the same mode for new accounts; people whom an operator listed come in regardless. The
 policy also covers signups that are not confirmed yet: closing or restricting registration
 stops their activation and resends with the same generic answers, and cancels confirmation
 mail that is still queued. Password resets are not affected. A link that was already mailed

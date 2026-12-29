@@ -405,6 +405,9 @@ enum Failure {
     Cancelled,
     /// Nobody can sign in with this outside account.
     NotConnected,
+    /// They would get a new account, but have to show first that they are human. Only somebody who
+    /// just signed in at the provider and may come in learns this.
+    CheckNeeded,
     /// Another account here already uses it.
     Taken,
     /// The password is needed again before connecting.
@@ -422,6 +425,7 @@ impl Failure {
         match self {
             Self::Cancelled => "cancelled",
             Self::NotConnected => "not_connected",
+            Self::CheckNeeded => "check_needed",
             Self::Taken => "taken",
             Self::Reauthenticate => "reauthenticate",
             Self::PasswordNeeded => "password_needed",

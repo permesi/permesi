@@ -8,13 +8,14 @@ use super::{
     super::{
         AuthState, Client, RateLimitAction,
         activity::{self, Attempt, Unsuccessful},
+        human_check::{ChallengeEnvelope, Passed, Purpose as Check},
         mfa::{self, MfaState},
         operations, passkeys,
         storage::FirstFactor,
         zero_token::{require_zero_token, zero_token_error_response},
     },
     Failure, Provider, ProviderRedirect, Providers, back_to, connect,
-    entry::{self, Created, Person},
+    entry::{self, Address, Created, Person},
     exchange::{self, Pending, Purpose, Registration, StartError, Starter},
     settings::{self, Stored},
     started, unavailable,
@@ -30,7 +31,7 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 use tracing::{error, info, warn};
@@ -86,15 +87,27 @@ pub(crate) async fn list_providers(
         .into_response()
 }
 
+/// What a page can say when it starts to sign in. A plain sign-in needs none of it.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(default)]
+pub(crate) struct ProviderLogin {
+    /// The visitor came back with `check_needed`: ask for the human check now, if it is needed.
+    new_account: bool,
+    /// Token of the human check, after this route answered `challenge_required`.
+    challenge_token: Option<String>,
+}
+
 /// Starts to sign in. The page then opens the returned address.
 #[utoipa::path(post, path = "/v1/auth/provider/{provider}/login",
     params(("provider" = String, Path, description = "The provider."),
         ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")),
+    request_body(content = Option<ProviderLogin>),
     responses((status = 200, description = "Address of the provider's sign-in page.", body = ProviderRedirect),
         (status = 400, description = "Invalid admission token."),
+        (status = 403, description = "Somebody new has to pass the human check first.", body = ChallengeEnvelope),
         (status = 404, description = "This provider is not enabled."),
         (status = 429, description = "Rate limited."),
-        (status = 503, description = "Database unavailable.")),
+        (status = 503, description = "Database or human check unavailable.")),
     tag = "auth")]
 pub(crate) async fn start_login(
     Path(provider): Path<Provider>,
@@ -102,6 +115,7 @@ pub(crate) async fn start_login(
     State(pool): State<PgPool>,
     State(auth): State<Arc<AuthState>>,
     State(admission): State<Arc<AdmissionVerifier>>,
+    body: Option<Json<ProviderLogin>>,
 ) -> Response {
     let client = Client::of(&headers);
     if let Some(refused) = auth
@@ -116,6 +130,17 @@ pub(crate) async fn start_login(
     }
     let Some(providers) = auth.providers() else {
         return StatusCode::NOT_FOUND.into_response();
+    };
+    let Json(wanted) = body.unwrap_or_default();
+    let human = if wanted.new_account {
+        let token = wanted.challenge_token.as_deref();
+        match auth.require_human(&client, Check::Provider, token).await {
+            // Without a verified token the return asks again: by then it may be needed.
+            Ok(passed) => passed == Passed::Verified,
+            Err(refused) => return refused.into_response(),
+        }
+    } else {
+        false
     };
     let result = async {
         let timeout = auth.config().opaque_exchange_timeout_ms();
@@ -135,7 +160,10 @@ pub(crate) async fn start_login(
                 revision: stored.revision,
                 with_email,
             },
-            &Starter::Anyone(&client),
+            &Starter::Anyone {
+                client: &client,
+                human,
+            },
         )
         .await?;
         tx.commit().await?;
@@ -258,6 +286,16 @@ pub(crate) async fn provider_callback(
     }
 }
 
+/// What the human check says about a stranger.
+#[derive(Clone, Copy, Debug)]
+enum Checked {
+    /// They passed it, or nobody asks them.
+    Fine,
+    Missing,
+    /// It could not be found out whether they have to pass it.
+    Unknown,
+}
+
 /// One return of a browser.
 pub(super) struct Visit<'a> {
     pub(super) pool: &'a PgPool,
@@ -339,9 +377,11 @@ impl Visit<'_> {
 
     /// Issues a session, or the limited one that leads to the second factor.
     async fn sign_in(&self, person: &Person, pending: &Pending) -> Result<HeaderMap, Failure> {
-        self.limit_newcomers(person).await?;
+        let checked = self.limit_newcomers(person, pending).await?;
         let mut attributed = None;
-        let locked = self.lock_account(person, pending, &mut attributed).await;
+        let locked = self
+            .lock_account(person, pending, checked, &mut attributed)
+            .await;
         let (user, first, tx) = match locked {
             Ok(locked) => locked,
             Err(failure) => {
@@ -360,23 +400,40 @@ impl Visit<'_> {
         }
     }
 
-    /// Counts somebody unknown like a signup of their network. It only applies to addresses that
-    /// could enter, which are not even asked for while an operator lets nobody in this way.
-    async fn limit_newcomers(&self, person: &Person) -> Result<(), Failure> {
-        if person.address.is_none() {
-            return Ok(());
-        }
+    /// Counts somebody unknown like a signup of their network, and says whether a stranger may get an
+    /// account without the human check. It only applies to addresses that could enter, which are not
+    /// even asked for while an operator lets nobody in this way.
+    async fn limit_newcomers(
+        &self,
+        person: &Person,
+        pending: &Pending,
+    ) -> Result<Checked, Failure> {
         let known = entry::owner(self.pool, self.provider, &person.subject).await?;
+        if person.address.is_none() || known.is_some() {
+            return Ok(Checked::Missing);
+        }
         let limiter = self.auth.rate_limiter();
-        if known.is_none()
-            && limiter
-                .check_client(self.client, RateLimitAction::Signup)
-                .await
-                .is_some()
+        if limiter
+            .check_client(self.client, RateLimitAction::Signup)
+            .await
+            .is_some()
         {
             return Err(Failure::Unavailable);
         }
-        Ok(())
+        if pending.human {
+            return Ok(Checked::Fine);
+        }
+        // Decided before the transaction, which must not wait for a second connection. An outage
+        // only matters for a stranger: who has a rule or an account comes in without the check.
+        let asked = self
+            .auth
+            .require_human(self.client, Check::Provider, None)
+            .await;
+        Ok(match asked {
+            Ok(_) => Checked::Fine,
+            Err(refused) if refused.wants_check() => Checked::Missing,
+            Err(_) => Checked::Unknown,
+        })
     }
 
     /// Refuses without telling the browser why. The log says it, without naming anybody.
@@ -393,6 +450,7 @@ impl Visit<'_> {
         &self,
         person: &Person,
         pending: &Pending,
+        checked: Checked,
         attributed: &mut Option<Uuid>,
     ) -> Result<(Uuid, FirstFactor, Transaction<'static, Postgres>), Failure> {
         let timeout = self.auth.config().opaque_exchange_timeout_ms();
@@ -412,6 +470,9 @@ impl Visit<'_> {
                     if !entry::admitted(&mut tx, user).await? {
                         return Err(self.refused("no rule lets this address in"));
                     }
+                    if !entry::named(&mut tx, user).await? {
+                        self.accept_stranger(address, checked)?;
+                    }
                     return Ok((user, FirstFactor::Origin, tx));
                 }
                 // Two first clicks at once: the other one may have created it.
@@ -426,6 +487,20 @@ impl Visit<'_> {
             .lock_owner(&mut tx, owner, person, pending, attributed)
             .await?;
         Ok((owner, first, tx))
+    }
+
+    /// Authorizes a new account that no operator asked for: as the signup form would, by the signup
+    /// mode first and then by the human check. A refused caller rolls the account back.
+    fn accept_stranger(&self, address: &Address, checked: Checked) -> Result<(), Failure> {
+        let policy = self.auth.config().registration();
+        if !policy.accepts_stranger_from_provider(address.email()) {
+            return Err(self.refused("the signup mode accepts nobody with this address"));
+        }
+        match checked {
+            Checked::Fine => Ok(()),
+            Checked::Missing => Err(Failure::CheckNeeded),
+            Checked::Unknown => Err(Failure::Unavailable),
+        }
     }
 
     /// Locks the account first, then the connection and the settings, as every change of them

@@ -15,6 +15,8 @@ let onlyWay = false;
 let passkey = true;
 let rules = [];
 let ruleNumber = 0;
+// What the sign-in page sent when it left for the provider.
+let starts = [];
 const icon = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#4285F4"/></svg>').toString('base64');
 const google = {provider: 'google', name: 'Google', icon};
 let settings = {...google, summary: 'Personal Gmail accounts.', setup: ['Create a client.', 'Copy the client ID and secret.'], console: 'https://provider.invalid/console', asks_address: false, address: null, enabled: false, client_id: null, has_secret: false, redirect_uri: returnAddress, entry: {new_people: 'nobody', company_hours: 24}};
@@ -40,7 +42,10 @@ export function providerReply(method, path, input) {
   if (method === 'DELETE' && /^\/v1\/users\/[^/]+\/sessions$/.test(path)) return recent ? [204] : reauthenticate;
   switch (`${method} ${path}`) {
     case 'GET /v1/auth/providers': return [200, {providers: [google]}];
-    case 'POST /v1/auth/provider/google/login': return [200, {url: elsewhere}];
+    case 'POST /v1/auth/provider/google/login':
+      starts.push(input);
+      if (input.new_account && input.challenge_token !== 'good') return [403, {error: {code: input.challenge_token ? 'challenge_failed' : 'challenge_required', message: 'Fixture refusal.'}, human_check: {provider: 'turnstile', site_key: 'fixture-site-key'}}];
+      return [200, {url: elsewhere}];
     case 'POST /v1/auth/mfa/recovery': return [403, {error: {code: 'password_needed', message: 'Sign in with your passkey or password to use a recovery code.'}}];
     case 'GET /v1/me/providers': return [200, [{...google, enabled: true, connected, connected_at: connected ? time : null, last_used_at: null}]];
     case 'POST /v1/me/providers/google': return recent ? [200, {url: elsewhere}] : reauthenticate;
@@ -80,6 +85,24 @@ export async function checkProviderSignIn({goto, wait, click, evaluate, requests
   await wait(says('Continue with Google'));
   await click('Continue with Google');
   await wait(left);
+
+  assert.deepEqual(starts, [{new_account: false}], 'A plain sign-in asks nobody');
+
+  // Somebody new comes back, passes the check on a click, and leaves again.
+  starts = [];
+  await goto('/login?provider_error=check_needed');
+  await wait(says('You are new here.'));
+  assert(!await evaluate(says('Confirm that you are human to continue.')), 'The address alone starts nothing');
+  await evaluate(`window.solve=null;window.turnstile={render(place,options){window.solve=token=>options.callback(token);window.action=options.action;return '0';},remove(){}};document.createElement=(create=>function(name,...rest){const element=create.call(this,name,...rest);if(name.toLowerCase()==='script'){element.type='text/plain';queueMicrotask(()=>element.dispatchEvent(new Event('load')));}return element;})(document.createElement)`);
+  await click('Continue with Google');
+  await wait('typeof window.solve==="function"');
+  assert.equal(await evaluate('window.action'), 'provider');
+  await evaluate("(()=>{const solve=window.solve;window.solve=null;solve('bad');})()");
+  await wait(says('The check was not accepted.'));
+  await wait('typeof window.solve==="function"');
+  await evaluate("window.solve('good')");
+  await wait(left);
+  assert.deepEqual(starts, [{new_account: true}, {new_account: true, challenge_token: 'bad'}, {new_account: true, challenge_token: 'good'}]);
 
   // The results the server can report, and one that somebody else wrote.
   for (const [error, message] of [

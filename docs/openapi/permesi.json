@@ -8336,6 +8336,22 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ProviderLogin"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Address of the provider's sign-in page.",
@@ -8353,6 +8369,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Somebody new has to pass the human check first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeEnvelope"
                 }
               }
             }
@@ -8378,7 +8404,7 @@
             }
           },
           "503": {
-            "description": "Database unavailable.",
+            "description": "Database or human check unavailable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15024,6 +15050,25 @@
             "items": {
               "$ref": "#/components/schemas/AvailableProvider"
             }
+          }
+        }
+      },
+      "ProviderLogin": {
+        "type": "object",
+        "description": "What a page can say when it starts to sign in. A plain sign-in needs none of it.",
+        "properties": {
+          "challenge_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Token of the human check, after this route answered `challenge_required`.",
+            "default": null
+          },
+          "new_account": {
+            "type": "boolean",
+            "description": "The visitor came back with `check_needed`: ask for the human check now, if it is needed.",
+            "default": false
           }
         }
       },
