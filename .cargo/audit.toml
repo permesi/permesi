@@ -1,17 +1,5 @@
 # cargo-audit policy for this repository.
-#
-# Reviewed on: 2026-11-13
-# Revisit when:
-# - production adds Rust RSA private-key operations, or
-# - the WebAuthn and OpenID Connect dependency chains can resolve patched RSA.
 
 [advisories]
-# Active RSA paths include Permesi OIDC/WebAuthn public-key verification and the
-# scenario runner's openidconnect client. Production private RSA signing stays in
-# OpenBao; Rust private-key operations are limited to ephemeral test fixtures. The
-# private-key timing advisory remains ignored on this reviewed usage boundary;
-# this does not claim the upstream advisory is fixed.
-ignore = ["RUSTSEC-2023-0071"]
-
 # Keep surfacing maintenance risk without failing CI on these warnings.
 informational_warnings = ["unmaintained"]
