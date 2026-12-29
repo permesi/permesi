@@ -17,7 +17,7 @@
 //! - `/console/admin/claim`: Administrative elevation (operator step-up).
 //!
 //! Global context is managed here so routes can stay focused on UI handling.
-//! Session state is propagated via the `AuthProvider`.
+//! Session state is propagated via the `AuthProvider`. The server is asked for its version here.
 
 use crate::{features::auth::state::AuthProvider, routes::AppRoutes};
 use leptos::prelude::*;
@@ -27,6 +27,7 @@ use leptos_router::components::Router;
 #[component]
 pub fn App() -> impl IntoView {
     crate::components::ui::provide_history_guard();
+    crate::features::server_status::provide_server_status();
     view! {
         <AuthProvider>
             <Router>

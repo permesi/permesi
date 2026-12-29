@@ -47,6 +47,7 @@ pub fn HealthPage() -> impl IntoView {
                                 <HealthItem label="Frontend Version" value=FRONTEND_VERSION.to_string() />
                                 <HealthItem label="Frontend Commit" value=FRONTEND_COMMIT.to_string() monospace=true />
                                 <div class="my-4 border-t border-gray-100 dark:border-gray-700"></div>
+                                <HealthItem label="Backend Version" value=info.version.unwrap_or_else(|| "Not reported (0.7.1 or older)".to_string()) />
                                 <HealthItem label="Backend Commit" value=info.commit monospace=true />
                                 <div class="my-4 border-t border-gray-100 dark:border-gray-700"></div>
                                 <StatusItem label="Backend Status" status=info.status />

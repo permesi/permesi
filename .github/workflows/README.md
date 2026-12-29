@@ -13,7 +13,7 @@ upstream repository and retain the full hash when accepting an action update.
 The release is one run of `release.yml`, and nothing is published before every build job has
 succeeded. If a job fails before the GitHub release job, fix the cause and use "Re-run failed
 jobs" (a draft left by a failed run is replaced). Once the release is published the tag exists
-and the release is public: transient failures of the later steps (image tags, Cloudflare Pages,
+and the release is public: transient failures of the later steps (image tags,
 Helm, the docs) are repaired with "Re-run failed jobs", which is safe to repeat
 because every step is idempotent. A failure that needs a code change is released as the next
 version. `main` allows only the operator to push, so `just release` fast-forwards it after the
@@ -112,7 +112,7 @@ before interpreting queue or wall-time differences as a speedup.
   On `sandbox`, CI publishes a Pages preview and keeps candidate OCI images as workflow artifacts.
   GHCR and external coverage uploads remain disabled.
   Frontend deployments from ordinary CI are previews only: `main` still builds and tests the frontend,
-  but only `release.yml` publishes the signed release build to the production `main` Pages branch.
+  but only `publish-console.yml` publishes the signed release build to the production `main` Pages branch.
   The preview publisher rejects `main`, including explicit branch
   overrides, so a later CI run cannot overwrite the tested production frontend. The regression suite
   `python3 scripts/test-frontend-preview.py` executes that branch resolver and checks that rejected
@@ -179,7 +179,8 @@ before interpreting queue or wall-time differences as a speedup.
 - **`coverage.yml`**: Generates and uploads code coverage reports.
 - **`frontend.yml`**: Handles integrity checks (signing) and deployment of the web frontend to Cloudflare Pages.
 - **`release-qualify.yml`**: Runs the chart repository's containment suite against image digests already pushed to GHCR. `release.yml` calls it after its images exist by digest and before the tag, so the digests that ship are the digests that were qualified; it can also be started by hand (`gh workflow run release-qualify.yml -f app_sha=... -f permesi_digest=sha256:... -f genesis_digest=... -f web_digest=...`) to try it against other published images such as `:develop`. `scripts/release-image-archive.py` follows each published digest through its index to the linux/amd64 image manifest, checks every manifest, config and layer against the digest that names it, and writes OCI archives under the candidate name the suite's loader already verifies. Both profiles then run from one chart revision (permesi-helm `main` by default, resolved once to a SHA), and each job finally requires that the fixture recorded exactly those platform digests, the same application commit and a passing outcome. The workflow has read-only permissions and receives no secrets. The index must hold exactly one linux/amd64 image besides its attestation; publishing another platform stops the release until the qualification covers it. `release.yml` signs and attests the images only after this passes, and dispatches the chart bump only if permesi-helm `main` is still the qualified revision. After a failure, fix the cause and dispatch the release again: a re-run of the failed jobs keeps the chart revision resolved the first time.
-- **`release.yml`**: The release pipeline, one manual run on `develop` (started by `just release`). Its guard checks the branch, that the workspace version is new and above the latest tag, that both OpenAPI specs carry it, that `main` is an ancestor, that the `CI OK` check passed on the exact commit and (`scripts/release-chart-guard.py`) that `permesi/permesi-helm`'s `main` contains the chart revision sandbox containment recorded for that commit. It then builds from source with no build cache the musl archives, Debian packages and RPM packages for x86_64 and aarch64 (native runners; the packages hold the same static binaries and are installed on clean systems), the signed production web build and the three images (pushed to GHCR only as `:sha-<commit>`, with `github.sha` injected so `/health` and CLI build metadata carry the commit), qualifies those digests with both containment profiles (`release-qualify.yml`), then keylessly signs each qualified image digest and pushes its OCI build-provenance attestation, checks the exact release file set, attests the build provenance of the release files and publishes the GitHub release, which creates the tag. Afterwards it tags the tested image digests with the version (and `latest` for the highest release), deploys the signed web build to Cloudflare Pages, dispatches Helm with the digests, publishes the API docs. `just release` then fast-forwards `main`, which only the operator may push to. Each production step runs only while the version is the highest release tag.
+- **`release.yml`**: The release pipeline, one manual run on `develop` (started by `just release`). Its guard checks the branch, that the workspace version is new and above the latest tag, that both OpenAPI specs carry it, that `main` is an ancestor, that the `CI OK` check passed on the exact commit and (`scripts/release-chart-guard.py`) that `permesi/permesi-helm`'s `main` contains the chart revision sandbox containment recorded for that commit. It then builds from source with no build cache the musl archives, Debian packages and RPM packages for x86_64 and aarch64 (native runners; the packages hold the same static binaries and are installed on clean systems), the signed production web build and the three images (pushed to GHCR only as `:sha-<commit>`, with `github.sha` injected so `/health` and CLI build metadata carry the commit), qualifies those digests with both containment profiles (`release-qualify.yml`), then keylessly signs each qualified image digest and pushes its OCI build-provenance attestation, checks the exact release file set, attests the build provenance of the release files and publishes the GitHub release, which creates the tag. Afterwards it tags the tested image digests with the version (and `latest` for the highest release), dispatches Helm with the digests, publishes the API docs. `just release` then fast-forwards `main`, which only the operator may push to. Each production step runs only while the version is the highest release tag.
+- **`publish-console.yml`**: Publishes the web console of the highest release on `permesi.com`. Start it with `just publish-console` after the production API runs that release; `release.yml` does not do it, because a console that is ahead of its API asks for things the API doesn't have yet. It runs only on `main` and builds nothing: it downloads the web build from the GitHub release, verifies that `release.yml` built it from the tagged commit, writes `config.js` and deploys. `scripts/check-api-version` stops it when `https://auth.permesi.com/health` reports an older version or none; if the API gives no usable answer, it only warns.
 - **`dispatch-helm-release.yml`**: Manual (or `workflow_call`) entry point that sends the `repository_dispatch` event to `permesi/permesi-helm` through the same `.github/actions/dispatch-helm` composite action the release uses; the payload carries the image digests so Helm can pin exact artifacts.
 
 ## Production and development domains
@@ -188,6 +189,9 @@ before interpreting queue or wall-time differences as a speedup.
 | --- | --- | --- | --- | --- |
 | Production | `permesi.com` | `permesi.pages.dev` (`main`) | `auth.permesi.com` | `genesis.permesi.com` |
 | Development | `permesi.dev` | `develop.permesi.pages.dev` | `auth.permesi.dev` | `genesis.permesi.dev` |
+
+Every successful `develop` build publishes the development console at once, so upgrade the development
+API soon after. Until then the console can be ahead of it; it only notices when the version numbers differ.
 
 `www.permesi.com` is the marketing site. It is built from the separate
 `permesi/permesi.com` repository and is not deployed by these workflows.
@@ -198,7 +202,7 @@ name (`auth.permesi.com` / `auth.permesi.dev`); if the site names another one, e
 login is rejected.
 
 The web build knows none of these names. The step that deploys to Pages writes them into
-`config.js`: `release.yml` those of production, `frontend.yml` those of development for
+`config.js`: `publish-console.yml` those of production, `frontend.yml` those of development for
 `develop` and for previews of every other branch, such as `sandbox.permesi.pages.dev`.
 `config.js` is therefore not in the signed `SHA256SUMS`. The published web image and archive
 contain an empty one, which each instance replaces.
@@ -327,7 +331,7 @@ before use.
 ### `release-is-latest`
 
 Answers whether a tag is the highest `X.Y.Z` release tag right now. Every production step in
-`release.yml` (the `latest` image tag, Cloudflare Pages, Helm, the docs) calls it right before
+`release.yml` (the `latest` image tag, Helm, the docs) and `publish-console.yml` call it right before
 acting, so a re-run of an older release never rolls production back. Any GitHub API error fails
 the step instead of changing the answer.
 

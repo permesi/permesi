@@ -1,7 +1,7 @@
 name: Release is latest
 description: >-
   Whether a tag is the highest X.Y.Z release tag right now. Production steps (the
-  `latest` image tag, Cloudflare Pages, Helm, the docs) call it immediately before they
+  `latest` image tag, the web console, Helm, the docs) call it immediately before they
   act, so a re-run job of an older release never rolls production back. It fails when
   GitHub cannot be asked, instead of treating that as "no releases".
 inputs:

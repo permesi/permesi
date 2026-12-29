@@ -513,7 +513,7 @@ class Wiring(unittest.TestCase):
         )
         # Everything irreversible hangs off `release`, directly or through a
         # job that does.
-        for job in ("images-publish", "deploy-frontend", "docs"):
+        for job in ("images-publish", "docs"):
             self.assertIn("release", self.needs(jobs[job]), job)
         self.assertLessEqual(
             {"images-publish", "qualify"}, self.needs(jobs["helm"])

@@ -104,6 +104,8 @@ const fixtureFailures=[];
 // null answers 404, as a server from before this setting does; a number fails with that status.
 let passwordResetEnabled=null;
 let holdLogout=null, unloadQuestions=0;
+// What /health answers: status and body. null keeps the page of the web app, which is no answer.
+let health=null;
 // Outages of single endpoints, and the second factors of the account.
 let factorsStale=false,holdSession=null,sessionDown=false,logoutDown=false,totpEnabled=true,recoveryCodesLeft=8;
 const server=http.createServer(async(req,res)=>{
@@ -116,6 +118,7 @@ const server=http.createServer(async(req,res)=>{
  let input=(rawBody.length && !contentType.startsWith('image/'))?JSON.parse(rawBody.toString('utf8')):null;
  const send=(status,value)=>{res.writeHead(status,{'Content-Type':typeof value==='string'?'text/plain':'application/json'});res.end(value===undefined?'':typeof value==='string'?value:JSON.stringify(value));};
  const reqOrigin=`http://${req.headers.host??'127.0.0.1'}`;
+ if(p==='/health'&&health&&req.headers['sec-fetch-dest']==='empty')return send(...health);
  if(p.startsWith('/v1/')) {
   requests.push({method:req.method,path:p,input});
   if(mutationForbidden && req.method!=='GET')return send(404,'');
@@ -1589,6 +1592,16 @@ try {
   await delay(400);assert(await evaluate("document.body.innerText.includes('Platform role updated.')"),'The confirmation stays');
   await checkSignOutPerson({wait,click,requests,screenshots,person:publicId});
   factorsStale=false;
+  // Only an older server is announced: no version, or a lower one. A newer or silent one is not.
+  const current=/^\[workspace\.package\][^[]*?^version = "([^"]+)"/ms.exec(fs.readFileSync(path.join(webRoot,'../../Cargo.toml'),'utf8'))[1];
+  const outdated="document.querySelector('main').innerText.includes('The server runs an older version than this page')";
+  const answer=version=>({commit:'fixture',status:'ok',...(version?{version}:{})});
+  for(const [reply,warns] of [[[200,answer(null)],true],[[200,answer('0.0.1')],true],[[200,answer(current)],false],[[200,answer('999.0.0')],false],[[503,answer(null)],false]]){
+   health=reply;await goto('/health');
+   await wait(reply[0]===200?"document.body.innerText.includes('Backend Version')":"document.body.innerText.includes('System Unreachable')");
+   if(warns)await wait(outdated);else{await delay(300);assert.equal(await evaluate(outdated),false,JSON.stringify(reply));}
+  }
+  health=[200,answer(null)];await goto('/account');await wait(outdated);health=null;
   // A refused password is explained, and the next form starts without the old error.
   await goto('/account/security');await wait("document.querySelector('[aria-label=\"Remove passkey\"]')");
   await evaluate("document.querySelector('[aria-label=\"Remove passkey\"]').click()");

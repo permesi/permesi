@@ -13155,6 +13155,7 @@
       "Health": {
         "type": "object",
         "required": [
+          "version",
           "commit",
           "status"
         ],
@@ -13164,6 +13165,10 @@
           },
           "status": {
             "type": "string"
+          },
+          "version": {
+            "type": "string",
+            "description": "Version of this server. The web app warns when it is older than its own."
           }
         }
       },

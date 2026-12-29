@@ -17,7 +17,7 @@ ZERO = "00000000-0000-0000-0000-000000000000"
 GUARD_STEP = "Check the production client ID"
 # Workflow, the step that writes config.js there, and the host names it writes.
 PREVIEW = ("frontend.yml", "'Deploy: Write config.js'", "permesi.dev")
-RELEASE = ("release.yml", "Write config.js", "permesi.com")
+RELEASE = ("publish-console.yml", "Write config.js", "permesi.com")
 
 
 def run_step(workflow, step, ref="refs/heads/develop", prod=PROD, dev=DEV):
@@ -89,10 +89,10 @@ class FrontendClientIdTests(unittest.TestCase):
 
     def test_a_release_refuses_the_development_id(self):
         self.assertEqual(run_step("release.yml", GUARD_STEP)[0].returncode, 0)
-        for step in (GUARD_STEP, RELEASE[1]):
+        for workflow, step in (("release.yml", GUARD_STEP), RELEASE[:2]):
             for dev in (PROD, PROD.upper()):
                 with self.subTest(step=step, dev=dev):
-                    self.refused("release.yml", step, dev=dev)
+                    self.refused(workflow, step, dev=dev)
 
     def test_unusable_ids_are_refused(self):
         for bad in ("", ZERO, "not-a-uuid", PROD[:-1], f"{PROD}0", f" {PROD}", f"{PROD}\nX=1"):

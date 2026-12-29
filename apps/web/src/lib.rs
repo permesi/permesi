@@ -24,3 +24,6 @@ pub mod config;
 
 #[path = "lib/errors.rs"]
 pub mod errors;
+
+#[path = "lib/version.rs"]
+pub mod version;

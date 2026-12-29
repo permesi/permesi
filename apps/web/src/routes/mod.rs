@@ -225,20 +225,12 @@ fn LandingPage() -> impl IntoView {
 #[component]
 fn WelcomePage() -> impl IntoView {
     // AppShell is now provided by PublicLayout, so we just render content.
-    use crate::features::auth::client;
-    use leptos::task::spawn_local;
+    use crate::features::server_status::use_server_status;
     use leptos_router::components::A;
 
     // True = Operational (Green), False = Offline (Red)
-    let (is_healthy, set_is_healthy) = signal(false);
-
-    Effect::new(move |_| {
-        spawn_local(async move {
-            if client::fetch_health().await.is_ok() {
-                set_is_healthy.set(true);
-            }
-        });
-    });
+    let server = use_server_status();
+    let is_healthy = Signal::derive(move || server.is_operational());
 
     view! {
         <div class="flex flex-col items-center justify-center py-20 text-center px-6">

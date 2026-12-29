@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Refuse to publish a web console that is newer than its API.
+#
+#   check-api-version X.Y.Z ORIGIN
+#
+# Fails when ORIGIN/health answers with an older version, or without one, as releases up to 0.7.1
+# do. An API that gives no usable answer only causes a warning: it may not be reachable from here
+# or not exist yet, and that says nothing about its version.
+set -euo pipefail
+
+version="${1:?version}"
+origin="${2:?API origin}"
+health="$(curl --silent --max-time 20 "${origin}/health" || true)"
+if ! api="$(jq -er 'select(.commit | type == "string") | .version // "none"' <<<"${health}" 2>/dev/null)"; then
+  echo "::warning::${origin} gave no usable answer, so its version is unknown."
+  exit 0
+fi
+lowest="$(printf '%s\n' "${api}" "${version}" | sort -V | head -n 1)"
+if [[ "${api}" == none || ( "${api}" != "${version}" && "${lowest}" == "${api}" ) ]]; then
+  echo "::error::${origin} runs version ${api}, older than ${version}. Upgrade the API first." >&2
+  exit 1
+fi
+echo "${origin} runs ${api}."

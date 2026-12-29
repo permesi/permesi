@@ -196,6 +196,17 @@ Run the insert once per frontend and environment; environments don't share an ID
 [`config.js`](apps/web/README.md#settings-of-an-instance) of the web app and keep it for later releases. The disposable local
 stack configures its own test client.
 
+### Web application and server versions
+
+Use the web application and the server of the same release; only this pair is tested. In an upgrade the
+server comes first and the web application right after it. In between, a web application that is one
+release behind usually keeps working, but nothing guarantees it, so keep that time short.
+
+The web application compares both versions when a page is loaded. If the server is older, or is 0.7.1 or
+older and reports no version, every page says so. **System status**, at `/health` of the web application,
+shows both versions and both commits. Builds between two releases have the same version, so compare their
+commits there. The Helm charts deploy both from one release.
+
 ### Upgrading the database
 
 One supported way exists: an offline upgrade from one release to the next, with Permesi stopped.
@@ -226,7 +237,8 @@ One supported way exists: an offline upgrade from one release to the next, with 
    A [second instance](docs/second-instance.md) uses its own database and owner here.
    It ends with `The Permesi database is up to date.` and exit code 0. OpenBao manages this
    password if you rotated it; the owner needs a login for this step.
-5. Start the new version, together with its web application, and turn user images on again.
+5. Start the new version, then publish its web application, and turn user images on again. See
+   [web application and server versions](#web-application-and-server-versions).
 
 The schema and its revision are committed together, after the result was checked. If the command
 fails, the old schema is unchanged: start the old version again, or fix the cause and repeat. One

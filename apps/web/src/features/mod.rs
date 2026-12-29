@@ -11,4 +11,5 @@ pub(crate) mod oauth;
 pub(crate) mod operator_passkey;
 pub(crate) mod passkeys;
 pub(crate) mod providers;
+pub(crate) mod server_status;
 pub(crate) mod users;

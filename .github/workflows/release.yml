@@ -5,8 +5,8 @@ name: Release
 # passed on develop; this workflow bumps and commits nothing. It builds that commit once
 # (binaries and packages, the signed production web build, the three images pushed under
 # `:sha-<commit>`), publishes the GitHub release (which creates the tag), then tags the
-# tested image digests, deploys the web build to Cloudflare Pages, dispatches Helm and
-# publishes the API docs. `main` is protected with a push allow-list that only holds the
+# tested image digests, dispatches Helm and publishes the API docs. The production web
+# console is published later by publish-console.yml, once its API is upgraded. `main` is protected with a push allow-list that only holds the
 # operator, so `just release` fast-forwards `main` itself once this run has succeeded and
 # develop's own Test & Build has finished (a pending `CI OK` blocks protected-branch
 # updates). A failed job is fixed with "Re-run failed jobs"; nothing is published before
@@ -273,7 +273,7 @@ jobs:
           if-no-files-found: error
 
   # Sign the production web build once (checksums, cosign, build provenance); the release
-  # deploys this signed build to Cloudflare Pages and attaches it to the GitHub release.
+  # attaches this signed build to the GitHub release, where publish-console.yml gets it.
   frontend-sign:
     name: Sign Frontend
     needs: [guard, frontend-build]
@@ -742,87 +742,6 @@ jobs:
               echo "ghcr.io/permesi/${service}:${tag} -> ${digest}"
             done
           done
-
-  # Deploy the signed production web build to Cloudflare Pages, only while this is the
-  # highest release.
-  deploy-frontend:
-    name: Deploy Frontend
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    needs: [guard, web-dist, release]
-    env:
-      VERSION: ${{ needs.guard.outputs.version }}
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Is this the latest release
-        id: latest
-        uses: ./.github/actions/release-is-latest
-        with:
-          tag: ${{ needs.guard.outputs.version }}
-          token: ${{ github.token }}
-
-      - name: Download the web build
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: dist-web
-          path: ${{ runner.temp }}/web
-
-      - name: Unpack it
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/site"
-          tar -xzf "${RUNNER_TEMP}/web/permesi-web-dist-${VERSION}.tar.gz" -C "${RUNNER_TEMP}/site"
-          test -f "${RUNNER_TEMP}/site/dist/index.html"
-
-      - name: Set up Node
-        if: steps.latest.outputs.latest == 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-
-      # The build is the same for every instance; this adds the settings of permesi.com.
-      - name: Write config.js
-        if: steps.latest.outputs.latest == 'true'
-        shell: bash
-        env:
-          PERMESI_CLIENT_ID: ${{ vars.PERMESI_CLIENT_ID }}
-          PERMESI_CLIENT_ID_DEV: ${{ vars.PERMESI_CLIENT_ID_DEV }}
-        run: |
-          # The Permesi host is also the OIDC issuer and the OPAQUE server identity.
-          client_id="$(bash scripts/frontend-client-id PERMESI_CLIENT_ID PERMESI_CLIENT_ID_DEV)"
-          PERMESI_API_BASE_URL="https://auth.permesi.com" \
-          PERMESI_TOKEN_BASE_URL="https://genesis.permesi.com" \
-          PERMESI_OPAQUE_SERVER_ID="auth.permesi.com" \
-          PERMESI_CLIENT_ID="${client_id}" \
-            node apps/web/config.mjs "${SITE:-${RUNNER_TEMP}/site/dist}"
-
-      # Locked, and installed before the step that has the token.
-      - name: Install Wrangler
-        if: steps.latest.outputs.latest == 'true'
-        working-directory: .github/wrangler
-        run: npm ci --ignore-scripts
-
-      - name: Cloudflare Pages
-        if: steps.latest.outputs.latest == 'true'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: >-
-          "${GITHUB_WORKSPACE}/.github/wrangler/node_modules/.bin/wrangler" pages deploy "${RUNNER_TEMP}/site/dist" --project-name permesi --branch main
-
-      - name: Not the latest release
-        if: steps.latest.outputs.latest != 'true'
-        env:
-          HIGHEST: ${{ steps.latest.outputs.highest }}
-        run: echo "A newer release (${HIGHEST}) is in production; Cloudflare Pages left alone."
 
   # Dispatch Helm with the tested digests, only while this is the highest release.
   helm:

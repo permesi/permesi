@@ -258,6 +258,14 @@ check-tag-not-exists version:
 release run_id="":
     bash "{{root}}/scripts/release.sh" {{quote(run_id)}}
 
+# Publish the web console of the highest release on permesi.com, after its API was upgraded.
+publish-console:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version="$(gh release view --json tagName --jq .tagName)"
+    gh workflow run publish-console.yml --ref main -f "version=${version}"
+    echo "Publishing the console of ${version}. Follow it with: gh run list --workflow publish-console.yml"
+
 # ----------------------
 # Sandbox branch helpers
 # ----------------------

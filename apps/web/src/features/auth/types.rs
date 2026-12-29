@@ -445,6 +445,9 @@ pub struct PlatformStats {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HealthResponse {
+    /// Absent on servers up to 0.7.1.
+    #[serde(default)]
+    pub version: Option<String>,
     pub commit: String,
     pub status: String,
 }
@@ -456,6 +459,7 @@ mod tests {
     #[test]
     fn test_health_response_serialization() -> Result<(), serde_json::Error> {
         let health = HealthResponse {
+            version: None,
             commit: "abcdef1".to_string(),
             status: "ok".to_string(),
         };

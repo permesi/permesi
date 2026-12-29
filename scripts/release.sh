@@ -84,3 +84,4 @@ echo "Waiting for develop's Test & Build (run $ci) before moving main..."
 bash "$script_dir/watch-action-run.sh" "$ci" ||
     { echo "Check Test & Build for $sha and resume with: just release $run" >&2; exit 1; }
 git push origin "$sha:refs/heads/main"
+echo "The web console of permesi.com is not published yet. Upgrade the API first, then run: just publish-console"

@@ -36,6 +36,7 @@ pub(crate) mod built_info {
 pub(crate) mod config;
 pub(crate) mod errors;
 pub(crate) mod theme;
+pub(crate) mod version;
 
 pub(crate) const GIT_COMMIT_HASH: &str = match built_info::GIT_COMMIT_HASH {
     Some(hash) => hash,

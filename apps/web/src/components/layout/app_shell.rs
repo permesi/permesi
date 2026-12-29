@@ -2,6 +2,7 @@
 //! header markup, theme control and mobile menu so routes can focus on content.
 //! Only platform operators get the side navigation. Everybody else moves between the account home
 //! and its sections, which lead back to it.
+//! A server that is older than this web app is announced above every page.
 //! Navigation remains client-side; backend routes must enforce access control.
 
 use crate::app_lib::theme;
@@ -11,6 +12,7 @@ use crate::components::{
 use crate::features::{
     auth::state::use_auth,
     navigation::{PersonalSection, header_breadcrumbs, leads_back_to_account},
+    server_status::use_server_status,
 };
 use crate::routes::paths;
 use gloo_timers::future::TimeoutFuture;
@@ -19,11 +21,15 @@ use leptos_router::{components::A, hooks::use_location};
 
 const HEADER_DIVIDER: &str = "hidden h-3.5 w-px shrink-0 bg-gray-300 md:block dark:bg-gray-600";
 
+const SERVER_OUTDATED: &str = "The server runs an older version than this page, so some things may not work yet. Reload the page once the server is updated.";
+
 /// Wraps routes with a header and main content container.
 #[component]
 pub fn AppShell(children: Children) -> impl IntoView {
     let auth = use_auth();
     let location = use_location();
+    let server = use_server_status();
+    let server_outdated = Memo::new(move |_| server.is_outdated());
     let side_navigation = Memo::new(move |_| auth.is_full_session.get() && auth.is_operator.get());
     let back_link = Memo::new(move |_| {
         auth.is_full_session.get()
@@ -42,6 +48,11 @@ pub fn AppShell(children: Children) -> impl IntoView {
 
                 <main class="flex-1 overflow-y-auto">
                     <div class="max-w-screen-xl mx-auto px-4 py-6">
+                        <Show when=move || server_outdated.get()>
+                            <div class="mb-4">
+                                <Alert kind=AlertKind::Info message=SERVER_OUTDATED.to_string() />
+                            </div>
+                        </Show>
                         <Show when=move || back_link.get()><AccountBackLink /></Show>
                         {children()}
                     </div>

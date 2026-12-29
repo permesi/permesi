@@ -7,11 +7,11 @@
 use crate::app_lib::theme::Theme;
 use crate::components::{Icon, IconName, icon_size};
 use crate::features::{
-    auth::client,
     navigation::{NavigationContext, PersonalSection},
+    server_status::use_server_status,
 };
 use crate::routes::paths;
-use leptos::{prelude::*, task::spawn_local};
+use leptos::prelude::*;
 use leptos_router::{components::A, hooks::use_location};
 
 /// Renders context-aware sidebar navigation for the full sessions of platform operators.
@@ -21,15 +21,8 @@ pub fn Sidebar() -> impl IntoView {
     let nav_context =
         Signal::derive(move || NavigationContext::from_path(&location.pathname.get()));
     // True = Operational (Green), False = Offline (Red)
-    let (is_healthy, set_is_healthy) = signal(false);
-
-    Effect::new(move |_| {
-        spawn_local(async move {
-            if client::fetch_health().await.is_ok() {
-                set_is_healthy.set(true);
-            }
-        });
-    });
+    let server = use_server_status();
+    let is_healthy = Signal::derive(move || server.is_operational());
 
     view! {
         <aside class="w-64 flex-shrink-0 hidden md:flex flex-col border-r border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 overflow-y-auto">

@@ -601,6 +601,12 @@ async fn server_starts_and_connects_to_deps() -> Result<()> {
 
     let resp = client.get(format!("{base}/health")).send().await?;
     assert_eq!(resp.status(), StatusCode::OK);
+    // The web app compares this version with its own.
+    let health: Value = resp.json().await?;
+    assert_eq!(
+        health.get("version").and_then(Value::as_str),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
 
     // The runtime identity must be able to read the provisioned key the service signs with.
     let token = runtime_token(&ctx).await?;
