@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
-import {createBrowserWorkspace,devToolsListUrl} from './browser_files.mjs';
+import {createBrowserWorkspace,devToolsListUrl,devToolsReady} from './browser_files.mjs';
 import {checkSecuritySettings} from './security_settings.mjs';
 import {checkProviderConnection, checkProviderSettings, checkProviderSignIn, providerReply} from './providers.mjs';
 import {checkPasskeyRegistration, checkPasskeySignIn, passkeyReply} from './passkeys.mjs';
@@ -421,7 +421,7 @@ const browser=spawn('chromium',['--headless',desktopPointer,'--no-sandbox','--di
 let socket;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 try {
- for(let i=0;i<100&&!fs.existsSync(`${profile}/DevToolsActivePort`);i++)await delay(100);
+ for(let i=0;i<100&&!devToolsReady(profile);i++)await delay(100);
  const targets=await(await fetch(devToolsListUrl(profile))).json();
  socket=new WebSocket(targets.find(value=>value.type==='page').webSocketDebuggerUrl);
  await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject;});

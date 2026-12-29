@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
-import {createBrowserWorkspace,devToolsListUrl} from './browser_files.mjs';
+import {createBrowserWorkspace,devToolsListUrl,devToolsReady} from './browser_files.mjs';
 const origin=process.env.PERMESI_AUTHORIZE_TEST_ORIGIN;
 const issuer=process.env.PERMESI_AUTHORIZE_TEST_ISSUER;
 const callbackOrigin=process.env.PERMESI_AUTHORIZE_TEST_CALLBACK_ORIGIN;
@@ -19,7 +19,7 @@ const browser=spawn('chromium',['--headless','--no-sandbox','--disable-dev-shm-u
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 let socket;
 try {
- for(let i=0;i<100&&!fs.existsSync(`${profile}/DevToolsActivePort`);i++)await delay(100);
+ for(let i=0;i<100&&!devToolsReady(profile);i++)await delay(100);
  const targets=await(await fetch(devToolsListUrl(profile))).json();
  socket=new WebSocket(targets.find(value=>value.type==='page').webSocketDebuggerUrl);
  await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject;});

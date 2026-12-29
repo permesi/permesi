@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import {createBrowserWorkspace,devToolsListUrl} from './browser_files.mjs';
+import {createBrowserWorkspace,devToolsListUrl,devToolsReady} from './browser_files.mjs';
 
 test('browser files are private and refuse symlinks and traversal',()=>{
  const workspace=createBrowserWorkspace('permesi-browser-files-test-');
@@ -24,6 +24,18 @@ test('browser files are private and refuse symlinks and traversal',()=>{
   fs.rmSync(workspace.directory,{recursive:true,force:true});
   fs.rmSync(second.directory,{recursive:true,force:true});
  }
+});
+
+test('debugging discovery waits for a whole line',()=>{
+ const workspace=createBrowserWorkspace('permesi-browser-ready-test-');
+ try {
+  const portFile=path.join(workspace.profile,'DevToolsActivePort');
+  assert.equal(devToolsReady(workspace.profile),false);
+  for(const [raw,ready] of [['',false],['92',false],['9222\n/devtools/browser/id',true]]) {
+   fs.writeFileSync(portFile,raw);
+   assert.equal(devToolsReady(workspace.profile),ready);
+  }
+ } finally {fs.rmSync(workspace.directory,{recursive:true,force:true});}
 });
 
 test('debugging discovery accepts only a loopback numeric port',()=>{
