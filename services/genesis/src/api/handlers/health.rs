@@ -12,6 +12,8 @@ use utoipa::ToSchema;
 
 #[derive(ToSchema, Serialize)]
 pub struct Health {
+    /// Version of this server.
+    version: &'static str,
     commit: &'static str,
     status: &'static str,
 }
@@ -42,6 +44,7 @@ pub async fn health(method: Method, State(observation): State<Observation>) -> i
     };
     let body = if method == Method::GET {
         Json(Health {
+            version: env!("CARGO_PKG_VERSION"),
             commit: crate::GIT_COMMIT_HASH,
             status,
         })

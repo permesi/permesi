@@ -50,7 +50,7 @@ Implemented routes (see `services/genesis/src/api/mod.rs` and `services/genesis/
 | `GET` | `/paserk.json` | PASERK keyset derived from the configured signing key |
 | `GET` | `/live` | Liveness probe (process-only) |
 | `GET` | `/ready` | Readiness probe (Postgres connectivity) |
-| `GET` | `/health` | Returns coarse status and build commit from cached SQL and signing observations |
+| `GET` | `/health` | Returns version, build commit and coarse status from cached SQL and signing observations |
 | `OPTIONS` | `/health` | Health preflight |
 
 `/token` and `/paserk.json` each have their own budget (`--public-requests-per-second`, `--public-burst`, `--public-max-in-flight`), so minting can't block key delivery. One client, meaning one IPv4 address or one IPv6 `/64`, may use at most an eighth of the rate, with a burst of a quarter of `--public-burst`; more gets `429` before it touches the shared budget, so a single flooding client can't exhaust it. An IPv6 `/48` as a whole gets at most half. Each process counts on its own. Behind a proxy that isn't configured as trusted, all callers share the proxy's address and therefore that eighth. When the cached keys expire, one request refreshes them from OpenBao; if that fails, the previous keys are served for 5 seconds before the next try.
