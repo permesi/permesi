@@ -1,8 +1,7 @@
 # Metrics
 
-A service can report how it is doing in the text format of [Prometheus](https://prometheus.io/). This is
-off by default. Genesis has it now; Permesi reports only its
-[mail delivery](authentication-operations.md#email-delivery-metrics) so far.
+Permesi and Genesis can report how they are doing in the text format of [Prometheus](https://prometheus.io/). This is
+off by default.
 
 ## What the numbers are for
 
@@ -12,16 +11,21 @@ Each metric answers a question of whoever runs an instance. Nothing else is coll
 | --- | --- |
 | Does it work? | The share of `5xx` answers, by route |
 | Is it fast? | The time 95% of the requests stay under, by route |
-| Is somebody sending too much? | The rate of `4xx` answers on `/token` |
+| Is somebody sending too much? | The rate of `4xx` answers, by route |
+| Do mails go out? | [Mail delivery](authentication-operations.md#email-delivery-metrics) |
 | Is the limit of database connections close? | Connections in use compared to the maximum |
 
 ## Turn it on
 
 ```bash
-GENESIS_METRICS_ADDR=127.0.0.1:9899
+PERMESI_METRICS_ADDR=127.0.0.1:9899
+GENESIS_METRICS_ADDR=127.0.0.1:9900
 ```
 
-The value is an IP address and a port. The service then answers `GET /metrics` there, and nothing else.
+Up to 0.7.2 the setting of Permesi was `PERMESI_EMAIL_METRICS_ADDR`. Rename it: Permesi does not start
+while the old one is set.
+
+Each value is an IP address and a port. The service then answers `GET /metrics` there, and nothing else.
 The public port never serves the metrics. If the address cannot be used, the service logs an error and
 runs without metrics.
 
@@ -32,13 +36,15 @@ collector in a network policy.
 
 ## What is reported
 
+The names start with `permesi_` or `genesis_`.
+
 | Metric | Labels | Meaning |
 | --- | --- | --- |
-| `genesis_http_requests_total` | `route`, `method`, `status` | Answered requests, also those a limit refused |
-| `genesis_http_request_seconds` | `route` | Time until the answer was ready, as a histogram |
-| `genesis_db_connections_open` | | Database connections this replica holds |
-| `genesis_db_connections_in_use` | | How many of them are working |
-| `genesis_db_connections_max` | | The most it may open |
+| `…_http_requests_total` | `route`, `method`, `status` | Answered requests, also those a limit refused |
+| `…_http_request_seconds` | `route` | Time until the answer was ready, as a histogram |
+| `…_db_connections_open` | | Database connections this replica holds |
+| `…_db_connections_in_use` | | How many of them are working |
+| `…_db_connections_max` | | The most it may open |
 
 `route` is the pattern of the route, such as `/token`. All requests that match no route share the value
 `unmatched`. `status` is a class such as `2xx`. Labels never contain an address, a name, an ID of a user,

@@ -236,7 +236,7 @@ class Rehearsal:
                      SMTP_FROM="permesi@permesi.test", SMTP_ALLOW_LOCAL_PLAINTEXT="true",
                      SIGNUP_DEVELOPMENT_DOMAINS="permesi.test", EMAIL_OUTBOX_POLL_SECONDS=1,
                      EMAIL_OUTBOX_BACKOFF_MAX_SECONDS=5, PASSWORD_RESET_ENABLED="true",
-                     EMAIL_METRICS_ADDR="127.0.0.1:9000")
+                     METRICS_ADDR="127.0.0.1:9000")
         self.healthy("permesi")
 
     def healthy(self, name):

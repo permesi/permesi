@@ -87,7 +87,7 @@ backups, its login fails; set the password in PostgreSQL and in `database/config
 | OpenBao is sealed or has no leader | the services run until their credentials end, then stop |
 | Age of the newest backup, and of the last rehearsed restore | how much you would lose |
 
-The mail metrics are off until you set `PERMESI_EMAIL_METRICS_ADDR`, see
+The mail metrics are off until you set `PERMESI_METRICS_ADDR`, see
 [authentication operations](authentication-operations.md).
 
 ## Limits of the rehearsal

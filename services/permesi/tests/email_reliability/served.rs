@@ -65,7 +65,7 @@ impl Served {
             .transpose()?;
         let metrics_addr = metrics.as_ref().map(TcpListener::local_addr).transpose()?;
         if let Some(addr) = metrics_addr {
-            command.args(["--email-metrics-addr", &addr.to_string()]);
+            command.args(["--metrics-addr", &addr.to_string()]);
         }
         command
             .env_clear()

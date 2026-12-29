@@ -1,16 +1,15 @@
 //! Private, fixed-cardinality email telemetry. It holds no message or provider metadata.
 //!
 //! Flow Overview: committed outbox transitions and observed SMTP attempts feed local series.
-//! An independent, cancellable monitor publishes a short-lived database aggregate. The HTTP
-//! router only renders local state; it must be served separately from the public IAM router.
+//! An independent, cancellable monitor publishes a short-lived database aggregate. The metrics
+//! listener only renders local state; see `api::metrics`.
 
 use super::payload::Purpose;
-use axum::{Router, extract::State, http::header, response::IntoResponse, routing::get};
 use sqlx::{PgPool, Row};
 use std::{
     fmt::{self, Write},
     sync::{
-        Arc, Mutex,
+        Mutex,
         atomic::{AtomicU8, AtomicU64, Ordering::Relaxed},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -240,11 +239,11 @@ impl EmailMetrics {
         }
     }
 
-    /// Mount only on the dedicated, validated private listener; this route never accesses SQL.
-    pub(crate) fn router(self: &Arc<Self>) -> Router {
-        Router::new()
-            .route("/metrics", get(scrape))
-            .with_state(Arc::clone(self))
+    /// The metrics as the listener serves them, for tests that read them there.
+    #[cfg(test)]
+    pub(crate) fn router(self: &std::sync::Arc<Self>) -> axum::Router {
+        let metrics = std::sync::Arc::clone(self);
+        service_utils::metrics_listener::router(std::sync::Arc::new(move |out| metrics.render(out)))
     }
 
     /// Sample immediately and then once per period. Failure invalidates the preceding result.
@@ -270,7 +269,7 @@ impl EmailMetrics {
     }
 
     /// Render fixed labels and aggregates only. No stale queue sample is exported as a zero.
-    fn render(&self, out: &mut String) -> fmt::Result {
+    pub(crate) fn render(&self, out: &mut String) -> fmt::Result {
         writeln!(out, "# TYPE permesi_email_events_total counter")?;
         for purpose in Purpose::ALL {
             for ((_, label), counter) in EVENTS.iter().zip(&self.series(purpose).events) {
@@ -385,20 +384,4 @@ fn gauge(out: &mut String, name: &str, value: impl fmt::Display) -> fmt::Result 
         out,
         "# TYPE permesi_email_{name} gauge\npermesi_email_{name} {value}"
     )
-}
-
-/// Render Prometheus 0.0.4 text using exclusively process-local state.
-async fn scrape(State(metrics): State<Arc<EmailMetrics>>) -> impl IntoResponse {
-    let mut body = String::with_capacity(8192);
-    match metrics.render(&mut body) {
-        Ok(()) => (
-            [(
-                header::CONTENT_TYPE,
-                "text/plain; version=0.0.4; charset=utf-8",
-            )],
-            body,
-        )
-            .into_response(),
-        Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
 }

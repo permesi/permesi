@@ -90,6 +90,7 @@ async fn listen(addr: MetricsAddr, render: Render, stop: CancellationToken) -> s
     info!(address = %addr.0, "Serving metrics");
     let handle = axum_server::Handle::new();
     let serving = axum_server::from_tcp(listener)?
+        .first_request_timeout(WORKER_STOP_TIMEOUT)
         .handle(handle.clone())
         .serve(router(render).into_make_service());
     tokio::pin!(serving);

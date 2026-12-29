@@ -48,8 +48,8 @@ use url::Url;
 use utoipa_axum::router::OpenApiRouter;
 // Keep these internal to the crate while allowing CLI/server wiring to reference them.
 pub(crate) mod email;
-pub(crate) mod email_metrics;
 pub(crate) mod handlers;
+pub(crate) mod metrics;
 // OpenAPI router wiring and route registration live in openapi.rs.
 mod avatar_host;
 mod browser;
@@ -106,8 +106,8 @@ pub struct AppConfig {
     pub(crate) email_delivery: email::DeliveryConfig,
     /// How long sign-in activity and its IP addresses are kept.
     pub activity_retention: auth::activity::Retention,
-    /// Optional dedicated loopback scrape endpoint; never part of the public router.
-    pub(crate) email_metrics_addr: Option<email_metrics::EmailMetricsAddr>,
+    /// Where Prometheus reads the metrics; never part of the public router.
+    pub(crate) metrics_addr: Option<service_utils::metrics_listener::MetricsAddr>,
     /// OpenBao KV module configuration.
     pub kv: OpenBaoKvConfig,
     /// PostgreSQL pool shape shared by handlers and the email outbox worker.
@@ -206,8 +206,10 @@ pub async fn new(
     let operations = auth_state.config().operations().clone();
     let public_identity = Arc::clone(&config.public_identity);
     let make_budget = |limits| Arc::new(service_utils::work_limit::Budget::new(limits));
+    let requests = service_utils::http_metrics::HttpMetrics::new("permesi");
     let app = build_router(
         &AppState {
+            requests: Arc::clone(&requests),
             public_budget: make_budget(config.public_limits),
             public_identity_budget: make_budget(config.protocol_limits),
             avatar_storage_budget: make_budget(config.protocol_limits),
@@ -250,7 +252,7 @@ pub async fn new(
 
     let iam = serve_iam(app, socket_path, port, rx, config.http, operations);
     serve_with_workers(
-        email_metrics::Listener::new(config.email_metrics_addr, &pool, &email_metrics),
+        metrics::Listener::new(config.metrics_addr, &pool, &email_metrics, requests),
         iam,
         workers,
         email_worker,
@@ -339,7 +341,7 @@ async fn follow_operator_settings(
 }
 
 async fn serve_with_workers(
-    metrics: email_metrics::Listener<'_>,
+    metrics: metrics::Listener<'_>,
     iam: impl std::future::Future<Output = Result<()>>,
     workers: CancellationToken,
     email_worker: JoinHandle<()>,
@@ -560,12 +562,13 @@ fn build_router(state: &AppState, http: service_utils::http_limits::HttpLimits) 
         avatar_origin,
         serve_main(openapi::main_router()),
         avatars,
+        &state.requests,
     ))
 }
 
 /// Wrap routes in the policies every served surface needs: work budgets, the request
-/// deadline, the JSON error envelope, the browser boundary, verified client addresses and
-/// request correlation.
+/// deadline, the JSON error envelope, the browser boundary, verified client addresses,
+/// request correlation and the request metrics.
 fn serve_routes(
     routes: Router<AppState>,
     state: &AppState,
@@ -609,7 +612,9 @@ fn serve_routes(
             state.auth.config().operations().clone(),
             auth::operations::verified_peer,
         ));
-    request_id::with_request_correlation(app)
+    state
+        .requests
+        .observe(request_id::with_request_correlation(app))
 }
 
 /// The OAuth endpoints and the session checks around them. They have their own work budget and

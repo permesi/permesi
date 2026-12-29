@@ -28,6 +28,9 @@ use tokio::sync::mpsc;
 /// Dependencies shared by every permesi route.
 #[derive(Clone, FromRef)]
 pub struct AppState {
+    /// Counts what the served routers answer.
+    #[from_ref(skip)]
+    pub requests: Arc<service_utils::http_metrics::HttpMetrics>,
     #[from_ref(skip)]
     pub public_budget: Arc<service_utils::work_limit::Budget>,
     #[from_ref(skip)]
@@ -113,6 +116,7 @@ impl AppState {
         };
         Ok(Self {
             public_budget: budget()?,
+            requests: service_utils::http_metrics::HttpMetrics::new("permesi"),
             public_identity_budget: budget()?,
             avatar_storage_budget: budget()?,
             avatar_mutation_budget: budget()?,

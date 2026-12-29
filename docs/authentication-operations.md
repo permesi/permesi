@@ -418,12 +418,8 @@ are independent trust decisions.
 
 ## Email delivery metrics
 
-`--email-metrics-addr` (`PERMESI_EMAIL_METRICS_ADDR`) is off when unset. A bare flag
-binds `127.0.0.1:9899`; any other value must be a literal loopback IP with a nonzero
-port, or startup refuses it. Replicas on one host need distinct ports. The listener is
-separate from the public IAM router and serves only `GET /metrics`, which renders
-in-process state and sends no SQL. Scrape it from a local agent; never publish it.
-It has no effect on readiness.
+Mail delivery is part of the [metrics](metrics.md) of Permesi, which `PERMESI_METRICS_ADDR` turns on.
+Reading them sends no SQL and has no effect on readiness.
 
 Series carry the prefix `permesi_email_` and only fixed labels, never addresses,
 links, job ids or provider text:

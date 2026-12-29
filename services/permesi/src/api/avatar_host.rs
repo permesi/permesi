@@ -30,9 +30,17 @@ enum Surface {
 
 /// Serves `avatars` on the avatar origin and `main` on every other host.
 ///
-/// Both routers must be complete, with their own policies and request correlation.
-pub(super) fn split(origin: AvatarOrigin, main: Router, avatars: Router) -> Router {
-    let rejected = request_id::with_request_correlation(Router::new().fallback(reject));
+/// Both routers must be complete, with their own policies, request correlation and
+/// metrics; `metrics` counts the requests that reach neither.
+pub(super) fn split(
+    origin: AvatarOrigin,
+    main: Router,
+    avatars: Router,
+    metrics: &std::sync::Arc<service_utils::http_metrics::HttpMetrics>,
+) -> Router {
+    let rejected = metrics.observe(request_id::with_request_correlation(
+        Router::new().fallback(reject),
+    ));
     Router::new().fallback(move |mut request: Request| {
         let router = match select(&origin, &request) {
             Ok(Surface::Main) => main.clone(),

@@ -282,6 +282,42 @@ async fn avatar_host_keeps_the_avatar_work_budget() -> Result<()> {
     Ok(())
 }
 
+/// Requests keep their route on both surfaces, refusals included, and the public router never
+/// serves what was counted.
+#[tokio::test]
+async fn avatar_host_requests_are_counted_by_route() -> Result<()> {
+    let state = state(Some("https://avatars.example.com"))?;
+    let app = crate::api::build_router(&state, crate::api::test_http_limits()?)?;
+    for (host, path) in [
+        (MAIN, "/live"),
+        (AVATARS, "/a/secret-id"),
+        (AVATARS, "/secret-path"),
+        (MAIN, "/metrics"),
+        ("", "/live"),
+    ] {
+        status(&app, Method::GET, host, path).await?;
+    }
+    assert_eq!(
+        status(&app, Method::GET, MAIN, "/metrics").await?,
+        StatusCode::NOT_FOUND
+    );
+    let mut text = String::new();
+    state.requests.render(&mut text)?;
+    for line in [
+        "permesi_http_requests_total{route=\"/live\",method=\"GET\",status=\"2xx\"} 1",
+        "permesi_http_requests_total{route=\"/a/{public_id}\",method=\"GET\",status=\"2xx\"} 1",
+        "permesi_http_requests_total{route=\"/{profile_file}\",method=\"GET\",status=\"4xx\"} 2",
+        "permesi_http_requests_total{route=\"unmatched\",method=\"GET\",status=\"4xx\"} 2",
+    ] {
+        assert!(
+            text.lines().any(|found| found == line),
+            "no {line} in\n{text}"
+        );
+    }
+    assert!(!text.contains("secret"), "{text}");
+    Ok(())
+}
+
 /// Both surfaces share one HTTP/2 connection, selected by each request's `:authority`.
 #[tokio::test]
 async fn avatar_host_split_holds_on_one_http2_connection() -> Result<()> {

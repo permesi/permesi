@@ -3,7 +3,6 @@
 //! This module parses validated CLI arguments and maps them to the appropriate
 //! action, such as starting the API server with its full configuration state.
 
-use crate::api::email_metrics::{EmailMetricsAddr, InvalidEmailMetricsAddr};
 use crate::cli::actions::{Action, server::Args};
 use crate::cli::commands::{admission, auth, database, openbao, operator_link, tls};
 use anyhow::{Context, Result, anyhow};
@@ -11,15 +10,22 @@ use anyhow::{Context, Result, anyhow};
 #[cfg(test)]
 mod native_tests;
 
-/// Map a supplied CLI or environment address into the private listener's validated type.
-fn email_metrics_addr(
+/// The validated address of the metrics listener. The setting it replaced stops the start, because
+/// ignoring it would end somebody's monitoring without a word.
+fn metrics_addr(
     matches: &clap::ArgMatches,
-) -> Result<Option<EmailMetricsAddr>, InvalidEmailMetricsAddr> {
-    matches
-        .get_one::<std::net::SocketAddr>("email-metrics-addr")
+) -> Result<Option<service_utils::metrics_listener::MetricsAddr>> {
+    anyhow::ensure!(
+        matches
+            .get_one::<String>("email-metrics-addr")
+            .is_none_or(String::is_empty),
+        "--email-metrics-addr (PERMESI_EMAIL_METRICS_ADDR) is now --metrics-addr (PERMESI_METRICS_ADDR), which also serves the email metrics: rename it"
+    );
+    Ok(matches
+        .get_one::<std::net::SocketAddr>("metrics-addr")
         .copied()
-        .map(EmailMetricsAddr::try_from)
-        .transpose()
+        .map(service_utils::metrics_listener::MetricsAddr::try_from)
+        .transpose()?)
 }
 
 /// Validate the complete reset policy even if disabled; only explicit opt-in grants a window.
@@ -644,7 +650,7 @@ fn server(matches: &clap::ArgMatches) -> Result<Action> {
         human_check: crate::api::handlers::auth::human_check::Settings::from_matches(matches)?,
         providers: crate::api::handlers::auth::providers::Settings::from_matches(matches)?,
         email_delivery,
-        email_metrics_addr: email_metrics_addr(matches)?,
+        metrics_addr: metrics_addr(matches)?,
         port,
         socket_path: matches.get_one::<String>("socket-path").cloned(),
         dsn,
@@ -803,60 +809,44 @@ mod tests {
     }
 
     #[test]
-    fn email_metrics_dispatch_is_opt_in_and_loopback_only() -> Result<()> {
+    fn metrics_are_opt_in_and_the_old_setting_names_the_new_one() -> Result<()> {
         let command = smtp_fixture_command().mut_args(|arg| arg.env(None::<&str>));
-        let base = [
-            "permesi",
-            "--frontend-base-url=https://permesi.dev",
-            "--opaque-server-id=auth.permesi.dev",
-            "--oidc-issuer=https://auth.permesi.dev",
-            "--admission-issuer=https://genesis.permesi.dev",
-            "--dsn",
-            "postgres://localhost/app",
-            "--socket-path",
-            "/tmp/permesi-dispatch-only.sock",
-            "--openbao-url",
-            "/tmp/permesi-dispatch-only-agent.sock",
-        ];
-        for (option, value) in [
-            (vec![], None),
-            (vec!["--email-metrics-addr"], Some("127.0.0.1:9899")),
-            (
-                vec!["--email-metrics-addr", "127.0.0.1:9900"],
-                Some("127.0.0.1:9900"),
-            ),
-            (
-                vec!["--email-metrics-addr", "[::1]:9900"],
-                Some("[::1]:9900"),
-            ),
-        ] {
+        let start = |extra: &[&str]| -> Result<Option<_>> {
+            let base = [
+                "permesi",
+                "--frontend-base-url=https://permesi.dev",
+                "--opaque-server-id=auth.permesi.dev",
+                "--oidc-issuer=https://auth.permesi.dev",
+                "--admission-issuer=https://genesis.permesi.dev",
+                "--dsn=postgres://localhost/app",
+                "--socket-path=/tmp/permesi-dispatch-only.sock",
+                "--openbao-url=/tmp/permesi-dispatch-only-agent.sock",
+            ];
             let matches = command
                 .clone()
-                .try_get_matches_from(base.into_iter().chain(option))?;
+                .try_get_matches_from(base.iter().chain(extra))?;
             let Action::Server(args) = handler(&matches)? else {
                 anyhow::bail!("not a server action");
             };
-            let expected = value
-                .map(str::parse::<std::net::SocketAddr>)
-                .transpose()?
-                .map(crate::api::email_metrics::EmailMetricsAddr::try_from)
-                .transpose()?;
-            assert_eq!(args.email_metrics_addr, expected);
+            Ok(args.metrics_addr)
+        };
+        assert_eq!(start(&[])?, None);
+        for address in ["127.0.0.1:9899", "[::1]:9900", "0.0.0.0:9899"] {
+            let expected = service_utils::metrics_listener::MetricsAddr::try_from(
+                address.parse::<std::net::SocketAddr>()?,
+            )?;
+            assert_eq!(start(&["--metrics-addr", address])?, Some(expected));
         }
-        for rejected in ["0.0.0.0:9899", "[::]:9899", "127.0.0.1:0", "[::1]:0"] {
-            let matches = command
-                .clone()
-                .try_get_matches_from(base.into_iter().chain(["--email-metrics-addr", rejected]))?;
-            assert!(handler(&matches).is_err(), "accepted {rejected}");
+        for refused in ["127.0.0.1:0", "localhost:9899", ""] {
+            assert!(start(&["--metrics-addr", refused]).is_err(), "{refused}");
         }
-        assert!(
-            command
-                .try_get_matches_from(
-                    base.into_iter()
-                        .chain(["--email-metrics-addr", "localhost:9899"]),
-                )
-                .is_err()
-        );
+        for old in [
+            &["--email-metrics-addr"][..],
+            &["--email-metrics-addr", "127.0.0.1:9899"],
+        ] {
+            let refusal = start(old).err().map(|error| error.to_string());
+            assert!(refusal.is_some_and(|text| text.contains("PERMESI_METRICS_ADDR")));
+        }
         Ok(())
     }
 

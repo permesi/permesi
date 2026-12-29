@@ -115,7 +115,7 @@ pub(crate) fn with_registration_args(mut command: clap::Command) -> clap::Comman
         command = command.arg(Arg::new(name).long(name).env(env).hide_env_values(true));
     }
     with_password_reset_args(with_mail_quota_args(command))
-        .arg(email_metrics_arg())
+        .args(metrics_args())
         .arg(
             Arg::new("smtp-allow-local-plaintext")
                 .long("smtp-allow-local-plaintext")
@@ -229,16 +229,23 @@ fn provider_args() -> [Arg; 3] {
     ]
 }
 
-/// Offer an explicit private scrape socket without enabling it by default.
-fn email_metrics_arg() -> Arg {
-    Arg::new("email-metrics-addr")
-        .long("email-metrics-addr")
-        .env("PERMESI_EMAIL_METRICS_ADDR")
-        .help("Serve email metrics separately on loopback (off when unset, 127.0.0.1:9899 with a bare flag)")
-        .value_name("IP:PORT")
-        .num_args(0..=1)
-        .default_missing_value("127.0.0.1:9899")
-        .value_parser(clap::value_parser!(std::net::SocketAddr))
+/// Offer a private listener for Prometheus without enabling it by default. The name of 0.7.2 is
+/// still recognized, so that dispatch can say what replaced it.
+fn metrics_args() -> [Arg; 2] {
+    [
+        Arg::new("metrics-addr")
+            .long("metrics-addr")
+            .env("PERMESI_METRICS_ADDR")
+            .value_name("IP:PORT")
+            .value_parser(clap::value_parser!(std::net::SocketAddr))
+            .help("Serve metrics for Prometheus on this separate address (off when unset). It has no TLS and no login: never publish it"),
+        Arg::new("email-metrics-addr")
+            .long("email-metrics-addr")
+            .env("PERMESI_EMAIL_METRICS_ADDR")
+            .num_args(0..=1)
+            .default_missing_value("set")
+            .hide(true),
+    ]
 }
 
 /// Default per-lock/per-statement deadline for shared OPAQUE exchange transactions.
