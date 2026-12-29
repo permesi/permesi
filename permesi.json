@@ -11,7 +11,7 @@
       "name": "BSD-3-Clause",
       "identifier": "BSD-3-Clause"
     },
-    "version": "0.7.0"
+    "version": "0.7.1"
   },
   "paths": {
     "/.well-known/jwks.json": {
@@ -481,6 +481,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The database did not answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         }
       }
@@ -518,6 +528,16 @@
           },
           "429": {
             "description": "Shared OAuth rate limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database did not answer in time",
             "content": {
               "application/json": {
                 "schema": {
@@ -579,6 +599,16 @@
           },
           "429": {
             "description": "Shared OAuth rate limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database did not answer in time",
             "content": {
               "application/json": {
                 "schema": {
@@ -942,6 +972,16 @@
               }
             }
           },
+          "403": {
+            "description": "The access token was issued without the openid scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Shared UserInfo budget exhausted",
             "content": {
@@ -988,6 +1028,16 @@
           },
           "401": {
             "description": "Missing, invalid, expired or unauthorized access token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The access token was issued without the openid scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -4982,6 +5032,198 @@
           },
           "409": {
             "description": "The account has no passkey it may use here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many unfinished challenges.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authentication storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/admin/passkey/trust": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Makes one passkey of an enabled operator open the admin pages. Requires that passkey and an\nOpenBao token with the operator policy in this request; an open admin page does not count.",
+        "operationId": "operator_passkey_trust",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorPasskeyTrustRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The passkey opens the admin pages from now on, and this session is elevated until `expires_at`. The operator gets a mail. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminElevateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or ended session, a passkey answer that is not valid for it, or an OpenBao token that OpenBao rejects.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Foreign origin, not an enabled operator, or the OpenBao token lacks the policy or has no remaining lifetime.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited or in cooldown.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "OpenBao answered the token lookup with an invalid response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "OpenBao, authentication storage or the mail queue unavailable. Nothing changed unless only the acknowledgement was lost.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/admin/passkey/trust/start": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Starts to trust one of the operator's passkeys. The challenge grants nothing by itself.",
+        "operationId": "operator_passkey_trust_start",
+        "responses": {
+          "200": {
+            "description": "Passkey challenge for this session. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorPasskeyStartResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing origin, or passkeys are only a preview here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Foreign origin, or not an enabled operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Every passkey of the account is trusted already, or it has none.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9338,6 +9580,86 @@
         ]
       }
     },
+    "/v1/me/webauthn/credentials/{credential_id}/trust": {
+      "delete": {
+        "tags": [
+          "me"
+        ],
+        "summary": "Ends the trust in one passkey of the account, also in the last one: an OpenBao token can always\nopen the admin pages and trust a passkey again.",
+        "operationId": "untrust_passkey",
+        "parameters": [
+          {
+            "name": "credential_id",
+            "in": "path",
+            "description": "Base64url credential id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The passkey no longer opens the admin pages. It still signs the account in. The owner gets a mail."
+          },
+          "400": {
+            "description": "Invalid credential id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or no recent password or passkey.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No trusted passkey of this account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authentication storage unavailable. Nothing changed unless only the acknowledgement was lost.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/me/webauthn/register/finish": {
       "post": {
         "tags": [
@@ -11076,6 +11398,7 @@
           "bootstrap_open",
           "operator",
           "usable_passkeys",
+          "untrusted_passkeys",
           "cooldown_seconds"
         ],
         "properties": {
@@ -11090,6 +11413,11 @@
           },
           "operator": {
             "type": "boolean"
+          },
+          "untrusted_passkeys": {
+            "type": "integer",
+            "description": "Passkeys this account could trust together with an OpenBao token.",
+            "minimum": 0
           },
           "usable_passkeys": {
             "type": "integer",
@@ -12520,7 +12848,8 @@
           "roles",
           "scopes",
           "mfa_enabled",
-          "totp_enabled"
+          "totp_enabled",
+          "recovery_codes_left"
         ],
         "properties": {
           "created_at": {
@@ -12546,6 +12875,11 @@
           },
           "mfa_enabled": {
             "type": "boolean"
+          },
+          "recovery_codes_left": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Recovery codes that are still unused."
           },
           "roles": {
             "type": "array",
@@ -13036,12 +13370,15 @@
         "type": "object",
         "required": [
           "status",
-          "version",
-          "sealed"
+          "version"
         ],
         "properties": {
           "sealed": {
-            "type": "boolean"
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Missing when OpenBao could not be asked, so that nobody unseals one that only the network\nhides."
           },
           "status": {
             "type": "string"
@@ -13103,6 +13440,28 @@
           },
           "challenge": {}
         }
+      },
+      "OperatorPasskeyTrustRequest": {
+        "type": "object",
+        "description": "One of the operator's passkeys together with the OpenBao token that lets them trust it. Never\nlogged.",
+        "required": [
+          "openbao_token",
+          "auth_id",
+          "response"
+        ],
+        "properties": {
+          "auth_id": {
+            "type": "string"
+          },
+          "openbao_token": {
+            "type": "string"
+          },
+          "response": {
+            "type": "object",
+            "description": "`PublicKeyCredential` JSON returned by `navigator.credentials.get()`."
+          }
+        },
+        "additionalProperties": false
       },
       "OperatorReason": {
         "type": "string",
@@ -13405,7 +13764,8 @@
       "PasskeyCredentialSummary": {
         "type": "object",
         "required": [
-          "id"
+          "id",
+          "trusted"
         ],
         "properties": {
           "created_at": {
@@ -13428,6 +13788,10 @@
               "string",
               "null"
             ]
+          },
+          "trusted": {
+            "type": "boolean",
+            "description": "Whether it opens the admin pages of this instance for the account."
           }
         }
       },
