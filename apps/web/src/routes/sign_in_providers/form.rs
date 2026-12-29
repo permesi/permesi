@@ -187,7 +187,7 @@ fn EntryFields(
             <label for="provider-company-hours" class=LABEL>"Ask the company again after (hours)"</label>
             <input id="provider-company-hours" type="number" min="1" max="720" step="1" required class=format!("{INPUT} max-w-32") aria-describedby="provider-company-hours-help"
                 prop:value=move || draft.hours.get() disabled=move || busy.get() on:input=move |ev| draft.hours.set(event_target_value(&ev)) />
-            <p id="provider-company-hours-help" class=HELP>"Only for people whom a company lets in. When the time is over they sign in again, also in applications. So somebody who left the company is out by then at the latest."</p>
+            <p id="provider-company-hours-help" class=HELP>"From 1 hour to 720 hours (30 days). Only for people whom a company lets in. When the time is over they sign in again, also in applications. So somebody who left the company is out by then at the latest."</p>
         </div>
     })
 }
