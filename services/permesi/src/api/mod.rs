@@ -398,7 +398,7 @@ fn initialize_mfa(required: bool, pepper: Vec<u8>) -> Result<auth::mfa::MfaConfi
 
 /// The revision `db/sql/02_permesi.sql` records. Raise both with the first schema change after
 /// a release.
-const SCHEMA_REVISION: i32 = 5;
+const SCHEMA_REVISION: i32 = 6;
 
 /// Refuses a database that lacks what this version writes to. Otherwise the service would
 /// report ready and then fail every application change, user deletion and avatar upload.

@@ -24,7 +24,9 @@ use crate::api::handlers::{
             OpaqueSignupStartResponse,
         },
         utils::{Client, decode_base64_field, mailbox, normalize_email, valid_email},
-        zero_token::{require_zero_token, zero_token_error_response},
+        zero_token::{
+            ZeroTokenError, require_unused, require_zero_token, zero_token_error_response,
+        },
     },
 };
 use axum::{
@@ -170,7 +172,7 @@ pub async fn opaque_signup_start(
     path = "/v1/auth/opaque/signup/finish",
     request_body = OpaqueSignupFinishRequest,
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis admission token. One request uses it up.")
     ),
     responses(
         (status = 201, description = "Signup accepted", body = OpaqueSignupFinishResponse),
@@ -211,10 +213,11 @@ pub async fn opaque_signup_finish(
         return refused.into_response();
     }
     // As at the start: without admission, nobody else's budget is spent.
-    if let Err(err) = require_zero_token(&headers, &admission).await {
-        let (status, message) = zero_token_error_response(&err);
-        return (status, message).into_response();
-    }
+    let timeout = auth_state.config().registration().timeout_ms;
+    let admitted = match require_unused(&headers, &admission, &pool, timeout).await {
+        Ok(admitted) => admitted,
+        Err(err) => return zero_token_error_response(&err).into_response(),
+    };
     if let Err(refused) = auth_state.require_signup_ticket(&email, request.signup_ticket.as_deref())
     {
         return refused.into_response();
@@ -249,7 +252,8 @@ pub async fn opaque_signup_finish(
     // This inserts the user, stores the registration record, and queues a
     // verification token (stored hashed, emailed as a link).
     let outcome =
-        insert_user_and_verification(&pool, &email, &opaque_record, auth_state.config()).await;
+        insert_user_and_verification(&pool, &email, &opaque_record, auth_state.config(), admitted)
+            .await;
 
     // The response is intentionally vague to avoid account enumeration: both outcomes
     // answer 201 with a cookie of the same shape. Only a pending record gets its real
@@ -282,6 +286,9 @@ pub async fn opaque_signup_finish(
                 .into_response()
         }
         Ok(SignupOutcome::Rejected) => not_available(),
+        Ok(SignupOutcome::AdmissionUsed) => {
+            zero_token_error_response(&ZeroTokenError::Invalid).into_response()
+        }
         Err(_err) => {
             error!("Signup persistence unavailable");
             (

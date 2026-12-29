@@ -22,6 +22,7 @@ mod producer_job_linkage;
 mod providers;
 mod registration;
 mod session_limit;
+mod single_use;
 mod user_profile;
 mod webauthn_exchange;
 
@@ -38,7 +39,7 @@ use super::{
         decode_base64_field, generate_session_token, generate_verification_token,
         hash_session_token, hash_verification_token, normalize_email, valid_email,
     },
-    zero_token::{ZeroTokenError, zero_token_error_response},
+    zero_token::{Admission, ZeroTokenError, zero_token_error_response},
 };
 use anyhow::{Context, Result, anyhow};
 use axum::{
@@ -330,10 +331,20 @@ async fn signup_concurrent_email_unique() -> Result<()> {
     let email = "alice@example.com";
     let email_normalized = normalize_email(email);
 
-    let task_one =
-        insert_user_and_verification(&db.pool, &email_normalized, &opaque_record, &config);
-    let task_two =
-        insert_user_and_verification(&db.pool, &email_normalized, &opaque_record, &config);
+    let task_one = insert_user_and_verification(
+        &db.pool,
+        &email_normalized,
+        &opaque_record,
+        &config,
+        Admission::fresh(),
+    );
+    let task_two = insert_user_and_verification(
+        &db.pool,
+        &email_normalized,
+        &opaque_record,
+        &config,
+        Admission::fresh(),
+    );
 
     let (result_one, result_two) = tokio::join!(task_one, task_two);
     let outcomes = [result_one?, result_two?];
@@ -665,12 +676,18 @@ async fn verify_token_reuse_rejected() -> Result<()> {
     let config = auth_config();
     let opaque_record = opaque_test_record()?;
     let email_normalized = normalize_email("bob@example.com");
-    let outcome =
-        insert_user_and_verification(&db.pool, &email_normalized, &opaque_record, &config).await?;
+    let outcome = insert_user_and_verification(
+        &db.pool,
+        &email_normalized,
+        &opaque_record,
+        &config,
+        Admission::fresh(),
+    )
+    .await?;
 
     match outcome {
         SignupOutcome::Pending(_) => {}
-        SignupOutcome::Conflict | SignupOutcome::Rejected => {
+        SignupOutcome::Conflict | SignupOutcome::Rejected | SignupOutcome::AdmissionUsed => {
             return Err(anyhow!("unexpected conflict"));
         }
     }
@@ -700,11 +717,17 @@ async fn verify_token_expired_rejected() -> Result<()> {
     let config = auth_config();
     let opaque_record = opaque_test_record()?;
     let email_normalized = normalize_email("carol@example.com");
-    let outcome =
-        insert_user_and_verification(&db.pool, &email_normalized, &opaque_record, &config).await?;
+    let outcome = insert_user_and_verification(
+        &db.pool,
+        &email_normalized,
+        &opaque_record,
+        &config,
+        Admission::fresh(),
+    )
+    .await?;
     match outcome {
         SignupOutcome::Pending(_) => {}
-        SignupOutcome::Conflict | SignupOutcome::Rejected => {
+        SignupOutcome::Conflict | SignupOutcome::Rejected | SignupOutcome::AdmissionUsed => {
             return Err(anyhow!("unexpected conflict"));
         }
     }
@@ -737,16 +760,26 @@ async fn resend_verification_respects_cooldown() -> Result<()> {
     let config = auth_config();
     let opaque_record = opaque_test_record()?;
     let email_normalized = normalize_email("dora@example.com");
-    let _ =
-        insert_user_and_verification(&db.pool, &email_normalized, &opaque_record, &config).await?;
+    let _ = insert_user_and_verification(
+        &db.pool,
+        &email_normalized,
+        &opaque_record,
+        &config,
+        Admission::fresh(),
+    )
+    .await?;
 
-    let first = enqueue_resend_verification(&db.pool, "dora@example.com", &config).await?;
+    let first =
+        enqueue_resend_verification(&db.pool, "dora@example.com", &config, Admission::fresh())
+            .await?;
     assert!(matches!(
         first,
         ResendOutcome::Cooldown | ResendOutcome::Queued
     ));
 
-    let second = enqueue_resend_verification(&db.pool, "dora@example.com", &config).await?;
+    let second =
+        enqueue_resend_verification(&db.pool, "dora@example.com", &config, Admission::fresh())
+            .await?;
     assert!(matches!(second, ResendOutcome::Cooldown));
 
     Ok(())

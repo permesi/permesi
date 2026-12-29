@@ -32,7 +32,7 @@ fn known(cookies: &[String]) -> Result<&str> {
 impl Fixture {
     /// Signs the owner in and returns the cookies the browser received.
     async fn sign_in(&self) -> Result<Vec<String>> {
-        let proof = proof(&self.router, EMAIL, &self.old, &self.zero, None).await?;
+        let proof = proof(&self.router, EMAIL, &self.old, &self.zero()?, None).await?;
         let finish = "/v1/auth/opaque/login/finish";
         let response = self.call(finish, proof.payload()).await?;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -44,7 +44,7 @@ impl Fixture {
             .method("POST")
             .uri(LOGIN)
             .header(CONTENT_TYPE, "application/json")
-            .header("X-Permesi-Zero-Token", &self.zero)
+            .header("X-Permesi-Zero-Token", &self.zero()?)
             .header("x-permesi-client-ip", ip);
         if let Some(cookie) = cookie {
             request = request.header(COOKIE, cookie);
@@ -146,7 +146,7 @@ async fn a_password_change_forgets_browsers_and_a_used_budget_falls_back() -> Re
     let session = super::super::super::storage::insert_session(&f.db.pool, f.user, 600).await?;
     let finish = "/v1/auth/opaque/password/finish";
     let record = json!({"registration_record":upload});
-    let changed = post(&f.router, finish, record, &f.zero, Some(&session)).await?;
+    let changed = post(&f.router, finish, record, &f.zero()?, Some(&session)).await?;
     assert_eq!(changed.status(), StatusCode::NO_CONTENT);
     let changed = cookies(&changed)?;
     test_support::sql::execute_script(&mut connection, "clear", clear).await?;
@@ -183,7 +183,7 @@ async fn a_known_browser_signs_in_while_its_network_is_blocked() -> Result<()> {
             .method("POST")
             .uri(path)
             .header(CONTENT_TYPE, "application/json")
-            .header("X-Permesi-Zero-Token", &f.zero)
+            .header("X-Permesi-Zero-Token", &f.zero()?)
             .header("x-permesi-client-ip", SHARED);
         if let Some(cookie) = cookie {
             request = request.header(COOKIE, cookie);

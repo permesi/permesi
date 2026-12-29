@@ -236,7 +236,7 @@ jobs:
       - name: Fetch the releases of the upgrade test
         if: matrix.group == 'permesi'
         run: |
-          for name in PREVIOUS REFUSED; do
+          for name in PREVIOUS GENESIS REFUSED; do
             release="$(sed -n "s/^const ${name}_RELEASE: &str = \"\(.*\)\";$/\1/p" services/permesi/tests/integration_server/upgrade.rs)"
             git fetch --depth 1 origin "refs/tags/${release:?}:refs/tags/${release}"
           done
@@ -455,7 +455,7 @@ jobs:
       # The upgrade test installs the schemas of two releases from their tags.
       - name: Fetch the releases of the upgrade test
         run: |
-          for name in PREVIOUS REFUSED; do
+          for name in PREVIOUS GENESIS REFUSED; do
             release="$(sed -n "s/^const ${name}_RELEASE: &str = \"\(.*\)\";$/\1/p" services/permesi/tests/integration_server/upgrade.rs)"
             git fetch --depth 1 origin "refs/tags/${release:?}:refs/tags/${release}"
           done

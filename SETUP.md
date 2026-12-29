@@ -216,9 +216,9 @@ about to install.
 
 | Permesi schema found | Result |
 | --- | --- |
-| revision 4, which 0.7.1 creates | upgraded to revision 5; nothing is lost |
-| revision 5, which this version creates | applied again; nothing is lost |
-| revision 3, which 0.7.0 creates | refused, unchanged: upgrade to 0.7.1 first |
+| revision 5, which 0.7.2 creates | upgraded to revision 6; nothing is lost |
+| revision 6, which this version creates | applied again; nothing is lost |
+| revision 3 or 4, which 0.7.0 and 0.7.1 create | refused, unchanged: upgrade through the releases in between |
 | 0.6 or older, newer, or not Permesi | refused, unchanged |
 
 0.7.0 starts on an empty database. A database of 0.6 cannot be upgraded.
@@ -226,7 +226,7 @@ about to install.
 | Genesis schema found | Result |
 | --- | --- |
 | no revision, with the tables of 0.7.1 | upgraded to revision 1; nothing is lost |
-| revision 1, which this version creates | applied again; nothing is lost |
+| revision 1, which 0.7.2 and this version create | applied again; nothing is lost |
 | other tables, a newer revision, or not Genesis | refused, unchanged |
 
 1. If user images are on, turn them off in the console.

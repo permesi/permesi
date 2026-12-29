@@ -218,6 +218,7 @@ async fn human_check_accepts_only_a_fresh_token_for_this_site_and_form() -> Resu
         known,
         &opaque_test_record()?,
         c.state.config(),
+        Admission::fresh(),
     )
     .await?;
     sqlx::query("UPDATE users SET status='active', email_verified_at=now()")

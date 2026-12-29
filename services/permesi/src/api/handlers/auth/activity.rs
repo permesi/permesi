@@ -484,7 +484,7 @@ pub(crate) async fn purge_expired(pool: &PgPool, retention: Retention) -> Result
     }
 }
 
-/// Starts the hourly deletion of expired records. It runs in every deployment, whatever
+/// Starts the hourly deletion of expired records, and of admission tokens that were used and expired. It runs in every deployment, whatever
 /// optional features are configured, because the retention period is a promise to users.
 pub(crate) fn spawn_purge_worker(
     pool: PgPool,
@@ -505,6 +505,12 @@ pub(crate) fn spawn_purge_worker(
                     Ok(0) => {}
                     Ok(removed) => info!(removed, "Deleted expired sign-in activity"),
                     Err(_) => error!("Could not delete expired sign-in activity"),
+                },
+            }
+            tokio::select! {
+                () = cancel.cancelled() => break,
+                result = super::zero_token::forget_expired(&pool) => if result.is_err() {
+                    error!("Could not delete used admission tokens");
                 },
             }
         }

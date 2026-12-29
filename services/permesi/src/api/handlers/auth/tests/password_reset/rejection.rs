@@ -131,9 +131,9 @@ async fn ineligible_cooldown_and_capacity_share_the_same_request_envelope() -> R
         (START, json!({}), StatusCode::NOT_FOUND),
         (FINISH, json!({}), StatusCode::NOT_FOUND),
     ] {
-        empty(post(&off, path, body, &f.zero, None).await?, status).await?;
+        empty(post(&off, path, body, &f.zero()?, None).await?, status).await?;
     }
-    check_body_rejections(&f.router, &off, &f.zero).await?;
+    check_body_rejections(&f.router, &off, &f.zero()?).await?;
     anyhow::ensure!(
         protected::snapshot(&f).await? == before,
         "disabled or malformed request changed protected state"
@@ -259,7 +259,7 @@ async fn reset_mail_is_limited_per_day_and_network() -> Result<()> {
         let before = "SELECT count(*) FROM password_reset_tokens";
         let links: i64 = sqlx::query_scalar(before).fetch_one(&f.db.pool).await?;
         let body = json!({"email":email});
-        let answer = post_from(&f.router, REQUEST, body, &f.zero, None, Some(ip)).await?;
+        let answer = post_from(&f.router, REQUEST, body, &f.zero()?, None, Some(ip)).await?;
         empty(answer, StatusCode::NO_CONTENT).await?;
         let after: i64 = sqlx::query_scalar(before).fetch_one(&f.db.pool).await?;
         Ok(after - links)
@@ -462,7 +462,7 @@ async fn rejected_and_rolled_back_resets_preserve_established_and_pending_state(
     let token = f.token().await?;
     let upload = f.upload(&token, &test_password()).await?;
     protected::seed(&f).await?;
-    proof(&f.router, EMAIL, &f.old, &f.zero, None).await?;
+    proof(&f.router, EMAIL, &f.old, &f.zero()?, None).await?;
     let stale = token;
     f.expire_links().await?;
     let token = f.token().await?;
@@ -473,7 +473,8 @@ async fn rejected_and_rolled_back_resets_preserve_established_and_pending_state(
             .serialize(),
     );
     let pending = "verification-owner@example.test";
-    let cookie = run_opaque_signup(&f.router, pending, &test_password(), &f.zero, [24; 32]).await?;
+    let cookie =
+        run_opaque_signup(&f.router, pending, &test_password(), &f.zero()?, [24; 32]).await?;
     let verification = latest_verification_token(&f.db.pool, pending).await?;
     let before = protected::snapshot(&f).await?;
     let foreign = generate_verification_token()?;
@@ -495,13 +496,13 @@ async fn rejected_and_rolled_back_resets_preserve_established_and_pending_state(
     }
     // Neither ceremony consumes a capability belonging to the other purpose.
     assert_eq!(
-        open_verification_link(&f.router, &token, &f.zero, Some(&cookie))
+        open_verification_link(&f.router, &token, &f.zero()?, Some(&cookie))
             .await?
             .status(),
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
-        open_verification_link(&f.router, &verification, &f.zero, Some(&cookie))
+        open_verification_link(&f.router, &verification, &f.zero()?, Some(&cookie))
             .await?
             .status(),
         StatusCode::NO_CONTENT

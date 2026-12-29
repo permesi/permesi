@@ -12,7 +12,7 @@ use super::super::{
     session::clear_session_cookie,
     state::OpaqueSuite,
     utils::{Client, extract_client_ip, hash_verification_token, mailbox, normalize_email},
-    zero_token::require_zero_token,
+    zero_token::{ZeroTokenError, require_unused, require_zero_token},
 };
 use crate::api::handlers::AdmissionVerifier;
 use axum::{
@@ -71,6 +71,22 @@ fn reset_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, StatusCode> 
     }
 }
 
+/// Refuse a network that is blocked, and charge the request to it.
+async fn admit_network(
+    auth: &AuthState,
+    headers: &HeaderMap,
+    action: RateLimitAction,
+) -> axum::response::Result<()> {
+    match auth
+        .rate_limiter()
+        .check_client(&Client::of(headers), action)
+        .await
+    {
+        Some(refused) => Err(refused.into()),
+        None => Ok(()),
+    }
+}
+
 /// Charge the IP bucket, then check admission. A denied admission reveals nothing about the
 /// mailbox capability and permits a retry with fresh admission.
 async fn admit_caller(
@@ -79,13 +95,7 @@ async fn admit_caller(
     verifier: &AdmissionVerifier,
     action: RateLimitAction,
 ) -> axum::response::Result<()> {
-    if let Some(refused) = auth
-        .rate_limiter()
-        .check_client(&Client::of(headers), action)
-        .await
-    {
-        return Err(refused.into());
-    }
+    admit_network(auth, headers, action).await?;
     require_zero_token(headers, verifier)
         .await
         .map_err(|_| StatusCode::FORBIDDEN)?;
@@ -134,7 +144,7 @@ fn message(encoded: &str) -> Result<Vec<u8>, StatusCode> {
 
 /// Accept a request opaquely; only a verified active account can produce mail, to its stored address.
 #[utoipa::path(post,path="/v1/auth/opaque/password-reset/request",request_body=PasswordResetRequest,
-    params(("X-Permesi-Zero-Token"=String,Header)),responses((status=204,description="Request accepted"),(status=400,description="Invalid request"),(status=403,description="Admission required, or `challenge_required` or `challenge_failed` from the human check",body=ChallengeEnvelope),(status=429,description="This network is blocked for a while; see Retry-After"),(status=503,description="Unavailable")),tag="auth")]
+    params(("X-Permesi-Zero-Token"=String,Header,description="Genesis admission token. One request uses it up.")),responses((status=204,description="Request accepted"),(status=400,description="Invalid request"),(status=403,description="Admission required, or `challenge_required` or `challenge_failed` from the human check",body=ChallengeEnvelope),(status=429,description="This network is blocked for a while; see Retry-After"),(status=503,description="Unavailable")),tag="auth")]
 pub(crate) async fn request(
     headers: HeaderMap,
     State(auth): State<Arc<AuthState>>,
@@ -149,7 +159,15 @@ pub(crate) async fn request(
     let email = normalize_email(&body.email);
     let action = RateLimitAction::PasswordResetRequest;
     // Only the network counts here, so the caller may know that it is blocked.
-    admit_caller(&auth, &headers, &verifier, action).await?;
+    admit_network(&auth, &headers, action).await?;
+    // Asking for a mail uses the token up. Every refusal of it looks the same.
+    let timeout = auth.config().registration().timeout_ms;
+    let admission = require_unused(&headers, &verifier, &pool, timeout)
+        .await
+        .map_err(|error| match error {
+            ZeroTokenError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            ZeroTokenError::Missing | ZeroTokenError::Invalid => StatusCode::FORBIDDEN,
+        })?;
     auth.require_human(
         &Client::of(&headers),
         Purpose::Reset,
@@ -172,9 +190,12 @@ pub(crate) async fn request(
         Some(StatusCode::TOO_MANY_REQUESTS) => return Ok(StatusCode::NO_CONTENT),
         Some(status) => return Err(status.into()),
     }
-    storage::request(&pool, &email, auth.config(), window)
+    let used_now = storage::request(&pool, &email, auth.config(), window, admission)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if !used_now {
+        return Err(StatusCode::FORBIDDEN.into());
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

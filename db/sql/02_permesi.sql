@@ -30,14 +30,14 @@ END $$;
 
 -- Which schema a database has. The first schema change after a release raises the revision here,
 -- in upgrade_permesi.sql and in the service (SCHEMA_REVISION). 0.7.0 is revision 3, 0.7.1 is 4,
--- the version after it is 5.
+-- 0.7.2 is 5, the version after it is 6.
 CREATE TABLE IF NOT EXISTS schema_revisions (
     revision INTEGER PRIMARY KEY CHECK (revision > 0),
     applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 5) THEN
+    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 6) THEN
         RAISE EXCEPTION 'The database schema is newer than this file: use the SQL of the installed release';
     END IF;
 END $$;
@@ -1374,6 +1374,14 @@ CREATE INDEX IF NOT EXISTS webauthn_exchanges_user_idx ON webauthn_exchanges (us
 -- 0.7.0 had an index on purpose alone, which webauthn_exchanges_subject_idx contains.
 DROP INDEX IF EXISTS webauthn_exchanges_capacity_idx;
 
+-- Admission tokens that were used for a mail, until they expire. Each pays for one: the primary key
+-- lets only one request have it. It holds no token, address or account.
+CREATE TABLE IF NOT EXISTS spent_admissions (
+    id UUID PRIMARY KEY,
+    expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS spent_admissions_expiry_idx ON spent_admissions (expires_at);
+
 -- Temporary OPAQUE transcripts are AEAD sealed under an OpenBao-derived key. External
 -- login UUIDs are hashed, and DELETE ... RETURNING consumes one attempt across replicas.
 CREATE TABLE IF NOT EXISTS opaque_exchanges (
@@ -1764,6 +1772,7 @@ BEGIN
     DELETE FROM webauthn_exchanges WHERE expires_at <= NOW();
     DELETE FROM opaque_exchanges WHERE expires_at <= NOW();
     DELETE FROM provider_exchanges WHERE expires_at <= NOW();
+    DELETE FROM spent_admissions WHERE expires_at <= NOW();
     DELETE FROM user_mfa_bootstrap_sessions WHERE expires_at < NOW();
     DELETE FROM user_mfa_challenge_sessions WHERE expires_at < NOW();
     DELETE FROM email_verification_tokens WHERE expires_at < NOW() - INTERVAL '7 days';
@@ -2698,13 +2707,13 @@ BEGIN
             network_blocks,network_limit_requests,network_limits,network_bans,network_limit_events,
             user_public_keys,public_key_audit_log,
             identity_providers,identity_provider_audit_log,user_identities,provider_exchanges,
-            user_origins,entry_rules,entry_rule_audit_log TO permesi_runtime;
+            user_origins,entry_rules,entry_rule_audit_log,spent_admissions TO permesi_runtime;
         GRANT DELETE ON TABLE users,user_sessions,platform_operator_enable_requests,
             oauth_client_redirect_uris,oauth_client_scopes,
             oauth_scopes,auth_rate_limits,opaque_exchanges,webauthn_exchanges,
             user_mfa_bootstrap_sessions,user_mfa_challenge_sessions,totp_credentials,security_keys,passkeys,
             username_reservations,user_avatars,avatar_storage_deletions,network_limits,network_bans,
-            user_public_keys,application_users,user_identities,provider_exchanges,entry_rules TO permesi_runtime;
+            user_public_keys,application_users,user_identities,provider_exchanges,entry_rules,spent_admissions TO permesi_runtime;
         GRANT UPDATE (client_id,client_secret,enabled,revision,updated_at,address,new_people,company_hours) ON TABLE identity_providers TO permesi_runtime;
         -- Whose account it is at the provider never changes; somebody connects it again instead.
         GRANT UPDATE (last_used_at) ON TABLE user_identities TO permesi_runtime;
@@ -2770,4 +2779,4 @@ $policy$, 'permesi_runtime', prefix||'permesi_runtime');
 END $$;
 
 -- Last, so that it is recorded only when everything above succeeded.
-INSERT INTO schema_revisions (revision) VALUES (5) ON CONFLICT DO NOTHING;
+INSERT INTO schema_revisions (revision) VALUES (6) ON CONFLICT DO NOTHING;

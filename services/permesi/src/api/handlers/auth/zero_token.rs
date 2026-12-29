@@ -1,8 +1,24 @@
-//! Zero token validation helpers.
+//! Admission (zero) tokens of Genesis: whether one is valid, and using one only once.
+//!
+//! Flow Overview:
+//! - Every step that asks for a token checks it offline with [`require_zero_token`]. The same token
+//!   may come again until it expires; sign-ins have a single-use exchange of their own.
+//! - The steps that send mail use [`require_unused`] instead. It also asks the database, before
+//!   anything is charged to a mailbox, so a repeated token uses up nobody's allowance.
+//! - [`Admission::spend`] then stores the token's ID as the first statement of the transaction that
+//!   queues the mail. Only that decides: of two requests with the same token one gets the ID, on
+//!   whichever replica, and a transaction that fails gives it back.
+//!
+//! Only the ID and the expiry are stored, never the token or an address. The database's own clock
+//! decides whether a token can still be spent and when its ID is deleted, so an ID that was deleted
+//! can never be used again.
 
+use anyhow::Result;
 use axum::http::{HeaderMap, StatusCode};
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
 
-use crate::api::handlers::{AdmissionVerifier, verify_token};
+use crate::api::handlers::{AdmissionVerifier, verify_token, verify_token_claims};
 
 const ZERO_TOKEN_HEADER: &str = "x-permesi-zero-token";
 
@@ -10,6 +26,97 @@ const ZERO_TOKEN_HEADER: &str = "x-permesi-zero-token";
 pub(super) enum ZeroTokenError {
     Missing,
     Invalid,
+    /// The database could not say whether the token was used.
+    Unavailable,
+}
+
+/// A valid admission that nobody used yet when it was checked. Spend it to be sure.
+#[derive(Debug)]
+pub(super) struct Admission {
+    id: Uuid,
+    expires_at: i64,
+}
+
+impl Admission {
+    /// Uses the admission up and says whether it was still unused and valid. Call it first in the
+    /// transaction it pays for, and change nothing when it answers `false`.
+    pub(super) async fn spend(self, connection: &mut PgConnection) -> Result<bool, sqlx::Error> {
+        let spent = sqlx::query(
+            "INSERT INTO spent_admissions (id, expires_at)
+             SELECT $1, to_timestamp($2) WHERE to_timestamp($2) > clock_timestamp()
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(self.id)
+        .bind(self.expires_at)
+        .execute(connection)
+        .await?;
+        Ok(spent.rows_affected() == 1)
+    }
+
+    /// One that no other request has.
+    #[cfg(test)]
+    pub(super) fn fresh() -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            expires_at: jiff::Timestamp::now().as_second() + 120,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn expired() -> Self {
+        Self {
+            expires_at: jiff::Timestamp::now().as_second() - 1,
+            ..Self::fresh()
+        }
+    }
+}
+
+/// Deletes the IDs of tokens that expired and returns how many. Several replicas may run it together.
+pub(super) async fn forget_expired(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let deleted = sqlx::query(
+        "DELETE FROM spent_admissions WHERE id IN (SELECT id FROM spent_admissions
+             WHERE expires_at <= clock_timestamp() FOR UPDATE SKIP LOCKED)",
+    )
+    .execute(pool)
+    .await?;
+    Ok(deleted.rows_affected())
+}
+
+/// Requires a valid token that was not used for a mail yet, and fails closed when the database
+/// cannot say. It decides nothing for good: see [`Admission::spend`].
+pub(super) async fn require_unused(
+    headers: &HeaderMap,
+    admission: &AdmissionVerifier,
+    pool: &PgPool,
+    timeout_ms: i64,
+) -> Result<Admission, ZeroTokenError> {
+    let token = extract_zero_token(headers).ok_or(ZeroTokenError::Missing)?;
+    let claims = verify_token_claims(admission, &token)
+        .await
+        .ok_or(ZeroTokenError::Invalid)?;
+    let (Ok(id), Ok(expires_at)) = (
+        Uuid::parse_str(&claims.jti),
+        admission_token::unix_from_rfc3339(&claims.exp),
+    ) else {
+        return Err(ZeroTokenError::Invalid);
+    };
+    let used: bool = super::registration::bounded(timeout_ms, async {
+        Ok(
+            sqlx::query_scalar("SELECT EXISTS(SELECT FROM spent_admissions WHERE id=$1)")
+                .bind(id)
+                .fetch_one(pool)
+                .await?,
+        )
+    })
+    .await
+    .map_err(|_| {
+        tracing::error!("Could not check whether an admission token was used");
+        ZeroTokenError::Unavailable
+    })?;
+    if used {
+        return Err(ZeroTokenError::Invalid);
+    }
+    Ok(Admission { id, expires_at })
 }
 
 pub(super) async fn require_zero_token(
@@ -31,6 +138,10 @@ pub(super) fn zero_token_error_response(err: &ZeroTokenError) -> (StatusCode, St
     match err {
         ZeroTokenError::Missing => (StatusCode::BAD_REQUEST, "Missing zero token".to_string()),
         ZeroTokenError::Invalid => (StatusCode::BAD_REQUEST, "Invalid token".to_string()),
+        ZeroTokenError::Unavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Try again later".to_string(),
+        ),
     }
 }
 

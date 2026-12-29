@@ -753,7 +753,8 @@ impl Fixture {
             db.pool.clone(),
         );
         let password = test_password();
-        run_opaque_signup(&a, EMAIL, &password, &zero, [13; 32]).await?;
+        let signup = issue_zero_token(&signing, &kid)?;
+        run_opaque_signup(&a, EMAIL, &password, &signup, [13; 32]).await?;
         sqlx::query("UPDATE users SET status='active',email_verified_at=NOW() WHERE email=$1")
             .bind(EMAIL)
             .execute(&db.pool)

@@ -7304,6 +7304,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
+            "description": "Genesis admission token. One request uses it up.",
             "required": true,
             "schema": {
               "type": "string"
@@ -7783,7 +7784,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Genesis admission token. One request uses it up.",
             "required": true,
             "schema": {
               "type": "string"
@@ -8458,7 +8459,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Genesis admission token. One request uses it up.",
             "required": true,
             "schema": {
               "type": "string"

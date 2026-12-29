@@ -27,6 +27,7 @@ use super::{
         build_verify_url, generate_session_token, generate_verification_token, hash_session_token,
         hash_verification_token,
     },
+    zero_token::Admission,
 };
 
 /// Outcome when attempting to create a new user + verification record.
@@ -38,6 +39,8 @@ pub(super) enum SignupOutcome {
     /// The email belongs to an account that is no longer pending; nothing changed.
     Conflict,
     Rejected,
+    /// Another request used the admission token; nothing changed.
+    AdmissionUsed,
 }
 
 /// Outcome of presenting a verification link.
@@ -58,6 +61,8 @@ pub(super) enum ResendOutcome {
     Queued,
     Cooldown,
     Noop,
+    /// Another request used the admission token; nothing changed.
+    AdmissionUsed,
 }
 
 /// Minimal fields needed to start OPAQUE login.
@@ -175,6 +180,7 @@ pub(super) async fn insert_user_and_verification(
     email: &str,
     opaque_record: &[u8],
     config: &AuthConfig,
+    admission: Admission,
 ) -> Result<SignupOutcome> {
     if !config.registration().permits(email) {
         return Ok(SignupOutcome::Rejected);
@@ -185,6 +191,9 @@ pub(super) async fn insert_user_and_verification(
         let mut tx = super::operations::begin(pool, config.registration().timeout_ms)
             .await
             .context("begin signup transaction")?;
+        if !admission.spend(&mut tx).await? {
+            return Ok(SignupOutcome::AdmissionUsed);
+        }
 
         let slots = crate::api::email::producer::Slots::reserve(
             &mut tx,
@@ -1080,12 +1089,16 @@ pub(super) async fn enqueue_resend_verification(
     pool: &PgPool,
     email: &str,
     config: &AuthConfig,
+    admission: Admission,
 ) -> Result<ResendOutcome> {
     super::registration::bounded(config.registration().timeout_ms, async {
         // Resend is intentionally opaque: callers always get 204 to avoid account probing.
         let mut tx = super::operations::begin(pool, config.registration().timeout_ms)
             .await
             .context("begin resend transaction")?;
+        if !admission.spend(&mut tx).await? {
+            return Ok(ResendOutcome::AdmissionUsed);
+        }
         // A pending account is a registration that has not finished, so the signup policy applies.
         if !config.registration().permits(email) {
             return Ok(ResendOutcome::Noop);

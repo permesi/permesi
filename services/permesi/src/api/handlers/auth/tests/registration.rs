@@ -9,7 +9,14 @@ async fn verification_never_reactivates_disabled_account() -> Result<()> {
     let db = TestDb::new().await?.context("PostgreSQL is required")?;
     let config = auth_config();
     let email = "disabled@example.com";
-    insert_user_and_verification(&db.pool, email, &opaque_test_record()?, &config).await?;
+    insert_user_and_verification(
+        &db.pool,
+        email,
+        &opaque_test_record()?,
+        &config,
+        Admission::fresh(),
+    )
+    .await?;
     let user = lookup_user_id(&db.pool, email).await?;
     let token = issue_verification_token(&db.pool, user, email, &config).await?;
     sqlx::query("UPDATE users SET status='disabled' WHERE id=$1")
@@ -35,7 +42,14 @@ async fn verification_invalidates_sibling_links() -> Result<()> {
     let db = TestDb::new().await?.context("PostgreSQL is required")?;
     let config = auth_config();
     let email = "siblings@example.com";
-    insert_user_and_verification(&db.pool, email, &opaque_test_record()?, &config).await?;
+    insert_user_and_verification(
+        &db.pool,
+        email,
+        &opaque_test_record()?,
+        &config,
+        Admission::fresh(),
+    )
+    .await?;
     let user = lookup_user_id(&db.pool, email).await?;
     let (first, second) = (
         issue_verification_token(&db.pool, user, email, &config).await?,
@@ -110,7 +124,8 @@ async fn signup_rejects_ninety_two_synthetic_accounts_without_side_effects() -> 
             assert_eq!(response.status(), StatusCode::FORBIDDEN);
         }
         assert!(matches!(
-            insert_user_and_verification(&db.pool, &email, &record, &config).await?,
+            insert_user_and_verification(&db.pool, &email, &record, &config, Admission::fresh())
+                .await?,
             SignupOutcome::Rejected
         ));
     }
@@ -125,9 +140,14 @@ async fn signup_rejects_unrenderable_recipient_before_persistence() -> Result<()
     let db = TestDb::new().await?.context("PostgreSQL is required")?;
     let recipient = "name..withdots@example.test";
     assert!(recipient.parse::<lettre::Address>().is_err());
-    let result =
-        insert_user_and_verification(&db.pool, recipient, &opaque_test_record()?, &auth_config())
-            .await?;
+    let result = insert_user_and_verification(
+        &db.pool,
+        recipient,
+        &opaque_test_record()?,
+        &auth_config(),
+        Admission::fresh(),
+    )
+    .await?;
     assert!(matches!(result, SignupOutcome::Rejected));
     let changed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM users) OR EXISTS(SELECT FROM email_verification_tokens)
@@ -144,7 +164,7 @@ async fn verification_lock_wait_is_bounded_and_other_accounts_progress() -> Resu
     let config = auth_config();
     let record = opaque_test_record()?;
     for email in ["locked@example.com", "other@example.com"] {
-        insert_user_and_verification(&db.pool, email, &record, &config).await?;
+        insert_user_and_verification(&db.pool, email, &record, &config, Admission::fresh()).await?;
     }
     let user = lookup_user_id(&db.pool, "locked@example.com").await?;
     let mut blocker = db.pool.begin().await?;
@@ -156,8 +176,10 @@ async fn verification_lock_wait_is_bounded_and_other_accounts_progress() -> Resu
         sqlx::query_scalar("SELECT count(*) FROM email_outbox WHERE to_email='locked@example.com'")
             .fetch_one(&db.pool)
             .await?;
-    let waiting = enqueue_resend_verification(&db.pool, "locked@example.com", &config);
-    let other = enqueue_resend_verification(&db.pool, "other@example.com", &config);
+    let waiting =
+        enqueue_resend_verification(&db.pool, "locked@example.com", &config, Admission::fresh());
+    let other =
+        enqueue_resend_verification(&db.pool, "other@example.com", &config, Admission::fresh());
     let started = std::time::Instant::now();
     let (waiting, other) = tokio::join!(waiting, other);
     assert!(waiting.is_err());
@@ -209,8 +231,8 @@ async fn held_capacity_is_uniform_and_failed_commit_rolls_back_all_effects() -> 
         "unknown@example.com",
     ] {
         let (signup, resend) = tokio::join!(
-            insert_user_and_verification(&db.pool, email, &record, &config),
-            enqueue_resend_verification(&db.pool, email, &config)
+            insert_user_and_verification(&db.pool, email, &record, &config, Admission::fresh()),
+            enqueue_resend_verification(&db.pool, email, &config, Admission::fresh())
         );
         for error in [signup.err(), resend.err()] {
             let err = error.context("expected capacity refusal")?;
@@ -223,10 +245,16 @@ async fn held_capacity_is_uniform_and_failed_commit_rolls_back_all_effects() -> 
     }
     blocker.rollback().await?;
     sqlx::raw_sql("CREATE FUNCTION fail_email_commit() RETURNS trigger LANGUAGE plpgsql AS $fixture$ BEGIN RAISE EXCEPTION 'fixture commit failure'; END $fixture$; CREATE CONSTRAINT TRIGGER email_commit AFTER INSERT ON email_outbox DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_email_commit()").execute(&db.pool).await?;
-    let err = insert_user_and_verification(&db.pool, "unknown@example.com", &record, &config)
-        .await
-        .err()
-        .context("expected commit rejection")?;
+    let err = insert_user_and_verification(
+        &db.pool,
+        "unknown@example.com",
+        &record,
+        &config,
+        Admission::fresh(),
+    )
+    .await
+    .err()
+    .context("expected commit rejection")?;
     assert_eq!(
         err.downcast_ref::<sqlx::Error>()
             .and_then(sqlx::Error::as_database_error)
@@ -261,7 +289,8 @@ async fn check_reset_share(retained: i32, pending: i32) -> Result<()> {
         .await?;
     for n in 0..4 {
         let email = format!("new-{n}@example.com");
-        insert_user_and_verification(&db.pool, &email, &record, &config).await?;
+        insert_user_and_verification(&db.pool, &email, &record, &config, Admission::fresh())
+            .await?;
     }
     if retained == pending {
         // Delivered mail frees its pending slot at once and keeps the retained one for days.
@@ -269,8 +298,14 @@ async fn check_reset_share(retained: i32, pending: i32) -> Result<()> {
             .execute(&db.pool)
             .await?;
     }
-    let refused =
-        insert_user_and_verification(&db.pool, "one-more@example.com", &record, &config).await;
+    let refused = insert_user_and_verification(
+        &db.pool,
+        "one-more@example.com",
+        &record,
+        &config,
+        Admission::fresh(),
+    )
+    .await;
     assert!(refused.is_err(), "signup used the reserved share");
     let mut tx = db.pool.begin().await?;
     assert!(
@@ -290,15 +325,22 @@ async fn resend_concurrent_requests_queue_only_one_message() -> Result<()> {
     let db = TestDb::new().await?.context("PostgreSQL is required")?;
     let config = auth_config();
     let email = "resend-race@example.com";
-    insert_user_and_verification(&db.pool, email, &opaque_test_record()?, &config).await?;
+    insert_user_and_verification(
+        &db.pool,
+        email,
+        &opaque_test_record()?,
+        &config,
+        Admission::fresh(),
+    )
+    .await?;
     sqlx::query(
         "UPDATE email_verification_tokens SET created_at=clock_timestamp()-INTERVAL '1 hour'",
     )
     .execute(&db.pool)
     .await?;
     let (a, b) = tokio::join!(
-        enqueue_resend_verification(&db.pool, email, &config),
-        enqueue_resend_verification(&db.pool, email, &config)
+        enqueue_resend_verification(&db.pool, email, &config, Admission::fresh()),
+        enqueue_resend_verification(&db.pool, email, &config, Admission::fresh())
     );
     let outcomes = [a?, b?];
     assert_eq!(
@@ -378,7 +420,14 @@ async fn verification_concurrent_sibling_links_have_one_winner() -> Result<()> {
     let db = TestDb::new().await?.context("PostgreSQL is required")?;
     let config = auth_config();
     let email = "activation-race@example.com";
-    insert_user_and_verification(&db.pool, email, &opaque_test_record()?, &config).await?;
+    insert_user_and_verification(
+        &db.pool,
+        email,
+        &opaque_test_record()?,
+        &config,
+        Admission::fresh(),
+    )
+    .await?;
     let user = lookup_user_id(&db.pool, email).await?;
     let first = issue_verification_token(&db.pool, user, email, &config).await?;
     let second = issue_verification_token(&db.pool, user, email, &config).await?;
@@ -409,7 +458,14 @@ async fn verification_expiring_during_lock_wait_fails_closed() -> Result<()> {
     let db = TestDb::new().await?.context("PostgreSQL is required")?;
     let config = auth_config();
     let email = "lock-expiry@example.com";
-    insert_user_and_verification(&db.pool, email, &opaque_test_record()?, &config).await?;
+    insert_user_and_verification(
+        &db.pool,
+        email,
+        &opaque_test_record()?,
+        &config,
+        Admission::fresh(),
+    )
+    .await?;
     let user = lookup_user_id(&db.pool, email).await?;
     let token = issue_verification_token(&db.pool, user, email, &config).await?;
     let hash = hash_verification_token(&token);
@@ -472,7 +528,14 @@ async fn verification_succeeds_with_single_connection_pool() -> Result<()> {
     let db = TestDb::new().await?.context("PostgreSQL is required")?;
     let config = auth_config();
     let email = "single-connection@example.com";
-    insert_user_and_verification(&db.pool, email, &opaque_test_record()?, &config).await?;
+    insert_user_and_verification(
+        &db.pool,
+        email,
+        &opaque_test_record()?,
+        &config,
+        Admission::fresh(),
+    )
+    .await?;
     let user = lookup_user_id(&db.pool, email).await?;
     let token = issue_verification_token(&db.pool, user, email, &config).await?;
     let pool = PgPoolOptions::new()
@@ -643,7 +706,7 @@ async fn signup_survives_the_deletion_of_the_account_in_its_way() -> Result<()> 
         .context("signup race regression requires PostgreSQL")?;
     let config = auth_config();
     let email = "again@example.com";
-    insert_user_and_verification(&db.pool, email, b"old", &config).await?;
+    insert_user_and_verification(&db.pool, email, b"old", &config, Admission::fresh()).await?;
     // Like the cleanup: lock first, delete later. The signup waits for the lock in between.
     let mut cleanup = db.pool.begin().await?;
     sqlx::query("SELECT 1 FROM users WHERE email=$1 FOR UPDATE")
@@ -651,7 +714,7 @@ async fn signup_survives_the_deletion_of_the_account_in_its_way() -> Result<()> 
         .execute(&mut *cleanup)
         .await?;
     let (outcome, committed) = tokio::join!(
-        insert_user_and_verification(&db.pool, email, b"new", &config),
+        insert_user_and_verification(&db.pool, email, b"new", &config, Admission::fresh()),
         async {
             tokio::time::sleep(Duration::from_millis(300)).await;
             sqlx::query("DELETE FROM users WHERE email=$1")
@@ -673,7 +736,7 @@ async fn signup_survives_the_deletion_of_the_account_in_its_way() -> Result<()> 
 }
 
 /// Router over the real limiter; `closed` is the policy after an operator closed registration.
-fn limited_router(pool: &PgPool, closed: bool) -> Result<(Router, String)> {
+fn limited_router(pool: &PgPool, closed: bool) -> Result<(Router, impl Fn() -> Result<String>)> {
     let policy = super::super::registration::Policy::development();
     policy_router(pool, if closed { policy.closed() } else { policy })
 }
@@ -681,7 +744,7 @@ fn limited_router(pool: &PgPool, closed: bool) -> Result<(Router, String)> {
 fn policy_router(
     pool: &PgPool,
     policy: super::super::registration::Policy,
-) -> Result<(Router, String)> {
+) -> Result<(Router, impl Fn() -> Result<String>)> {
     let config = auth_config().with_registration(policy);
     let state = Arc::new(AuthState::new(
         config,
@@ -694,7 +757,7 @@ fn policy_router(
         MfaConfig::new(),
     ));
     let (admission, signer, kid) = test_admission_context()?;
-    let zero = issue_zero_token(&signer, &kid)?;
+    let zero = move || issue_zero_token(&signer, &kid);
     Ok((opaque_router(state, admission, pool.clone()), zero))
 }
 
@@ -728,22 +791,22 @@ async fn closed_registration_activates_and_mails_nobody() -> Result<()> {
     let db = TestDb::new().await?.context("PostgreSQL is required")?;
     let email = "waiting@example.com";
     let (open, zero) = limited_router(&db.pool, false)?;
-    let signup = finish_signup(&open, &zero, email, "192.0.2.1").await?;
+    let signup = finish_signup(&open, &zero()?, email, "192.0.2.1").await?;
     assert_eq!(signup.status(), StatusCode::CREATED);
     let cookie = binding_cookie(&signup)?;
     let token = crate::api::email::fixtures::captured_token(&db.pool, email).await?;
 
     let (closed, zero) = limited_router(&db.pool, true)?;
-    let refused = open_verification_link(&closed, &token, &zero, Some(&cookie)).await?;
+    let refused = open_verification_link(&closed, &token, &zero()?, Some(&cookie)).await?;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-    let elsewhere = open_verification_link(&closed, &token, &zero, None).await?;
+    let elsewhere = open_verification_link(&closed, &token, &zero()?, None).await?;
     assert_eq!(elsewhere.status(), StatusCode::CONFLICT);
     sqlx::query("UPDATE email_verification_tokens SET created_at=created_at-INTERVAL '1 hour'")
         .execute(&db.pool)
         .await?;
     let config =
         auth_config().with_registration(super::super::registration::Policy::development().closed());
-    let resent = enqueue_resend_verification(&db.pool, email, &config).await?;
+    let resent = enqueue_resend_verification(&db.pool, email, &config, Admission::fresh()).await?;
     assert!(matches!(resent, ResendOutcome::Noop));
     let state: (String, i64) = sqlx::query_as(
         "SELECT (SELECT status::text FROM users),(SELECT count(*) FROM email_outbox)",
@@ -754,11 +817,11 @@ async fn closed_registration_activates_and_mails_nobody() -> Result<()> {
 
     // Reopening gives the same link back to the person who signed up.
     let (open, zero) = limited_router(&db.pool, false)?;
-    let accepted = open_verification_link(&open, &token, &zero, Some(&cookie)).await?;
+    let accepted = open_verification_link(&open, &token, &zero()?, Some(&cookie)).await?;
     assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
     // A used link is as unknown as an invented one, also while registration is closed.
     let (closed, zero) = limited_router(&db.pool, true)?;
-    let used = open_verification_link(&closed, &token, &zero, Some(&cookie)).await?;
+    let used = open_verification_link(&closed, &token, &zero()?, Some(&cookie)).await?;
     assert_eq!(used.status(), StatusCode::BAD_REQUEST);
     Ok(())
 }
@@ -770,7 +833,7 @@ async fn refused_domain_gets_no_signup_and_no_mail() -> Result<()> {
     let db = TestDb::new().await?.context("PostgreSQL is required")?;
     let email = "waiting@example.com";
     let (open, zero) = limited_router(&db.pool, false)?;
-    let signup = finish_signup(&open, &zero, email, "192.0.2.1").await?;
+    let signup = finish_signup(&open, &zero()?, email, "192.0.2.1").await?;
     let cookie = binding_cookie(&signup)?;
     let token = crate::api::email::fixtures::captured_token(&db.pool, email).await?;
     sqlx::query("DELETE FROM auth_rate_limits")
@@ -779,15 +842,15 @@ async fn refused_domain_gets_no_signup_and_no_mail() -> Result<()> {
 
     let policy = super::super::registration::Policy::development().refusing(&["example.com"]);
     let (app, zero) = policy_router(&db.pool, policy)?;
-    let refused = finish_signup(&app, &zero, "new@example.com", "192.0.2.1").await?;
+    let refused = finish_signup(&app, &zero()?, "new@example.com", "192.0.2.1").await?;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     let request = Request::post("/v1/auth/resend-verification")
         .header(CONTENT_TYPE, "application/json")
-        .header("X-Permesi-Zero-Token", &zero)
+        .header("X-Permesi-Zero-Token", &zero()?)
         .body(Body::from(json!({"email":email}).to_string()))?;
     let resent = app.clone().oneshot(request).await?;
     assert_eq!(resent.status(), StatusCode::NO_CONTENT);
-    let link = open_verification_link(&app, &token, &zero, Some(&cookie)).await?;
+    let link = open_verification_link(&app, &token, &zero()?, Some(&cookie)).await?;
     assert_eq!(link.status(), StatusCode::FORBIDDEN);
     let state: (i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM users),(SELECT count(*) FROM email_outbox),
@@ -796,7 +859,7 @@ async fn refused_domain_gets_no_signup_and_no_mail() -> Result<()> {
     .fetch_one(&db.pool)
     .await?;
     assert_eq!(state, (1, 1, 0));
-    let elsewhere = finish_signup(&app, &zero, "new@example.test", "192.0.2.1").await?;
+    let elsewhere = finish_signup(&app, &zero()?, "new@example.test", "192.0.2.1").await?;
     assert_eq!(elsewhere.status(), StatusCode::CREATED);
     Ok(())
 }
@@ -823,8 +886,8 @@ async fn signup_repeated_with_one_upload_hides_a_taken_address() -> Result<()> {
             .execute(&db.pool)
             .await?;
         }
-        let first = finish_signup(&app, &zero, email, "192.0.2.1").await?;
-        let second = finish_signup(&app, &zero, email, "192.0.2.2").await?;
+        let first = finish_signup(&app, &zero()?, email, "192.0.2.1").await?;
+        let second = finish_signup(&app, &zero()?, email, "192.0.2.2").await?;
         assert_eq!(first.status(), second.status(), "{email}");
         let first = binding_cookie(&first)?;
         assert_eq!(first, binding_cookie(&second)?, "{email}");
@@ -848,16 +911,16 @@ async fn signup_repeated_for_one_address_sends_one_mail_per_cooldown() -> Result
         .fetch_one(&db.pool)
     };
     // While nothing has left, a repeated signup takes the place of the queued mail.
-    run_opaque_signup(&app, email, b"attacker password", &zero, [50; 32]).await?;
-    let first = run_opaque_signup(&app, email, b"attacker password", &zero, [51; 32]).await?;
+    run_opaque_signup(&app, email, b"attacker password", &zero()?, [50; 32]).await?;
+    let first = run_opaque_signup(&app, email, b"attacker password", &zero()?, [51; 32]).await?;
     assert_eq!(mails().await?, (1, 0));
     let token = latest_verification_token(&db.pool, email).await?;
-    run_opaque_signup(&app, email, b"another password", &zero, [52; 32]).await?;
-    let latest = run_opaque_signup(&app, email, b"owner password", &zero, [53; 32]).await?;
+    run_opaque_signup(&app, email, b"another password", &zero()?, [52; 32]).await?;
+    let latest = run_opaque_signup(&app, email, b"owner password", &zero()?, [53; 32]).await?;
     assert_eq!(mails().await?, (0, 1));
-    let refused = open_verification_link(&app, &token, &zero, Some(&first)).await?;
+    let refused = open_verification_link(&app, &token, &zero()?, Some(&first)).await?;
     assert_eq!(refused.status(), StatusCode::CONFLICT);
-    let accepted = open_verification_link(&app, &token, &zero, Some(&latest)).await?;
+    let accepted = open_verification_link(&app, &token, &zero()?, Some(&latest)).await?;
     assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
     Ok(())
 }
@@ -871,16 +934,16 @@ async fn signup_repeated_after_an_unsent_mail_queues_another() -> Result<()> {
         ("cancelled@example.com", "cancelled"),
         ("refused@example.com", "smtp_rejected"),
     ] {
-        finish_signup(&app, &zero, email, "192.0.2.1").await?;
+        finish_signup(&app, &zero()?, email, "192.0.2.1").await?;
         sqlx::query("UPDATE email_outbox SET status='failed',outcome=$2 WHERE to_email=$1")
             .bind(email)
             .bind(outcome)
             .execute(&db.pool)
             .await?;
-        let again = finish_signup(&app, &zero, email, "192.0.2.1").await?;
+        let again = finish_signup(&app, &zero()?, email, "192.0.2.1").await?;
         let token = latest_verification_token(&db.pool, email).await?;
         let cookie = binding_cookie(&again)?;
-        let accepted = open_verification_link(&app, &token, &zero, Some(&cookie)).await?;
+        let accepted = open_verification_link(&app, &token, &zero()?, Some(&cookie)).await?;
         assert_eq!(accepted.status(), StatusCode::NO_CONTENT, "{outcome}");
     }
     Ok(())
@@ -905,7 +968,7 @@ async fn signup_variants_of_one_mailbox_share_a_budget() -> Result<()> {
         || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM email_outbox").fetch_one(&db.pool);
     for n in 0..18 {
         let ip = format!("192.0.2.{n}");
-        let signup = finish_signup(&app, &zero, &format!("Victim+{n}@example.com"), &ip).await?;
+        let signup = finish_signup(&app, &zero()?, &format!("Victim+{n}@example.com"), &ip).await?;
         assert_eq!(signup.status(), StatusCode::CREATED);
         pass("15 minutes").await?;
     }
@@ -914,7 +977,7 @@ async fn signup_variants_of_one_mailbox_share_a_budget() -> Result<()> {
         let request = Request::post("/v1/auth/resend-verification")
             .header(CONTENT_TYPE, "application/json")
             .header("x-permesi-client-ip", format!("192.0.2.{}", 100 + n))
-            .header("X-Permesi-Zero-Token", &zero)
+            .header("X-Permesi-Zero-Token", &zero()?)
             .body(Body::from(
                 json!({"email":format!("victim+{}@example.com", 17 - n)}).to_string(),
             ))?;
@@ -922,10 +985,10 @@ async fn signup_variants_of_one_mailbox_share_a_budget() -> Result<()> {
         assert_eq!(resend.status(), StatusCode::NO_CONTENT);
     }
     assert_eq!(mails().await?, 20);
-    let signup = finish_signup(&app, &zero, "victim+new@example.com", "192.0.2.150").await?;
+    let signup = finish_signup(&app, &zero()?, "victim+new@example.com", "192.0.2.150").await?;
     assert_eq!(signup.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(mails().await?, 20);
-    let other = finish_signup(&app, &zero, "neighbour@example.com", "192.0.2.200").await?;
+    let other = finish_signup(&app, &zero()?, "neighbour@example.com", "192.0.2.200").await?;
     assert_eq!(other.status(), StatusCode::CREATED);
     Ok(())
 }
@@ -1049,21 +1112,35 @@ async fn signup_and_verification_log_nothing_the_visitor_sent() -> Result<()> {
     // The capture repeats its operation, so each round needs its own address.
     let rounds = std::sync::atomic::AtomicU8::new(0);
     let links = std::sync::Mutex::new(Vec::new());
+    let keep = |secret: String| -> Result<String> {
+        let mut kept = links.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
+        kept.push(secret.clone());
+        Ok(secret)
+    };
     let visit = async || {
         let round = rounds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let email = format!("sentinel-address-{round}@example.com");
-        let cookie =
-            run_opaque_signup(&app, &email, b"sentinel-password", &zero, [round; 32]).await?;
+        let cookie = run_opaque_signup(
+            &app,
+            &email,
+            b"sentinel-password",
+            &keep(zero()?)?,
+            [round; 32],
+        )
+        .await?;
         let link = latest_verification_token(&db.pool, &email).await?;
-        open_verification_link(&app, "sentinel-link", &zero, Some(&cookie)).await?;
+        open_verification_link(&app, "sentinel-link", &keep(zero()?)?, Some(&cookie)).await?;
         open_verification_link(&app, &link, "sentinel-admission", Some(&cookie)).await?;
-        let accepted = open_verification_link(&app, &link, &zero, Some(&cookie)).await?;
+        let accepted = open_verification_link(&app, &link, &keep(zero()?)?, Some(&cookie)).await?;
         anyhow::ensure!(accepted.status() == StatusCode::NO_CONTENT);
-        finish_signup(&app, &zero, "sentinel not an address", "192.0.2.1").await?;
-        links
-            .lock()
-            .map_err(|_| anyhow::anyhow!("poisoned"))?
-            .push(link);
+        finish_signup(
+            &app,
+            &keep(zero()?)?,
+            "sentinel not an address",
+            "192.0.2.1",
+        )
+        .await?;
+        keep(link)?;
         Ok::<_, anyhow::Error>(())
     };
     let logs = test_support::logs::capture_until("email job enqueued", || async {
@@ -1073,8 +1150,8 @@ async fn signup_and_verification_log_nothing_the_visitor_sent() -> Result<()> {
     let mut secrets = links
         .into_inner()
         .map_err(|_| anyhow::anyhow!("poisoned"))?;
-    assert!(secrets.len() >= 2, "a round failed before its end");
-    secrets.extend([zero, "sentinel".to_owned()]);
+    assert!(secrets.len() >= 10, "a round failed before its end");
+    secrets.push("sentinel".to_owned());
     for secret in secrets {
         assert!(!logs.contains(&secret), "a log line contains visitor input");
     }

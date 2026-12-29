@@ -14,8 +14,10 @@ use test_support::{
     postgres::{PostgresConfig, PostgresContainer},
 };
 
-/// The release that this version upgrades. CI fetches the tags of both releases here.
-const PREVIOUS_RELEASE: &str = "0.7.1";
+/// The release that this version upgrades. CI fetches the tags of all releases named here.
+const PREVIOUS_RELEASE: &str = "0.7.2";
+/// The last release whose Genesis database this version still changes. Later ones have its schema.
+const GENESIS_RELEASE: &str = "0.7.1";
 /// The last release with organizations, whose databases are refused.
 const REFUSED_RELEASE: &str = "0.6.13";
 /// What the same people leave behind in 0.6.
@@ -51,7 +53,7 @@ session AS (
 INSERT INTO application_users (application_id, user_id, status, assigned_by)
 SELECT application.id, alice.id, 'allowed', alice.id FROM application, alice";
 
-/// The rows of every table that holds any, without their order and without columns that 0.7.1 did
+/// The rows of every table that holds any, without their order and without a column that 0.7.1 did
 /// not have.
 const CONTENT: &str = "
 SELECT string_agg(concat_ws(' ', relname, rows), E'\n' ORDER BY relname) FILTER (WHERE rows <> '-')
@@ -267,7 +269,7 @@ SELECT genesis_tokens_rollover(7, 2);";
 #[tokio::test]
 async fn genesis_upgrade_keeps_a_used_database_and_refuses_an_unknown_one() -> Result<()> {
     let network = TestNetwork::new("genesis-upgrade");
-    let previous = PostgresConfig::new().with_files(scripts_of(PREVIOUS_RELEASE)?);
+    let previous = PostgresConfig::new().with_files(scripts_of(GENESIS_RELEASE)?);
     let (postgres, new) = tokio::try_join!(
         started(network.name(), previous),
         started(network.name(), PostgresConfig::new())

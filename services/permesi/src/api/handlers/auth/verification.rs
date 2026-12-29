@@ -29,7 +29,9 @@ use super::storage::{
 };
 use super::types::{ResendVerificationRequest, VerifyEmailRequest};
 use super::utils::{Client, hash_verification_token, mailbox, normalize_email, valid_email};
-use super::zero_token::{require_zero_token, zero_token_error_response};
+use super::zero_token::{
+    ZeroTokenError, require_unused, require_zero_token, zero_token_error_response,
+};
 
 /// Verify the email link by consuming the hashed token and activating the user.
 /// Requires the signup-binding cookie set by signup finish; a live link without it
@@ -156,7 +158,7 @@ pub async fn verify_email(
     path = "/v1/auth/resend-verification",
     request_body = ResendVerificationRequest,
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis admission token. One request uses it up.")
     ),
     responses(
         (status = 204, description = "Resend accepted"),
@@ -199,10 +201,15 @@ pub async fn resend_verification(
     }
     // Only a caller with a valid admission token may spend the account's budget: anyone can
     // name an address, and an exhausted budget keeps its owner out.
-    if let Err(_err) = require_zero_token(&headers, &admission).await {
+    let timeout = auth_state.config().registration().timeout_ms;
+    let admitted = match require_unused(&headers, &admission, &pool, timeout).await {
+        Ok(admitted) => admitted,
+        Err(ZeroTokenError::Unavailable) => {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         // Fail closed but keep the response opaque.
-        return StatusCode::NO_CONTENT.into_response();
-    }
+        Err(_) => return StatusCode::NO_CONTENT.into_response(),
+    };
     // It depends on the network and the operator's setting, not on the address.
     if let Err(refused) = auth_state
         .require_human(&client, Purpose::Resend, request.challenge_token.as_deref())
@@ -242,10 +249,13 @@ pub async fn resend_verification(
         .into_response();
     }
 
-    match enqueue_resend_verification(&pool, &email, auth_state.config()).await {
-        Ok(ResendOutcome::Queued | ResendOutcome::Cooldown | ResendOutcome::Noop) => {
-            StatusCode::NO_CONTENT.into_response()
-        }
+    match enqueue_resend_verification(&pool, &email, auth_state.config(), admitted).await {
+        Ok(
+            ResendOutcome::Queued
+            | ResendOutcome::Cooldown
+            | ResendOutcome::Noop
+            | ResendOutcome::AdmissionUsed,
+        ) => StatusCode::NO_CONTENT.into_response(),
         Err(_) => {
             error!("Verification resend storage unavailable");
             StatusCode::SERVICE_UNAVAILABLE.into_response()

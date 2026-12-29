@@ -19,7 +19,8 @@ const EMAIL: &str = "owner@example.test";
 struct Fixture {
     db: TestDb,
     router: Router,
-    zero: String,
+    signer: ed25519_dalek::SigningKey,
+    kid: String,
     user: Uuid,
     old: Vec<u8>,
 }
@@ -90,10 +91,15 @@ impl Fixture {
         Ok(Self {
             db,
             router,
-            zero,
+            signer,
+            kid,
             user,
             old,
         })
+    }
+    /// A new admission token: asking for a mail uses one up.
+    fn zero(&self) -> Result<String> {
+        issue_zero_token(&self.signer, &self.kid)
     }
     /// Lets the links issued so far run out, so that the next request sends a new one.
     async fn expire_links(&self) -> Result<()> {
@@ -106,11 +112,11 @@ impl Fixture {
         Ok(())
     }
     async fn call(&self, path: &str, payload: Value) -> Result<axum::response::Response> {
-        post(&self.router, path, payload, &self.zero, None).await
+        post(&self.router, path, payload, &self.zero()?, None).await
     }
     async fn call_from(&self, path: &str, payload: Value) -> Result<axum::response::Response> {
         let ip = Some("203.0.113.5");
-        post_from(&self.router, path, payload, &self.zero, None, ip).await
+        post_from(&self.router, path, payload, &self.zero()?, None, ip).await
     }
     /// Obtain exactly the original opaque fragment from Mailpit, never SQL.
     async fn token(&self) -> Result<String> {
@@ -200,7 +206,7 @@ async fn captured_reset_rotates_password_without_granting_a_session_or_removing_
     let password = test_password();
     let upload = f.upload(&token, &password).await?;
     let original_session = protected::seed(&f).await?;
-    let old_proof = proof(&f.router, EMAIL, &f.old, &f.zero, None).await?;
+    let old_proof = proof(&f.router, EMAIL, &f.old, &f.zero()?, None).await?;
     let enrolled = protected::enrolled(&f).await?;
     assert!(enrolled.iter().all(|rows| !rows.is_empty()));
     let before = protected::pending(&f).await?;
@@ -249,7 +255,7 @@ async fn captured_reset_rotates_password_without_granting_a_session_or_removing_
         .await?,
         ["success email_link x1 203.0.113.5"]
     );
-    let old = proof(&f.router, EMAIL, &f.old, &f.zero, None)
+    let old = proof(&f.router, EMAIL, &f.old, &f.zero()?, None)
         .await
         .err()
         .context("old password authenticated")?;
@@ -257,7 +263,7 @@ async fn captured_reset_rotates_password_without_granting_a_session_or_removing_
         old.downcast_ref::<ProtocolError>(),
         Some(ProtocolError::InvalidLoginError)
     ));
-    let fresh = proof(&f.router, EMAIL, &password, &f.zero, None).await?;
+    let fresh = proof(&f.router, EMAIL, &password, &f.zero()?, None).await?;
     let login = f
         .call("/v1/auth/opaque/login/finish", fresh.payload())
         .await?;
@@ -295,7 +301,7 @@ async fn reset_sets_the_first_password_of_an_account_without_one() -> Result<()>
     let upload = f.upload(&token, &password).await?;
     let body = json!({"token":token,"registration_record":upload});
     assert_eq!(f.call(FINISH, body).await?.status(), StatusCode::NO_CONTENT);
-    let fresh = proof(&f.router, EMAIL, &password, &f.zero, None).await?;
+    let fresh = proof(&f.router, EMAIL, &password, &f.zero()?, None).await?;
     let login = f
         .call("/v1/auth/opaque/login/finish", fresh.payload())
         .await?;
@@ -341,7 +347,7 @@ async fn password_login_records_the_missing_second_factor_and_clears_its_attempt
         None,
     )
     .await?;
-    let proof = proof(&f.router, EMAIL, &f.old, &f.zero, None).await?;
+    let proof = proof(&f.router, EMAIL, &f.old, &f.zero()?, None).await?;
     let mut blocker = f.db.pool.begin().await?;
     sqlx::query("LOCK TABLE user_mfa_challenge_sessions IN SHARE MODE")
         .execute(&mut *blocker)

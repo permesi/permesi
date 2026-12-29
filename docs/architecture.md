@@ -26,7 +26,7 @@ Permesi is an identity and access management (IAM) and OpenID Connect (OIDC) pro
   - Applications with an access rule, managed by platform operators ([applications](applications.md)).
   - OAuth 2.0 / OIDC client and scope management, Authorization Code + S256 PKCE, transactional RS256 token exchange, rotating refresh families, UserInfo, and revocation ([OAuth foundation](oauth-foundation.md)).
   - Platform-operator governance: applications, auditable account containment, and two-operator designation ([account containment](account-containment.md), [operator designation](operator-designation.md)).
-- **Local admission verification:** Verifies Genesis Admission/Zero Tokens locally using a PASERK keyset (`sig`, `iss`, `aud`, `action`, `iat`/`exp`, and TTL bounds). The verifier receives versioned public keys and the withdrawal floor from core OpenBao.
+- **Local admission verification:** Verifies Genesis Admission/Zero Tokens locally using a PASERK keyset (`sig`, `iss`, `aud`, `action`, `iat`/`exp`, and TTL bounds). Steps that send mail also [use the token up](registration-security.md). The verifier receives versioned public keys and the withdrawal floor from core OpenBao.
 
 ### 3. `apps/web` (Web Console)
 

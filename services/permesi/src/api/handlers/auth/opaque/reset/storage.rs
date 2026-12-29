@@ -11,6 +11,7 @@ use crate::api::{
         registration::bounded,
         storage::rotate_password_and_clear_sessions_on,
         utils::{generate_verification_token, hash_verification_token},
+        zero_token::Admission,
     },
 };
 use anyhow::{Context, Result};
@@ -18,6 +19,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 /// Queue at most one current token. All eligible and ineligible requests use the same capacity gate.
+/// It answers `false`, and changes nothing, when another request used the admission token.
 /// Anyone can ask for anybody's address, so a request never replaces a link that was mailed, or is
 /// about to be, and still works: otherwise strangers could keep an owner from using theirs.
 pub(super) async fn request(
@@ -25,10 +27,14 @@ pub(super) async fn request(
     email: &str,
     config: &AuthConfig,
     window: ResetWindow,
-) -> Result<()> {
+    admission: Admission,
+) -> Result<bool> {
     let timeout = config.registration().timeout_ms;
     bounded(timeout, async {
         let mut tx = operations::begin(pool, timeout).await?;
+        if !admission.spend(&mut tx).await? {
+            return Ok(false);
+        }
         let slots = Slots::reserve(&mut tx, Purpose::PasswordReset).await?;
         // NULL cannot match a user. Keep the same indexed lookup for malformed subjects,
         // including a JSON NUL that PostgreSQL cannot represent in a text parameter.
@@ -69,7 +75,7 @@ pub(super) async fn request(
         if let Some(receipt) = enqueued {
             record_committed(config.email_metrics.as_ref(), receipt);
         }
-        Ok(())
+        Ok(true)
     }).await
 }
 

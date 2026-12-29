@@ -6,6 +6,15 @@ binding held by the browser that registered.
 A Genesis admission token authenticates the admission contract; it does not prove
 that a caller is human, owns an email address, passed KYC or owns another resource.
 
+**One admission token pays for one mail.** Finishing a signup, asking for the verification mail again and asking
+for a password reset each use up the token they came with, whether or not a mail goes out. Permesi stores the ID of
+the token (`jti`) and when it expires, nothing else, in the transaction that queues the mail. Of two requests with
+the same token one succeeds, also on different replicas; the other one changes nothing, uses up no allowance of the
+mailbox and gets the answer for an invalid token: 400 for signup, 403 for a reset, and the usual silent 204 for
+another verification mail. If the transaction fails, the token can be used again. If the database cannot say whether
+a token was used, the answer is 503. The IDs are deleted every hour and by the daily cleanup job, once the token
+expired. Every other step only verifies the token; signing in has a single-use exchange of its own.
+
 This policy addresses synthetic signup and verification-boundary abuse. In the
 incident pattern that motivated it, synthetic accounts were followed by application
 code trusting self-declared asset ownership and accepting stale business actions.

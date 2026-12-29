@@ -119,7 +119,7 @@ async fn verification_producer_links_only_committed_signup_and_resend_jobs() -> 
     let mut config = auth_config();
     config.email_metrics = Some(Arc::clone(&metrics));
     let record = opaque_test_record()?;
-    let signup = || insert_user_and_verification(pool, EMAIL, &record, &config);
+    let signup = || insert_user_and_verification(pool, EMAIL, &record, &config, Admission::fresh());
 
     let (outcome, events) = observe(signup()).await?;
     assert!(matches!(outcome, SignupOutcome::Pending(_)));
@@ -140,8 +140,13 @@ async fn verification_producer_links_only_committed_signup_and_resend_jobs() -> 
         (EMAIL, ResendOutcome::Cooldown),
         ("absent@example.test", ResendOutcome::Noop),
     ] {
-        let (outcome, events) =
-            observe(enqueue_resend_verification(pool, recipient, &config)).await?;
+        let (outcome, events) = observe(enqueue_resend_verification(
+            pool,
+            recipient,
+            &config,
+            Admission::fresh(),
+        ))
+        .await?;
         assert!(matches!(
             (outcome, expected),
             (ResendOutcome::Cooldown, ResendOutcome::Cooldown)
@@ -155,7 +160,13 @@ async fn verification_producer_links_only_committed_signup_and_resend_jobs() -> 
     sqlx::query("UPDATE email_verification_tokens SET created_at=created_at-interval '1 day'")
         .execute(pool)
         .await?;
-    let (outcome, events) = observe(enqueue_resend_verification(pool, EMAIL, &config)).await?;
+    let (outcome, events) = observe(enqueue_resend_verification(
+        pool,
+        EMAIL,
+        &config,
+        Admission::fresh(),
+    ))
+    .await?;
     assert!(matches!(outcome, ResendOutcome::Queued));
     let resent = jobs(pool, PURPOSE).await?;
     assert_eq!(resent.len(), 3);
@@ -172,9 +183,11 @@ async fn verification_producer_links_only_committed_signup_and_resend_jobs() -> 
     let mut broken = config.clone();
     broken.mail_writer = None;
     let (failed, events) = observe(async {
-        Ok(insert_user_and_verification(pool, EMAIL, &record, &broken)
-            .await
-            .is_err())
+        Ok(
+            insert_user_and_verification(pool, EMAIL, &record, &broken, Admission::fresh())
+                .await
+                .is_err(),
+        )
     })
     .await?;
     assert!(failed && events.is_empty());
@@ -187,7 +200,10 @@ async fn verification_producer_links_only_committed_signup_and_resend_jobs() -> 
     Ok(())
 }
 
-fn reset_router(pool: &PgPool, config: AuthConfig) -> Result<(Router, String)> {
+fn reset_router(
+    pool: &PgPool,
+    config: AuthConfig,
+) -> Result<(Router, impl Fn() -> Result<String>)> {
     let state = Arc::new(AuthState::new(
         config,
         binding_state(),
@@ -200,10 +216,9 @@ fn reset_router(pool: &PgPool, config: AuthConfig) -> Result<(Router, String)> {
     ));
     let (admission, signer, kid) = test_admission_context()?;
     let app = opaque_router(state, admission, pool.clone());
-    Ok((
-        with_request_correlation(app),
-        issue_zero_token(&signer, &kid)?,
-    ))
+    Ok((with_request_correlation(app), move || {
+        issue_zero_token(&signer, &kid)
+    }))
 }
 
 async fn reset_request(
@@ -227,7 +242,14 @@ async fn reset_producer_links_committed_jobs_to_the_issued_request_id() -> Resul
     let pool = &db.pool;
     let metrics = Arc::new(EmailMetrics::default());
     let mut config = auth_config();
-    insert_user_and_verification(pool, EMAIL, &opaque_test_record()?, &config).await?;
+    insert_user_and_verification(
+        pool,
+        EMAIL,
+        &opaque_test_record()?,
+        &config,
+        Admission::fresh(),
+    )
+    .await?;
     sqlx::query("UPDATE users SET status='active',email_verified_at=now() WHERE email=$1")
         .bind(EMAIL)
         .execute(pool)
@@ -242,7 +264,7 @@ async fn reset_producer_links_committed_jobs_to_the_issued_request_id() -> Resul
         },
     });
     let (app, admission) = reset_router(pool, config.clone())?;
-    let (response, events) = observe(reset_request(&app, &admission, EMAIL)).await?;
+    let (response, events) = observe(reset_request(&app, &admission()?, EMAIL)).await?;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     let [(original, false)] = jobs(pool, PURPOSE).await?[..] else {
         anyhow::bail!("expected one live reset job");
@@ -266,7 +288,7 @@ async fn reset_producer_links_committed_jobs_to_the_issued_request_id() -> Resul
     check_counters(&after_request, PURPOSE, 1, 0);
 
     for email in [EMAIL, "absent@example.test"] {
-        let (response, events) = observe(reset_request(&app, &admission, email)).await?;
+        let (response, events) = observe(reset_request(&app, &admission()?, email)).await?;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         assert_eq!(events, [] as [String; 0]);
         assert_eq!(jobs(pool, PURPOSE).await?, [(original, false)]);
@@ -281,7 +303,7 @@ async fn reset_producer_links_committed_jobs_to_the_issued_request_id() -> Resul
         .execute(pool)
     };
     age_resets().await?;
-    let (response, events) = observe(reset_request(&app, &admission, EMAIL)).await?;
+    let (response, events) = observe(reset_request(&app, &admission()?, EMAIL)).await?;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     let replaced = jobs(pool, PURPOSE).await?;
     check_event(&events, replacement_id(&replaced, original)?, 1)?;
@@ -291,7 +313,7 @@ async fn reset_producer_links_committed_jobs_to_the_issued_request_id() -> Resul
     age_resets().await?;
     config.mail_writer = None;
     let (app, admission) = reset_router(pool, config)?;
-    let (response, events) = observe(reset_request(&app, &admission, EMAIL)).await?;
+    let (response, events) = observe(reset_request(&app, &admission()?, EMAIL)).await?;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(events, [] as [String; 0]);
     assert_eq!(
