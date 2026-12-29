@@ -107,10 +107,13 @@ const steps = {
   },
   async "add-passkey"() {
     await open("/account/security");
-    // Clicked too early, the page asks for another click.
+    // Clicked too early, the page asks for another click. The page is read once for each
+    // decision: with two reads the passkey can be stored in between, and one more click would
+    // replace the message that says so.
     await until(async () => {
-      if (await says("Passkey created.")) return true;
-      if (!await says("Starting passkey registration...")) await press("Create passkey");
+      const text = await evaluate("document.body?.innerText") ?? "";
+      if (text.includes("Passkey created.")) return true;
+      if (!text.includes("Starting passkey registration...")) await press("Create passkey");
       return false;
     }, "the server did not store the passkey");
     const { credentials } = await send("WebAuthn.getCredentials", { authenticatorId });
