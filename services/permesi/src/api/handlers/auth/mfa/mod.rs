@@ -621,7 +621,7 @@ async fn began_locally(
     let mut guard = AuthorityGuard::acquire(pool, headers, user, Policy::Challenge, timeout_ms)
         .await
         .map_err(IntoResponse::into_response)?;
-    match guard.began_locally().await {
+    match guard.may_choose_second_factor().await {
         Ok(true) => Ok(()),
         Ok(false) => Err(ApiError::new(
             StatusCode::FORBIDDEN,

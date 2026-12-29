@@ -344,7 +344,7 @@ pub(crate) enum UserRevocation {
     Password(Uuid),
     Recovery(Uuid),
     /// The person signed out everywhere.
-    SignOut(Uuid),
+    SignOut(Uuid, activity::Cause),
     Suspension,
 }
 
@@ -404,27 +404,28 @@ pub(crate) async fn revoke_user_authority(
     let (reason, recorded) = match cause {
         UserRevocation::Password(_) => ("password", activity::Cause::PasswordChange),
         UserRevocation::Recovery(_) => ("recovery", activity::Cause::RecoveryCode),
-        UserRevocation::SignOut(_) => ("sign_out", activity::Cause::User),
+        UserRevocation::SignOut(_, by) => ("sign_out", by),
         UserRevocation::Suspension => ("suspension", activity::Cause::Operator),
     };
     let cancelled = crate::api::email::producer::retire_reset(connection, user).await?;
     let ended_live_family: bool = sqlx::query_scalar("WITH live AS MATERIALIZED (SELECT id FROM oauth_refresh_families WHERE user_id=$1 AND revoked_at IS NULL AND expires_at>clock_timestamp() ORDER BY id LIMIT $3 FOR UPDATE), ended AS (UPDATE oauth_refresh_families SET revoked_at=clock_timestamp(),revocation_reason=$2 WHERE id IN (SELECT id FROM live) RETURNING id) SELECT EXISTS(SELECT 1 FROM ended)")
         .bind(user).bind(reason).bind(MARKED_FAMILIES).fetch_one(&mut *connection).await?;
-    let ends_access = match cause {
-        // Suspension also ends saved consent, which exists without any token.
-        UserRevocation::Suspension => {
-            sqlx::query_scalar(
+    let ends_access =
+        match cause {
+            // Suspension also ends saved consent, which exists without any token.
+            UserRevocation::Suspension => sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM oauth_grants WHERE user_id=$1 AND revoked_at IS NULL)",
             )
             .bind(user)
             .fetch_one(&mut *connection)
-            .await?
-        }
-        // An application without `offline_access` holds an access token and no refresh token.
-        UserRevocation::Password(replaced)
-        | UserRevocation::Recovery(replaced)
-        | UserRevocation::SignOut(replaced) => holds_live_access(connection, user, replaced).await,
-    };
+            .await?,
+            // An application without `offline_access` holds an access token and no refresh token.
+            UserRevocation::Password(replaced)
+            | UserRevocation::Recovery(replaced)
+            | UserRevocation::SignOut(replaced, _) => {
+                holds_live_access(connection, user, replaced).await
+            }
+        };
     if ends_access || ended_live_family {
         activity::app_access_revoked(connection, user, recorded, None, client).await;
     }

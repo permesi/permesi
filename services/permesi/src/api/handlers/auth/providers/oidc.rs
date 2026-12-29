@@ -6,7 +6,8 @@
 //! the claims is applied. An ID token from anywhere else must never be passed to this module.
 
 use super::{
-    catalog::{ClientAuthentication, Issuer},
+    catalog::{AnswersFor, ClientAuthentication, Issuer},
+    entry::{Address, Person},
     wire::{Destination, RedeemError, Redemption, Wire},
 };
 use anyhow::{Result, anyhow};
@@ -92,26 +93,34 @@ struct Claims {
     exp: i64,
     iat: i64,
     nonce: String,
+    // Read as any value: a provider that sends something odd here must still be able to sign in
+    // people who are connected by their identifier.
+    #[serde(default)]
+    email: Option<serde_json::Value>,
+    #[serde(default)]
+    email_verified: Option<serde_json::Value>,
+    #[serde(default)]
+    hd: Option<serde_json::Value>,
 }
 
-/// Exchanges the code and returns the permanent identifier of the account.
+/// Exchanges the code and returns whose account it is.
 pub(super) async fn redeem(
     wire: &Wire,
     destination: Destination,
     token: &str,
     client: ClientAuthentication,
-    issuer: ExpectedIssuer<'_>,
+    (issuer, answers): (ExpectedIssuer<'_>, &AnswersFor),
     redemption: &Redemption<'_>,
-) -> Result<String, RedeemError> {
+) -> Result<Person, RedeemError> {
     let tokens = wire
         .exchange(destination, token, client, redemption)
         .await?;
     let id_token = tokens
         .id_token
         .ok_or_else(|| RedeemError::Unavailable("the answer has no ID token".to_owned()))?;
-    subject(
+    person(
         id_token.expose_secret(),
-        issuer,
+        (issuer, answers),
         redemption.client_id,
         redemption.nonce,
         jiff::Timestamp::now().as_second(),
@@ -120,14 +129,15 @@ pub(super) async fn redeem(
 }
 
 /// Applies the claim rules of `OpenID` Connect Core 3.1.3.7 to a token that came directly from
-/// the provider, and returns its `sub`. Only one audience is accepted: this registration.
-pub(super) fn subject(
+/// the provider, and returns its `sub`, with the address if `answers` covers it. Only one audience
+/// is accepted: this registration.
+pub(super) fn person(
     token: &str,
-    issuer: ExpectedIssuer<'_>,
+    (issuer, answers): (ExpectedIssuer<'_>, &AnswersFor),
     client_id: &str,
     nonce: &str,
     now: i64,
-) -> Result<String, &'static str> {
+) -> Result<Person, &'static str> {
     let claims = claims(token).map_err(|_| "the ID token is malformed")?;
     if !issuer.signs(&claims) {
         return Err("the ID token has another issuer");
@@ -153,9 +163,16 @@ pub(super) fn subject(
     if claims.sub.is_empty() || claims.sub.len() > MAX_SUBJECT_BYTES || !claims.sub.is_ascii() {
         return Err("the ID token has no usable identifier");
     }
-    issuer
+    let address = Address::confirmed(
+        answers,
+        claims.email.as_ref(),
+        claims.email_verified.as_ref(),
+        claims.hd.as_ref(),
+    );
+    let subject = issuer
         .identifier(claims)
-        .ok_or("the identifier is too long")
+        .ok_or("the identifier is too long")?;
+    Ok(Person { subject, address })
 }
 
 fn claims(token: &str) -> Result<Claims> {
@@ -176,6 +193,16 @@ mod tests {
     const NOW: i64 = 1_800_000_000;
     const ISSUER: &str = "https://accounts.google.com";
     const EXPECTED: ExpectedIssuer<'static> = ExpectedIssuer::Known(&Issuer::IsOrBare(ISSUER));
+
+    fn subject(
+        token: &str,
+        issuer: ExpectedIssuer<'_>,
+        client_id: &str,
+        nonce: &str,
+        now: i64,
+    ) -> Result<String, &'static str> {
+        person(token, (issuer, &AnswersFor::Nobody), client_id, nonce, now).map(|who| who.subject)
+    }
 
     fn token(claims: &Value) -> String {
         format!("e30.{}.c2ln", URL_SAFE_NO_PAD.encode(claims.to_string()))

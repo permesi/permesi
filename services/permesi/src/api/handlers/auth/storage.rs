@@ -831,10 +831,12 @@ pub(super) async fn rotate_password_and_clear_sessions_on(
 
 /// Ends every session of the caller's account, everything an application may do for it and every
 /// sign-in that has begun. The account keeps its password, factors and connected applications.
-/// Returns the pending reset emails cancelled, to be counted after the commit.
+/// `by` is the person or an operator. Returns the pending reset emails cancelled, to be counted
+/// after the commit.
 pub(crate) async fn sign_out_everywhere(
     connection: &mut PgConnection,
     user_id: Uuid,
+    by: super::activity::Cause,
     client: &Client,
 ) -> Result<u64> {
     let replaced: Uuid = sqlx::query_scalar(
@@ -845,12 +847,11 @@ pub(crate) async fn sign_out_everywhere(
     .fetch_one(&mut *connection)
     .await
     .context("failed to end delegated authority")?;
-    let cause = super::activity::Cause::User;
     end_all_authority(
         connection,
         user_id,
-        UserRevocation::SignOut(replaced),
-        cause,
+        UserRevocation::SignOut(replaced, by),
+        by,
         client,
     )
     .await

@@ -99,6 +99,18 @@ pub struct ResendVerificationRequest {
     pub challenge_token: Option<String>,
 }
 
+/// What the owner can sign in and confirm sensitive changes with.
+#[derive(ToSchema, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountKind {
+    /// It has a password.
+    Password,
+    /// It came in with a sign-in provider and has no password. A passkey can sign it in too.
+    Provider,
+    /// A company lets it in: only its provider signs it in, and a passkey only confirms changes.
+    Company,
+}
+
 #[derive(ToSchema, Serialize, Deserialize, Debug)]
 pub struct SessionResponse {
     pub user_id: String,
@@ -107,6 +119,7 @@ pub struct SessionResponse {
     pub session_kind: SessionKind,
     pub totp_enabled: bool,
     pub webauthn_enabled: bool,
+    pub account: AccountKind,
 }
 
 /// Payload for verifying an MFA recovery code during challenge.

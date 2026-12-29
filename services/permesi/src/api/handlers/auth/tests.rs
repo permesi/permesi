@@ -15,6 +15,7 @@ mod local_proof;
 mod mfa_lifecycle;
 mod network_bans;
 mod opaque_exchange;
+mod passkey_reauth;
 mod password_lifecycle;
 mod password_reset;
 mod producer_job_linkage;

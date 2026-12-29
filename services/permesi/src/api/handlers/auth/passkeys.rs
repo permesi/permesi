@@ -312,7 +312,8 @@ async fn verify_passkey_assertion<'a>(
         .map_err(|_| Box::new(login_storage_error()))?;
     // Serialize identity writers before credential locks; login history must not upgrade shared locks.
     let status = sqlx::query_scalar::<_, String>(
-        "SELECT status::text FROM users WHERE id=$1 AND authentication_not_before<$2 FOR NO KEY UPDATE",
+        "SELECT status::text FROM users WHERE id=$1 AND authentication_not_before<$2
+             AND own_sign_in_allowed(id) FOR NO KEY UPDATE",
     )
     .bind(user_id)
     .bind(created_at)

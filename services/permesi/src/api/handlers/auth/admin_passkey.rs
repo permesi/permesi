@@ -40,7 +40,7 @@ use super::{
     },
     utils::{Client, hash_session_token},
 };
-use crate::webauthn::{PasskeyService, deserialize_passkey};
+use crate::webauthn::{PasskeyService, deserialize_passkey, exchange::Purpose};
 use axum::{
     Json,
     extract::{Extension, State, rejection::JsonRejection},
@@ -122,7 +122,16 @@ pub async fn operator_passkey_start(
         Err(status) => return status.into_response(),
     };
     match usable_passkeys(&pool, principal.user_id).await {
-        Ok(Some(stored)) => begin(&headers, &passkeys, principal.user_id, &stored).await,
+        Ok(Some(stored)) => {
+            begin(
+                Purpose::PasskeyOperator,
+                &headers,
+                &passkeys,
+                principal.user_id,
+                &stored,
+            )
+            .await
+        }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(err) => unavailable("read operator passkeys")(err).into_response(),
     }
@@ -130,6 +139,7 @@ pub async fn operator_passkey_start(
 
 /// Answers with a challenge for these stored passkeys, bound to the account and the session.
 pub(super) async fn begin(
+    purpose: Purpose,
     headers: &HeaderMap,
     passkeys: &PasskeyService,
     user: Uuid,
@@ -147,7 +157,7 @@ pub(super) async fn begin(
         return (StatusCode::CONFLICT, "No usable passkey").into_response();
     }
     match passkeys
-        .operator_begin(user, &origin, &session, &usable)
+        .confirm_begin(purpose, user, &origin, &session, &usable)
         .await
     {
         Ok((auth_id, challenge)) => Json(OperatorPasskeyStartResponse {
@@ -313,7 +323,14 @@ impl Context<'_> {
         let user = principal.user_id;
         let proof = match self
             .passkeys
-            .operator_finish(auth_id, user, &origin, &session, &answer.response)
+            .confirm_finish(
+                Purpose::PasskeyOperator,
+                auth_id,
+                user,
+                &origin,
+                &session,
+                &answer.response,
+            )
             .await
         {
             Ok(proof) => proof,

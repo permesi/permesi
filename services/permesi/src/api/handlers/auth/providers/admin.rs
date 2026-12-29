@@ -3,7 +3,8 @@
 //! Reading and changing it needs an enabled platform operator; a change also needs a recent
 //! password or passkey, which is checked again on the transaction that writes. The client secret
 //! goes in and never comes out: answers only say that one is stored. A change ends pending round
-//! trips and leaves sessions and connections alone.
+//! trips and leaves sessions and connections alone, except of people who came in with the provider
+//! and whom the new settings no longer let in.
 
 use super::{
     super::{
@@ -11,8 +12,8 @@ use super::{
         authority_guard::{AuthorityGuard, FACTOR_RECENT_AUTH_SECONDS, Policy},
         principal::{Permission, require_auth},
     },
-    Provider, Providers,
-    settings::{self, Stored},
+    Provider, Providers, rules,
+    settings::{self, NewPeople, Stored},
 };
 use axum::{
     Json,
@@ -31,6 +32,9 @@ use uuid::Uuid;
 
 /// Far longer than any identifier or secret of a provider.
 const MAX_VALUE_BYTES: usize = 255;
+/// The default and the limits of the column.
+const DEFAULT_COMPANY_HOURS: i32 = 24;
+const COMPANY_HOURS: std::ops::RangeInclusive<i32> = 1..=720;
 
 /// A provider as operators see it.
 #[derive(Debug, Serialize, ToSchema)]
@@ -56,6 +60,21 @@ pub(crate) struct ProviderSettings {
     has_secret: bool,
     /// The return address to enter at the provider, character by character.
     redirect_uri: String,
+    /// Who may come in without an account here. Missing for a provider that doesn't answer for the
+    /// address of a person: with that one people always connect it to their account first.
+    entry: Option<EntrySettings>,
+}
+
+/// People without an account here.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EntrySettings {
+    /// Who may come in.
+    new_people: NewPeople,
+    /// After how many hours people of a company have to sign in with the provider again, here and
+    /// in applications.
+    #[schema(minimum = 1, maximum = 720)]
+    company_hours: i32,
 }
 
 /// The wanted settings.
@@ -69,6 +88,8 @@ pub(crate) struct ProviderChange {
     /// Needed the first time and with another client ID or server. Without it the stored one stays.
     #[schema(value_type = Option<String>, write_only)]
     client_secret: Option<SecretString>,
+    /// Without it the stored settings stay, at first nobody and 24 hours.
+    entry: Option<EntrySettings>,
 }
 
 fn answer(providers: &Providers, provider: Provider, stored: Option<Stored>) -> ProviderSettings {
@@ -86,17 +107,25 @@ fn answer(providers: &Providers, provider: Provider, stored: Option<Stored>) -> 
             .or_else(|| provider.0.usual_address().map(str::to_owned)),
         enabled: stored.as_ref().is_some_and(|stored| stored.enabled),
         has_secret: stored.is_some(),
+        entry: provider.confirms_addresses().then(|| EntrySettings {
+            new_people: stored
+                .as_ref()
+                .map_or(NewPeople::Nobody, |stored| stored.new_people),
+            company_hours: stored
+                .as_ref()
+                .map_or(DEFAULT_COMPANY_HOURS, |stored| stored.company_hours),
+        }),
         client_id: stored.map(|stored| stored.client_id),
         redirect_uri: providers.redirect_uri(provider),
     }
 }
 
-fn storage(step: &str, error: &dyn std::fmt::Display) -> Response {
+pub(super) fn storage(step: &str, error: &dyn std::fmt::Display) -> Response {
     error!("Failed to {step} a sign-in provider: {error}");
     StatusCode::SERVICE_UNAVAILABLE.into_response()
 }
 
-fn reauthenticate() -> Response {
+pub(super) fn reauthenticate() -> Response {
     ApiError::new(
         StatusCode::UNAUTHORIZED,
         "reauthentication_required",
@@ -176,6 +205,9 @@ pub(crate) async fn put_provider_settings(
         )
         .into_response();
     }
+    if let Some(refused) = invalid_entry(provider, &change) {
+        return refused;
+    }
     let address = change.address.as_deref();
     let accepted = address.is_none_or(|address| providers.accepts_address(address));
     if address.is_some() != provider.0.asks_address() || (change.enabled && !accepted) {
@@ -223,6 +255,36 @@ fn usable(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_VALUE_BYTES
         && value.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+/// Refuses a setting that this provider can't honour, or a time out of range.
+fn invalid_entry(provider: Provider, change: &ProviderChange) -> Option<Response> {
+    let entry = change.entry?;
+    if !provider.confirms_addresses() {
+        return Some(rules::Refused::Provider.into_response());
+    }
+    (!COMPANY_HOURS.contains(&entry.company_hours)).then(|| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_company_hours",
+            "Enter a time from 1 hour to 30 days.",
+        )
+        .into_response()
+    })
+}
+
+/// Whether the actor is an enabled operator, who then stays one until the transaction ends.
+pub(super) async fn lock_operator(
+    guard: &mut AuthorityGuard,
+    actor: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let operator: Option<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM platform_operators WHERE user_id=$1 AND enabled FOR SHARE",
+    )
+    .bind(actor)
+    .fetch_optional(guard.connection())
+    .await?;
+    Ok(operator.is_some())
 }
 
 fn invalid_address() -> Response {
@@ -286,13 +348,7 @@ async fn write(
     (change, accepted): (&ProviderChange, bool),
     sealed: Option<String>,
 ) -> Result<Result<(), Response>, sqlx::Error> {
-    let operator: Option<Uuid> = sqlx::query_scalar(
-        "SELECT user_id FROM platform_operators WHERE user_id=$1 AND enabled FOR SHARE",
-    )
-    .bind(actor)
-    .fetch_optional(guard.connection())
-    .await?;
-    if operator.is_none() {
+    if !lock_operator(guard, actor).await? {
         return Ok(Err(StatusCode::FORBIDDEN.into_response()));
     }
     if let Some(refused) = keep_connected_server(guard, provider, (change, accepted)).await? {
@@ -338,6 +394,16 @@ async fn write(
         )
         .into_response()));
     }
+    sqlx::query(
+        "UPDATE identity_providers SET new_people=COALESCE($2,new_people),
+             company_hours=COALESCE($3,company_hours) WHERE provider=$1",
+    )
+    .bind(provider.id())
+    .bind(change.entry.map(|entry| entry.new_people.as_str()))
+    .bind(change.entry.map(|entry| entry.company_hours))
+    .execute(guard.connection())
+    .await?;
+    rules::end_lost_entry(guard.connection()).await?;
     // After the last lock wait: the session can have ended or grown too old meanwhile.
     if let Err(status) = guard.require_recent_auth(FACTOR_RECENT_AUTH_SECONDS).await {
         return Ok(Err(if status == StatusCode::UNAUTHORIZED {
@@ -347,8 +413,8 @@ async fn write(
         }));
     }
     sqlx::query(
-        "INSERT INTO identity_provider_audit_log (provider,client_id,enabled,secret_replaced,actor_id,address)
-         VALUES ($1,$2,$3,$4,$5,$6)",
+        "INSERT INTO identity_provider_audit_log (provider,client_id,enabled,secret_replaced,actor_id,address,new_people,company_hours)
+         SELECT $1,$2,$3,$4,$5,$6,new_people,company_hours FROM identity_providers WHERE provider=$1",
     )
     .bind(provider.id())
     .bind(&change.client_id)

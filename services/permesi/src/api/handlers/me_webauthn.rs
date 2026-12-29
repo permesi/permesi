@@ -4,7 +4,7 @@
 //! passkeys. It integrates with the OPAQUE authentication system and
 //! requires a fresh zero token for sensitive registration actions.
 
-use crate::api::timestamp::rfc3339;
+use crate::api::{email::notice::Notice, timestamp::rfc3339};
 use axum::{
     Json,
     extract::{Extension, Path, State, rejection::JsonRejection},
@@ -27,7 +27,9 @@ use super::{
         AuthState, Client, RateLimitAction,
         authority_guard::{AuthorityGuard, FACTOR_RECENT_AUTH_SECONDS},
         extract_client_ip, hash_session_token, operator_enabled,
-        principal::{reauthentication_required, require_auth},
+        principal::{Principal, reauthentication_required, require_auth},
+        providers::entry::first_credential_allowed,
+        security_notice,
         session::extract_session_token,
     },
     verify_token, webauthn_payload_status,
@@ -117,8 +119,8 @@ pub async fn register_options(
         Ok(principal) => principal,
         Err(status) => return status.into_response(),
     };
-    if !principal.recent_auth_ok(FACTOR_RECENT_AUTH_SECONDS) {
-        return reauthentication_required();
+    if let Err(refused) = may_add_passkey(&headers, &pool, &principal).await {
+        return *refused;
     }
 
     let request_id = request_id.to_string();
@@ -276,32 +278,17 @@ pub async fn register_finish(
                     .into_response();
             }
 
-            let mut guard = match AuthorityGuard::acquire_recent_full(
+            if let Err(response) = store(
                 &pool,
+                &auth_state,
                 &headers,
                 context.user_id,
-                auth_state.config().opaque_exchange_timeout_ms(),
-                FACTOR_RECENT_AUTH_SECONDS,
-            )
-            .await
-            {
-                Ok(guard) => guard,
-                Err(status) => return status.into_response(),
-            };
-            if let Err(response) = persist_passkey(
-                guard.connection(),
-                context.user_id,
-                &passkey,
                 &context.request_id,
-                extract_client_ip(&headers).as_deref(),
+                &passkey,
             )
             .await
             {
                 return *response;
-            }
-
-            if guard.commit().await.is_err() {
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
             (
                 StatusCode::OK,
@@ -337,6 +324,47 @@ pub async fn register_finish(
             response.into_response()
         }
     }
+}
+
+/// Stores a verified passkey, if the locked account and session may still add one. The mail about a
+/// first passkey is part of the same transaction, because only the provider vouched for that person.
+async fn store(
+    pool: &PgPool,
+    auth: &AuthState,
+    headers: &HeaderMap,
+    user: Uuid,
+    request_id: &str,
+    passkey: &Passkey,
+) -> Result<(), HandlerError> {
+    let unavailable = || Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response());
+    let config = auth.config();
+    let timeout = config.opaque_exchange_timeout_ms();
+    let (mut guard, first) = AuthorityGuard::acquire_for_passkey(pool, headers, user, timeout)
+        .await
+        .map_err(|status| Box::new(status.into_response()))?;
+    persist_passkey(
+        guard.connection(),
+        user,
+        passkey,
+        request_id,
+        extract_client_ip(headers).as_deref(),
+    )
+    .await?;
+    let queued = if first {
+        let queued =
+            security_notice::queue(guard.connection(), config, user, &Notice::PasskeyAdded).await;
+        Some(queued.map_err(|err| {
+            error!("Failed to queue the notice about a first passkey: {err}");
+            unavailable()
+        })?)
+    } else {
+        None
+    };
+    guard.commit().await.map_err(|_| unavailable())?;
+    if let Some(queued) = queued {
+        queued.committed(config);
+    }
+    Ok(())
 }
 
 #[utoipa::path(
@@ -433,7 +461,7 @@ pub async fn list_credentials(
         (status = 400, description = "Invalid credential id or missing zero token"),
         (status = 401, description = "Unauthorized or recent authentication required"),
         (status = 404, description = "Not found"),
-        (status = 409, description = "The only passkey that opens the admin pages for this operator")
+        (status = 409, description = "The only passkey that opens the admin pages for this operator, or the only way to sign in")
     ),
     tag = "me"
 )]
@@ -508,6 +536,17 @@ pub async fn delete_credential(
         }
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
+    match is_only_way_in(guard.connection(), principal.user_id, &credential_id).await {
+        Ok(false) => {}
+        Ok(true) => {
+            return (
+                StatusCode::CONFLICT,
+                "This passkey is the only way to sign in to this account",
+            )
+                .into_response();
+        }
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
     let deleted = sqlx::query("DELETE FROM passkeys WHERE user_id=$1 AND credential_id=$2")
         .bind(principal.user_id)
         .bind(&credential_id)
@@ -531,6 +570,42 @@ pub async fn delete_credential(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// Refuses to start adding a passkey without a recent password or passkey, except for the first one
+/// of an account that came in with a provider a moment ago. The locked session decides again
+/// before anything is stored.
+async fn may_add_passkey(
+    headers: &HeaderMap,
+    pool: &PgPool,
+    principal: &Principal,
+) -> Result<(), HandlerError> {
+    if principal.recent_auth_ok(FACTOR_RECENT_AUTH_SECONDS) {
+        return Ok(());
+    }
+    let session = extract_session_token(headers).map(|token| hash_session_token(&token));
+    match first_credential_allowed(pool, principal.user_id, &session.unwrap_or_default()).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Box::new(reauthentication_required())),
+        Err(_) => Err(Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response())),
+    }
+}
+
+/// Whether the account would be left without any way to sign in. The caller holds its lock.
+async fn is_only_way_in(
+    connection: &mut PgConnection,
+    user: Uuid,
+    credential: &[u8],
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM users WHERE id=$1 AND opaque_registration_record IS NULL)
+            AND NOT EXISTS (SELECT FROM user_identities WHERE user_id=$1)
+            AND NOT EXISTS (SELECT FROM passkeys WHERE user_id=$1 AND credential_id<>$2)",
+    )
+    .bind(user)
+    .bind(credential)
+    .fetch_one(connection)
+    .await
 }
 
 /// Whether an enabled operator would lose the only passkey that opens the admin pages. The caller
@@ -582,9 +657,7 @@ async fn load_register_finish_context(
         Ok(principal) => principal,
         Err(status) => return Err(Box::new(status.into_response())),
     };
-    if !principal.recent_auth_ok(FACTOR_RECENT_AUTH_SECONDS) {
-        return Err(Box::new(reauthentication_required()));
-    }
+    may_add_passkey(headers, pool, &principal).await?;
 
     let request_id = request_id.to_string();
     info!(

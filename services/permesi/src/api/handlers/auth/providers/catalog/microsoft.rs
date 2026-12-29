@@ -1,4 +1,4 @@
-use super::{ClientAuthentication, Description, Identity, Issuer, Server};
+use super::{AnswersFor, ClientAuthentication, Description, Identity, Issuer, Server};
 
 /// <https://learn.microsoft.com/entra/identity-platform/v2-oauth2-auth-code-flow>
 ///
@@ -29,4 +29,5 @@ pub(super) const PROVIDER: Description = Description {
     },
     names_issuer: false,
     choose_account: true,
+    answers_for: AnswersFor::Nobody,
 };

@@ -54,6 +54,7 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
         .merge(webauthn_finish_routes())
         .routes(routes!(auth::opaque::reauth::opaque_reauth_start))
         .routes(routes!(auth::opaque::reauth::opaque_reauth_finish))
+        .routes(routes!(auth::passkey_reauth::passkey_reauth_start))
         .routes(routes!(auth::opaque::password::opaque_password_start))
         .routes(routes!(auth::opaque::password::opaque_password_finish))
         .routes(routes!(auth::opaque::reset::settings))
@@ -228,6 +229,7 @@ pub(crate) fn public_avatar_routes() -> OpenApiRouter<AppState> {
 fn webauthn_finish_routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(auth::passkeys::passkey_login_finish))
+        .routes(routes!(auth::passkey_reauth::passkey_reauth_finish))
         .routes(routes!(auth::mfa::webauthn::register_finish))
         .routes(routes!(auth::mfa::webauthn::authenticate_finish))
         .routes(routes!(me_webauthn::register_finish))
@@ -237,6 +239,7 @@ fn webauthn_finish_routes() -> OpenApiRouter<AppState> {
 fn user_lifecycle_routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(users::lifecycle::suspend))
+        .routes(routes!(users::lifecycle::sign_out_person))
         .routes(routes!(users::lifecycle::reactivate))
         .routes(routes!(users::everybody::sign_everybody_out))
         .routes(routes!(users::operator::get_operator))
@@ -440,7 +443,7 @@ fn activity_routes() -> OpenApiRouter<AppState> {
 
 /// Registers signing in with an outside provider, connecting one, and its settings.
 fn provider_routes() -> OpenApiRouter<AppState> {
-    use auth::providers::{admin, connect, login};
+    use auth::providers::{admin, connect, login, rules};
     OpenApiRouter::new()
         .routes(routes!(login::list_providers))
         .routes(routes!(login::start_login))
@@ -452,6 +455,9 @@ fn provider_routes() -> OpenApiRouter<AppState> {
         ))
         .routes(routes!(admin::list_provider_settings))
         .routes(routes!(admin::put_provider_settings))
+        .routes(routes!(rules::list_provider_rules))
+        .routes(routes!(rules::add_provider_rule))
+        .routes(routes!(rules::delete_provider_rule))
 }
 
 /// Registers application management. Every handler requires an enabled platform operator.
@@ -466,6 +472,9 @@ fn application_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(applications::people::add_application_user))
         .routes(routes!(applications::people::put_application_user))
         .routes(routes!(applications::people::delete_application_user))
+        .routes(routes!(applications::rules::list_application_rules))
+        .routes(routes!(applications::rules::add_application_rule))
+        .routes(routes!(applications::rules::delete_application_rule))
         .routes(routes!(applications::clients::create_client))
         .routes(routes!(applications::clients::list_clients))
         .routes(routes!(applications::clients::get_client))

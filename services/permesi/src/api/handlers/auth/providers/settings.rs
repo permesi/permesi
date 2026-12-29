@@ -10,12 +10,36 @@ use anyhow::{Context, Result, ensure};
 use base64ct::{Base64, Encoding as _};
 use http::Method;
 use secrecy::{ExposeSecret, SecretString, zeroize::Zeroizing};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::PgConnection;
+use sqlx::{FromRow, PgConnection, Row as _, postgres::PgRow};
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 /// The Transit key for these secrets, separate from the one for authenticator codes.
 const TRANSIT_KEY: &str = "identity-providers";
+
+/// Who may come in without an account here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NewPeople {
+    /// Only people whom a rule of an application names.
+    Nobody,
+    /// Also the addresses and companies in the rules of the instance.
+    Listed,
+    /// Everybody whose address the provider answers for.
+    Anyone,
+}
+
+impl NewPeople {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Nobody => "nobody",
+            Self::Listed => "listed",
+            Self::Anyone => "anyone",
+        }
+    }
+}
 
 /// The stored registration. The secret in it is encrypted.
 pub(super) struct Stored {
@@ -25,6 +49,28 @@ pub(super) struct Stored {
     pub(super) address: Option<String>,
     pub(super) enabled: bool,
     pub(super) revision: Uuid,
+    pub(super) new_people: NewPeople,
+    /// How long people of a company stay signed in before the provider confirms them again.
+    pub(super) company_hours: i32,
+}
+
+impl FromRow<'_, PgRow> for Stored {
+    fn from_row(row: &PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            client_id: row.try_get("client_id")?,
+            client_secret: row.try_get("client_secret")?,
+            address: row.try_get("address")?,
+            enabled: row.try_get("enabled")?,
+            revision: row.try_get("revision")?,
+            new_people: match row.try_get("new_people")? {
+                "nobody" => NewPeople::Nobody,
+                "listed" => NewPeople::Listed,
+                "anyone" => NewPeople::Anyone,
+                _ => return Err(sqlx::Error::Decode("unknown new_people".into())),
+            },
+            company_hours: row.try_get("company_hours")?,
+        })
+    }
 }
 
 impl Stored {
@@ -32,22 +78,13 @@ impl Stored {
         executor: impl sqlx::PgExecutor<'e>,
         provider: Provider,
     ) -> Result<Option<Self>, sqlx::Error> {
-        let row: Option<(String, String, Option<String>, bool, Uuid)> = sqlx::query_as(
-            "SELECT client_id,client_secret,address,enabled,revision
+        sqlx::query_as(
+            "SELECT client_id,client_secret,address,enabled,revision,new_people,company_hours
              FROM identity_providers WHERE provider=$1",
         )
         .bind(provider.id())
         .fetch_optional(executor)
-        .await?;
-        Ok(row.map(
-            |(client_id, client_secret, address, enabled, revision)| Self {
-                client_id,
-                client_secret,
-                address,
-                enabled,
-                revision,
-            },
-        ))
+        .await
     }
 
     /// The registration if operators enabled it.
@@ -59,6 +96,26 @@ impl Stored {
             .await?
             .filter(|stored| stored.enabled))
     }
+}
+
+/// Whether this provider can let somebody in without an account here, or did before. Only then is it
+/// asked for an address. People who came in need it with every sign-in, also after the last rule
+/// was removed: an operator may have allowed them by name.
+pub(super) async fn admits_people<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    provider: Provider,
+) -> Result<bool, sqlx::Error> {
+    if !provider.confirms_addresses() {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM identity_providers WHERE provider=$1 AND new_people<>'nobody')
+             OR EXISTS(SELECT FROM entry_rules WHERE provider=$1)
+             OR EXISTS(SELECT FROM user_origins WHERE provider=$1)",
+    )
+    .bind(provider.id())
+    .fetch_one(executor)
+    .await
 }
 
 /// Holds the settings until the caller's transaction ends, and refuses if an operator changed or

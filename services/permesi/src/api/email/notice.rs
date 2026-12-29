@@ -15,6 +15,8 @@ pub(crate) enum Notice {
     PasskeyTrusted,
     /// One of their passkeys no longer opens the admin pages.
     PasskeyUntrusted,
+    /// An account without a password got its first passkey, on the word of its provider alone.
+    PasskeyAdded,
     /// They, or somebody in their session, can now sign in with this provider.
     ProviderConnected(Cow<'static, str>),
     ProviderDisconnected(Cow<'static, str>),
@@ -35,6 +37,7 @@ impl Notice {
         let (kind, name) = match self {
             Self::PasskeyTrusted => ("passkey_trusted", ""),
             Self::PasskeyUntrusted => ("passkey_untrusted", ""),
+            Self::PasskeyAdded => ("passkey_added", ""),
             Self::ProviderConnected(name) => ("provider_connected", name.as_ref()),
             Self::ProviderDisconnected(name) => ("provider_disconnected", name.as_ref()),
         };
@@ -53,6 +56,7 @@ impl Notice {
         let notice = match kind {
             "passkey_trusted" => Self::PasskeyTrusted,
             "passkey_untrusted" => Self::PasskeyUntrusted,
+            "passkey_added" => Self::PasskeyAdded,
             "provider_connected" => Self::ProviderConnected(name()),
             "provider_disconnected" => Self::ProviderDisconnected(name()),
             _ => bail!("invalid security notice"),
@@ -70,6 +74,10 @@ impl Notice {
                 "A passkey no longer opens the Permesi admin pages".to_owned(),
                 "One of the passkeys of your Permesi account no longer opens the admin pages. It still signs you in.".to_owned(),
             ),
+            Self::PasskeyAdded => (
+                "Your Permesi account has its first passkey".to_owned(),
+                "A passkey was added to your Permesi account. It can confirm changes to your account from now on.".to_owned(),
+            ),
             Self::ProviderConnected(name) => (
                 format!("{name} was connected to your Permesi account"),
                 format!("You can now sign in to your Permesi account with {name}."),
@@ -83,7 +91,12 @@ impl Notice {
             subject,
             intro: Some(intro),
             action: "Check your security settings",
-            closing: "If this was not you, change your password and sign out everywhere.",
+            closing: match self {
+                Self::PasskeyAdded => {
+                    "If this was not you, remove the passkey and sign out everywhere."
+                }
+                _ => "If this was not you, change your password and sign out everywhere.",
+            },
         }
     }
 }
@@ -99,6 +112,7 @@ mod tests {
         for notice in [
             Notice::PasskeyTrusted,
             Notice::PasskeyUntrusted,
+            Notice::PasskeyAdded,
             Notice::ProviderConnected("Google".into()),
             Notice::ProviderDisconnected("Google".into()),
         ] {

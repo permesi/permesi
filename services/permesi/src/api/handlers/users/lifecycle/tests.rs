@@ -2,7 +2,13 @@
 use super::*;
 use crate::api::email::metrics::EmailMetrics;
 use anyhow::{Context as _, Result};
-use axum::{Router, body::Body, extract::FromRef, http::Request, routing::post};
+use axum::{
+    Router,
+    body::Body,
+    extract::FromRef,
+    http::Request,
+    routing::{delete, post},
+};
 use sha2::{Digest as _, Sha256};
 use sqlx::postgres::PgPoolOptions;
 use test_support::{postgres::PostgresContainer, runtime};
@@ -77,6 +83,7 @@ impl Fixture {
         let router = Router::new()
             .route("/v1/users/{id}/suspend", post(suspend))
             .route("/v1/users/{id}/reactivate", post(reactivate))
+            .route("/v1/users/{id}/sessions", delete(sign_out_person))
             .with_state(TestState {
                 pool: pool.clone(),
                 auth,
@@ -107,6 +114,13 @@ impl Fixture {
                     .body(Body::from(r#"{"reason":"administrative"}"#))?,
             )
             .await?)
+    }
+
+    async fn sign_out(&self, target: &str, cookie: &str) -> Result<StatusCode> {
+        let request = Request::delete(format!("/v1/users/{target}/sessions"))
+            .header("cookie", format!("__Host-permesi_session={cookie}"))
+            .body(Body::empty())?;
+        Ok(self.router.clone().oneshot(request).await?.status())
     }
 
     /// Checks both exported cancellation counters on the fixture's real metrics route.
@@ -258,6 +272,69 @@ async fn lifecycle_retires_sessions_verifiers_and_pending_proofs_with_runtime_pr
             .await
             .is_err()
     );
+    assert_eq!(
+        crate::api::handlers::auth::activity::fixtures::recorded(
+            &f.admin,
+            f.target,
+            "session_ended"
+        )
+        .await?,
+        ["success operator x1 -"]
+    );
+    Ok(())
+}
+
+/// Only an operator with a recent proof signs out one other person, who stays able to sign in.
+#[tokio::test]
+async fn sign_out_person_ends_sessions_and_keeps_the_account() -> Result<()> {
+    let f = Fixture::new().await?;
+    session(&f.admin, f.target, "target-cookie").await?;
+    let reset = crate::api::email::fixtures::pending_reset(&f.admin, f.target).await?;
+    let (target, actor) = (f.target.to_string(), f.actor.to_string());
+    let missing = Uuid::new_v4().to_string();
+    let before = f.snapshot().await?;
+    for (id, cookie, expected) in [
+        (&target, "target-cookie", StatusCode::FORBIDDEN),
+        (&target, "unknown", StatusCode::UNAUTHORIZED),
+        (&actor, f.cookie.as_str(), StatusCode::CONFLICT),
+        (&missing, f.cookie.as_str(), StatusCode::NOT_FOUND),
+        (&"x".to_owned(), f.cookie.as_str(), StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(f.sign_out(id, cookie).await?, expected, "{id} {cookie}");
+    }
+    sqlx::query(
+        "UPDATE user_sessions SET local_auth_at=NOW()-INTERVAL '11 minutes' WHERE user_id=$1",
+    )
+    .bind(f.actor)
+    .execute(&f.admin)
+    .await?;
+    assert_eq!(
+        f.sign_out(&target, &f.cookie).await?,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(f.snapshot().await?, before, "a refusal changes nothing");
+    sqlx::query("UPDATE user_sessions SET local_auth_at=NOW() WHERE user_id=$1")
+        .bind(f.actor)
+        .execute(&f.admin)
+        .await?;
+
+    assert_eq!(
+        f.sign_out(&target, &f.cookie).await?,
+        StatusCode::NO_CONTENT
+    );
+    let after = f.snapshot().await?;
+    assert_eq!((after.0.as_str(), after.2), ("active", 0));
+    assert_ne!(after.1, before.1, "tokens of applications end too");
+    crate::api::email::fixtures::assert_reset_retired(&f.admin, reset).await?;
+    let sessions: Vec<Uuid> = sqlx::query_scalar("SELECT user_id FROM user_sessions")
+        .fetch_all(&f.admin)
+        .await?;
+    assert_eq!(sessions, [f.actor], "nobody else is signed out");
+    let event: (Uuid, Option<Uuid>, i64, i64) =
+        sqlx::query_as("SELECT actor_id,target_id,accounts,sessions FROM sign_out_events")
+            .fetch_one(&f.admin)
+            .await?;
+    assert_eq!(event, (f.actor, Some(f.target), 1, 1));
     assert_eq!(
         crate::api::handlers::auth::activity::fixtures::recorded(
             &f.admin,

@@ -15,7 +15,7 @@ use super::{
         security_notice,
         session::extract_session_token,
     },
-    Failure, Provider, ProviderRedirect,
+    Failure, Provider, ProviderRedirect, entry,
     exchange::{self, Pending, Registration, Starter},
     login::{Visit, start_refused},
     settings::{self, Stored},
@@ -154,7 +154,7 @@ fn reauthenticate() -> Response {
     responses((status = 200, description = "Address of the provider's sign-in page.", body = ProviderRedirect),
         (status = 401, description = "No session, or no recent password or passkey."),
         (status = 404, description = "This provider is not enabled."),
-        (status = 409, description = "The account is already connected to this provider."),
+        (status = 409, description = "The account is already connected to this provider, or belongs to a company and signs in only with its provider."),
         (status = 429, description = "Rate limited."),
         (status = 503, description = "Database unavailable.")),
     tag = "me")]
@@ -185,7 +185,7 @@ pub(crate) async fn connect_provider(
         .bind(provider.id())
         .fetch_one(guard.connection())
         .await?;
-        if connected {
+        if connected || entry::is_company(guard.connection(), principal.user_id).await? {
             return Ok(Err(StatusCode::CONFLICT));
         }
         let round_trip = exchange::start(
@@ -197,6 +197,7 @@ pub(crate) async fn connect_provider(
                 client_id: &stored.client_id,
                 address: stored.address.as_deref(),
                 revision: stored.revision,
+                with_email: false,
             },
             &Starter::Person {
                 user: principal.user_id,
@@ -244,6 +245,13 @@ pub(super) async fn store(
     })?;
     settings::hold(guard.connection(), visit.provider, pending.revision).await?;
     let storage = |error: sqlx::Error| unavailable("store a connection", &error);
+    // Another way in would stay open after the person left the company.
+    if entry::is_company(guard.connection(), *user)
+        .await
+        .map_err(storage)?
+    {
+        return Err(Failure::Failed);
+    }
     let stored = sqlx::query(
         "INSERT INTO user_identities (user_id,provider,subject) VALUES ($1,$2,$3)
          ON CONFLICT DO NOTHING",
@@ -282,6 +290,7 @@ pub(super) async fn store(
     responses((status = 204, description = "Disconnected."),
         (status = 401, description = "No session, or no recent password or passkey."),
         (status = 404, description = "Not connected."),
+        (status = 409, description = "The account belongs to a company and signs in only with this provider."),
         (status = 429, description = "Rate limited."),
         (status = 503, description = "Database unavailable.")),
     tag = "me")]
@@ -296,6 +305,9 @@ pub(crate) async fn disconnect_provider(
         Err(response) => return response,
     };
     let result = async {
+        if entry::is_company(guard.connection(), principal.user_id).await? {
+            return Ok(StatusCode::CONFLICT);
+        }
         let removed = sqlx::query("DELETE FROM user_identities WHERE user_id=$1 AND provider=$2")
             .bind(principal.user_id)
             .bind(provider.id())

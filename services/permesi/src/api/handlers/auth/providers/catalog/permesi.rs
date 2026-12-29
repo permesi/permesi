@@ -1,4 +1,4 @@
-use super::{ClientAuthentication, Description, Identity, Server};
+use super::{AnswersFor, ClientAuthentication, Description, Identity, Server};
 
 /// `docs/connect-your-first-app.md`
 pub(super) const PROVIDER: Description = Description {
@@ -23,4 +23,5 @@ pub(super) const PROVIDER: Description = Description {
     },
     names_issuer: true,
     choose_account: false,
+    answers_for: AnswersFor::Nobody,
 };

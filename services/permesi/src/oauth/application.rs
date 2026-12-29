@@ -18,6 +18,8 @@
 //! An access token that was already issued stays valid until it expires, for resource servers
 //! that check only its signature. `UserInfo` refuses it at once.
 
+pub(crate) mod rules;
+
 use jiff_sqlx::Timestamp;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool, Postgres, Transaction};
@@ -31,7 +33,7 @@ use super::{
     service::{ApplicationContext, Error, authorize_operator, insert_client},
 };
 use crate::api::{
-    handlers::auth::activity,
+    handlers::auth::{activity, providers::rules::end_lost_entry},
     mutation::{MutationPolicy, record_change, record_transition},
 };
 
@@ -576,7 +578,7 @@ async fn end_lost_access(
         "WITH lost AS MATERIALIZED (SELECT id FROM oauth_authorization_requests
              WHERE application_id = $1 AND completed_at IS NULL AND user_id IS NOT NULL
                  AND ($2::uuid IS NULL OR user_id = $2)
-                 AND NOT application_access_allowed($1, user_id) ORDER BY id FOR UPDATE)
+                 AND NOT application_permits($1, user_id) ORDER BY id FOR UPDATE)
          UPDATE oauth_authorization_requests SET completed_at = clock_timestamp()
          WHERE id IN (SELECT id FROM lost)",
     )
@@ -589,7 +591,7 @@ async fn end_lost_access(
         "WITH people AS MATERIALIZED (SELECT user_id FROM (SELECT DISTINCT user_id FROM oauth_grants
                  WHERE application_id = $1 AND revoked_at IS NULL
                      AND ($2::uuid IS NULL OR user_id = $2)) held
-             WHERE NOT application_access_allowed($1, user_id)),
+             WHERE NOT application_permits($1, user_id)),
          lost AS MATERIALIZED (SELECT id FROM oauth_refresh_families
              WHERE application_id = $1 AND revoked_at IS NULL
                  AND user_id IN (SELECT user_id FROM people) ORDER BY id LIMIT $3 FOR UPDATE)
@@ -605,7 +607,7 @@ async fn end_lost_access(
         "WITH lost AS MATERIALIZED (SELECT id FROM oauth_grants
              WHERE application_id = $1 AND revoked_at IS NULL
                  AND ($2::uuid IS NULL OR user_id = $2)
-                 AND NOT application_access_allowed($1, user_id) ORDER BY id FOR UPDATE)
+                 AND NOT application_permits($1, user_id) ORDER BY id FOR UPDATE)
          UPDATE oauth_grants SET revoked_at = clock_timestamp()
          WHERE id IN (SELECT id FROM lost) RETURNING user_id",
     )
@@ -619,6 +621,8 @@ async fn end_lost_access(
     if !users.is_empty() {
         activity::client_access_revoked(tx, &users, application).await;
     }
+    // Somebody who came in only for this application has no reason to stay signed in either.
+    end_lost_entry(tx).await?;
     Ok(())
 }
 

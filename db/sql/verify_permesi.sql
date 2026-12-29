@@ -405,7 +405,18 @@ BEGIN
             OR has_column_privilege(pg_temp.runtime_role(),'user_identities','subject','UPDATE')
             OR NOT has_table_privilege(pg_temp.runtime_role(),'provider_exchanges','INSERT')
             OR NOT has_table_privilege(pg_temp.runtime_role(),'provider_exchanges','DELETE')
-            OR has_any_column_privilege(pg_temp.runtime_role(),'provider_exchanges','UPDATE') THEN
+            OR has_any_column_privilege(pg_temp.runtime_role(),'provider_exchanges','UPDATE')
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'user_origins','INSERT')
+            -- Without its row, somebody from a company would count as registered here.
+            OR has_table_privilege(pg_temp.runtime_role(),'user_origins','DELETE')
+            OR has_column_privilege(pg_temp.runtime_role(),'user_origins','company','UPDATE')
+            OR has_column_privilege(pg_temp.runtime_role(),'user_origins','subject','UPDATE')
+            OR has_column_privilege(pg_temp.runtime_role(),'user_origins','provider','UPDATE')
+            OR has_column_privilege(pg_temp.runtime_role(),'entry_rules','value','UPDATE')
+            OR has_any_column_privilege(pg_temp.runtime_role(),'entry_rule_audit_log','UPDATE')
+            OR has_table_privilege(pg_temp.runtime_role(),'entry_rule_audit_log','DELETE')
+            OR NOT has_function_privilege(pg_temp.runtime_role(),'end_lost_entry()','EXECUTE')
+            OR NOT has_function_privilege(pg_temp.runtime_role(),'own_sign_in_allowed(uuid)','EXECUTE') THEN
             RAISE EXCEPTION 'invalid runtime sign-in provider privileges';
         END IF;
     END IF;
@@ -452,6 +463,88 @@ BEGIN
     DELETE FROM user_sessions WHERE session_hash=session;
     IF EXISTS (SELECT 1 FROM provider_exchanges WHERE state_hash=state) THEN
         RAISE EXCEPTION 'a pending connection must end with its session';
+    END IF;
+END $$;
+
+-- Who comes in with a provider, and into what. Accounts that registered here are never affected.
+DO $$
+DECLARE
+    operator UUID;
+    registered UUID;
+    alice UUID;
+    worker UUID;
+    open_app UUID;
+    app UUID;
+    ends TIMESTAMPTZ;
+    address TEXT := 'alice-' || uuidv4()::text || '@gmail.com';
+    company TEXT := uuidv4()::text || '.example';
+BEGIN
+    INSERT INTO identity_providers (provider,client_id,client_secret,enabled) VALUES ('google','verify','vault:v1:x',TRUE)
+    ON CONFLICT (provider) DO NOTHING;
+    UPDATE identity_providers SET new_people='nobody',company_hours=24 WHERE provider='google';
+    INSERT INTO users (email,opaque_registration_record,status)
+    VALUES ('entry-' || uuidv4()::text || '@example.test',decode(repeat('01',32),'hex'),'active') RETURNING id INTO operator;
+    registered := operator;
+    INSERT INTO users (email,status) VALUES (address,'active') RETURNING id INTO alice;
+    INSERT INTO users (email,status) VALUES ('worker@' || company,'active') RETURNING id INTO worker;
+    INSERT INTO user_origins (user_id,provider,subject,address,company)
+    VALUES (alice,'google','verify-alice',address,FALSE);
+    INSERT INTO user_origins (user_id,provider,subject,address,organization,company)
+    VALUES (worker,'google','verify-worker','worker@' || company,company,TRUE);
+    INSERT INTO applications (name,access,issuer,created_by)
+    VALUES ('Entry ' || uuidv4()::text,'everyone','https://issuer.example',operator) RETURNING id INTO open_app;
+    INSERT INTO applications (name,access,issuer,created_by)
+    VALUES ('Entry ' || uuidv4()::text,'assigned','https://issuer.example',operator) RETURNING id INTO app;
+
+    IF NOT own_sign_in_allowed(registered) OR NOT application_access_allowed(open_app,registered)
+        OR company_deadline(registered) IS NOT NULL THEN
+        RAISE EXCEPTION 'an account that registered here must not depend on a provider';
+    END IF;
+    IF entry_allowed(alice) OR entry_allowed(worker) OR application_access_allowed(open_app,alice) THEN
+        RAISE EXCEPTION 'nobody may come in without a setting or a rule';
+    END IF;
+    INSERT INTO entry_rules (provider,application_id,kind,value) VALUES ('google',app,'address',address);
+    IF entry_allowed(alice) THEN
+        RAISE EXCEPTION 'a rule for an address must not count before it belongs to somebody';
+    END IF;
+    UPDATE entry_rules SET subject='somebody-else' WHERE value=address;
+    IF entry_allowed(alice) THEN
+        RAISE EXCEPTION 'a rule for an address must count only for its first person';
+    END IF;
+    UPDATE entry_rules SET subject='verify-alice' WHERE value=address;
+    IF NOT entry_allowed(alice) OR NOT application_access_allowed(app,alice)
+        OR application_access_allowed(open_app,alice) THEN
+        RAISE EXCEPTION 'a rule of an application must open exactly this application';
+    END IF;
+    INSERT INTO application_users (application_id,user_id,status,assigned_by) VALUES (app,alice,'blocked',operator);
+    IF entry_allowed(alice) OR application_access_allowed(app,alice) THEN
+        RAISE EXCEPTION 'a block must win over a rule';
+    END IF;
+    INSERT INTO entry_rules (provider,kind,value) VALUES ('google','domain',company);
+    IF entry_allowed(worker) THEN
+        RAISE EXCEPTION 'a rule of the instance must count only while the setting says so';
+    END IF;
+    UPDATE identity_providers SET new_people='listed' WHERE provider='google';
+    IF NOT application_access_allowed(open_app,worker) OR application_access_allowed(app,worker)
+        OR own_sign_in_allowed(worker) OR entry_allowed(alice) THEN
+        RAISE EXCEPTION 'unexpected access of a listed company';
+    END IF;
+    INSERT INTO user_sessions (user_id,session_hash,expires_at)
+    VALUES (worker,decode(repeat('c3',32),'hex'),NOW()+INTERVAL '30 days') RETURNING expires_at INTO ends;
+    IF ends > NOW()+INTERVAL '25 hours' THEN
+        RAISE EXCEPTION 'a session of a company account must end when the company has to confirm it';
+    END IF;
+    BEGIN
+        UPDATE users SET opaque_registration_record=decode(repeat('01',32),'hex') WHERE id=worker;
+        RAISE EXCEPTION 'expected a company account to have no password';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    UPDATE user_origins SET confirmed_at=NOW()-INTERVAL '25 hours' WHERE user_id=worker;
+    IF application_access_allowed(open_app,worker) OR NOT application_permits(open_app,worker) THEN
+        RAISE EXCEPTION 'applications must wait for the company to confirm somebody again';
+    END IF;
+    PERFORM end_lost_entry();
+    IF EXISTS (SELECT 1 FROM user_sessions WHERE user_id=worker) THEN
+        RAISE EXCEPTION 'the session of an unconfirmed company account must end';
     END IF;
 END $$;
 

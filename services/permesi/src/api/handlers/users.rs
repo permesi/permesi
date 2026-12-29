@@ -8,6 +8,7 @@ pub(crate) mod everybody;
 pub mod lifecycle;
 pub mod operator;
 
+use crate::api::handlers::auth::providers::Provider;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -68,6 +69,14 @@ pub struct UserDetail {
     /// True only when tracking covered the user's entire lifetime; absent for non-admins.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login_tracking_complete: Option<bool>,
+    /// The sign-in provider whose first sign-in created the account. Absent for accounts that
+    /// registered here, and for non-admins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub came_with: Option<String>,
+    /// The company that decides whether this person may sign in, by its domain; absent like
+    /// `came_with`, and for personal accounts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -426,8 +435,11 @@ async fn fetch_user_detail(
             to_char(u.created_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
             to_char(u.updated_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at,
             CASE WHEN $2 THEN to_char(u.last_login_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') END AS last_login_at,
-            CASE WHEN $2 THEN u.created_at >= u.last_login_tracking_since END AS login_tracking_complete
+            CASE WHEN $2 THEN u.created_at >= u.last_login_tracking_since END AS login_tracking_complete,
+            o.provider AS came_with,
+            CASE WHEN o.company THEN o.organization END AS company
         FROM users u
+        LEFT JOIN user_origins o ON $2 AND o.user_id = u.id
         LEFT JOIN user_roles r ON r.user_id = u.id
         WHERE u.id = $1
         LIMIT 1
@@ -447,6 +459,11 @@ async fn fetch_user_detail(
         updated_at: row.get("updated_at"),
         last_login_at: row.get("last_login_at"),
         login_tracking_complete: row.get("login_tracking_complete"),
+        came_with: row
+            .get::<Option<&str>, _>("came_with")
+            .and_then(Provider::find)
+            .map(|provider| provider.name().to_owned()),
+        company: row.get("company"),
     }))
 }
 

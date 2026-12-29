@@ -1362,6 +1362,270 @@
         ]
       }
     },
+    "/v1/admin/providers/{provider}/rules": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Lists who may come in with this provider while its setting is \"only these\".",
+        "operationId": "list_provider_rules",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "The provider.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every rule of the instance, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EntryRule"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an enabled platform operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Lets an address or a company in with this provider.",
+        "operationId": "add_provider_rule",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "The provider.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewEntryRule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The stored rule, also if it existed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntryRule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON, not an address or domain, a domain where everybody can get an address, or a provider that confirms none.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or no recent password or passkey.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an enabled platform operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The provider is not set up, the address has an account, or there are too many rules.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/providers/{provider}/rules/{rule_id}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Removes a rule. Whoever has no other way in is signed out at once.",
+        "operationId": "delete_provider_rule",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "The provider.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rule_id",
+            "in": "path",
+            "description": "UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed."
+          },
+          "400": {
+            "description": "Invalid ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or no recent password or passkey.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an enabled platform operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such rule.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/applications": {
       "get": {
         "tags": [
@@ -3346,6 +3610,300 @@
           },
           "503": {
             "description": "Service capacity or database deadline exhausted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/applications/{app_id}/rules": {
+      "get": {
+        "tags": [
+          "applications"
+        ],
+        "summary": "Lists the addresses and companies that may sign in without an account.",
+        "operationId": "list_application_rules",
+        "parameters": [
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every rule of the application, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EntryRule"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enabled platform operator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Application not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "applications"
+        ],
+        "summary": "Lets an address or a company into this application. They may sign in here even if the provider\nlets nobody else in, but they get no other application.",
+        "operationId": "add_application_rule",
+        "parameters": [
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewApplicationRule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The stored rule, also if it existed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntryRule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid ID, not an address or domain, a domain where everybody can get an address, or a provider that confirms none.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session, or `reauthentication_required`: the sign-in is too old.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enabled platform operator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Application not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`account_exists`: allow the person instead. Otherwise the provider is not set up, or there are too many rules.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "JSON content type required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "JSON payload deserialization failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The deadline passed; look before repeating.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/applications/{app_id}/rules/{rule_id}": {
+      "delete": {
+        "tags": [
+          "applications"
+        ],
+        "summary": "Removes a rule of this application.",
+        "operationId": "delete_application_rule",
+        "parameters": [
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rule_id",
+            "in": "path",
+            "description": "UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed. Whoever has no other way in is signed out."
+          },
+          "400": {
+            "description": "Invalid ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session, or `reauthentication_required`: the sign-in is too old.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enabled platform operator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Application or rule not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The deadline passed; look before repeating.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7535,6 +8093,151 @@
         }
       }
     },
+    "/v1/auth/passkey/reauth/finish": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Renews the proof of exactly this session with a passkey that the account still has.",
+        "operationId": "passkey_reauth_finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorPasskeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The proof of the session is renewed."
+          },
+          "400": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or ended session, or a passkey answer that is not valid for it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authentication storage unavailable; the proof is not renewed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/passkey/reauth/start": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Starts to confirm the session with a passkey. The challenge grants nothing by itself.",
+        "operationId": "passkey_reauth_start",
+        "responses": {
+          "200": {
+            "description": "Passkey challenge for this session. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorPasskeyStartResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing or foreign origin, or passkeys are only a preview here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The account has no passkey.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited, or too many unfinished challenges.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authentication storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/auth/provider/{provider}/callback": {
       "get": {
         "tags": [
@@ -8771,7 +9474,7 @@
             }
           },
           "409": {
-            "description": "The account is already connected to this provider.",
+            "description": "The account is already connected to this provider, or belongs to a company and signs in only with its provider.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8840,6 +9543,16 @@
           },
           "404": {
             "description": "Not connected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The account belongs to a company and signs in only with this provider.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9553,7 +10266,7 @@
             }
           },
           "409": {
-            "description": "The only passkey that opens the admin pages for this operator",
+            "description": "The only passkey that opens the admin pages for this operator, or the only way to sign in",
             "content": {
               "application/json": {
                 "schema": {
@@ -10843,6 +11556,96 @@
         ]
       }
     },
+    "/v1/users/{id}/sessions": {
+      "delete": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Ends every session of one person, everything applications may do for them and every sign-in that\nhas begun. The account stays active, so somebody who left has to be suspended instead.",
+        "operationId": "sign_out_person",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Target account UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Signed out everywhere. The person can sign in again."
+          },
+          "400": {
+            "description": "Invalid UUID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Full session with authentication in the last ten minutes required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enabled platform operator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account not found, disclosed only after operator authorization.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The own account: sign out everywhere there instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Bounded database operation unavailable; nothing changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/users/{id}/suspend": {
       "post": {
         "tags": [
@@ -11136,6 +11939,15 @@
         "enum": [
           "everyone",
           "assigned"
+        ]
+      },
+      "AccountKind": {
+        "type": "string",
+        "description": "What the owner can sign in and confirm sensitive changes with.",
+        "enum": [
+          "password",
+          "provider",
+          "company"
         ]
       },
       "ActivityAccount": {
@@ -12208,6 +13020,64 @@
         ],
         "description": "Metadata advertises only implemented code/token behavior and public key location.\nOne document serves OIDC Discovery and RFC 8414: it carries both specifications'\nrequired members, and RFC 8414 registers the OIDC members it shares."
       },
+      "EntryRule": {
+        "type": "object",
+        "description": "A rule as operators see it.",
+        "required": [
+          "id",
+          "provider",
+          "kind",
+          "value",
+          "used",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/Kind"
+          },
+          "provider": {
+            "type": "string",
+            "description": "The provider that has to confirm it."
+          },
+          "used": {
+            "type": "boolean",
+            "description": "Whether somebody signed in with this address. The rule belongs to them from then on."
+          },
+          "value": {
+            "type": "string",
+            "description": "The address, or the domain without an `@`."
+          }
+        }
+      },
+      "EntrySettings": {
+        "type": "object",
+        "description": "People without an account here.",
+        "required": [
+          "new_people",
+          "company_hours"
+        ],
+        "properties": {
+          "company_hours": {
+            "type": "integer",
+            "format": "int32",
+            "description": "After how many hours people of a company have to sign in with the provider again, here and\nin applications.",
+            "maximum": 720,
+            "minimum": 1
+          },
+          "new_people": {
+            "$ref": "#/components/schemas/NewPeople",
+            "description": "Who may come in."
+          }
+        },
+        "additionalProperties": false
+      },
       "ErrorBody": {
         "type": "object",
         "description": "Stable error code plus a human-readable message.",
@@ -12513,6 +13383,14 @@
         "enum": [
           "ssh",
           "gpg"
+        ]
+      },
+      "Kind": {
+        "type": "string",
+        "description": "What a rule matches.",
+        "enum": [
+          "address",
+          "domain"
         ]
       },
       "LifecycleReason": {
@@ -13180,6 +14058,49 @@
             "description": "Open requests, the newest 200."
           }
         }
+      },
+      "NewApplicationRule": {
+        "type": "object",
+        "description": "The wanted address or company, and who confirms it.",
+        "required": [
+          "provider",
+          "value"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string",
+            "description": "`alice@example.com`, or `@example.com` for everybody of the company.",
+            "maxLength": 255
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewEntryRule": {
+        "type": "object",
+        "description": "The wanted address or domain.",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "`alice@example.com`, or `@example.com` for everybody of the company.",
+            "maxLength": 255
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewPeople": {
+        "type": "string",
+        "description": "Who may come in without an account here.",
+        "enum": [
+          "nobody",
+          "listed",
+          "anyone"
+        ]
       },
       "OpaqueLoginFinishRequest": {
         "type": "object",
@@ -14071,6 +14992,17 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "entry": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EntrySettings",
+                "description": "Without it the stored settings stay, at first nobody and 24 hours."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -14144,6 +15076,17 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "entry": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EntrySettings",
+                "description": "Who may come in without an account here. Missing for a provider that doesn't answer for the\naddress of a person: with that one people always connect it to their account first."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "has_secret": {
             "type": "boolean",
@@ -14713,9 +15656,13 @@
           "is_operator",
           "session_kind",
           "totp_enabled",
-          "webauthn_enabled"
+          "webauthn_enabled",
+          "account"
         ],
         "properties": {
+          "account": {
+            "$ref": "#/components/schemas/AccountKind"
+          },
           "email": {
             "type": "string"
           },
@@ -14857,6 +15804,20 @@
           "updated_at"
         ],
         "properties": {
+          "came_with": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The sign-in provider whose first sign-in created the account. Absent for accounts that\nregistered here, and for non-admins."
+          },
+          "company": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The company that decides whether this person may sign in, by its domain; absent like\n`came_with`, and for personal accounts."
+          },
           "created_at": {
             "type": "string"
           },

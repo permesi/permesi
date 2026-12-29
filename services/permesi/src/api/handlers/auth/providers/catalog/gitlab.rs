@@ -1,4 +1,4 @@
-use super::{ClientAuthentication, Description, Identity, Server};
+use super::{AnswersFor, ClientAuthentication, Description, Identity, Server};
 
 /// <https://docs.gitlab.com/integration/openid_connect_provider/>
 pub(super) const PROVIDER: Description = Description {
@@ -23,4 +23,5 @@ pub(super) const PROVIDER: Description = Description {
     },
     names_issuer: false,
     choose_account: false,
+    answers_for: AnswersFor::Nobody,
 };

@@ -9,6 +9,7 @@ use crate::api::{
     email::payload::Purpose,
     handlers::auth::{
         AuthState, Client,
+        activity::Cause,
         authority_guard::{AuthorityGuard, Policy},
         principal::require_auth,
         session::clear_session_cookie,
@@ -51,7 +52,8 @@ pub(crate) async fn sign_out_everywhere_me(
         Ok(guard) => guard,
         Err(status) => return status.into_response(),
     };
-    let ended = sign_out_everywhere(guard.connection(), user, &Client::of(&headers)).await;
+    let client = Client::of(&headers);
+    let ended = sign_out_everywhere(guard.connection(), user, Cause::User, &client).await;
     let cancelled = match ended {
         Ok(cancelled) => cancelled,
         Err(error) => return unavailable(&error),

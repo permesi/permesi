@@ -16,6 +16,7 @@ pub(crate) mod clients;
 pub(crate) mod credentials;
 pub(crate) mod people;
 pub(crate) mod registry;
+pub(crate) mod rules;
 pub(crate) mod scopes;
 pub(crate) mod types;
 

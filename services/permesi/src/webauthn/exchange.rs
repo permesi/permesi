@@ -65,6 +65,8 @@ pub(crate) enum Purpose {
     PasskeyLogin,
     /// An operator's proof in a session that already exists.
     PasskeyOperator,
+    /// The owner confirms a sensitive change in a session that already exists.
+    PasskeyReauth,
     SecurityKeyRegistration,
     SecurityKeyAuthentication,
 }
@@ -76,6 +78,7 @@ impl Purpose {
             Self::PasskeyRegistration => "passkey_registration",
             Self::PasskeyLogin => "passkey_login",
             Self::PasskeyOperator => "passkey_operator",
+            Self::PasskeyReauth => "passkey_reauth",
             Self::SecurityKeyRegistration => "security_key_registration",
             Self::SecurityKeyAuthentication => "security_key_authentication",
         }
@@ -178,6 +181,7 @@ impl ExchangeStore {
                 self.policy.registration_limit
             }
             Purpose::SecurityKeyAuthentication | Purpose::PasskeyOperator => self.policy.mfa_limit,
+            Purpose::PasskeyReauth => self.policy.reauth_limit,
         };
         let (count,subject_count): (i64,i64) =
             sqlx::query_as("SELECT COUNT(*),COUNT(*) FILTER (WHERE subject_tag=$2) FROM webauthn_exchanges WHERE purpose=$1 AND expires_at>statement_timestamp()")

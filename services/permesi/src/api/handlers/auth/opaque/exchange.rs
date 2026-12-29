@@ -536,7 +536,8 @@ pub(in crate::api::handlers::auth) async fn lock_identity<'a>(
 ) -> Result<Option<Transaction<'a, Postgres>>> {
     let mut tx = begin(pool, timeout_ms).await?;
     let record: Option<Option<Vec<u8>>> = sqlx::query_scalar(
-        "SELECT opaque_registration_record FROM users WHERE id=$1 AND status='active' AND authentication_not_before<$2 FOR NO KEY UPDATE",
+        "SELECT opaque_registration_record FROM users WHERE id=$1 AND status='active' AND authentication_not_before<$2
+             AND own_sign_in_allowed(id) FOR NO KEY UPDATE",
     )
     .bind(identity.user_id)
     .bind(created_at)

@@ -334,9 +334,11 @@ impl PasskeyService {
     }
 
     /// Challenges one signed-in account to prove one of `passkeys`, with user verification. The
-    /// caller chooses them on the server; the challenge names them and no other is accepted.
-    pub(crate) async fn operator_begin(
+    /// caller chooses them on the server; the challenge names them and no other is accepted. An
+    /// answer counts only for the same `purpose`.
+    pub(crate) async fn confirm_begin(
         &self,
+        purpose: Purpose,
         user_id: Uuid,
         origin: &str,
         session_hash: &[u8],
@@ -345,7 +347,7 @@ impl PasskeyService {
         let webauthn = self.webauthn_for_origin(origin)?;
         let (challenge, authentication) = webauthn.start_passkey_authentication(passkeys)?;
         let binding = Binding {
-            purpose: Purpose::PasskeyOperator,
+            purpose,
             origin,
             user: Some(user_id),
             session: Some(session_hash),
@@ -357,8 +359,9 @@ impl PasskeyService {
     /// Consumes the challenge of exactly this account and session, then verifies the answer. The
     /// result names the proved passkey; whether it is still stored and trusted is for the caller
     /// to check under its locks.
-    pub(crate) async fn operator_finish(
+    pub(crate) async fn confirm_finish(
         &self,
+        purpose: Purpose,
         auth_id: Uuid,
         user_id: Uuid,
         origin: &str,
@@ -366,7 +369,7 @@ impl PasskeyService {
         response: &PublicKeyCredential,
     ) -> Result<AuthenticationResult, PasskeyAuthenticationError> {
         let binding = Binding {
-            purpose: Purpose::PasskeyOperator,
+            purpose,
             origin,
             user: Some(user_id),
             session: Some(session_hash),

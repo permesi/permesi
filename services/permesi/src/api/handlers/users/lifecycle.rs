@@ -25,6 +25,7 @@ use crate::api::handlers::auth::{
     AuthState, activity,
     authority_guard::AuthorityGuard,
     principal::{Permission, require_auth},
+    storage::sign_out_everywhere,
 };
 
 /// Fixed audit classifications: no free-form credential, token or personal-data field.
@@ -135,15 +136,80 @@ pub async fn reactivate(
     .into_response()
 }
 
-/// Rechecks operator authority after all lock waits; errors expose no database or credential data.
-async fn transition(
+#[utoipa::path(
+    delete, path = "/v1/users/{id}/sessions",
+    params(("id" = String, Path, description = "Target account UUID")),
+    responses(
+        (status = 204, description = "Signed out everywhere. The person can sign in again."),
+        (status = 400, description = "Invalid UUID."),
+        (status = 401, description = "Full session with authentication in the last ten minutes required."),
+        (status = 403, description = "Enabled platform operator required."),
+        (status = 404, description = "Account not found, disclosed only after operator authorization."),
+        (status = 409, description = "The own account: sign out everywhere there instead."),
+        (status = 503, description = "Bounded database operation unavailable; nothing changed.")
+    ), tag = "users"
+)]
+/// Ends every session of one person, everything applications may do for them and every sign-in that
+/// has begun. The account stays active, so somebody who left has to be suspended instead.
+pub(crate) async fn sign_out_person(
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    State(pool): State<PgPool>,
+    State(auth): State<Arc<AuthState>>,
+) -> Response {
+    end_sessions(&pool, &auth, &headers, &id)
+        .await
+        .into_response()
+}
+
+/// Ends the authority of the target and records who did it on one transaction.
+async fn end_sessions(
     pool: &PgPool,
     auth: &AuthState,
     headers: &HeaderMap,
     id: &str,
-    action: Action,
-    reason: LifecycleReason,
 ) -> Result<StatusCode, StatusCode> {
+    let (actor, target, mut guard) = authorize(pool, auth, headers, id).await?;
+    let sessions: Option<i64> = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM user_sessions WHERE user_id=u.id AND expires_at>NOW())
+         FROM users u WHERE id=$1",
+    )
+    .bind(target)
+    .fetch_optional(guard.connection())
+    .await
+    .map_err(unavailable)?;
+    let sessions = sessions.ok_or(StatusCode::NOT_FOUND)?;
+    let by = activity::Cause::Operator;
+    // The operator's network says nothing about the person.
+    let cancelled = sign_out_everywhere(guard.connection(), target, by, &Client::default())
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    sqlx::query(
+        "INSERT INTO sign_out_events (actor_id,target_id,accounts,sessions) VALUES ($1,$2,1,$3)",
+    )
+    .bind(actor)
+    .bind(target)
+    .bind(sessions)
+    .execute(guard.connection())
+    .await
+    .map_err(unavailable)?;
+    guard.commit().await.map_err(unavailable)?;
+    auth.config().record_cancelled(
+        crate::api::email::payload::Purpose::PasswordReset,
+        cancelled,
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Authorizes an enabled operator with a recent password or passkey to act on another account.
+/// Both accounts, the exact session and the operator record stay locked. Errors expose no database
+/// or credential data, and nobody else learns whether the target exists.
+async fn authorize(
+    pool: &PgPool,
+    auth: &AuthState,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<(Uuid, Uuid, AuthorityGuard), StatusCode> {
     let principal = require_auth(headers, pool).await?;
     if !principal.allows(Permission::ManageStatus) {
         return Err(StatusCode::FORBIDDEN);
@@ -175,14 +241,20 @@ async fn transition(
             crate::api::handlers::auth::authority_guard::FACTOR_RECENT_AUTH_SECONDS,
         )
         .await?;
-    let (verification, reset) = apply(
-        guard.connection(),
-        principal.user_id,
-        target,
-        action,
-        reason,
-    )
-    .await?;
+    Ok((principal.user_id, target, guard))
+}
+
+/// Changes the status of the target; [`authorize`] decides who may.
+async fn transition(
+    pool: &PgPool,
+    auth: &AuthState,
+    headers: &HeaderMap,
+    id: &str,
+    action: Action,
+    reason: LifecycleReason,
+) -> Result<StatusCode, StatusCode> {
+    let (actor, target, mut guard) = authorize(pool, auth, headers, id).await?;
+    let (verification, reset) = apply(guard.connection(), actor, target, action, reason).await?;
     guard.commit().await.map_err(unavailable)?;
     auth.config().record_cancelled(
         crate::api::email::payload::Purpose::Verification,

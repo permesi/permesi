@@ -2,8 +2,9 @@
 //!
 //! An operator enters the registration of this instance at the provider. A person who already has
 //! an account connects it to theirs while signed in, and can use it to sign in from then on. It
-//! never creates an account and never matches one by email address: whoever controls an address
-//! at the provider would otherwise take over the account that uses the same one here.
+//! never matches an account by email address: whoever controls an address at the provider would
+//! otherwise take over the account that uses the same one here. If an operator allows it, somebody
+//! without an account gets one at their first sign-in; [`entry`] says who.
 //!
 //! Flow Overview:
 //! 1) `login` or `connect` starts a round trip: one row in `provider_exchanges`, a cookie for this
@@ -24,15 +25,18 @@
 pub(crate) mod admin;
 mod catalog;
 pub(crate) mod connect;
+pub(crate) mod entry;
 mod exchange;
 pub(crate) mod login;
 mod oidc;
+pub(crate) mod rules;
 mod settings;
 mod user_endpoint;
 mod wire;
 
 use self::{
-    catalog::{Description, Identity, Server},
+    catalog::{AnswersFor, Description, Identity, Server},
+    entry::Person,
     oidc::ExpectedIssuer,
     wire::{Destination, RedeemError, Redemption, Wire},
 };
@@ -151,7 +155,14 @@ impl Provider {
         }
     }
 
-    /// The sign-in page. It asks for nothing but the permanent identifier.
+    /// Whether the provider is responsible for any address, so that people can come in without
+    /// registering here first.
+    const fn confirms_addresses(self) -> bool {
+        !matches!(self.0.answers_for, AnswersFor::Nobody)
+    }
+
+    /// The sign-in page. It asks for the permanent identifier, and for the address only while it
+    /// can decide whether somebody may enter.
     fn authorization_url(
         self,
         registration: &exchange::Registration<'_>,
@@ -171,7 +182,14 @@ impl Provider {
         match self.0.identity {
             Identity::IdToken { .. } => {
                 query
-                    .append_pair("scope", "openid")
+                    .append_pair(
+                        "scope",
+                        if registration.with_email {
+                            "openid email"
+                        } else {
+                            "openid"
+                        },
+                    )
                     .append_pair("nonce", nonce);
             }
             Identity::UserEndpoint { scope, .. } => {
@@ -198,7 +216,14 @@ pub(crate) fn subject_from_permesi(
 ) -> Result<String, &'static str> {
     let now = jiff::Timestamp::now().as_second();
     let issuer = ExpectedIssuer::Entered(issuer);
-    oidc::subject(id_token, issuer, client_id, nonce, now)
+    oidc::person(
+        id_token,
+        (issuer, &AnswersFor::Nobody),
+        client_id,
+        nonce,
+        now,
+    )
+    .map(|person| person.subject)
 }
 
 /// Matches the database constraint.
@@ -314,13 +339,13 @@ impl Providers {
                 || url::Url::parse(address).is_ok_and(|url| crate::outbound::named_origin(&url)))
     }
 
-    /// Exchanges a code and returns the permanent identifier of the account at the provider.
+    /// Exchanges a code and returns whose account at the provider it is.
     async fn redeem(
         &self,
         provider: Provider,
         entered: Option<&str>,
         redemption: &Redemption<'_>,
-    ) -> Result<String, RedeemError> {
+    ) -> Result<Person, RedeemError> {
         let missing = || RedeemError::Unavailable("the server address is missing".to_owned());
         let addresses = provider.addresses(entered).ok_or_else(missing)?;
         // The option may have changed since the address was stored.
@@ -335,10 +360,24 @@ impl Providers {
                 let Addresses {
                     token, destination, ..
                 } = &addresses;
-                oidc::redeem(&self.wire, *destination, token, client, issuer, redemption).await
+                let expected = (issuer, &provider.0.answers_for);
+                oidc::redeem(
+                    &self.wire,
+                    *destination,
+                    token,
+                    client,
+                    expected,
+                    redemption,
+                )
+                .await
             }
             Identity::UserEndpoint { address, id, .. } => {
-                user_endpoint::redeem(&self.wire, &addresses.token, address, id, redemption).await
+                user_endpoint::redeem(&self.wire, &addresses.token, address, id, redemption)
+                    .await
+                    .map(|subject| Person {
+                        subject,
+                        address: None,
+                    })
             }
         }
     }

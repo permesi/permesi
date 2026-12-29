@@ -47,6 +47,7 @@ pub(crate) mod network_bans;
 pub(crate) mod network_limits;
 pub(crate) mod opaque;
 pub(crate) mod operations;
+pub(crate) mod passkey_reauth;
 pub(crate) mod passkeys;
 pub(crate) mod principal;
 pub(crate) mod providers;

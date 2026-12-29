@@ -135,6 +135,16 @@ impl Policy {
             })
     }
 
+    /// Whether somebody may come in with an address that a sign-in provider confirmed. The signup
+    /// mode does not apply, because operators decide about the provider; refused domains do. No mail
+    /// has to reach the address.
+    pub(crate) fn accepts_from_provider(&self, email: &str) -> bool {
+        email
+            .rsplit_once('@')
+            .and_then(|(_, domain)| parse_domain(domain).ok())
+            .is_some_and(|domain| !within(&domain, &self.refused))
+    }
+
     /// Returns the canonical DNS domain of an address the SMTP transport can deliver to.
     /// Capture accepts only explicitly configured development domains. Production excludes
     /// reserved namespaces. Existing-account recovery is independent of new-signup mode.

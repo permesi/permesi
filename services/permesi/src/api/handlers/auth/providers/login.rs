@@ -14,6 +14,7 @@ use super::{
         zero_token::{require_zero_token, zero_token_error_response},
     },
     Failure, Provider, ProviderRedirect, Providers, back_to, connect,
+    entry::{self, Created, Person},
     exchange::{self, Pending, Purpose, Registration, StartError, Starter},
     settings::{self, Stored},
     started, unavailable,
@@ -32,7 +33,7 @@ use axum::{
 use serde::Serialize;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -122,6 +123,7 @@ pub(crate) async fn start_login(
         let Some(stored) = Stored::enabled(&mut *tx, provider).await? else {
             return Ok(None);
         };
+        let with_email = settings::admits_people(&mut *tx, provider).await?;
         let round_trip = exchange::start(
             &mut tx,
             providers,
@@ -131,6 +133,7 @@ pub(crate) async fn start_login(
                 client_id: &stored.client_id,
                 address: stored.address.as_deref(),
                 revision: stored.revision,
+                with_email,
             },
             &Starter::Anyone(&client),
         )
@@ -281,18 +284,18 @@ impl Visit<'_> {
 
     /// Returns the cookies of the new session, or none after connecting.
     async fn finish(&self, answer: Answer, pending: Pending) -> Result<HeaderMap, Failure> {
-        let subject = self.redeem(answer, &pending).await?;
+        let person = self.redeem(answer, &pending).await?;
         match pending.purpose {
-            Purpose::Login => self.sign_in(&subject, &pending).await,
+            Purpose::Login => self.sign_in(&person, &pending).await,
             Purpose::Connect => {
-                connect::store(self, &subject, &pending).await?;
+                connect::store(self, &person.subject, &pending).await?;
                 Ok(HeaderMap::new())
             }
         }
     }
 
     /// Checks who answered, and exchanges the code outside of any transaction.
-    async fn redeem(&self, answer: Answer, pending: &Pending) -> Result<String, Failure> {
+    async fn redeem(&self, answer: Answer, pending: &Pending) -> Result<Person, Failure> {
         let stored = Stored::enabled(self.pool, self.provider)
             .await
             .map_err(|error| unavailable("read the settings", &error))?
@@ -335,9 +338,10 @@ impl Visit<'_> {
     }
 
     /// Issues a session, or the limited one that leads to the second factor.
-    async fn sign_in(&self, subject: &str, pending: &Pending) -> Result<HeaderMap, Failure> {
+    async fn sign_in(&self, person: &Person, pending: &Pending) -> Result<HeaderMap, Failure> {
+        self.limit_newcomers(person).await?;
         let mut attributed = None;
-        let locked = self.lock_account(subject, pending, &mut attributed).await;
+        let locked = self.lock_account(person, pending, &mut attributed).await;
         let (user, tx) = match locked {
             Ok(locked) => locked,
             Err(failure) => {
@@ -358,28 +362,84 @@ impl Visit<'_> {
         }
     }
 
-    /// Locks the account first, then the connection and the settings, as every change of them
-    /// does. A round trip from before a suspension or containment of the account is refused.
+    /// Counts somebody unknown like a signup of their network. It only applies to addresses that
+    /// could enter, which are not even asked for while an operator lets nobody in this way.
+    async fn limit_newcomers(&self, person: &Person) -> Result<(), Failure> {
+        if person.address.is_none() {
+            return Ok(());
+        }
+        let known = entry::owner(self.pool, self.provider, &person.subject).await?;
+        let limiter = self.auth.rate_limiter();
+        if known.is_none()
+            && limiter
+                .check_client(self.client, RateLimitAction::Signup)
+                .await
+                .is_some()
+        {
+            return Err(Failure::Unavailable);
+        }
+        Ok(())
+    }
+
+    /// Refuses without telling the browser why. The log says it, without naming anybody.
+    fn refused(&self, reason: &str) -> Failure {
+        info!(
+            provider = self.provider.id(),
+            "Sign-in provider: refused, {reason}"
+        );
+        Failure::NotConnected
+    }
+
+    /// Finds the account, or creates it for somebody who may enter, and leaves it locked.
     async fn lock_account(
         &self,
-        subject: &str,
+        person: &Person,
         pending: &Pending,
         attributed: &mut Option<Uuid>,
     ) -> Result<(Uuid, Transaction<'static, Postgres>), Failure> {
-        let storage = |error: &dyn std::fmt::Display| unavailable("sign in", error);
         let timeout = self.auth.config().opaque_exchange_timeout_ms();
         let mut tx = operations::begin(self.pool, timeout)
             .await
-            .map_err(|error| storage(&error))?;
-        let owner: Option<Uuid> = sqlx::query_scalar(
-            "SELECT user_id FROM user_identities WHERE provider=$1 AND subject=$2",
-        )
-        .bind(self.provider.id())
-        .bind(subject)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|error| storage(&error))?;
-        let owner = owner.ok_or(Failure::NotConnected)?;
+            .map_err(|error| unavailable("sign in", &error))?;
+        let mut owner = entry::owner(&mut *tx, self.provider, &person.subject).await?;
+        if owner.is_none() {
+            let Some(address) = &person.address else {
+                return Err(self.refused("nobody connected this account"));
+            };
+            let policy = self.auth.config().registration();
+            let subject = &person.subject;
+            let revision = pending.revision;
+            match entry::create(&mut tx, policy, self.provider, subject, address, revision).await? {
+                Created::Account(user) => {
+                    if !entry::admitted(&mut tx, user).await? {
+                        return Err(self.refused("no rule lets this address in"));
+                    }
+                    return Ok((user, tx));
+                }
+                // Two first clicks at once: the other one may have created it.
+                Created::Exists => {
+                    owner = entry::owner(&mut *tx, self.provider, subject).await?;
+                }
+            }
+        }
+        let owner =
+            owner.ok_or_else(|| self.refused("the address has an account or is refused"))?;
+        self.lock_owner(&mut tx, owner, person, pending, attributed)
+            .await?;
+        Ok((owner, tx))
+    }
+
+    /// Locks the account first, then the connection and the settings, as every change of them
+    /// does. A round trip from before a suspension or containment of the account is refused.
+    async fn lock_owner(
+        &self,
+        tx: &mut Transaction<'static, Postgres>,
+        owner: Uuid,
+        person: &Person,
+        pending: &Pending,
+        attributed: &mut Option<Uuid>,
+    ) -> Result<(), Failure> {
+        let storage = |error: &dyn std::fmt::Display| unavailable("sign in", error);
         // The cutoff is `-infinity` for most accounts, which only PostgreSQL can compare.
         let usable: Option<bool> = sqlx::query_scalar(
             "SELECT status='active' AND authentication_not_before<$2
@@ -387,7 +447,7 @@ impl Visit<'_> {
         )
         .bind(owner)
         .bind(pending.created_at)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(|error| storage(&error))?;
         let still_connected = sqlx::query(
@@ -395,9 +455,9 @@ impl Visit<'_> {
              WHERE provider=$1 AND subject=$2 AND user_id=$3",
         )
         .bind(self.provider.id())
-        .bind(subject)
+        .bind(&person.subject)
         .bind(owner)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|error| storage(&error))?
         .rows_affected()
@@ -409,16 +469,39 @@ impl Visit<'_> {
         if usable != Some(true) {
             return Err(Failure::NotConnected);
         }
-        settings::hold(&mut tx, self.provider, pending.revision).await?;
-        // Whoever sets up the second factor decides who can sign in from then on. That must be
-        // somebody with the account's own password or passkey, so no session is issued or ended.
-        let mfa = mfa::resolve_login_mfa_state_on(&mut tx, owner, self.auth.mfa())
+        settings::hold(tx, self.provider, pending.revision).await?;
+        let came_this_way = entry::came_with(&mut **tx, owner, self.provider, &person.subject)
             .await
             .map_err(|error| storage(&error))?;
-        if mfa == MfaState::RequiredUnenrolled {
+        let allowed = if came_this_way {
+            let Some(address) = &person.address else {
+                return Err(self.refused("the provider confirms no address any more"));
+            };
+            let policy = self.auth.config().registration();
+            entry::confirm(tx, policy, owner, address).await? && entry::admitted(tx, owner).await?
+        } else {
+            entry::own_sign_in_allowed(&mut **tx, owner)
+                .await
+                .map_err(|error| storage(&error))?
+        };
+        if !allowed {
+            return Err(self.refused("nothing lets this person in any more"));
+        }
+        // Whoever sets up the second factor decides who can sign in from then on. That must be
+        // somebody with the account's own password or passkey, so no session is issued or ended.
+        // An account that has neither exists only through this provider.
+        let mfa = mfa::resolve_login_mfa_state_on(tx, owner, self.auth.mfa())
+            .await
+            .map_err(|error| storage(&error))?;
+        if mfa == MfaState::RequiredUnenrolled
+            && !(came_this_way
+                && entry::has_no_credential(&mut **tx, owner)
+                    .await
+                    .map_err(|error| storage(&error))?)
+        {
             return Err(Failure::PasswordNeeded);
         }
-        Ok((owner, tx))
+        Ok(())
     }
 
     /// Counts a refused sign-in after its transaction ended. A failure to count is only logged.

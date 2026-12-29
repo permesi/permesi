@@ -436,7 +436,10 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
             AND COALESCE(has_table_privilege(to_regclass('public.network_blocks'),'INSERT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.identity_provider_audit_log'),'INSERT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.user_identities'),'INSERT'),false)
-            AND COALESCE(has_table_privilege(to_regclass('public.provider_exchanges'),'DELETE'),false)",
+            AND COALESCE(has_table_privilege(to_regclass('public.provider_exchanges'),'DELETE'),false)
+            AND COALESCE(has_table_privilege(to_regclass('public.user_origins'),'INSERT'),false)
+            AND COALESCE(has_table_privilege(to_regclass('public.entry_rules'),'INSERT'),false)
+            AND COALESCE(has_function_privilege(to_regprocedure('public.end_lost_entry()'),'EXECUTE'),false)",
     )
     .fetch_one(pool)
     .await?;

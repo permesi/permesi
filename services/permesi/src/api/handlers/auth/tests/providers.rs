@@ -29,6 +29,7 @@ const CALLBACK: &str = "/v1/auth/provider/google/callback";
 const COOKIE_NAME: &str = "__Host-permesi_provider";
 
 mod every;
+mod newcomers;
 
 type Query = BTreeMap<String, String>;
 

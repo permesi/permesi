@@ -10,6 +10,7 @@
 //! separately recheck their operation-specific privileged authority.
 
 use super::{
+    providers::entry,
     session::extract_session_token,
     session_kind::SessionKind,
     storage::{FirstFactor, LocalAuth, insert_login_session_on, insert_session_on},
@@ -186,8 +187,9 @@ impl AuthorityGuard {
                 guard
                     .require_recent_auth(FACTOR_RECENT_AUTH_SECONDS)
                     .await?;
-            } else if !guard.began_locally().await? {
-                // An outside provider must never decide which second factor protects the account.
+            } else if !guard.may_choose_second_factor().await? {
+                // An outside provider must never decide which second factor protects the account,
+                // unless the account has nothing else.
                 return Err(StatusCode::UNAUTHORIZED);
             }
         }
@@ -278,6 +280,38 @@ impl AuthorityGuard {
             .await
             .map(|first| first == FirstFactor::Local)
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+    }
+
+    /// Whether the locked limited session may set up a second factor or use a recovery code: it began
+    /// with the account's own password or passkey, or there is neither.
+    pub(super) async fn may_choose_second_factor(&mut self) -> Result<bool, StatusCode> {
+        Ok(self.began_locally().await? || self.first_credential_allowed().await?)
+    }
+
+    /// See [`entry::first_credential_allowed`]. The locked account makes the answer exact.
+    async fn first_credential_allowed(&mut self) -> Result<bool, StatusCode> {
+        entry::first_credential_allowed(&mut *self.transaction, self.user, &self.hash)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+    }
+
+    /// Authorizes adding a passkey: a recent password or passkey, or the first one of an account
+    /// that came in with a provider a moment ago. The second value tells the latter, which its owner
+    /// has to hear about.
+    pub(crate) async fn acquire_for_passkey(
+        pool: &PgPool,
+        headers: &HeaderMap,
+        user: Uuid,
+        timeout_ms: i64,
+    ) -> Result<(Self, bool), StatusCode> {
+        let mut guard = Self::acquire(pool, headers, user, Policy::Full, timeout_ms).await?;
+        let first = guard.first_credential_allowed().await?;
+        if !first {
+            guard
+                .require_recent_auth(FACTOR_RECENT_AUTH_SECONDS)
+                .await?;
+        }
+        Ok((guard, first))
     }
 
     /// Replaces the locked full session. The new one is no more recently confirmed than the old.

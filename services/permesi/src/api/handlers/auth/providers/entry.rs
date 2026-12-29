@@ -1,0 +1,504 @@
+//! People who come in through a provider without registering here first.
+//!
+//! Flow Overview:
+//! 1) The provider confirms a permanent identifier and, if it answers for it, an address.
+//! 2) An unknown identifier gets an account in the transaction of its first sign-in, if the settings
+//!    of the provider or a rule of an application let it in. Nothing remains of a refused one.
+//! 3) Every later sign-in stores what the provider confirms now and asks the same rules again.
+//!
+//! Security boundary: the permanent identifier says who somebody is, and the address only whether
+//! they may enter. An address therefore never leads to an account that exists already, and a rule for
+//! an address is tied to the first identifier that uses it. An account that a domain let in belongs
+//! to that company: only the provider signs it in, so that somebody who left cannot come back with a
+//! passkey. The rules themselves are functions of the database, which applications ask too.
+
+use super::{Failure, Provider, catalog::AnswersFor, settings, unavailable};
+use crate::api::handlers::auth::{
+    authority_guard::FACTOR_RECENT_AUTH_SECONDS,
+    registration::{Policy, parse_domain},
+    types::AccountKind,
+    utils::{normalize_email, valid_email},
+};
+use serde_json::Value;
+use sqlx::{PgConnection, PgExecutor};
+use uuid::Uuid;
+
+/// Who signed in, as the provider says.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Person {
+    /// The permanent identifier.
+    pub(super) subject: String,
+    /// Missing unless the provider was asked and answers for this address.
+    pub(super) address: Option<Address>,
+}
+
+/// What `users.email` holds.
+const MAX_EMAIL_BYTES: usize = 255;
+
+/// An address the provider is responsible for.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Address {
+    email: String,
+    /// The company that manages the account at the provider, by its domain.
+    organization: Option<String>,
+}
+
+impl Address {
+    /// Reads the claims `email`, `email_verified` and `hd`. A verified address alone is not enough:
+    /// the provider may only have sent a mail there once, long before it belonged to somebody else.
+    pub(super) fn confirmed(
+        answers: &AnswersFor,
+        email: Option<&Value>,
+        verified: Option<&Value>,
+        hosted: Option<&Value>,
+    ) -> Option<Self> {
+        let AnswersFor::Hosted { own } = answers else {
+            return None;
+        };
+        if verified != Some(&Value::Bool(true)) {
+            return None;
+        }
+        let email = normalize_email(email?.as_str()?);
+        if email.len() > MAX_EMAIL_BYTES || !valid_email(&email) {
+            return None;
+        }
+        let mailbox = email.parse::<lettre::Address>().ok()?;
+        let domain = parse_domain(mailbox.domain()).ok()?;
+        let organization = match hosted {
+            Some(hosted) => Some(parse_domain(hosted.as_str()?).ok()?),
+            None => None,
+        };
+        (organization.is_some() || own.contains(&domain.as_str())).then_some(Self {
+            email,
+            organization,
+        })
+    }
+}
+
+/// The result of trying to create an account.
+pub(super) enum Created {
+    Account(Uuid),
+    /// The address or the identifier has an account already, maybe since a moment ago.
+    Exists,
+}
+
+/// Creates the account, its connection and its origin, without any session. The caller must check
+/// [`admitted`] on the same transaction before committing.
+///
+/// A signup with this address that nobody confirmed goes away first. Otherwise somebody could
+/// register the address of another person in advance and share the account after their first click.
+pub(super) async fn create(
+    connection: &mut PgConnection,
+    policy: &Policy,
+    provider: Provider,
+    subject: &str,
+    address: &Address,
+    revision: Uuid,
+) -> Result<Created, Failure> {
+    let storage = |error: sqlx::Error| unavailable("create an account", &error);
+    if !policy.accepts_from_provider(&address.email) || !free(connection, &address.email).await? {
+        return Ok(Created::Exists);
+    }
+    let created: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO users (email,status,email_verified_at) VALUES ($1,'active',NOW())
+         ON CONFLICT (email) DO NOTHING RETURNING id",
+    )
+    .bind(&address.email)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(storage)?;
+    let Some(user) = created else {
+        return Ok(Created::Exists);
+    };
+    let connected = sqlx::query(
+        "INSERT INTO user_identities (user_id,provider,subject,last_used_at) VALUES ($1,$2,$3,NOW())
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(user)
+    .bind(provider.id())
+    .bind(subject)
+    .execute(&mut *connection)
+    .await
+    .map_err(storage)?
+    .rows_affected()
+        == 1;
+    if !connected {
+        return Err(Failure::NotConnected);
+    }
+    settings::hold(connection, provider, revision).await?;
+    let recorded = sqlx::query(
+        "INSERT INTO user_origins (user_id,provider,subject,address,organization,company,confirmed_at)
+         SELECT $1,$2,$3,$4,$5,EXISTS (
+             SELECT FROM entry_rules r JOIN identity_providers p ON p.provider=r.provider
+             LEFT JOIN applications a ON a.id=r.application_id
+             WHERE r.provider=$2 AND r.kind='domain' AND r.value=$5
+                 AND CASE WHEN r.application_id IS NULL THEN p.new_people='listed'
+                     ELSE a.disabled_at IS NULL AND a.deleted_at IS NULL END),NOW()
+         ON CONFLICT (provider,subject) DO NOTHING",
+    )
+    .bind(user)
+    .bind(provider.id())
+    .bind(subject)
+    .bind(&address.email)
+    .bind(&address.organization)
+    .execute(&mut *connection)
+    .await
+    .map_err(storage)?
+    .rows_affected()
+        == 1;
+    // Somebody came in with it, disconnected it and still has that account.
+    if !recorded {
+        return Err(Failure::NotConnected);
+    }
+    Ok(Created::Account(user))
+}
+
+/// Whether no account has this address. An unconfirmed signup is deleted, but never an operator.
+async fn free(connection: &mut PgConnection, email: &str) -> Result<bool, Failure> {
+    let storage = |error: sqlx::Error| unavailable("look for an account", &error);
+    let found: Option<(Uuid, bool)> = sqlx::query_as(
+        "SELECT id,status='pending_verification' AND NOT EXISTS
+             (SELECT FROM platform_operators WHERE user_id=users.id)
+         FROM users WHERE email=$1 FOR UPDATE",
+    )
+    .bind(email)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(storage)?;
+    match found {
+        None => Ok(true),
+        Some((_, false)) => Ok(false),
+        Some((user, true)) => {
+            sqlx::query("DELETE FROM users WHERE id=$1")
+                .bind(user)
+                .execute(connection)
+                .await
+                .map_err(storage)?;
+            Ok(true)
+        }
+    }
+}
+
+/// The account that this identifier signs in to.
+pub(super) async fn owner(
+    executor: impl PgExecutor<'_>,
+    provider: Provider,
+    subject: &str,
+) -> Result<Option<Uuid>, Failure> {
+    sqlx::query_scalar("SELECT user_id FROM user_identities WHERE provider=$1 AND subject=$2")
+        .bind(provider.id())
+        .bind(subject)
+        .fetch_optional(executor)
+        .await
+        .map_err(|error| unavailable("look for a connection", &error))
+}
+
+/// Whether this account exists because of this identifier. Then what the provider confirms decides
+/// about every sign-in; for any other account it only stands in for the password.
+pub(super) async fn came_with(
+    executor: impl PgExecutor<'_>,
+    user: Uuid,
+    provider: Provider,
+    subject: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM user_origins WHERE user_id=$1 AND provider=$2 AND subject=$3)",
+    )
+    .bind(user)
+    .bind(provider.id())
+    .bind(subject)
+    .fetch_one(executor)
+    .await
+}
+
+/// Authorizes signing in without the provider the account came from: with a password, a passkey or
+/// another provider. Accounts that registered here always may. A company account never may, and
+/// others only while something still lets them in.
+pub(in crate::api::handlers::auth) async fn own_sign_in_allowed(
+    executor: impl PgExecutor<'_>,
+    user: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT own_sign_in_allowed($1)")
+        .bind(user)
+        .fetch_one(executor)
+        .await
+}
+
+/// Whether the account has neither a password nor a passkey.
+pub(super) async fn has_no_credential(
+    executor: impl PgExecutor<'_>,
+    user: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM users u WHERE u.id=$1 AND u.opaque_registration_record IS NULL
+             AND NOT EXISTS(SELECT FROM passkeys WHERE user_id=u.id))",
+    )
+    .bind(user)
+    .fetch_one(executor)
+    .await
+}
+
+/// Stores what the provider confirms now. The caller holds the lock of the account.
+///
+/// The address of the account follows while it has no password. With one it stays, because it is a
+/// part of the password's proof. Returns whether the address can be used here.
+pub(super) async fn confirm(
+    connection: &mut PgConnection,
+    policy: &Policy,
+    user: Uuid,
+    address: &Address,
+) -> Result<bool, Failure> {
+    let storage = |error: sqlx::Error| unavailable("store a confirmed address", &error);
+    let follows: bool = sqlx::query_scalar(
+        "SELECT email<>$2::citext AND opaque_registration_record IS NULL FROM users WHERE id=$1",
+    )
+    .bind(user)
+    .bind(&address.email)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(storage)?;
+    if follows {
+        if !policy.accepts_from_provider(&address.email)
+            || !free(connection, &address.email).await?
+        {
+            return Ok(false);
+        }
+        sqlx::query("UPDATE users SET email=$2,email_verified_at=NOW() WHERE id=$1")
+            .bind(user)
+            .bind(&address.email)
+            .execute(&mut *connection)
+            .await
+            .map_err(storage)?;
+    }
+    sqlx::query(
+        "UPDATE user_origins SET address=$2,organization=$3,confirmed_at=NOW()
+         WHERE user_id=$1 AND (NOT company OR $3 IS NOT NULL)",
+    )
+    .bind(user)
+    .bind(&address.email)
+    .bind(&address.organization)
+    .execute(connection)
+    .await
+    .map(|updated| updated.rows_affected() == 1)
+    .map_err(storage)
+}
+
+/// Authorizes entering: the provider's settings, a rule, or a permission of an operator for this
+/// person must allow it now. Ties the rules for this address to the person first; a caller that is
+/// refused rolls that back.
+pub(super) async fn admitted(connection: &mut PgConnection, user: Uuid) -> Result<bool, Failure> {
+    let storage = |error: sqlx::Error| unavailable("read who may enter", &error);
+    sqlx::query(
+        "UPDATE entry_rules r SET subject=o.subject FROM user_origins o
+         WHERE o.user_id=$1 AND r.provider=o.provider AND r.kind='address' AND r.value=o.address
+             AND r.subject IS NULL",
+    )
+    .bind(user)
+    .execute(&mut *connection)
+    .await
+    .map_err(storage)?;
+    sqlx::query_scalar("SELECT entry_allowed($1)")
+        .bind(user)
+        .fetch_one(connection)
+        .await
+        .map_err(storage)
+}
+
+/// Whether this account belongs to a company, so that only its provider may sign it in and nothing
+/// else may be added that could.
+pub(in crate::api::handlers::auth) async fn is_company(
+    executor: impl PgExecutor<'_>,
+    user: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT FROM user_origins WHERE user_id=$1 AND company)")
+        .bind(user)
+        .fetch_one(executor)
+        .await
+}
+
+/// How the owner proves who they are. It only helps the page to offer the right thing.
+pub(in crate::api::handlers::auth) async fn account_kind(
+    executor: impl PgExecutor<'_>,
+    user: Uuid,
+) -> Result<AccountKind, sqlx::Error> {
+    let (password, company): (bool, bool) = sqlx::query_as(
+        "SELECT opaque_registration_record IS NOT NULL,
+             EXISTS(SELECT FROM user_origins WHERE user_id=users.id AND company)
+         FROM users WHERE id=$1",
+    )
+    .bind(user)
+    .fetch_one(executor)
+    .await?;
+    Ok(match (company, password) {
+        (true, _) => AccountKind::Company,
+        (false, true) => AccountKind::Password,
+        (false, false) => AccountKind::Provider,
+    })
+}
+
+/// Authorizes the one step that rests on the provider alone: giving an account its first own
+/// credential. This very session must have begun with the provider the account came from, no longer
+/// ago than a password would count, and the account must have neither a password nor a passkey that
+/// could confirm it instead. It proves nothing else: the session still counts as never confirmed.
+pub(in crate::api::handlers) async fn first_credential_allowed(
+    executor: impl PgExecutor<'_>,
+    user: Uuid,
+    session_hash: &[u8],
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM (
+                 SELECT created_at FROM user_sessions
+                 WHERE user_id=$1 AND session_hash=$2 AND local_auth_at IS NULL
+                 UNION ALL SELECT created_at FROM user_mfa_bootstrap_sessions
+                 WHERE user_id=$1 AND session_hash=$2 AND NOT local_auth
+                 UNION ALL SELECT created_at FROM user_mfa_challenge_sessions
+                 WHERE user_id=$1 AND session_hash=$2 AND NOT local_auth) s,
+             user_origins o JOIN users u ON u.id=o.user_id
+             WHERE u.id=$1 AND u.status='active' AND u.opaque_registration_record IS NULL
+                 AND LEAST(s.created_at,o.confirmed_at)>clock_timestamp()-$3*INTERVAL '1 second'
+                 AND NOT EXISTS(SELECT FROM passkeys WHERE user_id=u.id))",
+    )
+    .bind(user)
+    .bind(session_hash)
+    .bind(FACTOR_RECENT_AUTH_SECONDS)
+    .fetch_one(executor)
+    .await
+}
+
+/// Runs what a newcomer, an operator and the cleanup do with the rights of the service.
+#[cfg(test)]
+pub(in crate::api::handlers::auth) async fn exercise(
+    pool: &sqlx::PgPool,
+    application: Uuid,
+    operator: Uuid,
+    revision: Uuid,
+) -> anyhow::Result<()> {
+    use super::rules::{self, Wanted};
+    use anyhow::{Context as _, anyhow, ensure};
+    let failed = |failure: Failure| anyhow!("{failure:?}");
+    let google = Provider::find("google").context("Google")?;
+    let address = Address {
+        email: "alice@gmail.com".into(),
+        organization: None,
+    };
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL ROLE permesi_runtime")
+        .execute(&mut *tx)
+        .await?;
+    let wanted = Wanted::parse(google, &address.email).map_err(|refused| anyhow!("{refused:?}"))?;
+    let rule = rules::add(&mut tx, Some(application), operator, &wanted)
+        .await?
+        .map_err(|refused| anyhow!("{refused:?}"))?;
+    let policy = Policy::development();
+    let created = create(&mut tx, &policy, google, "1", &address, revision).await;
+    let Created::Account(user) = created.map_err(failed)? else {
+        anyhow::bail!("no account");
+    };
+    ensure!(admitted(&mut tx, user).await.map_err(failed)?);
+    ensure!(
+        confirm(&mut tx, &policy, user, &address)
+            .await
+            .map_err(failed)?
+    );
+    sqlx::query("INSERT INTO user_sessions (user_id,session_hash,expires_at) VALUES ($1,$2,NOW()+INTERVAL '1 hour')")
+        .bind(user)
+        .bind(vec![1_u8; 32])
+        .execute(&mut *tx)
+        .await?;
+    ensure!(rules::remove(&mut tx, Some(application), operator, rule.id).await?);
+    let ended: i64 = sqlx::query_scalar("SELECT end_lost_entry()")
+        .fetch_one(&mut *tx)
+        .await?;
+    ensure!(ended == 1);
+    sqlx::query("SELECT cleanup_expired_tokens()")
+        .execute(&mut *tx)
+        .await?;
+    // What decides about a person can't be taken away or rewritten.
+    for statement in [
+        "DELETE FROM user_origins",
+        "UPDATE user_origins SET company=FALSE",
+        "UPDATE user_origins SET subject='2'",
+        "UPDATE entry_rules SET value='bob@gmail.com'",
+        "DELETE FROM entry_rule_audit_log",
+    ] {
+        let mut attempt = sqlx::Connection::begin(&mut *tx).await?;
+        ensure!(
+            sqlx::query(statement).execute(&mut *attempt).await.is_err(),
+            "{statement}"
+        );
+        attempt.rollback().await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Google answers for its own mail and for the accounts of its Workspace customers.
+    #[test]
+    fn address_counts_only_when_the_provider_answers_for_it() {
+        let google = AnswersFor::Hosted {
+            own: &["gmail.com"],
+        };
+        let check = |answers: &AnswersFor, email: Value, verified: Value, hosted: Option<Value>| {
+            Address::confirmed(answers, Some(&email), Some(&verified), hosted.as_ref())
+                .map(|address| (address.email, address.organization))
+        };
+        let yes = json!(true);
+        let own = |email: &str| Some((email.to_owned(), None));
+        assert_eq!(
+            check(&google, json!("Alice@Gmail.com"), yes.clone(), None),
+            own("alice@gmail.com")
+        );
+        assert_eq!(
+            check(
+                &google,
+                json!("alice@example.com"),
+                yes.clone(),
+                Some(json!("Example.com"))
+            ),
+            Some(("alice@example.com".into(), Some("example.com".into())))
+        );
+        for (email, verified, hosted) in [
+            (json!("alice@example.com"), yes.clone(), None),
+            (json!("alice@gmail.com"), json!(false), None),
+            (json!("alice@gmail.com"), json!("true"), None),
+            (json!("alice@gmail.com.example.com"), yes.clone(), None),
+            (json!("alice@gmail.com@example.com"), yes.clone(), None),
+            (json!("@gmail.com"), yes.clone(), None),
+            (json!(7), yes.clone(), None),
+            (json!("alice@example.com"), yes.clone(), Some(json!(""))),
+            (
+                json!("alice@example.com"),
+                yes.clone(),
+                Some(json!("not a domain")),
+            ),
+            (
+                json!("alice@example.com"),
+                json!(null),
+                Some(json!("example.com")),
+            ),
+        ] {
+            assert_eq!(
+                check(&google, email.clone(), verified, hosted),
+                None,
+                "{email}"
+            );
+        }
+        assert_eq!(
+            check(
+                &AnswersFor::Nobody,
+                json!("alice@gmail.com"),
+                yes,
+                Some(json!("example.com"))
+            ),
+            None
+        );
+        assert_eq!(
+            Address::confirmed(&google, None, Some(&json!(true)), None),
+            None
+        );
+    }
+}

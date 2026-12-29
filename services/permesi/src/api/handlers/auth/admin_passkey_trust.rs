@@ -39,7 +39,10 @@ use super::{
     types::{AdminElevateResponse, OperatorPasskeyStartResponse, OperatorPasskeyTrustRequest},
     utils::Client,
 };
-use crate::{api::email::notice::Notice, webauthn::PasskeyService};
+use crate::{
+    api::email::notice::Notice,
+    webauthn::{PasskeyService, exchange::Purpose},
+};
 use axum::{
     Json,
     extract::{Extension, Path, State, rejection::JsonRejection},
@@ -98,7 +101,16 @@ pub async fn operator_passkey_trust_start(
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
     match untrusted(&pool, principal.user_id).await {
-        Ok(stored) => begin(&headers, &passkeys, principal.user_id, &stored).await,
+        Ok(stored) => {
+            begin(
+                Purpose::PasskeyOperator,
+                &headers,
+                &passkeys,
+                principal.user_id,
+                &stored,
+            )
+            .await
+        }
         Err(err) => unavailable("read operator passkeys")(err).into_response(),
     }
 }
@@ -196,7 +208,14 @@ impl Trust<'_> {
             .map_err(|err| Box::new(attempt_refused(err)))?;
         let proof = self
             .passkeys
-            .operator_finish(auth_id, self.user, &origin, &session, &request.response)
+            .confirm_finish(
+                Purpose::PasskeyOperator,
+                auth_id,
+                self.user,
+                &origin,
+                &session,
+                &request.response,
+            )
             .await
             .map_err(|err| match err {
                 crate::webauthn::PasskeyAuthenticationError::Unavailable => {

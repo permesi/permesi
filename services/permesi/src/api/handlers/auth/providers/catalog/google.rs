@@ -1,4 +1,4 @@
-use super::{ClientAuthentication, Description, Identity, Issuer, Server};
+use super::{AnswersFor, ClientAuthentication, Description, Identity, Issuer, Server};
 
 /// <https://developers.google.com/identity/openid-connect/openid-connect>
 pub(super) const PROVIDER: Description = Description {
@@ -24,4 +24,8 @@ pub(super) const PROVIDER: Description = Description {
     },
     names_issuer: true,
     choose_account: true,
+    // Its guide for verifying ID tokens: only these addresses are authoritative.
+    answers_for: AnswersFor::Hosted {
+        own: &["gmail.com"],
+    },
 };

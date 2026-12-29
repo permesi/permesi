@@ -1,4 +1,4 @@
-use super::{Description, IdForm, Identity, Issuer, Server};
+use super::{AnswersFor, Description, IdForm, Identity, Issuer, Server};
 
 /// <https://docs.discord.com/developers/topics/oauth2>
 pub(super) const PROVIDER: Description = Description {
@@ -24,4 +24,5 @@ pub(super) const PROVIDER: Description = Description {
     },
     names_issuer: true,
     choose_account: false,
+    answers_for: AnswersFor::Nobody,
 };

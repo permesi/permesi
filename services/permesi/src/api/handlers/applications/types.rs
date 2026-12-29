@@ -100,6 +100,13 @@ pub(crate) struct PersonPath {
     pub user_id: Uuid,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct ApplicationRulePath {
+    #[serde(flatten)]
+    pub application: ApplicationPath,
+    pub rule_id: Uuid,
+}
+
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PutPersonRequest {

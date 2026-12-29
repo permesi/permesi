@@ -45,6 +45,19 @@ pub(super) struct Description {
     /// Whether the provider documents `prompt=select_account`, which always lets the person choose
     /// the account instead of silently taking the one they used last.
     pub(super) choose_account: bool,
+    /// Only people with such an address can come in without registering here first.
+    pub(super) answers_for: AnswersFor,
+}
+
+/// The email addresses the provider is responsible for. It is a promise about who gets an address,
+/// not about whether it was verified once; use `Nobody` unless its documentation makes it.
+pub(super) enum AnswersFor {
+    Nobody,
+    /// Its own domains, and those of companies whose accounts it manages: it names the company in the
+    /// claim `hd`.
+    Hosted {
+        own: &'static [&'static str],
+    },
 }
 
 /// Where the provider is.

@@ -109,6 +109,21 @@ DROP TRIGGER IF EXISTS advance_user_authorization_revision ON users;
 CREATE TRIGGER advance_user_authorization_revision BEFORE UPDATE ON users
     FOR EACH ROW EXECUTE FUNCTION advance_user_authorization_revision();
 
+-- A password would let somebody in after they left the company.
+CREATE OR REPLACE FUNCTION refuse_company_password() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM user_origins WHERE user_id = NEW.id AND company) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'An account of a company has no password';
+    END IF;
+    RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS refuse_company_password ON users;
+CREATE TRIGGER refuse_company_password BEFORE UPDATE OF opaque_registration_record ON users
+    FOR EACH ROW WHEN (NEW.opaque_registration_record IS NOT NULL)
+    EXECUTE FUNCTION refuse_company_password();
+
+
 
 CREATE TABLE IF NOT EXISTS roles (
     name TEXT PRIMARY KEY CHECK (name = LOWER(name))
@@ -330,11 +345,121 @@ CREATE INDEX IF NOT EXISTS application_users_user_idx ON application_users (user
 CREATE INDEX IF NOT EXISTS application_users_page_idx
     ON application_users (application_id, created_at DESC, user_id DESC);
 
--- Whether this person may sign in to this application now. It decides access and nothing else:
--- neither scopes nor permissions. A missing row cannot be locked, so whoever acts on the answer
--- must hold the application row (FOR SHARE) from an earlier statement until the transaction
--- ends; every change of access takes that row FOR NO KEY UPDATE first.
-CREATE OR REPLACE FUNCTION application_access_allowed(application UUID, person UUID)
+-- The registration of this instance at each sign-in provider.
+CREATE TABLE IF NOT EXISTS identity_providers (
+    -- Which ones exist is the server's business: adding one changes no table.
+    provider TEXT PRIMARY KEY CONSTRAINT identity_providers_provider_check
+        CHECK (provider ~ '^[a-z][a-z0-9_]{1,31}$'),
+    client_id TEXT NOT NULL CHECK (length(client_id) BETWEEN 1 AND 255),
+    client_secret TEXT NOT NULL CHECK (client_secret LIKE 'vault:v%' AND length(client_secret) <= 2048),
+    enabled BOOLEAN NOT NULL,
+    revision UUID NOT NULL DEFAULT uuidv4(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    -- The provider's own server, when operators have to say which one it is.
+    address TEXT CHECK (length(address) BETWEEN 1 AND 255)
+);
+-- Who may come in with the provider without an account here, and after how many hours people of a
+-- company have to sign in with it again.
+ALTER TABLE identity_providers
+    ADD COLUMN IF NOT EXISTS new_people TEXT NOT NULL DEFAULT 'nobody',
+    ADD COLUMN IF NOT EXISTS company_hours INTEGER NOT NULL DEFAULT 24,
+    DROP CONSTRAINT IF EXISTS identity_providers_new_people_check,
+    DROP CONSTRAINT IF EXISTS identity_providers_company_hours_check;
+ALTER TABLE identity_providers
+    ADD CONSTRAINT identity_providers_new_people_check CHECK (new_people IN ('nobody','listed','anyone')),
+    ADD CONSTRAINT identity_providers_company_hours_check CHECK (company_hours BETWEEN 1 AND 720);
+
+-- Accounts that a first sign-in with a provider created. Everybody without a row here registered
+-- themselves, and nothing below applies to them. What the provider last confirmed decides whether
+-- they may enter. An account that a domain let in belongs to the company behind it: only the
+-- provider signs it in, and only for company_hours.
+CREATE TABLE IF NOT EXISTS user_origins (
+    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL REFERENCES identity_providers(provider) ON DELETE RESTRICT,
+    subject TEXT NOT NULL CHECK (length(subject) BETWEEN 1 AND 255),
+    address TEXT NOT NULL CHECK (address = lower(address) AND length(address) BETWEEN 3 AND 255),
+    organization TEXT CHECK (organization = lower(organization) AND length(organization) BETWEEN 3 AND 255),
+    company BOOLEAN NOT NULL CHECK (NOT company OR organization IS NOT NULL),
+    confirmed_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE (provider, subject)
+);
+
+-- The other direction of refuse_company_password().
+CREATE OR REPLACE FUNCTION refuse_company_with_password() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM users WHERE id = NEW.user_id AND opaque_registration_record IS NOT NULL) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'An account of a company has no password';
+    END IF;
+    RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS refuse_company_with_password ON user_origins;
+CREATE TRIGGER refuse_company_with_password BEFORE INSERT OR UPDATE OF company ON user_origins
+    FOR EACH ROW WHEN (NEW.company) EXECUTE FUNCTION refuse_company_with_password();
+
+-- Addresses and domains that may come in with a provider: into this instance, or only into one
+-- application. An address belongs to the first person who uses it, because it can be given to
+-- somebody else later. Until then subject is empty and the rule lets nobody in.
+CREATE TABLE IF NOT EXISTS entry_rules (
+    id UUID PRIMARY KEY DEFAULT uuidv4(),
+    provider TEXT NOT NULL REFERENCES identity_providers(provider) ON DELETE CASCADE,
+    application_id UUID REFERENCES applications(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('address','domain')),
+    value TEXT NOT NULL CHECK (value = lower(value) AND length(value) BETWEEN 3 AND 255)
+        CHECK ((kind = 'address') = (position('@' IN value) > 1)),
+    subject TEXT CHECK (subject IS NULL OR (kind = 'address' AND length(subject) BETWEEN 1 AND 255)),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE NULLS NOT DISTINCT (provider, application_id, kind, value)
+);
+CREATE INDEX IF NOT EXISTS entry_rules_application_idx ON entry_rules (application_id, created_at DESC, id DESC);
+-- No foreign keys: the record outlives the application and the operator.
+CREATE TABLE IF NOT EXISTS entry_rule_audit_log (
+    id UUID PRIMARY KEY DEFAULT uuidv4(),
+    provider TEXT NOT NULL,
+    application_id UUID,
+    kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('add','remove')),
+    actor_id UUID NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS entry_rule_audit_log_created_idx ON entry_rule_audit_log (created_at);
+
+-- Whether a rule of this application, or of the whole instance with NULL, lets this person in.
+-- A domain counts only for accounts of a company. Others can have a passkey or password of their
+-- own, and would keep what the domain gave them after they left it.
+CREATE OR REPLACE FUNCTION entry_rule_matches(person UUID, application UUID)
+RETURNS BOOLEAN
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM user_origins o JOIN entry_rules r ON r.provider = o.provider
+            AND r.application_id IS NOT DISTINCT FROM application
+        WHERE o.user_id = person
+            AND ((r.kind = 'address' AND r.value = o.address AND r.subject = o.subject)
+                OR (r.kind = 'domain' AND r.value = o.organization AND o.company))
+    );
+$$;
+
+-- Whether this person belongs to the instance as a whole: they registered here, or their provider
+-- may bring them in. Somebody whom only one application lets in does not.
+CREATE OR REPLACE FUNCTION instance_admits(person UUID)
+RETURNS BOOLEAN
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT NOT EXISTS (
+        SELECT 1 FROM user_origins o JOIN identity_providers p ON p.provider = o.provider
+        WHERE o.user_id = person AND p.new_people <> 'anyone'
+            AND NOT (p.new_people = 'listed' AND entry_rule_matches(person, NULL))
+    );
+$$;
+
+-- Whether this person may use the application by its rules. How long ago the company confirmed
+-- somebody is not a rule: application_access_allowed() adds that.
+CREATE OR REPLACE FUNCTION application_permits(application UUID, person UUID)
 RETURNS BOOLEAN
 LANGUAGE sql STABLE
 SET search_path = public, pg_temp
@@ -344,8 +469,54 @@ AS $$
         JOIN users u ON u.id = person AND u.status = 'active'
         LEFT JOIN application_users x ON x.application_id = a.id AND x.user_id = u.id
         WHERE a.id = application AND a.disabled_at IS NULL AND a.deleted_at IS NULL
-            AND (x.status = 'allowed' OR (x.status IS NULL AND a.access = 'everyone'))
+            AND (x.status = 'allowed' OR (x.status IS NULL
+                AND ((a.access = 'everyone' AND instance_admits(u.id)) OR entry_rule_matches(u.id, a.id))))
     );
+$$;
+
+-- Whether anything lets this person in at all. Every way to sign in asks this again.
+CREATE OR REPLACE FUNCTION entry_allowed(person UUID)
+RETURNS BOOLEAN
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT instance_admits(person)
+        OR EXISTS (SELECT 1 FROM applications a WHERE application_permits(a.id, person));
+$$;
+
+-- Whether this person may sign in without the provider their account came from: with a password, a
+-- passkey or another provider they connected.
+CREATE OR REPLACE FUNCTION own_sign_in_allowed(person UUID)
+RETURNS BOOLEAN
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT NOT EXISTS (SELECT 1 FROM user_origins WHERE user_id = person AND company)
+        AND entry_allowed(person);
+$$;
+
+-- When the company has to confirm this person again. Empty for everybody who is not of a company.
+CREATE OR REPLACE FUNCTION company_deadline(person UUID)
+RETURNS TIMESTAMPTZ
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT o.confirmed_at + p.company_hours * INTERVAL '1 hour'
+    FROM user_origins o JOIN identity_providers p ON p.provider = o.provider
+    WHERE o.user_id = person AND o.company;
+$$;
+
+-- Whether this person may sign in to this application now. It decides access and nothing else:
+-- neither scopes nor permissions. A missing row cannot be locked, so whoever acts on the answer
+-- must hold the application row (FOR SHARE) from an earlier statement until the transaction
+-- ends; every change of access takes that row FOR NO KEY UPDATE first.
+CREATE OR REPLACE FUNCTION application_access_allowed(application UUID, person UUID)
+RETURNS BOOLEAN
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT application_permits(application, person)
+        AND COALESCE(company_deadline(person) > statement_timestamp(), TRUE);
 $$;
 
 -- OAuth registration foundation.
@@ -1115,6 +1286,18 @@ CREATE TABLE IF NOT EXISTS user_sessions (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- A session of somebody from a company ends when the company has to confirm them again, whoever
+-- issues it. One that would have ended already is refused.
+CREATE OR REPLACE FUNCTION limit_company_session() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+    NEW.expires_at := LEAST(NEW.expires_at, company_deadline(NEW.user_id));
+    RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS limit_company_session ON user_sessions;
+CREATE TRIGGER limit_company_session BEFORE INSERT OR UPDATE OF expires_at ON user_sessions
+    FOR EACH ROW EXECUTE FUNCTION limit_company_session();
+
 -- 0.7.0 had an index on user_id alone, which this one contains.
 DROP INDEX IF EXISTS user_sessions_user_id_idx;
 CREATE INDEX IF NOT EXISTS user_sessions_user_created_idx
@@ -1138,7 +1321,7 @@ CREATE TABLE IF NOT EXISTS platform_operator_elevations (
 -- WebAuthn protocol state is transient, sealed, and consumed before proof checking.
 CREATE TABLE IF NOT EXISTS webauthn_exchanges (
     id_hash BYTEA PRIMARY KEY CHECK (octet_length(id_hash)=32),
-    purpose TEXT NOT NULL CHECK (purpose IN ('passkey_registration','passkey_login','passkey_operator','security_key_registration','security_key_authentication')),
+    purpose TEXT NOT NULL CHECK (purpose IN ('passkey_registration','passkey_login','passkey_operator','passkey_reauth','security_key_registration','security_key_authentication')),
     origin TEXT NOT NULL CHECK (length(origin) BETWEEN 1 AND 2048),
     rp_id TEXT NOT NULL CHECK (length(rp_id) BETWEEN 1 AND 253),
     user_id UUID REFERENCES users(id) ON DELETE CASCADE,
@@ -1150,6 +1333,9 @@ CREATE TABLE IF NOT EXISTS webauthn_exchanges (
     CHECK ((purpose='passkey_login' AND user_id IS NULL AND session_hash IS NULL)
         OR (purpose<>'passkey_login' AND user_id IS NOT NULL AND session_hash IS NOT NULL))
 );
+ALTER TABLE webauthn_exchanges DROP CONSTRAINT IF EXISTS webauthn_exchanges_purpose_check;
+ALTER TABLE webauthn_exchanges ADD CONSTRAINT webauthn_exchanges_purpose_check
+    CHECK (purpose IN ('passkey_registration','passkey_login','passkey_operator','passkey_reauth','security_key_registration','security_key_authentication'));
 CREATE INDEX IF NOT EXISTS webauthn_exchanges_expiry_idx ON webauthn_exchanges (expires_at);
 CREATE INDEX IF NOT EXISTS webauthn_exchanges_user_idx ON webauthn_exchanges (user_id);
 -- 0.7.0 had an index on purpose alone, which webauthn_exchanges_subject_idx contains.
@@ -1539,6 +1725,7 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE abandoned UUID;
 BEGIN
+    PERFORM end_lost_entry();
     -- Sessions first: ending one also deletes its exchanges, and whoever ends one goes in that order.
     DELETE FROM user_sessions WHERE expires_at < NOW() - INTERVAL '7 days';
     DELETE FROM webauthn_exchanges WHERE expires_at <= NOW();
@@ -1600,6 +1787,7 @@ BEGIN
         AND NOT EXISTS (SELECT FROM users WHERE id=h.target_id);
     DELETE FROM application_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
     DELETE FROM identity_provider_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
+    DELETE FROM entry_rule_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
     -- Anyone can start a signup for any address, so accounts nobody confirmed must not stay
     -- for ever. They never had a session; the address can sign up again afterwards.
     FOR abandoned IN
@@ -1803,19 +1991,6 @@ CREATE INDEX IF NOT EXISTS idx_passkey_audit_credential ON passkey_audit_log (cr
 
 -- Operators enter the registration that the provider gave them. The secret is encrypted with a
 -- key that stays in OpenBao. Every change makes a new revision, which ends pending round trips.
-CREATE TABLE IF NOT EXISTS identity_providers (
-    -- Which ones exist is the server's business: adding one changes no table.
-    provider TEXT PRIMARY KEY CONSTRAINT identity_providers_provider_check
-        CHECK (provider ~ '^[a-z][a-z0-9_]{1,31}$'),
-    client_id TEXT NOT NULL CHECK (length(client_id) BETWEEN 1 AND 255),
-    client_secret TEXT NOT NULL CHECK (client_secret LIKE 'vault:v%' AND length(client_secret) <= 2048),
-    enabled BOOLEAN NOT NULL,
-    revision UUID NOT NULL DEFAULT uuidv4(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
-    -- The provider's own server, when operators have to say which one it is.
-    address TEXT CHECK (length(address) BETWEEN 1 AND 255)
-);
-
 CREATE TABLE IF NOT EXISTS identity_provider_audit_log (
     id UUID PRIMARY KEY DEFAULT uuidv4(),
     provider TEXT NOT NULL,
@@ -1827,7 +2002,9 @@ CREATE TABLE IF NOT EXISTS identity_provider_audit_log (
     address TEXT
 );
 -- 0.7.0 had a reference here, which emptied the ID when the operator deleted their account.
-ALTER TABLE identity_provider_audit_log DROP CONSTRAINT IF EXISTS identity_provider_audit_log_actor_id_fkey;
+ALTER TABLE identity_provider_audit_log DROP CONSTRAINT IF EXISTS identity_provider_audit_log_actor_id_fkey,
+    ADD COLUMN IF NOT EXISTS new_people TEXT,
+    ADD COLUMN IF NOT EXISTS company_hours INTEGER;
 
 -- The account of a person at a provider. Only the provider's permanent identifier counts, never
 -- an email address: an address can belong to somebody else later.
@@ -2314,6 +2491,9 @@ CREATE TABLE IF NOT EXISTS sign_out_events (
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 
+-- Set when an operator signed out one person instead of everybody.
+ALTER TABLE sign_out_events ADD COLUMN IF NOT EXISTS target_id UUID;
+
 -- For an emergency: ends every session, every sign-in that has begun and everything applications
 -- may do for anybody. Accounts, passwords, factors and connected applications stay.
 -- A new authorization revision ends the tokens of an account, moves the time before which a
@@ -2348,6 +2528,59 @@ BEGIN
 
     INSERT INTO sign_out_events (actor_id, accounts, sessions)
     VALUES (actor, sign_everybody_out.accounts, sign_everybody_out.sessions);
+END;
+$$;
+
+-- Ends what people still hold whom nothing lets in any more, and shortens the sessions of company
+-- accounts to the current limit. It runs after every change of the rules and with each cleanup.
+-- Nothing depends on it for safety: every sign-in and every application asks the rules again.
+CREATE OR REPLACE FUNCTION end_lost_entry(OUT people BIGINT)
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    candidates UUID[];
+    lost UUID[];
+BEGIN
+    SELECT array_agg(id) INTO candidates FROM (
+        SELECT u.id FROM users u WHERE u.id IN (
+            SELECT o.user_id FROM user_origins o
+            WHERE EXISTS (SELECT 1 FROM user_sessions s WHERE s.user_id = o.user_id
+                    AND s.expires_at > company_deadline(o.user_id))
+                OR ((EXISTS (SELECT 1 FROM user_sessions s WHERE s.user_id = o.user_id)
+                    OR EXISTS (SELECT 1 FROM user_mfa_bootstrap_sessions s WHERE s.user_id = o.user_id)
+                    OR EXISTS (SELECT 1 FROM user_mfa_challenge_sessions s WHERE s.user_id = o.user_id))
+                    AND NOT entry_allowed(o.user_id)))
+        ORDER BY u.id FOR NO KEY UPDATE) held;
+    -- What applications may still do for people who lost only that application.
+    UPDATE oauth_refresh_families SET revoked_at = clock_timestamp(), revocation_reason = 'authority'
+    WHERE id IN (SELECT f.id FROM oauth_refresh_families f JOIN user_origins o USING (user_id)
+        WHERE f.revoked_at IS NULL AND NOT application_permits(f.application_id, f.user_id)
+        ORDER BY f.id FOR UPDATE OF f);
+    UPDATE oauth_grants SET revoked_at = clock_timestamp()
+    WHERE id IN (SELECT g.id FROM oauth_grants g JOIN user_origins o USING (user_id)
+        WHERE g.revoked_at IS NULL AND NOT application_permits(g.application_id, g.user_id)
+        ORDER BY g.id FOR UPDATE OF g);
+    IF candidates IS NULL THEN
+        people := 0;
+        RETURN;
+    END IF;
+    -- Somebody may have been let in again while the rows were being locked.
+    SELECT COALESCE(array_agg(id), '{}') INTO lost FROM unnest(candidates) AS id WHERE NOT entry_allowed(id);
+    UPDATE users SET authorization_revision = uuidv4() WHERE id = ANY (lost);
+    GET DIAGNOSTICS people = ROW_COUNT;
+    WITH ended AS (
+        DELETE FROM user_sessions s WHERE user_id = ANY (lost)
+            OR (user_id = ANY (candidates) AND company_deadline(user_id) <= clock_timestamp())
+        RETURNING user_id, expires_at > clock_timestamp() AS live
+    )
+    INSERT INTO sign_in_activity (kind, outcome, method, user_id)
+    SELECT DISTINCT 'session_ended', 'success', 'operator', user_id FROM ended WHERE live;
+    -- The trigger limit_company_session does it.
+    UPDATE user_sessions SET expires_at = expires_at
+    WHERE user_id = ANY (candidates) AND expires_at > company_deadline(user_id);
+    DELETE FROM user_mfa_bootstrap_sessions WHERE user_id = ANY (lost);
+    DELETE FROM user_mfa_challenge_sessions WHERE user_id = ANY (lost);
 END;
 $$;
 
@@ -2401,16 +2634,19 @@ BEGIN
             avatar_moderation_events,username_withdrawal_events,sign_in_activity,
             network_blocks,network_limit_requests,network_limits,network_bans,network_limit_events,
             user_public_keys,public_key_audit_log,
-            identity_providers,identity_provider_audit_log,user_identities,provider_exchanges TO permesi_runtime;
+            identity_providers,identity_provider_audit_log,user_identities,provider_exchanges,
+            user_origins,entry_rules,entry_rule_audit_log TO permesi_runtime;
         GRANT DELETE ON TABLE users,user_sessions,platform_operator_enable_requests,
             oauth_client_redirect_uris,oauth_client_scopes,
             oauth_scopes,auth_rate_limits,opaque_exchanges,webauthn_exchanges,
             user_mfa_bootstrap_sessions,user_mfa_challenge_sessions,totp_credentials,security_keys,passkeys,
             username_reservations,user_avatars,avatar_storage_deletions,network_limits,network_bans,
-            user_public_keys,application_users,user_identities,provider_exchanges TO permesi_runtime;
-        GRANT UPDATE (client_id,client_secret,enabled,revision,updated_at,address) ON TABLE identity_providers TO permesi_runtime;
+            user_public_keys,application_users,user_identities,provider_exchanges,entry_rules TO permesi_runtime;
+        GRANT UPDATE (client_id,client_secret,enabled,revision,updated_at,address,new_people,company_hours) ON TABLE identity_providers TO permesi_runtime;
         -- Whose account it is at the provider never changes; somebody connects it again instead.
         GRANT UPDATE (last_used_at) ON TABLE user_identities TO permesi_runtime;
+        GRANT UPDATE (address,organization,confirmed_at) ON TABLE user_origins TO permesi_runtime;
+        GRANT UPDATE (subject) ON TABLE entry_rules TO permesi_runtime;
         -- Identifiers, issuer, audience and type of a registration never change.
         GRANT UPDATE (name,access,disabled_at,deleted_at) ON TABLE applications TO permesi_runtime;
         GRANT UPDATE (status,assigned_by) ON TABLE application_users TO permesi_runtime;
@@ -2450,8 +2686,12 @@ BEGIN
         GRANT EXECUTE ON FUNCTION sign_everybody_out(UUID) TO permesi_runtime;
         REVOKE ALL ON FUNCTION cleanup_expired_tokens() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION cleanup_expired_tokens() TO permesi_runtime;
-        REVOKE ALL ON FUNCTION application_access_allowed(UUID,UUID) FROM PUBLIC;
-        GRANT EXECUTE ON FUNCTION application_access_allowed(UUID,UUID) TO permesi_runtime;
+        REVOKE ALL ON FUNCTION application_access_allowed(UUID,UUID),application_permits(UUID,UUID),
+            entry_rule_matches(UUID,UUID),instance_admits(UUID),entry_allowed(UUID),own_sign_in_allowed(UUID),
+            company_deadline(UUID),end_lost_entry() FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION application_access_allowed(UUID,UUID),application_permits(UUID,UUID),
+            entry_rule_matches(UUID,UUID),instance_admits(UUID),entry_allowed(UUID),own_sign_in_allowed(UUID),
+            company_deadline(UUID),end_lost_entry() TO permesi_runtime;
         REVOKE ALL ON FUNCTION oauth_access_token_live(UUID) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION oauth_access_token_live(UUID) TO permesi_runtime;
         GRANT EXECUTE ON FUNCTION oauth_scope_ids_valid(UUID[]),oauth_scope_names_valid(TEXT[]) TO permesi_runtime;

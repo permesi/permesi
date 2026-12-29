@@ -55,12 +55,16 @@ pub async fn session(headers: HeaderMap, pool: State<PgPool>) -> impl IntoRespon
             kind,
             ..
         })) => {
-            let (is_operator, factors) = match (
-                operator_enabled(&pool, user_id).await,
-                super::mfa::storage::load_second_factors(&pool, user_id).await,
-            ) {
-                (Ok(is_operator), Ok(factors)) => (is_operator, factors),
-                (Err(err), _) | (_, Err(err)) => {
+            let described = async {
+                Ok::<_, anyhow::Error>((
+                    operator_enabled(&pool, user_id).await?,
+                    super::mfa::storage::load_second_factors(&pool, user_id).await?,
+                    super::providers::entry::account_kind(&*pool, user_id).await?,
+                ))
+            };
+            let (is_operator, factors, account) = match described.await {
+                Ok(described) => described,
+                Err(err) => {
                     error!("Failed to describe session: {err}");
                     return StatusCode::SERVICE_UNAVAILABLE.into_response();
                 }
@@ -73,6 +77,7 @@ pub async fn session(headers: HeaderMap, pool: State<PgPool>) -> impl IntoRespon
                 session_kind: kind,
                 totp_enabled: factors.totp,
                 webauthn_enabled: factors.security_key,
+                account,
             };
             (StatusCode::OK, Json(response)).into_response()
         }

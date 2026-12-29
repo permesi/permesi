@@ -153,6 +153,8 @@ pub(super) struct Registration<'a> {
     /// The server, for a provider whose address operators enter.
     pub(super) address: Option<&'a str>,
     pub(super) revision: Uuid,
+    /// Whether the provider is asked for the address of the person too.
+    pub(super) with_email: bool,
 }
 
 /// Why a round trip could not start.

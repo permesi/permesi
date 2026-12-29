@@ -1,4 +1,4 @@
-use super::{Description, IdForm, Identity, Issuer, Server};
+use super::{AnswersFor, Description, IdForm, Identity, Issuer, Server};
 
 /// <https://docs.github.com/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps>
 pub(super) const PROVIDER: Description = Description {
@@ -26,4 +26,5 @@ pub(super) const PROVIDER: Description = Description {
     // GitHub announces `iss`, but its guide for OAuth apps doesn't mention it. A wrong one is refused.
     names_issuer: false,
     choose_account: true,
+    answers_for: AnswersFor::Nobody,
 };

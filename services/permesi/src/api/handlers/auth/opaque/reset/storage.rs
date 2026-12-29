@@ -35,7 +35,7 @@ pub(super) async fn request(
         let lookup = config.registration().delivery_domain(email).map(|_| email);
         let account: Option<(Uuid, String, Uuid)> = sqlx::query_as(
             "SELECT id,email::text,authorization_revision FROM users WHERE email=$1 AND status='active'
-             AND email_verified_at IS NOT NULL FOR NO KEY UPDATE")
+             AND email_verified_at IS NOT NULL AND own_sign_in_allowed(id) FOR NO KEY UPDATE")
             .bind(lookup).fetch_optional(&mut *tx).await?;
         let mut enqueued = None;
         if let Some((user, recipient, revision)) = account
@@ -79,6 +79,7 @@ pub(super) async fn identifier(pool: &PgPool, hash: &[u8]) -> Result<Option<Stri
         "SELECT u.email::text FROM password_reset_tokens t JOIN users u
         ON u.id=t.user_id AND u.authorization_revision=t.user_revision
         WHERE t.token_hash=$1 AND u.status='active' AND u.email_verified_at IS NOT NULL
+        AND own_sign_in_allowed(u.id)
         AND t.consumed_at IS NULL AND t.expires_at>clock_timestamp()",
     )
     .bind(hash)
@@ -101,7 +102,8 @@ pub(super) async fn finish(
         let account: Option<(Uuid, Uuid)> = sqlx::query_as(
             "SELECT u.id,u.authorization_revision FROM users u
             WHERE u.id=(SELECT user_id FROM password_reset_tokens WHERE token_hash=$1)
-            AND u.status='active' AND u.email_verified_at IS NOT NULL FOR NO KEY UPDATE",
+            AND u.status='active' AND u.email_verified_at IS NOT NULL
+            AND own_sign_in_allowed(u.id) FOR NO KEY UPDATE",
         )
         .bind(hash)
         .fetch_optional(&mut *tx)

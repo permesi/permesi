@@ -2220,6 +2220,7 @@ async fn sign_out_everywhere_stops_a_sign_in_that_already_proved_itself() -> Res
     super::super::storage::sign_out_everywhere(
         &mut tx,
         f.user,
+        crate::api::handlers::auth::activity::Cause::User,
         &crate::api::handlers::auth::Client::default(),
     )
     .await?;
