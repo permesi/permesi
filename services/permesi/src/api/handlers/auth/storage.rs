@@ -501,6 +501,7 @@ pub(super) async fn lookup_full_session(
         WHERE user_sessions.session_hash = $1
           AND user_sessions.expires_at > NOW()
           AND users.status = 'active'
+          AND session_allowed(users.id)
         LIMIT 1
     ";
     let span = tracing::info_span!(
@@ -696,6 +697,7 @@ pub(super) async fn lookup_mfa_bootstrap_session(
         WHERE user_mfa_bootstrap_sessions.session_hash = $1
           AND user_mfa_bootstrap_sessions.expires_at > NOW()
           AND users.status = 'active'
+          AND session_allowed(users.id)
         LIMIT 1
     ";
     let span = tracing::info_span!(
@@ -734,6 +736,7 @@ pub(super) async fn lookup_mfa_challenge_session(
           AND user_mfa_challenge_sessions.expires_at > NOW()
           AND user_mfa_challenge_sessions.failed_attempts < user_mfa_challenge_sessions.max_attempts
           AND users.status = 'active'
+          AND session_allowed(users.id)
         LIMIT 1
     ";
     let span = tracing::info_span!(

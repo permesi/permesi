@@ -231,11 +231,11 @@ pub(crate) async fn put_provider_settings(
             Ok(guard) => guard,
             Err(status) => return status.into_response(),
         };
-    match write(&mut guard, provider, user, (&change, accepted), sealed).await {
-        Ok(Ok(())) => {}
+    let entry_changed = match write(&mut guard, provider, user, (&change, accepted), sealed).await {
+        Ok(Ok(entry_changed)) => entry_changed,
         Ok(Err(response)) => return response,
         Err(error) => return storage("store", &error),
-    }
+    };
     let stored = match Stored::read(guard.connection(), provider).await {
         Ok(stored) => stored,
         Err(error) => return storage("read", &error),
@@ -243,7 +243,9 @@ pub(crate) async fn put_provider_settings(
     if let Err(error) = guard.commit().await {
         return storage("commit", &error);
     }
-    rules::end_lost_entry(&pool, timeout).await;
+    if entry_changed {
+        rules::end_lost_entry(&pool).await;
+    }
     (
         [(CACHE_CONTROL, "no-store")],
         Json(answer(providers, provider, stored)),
@@ -341,14 +343,15 @@ async fn keep_connected_server(
     }))
 }
 
-/// Rechecks the operator and the session under their locks, then writes settings and history.
+/// Rechecks the operator and the session under their locks, then writes settings and history. Returns
+/// whether who may come in, or for how long, changed.
 async fn write(
     guard: &mut AuthorityGuard,
     provider: Provider,
     actor: Uuid,
     (change, accepted): (&ProviderChange, bool),
     sealed: Option<String>,
-) -> Result<Result<(), Response>, sqlx::Error> {
+) -> Result<Result<bool, Response>, sqlx::Error> {
     if !lock_operator(guard, actor).await? {
         return Ok(Err(StatusCode::FORBIDDEN.into_response()));
     }
@@ -395,15 +398,17 @@ async fn write(
         )
         .into_response()));
     }
-    sqlx::query(
-        "UPDATE identity_providers SET new_people=COALESCE($2,new_people),
-             company_hours=COALESCE($3,company_hours) WHERE provider=$1",
+    let entry_changed = sqlx::query(
+        "UPDATE identity_providers SET new_people=$2,company_hours=$3
+         WHERE provider=$1 AND (new_people,company_hours) IS DISTINCT FROM ($2,$3) AND $2 IS NOT NULL",
     )
     .bind(provider.id())
     .bind(change.entry.map(|entry| entry.new_people.as_str()))
     .bind(change.entry.map(|entry| entry.company_hours))
     .execute(guard.connection())
-    .await?;
+    .await?
+    .rows_affected()
+        == 1;
     // After the last lock wait: the session can have ended or grown too old meanwhile.
     if let Err(status) = guard.require_recent_auth(FACTOR_RECENT_AUTH_SECONDS).await {
         return Ok(Err(if status == StatusCode::UNAUTHORIZED {
@@ -424,5 +429,5 @@ async fn write(
     .bind(&change.address)
     .execute(guard.connection())
     .await?;
-    Ok(Ok(()))
+    Ok(Ok(entry_changed))
 }

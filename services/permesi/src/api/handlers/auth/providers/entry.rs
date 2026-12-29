@@ -238,14 +238,16 @@ pub(super) async fn has_no_credential(
     .await
 }
 
-/// Whether nothing is left that signs this account in: no password, passkey or connection.
+/// Whether nothing is left that signs this account in: no password, passkey or connection to a
+/// provider that is on.
 pub(super) async fn nothing_signs_in(
     connection: &mut PgConnection,
     user: Uuid,
 ) -> Result<bool, sqlx::Error> {
     Ok(has_no_credential(&mut *connection, user).await?
         && !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM user_identities WHERE user_id=$1)",
+            "SELECT EXISTS(SELECT FROM user_identities i JOIN identity_providers p USING (provider)
+                 WHERE i.user_id=$1 AND p.enabled)",
         )
         .bind(user)
         .fetch_one(connection)

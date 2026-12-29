@@ -416,6 +416,7 @@ BEGIN
             OR has_any_column_privilege(pg_temp.runtime_role(),'entry_rule_audit_log','UPDATE')
             OR has_table_privilege(pg_temp.runtime_role(),'entry_rule_audit_log','DELETE')
             OR NOT has_function_privilege(pg_temp.runtime_role(),'end_lost_entry()','EXECUTE')
+            OR NOT has_function_privilege(pg_temp.runtime_role(),'session_allowed(uuid)','EXECUTE')
             OR NOT has_function_privilege(pg_temp.runtime_role(),'own_sign_in_allowed(uuid)','EXECUTE') THEN
             RAISE EXCEPTION 'invalid runtime sign-in provider privileges';
         END IF;

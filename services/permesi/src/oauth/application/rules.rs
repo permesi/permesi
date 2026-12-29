@@ -53,5 +53,5 @@ pub(crate) async fn remove(
     }
     transition(&mut tx, context, "entry_rule_remove", rule).await?;
     end_lost_access(&mut tx, context.application_id, None).await?;
-    finish_and_sign_out(pool, policy, tx, context).await
+    finish_and_sign_out(pool, tx, context).await
 }

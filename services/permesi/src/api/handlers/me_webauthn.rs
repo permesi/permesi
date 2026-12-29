@@ -591,7 +591,8 @@ async fn may_add_passkey(
     }
 }
 
-/// Whether the account would be left without any way to sign in. The caller holds its lock.
+/// Whether the account would be left without any way to sign in now. A provider that operators turned
+/// off is none. The caller holds its lock.
 async fn is_only_way_in(
     connection: &mut PgConnection,
     user: Uuid,
@@ -599,7 +600,8 @@ async fn is_only_way_in(
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM users WHERE id=$1 AND opaque_registration_record IS NULL)
-            AND NOT EXISTS (SELECT FROM user_identities WHERE user_id=$1)
+            AND NOT EXISTS (SELECT FROM user_identities i JOIN identity_providers p USING (provider)
+                WHERE i.user_id=$1 AND p.enabled)
             AND NOT EXISTS (SELECT FROM passkeys WHERE user_id=$1 AND credential_id<>$2)",
     )
     .bind(user)

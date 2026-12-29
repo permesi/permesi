@@ -263,12 +263,11 @@ async fn finish(
 /// As [`finish`], and then signs out people who came in only for this application and lost it.
 async fn finish_and_sign_out(
     pool: &PgPool,
-    policy: MutationPolicy,
     tx: Transaction<'_, Postgres>,
     context: &ApplicationContext,
 ) -> Result<(), Error> {
     finish(tx, context).await?;
-    end_lost_entry(pool, policy.follow_up_ms()).await;
+    end_lost_entry(pool).await;
     Ok(())
 }
 
@@ -378,7 +377,7 @@ pub(crate) async fn update(
         transition(&mut tx, context, action, before.id).await?;
     }
     end_lost_access(&mut tx, context.application_id, None).await?;
-    finish_and_sign_out(pool, policy, tx, context).await?;
+    finish_and_sign_out(pool, tx, context).await?;
     Ok(after)
 }
 
@@ -416,7 +415,7 @@ pub(crate) async fn delete(
     )
     .await?;
     end_lost_access(&mut tx, context.application_id, None).await?;
-    finish_and_sign_out(pool, policy, tx, context).await
+    finish_and_sign_out(pool, tx, context).await
 }
 
 /// Lists the exceptions to the access rule, newest first.
@@ -509,7 +508,7 @@ pub(crate) async fn put_person(
     .bind(person)
     .fetch_one(&mut *tx)
     .await?;
-    finish_and_sign_out(pool, policy, tx, context).await?;
+    finish_and_sign_out(pool, tx, context).await?;
     Ok(row)
 }
 
@@ -535,7 +534,7 @@ pub(crate) async fn remove_person(
     }
     transition(&mut tx, context, "user_reset", person).await?;
     end_lost_access(&mut tx, context.application_id, Some(person)).await?;
-    finish_and_sign_out(pool, policy, tx, context).await
+    finish_and_sign_out(pool, tx, context).await
 }
 
 /// As [`hold`], with the operator and the person locked in ID order in between.

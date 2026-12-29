@@ -524,7 +524,13 @@ async fn only_way_in_cannot_be_disconnected() -> Result<()> {
         )
     };
     assert_eq!(disconnect().await?.0, StatusCode::CONFLICT);
-    let connected = "SELECT count(*) FROM user_identities";
+    // Another connection helps only while operators leave its provider on.
+    lab.run("INSERT INTO identity_providers (provider,client_id,client_secret,enabled) VALUES ('github','x','vault:v1:y',FALSE)")
+        .await?;
+    lab.run("INSERT INTO user_identities (user_id,provider,subject) SELECT user_id,'github','1' FROM user_origins")
+        .await?;
+    assert_eq!(disconnect().await?.0, StatusCode::CONFLICT);
+    let connected = "SELECT count(*) FROM user_identities WHERE provider='google'";
     assert_eq!(lab.count(connected).await?, 1);
     sqlx::query("UPDATE users SET opaque_registration_record='\\x01' WHERE id=$1")
         .bind(alice)
@@ -535,8 +541,36 @@ async fn only_way_in_cannot_be_disconnected() -> Result<()> {
     Ok(())
 }
 
-/// A sign-in locks the account and then the settings. Removing the rule at that moment neither
-/// blocks it for ever nor misses the session it is about to store.
+/// A session counts only while the rules allow it, also before anything deleted it.
+#[tokio::test]
+async fn session_ends_with_the_rule_and_the_time_of_the_company() -> Result<()> {
+    let lab = Lab::new().await?;
+    lab.run("UPDATE identity_providers SET new_people='listed',company_hours=2")
+        .await?;
+    let rule = lab.rule(None, "domain", "company.example").await?;
+    let (_, session) = lab.enters(ALICE, &company("alice@company.example")).await?;
+    let f = &lab.f;
+    let ask = || call(&f.router, &session, &f.admission, "GET", "/v1/me", None);
+    assert_eq!(ask().await?.0, StatusCode::OK);
+    lab.run("UPDATE user_origins SET confirmed_at=NOW()-INTERVAL '61 minutes'")
+        .await?;
+    assert_eq!(ask().await?.0, StatusCode::OK);
+    lab.run("UPDATE identity_providers SET company_hours=1")
+        .await?;
+    assert_eq!(ask().await?.0, StatusCode::UNAUTHORIZED);
+    lab.run("UPDATE identity_providers SET company_hours=2")
+        .await?;
+    assert_eq!(ask().await?.0, StatusCode::OK);
+    sqlx::query("DELETE FROM entry_rules WHERE id=$1")
+        .bind(rule)
+        .execute(lab.pool())
+        .await?;
+    assert_eq!(ask().await?.0, StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+/// A sign-in locks the account and then the settings. Removing the rule at that moment does not
+/// block it, and the session it is about to store never counts.
 #[tokio::test]
 async fn removing_a_rule_waits_for_a_sign_in_that_is_under_way() -> Result<()> {
     let lab = Lab::new().await?;
@@ -545,8 +579,6 @@ async fn removing_a_rule_waits_for_a_sign_in_that_is_under_way() -> Result<()> {
     let body = json!({"value":"alice@gmail.com"});
     let (_, rule) = lab.send("POST", RULES, Some(body)).await?;
     let (alice, _) = lab.enters(ALICE, &gmail("alice@gmail.com")).await?;
-    lab.run("DELETE FROM user_sessions WHERE local_auth_at IS NULL")
-        .await?;
     let mut sign_in = lab.pool().begin().await?;
     sqlx::query("SELECT FROM users WHERE id=$1 FOR NO KEY UPDATE")
         .bind(alice)
@@ -578,7 +610,8 @@ async fn removing_a_rule_waits_for_a_sign_in_that_is_under_way() -> Result<()> {
     let (removed, finished) = tokio::join!(lab.send("DELETE", &path, None), finish);
     finished?;
     assert_eq!(removed?.0, StatusCode::NO_CONTENT);
-    let hers = "SELECT count(*) FROM user_sessions JOIN user_origins USING (user_id)";
+    let hers = "SELECT count(*) FROM user_sessions JOIN user_origins USING (user_id)
+                WHERE session_allowed(user_id)";
     assert_eq!(lab.count(hers).await?, 0);
     Ok(())
 }

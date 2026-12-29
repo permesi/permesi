@@ -412,6 +412,7 @@ CREATE TABLE IF NOT EXISTS entry_rules (
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     UNIQUE NULLS NOT DISTINCT (provider, application_id, kind, value)
 );
+CREATE INDEX IF NOT EXISTS entry_rules_value_idx ON entry_rules (value, provider);
 CREATE INDEX IF NOT EXISTS entry_rules_application_idx ON entry_rules (application_id, created_at DESC, id DESC);
 -- No foreign keys: the record outlives the application and the operator.
 CREATE TABLE IF NOT EXISTS entry_rule_audit_log (
@@ -480,8 +481,25 @@ RETURNS BOOLEAN
 LANGUAGE sql STABLE
 SET search_path = public, pg_temp
 AS $$
-    SELECT instance_admits(person)
-        OR EXISTS (SELECT 1 FROM applications a WHERE application_permits(a.id, person));
+    -- Starts from the person: the same as asking application_permits() for every application, which
+    -- would be too slow for every session. An application for everyone adds nothing here, because it
+    -- takes only people whom the instance admits.
+    SELECT instance_admits(person) OR EXISTS (
+        SELECT 1 FROM users u
+        JOIN application_users x ON x.user_id = u.id AND x.status = 'allowed'
+        JOIN applications a ON a.id = x.application_id
+        WHERE u.id = person AND u.status = 'active' AND a.disabled_at IS NULL AND a.deleted_at IS NULL
+    ) OR EXISTS (
+        SELECT 1 FROM users u
+        JOIN user_origins o ON o.user_id = u.id
+        JOIN entry_rules r ON r.provider = o.provider
+            AND ((r.kind = 'address' AND r.value = o.address AND r.subject = o.subject)
+                OR (r.kind = 'domain' AND r.value = o.organization AND o.company))
+        JOIN applications a ON a.id = r.application_id
+        WHERE u.id = person AND u.status = 'active' AND a.disabled_at IS NULL AND a.deleted_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM application_users x
+                WHERE x.application_id = a.id AND x.user_id = u.id AND x.status = 'blocked')
+    );
 $$;
 
 -- Whether this person may sign in without the provider their account came from: with a password, a
@@ -504,6 +522,17 @@ AS $$
     SELECT o.confirmed_at + p.company_hours * INTERVAL '1 hour'
     FROM user_origins o JOIN identity_providers p ON p.provider = o.provider
     WHERE o.user_id = person AND o.company;
+$$;
+
+-- Whether a session of this person counts now. Every request asks it, so what a changed rule or time
+-- took away is over at once, also while end_lost_entry() still has to delete the session.
+CREATE OR REPLACE FUNCTION session_allowed(person UUID)
+RETURNS BOOLEAN
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT entry_allowed(person)
+        AND COALESCE(company_deadline(person) > statement_timestamp(), TRUE);
 $$;
 
 -- Whether this person may sign in to this application now. It decides access and nothing else:
@@ -2546,7 +2575,7 @@ $$;
 
 -- Ends what people still hold whom nothing lets in any more, and shortens the sessions of company
 -- accounts to the current limit. It runs after every change of the rules and with each cleanup.
--- Nothing depends on it for safety: every sign-in and every application asks the rules again.
+-- Nothing depends on it for safety: every session, sign-in and application asks the rules again.
 CREATE OR REPLACE FUNCTION end_lost_entry(OUT people BIGINT)
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
@@ -2555,8 +2584,6 @@ DECLARE
     candidates UUID[];
     lost UUID[];
 BEGIN
-    -- Everybody who lost their way in, also without a session: the lock waits for a sign-in that is
-    -- under way and read the rules before they changed.
     SELECT array_agg(id) INTO candidates FROM (
         SELECT u.id FROM users u WHERE u.id IN (
             SELECT o.user_id FROM user_origins o
@@ -2566,7 +2593,10 @@ BEGIN
                     AND s.expires_at > company_deadline(o.user_id))
                 OR EXISTS (SELECT 1 FROM user_mfa_challenge_sessions s WHERE s.user_id = o.user_id
                     AND s.expires_at > company_deadline(o.user_id))
-                OR NOT entry_allowed(o.user_id))
+                OR ((EXISTS (SELECT 1 FROM user_sessions s WHERE s.user_id = o.user_id)
+                    OR EXISTS (SELECT 1 FROM user_mfa_bootstrap_sessions s WHERE s.user_id = o.user_id)
+                    OR EXISTS (SELECT 1 FROM user_mfa_challenge_sessions s WHERE s.user_id = o.user_id))
+                    AND NOT entry_allowed(o.user_id)))
         ORDER BY u.id FOR NO KEY UPDATE) held;
     -- What applications may still do for people who lost only that application.
     UPDATE oauth_refresh_families SET revoked_at = clock_timestamp(), revocation_reason = 'authority'
@@ -2583,10 +2613,7 @@ BEGIN
     END IF;
     -- Somebody may have been let in again while the rows were being locked.
     SELECT COALESCE(array_agg(person), '{}') INTO lost FROM unnest(candidates) AS held (person)
-    WHERE NOT entry_allowed(person)
-        AND (EXISTS (SELECT 1 FROM user_sessions s WHERE s.user_id = person)
-            OR EXISTS (SELECT 1 FROM user_mfa_bootstrap_sessions s WHERE s.user_id = person)
-            OR EXISTS (SELECT 1 FROM user_mfa_challenge_sessions s WHERE s.user_id = person));
+    WHERE NOT entry_allowed(person);
     UPDATE users SET authorization_revision = uuidv4() WHERE id = ANY (lost);
     GET DIAGNOSTICS people = ROW_COUNT;
     WITH ended AS (
@@ -2711,11 +2738,11 @@ BEGIN
         GRANT EXECUTE ON FUNCTION cleanup_expired_tokens() TO permesi_runtime;
         REVOKE ALL ON FUNCTION application_access_allowed(UUID,UUID),application_permits(UUID,UUID),
             entry_rule_matches(UUID,UUID),instance_admits(UUID),entry_allowed(UUID),own_sign_in_allowed(UUID),
-            company_deadline(UUID),end_lost_entry() FROM PUBLIC;
+            session_allowed(UUID),company_deadline(UUID),end_lost_entry() FROM PUBLIC;
         REVOKE ALL ON FUNCTION limit_company_session(),refuse_company_password(),refuse_company_with_password() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION application_access_allowed(UUID,UUID),application_permits(UUID,UUID),
             entry_rule_matches(UUID,UUID),instance_admits(UUID),entry_allowed(UUID),own_sign_in_allowed(UUID),
-            company_deadline(UUID),end_lost_entry() TO permesi_runtime;
+            session_allowed(UUID),company_deadline(UUID),end_lost_entry() TO permesi_runtime;
         REVOKE ALL ON FUNCTION oauth_access_token_live(UUID) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION oauth_access_token_live(UUID) TO permesi_runtime;
         GRANT EXECUTE ON FUNCTION oauth_scope_ids_valid(UUID[]),oauth_scope_names_valid(TEXT[]) TO permesi_runtime;

@@ -317,21 +317,24 @@ pub(crate) async fn remove(
     .map(|removed| removed.rows_affected() == 1)
 }
 
+/// Tens of thousands of people can lose their access with one change.
+const CLEANUP_DEADLINE_MS: i64 = 10_000;
+
 /// Ends the sessions and the application access of everybody whom nothing lets in any more. See the
 /// function in the schema.
 ///
 /// Call it after committing the change that took it away, holding no lock. It locks accounts, and
 /// every sign-in locks its account first and the settings or application after it, so doing both in
-/// one transaction could make the two wait for each other. A sign-in that read the old settings held
-/// them until it committed, so this finds its session.
+/// one transaction could make the two wait for each other.
 ///
-/// It goes on when the caller's request is dropped. The change stays if this fails three times;
-/// then the cleanup of the database, which calls the same function, ends the sessions.
-pub(crate) async fn end_lost_entry(pool: &PgPool, timeout_ms: i64) {
+/// Access is over before this runs: every session and every application asks the rules again. This
+/// removes what is left, tells applications, and records it. It goes on when the caller's request
+/// is dropped. If it fails three times, the nightly cleanup of the database does the same.
+pub(crate) async fn end_lost_entry(pool: &PgPool) {
     let pool = pool.clone();
     let ended = tokio::spawn(async move {
         for _ in 0..3 {
-            match sign_out_lost(&pool, timeout_ms).await {
+            match sign_out_lost(&pool).await {
                 Ok(0) => return,
                 Ok(people) => {
                     tracing::info!(people, "Signed out people whom no rule lets in any more");
@@ -340,15 +343,19 @@ pub(crate) async fn end_lost_entry(pool: &PgPool, timeout_ms: i64) {
                 Err(error) => tracing::warn!("Could not end what people lost: {error}"),
             }
         }
-        tracing::error!("What people lost ends only with the next cleanup of the database");
+        tracing::error!(
+            "Sessions that no rule allows any more stay stored until the nightly cleanup"
+        );
     });
     if ended.await.is_err() {
-        tracing::error!("What people lost ends only with the next cleanup of the database");
+        tracing::error!(
+            "Sessions that no rule allows any more stay stored until the nightly cleanup"
+        );
     }
 }
 
-async fn sign_out_lost(pool: &PgPool, timeout_ms: i64) -> anyhow::Result<i64> {
-    let mut tx = operations::begin(pool, timeout_ms).await?;
+async fn sign_out_lost(pool: &PgPool) -> anyhow::Result<i64> {
+    let mut tx = operations::begin(pool, CLEANUP_DEADLINE_MS).await?;
     let people = sqlx::query_scalar("SELECT end_lost_entry()")
         .fetch_one(&mut *tx)
         .await?;
@@ -472,7 +479,7 @@ pub(crate) async fn delete_provider_rule(
     }
     match finish(guard).await {
         Ok(()) => {
-            end_lost_entry(&pool, auth.config().opaque_exchange_timeout_ms()).await;
+            end_lost_entry(&pool).await;
             StatusCode::NO_CONTENT.into_response()
         }
         Err(response) => response,
