@@ -106,15 +106,18 @@ const steps = {
     await until(signedIn, "password sign-in failed");
   },
   async "add-passkey"() {
+    // The cookie comes first. Without its own note the next page takes the person for signed out.
+    await until(() => evaluate(`localStorage.getItem("permesi_logged_in") === "true"`), "the page did not note the sign-in");
     await open("/account/security");
-    // Clicked too early, the page asks for another click. The page is read once for each
-    // decision: with two reads the passkey can be stored in between, and one more click would
-    // replace the message that says so.
+    // Clicked too early, the page asks for another click. Only the server's list says that the
+    // passkey is stored: the page hides its message while it loads that list again. The page is
+    // read before the server is asked, so a click never follows a passkey that was just stored.
     await until(async () => {
-      const text = await evaluate("document.body?.innerText") ?? "";
-      if (text.includes("Passkey created.")) return true;
-      if (!text.includes("Starting passkey registration...")) await press("Create passkey");
-      return false;
+      const starting = await says("Starting passkey registration...");
+      const stored = await evaluate(`fetch("${api}/v1/me/webauthn/credentials", { credentials: "include" })
+        .then(async reply => reply.status === 200 && (await reply.json()).credentials.length > 0)`);
+      if (!stored && !starting) await press("Create passkey");
+      return stored;
     }, "the server did not store the passkey");
     const { credentials } = await send("WebAuthn.getCredentials", { authenticatorId });
     if (!credentials[0]?.isResidentCredential) throw new Error("the passkey is not discoverable");
