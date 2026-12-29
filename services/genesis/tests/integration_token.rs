@@ -468,8 +468,11 @@ async fn revoked_db_lease_forces_health_shutdown() -> Result<()> {
         .await
         .context("Failed to revoke genesis DB lease prefix")?;
 
+    // The monitor looks every 5 seconds and gives each look up to 4. A busy machine can need all of
+    // that, and more.
     let mut observed_unhealthy = false;
-    for _ in 0..30 {
+    let revoked = std::time::Instant::now();
+    while revoked.elapsed() < Duration::from_secs(20) {
         match client.get(format!("{base}/health")).send().await {
             Ok(response) if response.status() == StatusCode::SERVICE_UNAVAILABLE => {
                 observed_unhealthy = true;
