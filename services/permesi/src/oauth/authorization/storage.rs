@@ -454,7 +454,7 @@ async fn lock_session(
     tx: &mut Transaction<'_, Postgres>,
     session: &SessionBinding,
 ) -> Result<(Timestamp, String), Error> {
-    sqlx::query_as("SELECT s.auth_time,u.email::text FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_hash=$1 AND s.user_id=$2 AND s.expires_at>clock_timestamp() AND u.status='active' FOR SHARE OF s,u")
+    sqlx::query_as("SELECT s.auth_time,u.email::text FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_hash=$1 AND s.user_id=$2 AND s.expires_at>clock_timestamp() AND u.status='active' AND session_allowed(u.id) FOR SHARE OF s,u")
         .bind(&session.hash).bind(session.user_id).fetch_optional(&mut **tx).await?.ok_or_else(|| Error::protocol(ProtocolError::AccessDenied))
 }
 

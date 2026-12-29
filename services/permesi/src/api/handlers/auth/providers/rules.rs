@@ -30,7 +30,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use service_utils::api_error::ApiError;
 use sqlx::{FromRow, PgConnection, PgExecutor, PgPool, Row as _, postgres::PgRow};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -319,6 +319,8 @@ pub(crate) async fn remove(
 
 /// Tens of thousands of people can lose their access with one change.
 const CLEANUP_DEADLINE_MS: i64 = 10_000;
+/// Shorter than the deadline of any request, so that its answer still says the change was stored.
+const CLEANUP_WAIT: Duration = Duration::from_secs(1);
 
 /// Ends the sessions and the application access of everybody whom nothing lets in any more. See the
 /// function in the schema.
@@ -328,11 +330,11 @@ const CLEANUP_DEADLINE_MS: i64 = 10_000;
 /// one transaction could make the two wait for each other.
 ///
 /// Access is over before this runs: every session and every application asks the rules again. This
-/// removes what is left, tells applications, and records it. It goes on when the caller's request
-/// is dropped. If it fails three times, the nightly cleanup of the database does the same.
+/// removes what is left, tells applications, and records it. The caller waits for it only briefly, and
+/// it goes on without them: a change that is stored must not look like a failure. If it fails three times, the nightly cleanup of the database does the same.
 pub(crate) async fn end_lost_entry(pool: &PgPool) {
     let pool = pool.clone();
-    let ended = tokio::spawn(async move {
+    let ending = tokio::spawn(async move {
         for _ in 0..3 {
             match sign_out_lost(&pool).await {
                 Ok(0) => return,
@@ -347,10 +349,8 @@ pub(crate) async fn end_lost_entry(pool: &PgPool) {
             "Sessions that no rule allows any more stay stored until the nightly cleanup"
         );
     });
-    if ended.await.is_err() {
-        tracing::error!(
-            "Sessions that no rule allows any more stay stored until the nightly cleanup"
-        );
+    if tokio::time::timeout(CLEANUP_WAIT, ending).await.is_err() {
+        tracing::info!("Signing out people whom no rule lets in any more goes on");
     }
 }
 

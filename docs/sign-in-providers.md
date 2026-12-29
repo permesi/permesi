@@ -152,7 +152,8 @@ allow that person on the page of the application instead.
 5. **An unfinished registration with the same address goes away.** Otherwise somebody could register the address
    in advance and share the account later.
 
-Everything is checked again whenever somebody signs in, in any way, and removing an entry ends at once what it gave.
+The rules are checked at every sign-in, in any way, and at every request of a session. So removing an entry ends at once
+what it gave. Signing the people out and telling the applications follows right after, and with many people takes a few seconds.
 Changes are recorded in `entry_rule_audit_log`, and those of an application in its history too.
 
 ### Personal and company accounts
@@ -176,10 +177,10 @@ A shorter time applies at once to everybody who is signed in; a longer one from 
 ### Accounts without a password
 
 - Sensitive changes need a passkey instead of a password. The first one can be created within ten minutes after signing in
-  with the provider, in that same session. The owner gets a mail about it.
+  with the provider the account came from, in that same session. Another provider that was connected later can't do it. The owner gets a mail about it.
 - **Forgot password** sets a first password for a personal account, if password reset is on.
 - Trying a password on such an account gets the same answer as an unknown address.
-- The last way to sign in can't be removed.
+- The last way to sign in can't be removed: the answer is `409`. A provider that operators turned off doesn't count as one.
 - The address follows the one at the provider, as long as there is no password.
 
 ## What a person can do

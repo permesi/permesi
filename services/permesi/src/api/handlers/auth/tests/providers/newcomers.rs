@@ -3,7 +3,11 @@
 
 use super::super::webauthn_exchange::Authenticator;
 use super::*;
-use crate::api::handlers::auth::{providers::entry, storage};
+use crate::api::handlers::auth::{
+    authority_guard::{AuthorityGuard, Policy},
+    providers::entry,
+    storage,
+};
 use crate::oauth::authorization::storage::access_allowed;
 
 const ALICE: &str = "200000000000000000001";
@@ -548,7 +552,7 @@ async fn session_ends_with_the_rule_and_the_time_of_the_company() -> Result<()> 
     lab.run("UPDATE identity_providers SET new_people='listed',company_hours=2")
         .await?;
     let rule = lab.rule(None, "domain", "company.example").await?;
-    let (_, session) = lab.enters(ALICE, &company("alice@company.example")).await?;
+    let (alice, session) = lab.enters(ALICE, &company("alice@company.example")).await?;
     let f = &lab.f;
     let ask = || call(&f.router, &session, &f.admission, "GET", "/v1/me", None);
     assert_eq!(ask().await?.0, StatusCode::OK);
@@ -566,6 +570,36 @@ async fn session_ends_with_the_rule_and_the_time_of_the_company() -> Result<()> 
         .execute(lab.pool())
         .await?;
     assert_eq!(ask().await?.0, StatusCode::UNAUTHORIZED);
+    // The same for a change that had passed that question before the rule went away.
+    let mut headers = HeaderMap::new();
+    headers.insert(COOKIE, format!("__Host-permesi_session={session}").parse()?);
+    let late = AuthorityGuard::acquire(lab.pool(), &headers, alice, Policy::Full, 1000).await;
+    assert_eq!(late.err(), Some(StatusCode::UNAUTHORIZED));
+    Ok(())
+}
+
+/// A passkey stays while the only provider that is connected is turned off.
+#[tokio::test]
+async fn only_passkey_stays_while_the_provider_is_off() -> Result<()> {
+    let lab = Lab::new().await?;
+    lab.run("UPDATE identity_providers SET new_people='anyone'")
+        .await?;
+    let (_, session) = lab.enters(ALICE, &gmail("alice@gmail.com")).await?;
+    lab.run("UPDATE user_sessions SET local_auth_at=NOW()")
+        .await?;
+    lab.run("INSERT INTO passkeys (credential_id,user_id,passkey_data) SELECT '\\x01',user_id,'{}' FROM user_origins")
+        .await?;
+    let f = &lab.f;
+    let path = "/v1/me/webauthn/credentials/AQ";
+    let router = service_utils::request_id::with_request_correlation(f.router.clone());
+    let remove = || call(&router, &session, &f.admission, "DELETE", path, None);
+    lab.run("UPDATE identity_providers SET enabled=FALSE")
+        .await?;
+    assert_eq!(remove().await?.0, StatusCode::CONFLICT);
+    assert_eq!(lab.count("SELECT count(*) FROM passkeys").await?, 1);
+    lab.run("UPDATE identity_providers SET enabled=TRUE")
+        .await?;
+    assert_eq!(remove().await?.0, StatusCode::NO_CONTENT);
     Ok(())
 }
 

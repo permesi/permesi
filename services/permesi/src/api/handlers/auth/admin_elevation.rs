@@ -177,7 +177,7 @@ async fn record(
             FROM clock
             JOIN user_sessions s
               ON s.user_id = $1 AND s.session_hash = $2 AND s.expires_at > clock.now
-            JOIN users u ON u.id = s.user_id AND u.status = 'active'
+            JOIN users u ON u.id = s.user_id AND u.status = 'active' AND session_allowed(u.id)
             JOIN platform_operators po ON po.user_id = s.user_id AND po.enabled
         ),
         granted AS (
@@ -240,6 +240,7 @@ pub(super) async fn authorize<'e>(db: impl PgExecutor<'e>, session_hash: &[u8]) 
         LEFT JOIN passkeys p ON p.credential_id = e.credential_id
         WHERE s.session_hash = $1
           AND s.expires_at > clock_timestamp()
+          AND session_allowed(u.id)
     ";
     let span = tracing::info_span!(
         "db.query",

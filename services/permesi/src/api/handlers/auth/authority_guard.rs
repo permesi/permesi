@@ -212,7 +212,7 @@ impl AuthorityGuard {
             return Err(StatusCode::UNAUTHORIZED);
         }
         let recent: Option<bool> = sqlx::query_scalar(
-            "SELECT expires_at>clock_timestamp()
+            "SELECT expires_at>clock_timestamp() AND session_allowed(user_id)
                  AND COALESCE(local_auth_at>=clock_timestamp()-$3::bigint*INTERVAL '1 second',false)
              FROM user_sessions WHERE user_id=$1 AND session_hash=$2",
         )
@@ -371,7 +371,8 @@ fn allowed_session(
     Ok((kind, hash_session_token(&token)))
 }
 
-/// Locks the exact session of `user` and refuses one that is missing, expired or used up. The
+/// Locks the exact session of `user` and refuses one that is missing, expired, used up or
+/// no longer covered by the rules that let the person in. The
 /// caller holds the lock of the account.
 async fn lock_session(
     connection: &mut PgConnection,
@@ -381,13 +382,13 @@ async fn lock_session(
 ) -> Result<(), StatusCode> {
     let query = match kind {
         SessionKind::Full => {
-            "SELECT expires_at>clock_timestamp() FROM user_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE"
+            "SELECT expires_at>clock_timestamp() AND session_allowed(user_id) FROM user_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE"
         }
         SessionKind::MfaBootstrap => {
-            "SELECT expires_at>clock_timestamp() FROM user_mfa_bootstrap_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE"
+            "SELECT expires_at>clock_timestamp() AND session_allowed(user_id) FROM user_mfa_bootstrap_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE"
         }
         SessionKind::MfaChallenge => {
-            "SELECT expires_at>clock_timestamp() AND failed_attempts<max_attempts FROM user_mfa_challenge_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE"
+            "SELECT expires_at>clock_timestamp() AND failed_attempts<max_attempts AND session_allowed(user_id) FROM user_mfa_challenge_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE"
         }
     };
     let valid: Option<bool> = sqlx::query_scalar(query)
