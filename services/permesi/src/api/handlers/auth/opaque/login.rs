@@ -149,17 +149,20 @@ async fn build_login_start_response(
         }
     };
 
-    // Only active users get a real password file; inactive users get a dummy flow.
-    let (password_file, identity) = match login_record {
-        Some(record) if record.status == "active" => {
-            let password_file = ServerRegistration::deserialize(&record.opaque_record)
+    // Only active users with a password get a real password file; everybody else gets a dummy flow.
+    let known = login_record
+        .filter(|record| record.status == "active")
+        .and_then(|record| Some((record.user_id, record.opaque_record?)));
+    let (password_file, identity) = match known {
+        Some((user_id, opaque_record)) => {
+            let password_file = ServerRegistration::deserialize(&opaque_record)
                 .map_err(|_| anyhow!("Invalid stored registration record"));
             match password_file {
                 Ok(file) => (
                     Some(file),
                     Some(ExchangeIdentity {
-                        user_id: record.user_id,
-                        credential_hash: Sha256::digest(&record.opaque_record).into(),
+                        user_id,
+                        credential_hash: Sha256::digest(&opaque_record).into(),
                     }),
                 ),
                 Err(err) => {
@@ -168,7 +171,7 @@ async fn build_login_start_response(
                 }
             }
         }
-        _ => (None, None),
+        None => (None, None),
     };
 
     let params = ServerLoginParameters {
@@ -440,7 +443,7 @@ pub async fn opaque_login_finish(
                     return (StatusCode::SERVICE_UNAVAILABLE, "Login failed".to_string())
                         .into_response();
                 };
-                Some(cookie)
+                cookie
             } else {
                 None
             };

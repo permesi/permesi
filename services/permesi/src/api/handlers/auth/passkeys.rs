@@ -578,7 +578,7 @@ pub(super) async fn issue_session_for_user(
 
     let known = if matches!(mfa_state, MfaState::Disabled) {
         match remember(&mut guard, auth_state, attempt.client(), user_id).await {
-            Ok(cookie) => Some(cookie),
+            Ok(cookie) => cookie,
             Err(_) => return login_storage_error(),
         }
     } else {

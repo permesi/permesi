@@ -64,7 +64,8 @@ pub(super) enum ResendOutcome {
 pub(super) struct LoginRecord {
     pub(super) user_id: Uuid,
     pub(super) status: String,
-    pub(super) opaque_record: Vec<u8>,
+    /// Missing for somebody who only ever signed in with a provider.
+    pub(super) opaque_record: Option<Vec<u8>>,
 }
 
 /// Who confirmed the first factor of a sign-in. Limited sessions carry it to the full one.
@@ -1001,7 +1002,10 @@ pub(super) async fn consume_verification_token(
     if live.is_none() {
         return Ok(VerificationOutcome::Invalid);
     }
-    let record: Vec<u8> = row.get("opaque_registration_record");
+    // Every signup leaves a record. Without one there is no browser to compare with.
+    let Some(record) = row.get::<Option<Vec<u8>>, _>("opaque_registration_record") else {
+        return Ok(VerificationOutcome::Invalid);
+    };
     let expected = opaque.signup_binding(user, &record)?;
     let bound = presented.is_some_and(|value| bool::from(value.ct_eq(&expected)));
     if !bound {
@@ -1175,10 +1179,10 @@ mod tests {
         let record = LoginRecord {
             user_id: Uuid::nil(),
             status: "active".to_string(),
-            opaque_record: vec![1, 2, 3],
+            opaque_record: Some(vec![1, 2, 3]),
         };
         assert_eq!(record.user_id, Uuid::nil());
         assert_eq!(record.status, "active");
-        assert_eq!(record.opaque_record, vec![1, 2, 3]);
+        assert_eq!(record.opaque_record, Some(vec![1, 2, 3]));
     }
 }

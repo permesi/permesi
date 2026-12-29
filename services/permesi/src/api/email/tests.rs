@@ -72,6 +72,10 @@ async fn schema_check_refuses_an_older_database() -> Result<()> {
             "ALTER TABLE old_name RENAME TO user_profile_audit_log",
         ),
         (
+            "ALTER TABLE users ALTER COLUMN opaque_registration_record SET NOT NULL",
+            "ALTER TABLE users ALTER COLUMN opaque_registration_record DROP NOT NULL",
+        ),
+        (
             "ALTER TABLE email_outbox DISABLE TRIGGER email_history",
             "ALTER TABLE email_outbox ENABLE TRIGGER email_history",
         ),

@@ -405,7 +405,9 @@ impl AuthorityGuard {
         let known = super::known_browser::remember(self.connection(), auth, attempt.client(), user)
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        cookies.append(axum::http::header::SET_COOKIE, known);
+        if let Some(known) = known {
+            cookies.append(axum::http::header::SET_COOKIE, known);
+        }
         self.commit()
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;

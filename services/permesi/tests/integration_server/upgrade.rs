@@ -14,7 +14,7 @@ use test_support::{
 };
 
 /// The release that this version upgrades. CI fetches the tags of both releases here.
-const PREVIOUS_RELEASE: &str = "0.7.0";
+const PREVIOUS_RELEASE: &str = "0.7.1";
 /// The last release with organizations, whose databases are refused.
 const REFUSED_RELEASE: &str = "0.6.13";
 /// What the same people leave behind in 0.6.

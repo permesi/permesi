@@ -122,14 +122,14 @@ pub(crate) async fn budgets(
     let Some(token) = genuine(auth, email, client) else {
         return vec![ordinary];
     };
-    let record: Option<Vec<u8>> =
+    let record: Option<Option<Vec<u8>>> =
         sqlx::query_scalar("SELECT opaque_registration_record FROM users WHERE email=$1")
             .bind(email)
             .fetch_optional(pool)
             .await
             .ok()
             .flatten();
-    let current = record.is_some_and(|record| {
+    let current = record.flatten().is_some_and(|record| {
         auth.opaque()
             .password_mark(&record)
             .is_ok_and(|mark| token.get(EXPIRY_END..SIGNED_BYTES) == Some(mark.as_slice()))
@@ -148,20 +148,22 @@ pub(crate) async fn budgets(
 
 /// Builds the cookie that remembers this browser for `user`. Call only where a full session is
 /// issued or its password is changed, on that transaction, so a half-finished sign-in is never
-/// remembered. Send it after
-/// the session cookie: simple clients read only the first one.
+/// remembered. Send it after the session cookie: simple clients read only the first one.
+/// An account without a password gets none, because there is nothing to guess.
 pub(super) async fn remember(
     connection: &mut PgConnection,
     auth: &AuthState,
     client: &Client,
     user: Uuid,
-) -> Result<HeaderValue> {
-    let (email, record): (String, Vec<u8>) =
+) -> Result<Option<HeaderValue>> {
+    let (email, record): (String, Option<Vec<u8>>) =
         sqlx::query_as("SELECT email::text,opaque_registration_record FROM users WHERE id=$1")
             .bind(user)
             .fetch_one(connection)
             .await?;
-    cookie(auth, client, &email, &record)
+    record
+        .map(|record| cookie(auth, client, &email, &record))
+        .transpose()
 }
 
 fn cookie(auth: &AuthState, client: &Client, email: &str, record: &[u8]) -> Result<HeaderValue> {

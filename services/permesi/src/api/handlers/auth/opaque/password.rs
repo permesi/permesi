@@ -269,7 +269,9 @@ pub async fn opaque_password_finish(
             );
             let mut response_headers = HeaderMap::new();
             response_headers.insert(SET_COOKIE, cookie);
-            response_headers.append(SET_COOKIE, known);
+            if let Some(known) = known {
+                response_headers.append(SET_COOKIE, known);
+            }
             (StatusCode::NO_CONTENT, response_headers).into_response()
         }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),

@@ -535,14 +535,14 @@ pub(in crate::api::handlers::auth) async fn lock_identity<'a>(
     timeout_ms: i64,
 ) -> Result<Option<Transaction<'a, Postgres>>> {
     let mut tx = begin(pool, timeout_ms).await?;
-    let record: Option<Vec<u8>> = sqlx::query_scalar(
+    let record: Option<Option<Vec<u8>>> = sqlx::query_scalar(
         "SELECT opaque_registration_record FROM users WHERE id=$1 AND status='active' AND authentication_not_before<$2 FOR NO KEY UPDATE",
     )
     .bind(identity.user_id)
     .bind(created_at)
     .fetch_optional(&mut *tx)
     .await?;
-    let valid = record.is_some_and(|record| {
+    let valid = record.flatten().is_some_and(|record| {
         bool::from(<[u8; 32]>::from(Sha256::digest(&record)).ct_eq(&identity.credential_hash))
     });
     if !valid {

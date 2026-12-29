@@ -288,6 +288,19 @@ fn token(claims: &Value) -> ResponseTemplate {
         .set_body_json(json!({"access_token":"unused","id_token":format!("e30.{claims}.c2ln")}))
 }
 
+/// The connection is enough to sign in. No browser is remembered: there is no password to guess.
+#[tokio::test]
+async fn provider_signs_in_an_account_without_a_password() -> Result<()> {
+    let lab = Lab::new().await?;
+    lab.connect().await?;
+    lab.run("UPDATE users SET opaque_registration_record=NULL")
+        .await?;
+    let landing = lab.sign_in(SUBJECT).await?;
+    assert_eq!(landing.location, "https://permesi.dev/login?provider=done");
+    assert!(landing.session.is_some());
+    Ok(())
+}
+
 /// Operators enter the registration; the secret is stored encrypted and never leaves again.
 #[tokio::test]
 async fn provider_settings_need_a_recent_operator_and_hide_the_secret() -> Result<()> {

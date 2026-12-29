@@ -282,6 +282,27 @@ async fn captured_reset_rotates_password_without_granting_a_session_or_removing_
     Ok(())
 }
 
+/// Somebody who lost access to their provider sets a first password with the mailed link.
+#[tokio::test]
+async fn reset_sets_the_first_password_of_an_account_without_one() -> Result<()> {
+    let f = Fixture::new([7; 32]).await?;
+    sqlx::query("UPDATE users SET opaque_registration_record=NULL WHERE id=$1")
+        .bind(f.user)
+        .execute(&f.db.pool)
+        .await?;
+    let token = f.token().await?;
+    let password = test_password();
+    let upload = f.upload(&token, &password).await?;
+    let body = json!({"token":token,"registration_record":upload});
+    assert_eq!(f.call(FINISH, body).await?.status(), StatusCode::NO_CONTENT);
+    let fresh = proof(&f.router, EMAIL, &password, &f.zero, None).await?;
+    let login = f
+        .call("/v1/auth/opaque/login/finish", fresh.payload())
+        .await?;
+    assert_eq!(login.status(), StatusCode::NO_CONTENT);
+    Ok(())
+}
+
 /// The record waits only briefly for a lock, so it cannot use up the reset's own deadline.
 #[tokio::test]
 async fn password_reset_succeeds_while_its_record_is_blocked() -> Result<()> {

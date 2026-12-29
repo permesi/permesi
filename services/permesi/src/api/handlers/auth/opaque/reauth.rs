@@ -168,7 +168,11 @@ async fn build_reauth_start_response(
         return Err((StatusCode::UNAUTHORIZED, "Unauthorized".to_string()));
     }
 
-    let password_file = match ServerRegistration::deserialize(&record.opaque_record) {
+    // Somebody without a password confirms with a passkey instead.
+    let Some(opaque_record) = record.opaque_record else {
+        return Err((StatusCode::UNAUTHORIZED, "Unauthorized".to_string()));
+    };
+    let password_file = match ServerRegistration::deserialize(&opaque_record) {
         Ok(file) => file,
         Err(err) => {
             error!("Invalid registration record for re-auth: {err}");
@@ -214,7 +218,7 @@ async fn build_reauth_start_response(
             start_result.state,
             Some(ExchangeIdentity {
                 user_id: record.user_id,
-                credential_hash: Sha256::digest(&record.opaque_record).into(),
+                credential_hash: Sha256::digest(&opaque_record).into(),
             }),
             ExchangePurpose::Reauthenticate {
                 user_id: principal.user_id,

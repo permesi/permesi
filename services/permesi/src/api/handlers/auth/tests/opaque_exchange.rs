@@ -1828,6 +1828,54 @@ async fn opaque_exchange_invalid_proof_is_single_attempt() -> Result<()> {
     Ok(())
 }
 
+/// Whoever came in through a provider has no password. A stranger who tries one sees what an unknown
+/// address gives, and neither an older proof nor the session of the owner gets anywhere.
+#[tokio::test]
+async fn opaque_account_without_a_password_answers_like_an_unknown_address() -> Result<()> {
+    let f = Fixture::new(Duration::from_secs(300), 100)
+        .await?
+        .context("PostgreSQL")?;
+    let earlier = f.proof(None).await?;
+    sqlx::query("UPDATE users SET opaque_registration_record=NULL WHERE id=$1")
+        .bind(f.user)
+        .execute(&f.db.pool)
+        .await?;
+    let finish = "/v1/auth/opaque/login/finish";
+    let refused = post(&f.b, finish, earlier.payload(), &f.zero, None).await?;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+
+    let mut shapes = Vec::new();
+    for email in [EMAIL, "nobody@example.test"] {
+        let mut rng = rand::rngs::StdRng::try_from_rng(&mut rand::rngs::SysRng)?;
+        let client = ClientLogin::<OpaqueSuite>::start(&mut rng, &f.password)?;
+        let request =
+            json!({"email":email,"credential_request":STANDARD.encode(client.message.serialize())});
+        let start = post(&f.a, "/v1/auth/opaque/login/start", request, &f.zero, None).await?;
+        assert_eq!(start.status(), StatusCode::OK, "{email}");
+        let body: Value = serde_json::from_slice(&to_bytes(start.into_body(), 16_384).await?)?;
+        let length = |name: &str| body.get(name).and_then(Value::as_str).map(str::len);
+        shapes.push((length("login_id"), length("credential_response")));
+        let guess = json!({"login_id":body.get("login_id"),"email":email,
+            "credential_finalization":bogus_credential_finalization()});
+        let refused = post(&f.a, finish, guess, &f.zero, None).await?;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED, "{email}");
+        assert!(!refused.headers().contains_key(SET_COOKIE));
+        shapes.push((Some(to_bytes(refused.into_body(), 1024).await?.len()), None));
+    }
+    let (known, unknown) = shapes.split_at(2);
+    assert_eq!(known, unknown);
+
+    let before = f.time(&f.first).await?;
+    let mut rng = rand::rngs::StdRng::try_from_rng(&mut rand::rngs::SysRng)?;
+    let client = ClientLogin::<OpaqueSuite>::start(&mut rng, &f.password)?;
+    let request = json!({"credential_request":STANDARD.encode(client.message.serialize())});
+    let path = "/v1/auth/opaque/reauth/start";
+    let refused = post(&f.a, path, request, &f.zero, Some(&f.first)).await?;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(f.time(&f.first).await?, before);
+    Ok(())
+}
+
 /// Revoking the original full session removes its pending elevation exchange by foreign key.
 #[tokio::test]
 async fn opaque_reauth_revoked_session_cannot_complete() -> Result<()> {

@@ -29,14 +29,15 @@ BEGIN
 END $$;
 
 -- Which schema a database has. The first schema change after a release raises the revision here,
--- in upgrade_permesi.sql and in the service (SCHEMA_REVISION). 0.7.0 is revision 3, 0.7.1 is 4.
+-- in upgrade_permesi.sql and in the service (SCHEMA_REVISION). 0.7.0 is revision 3, 0.7.1 is 4,
+-- the version after it is 5.
 CREATE TABLE IF NOT EXISTS schema_revisions (
     revision INTEGER PRIMARY KEY CHECK (revision > 0),
     applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 4) THEN
+    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 5) THEN
         RAISE EXCEPTION 'The database schema is newer than this file: use the SQL of the installed release';
     END IF;
 END $$;
@@ -60,7 +61,8 @@ CREATE TABLE IF NOT EXISTS users (
         CHECK (email::text = LOWER(TRIM(email::text)))
         CHECK (email <> '')
         CHECK (char_length(email) <= 255),
-    opaque_registration_record BYTEA NOT NULL,
+    -- Missing for somebody who came in through a sign-in provider and never set a password.
+    opaque_registration_record BYTEA,
     display_name TEXT,
     locale TEXT,
     status user_status NOT NULL DEFAULT 'pending_verification',
@@ -76,6 +78,12 @@ CREATE TABLE IF NOT EXISTS users (
     last_login_at TIMESTAMPTZ,
     last_login_tracking_since TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- 0.7.1 and older required a password. Whoever signs up with one still has it from the start.
+ALTER TABLE users ALTER COLUMN opaque_registration_record DROP NOT NULL,
+    DROP CONSTRAINT IF EXISTS users_signup_password_check;
+ALTER TABLE users ADD CONSTRAINT users_signup_password_check
+    CHECK (status <> 'pending_verification' OR opaque_registration_record IS NOT NULL);
 
 CREATE INDEX IF NOT EXISTS idx_users_status ON users (status);
 -- Finds accounts nobody confirmed; cleanup_expired_tokens() removes them after 30 days.
@@ -2458,4 +2466,4 @@ $policy$, 'permesi_runtime', prefix||'permesi_runtime');
 END $$;
 
 -- Last, so that it is recorded only when everything above succeeded.
-INSERT INTO schema_revisions (revision) VALUES (4) ON CONFLICT DO NOTHING;
+INSERT INTO schema_revisions (revision) VALUES (5) ON CONFLICT DO NOTHING;
