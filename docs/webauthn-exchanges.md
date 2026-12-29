@@ -1,7 +1,7 @@
 # Shared WebAuthn ceremony state
 
-Passkey registration, discoverable passkey login, security-key registration and MFA
-verification store pending `webauthn-rs` state in PostgreSQL. Start and finish may run
+Passkey registration, discoverable passkey login, confirming a change with a passkey, security-key registration
+and MFA verification store pending `webauthn-rs` state in PostgreSQL. Start and finish may run
 on different replicas or after a process restart. Replicas share the OpenBao OPAQUE
 server seed and relying-party/origin policy; no pending state depends on local memory,
 a sticky session or a local file. Permanent passkeys and security keys remain in their

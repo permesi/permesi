@@ -163,6 +163,18 @@ pub enum SessionKind {
     MfaChallenge,
 }
 
+/// What the owner proves themselves with. It decides only what a page offers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountKind {
+    #[default]
+    Password,
+    /// It came in with a sign-in provider and has no password.
+    Provider,
+    /// Only the sign-in of a company lets it in; a passkey just confirms changes.
+    Company,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 /// Session summary returned by the API to hydrate auth state.
 /// This mirrors cookie-backed session state and contains no secrets.
@@ -173,6 +185,8 @@ pub struct UserSession {
     pub session_kind: SessionKind,
     pub totp_enabled: bool,
     pub webauthn_enabled: bool,
+    #[serde(default)]
+    pub account: AccountKind,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -93,7 +93,7 @@ try {
  assert.match(await content('one-time-client-secret'),/^pcs\./);
  const created='/console/applications/'+audience.split('/').at(-1);
  // Only a person with an account can be added, and the entry decides about them alone.
- await clickLink(created+'/people');await wait(text('Nobody can sign in yet'));
+ await clickLink(created+'/people');await wait(text('Nobody added yet'));
  await input('add-person','nobody@applications.test');await clickButton('Add person');await clickButton('Confirm');await wait(text('has to sign up first'));await clickButton('Cancel');
  await input('add-person','person@applications.test');await clickButton('Add person');await clickButton('Confirm');
  await wait("document.querySelector('ul[aria-label=People]')?.innerText.includes('Allowed')");

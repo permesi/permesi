@@ -2,8 +2,8 @@
 //!
 //! Flow Overview: connecting leaves this site for the provider and comes back here with a result
 //! in the address. Both changes need a recent password or passkey, which the server checks; if it
-//! refuses, the password dialog opens and the person tries again. Signing in with a provider is
-//! not such a proof.
+//! refuses, the confirmation opens and the person tries again. Signing in with a provider is
+//! not such a proof. A company account has exactly the provider it came with.
 
 use crate::{
     app_lib::theme::Theme,
@@ -12,7 +12,7 @@ use crate::{
         ui::{Dialog, ProviderIcon},
     },
     features::{
-        auth::state::use_auth,
+        auth::{state::use_auth, types::AccountKind},
         providers::{self, Connection, Outcome, Provider},
     },
     routes::{
@@ -81,7 +81,7 @@ pub(super) fn ProvidersSection() -> impl IntoView {
             })}
             </Suspense>
             <ReauthenticateDialog id="provider-reauth" error_id="provider-reauth-error" open=reauth verified=move |()| {
-                notice.set(Some((AlertKind::Success, "Password verified. Try again now.")));
+                notice.set(Some((AlertKind::Success, "Confirmed. Try again now.")));
             } />
         </div>
     }
@@ -93,6 +93,8 @@ fn ProviderRow(
     reauth: RwSignal<bool>,
     changed: Callback<&'static str>,
 ) -> impl IntoView {
+    // The provider of a company account is its only way in, and no other may join it.
+    let company = use_auth().account.get_untracked() == AccountKind::Company;
     let label = StoredValue::new(connection.provider.name.clone());
     let icon = connection.provider.icon();
     let provider = StoredValue::new(connection.provider);
@@ -135,6 +137,7 @@ fn ProviderRow(
     });
     let busy = disconnect.pending();
     let summary = match (connected, enabled) {
+        (true, true) if company => "Your company's account. Only it signs you in.",
         (true, true) => "You can use it to sign in.",
         (true, false) => "Turned off by the operators, so you can't sign in with it.",
         (false, _) => "Not connected.",
@@ -158,7 +161,9 @@ fn ProviderRow(
                         })}
                     </div>
                 </div>
-                {if connected {
+                {if company {
+                    ().into_any()
+                } else if connected {
                     view! {
                         <button type="button" class=DESTRUCTIVE aria-label=format!("Disconnect {}", label.get_value())
                             on:click=move |_| { error.set(String::new()); open.set(true); }>"Disconnect"</button>
@@ -177,7 +182,7 @@ fn ProviderRow(
                     ev.prevent_default();
                     if !busy.get_untracked() { error.set(String::new()); disconnect.dispatch(provider.get_value()); }
                 }>
-                    <p class="text-sm">{format!("You won't be able to sign in with {} anymore. Your passkeys and your password stay, and you remain signed in.", label.get_value())}</p>
+                    <p class="text-sm">{format!("You won't be able to sign in with {} anymore. Your other ways to sign in stay, and you remain signed in.", label.get_value())}</p>
                     <FormError id="disconnect-provider-error" error />
                     <div class="flex flex-wrap justify-end gap-3">
                         <button type="button" class=SECONDARY disabled=move || busy.get() on:click=move |_| open.set(false)>"Cancel"</button>

@@ -7,7 +7,8 @@ use crate::{
     components::{
         Alert, AlertKind, DateTime, EmptyValue, Icon, IconName, MetaItem, Spinner, icon_size,
     },
-    features::passkeys::types::PasskeyCredentialListResponse,
+    features::{auth::state::use_auth, passkeys::types::PasskeyCredentialListResponse},
+    routes::oauth::reauth::PasswordOnly,
 };
 use leptos::prelude::*;
 
@@ -125,6 +126,7 @@ fn delete_form(state: DeleteForm) -> impl IntoView {
         delete_action,
         credential_id_for_delete,
     } = state;
+    let auth = use_auth();
     view! {
     <form
                                                                 class="space-y-4 max-w-md bg-red-50 dark:bg-red-900/10 p-4 rounded-lg border border-red-100 dark:border-red-900/30"
@@ -133,7 +135,7 @@ fn delete_form(state: DeleteForm) -> impl IntoView {
                                                                                                                             move |event: leptos::ev::SubmitEvent| {
                                                                         event.prevent_default();
                                                                         let password = delete_passkey_password.get_untracked();
-                                                                        if password.trim().is_empty() {
+                                                                        if auth.lacks_password(&password) {
                                                                             return;
                                                                         }
                                                                         delete_action.dispatch((credential_id.clone(), password));
@@ -141,9 +143,9 @@ fn delete_form(state: DeleteForm) -> impl IntoView {
                                                                 }
                                                             >
                                                                 <p class="text-xs text-red-700 dark:text-red-300 mb-4">
-                                                                    "Deleting this passkey will remove it as a sign-in method. Please enter your password to confirm."
+                                                                    "Deleting this passkey will remove it as a sign-in method."
                                                                 </p>
-                                                                <div>
+                                                                <PasswordOnly><div>
                                                                     <label class="block mb-1 text-xs font-medium text-red-900 dark:text-red-200" for="delete_passkey_password">
                                                                         "Password"
                                                                     </label>
@@ -154,7 +156,7 @@ fn delete_form(state: DeleteForm) -> impl IntoView {
                                                                         required
                                                                         on:input=move |event| set_delete_passkey_password.set(event_target_value(&event))
                                                                     />
-                                                                </div>
+                                                                </div></PasswordOnly>
                                                                 <div class="pt-2 flex items-center gap-3">
                                                                     <button
                                                                         type="submit"

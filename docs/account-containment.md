@@ -3,8 +3,8 @@
 An enabled platform operator can suspend an account through
 `POST /v1/users/{id}/suspend` and restore account eligibility through
 `POST /v1/users/{id}/reactivate`. Both require the exact current full session to
-have authenticated within the last ten minutes, using the existing OPAQUE
-reauthentication flow. Global user roles alone
+have proved a password or passkey within the last ten minutes, using the existing OPAQUE
+or passkey reauthentication flow. Global user roles alone
 do not authorize these operations. Self-suspension and self-reactivation return
 409, leaving another enabled operator available to administer the target.
 

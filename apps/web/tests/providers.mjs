@@ -10,15 +10,32 @@ const reauthenticate = [401, {error: {code: 'reauthentication_required', message
 let active = false;
 let recent = true;
 let connected = false;
+let passkey = true;
+let rules = [];
+let ruleNumber = 0;
 const icon = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#4285F4"/></svg>').toString('base64');
 const google = {provider: 'google', name: 'Google', icon};
-let settings = {...google, summary: 'Personal Gmail accounts.', setup: ['Create a client.', 'Copy the client ID and secret.'], console: 'https://provider.invalid/console', asks_address: false, address: null, enabled: false, client_id: null, has_secret: false, redirect_uri: returnAddress};
+let settings = {...google, summary: 'Personal Gmail accounts.', setup: ['Create a client.', 'Copy the client ID and secret.'], console: 'https://provider.invalid/console', asks_address: false, address: null, enabled: false, client_id: null, has_secret: false, redirect_uri: returnAddress, entry: {new_people: 'nobody', company_hours: 24}};
 // This app has never heard of it, and it runs on a server of its own.
-let another = {...settings, provider: 'example_id', name: 'Example ID', summary: 'An account that nobody knows.', console: null, asks_address: true, address: 'https://id.example.test', redirect_uri: 'https://issuer.example.test/v1/auth/provider/example_id/callback'};
+let another = {...settings, entry: null, provider: 'example_id', name: 'Example ID', summary: 'An account that nobody knows.', console: null, asks_address: true, address: 'https://id.example.test', redirect_uri: 'https://issuer.example.test/v1/auth/provider/example_id/callback'};
 
 /** Answers the provider endpoints while one of the checks below runs. */
 export function providerReply(method, path, input) {
   if (!active) return null;
+  if (/^\/v1\/(admin\/providers\/google|applications\/[^/]+)\/rules/.test(path)) {
+    if (method === 'GET') return [200, rules];
+    if (!recent) return reauthenticate;
+    if (method === 'DELETE') {
+      rules = rules.filter(rule => !path.endsWith(`/${rule.id}`));
+      return [204];
+    }
+    if (input.value === '@gmail.com') return [400, {error: {code: 'public_domain', message: 'Everybody can get an address of this domain.'}}];
+    const company = input.value.startsWith('@');
+    const rule = {id: `rule-${++ruleNumber}`, provider: 'google', kind: company ? 'domain' : 'address', value: company ? input.value.slice(1) : input.value, used: false, created_at: time};
+    rules = [rule, ...rules];
+    return [200, rule];
+  }
+  if (method === 'DELETE' && /^\/v1\/users\/[^/]+\/sessions$/.test(path)) return recent ? [204] : reauthenticate;
   switch (`${method} ${path}`) {
     case 'GET /v1/auth/providers': return [200, {providers: [google]}];
     case 'POST /v1/auth/provider/google/login': return [200, {url: elsewhere}];
@@ -29,10 +46,16 @@ export function providerReply(method, path, input) {
       if (!recent) return reauthenticate;
       connected = false;
       return [204];
+    case 'POST /v1/auth/passkey/reauth/start': return passkey ? [200, {auth_id: 'confirmation', challenge: {publicKey: {challenge: 'AAAA', timeout: 60000}}}] : [409, 'No usable passkey'];
+    case 'POST /v1/auth/passkey/reauth/finish':
+      assert.equal(input.auth_id, 'confirmation');
+      if (input.response.id !== 'valid') return [401, 'Passkey not accepted'];
+      recent = true;
+      return [204];
     case 'GET /v1/admin/providers': return [200, [settings, another]];
     case 'PUT /v1/admin/providers/google':
       if (!recent) return reauthenticate;
-      settings = {...settings, enabled: input.enabled, client_id: input.client_id, has_secret: true};
+      settings = {...settings, enabled: input.enabled, client_id: input.client_id, has_secret: true, entry: input.entry};
       return [200, settings];
     case 'PUT /v1/admin/providers/example_id':
       if (input.address === 'https://used.example.test') return [409, {error: {code: 'provider_address_in_use', message: 'People are connected to the current server.'}}];
@@ -58,7 +81,7 @@ export async function checkProviderSignIn({goto, wait, click, evaluate, requests
   // The results the server can report, and one that somebody else wrote.
   for (const [error, message] of [
     ['cancelled', 'You cancelled.'],
-    ['not_connected', 'Next time you can use this button'],
+    ['not_connected', 'Otherwise ask the person who runs this site.'],
     ['password_needed', 'to set it up'],
     ['unavailable', "This isn't available right now."],
     ['call-0900-1234', "That didn't work, or took too long."],
@@ -113,7 +136,7 @@ export async function checkProviderConnection({goto, wait, click, evaluate, requ
   await click('Connect');
   await wait(left);
 
-  for (const [error, message] of [['taken', 'already connected to another account'], ['failed', "That didn't work"], ['reauthenticate', 'Connect again and verify your password.']]) {
+  for (const [error, message] of [['taken', 'already connected to another account'], ['failed', "That didn't work"], ['reauthenticate', 'Connect again and confirm that it is you.']]) {
     await goto(`/account/security?provider_error=${error}`);
     await wait(`${row}.includes(${JSON.stringify(message)})`);
     await wait("location.search===''");
@@ -124,7 +147,7 @@ export async function checkProviderConnection({goto, wait, click, evaluate, requ
   await wait(`${row}.includes('You can use it to sign in.')`);
   const removals = () => requests.filter(request => request.method === 'DELETE' && request.path === '/v1/me/providers/google').length;
   await click('Disconnect');
-  await wait("document.querySelector('dialog[open]')?.innerText.includes('Your passkeys and your password stay')");
+  await wait("document.querySelector('dialog[open]')?.innerText.includes('Your other ways to sign in stay')");
   assert.equal(removals(), 0, 'Disconnecting asks first');
   await evaluate("document.querySelector('dialog[open] form').requestSubmit()");
   await wait(`${row}.includes('Not connected.') && ${row}.includes('Disconnected.')`);
@@ -166,23 +189,38 @@ export async function checkProviderSettings({goto, wait, click, fill, evaluate, 
   recent = true;
   await click('Save');
   await wait(says('Saved.'));
-  assert.deepEqual(changes().at(-1), {enabled: true, client_id: 'instance.example', client_secret: 'fixture-secret'});
+  assert.deepEqual(changes().at(-1), {enabled: true, client_id: 'instance.example', client_secret: 'fixture-secret', entry: {new_people: 'nobody', company_hours: 24}});
   assert.equal(await evaluate("document.getElementById('provider-client-secret').value"), '', 'The secret leaves the page');
   assert(await evaluate(says('A secret is stored.')));
 
   await evaluate("document.getElementById('provider-enabled').click()");
   await click('Save');
   await wait("[...document.querySelectorAll('button[aria-expanded] span')].some(badge=>badge.textContent.trim()==='Off')");
-  assert.deepEqual(changes().at(-1), {enabled: false, client_id: 'instance.example'}, 'An empty field keeps the stored secret');
+  assert.deepEqual(changes().at(-1), {enabled: false, client_id: 'instance.example', entry: {new_people: 'nobody', company_hours: 24}}, 'An empty field keeps the stored secret');
   await fill('provider-client-id', 'another.example');
   await wait("document.getElementById('provider-client-secret').required");
 
+
+  // Who may come in without registering.
+  await fill('provider-client-id', 'instance.example');
+  assert(!await evaluate(says('People without an account')), 'The list appears only when it counts');
+  await evaluate("document.querySelector('input[name=provider-new-people][value=listed]').click()");
+  await fill('provider-company-hours', '0');
+  await click('Save');
+  assert.equal(await evaluate("document.getElementById('provider-company-hours').validity.rangeUnderflow"), true);
+  await fill('provider-company-hours', '4');
+  await click('Save');
+  await wait(says('People without an account'));
+  assert.deepEqual(changes().at(-1).entry, {new_people: 'listed', company_hours: 4});
+  await checkRules({wait, click, fill, evaluate, requests, api: '/v1/admin/providers/google/rules', sent: {value: '@company.example'}});
+  await screenshots('provider-people');
 
   // Another row closes this one, and the secret that was typed there is gone.
   await fill('provider-client-secret', 'half-typed');
   await evaluate(`${open('Example ID')}.click()`);
   await wait("document.getElementById('provider-server')?.value==='https://id.example.test'");
   assert.equal(await evaluate("document.getElementById('provider-client-secret').value"), '');
+  assert.equal(await evaluate("document.getElementById('provider-company-hours')"), null, 'It confirms no addresses');
   const others = () => requests.filter(request => request.method === 'PUT' && request.path === '/v1/admin/providers/example_id').map(request => request.input);
   await fill('provider-server', 'https://used.example.test/');
   await fill('provider-client-id', 'example-client');
@@ -199,5 +237,116 @@ export async function checkProviderSettings({goto, wait, click, fill, evaluate, 
   await call('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: false});
   assert(await evaluate('document.documentElement.scrollWidth <= 390'), 'The settings overflow the mobile viewport');
   await call('Emulation.setDeviceMetricsOverride', {width: 1280, height: 900, deviceScaleFactor: 1, mobile: false});
+  active = false;
+}
+
+/** The list of addresses and companies: `sent` is what the first request has to carry. */
+async function checkRules({wait, click, fill, evaluate, requests, api, sent}) {
+  const list = "document.querySelector('ul[aria-label=\"People without an account\"]')";
+  const made = method => requests.filter(request => request.method === method && request.path.startsWith(api));
+  await wait("document.getElementById('entry-rule')");
+  recent = false;
+  await fill('entry-rule', '@company.example');
+  await click('Let in');
+  await wait("document.getElementById('entry-rule-reauth').open");
+  await click('Cancel');
+  assert.equal(await evaluate("document.getElementById('entry-rule').value"), '@company.example', 'The draft stays');
+  recent = true;
+  await click('Let in');
+  await wait(`${list}?.innerText.includes('@company.example')`);
+  assert.deepEqual(made('POST').at(-1).input, sent);
+  await wait("document.getElementById('entry-rule').value===''");
+  await fill('entry-rule', '@gmail.com');
+  await click('Let in');
+  await wait(says('Everybody can get an address of this domain.'));
+  await fill('entry-rule', 'alice@gmail.com');
+  await click('Let in');
+  await wait(`${list}.innerText.includes('Not yet used')`);
+  await click('Remove @company.example');
+  await wait("document.getElementById('entry-rule-removal').innerText.includes('signed out now')");
+  assert.equal(made('DELETE').length, 0, 'Removing asks first');
+  await evaluate("[...document.querySelectorAll('#entry-rule-removal button')].find(button=>button.textContent.trim()==='Remove').click()");
+  await wait(`!${list}.innerText.includes('@company.example')&&${list}.innerText.includes('alice@gmail.com')`);
+  assert.equal(made('DELETE').length, 1);
+}
+
+/** People without an account, on the page of one application. */
+export async function checkApplicationRules({goto, wait, click, fill, evaluate, requests, screenshots, route, api}) {
+  active = true;
+  rules = [];
+  const ready = settings;
+  settings = {...ready, enabled: false};
+  await goto(`${route}/people`);
+  await wait(says('Turn on Google under'));
+  settings = {...ready, enabled: true};
+  await goto(`${route}/people`);
+  await checkRules({wait, click, fill, evaluate, requests, api, sent: {provider: 'google', value: '@company.example'}});
+  await screenshots('application-newcomers');
+  settings = ready;
+  active = false;
+}
+
+/** On the open page of one person: the admin pages forget the step-up when the page is loaded again. */
+export async function checkSignOutPerson({wait, click, requests, screenshots, person}) {
+  active = true;
+  const path = `/v1/users/${person}/sessions`;
+  const sent = () => requests.filter(request => request.method === 'DELETE' && request.path === path).length;
+  await wait(`${says('company.example')} && document.body.innerText.toLowerCase().includes('came in with')`);
+  await screenshots('person');
+  await click('Sign out everywhere');
+  await wait("document.getElementById('sign-out-person').innerText.includes('They can sign in again.')");
+  assert.equal(sent(), 0);
+  recent = false;
+  await click('Sign out this person');
+  await wait("document.getElementById('sign-out-person-reauth').open");
+  await click('Cancel');
+  recent = true;
+  await click('Sign out everywhere');
+  await click('Sign out this person');
+  await wait(says('Signed out everywhere.'));
+  assert.equal(sent(), 2);
+  active = false;
+}
+
+const offer = id => `navigator.credentials.get=async()=>{const bytes=new Uint8Array([1]).buffer;return {id:${JSON.stringify(id)},rawId:bytes,type:'public-key',response:{authenticatorData:bytes,clientDataJSON:bytes,signature:bytes,userHandle:bytes}};}`;
+
+/** Accounts that came in with a provider are never asked for a password they do not have. */
+export async function checkWithoutPassword({goto, wait, click, evaluate, requests, screenshots, account}) {
+  active = true;
+  connected = false;
+  account('provider');
+  await goto('/account/security');
+  await wait(says('You sign in with a provider or a passkey.'));
+  assert(!await evaluate("[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='Change password')"));
+  recent = false;
+  const dialog = "document.getElementById('provider-reauth')";
+  const confirm = () => click('Use your passkey');
+  await wait("[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='Connect')");
+  await click('Connect');
+  await wait(`${dialog}.open&&${dialog}.innerText.includes('Your browser asks for your passkey next.')`);
+  assert.equal(await evaluate(`${dialog}.querySelector('input')`), null, 'Nothing asks for a password');
+  await screenshots('confirm-with-passkey');
+  passkey = false;
+  await confirm();
+  await wait(`${dialog}.innerText.includes('your account has none yet')`);
+  passkey = true;
+  await evaluate(offer('removed'));
+  await confirm();
+  await wait(`${dialog}.innerText.includes('That passkey was not accepted')`);
+  assert.equal(recent, false);
+  await evaluate(offer('valid'));
+  await confirm();
+  await wait(`!${dialog}.open&&${says('Confirmed. Try again now.')}`);
+  assert.equal(recent, true);
+  assert(!requests.some(request => request.path.startsWith('/v1/auth/opaque/reauth') && request.input?.credential_request === ''), 'No empty password is ever tried');
+
+  account('company');
+  connected = true;
+  await goto('/account/security');
+  await wait(says("You sign in with your company's account."));
+  await wait(says('Only it signs you in.'));
+  assert.equal(await evaluate("[...document.querySelectorAll('#sign-in-providers button')].filter(button=>button.offsetParent&&/^(Connect|Disconnect)$/.test(button.textContent.trim())).length"), 0);
+  connected = false;
+  account('password');
   active = false;
 }

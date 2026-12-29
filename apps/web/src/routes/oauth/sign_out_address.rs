@@ -105,7 +105,7 @@ pub(super) fn SignOutAddress(
             </Button>
         </form>
         <ReauthenticateDialog id="sign-out-address-reauth" error_id="sign-out-address-reauth-error" open=reauth verified=move |()| {
-            message.set("Password verified. Save the sign-out address again.".to_owned());
+            message.set("Confirmed. Save the sign-out address again.".to_owned());
         } />
     </section> }
 }

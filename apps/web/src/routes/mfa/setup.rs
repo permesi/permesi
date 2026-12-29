@@ -120,8 +120,8 @@ pub fn MfaSetupPage() -> impl IntoView {
                         Some(Err(err)) if needs_reauthentication(&err) => {
                             view! {
                                 <div class="space-y-4 text-center">
-                                    <p class="text-sm text-gray-600 dark:text-gray-400">"Your last sign-in was a while ago. Verify your password to continue."</p>
-                                    <Button on:click=move |_| reauth.set(true)>"Verify Password"</Button>
+                                    <p class="text-sm text-gray-600 dark:text-gray-400">"Your last sign-in was a while ago. Confirm that it is you to continue."</p>
+                                    <Button on:click=move |_| reauth.set(true)>"Continue"</Button>
                                 </div>
                             }.into_any()
                         }

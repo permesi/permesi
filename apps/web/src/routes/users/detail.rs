@@ -105,6 +105,8 @@ fn render_user_detail(
     let activity_id = detail.id.clone();
     let picture_id = detail.id.clone();
     let username_id = detail.id.clone();
+    let session_id = detail.id.clone();
+    let session_email = detail.email.clone();
 
     view! {
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -173,6 +175,12 @@ fn render_user_detail(
                                 |value| view! { <DateTime value with_time=true /> }.into_any(),
                             )}
                         </MetaItem>
+                        {detail.came_with.map(|provider| view! {
+                            <MetaItem icon=IconName::SignIn label="Came In With">{provider}</MetaItem>
+                        })}
+                        {detail.company.map(|company| view! {
+                            <MetaItem icon=IconName::Users label="Let In By">{company}</MetaItem>
+                        })}
                     </dl>
                     <div class="px-6 pb-6">
                         <A
@@ -182,6 +190,7 @@ fn render_user_detail(
                             "View sign-in activity"
                         </A>
                     </div>
+                    <super::sign_out::SignOutPerson user_id=session_id email=session_email />
                 </div>
             </div>
         </div>
@@ -284,7 +293,7 @@ fn RoleManager(
                 <Alert kind=AlertKind::Error message=error.get().map_or_else(String::new, |err| err.to_string()) />
             </Show>
             <ReauthenticateDialog id="role-reauth" error_id="role-reauth-error" open=reauth verified=move |()| {
-                success.set("Password verified. Press Update Role again.".to_owned());
+                success.set("Confirmed. Press Update Role again.".to_owned());
             } />
 
             <p class="text-xs text-gray-500 dark:text-gray-400">

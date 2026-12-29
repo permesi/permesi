@@ -60,7 +60,9 @@ counting as soon as one of these changes is committed:
 | --- | --- |
 | The account is suspended or deleted | Every token of the person |
 | The password is changed or reset | Every token of the person |
-| The person signs out everywhere | Every token of the person |
+| The person signs out everywhere, or an operator signs them out | Every token of the person |
+| The address or company that let the person in is removed | The person's tokens for what they may no longer use |
+| The company has to confirm the person again | Every token of the person, until they sign in again |
 | The person disconnects the application | The person's tokens for that client |
 | The person may no longer sign in to the application | The person's tokens for that application |
 | The application is paused or deleted, or the client disabled or deleted | All its tokens |
@@ -107,10 +109,17 @@ seconds by default. They have a budget of their own and never use up the one of 
 secret is checked with the slow password hash once per server process and recognized afterwards; its record
 is still read each time, so a revoked secret is refused at once.
 
+## Sign one person out
+
+Under **Users**, on the page of the person, an operator chooses **Sign out everywhere** (`DELETE /v1/users/{id}/sessions`,
+with a password or passkey proof of the last ten minutes). It ends their sessions and what applications may do for them, and
+nothing else: they can sign in again at once. Use it when somebody lost a device. Whoever must stay out has to be
+[suspended](account-containment.md).
+
 ## Sign everybody out
 
 For an emergency: sessions or tokens leaked, for example with a log or a backup, and nobody knows whose. For one
-person use [suspension](account-containment.md), for one application pause it.
+person use the button above or [suspension](account-containment.md), for one application pause it.
 
 1. Close the hole first. Otherwise the new sessions leak too.
 2. An operator opens **Security** in their own account, chooses **Sign everybody out** at the end, and types the phrase and their own password

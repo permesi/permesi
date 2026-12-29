@@ -6,12 +6,15 @@
 //! anything: the page always asks the server who is signed in. No code, state or secret of the
 //! round trip ever reaches this app.
 
-use crate::app_lib::{
-    AppError,
-    api::{
-        delete_json_with_headers_with_credentials, get_json_with_credentials, get_public_json,
-        post_json_with_headers_with_credentials_response, put_json_with_credentials,
+use crate::{
+    app_lib::{
+        AppError,
+        api::{
+            delete_json_with_headers_with_credentials, get_json_with_credentials, get_public_json,
+            post_json_with_headers_with_credentials_response, put_json_with_credentials,
+        },
     },
+    features::oauth::paths::{ApplicationPaths, segment},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -81,13 +84,13 @@ impl Failure {
         match self {
             Self::Cancelled => "You cancelled. Nothing was changed.",
             Self::NotConnected => {
-                "This account isn't connected yet. Sign in with your passkey or password, then connect it under Security. Next time you can use this button."
+                "We can't sign you in with this account. If you already have an account here, sign in with your passkey or password, then connect it under Security. Otherwise ask the person who runs this site."
             }
             Self::Taken => {
                 "It is already connected to another account here. Disconnect it there first."
             }
             Self::Reauthenticate => {
-                "Your last sign-in was a while ago. Connect again and verify your password."
+                "Your last sign-in was a while ago. Connect again and confirm that it is you."
             }
             Self::PasswordNeeded => {
                 "Your account needs a second factor. Sign in with your passkey or password to set it up."
@@ -138,6 +141,77 @@ pub struct Settings {
     pub asks_address: bool,
     /// The stored server, or the usual one as a suggestion.
     pub address: Option<String>,
+    /// Who may come in without registering. Absent for a provider that confirms no addresses.
+    #[serde(default)]
+    pub entry: Option<Entry>,
+}
+
+/// Who may come in with a provider without registering first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NewPeople {
+    Nobody,
+    Listed,
+    Anyone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Entry {
+    pub new_people: NewPeople,
+    /// How long people of a company stay signed in before the company has to confirm them again.
+    pub company_hours: u16,
+}
+
+/// An address or a company that may come in without registering.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct EntryRule {
+    pub id: String,
+    pub provider: String,
+    pub kind: RuleKind,
+    pub value: String,
+    /// Whether somebody came in with this address. The rule belongs to them from then on.
+    pub used: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleKind {
+    Address,
+    Domain,
+}
+
+impl EntryRule {
+    /// The rule as an operator types it.
+    pub fn label(&self) -> String {
+        match self.kind {
+            RuleKind::Address => self.value.clone(),
+            RuleKind::Domain => format!("@{}", self.value),
+        }
+    }
+}
+
+/// Where rules belong: to a provider for the whole instance, or to one application.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuleOwner {
+    Provider(String),
+    Application(ApplicationPaths),
+}
+
+impl RuleOwner {
+    fn api(&self) -> String {
+        match self {
+            Self::Provider(id) => format!("/v1/admin/providers/{}/rules", segment(id)),
+            Self::Application(paths) => format!("{}/rules", paths.api()),
+        }
+    }
+
+    /// Everything a new rule needs. For a provider, the address of the request names it.
+    fn wanted(&self, provider: &str, value: &str) -> serde_json::Value {
+        match self {
+            Self::Provider(_) => json!({ "value": value }),
+            Self::Application(_) => json!({ "provider": provider, "value": value }),
+        }
+    }
 }
 
 /// The wanted settings. `Debug` is left out because of the secret.
@@ -149,6 +223,8 @@ pub struct Change {
     pub address: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry: Option<Entry>,
 }
 
 /// Providers anybody can sign in with here.
@@ -194,6 +270,27 @@ pub async fn settings() -> Result<Vec<Settings>, AppError> {
 
 pub async fn change(provider: &Provider, change: &Change) -> Result<Settings, AppError> {
     put_json_with_credentials(&format!("/v1/admin/providers/{}", provider.id), change).await
+}
+
+/// The rules of a provider or an application, newest first.
+pub async fn rules(owner: &RuleOwner) -> Result<Vec<EntryRule>, AppError> {
+    get_json_with_credentials(&owner.api()).await
+}
+
+/// Lets an address or a company in. The server knows which ones the provider can confirm.
+pub async fn add_rule(
+    owner: &RuleOwner,
+    provider: &str,
+    value: &str,
+) -> Result<EntryRule, AppError> {
+    let wanted = owner.wanted(provider, value);
+    post_json_with_headers_with_credentials_response(&owner.api(), &wanted, &[]).await
+}
+
+/// Removes a rule. Whoever has no other way in is signed out.
+pub async fn remove_rule(owner: &RuleOwner, rule: &str) -> Result<(), AppError> {
+    let path = format!("{}/{}", owner.api(), segment(rule));
+    delete_json_with_headers_with_credentials(&path, &[]).await
 }
 
 /// Leaves this site for the provider. Only an HTTPS address is opened.
@@ -252,6 +349,7 @@ mod tests {
             client_id: "id".to_owned(),
             address: None,
             client_secret: None,
+            entry: None,
         };
         assert_eq!(
             serde_json::to_value(change)?,

@@ -16,7 +16,11 @@ use crate::{
     app_lib::AppError,
     components::AlertKind,
     features::{
-        auth::{opaque::reauthenticate, state::use_auth, token},
+        auth::{
+            proof::confirm,
+            state::{AuthContext, use_auth},
+            token,
+        },
         passkeys::client,
     },
 };
@@ -90,8 +94,7 @@ pub fn PasskeysSection() -> impl IntoView {
     let delete_action = Action::new_local(move |(credential_id, password): &(String, String)| {
         let credential_id = credential_id.clone();
         let password = password.clone();
-        let email = auth.session.get_untracked().map(|session| session.email);
-        async move { delete_passkey_with_reauth(email, credential_id, password).await }
+        async move { delete_passkey_with_reauth(auth, credential_id, password).await }
     });
     let delete_action_value = delete_action;
 
@@ -128,13 +131,11 @@ pub fn PasskeysSection() -> impl IntoView {
 
 /// Reauthenticates the current account before deleting its passkey credential.
 async fn delete_passkey_with_reauth(
-    email: Option<String>,
+    auth: AuthContext,
     credential_id: String,
     password: String,
 ) -> Result<(), AppError> {
-    let email = email
-        .ok_or_else(|| AppError::Config("Sign in again before removing a passkey.".to_owned()))?;
-    reauthenticate(&email, password).await?;
+    confirm(auth, password).await?;
     let zero_token = token::fetch_zero_token().await?;
     client::delete_credential(&credential_id, &zero_token).await
 }

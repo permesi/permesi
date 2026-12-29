@@ -375,6 +375,17 @@ pub async fn admin_elevate(
     post_json_with_headers_with_credentials_response("/v1/auth/admin/elevate", request, &[]).await
 }
 
+/// Asks for a passkey challenge that confirms this session.
+pub async fn passkey_reauth_start() -> Result<OperatorPasskeyStartResponse, AppError> {
+    let path = "/v1/auth/passkey/reauth/start";
+    post_json_with_headers_with_credentials_response(path, &serde_json::json!({}), &[]).await
+}
+
+/// Renews the proof of this session with the answer of a passkey.
+pub async fn passkey_reauth_finish(request: &OperatorPasskeyRequest) -> Result<(), AppError> {
+    post_json_with_headers_with_credentials("/v1/auth/passkey/reauth/finish", request, &[]).await
+}
+
 /// Asks for a passkey challenge as an operator, or as the one who may become the first.
 pub async fn operator_passkey_start() -> Result<OperatorPasskeyStartResponse, AppError> {
     let path = "/v1/auth/admin/passkey/start";

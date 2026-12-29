@@ -11,10 +11,10 @@ use crate::{
         icon_size,
     },
     features::{
-        auth::{client as auth_client, opaque::reauthenticate, state::use_auth},
+        auth::{client as auth_client, proof::confirm, state::use_auth},
         me::client,
     },
-    routes::oauth::reauth::{ReauthenticateDialog, needs_reauthentication},
+    routes::oauth::reauth::{PasswordOnly, ReauthenticateDialog, needs_reauthentication},
 };
 use leptos::{ev::SubmitEvent, prelude::*};
 
@@ -41,8 +41,7 @@ pub(super) fn SecurityKeysSection(
             let password = password.clone();
             let auth = auth;
             async move {
-                let email = auth.session.get_untracked().map_or_default(|s| s.email);
-                reauthenticate(&email, password).await?;
+                confirm(auth, password).await?;
 
                 // 2. Call delete
                 client::delete_security_key(&credential_id).await
@@ -207,7 +206,7 @@ fn add_key_form(state: AddKeyForm) -> impl IntoView {
                                                             "After clicking register, follow your browser's instructions to touch or insert your hardware key."
                                                         </p>
                                                         {move || verified.get().then(|| view! {
-                                                            <Alert kind=AlertKind::Info message="Password verified. Press Register hardware key again.".to_owned() />
+                                                            <Alert kind=AlertKind::Info message="Confirmed. Press Register hardware key again.".to_owned() />
                                                         })}
                                                         {move || {
                                                             add_key_action
@@ -240,6 +239,7 @@ fn delete_key_form(state: KeyRemoval) -> impl IntoView {
         set_show_delete_key_form,
         credential_id_for_delete,
     } = state;
+    let auth = use_auth();
     view! {
     <form
                                                                                     class="space-y-4 max-w-md bg-red-50 dark:bg-red-900/10 p-4 rounded-lg border border-red-100 dark:border-red-900/30"
@@ -249,7 +249,7 @@ fn delete_key_form(state: KeyRemoval) -> impl IntoView {
                                                                                         move |event: SubmitEvent| {
                                                                                             event.prevent_default();
                                                                                             let password = delete_key_password.get_untracked();
-                                                                                            if password.trim().is_empty() {
+                                                                                            if auth.lacks_password(&password) {
                                                                                                 return;
                                                                                             }
                                                                                             delete_key_action.dispatch((credential_id.clone(), password));
@@ -257,9 +257,9 @@ fn delete_key_form(state: KeyRemoval) -> impl IntoView {
                                                                                     }
                                                                                 >
                                                                                     <p class="text-xs text-red-700 dark:text-red-300 mb-4">
-                                                                                        "Deleting this hardware key will remove it as a sign-in method. Please enter your password to confirm."
+                                                                                        "Deleting this hardware key will remove it as a sign-in method."
                                                                                     </p>
-                                                                                    <div>
+                                                                                    <PasswordOnly><div>
                                                                                         <label class="block mb-1 text-xs font-medium text-red-900 dark:text-red-200" for="delete_key_password">
                                                                                             "Password"
                                                                                         </label>
@@ -270,7 +270,7 @@ fn delete_key_form(state: KeyRemoval) -> impl IntoView {
                                                                                             required
                                                                                             on:input=move |event| set_delete_key_password.set(event_target_value(&event))
                                                                                         />
-                                                                                    </div>
+                                                                                    </div></PasswordOnly>
                                                                                     <div class="pt-2 flex items-center gap-3">
                                                                                         <button
                                                                                             type="submit"

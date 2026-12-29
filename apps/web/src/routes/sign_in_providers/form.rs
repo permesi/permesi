@@ -1,15 +1,19 @@
 //! The steps at the provider and the registration it gave out.
 //!
 //! The server encrypts the client secret and never sends it back, so its field is always empty. A
-//! change needs a recent password or passkey.
+//! change needs a recent password or passkey. Who may come in without registering is part of the same
+//! form; the list of addresses and companies below it is saved entry by entry.
 
 use super::explain;
 use crate::{
     components::{Button, ui::CopyValue},
-    features::providers::{self, Change, Settings},
-    routes::oauth::{
-        common::{CARD, FormError, INPUT, LABEL, LINK, forget},
-        reauth::{ReauthenticateDialog, needs_reauthentication},
+    features::providers::{self, Change, Entry, NewPeople, RuleOwner, Settings},
+    routes::{
+        entry_rules::EntryRules,
+        oauth::{
+            common::{CARD, FormError, INPUT, LABEL, LINK, forget},
+            reauth::{ReauthenticateDialog, needs_reauthentication},
+        },
     },
 };
 use leptos::prelude::*;
@@ -23,20 +27,30 @@ struct Draft {
     id: RwSignal<String>,
     secret: RwSignal<String>,
     enabled: RwSignal<bool>,
+    people: RwSignal<NewPeople>,
+    /// As typed, so that the browser can point out what is wrong with it.
+    hours: RwSignal<String>,
 }
 
 impl Draft {
     /// Somebody who enters a registration wants to use it.
     fn of(settings: &Settings) -> Self {
+        let entry = settings.entry.unwrap_or(Entry {
+            new_people: NewPeople::Nobody,
+            company_hours: 24,
+        });
         Self {
             server: RwSignal::new(settings.address.clone().unwrap_or_default()),
             id: RwSignal::new(settings.client_id.clone().unwrap_or_default()),
             secret: RwSignal::new(String::new()),
             enabled: RwSignal::new(settings.enabled || !settings.has_secret),
+            people: RwSignal::new(entry.new_people),
+            hours: RwSignal::new(entry.company_hours.to_string()),
         }
     }
 
-    fn change(self, asks_address: bool) -> Change {
+    fn change(self, saved: &Settings) -> Change {
+        let asks_address = saved.asks_address;
         let secret = self.secret.get_untracked().trim().to_owned();
         let server = self.server.get_untracked();
         Change {
@@ -45,6 +59,12 @@ impl Draft {
             // Copied from a browser, an address ends with a slash.
             address: asks_address.then(|| server.trim().trim_end_matches('/').to_owned()),
             client_secret: (!secret.is_empty()).then_some(secret),
+            entry: saved.entry.map(|stored| Entry {
+                new_people: self.people.get_untracked(),
+                company_hours: (self.hours.get_untracked().trim())
+                    .parse()
+                    .unwrap_or(stored.company_hours),
+            }),
         }
     }
 
@@ -63,7 +83,6 @@ pub(super) fn ProviderForm(saved: RwSignal<Settings>) -> impl IntoView {
     let settings = saved.get_untracked();
     let draft = Draft::of(&settings);
     let provider = StoredValue::new(settings.provider.clone());
-    let asks_address = settings.asks_address;
     let error = RwSignal::new(String::new());
     let notice = RwSignal::new(String::new());
     let reauth = RwSignal::new(false);
@@ -95,20 +114,82 @@ pub(super) fn ProviderForm(saved: RwSignal<Settings>) -> impl IntoView {
             if busy.get_untracked() { return; }
             error.set(String::new());
             notice.set(String::new());
-            save.dispatch(draft.change(asks_address));
+            save.dispatch(saved.with_untracked(|saved| draft.change(saved)));
         }>
             <Steps settings />
             <Fields saved draft busy />
+            <EntryFields saved draft busy />
             <p class="text-sm text-emerald-700 dark:text-emerald-300" role="status">{move || notice.get()}</p>
             <FormError id="provider-settings-error" error />
             <div class="flex justify-end">
                 <Button button_type="submit" disabled=busy>{move || if busy.get() { "Saving…" } else { "Save" }}</Button>
             </div>
         </form>
+        {move || saved.with(lists_people).then(|| {
+            let provider = provider.get_value();
+            view! {
+                <section class="mb-4 px-1"><EntryRules owner=RuleOwner::Provider(provider.id.clone()) providers=vec![provider] /></section>
+            }
+        })}
         <ReauthenticateDialog id="provider-settings-reauth" error_id="provider-settings-reauth-error" open=reauth verified=move |()| {
-            notice.set("Password verified. Save again.".to_owned());
+            notice.set("Confirmed. Save again.".to_owned());
         } />
     }
+}
+
+/// The list counts only while it is what the operator chose, and it needs a stored registration.
+fn lists_people(saved: &Settings) -> bool {
+    saved.has_secret
+        && saved
+            .entry
+            .is_some_and(|entry| entry.new_people == NewPeople::Listed)
+}
+
+/// Who may come in without registering. Only for providers that confirm addresses.
+#[component]
+fn EntryFields(
+    saved: RwSignal<Settings>,
+    draft: Draft,
+    #[prop(into)] busy: Signal<bool>,
+) -> impl IntoView {
+    const CHOICES: [(NewPeople, &str, &str, &str); 3] = [
+        (
+            NewPeople::Nobody,
+            "nobody",
+            "Nobody",
+            "People connect this account to the one they have here. An application can still let in addresses of its own.",
+        ),
+        (
+            NewPeople::Listed,
+            "listed",
+            "Only addresses and companies I list",
+            "After saving you can add them below.",
+        ),
+        (
+            NewPeople::Anyone,
+            "anyone",
+            "Anyone",
+            "Everybody with such an account can then use every application that is open to anyone with an account.",
+        ),
+    ];
+    saved.with_untracked(|saved| saved.entry.is_some()).then(|| view! {
+        <fieldset class="space-y-3">
+            <legend class="mb-2 text-sm font-medium">"Who may come in without registering first?"</legend>
+            {CHOICES.into_iter().map(|(choice, value, label, help)| view! {
+                <label class="flex cursor-pointer items-start gap-3 rounded-lg border border-gray-200 p-3 hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-700/50">
+                    <input type="radio" name="provider-new-people" class="mt-1" value=value prop:checked=move || draft.people.get() == choice
+                        disabled=move || busy.get() on:change=move |_| draft.people.set(choice) />
+                    <span class="min-w-0"><span class="block text-sm font-medium">{label}</span><span class="block text-sm text-gray-500 dark:text-gray-400">{help}</span></span>
+                </label>
+            }).collect_view()}
+        </fieldset>
+        <div>
+            <label for="provider-company-hours" class=LABEL>"Ask the company again after (hours)"</label>
+            <input id="provider-company-hours" type="number" min="1" max="720" step="1" required class=format!("{INPUT} max-w-32") aria-describedby="provider-company-hours-help"
+                prop:value=move || draft.hours.get() disabled=move || busy.get() on:input=move |ev| draft.hours.set(event_target_value(&ev)) />
+            <p id="provider-company-hours-help" class=HELP>"Only for people whom a company lets in. When the time is over they sign in again, also in applications. So somebody who left the company is out by then at the latest."</p>
+        </div>
+    })
 }
 
 /// What to do at the provider, and the address it has to know.

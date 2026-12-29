@@ -217,7 +217,7 @@ fn CreateForm(created: RwSignal<Option<CreatedApplication>>) -> impl IntoView {
             <SignInPreview name access />
         </div>
         <ReauthenticateDialog id="create-application-reauth" error_id="create-application-reauth-error" open=reauth verified=move |()| {
-            notice.set("Password verified. Create the application again.".to_owned());
+            notice.set("Confirmed. Create the application again.".to_owned());
         } />
     }
 }

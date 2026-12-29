@@ -12,9 +12,10 @@ use crate::{
         Alert, AlertKind, DateTime, Icon, IconName, MetaItem, Spinner, icon_size, ui::Dialog,
     },
     features::{
-        auth::{opaque::reauthenticate, state::use_auth},
+        auth::{proof::confirm, state::use_auth},
         users::{client, types::OperatorStatus},
     },
+    routes::oauth::reauth::PasswordOnly,
 };
 
 #[derive(Clone, Copy)]
@@ -89,19 +90,13 @@ pub(super) fn OperatorManager(user_id: String, email: String) -> impl IntoView {
     let error = RwSignal::new(String::new());
     let id_for_action = user_id;
     let action = Action::new_local(
-        move |(operation, actor_email, password, reason): &(
-            Operation,
-            String,
-            String,
-            OperatorReason,
-        )| {
+        move |(operation, password, reason): &(Operation, String, OperatorReason)| {
             let operation = *operation;
-            let actor_email = actor_email.clone();
             let password = password.clone();
             let reason = *reason;
             let id = id_for_action.clone();
             async move {
-                reauthenticate(&actor_email, password).await?;
+                confirm(auth, password).await?;
                 client::operator_action(&id, operation.api(), reason.as_str()).await
             }
         },
@@ -139,29 +134,30 @@ pub(super) fn OperatorManager(user_id: String, email: String) -> impl IntoView {
         <Dialog id="operator-designation" title="Manage Operator Designation" icon=IconName::Operator open=open busy=busy>
             <form class="space-y-4" on:submit=move |ev| {
                 ev.prevent_default();
-                let actor_email = auth.session.get_untracked().map_or_default(|session| session.email);
                 if !busy.get_untracked() && typed.get_untracked() == email_for_confirm
-                    && !password.get_untracked().is_empty() && !actor_email.is_empty() {
+                    && !auth.lacks_password(&password.get_untracked()) {
                     error.set(String::new());
-                    action.dispatch((selected.get_untracked(), actor_email, password.get_untracked(), reason.get_untracked()));
+                    action.dispatch((selected.get_untracked(), password.get_untracked(), reason.get_untracked()));
                 }
             }>
                 <p class="text-sm text-gray-700 dark:text-gray-200">{move || selected.get().label()}</p>
-                <p class="text-sm text-gray-600 dark:text-gray-300">"Confirm the target account and verify your own password. Approval and current authority are checked again by the server."</p>
+                <p class="text-sm text-gray-600 dark:text-gray-300">"Confirm the target account, and that it is you. Approval and current authority are checked again by the server."</p>
                 <ReasonSelect reason />
                 <label for="operator-target-confirm" class="block break-words text-sm font-medium">"Type "<code>{email.clone()}</code>" to confirm"</label>
                 <input id="operator-target-confirm" class="w-full rounded border border-gray-300 bg-white px-3 py-2 text-gray-900 dark:border-gray-600 dark:bg-gray-900 dark:text-white"
                     autocomplete="off" spellcheck="false" prop:value=move || typed.get()
                     on:input=move |ev| typed.set(event_target_value(&ev)) />
+                <PasswordOnly>
                 <label for="operator-actor-password" class="block text-sm font-medium">"Your password"</label>
                 <input id="operator-actor-password" type="password" autocomplete="current-password"
                     class="w-full rounded border border-gray-300 bg-white px-3 py-2 text-gray-900 dark:border-gray-600 dark:bg-gray-900 dark:text-white"
                     prop:value=move || password.get() on:input=move |ev| password.set(event_target_value(&ev)) />
+                </PasswordOnly>
                 <p role="alert" class="text-sm text-red-700 dark:text-red-300">{move || error.get()}</p>
                 <div class="flex justify-end gap-3">
                     <button type="button" class="cursor-pointer rounded px-3 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-700" disabled=move || busy.get() on:click=move |_| open.set(false)>"Cancel"</button>
                     <button type="submit" class="cursor-pointer rounded bg-blue-700 px-3 py-2 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-50"
-                        disabled=move || busy.get() || typed.get() != email || password.get().is_empty()>
+                        disabled=move || busy.get() || typed.get() != email || auth.lacks_password(&password.get())>
                         {move || if busy.get() { "Please wait…" } else { selected.get().label() }}
                     </button>
                 </div>

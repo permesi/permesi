@@ -116,7 +116,7 @@ pub(super) fn PublicKeysSection(editor: Editor) -> impl IntoView {
             <ReauthenticateDialog id="public-keys-reauth" error_id="public-keys-reauth-error" open=changes.reauth verified=move |()| changes.verified.set(true) />
             <div aria-live="polite">
                 {move || changes.verified.get().then(|| view! {
-                    <Alert kind=AlertKind::Info message="Password verified. Please make your change again.".to_owned() />
+                    <Alert kind=AlertKind::Info message="Confirmed. Please make your change again.".to_owned() />
                 })}
             </div>
         </section>

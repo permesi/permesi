@@ -311,7 +311,7 @@ fn RedirectEditor(
             <Button disabled=Signal::derive(move || save.pending().get() || redirect_selection_matches(&values.get(), &saved.get())) on_click=move |_| { error.set(String::new()); message.set(String::new()); save.dispatch(values.get_untracked()); }>{move || if save.pending().get() { "Saving…" } else { "Save Redirect URIs" }}</Button>
         </div>
         <ReauthenticateDialog id="redirect-reauth" error_id="redirect-reauth-error" open=reauth verified=move |()| {
-            message.set("Password verified. Save the redirect URIs again.".to_owned());
+            message.set("Confirmed. Save the redirect URIs again.".to_owned());
         } />
     </section> }
 }

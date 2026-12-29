@@ -56,12 +56,6 @@ struct SecurityStatus {
     recovery_codes_left: Option<u32>,
 }
 
-#[derive(Clone)]
-struct MfaAuthInput {
-    email: String,
-    password: String,
-}
-
 #[component]
 pub fn MeSecurityPage() -> impl IntoView {
     let auth = use_auth();
@@ -114,7 +108,7 @@ pub fn MeSecurityPage() -> impl IntoView {
                                 </section>
 
                                 // Two-factor authentication section
-                                <TwoFactorSection email status profile />
+                                <TwoFactorSection status profile />
 
                                 <SessionsSection />
 
@@ -151,7 +145,6 @@ pub fn MeSecurityPage() -> impl IntoView {
 /// Groups two-factor status, authenticator app, security keys, and recovery codes.
 #[component]
 fn TwoFactorSection(
-    email: StoredValue<String>,
     status: SecurityStatus,
     profile: LocalResource<Result<crate::features::me::types::MeProfile, AppError>>,
 ) -> impl IntoView {
@@ -200,12 +193,12 @@ fn TwoFactorSection(
                     </div>
                 </div>
 
-                <AuthenticatorSection email enabled=status.two_factor_enabled totp_enabled=status.totp_enabled profile />
+                <AuthenticatorSection enabled=status.two_factor_enabled totp_enabled=status.totp_enabled profile />
 
                 <SecurityKeysSection profile />
 
                 // Codes belong to the account, not to the authenticator app: they also help after a lost key.
-                {status.two_factor_enabled.then(|| view! { <RecoveryCodesSection email left=status.recovery_codes_left profile /> })}
+                {status.two_factor_enabled.then(|| view! { <RecoveryCodesSection left=status.recovery_codes_left profile /> })}
             </div>
         </section>
     }

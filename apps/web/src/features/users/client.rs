@@ -26,6 +26,13 @@ pub async fn sign_everybody_out() -> Result<(), AppError> {
     crate::app_lib::delete_json_with_headers_with_credentials("/v1/sessions", &[]).await
 }
 
+/// Ends every session of one person and what applications may do for them.
+pub async fn sign_out_person(id: &str) -> Result<(), AppError> {
+    let id = crate::features::oauth::paths::segment(id);
+    let path = format!("/v1/users/{id}/sessions");
+    crate::app_lib::delete_json_with_headers_with_credentials(&path, &[]).await
+}
+
 /// Reads designation state through the operator-only API.
 pub async fn get_operator(id: &str) -> Result<OperatorStatus, AppError> {
     get_json_with_credentials(&format!("/v1/users/{id}/operator")).await

@@ -10,6 +10,8 @@ pub(crate) mod link_token;
 
 pub(crate) mod opaque;
 
+pub(crate) mod proof;
+
 pub(crate) mod state;
 
 pub(crate) mod token;

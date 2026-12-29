@@ -1,5 +1,7 @@
 //! Who can sign in: the rule of the application and the people it does not decide about.
 //!
+//! Addresses and companies that may come in without an account are a list of their own.
+//!
 //! Flow Overview: the rule answers for everybody without an entry; an entry allows or blocks
 //! one person. Changes that take access away are confirmed first, because the server ends the
 //! affected sessions with this application at once. Every change needs a recent sign-in: the
@@ -19,8 +21,10 @@ use crate::{
             },
         },
         oauth::paths::ApplicationPaths,
+        providers::{self, RuleOwner},
     },
     routes::{
+        entry_rules::EntryRules,
         oauth::{
             common::{
                 CARD, EmptyState, FormError, INPUT, LABEL, LINK, Loading, SECONDARY,
@@ -138,7 +142,7 @@ pub(crate) fn PeoplePage() -> impl IntoView {
         }
         Some((Change::Add(..), Err(AppError::Http { status: 404, .. }))) => {
             error
-                .set("No account has this e-mail address. The person has to sign up first. If they did, reload this page: the application may have been deleted.".into());
+                .set("No account has this e-mail address. Let the address in without an account below, or ask the person to sign up. If they did, reload this page: the application may have been deleted.".into());
         }
         Some((_, Err(err))) => error.set(error_message(&err)),
         None => {}
@@ -158,7 +162,7 @@ pub(crate) fn PeoplePage() -> impl IntoView {
                 {move || match people.get() {
                     Some(Ok(page)) if cursor.nothing_listed(&page) => match rule {
                         Access::Everyone => view! { <EmptyState title="No exceptions" message="Everybody with an account can sign in. Block a person above if you need to." icon=IconName::Users /> },
-                        Access::Assigned => view! { <EmptyState title="Nobody can sign in yet" message="Add the first person above." icon=IconName::Users /> },
+                        Access::Assigned => view! { <EmptyState title="Nobody added yet" message="Add the first person above." icon=IconName::Users /> },
                     }.into_any(),
                     Some(Ok(page)) => view! {
                         <ul aria-label="People" class="divide-y divide-gray-200 rounded-xl border border-gray-200 bg-white dark:divide-gray-700 dark:border-gray-700 dark:bg-gray-800">
@@ -171,6 +175,7 @@ pub(crate) fn PeoplePage() -> impl IntoView {
                 }}
             </Suspense>
         </section>
+        <Newcomers paths />
         <Dialog id="access-change" title="Change who can sign in" icon=IconName::Users open busy>
             <p class="mb-4 break-words text-sm">{move || pending.get().map(|change| change.effect(rule))}</p>
             <FormError id="access-change-error" error />
@@ -184,6 +189,34 @@ pub(crate) fn PeoplePage() -> impl IntoView {
         </Dialog>
         <ReauthenticateDialog id="access-reauth" error_id="access-reauth-error" open=reauth verified=move |()| open.set(true) />
     </div> }.into_any()
+}
+
+/// Addresses and companies that may use this application without having registered. It needs a
+/// provider that confirms addresses and that the operators have set up.
+#[component]
+fn Newcomers(paths: StoredValue<ApplicationPaths>) -> impl IntoView {
+    let providers = LocalResource::new(|| async { providers::settings().await });
+    view! {
+        <Suspense>{move || providers.get().map(|result| match result {
+            Ok(list) => {
+                let ready: Vec<_> = list.into_iter()
+                    .filter(|settings| settings.enabled && settings.entry.is_some())
+                    .map(|settings| settings.provider)
+                    .collect();
+                if ready.is_empty() {
+                    view! {
+                        <p class="text-sm text-gray-600 dark:text-gray-300">
+                            "Do you want to let in people who have no account here yet? Turn on Google under "
+                            <A href=paths::SIGN_IN_PROVIDERS attr:class=LINK>"Sign-in providers"</A>" first."
+                        </p>
+                    }.into_any()
+                } else {
+                    view! { <EntryRules owner=RuleOwner::Application(paths.get_value()) providers=ready /> }.into_any()
+                }
+            }
+            Err(err) => view! { <Alert kind=AlertKind::Error message=error_message(&err) /> }.into_any(),
+        })}</Suspense>
+    }
 }
 
 /// Edits the rule for people without an entry.

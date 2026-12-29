@@ -34,6 +34,10 @@ One entry per person is the exception to the rule. `blocked` keeps a person out 
 decides, so removing a block gives access back where everyone may sign in. Only an existing account can
 be added, by its email address or ID.
 
+People without an account can be let in by the address or company they have at a sign-in provider. They then get
+only this application. See
+[Let people in without registering](sign-in-providers.md#let-people-in-without-registering).
+
 The rule is checked when consent is shown, when it is given, when a code is exchanged, at each refresh
 and by `/userinfo`. A change takes effect in its own transaction: whoever may no longer sign in loses open
 requests, refresh families and saved consent of every client of this application. Other applications are

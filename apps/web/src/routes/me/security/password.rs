@@ -11,7 +11,7 @@ use crate::{
         opaque::{OpaqueSuite, crypto_rng, identifiers, ksf, normalize_email, reauthenticate},
         state::use_auth,
         token,
-        types::{OpaquePasswordFinishRequest, OpaquePasswordStartRequest},
+        types::{AccountKind, OpaquePasswordFinishRequest, OpaquePasswordStartRequest},
     },
     routes::paths,
 };
@@ -34,6 +34,11 @@ struct ChangePasswordInput {
 #[component]
 pub(super) fn PasswordSection(email: StoredValue<String>) -> impl IntoView {
     let auth = use_auth();
+    let summary = move || match auth.account.get() {
+        AccountKind::Password => "Password is set",
+        AccountKind::Provider => "None. You sign in with a provider or a passkey.",
+        AccountKind::Company => "None. You sign in with your company's account.",
+    };
     let (current_password, set_current_password) = signal(String::new());
     let (new_password, set_new_password) = signal(String::new());
     let (confirm_password, set_confirm_password) = signal(String::new());
@@ -70,16 +75,18 @@ pub(super) fn PasswordSection(email: StoredValue<String>) -> impl IntoView {
                                                             "Password"
                                                         </p>
                                                         <p class="text-xs text-gray-500 dark:text-gray-400">
-                                                            "Password is set"
+                                                            {summary}
                                                         </p>
                                                     </div>
                                                 </div>
+                                                <Show when=move || auth.account.get() == AccountKind::Password>
                                                 <button
                                                     on:click=move |_| set_show_password_form.update(|v| *v = !*v)
                                                     class="text-sm font-medium text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-md px-3 py-1.5 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors cursor-pointer"
                                                 >
                                                     {move || if show_password_form.get() { "Cancel" } else { "Change password" }}
                                                 </button>
+                                                </Show>
                                             </div>
 
                                             <Show when=move || show_password_form.get()>

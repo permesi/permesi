@@ -9,7 +9,7 @@ use crate::{
     app_lib::{AppError, theme::Theme},
     components::{Alert, AlertKind, Icon, IconName, Spinner, icon_size},
     features::{
-        auth::{token, webauthn},
+        auth::{state::use_auth, token, types::AccountKind, webauthn},
         passkeys::{
             client,
             types::{
@@ -35,6 +35,14 @@ pub(super) fn CreatePasskeyControl(
     set_feedback: WriteSignal<Option<(AlertKind, String)>>,
 ) -> impl IntoView {
     let supported = webauthn_supported();
+    let auth = use_auth();
+    // The passkey of a company account must not let somebody in who left the company.
+    let purpose = move || match auth.account.get() {
+        AccountKind::Company => {
+            "Use a passkey to confirm changes. You sign in with your company's account."
+        }
+        _ => "Use a passkey to sign in without a password.",
+    };
     let (preview_mode, set_preview_mode) = signal(false);
     let (prepared_options, set_prepared_options) =
         signal::<Option<PasskeyRegisterOptionsResponse>>(None);
@@ -95,7 +103,7 @@ pub(super) fn CreatePasskeyControl(
                                     if preview_mode.get() {
                                         "Preview mode enabled. Passkeys are not stored yet."
                                     } else {
-                                        "Use a passkey to sign in without a password."
+                                        purpose()
                                     }
                                 }}
                             </p>

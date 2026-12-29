@@ -10,7 +10,7 @@ import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {createBrowserWorkspace,devToolsListUrl,devToolsReady} from './browser_files.mjs';
 import {checkSecuritySettings} from './security_settings.mjs';
-import {checkProviderConnection, checkProviderSettings, checkProviderSignIn, providerReply} from './providers.mjs';
+import {checkProviderConnection, checkProviderSettings, checkProviderSignIn, checkApplicationRules, checkWithoutPassword, checkSignOutPerson, providerReply} from './providers.mjs';
 import {checkPasskeyRegistration, checkPasskeySignIn, passkeyReply} from './passkeys.mjs';
 const webRoot = path.resolve(import.meta.dirname, '..');
 const root = process.env.PERMESI_WEB_TEST_DIST
@@ -93,7 +93,7 @@ let return404NextSessionRevoke=false;
 let registry=['openid','profile','email','address','phone','offline_access'].map((name,i)=>({id:`system-${i}`,application_id:app,name,description:`OIDC ${name} scope`,kind:'protocol',created_at:time,updated_at:time}));
 let redirects=[], allowed=[], requireRecentClientAuthentication=false;
 let secrets=[], secretSequence=0, delaySecretIssue=false, loseNextSecretResponse=false;
-let sessionKind='full';
+let sessionKind='full',sessionAccount='password';
 let sessionUser=null;
 let publicKeys=[],keyVisibility={ssh:'private',gpg:'private'},requireRecentKeyAuthentication=false;
 let exhaustMfaChallenge=false;let lockTotpCodes=false;
@@ -130,7 +130,7 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/v1/auth/settings'){assert.equal(req.headers.cookie,undefined);if(passwordResetEnabled===null)return send(404,'');return typeof passwordResetEnabled==='number'?send(passwordResetEnabled,''):send(200,{password_reset_enabled:passwordResetEnabled});}
   if(p==='/v1/auth/session')await holdSession;
   if(p==='/v1/auth/session'&&sessionDown)return send(503,'');
-  if(p==='/v1/auth/session')return sessionKind==='none'||(sessionKind==='mfa_challenge'&&exhaustMfaChallenge)?send(401,''):send(200,{user_id:sessionUser?.id??profileId,email:sessionUser?.email??'ui@example.test',is_operator:sessionIsOperator,session_kind:sessionKind,totp_enabled:true,webauthn_enabled:lockTotpCodes});
+  if(p==='/v1/auth/session')return sessionKind==='none'||(sessionKind==='mfa_challenge'&&exhaustMfaChallenge)?send(401,''):send(200,{user_id:sessionUser?.id??profileId,email:sessionUser?.email??'ui@example.test',is_operator:sessionIsOperator,session_kind:sessionKind,totp_enabled:true,webauthn_enabled:lockTotpCodes,account:sessionAccount});
   if(p==='/v1/me'&&req.method==='GET')return send(200,{id:profileId,email:'ui@example.test',display_name:profileDisplayName,locale:profileLocale,created_at:time,updated_at:time,roles:[],scopes:[],mfa_enabled:true,totp_enabled:totpEnabled,recovery_codes_left:recoveryCodesLeft});
   if(p==='/v1/me'&&req.method==='DELETE'){
    const refusal=accountDeletion.shift();
@@ -178,7 +178,7 @@ const server=http.createServer(async(req,res)=>{
    }
    return send(200,networkLimits);
   }
-  if(p===`/v1/users/${publicId}`)return send(200,{id:publicId,email:'older@example.test',display_name:null,locale:'en-US',role:null,created_at:time,updated_at:time,last_login_at:null,login_tracking_complete:true});
+  if(p===`/v1/users/${publicId}`)return send(200,{id:publicId,email:'older@example.test',display_name:null,locale:'en-US',role:null,created_at:time,updated_at:time,last_login_at:null,login_tracking_complete:true,came_with:'Google',company:'company.example'});
   if(p===`/v1/users/${publicId}/role`)return factorsStale?send(401,{error:{code:'reauthentication_required',message:'Verify your password before this change.'}}):send(204);
   if(p===`/v1/users/${publicId}/operator`)return send(200,{designation:'disabled',pending_enable:false,requested_by_me:false,requested_by_email:null,requested_reason:null,requested_at:null,can_approve:false});
   if(p===`/v1/auth/admin/users/${profileId}/username`)return req.method==='GET'?send(200,{username:'own-name',profile_version:1,last_withdrawal:null}):send(409);
@@ -756,6 +756,7 @@ try {
  await checkProviderSignIn({goto,wait,click,evaluate,requests,session:kind=>{sessionKind=kind;}});
  await checkProviderConnection({goto,wait,click,evaluate,requests});
  sessionIsOperator=true;await checkProviderSettings({goto,wait,click,fill,evaluate,call,requests,screenshots});sessionIsOperator=false;
+ await checkWithoutPassword({goto,wait,click,evaluate,requests,screenshots,account:kind=>{sessionAccount=kind;}});
  // Applications: an empty list, a creation that needs every answer, and the values shown once.
  sessionIsOperator=true;
  await goto('/account');await wait("document.querySelector('aside a[href=\"/console/applications\"]')");
@@ -807,13 +808,13 @@ try {
  const createdSecret=await evaluate("document.querySelector('#one-time-client-secret').textContent");
  assert(!await evaluate(`location.href.includes(${JSON.stringify(createdSecret)}) || Object.values(localStorage).concat(Object.values(sessionStorage)).some(value=>value.includes(${JSON.stringify(createdSecret)}))`),'Secret must never reach browser storage or URL');
  await screenshots('application-created');
- await click('I saved the secret – Add people');await wait(`location.pathname==='${route}/people' && document.body.innerText.includes('Nobody can sign in yet')`);
+ await click('I saved the secret – Add people');await wait(`location.pathname==='${route}/people' && document.body.innerText.includes('Nobody added yet')`);
  await evaluate('history.back()');await wait("document.querySelector('#create-application')");
  assert(!await evaluate(`document.documentElement.innerHTML.includes(${JSON.stringify(createdSecret)})`),'Going back must not show the secret again');
  // Who can sign in: every change says what it does and is sent only after a confirmation.
- await goto(`${route}/people`);await wait("document.body.innerText.includes('Nobody can sign in yet')");
+ await goto(`${route}/people`);await wait("document.body.innerText.includes('Nobody added yet')");
  await fill('add-person','nobody@example.test');await click('Add person');await wait("document.querySelector('#access-change').open");
- await click('Confirm');await wait("document.querySelector('#access-change-error').innerText.includes('has to sign up first')");await click('Cancel');
+ await click('Confirm');await wait("document.querySelector('#access-change-error').innerText.includes('or ask the person to sign up')");await click('Cancel');
  await fill('add-person','alice@example.test');requireRecentApplicationAuthentication=true;await click('Add person');
  await wait("document.querySelector('#access-change').open && document.querySelector('#access-change').innerText.includes('alice@example.test can sign in from now on.')");
  await click('Confirm');await wait("document.querySelector('#access-reauth').open && !document.querySelector('#access-change').open");
@@ -824,7 +825,9 @@ try {
  await click('Block alice@example.test');await wait("document.querySelector('#access-change').innerText.includes('open sessions with this application end now')");
  assert.equal(people[0].status,'allowed','Nothing changes before the confirmation');
  await click('Confirm');await wait("document.querySelector('ul[aria-label=People]')?.innerText.includes('Blocked')");
- await click('Remove alice@example.test');await click('Confirm');await wait("document.body.innerText.includes('Nobody can sign in yet')");
+ await click('Remove alice@example.test');await click('Confirm');await wait("document.body.innerText.includes('Nobody added yet')");
+ await checkApplicationRules({goto,wait,click,fill,evaluate,requests,screenshots,route,api:`/v1/applications/${app}/rules`});
+ await goto(`${route}/people`);await wait("document.body.innerText.includes('Nobody added yet')");
  await pick('access','everyone');await click('Save');await wait("document.querySelector('#access-change').innerText.includes('Every person with an account can sign in')");
  await click('Confirm');await wait("document.body.innerText.includes('No exceptions') && document.body.innerText.includes('Block person')");
  assert.equal(application.access,'everyone');
@@ -1571,7 +1574,7 @@ try {
   // Ten minutes after the sign-in, adding a factor asks for the password instead of ending there.
   factorsStale=true;
   const asks=id=>wait(`document.querySelector('#${id}-password')?.offsetParent&&document.body.innerText.includes('Verify your password')`);
-  await goto('/console/mfa/setup');await click('Verify Password');await asks('mfa-setup-reauth');
+  await goto('/console/mfa/setup');await click('Continue');await asks('mfa-setup-reauth');
   await goto('/account/security');await wait("document.body.innerText.includes('Use a passkey to sign in without a password.')");
   await delay(300);assert(!await evaluate("document.querySelector('#passkey-reauth-password')?.offsetParent"),'Opening the page asks for nothing');
   await click('Create passkey');await asks('passkey-reauth');
@@ -1584,6 +1587,7 @@ try {
   // The person is loaded again after the change, and the message stays.
   await click('Cancel');factorsStale=false;await click('Update Role');await wait("document.body.innerText.includes('Platform role updated.')");
   await delay(400);assert(await evaluate("document.body.innerText.includes('Platform role updated.')"),'The confirmation stays');
+  await checkSignOutPerson({wait,click,requests,screenshots,person:publicId});
   factorsStale=false;
   // A refused password is explained, and the next form starts without the old error.
   await goto('/account/security');await wait("document.querySelector('[aria-label=\"Remove passkey\"]')");

@@ -29,6 +29,10 @@ pub struct UserDetail {
     pub updated_at: String,
     pub last_login_at: Option<String>,
     pub login_tracking_complete: Option<bool>,
+    /// The provider whose first sign-in made the account.
+    pub came_with: Option<String>,
+    /// The company that decides whether this person may sign in.
+    pub company: Option<String>,
 }
 
 /// Server-issued operator designation state; browser controls are only UX hints.

@@ -4,6 +4,7 @@ mod detail;
 mod list;
 mod operator;
 mod picture;
+mod sign_out;
 mod username;
 
 pub(crate) use detail::UserDetailPage;

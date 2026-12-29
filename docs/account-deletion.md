@@ -37,12 +37,16 @@ leads to nobody. Applications know the same ID as `sub`, so a person who signs u
 | --- | --- | --- |
 | Who deleted which account | Proof of the deletion | 1 year |
 | Changes to roles, profile fields and published keys, suspensions | Answering questions about an incident | 1 year after the event |
+| Addresses and companies that operators let in or removed | Who gave whom access | 1 year after the event |
 | Removed pictures and withdrawn usernames, the latter with the name | Answering a complaint | 1 year after the event |
 | Blocked pictures, as a hash of the file | They stay blocked, whoever uploaded them first | Until unblocked |
 | Who became or stopped being a platform operator, or opened the infrastructure pages | Decides who may approve the next one | As long as the instance |
 | What the person did as an operator: network limits and bans, switches, applications, signing everybody out | History of the instance | As long as that history |
 | Messages to applications that the access ended, with the account ID | Applications end their own sessions | Until delivered, 1 day at most |
 | The public username, without the account | Nobody can pose as the previous owner | 90 days |
+
+An address that an operator listed to [let somebody in](sign-in-providers.md#let-people-in-without-registering) stays on that list
+until an operator removes it, because the list is the operator's. With it the person could come in again, as a new user.
 
 Raised network limits and bans keep working after the operator who set them left; the console then shows no name.
 

@@ -10,6 +10,7 @@ mod admin_network_limits;
 mod admin_user_images;
 mod applications;
 mod dashboard;
+mod entry_rules;
 mod health;
 mod login;
 mod me;

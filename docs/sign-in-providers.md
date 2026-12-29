@@ -12,10 +12,16 @@ the operator enters the registration that the provider gave to this instance.
 | Discord | Communities | Fixed | The account's number |
 | Permesi | People with an account on another Permesi | The other server | ID token |
 
-A person first connects the provider to their account under **Security**, while signed in with a password or
-passkey. Permesi never creates an account for somebody who comes from a provider and never matches accounts
-by e-mail address. Otherwise whoever controls an address at the provider could take over the account that uses
-the same address here. Permesi asks for nothing but the permanent identifier: no name, address or contacts.
+There are two ways to use a provider:
+
+- **Connect it.** Somebody with an account here connects the provider under **Security**, while signed in with a password
+  or passkey.
+- **Come in without registering.** An operator decides who may do that; at first it is nobody. Today only Google can
+  be used for it. See [without registering](#let-people-in-without-registering).
+
+Permesi never connects an existing account because the e-mail address is the same. Otherwise whoever controls an address
+at the provider could take over the account that uses it here. It asks for nothing but the permanent identifier, and for
+the address only where somebody could come in without registering. It never asks for a name or contacts.
 
 Applications notice nothing of this. They send people to Permesi as before, and the sign-in page offers the providers
 that are on.
@@ -115,6 +121,67 @@ Every change is recorded in `identity_provider_audit_log` with the operator and 
 the operator's account is deleted, the entry stays without a name. A change of the settings also ends the sign-ins that
 are under way; saving the same settings again, without entering a secret, does not.
 
+## Let people in without registering
+
+Somebody clicks **Continue with Google** and is in, without a form and without a password. On the page of the provider
+choose who may do that:
+
+| Choice | Who comes in |
+| --- | --- |
+| **Nobody** | Only people who connected the provider before. This is the default |
+| **Only addresses and companies I list** | `alice@gmail.com`, or `@example.com` for everybody whose account that company manages |
+| **Anyone** | Everybody with a Google account. They can then use every application that is open to anyone with an account |
+
+An application can let in addresses and companies of its own, on its page **Who can sign in**. That also works while the
+provider's choice is **Nobody**. These people get this application and no other. So "only alice@gmail.com may use this
+application" is one entry there. Somebody blocked in an application stays blocked, whatever a list says.
+
+People who registered here themselves don't depend on any of this. An address that already has an account can't be listed;
+allow that person on the page of the application instead.
+
+### What counts
+
+1. **The permanent identifier decides who somebody is.** The address only decides whether they may come in.
+2. **An address counts only if Google is responsible for it:** `@gmail.com`, or an account that a company manages with
+   Google Workspace. Other addresses are refused, because
+   [Google doesn't keep checking them](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token).
+3. **A listed address belongs to the first person who comes in with it.** If the address is given to somebody else later,
+   that person is refused. Remove the entry and add it again to let them in.
+4. **A company is what Google says about the account, not the text after the `@`.** It has to be the same domain exactly.
+   `@gmail.com` is refused as a company, because everybody can have such an address.
+5. **An unfinished registration with the same address goes away.** Otherwise somebody could register the address
+   in advance and share the account later.
+
+Everything is checked again whenever somebody signs in, in any way, and removing an entry ends at once what it gave.
+Changes are recorded in `entry_rule_audit_log`, and those of an application in its history too.
+
+### Personal and company accounts
+
+Which kind an account is depends on what let the person in the first time, and never changes.
+
+| | Personal: an address, or anyone | Company: `@example.com` |
+| --- | --- | --- |
+| Signs in with | The provider, an own passkey, or a password set later | Only the provider |
+| What a passkey is for | Signing in and confirming changes | Only confirming changes |
+| Connect another provider | Yes | No |
+| Asked again | After the usual lifetime of a session | Also when the time of the company is over |
+
+**Ask the company again after** is that time, 24 hours by default and between 1 hour and 30 days. It counts from the last
+sign-in with the provider and covers applications too. When it is over the person clicks **Continue with Google** once
+more, usually without a password. So somebody who left the company, and whom nobody reported, is out by then at the latest.
+To end it at once, [suspend the account](account-containment.md).
+
+A shorter time applies at once to everybody who is signed in; a longer one from the next sign-in on.
+
+### Accounts without a password
+
+- Sensitive changes need a passkey instead of a password. The first one can be created within ten minutes after signing in
+  with the provider, in that same session. The owner gets a mail about it.
+- **Forgot password** sets a first password for a personal account, if password reset is on.
+- Trying a password on such an account gets the same answer as an unknown address.
+- The last way to sign in can't be removed.
+- The address follows the one at the provider, as long as there is no password.
+
 ## What a person can do
 
 | Action | Needs |
@@ -123,8 +190,8 @@ are under way; saving the same settings again, without entering a secret, does n
 | Sign in | The connected account, then the second factor if the account has one. A recovery code needs a sign-in with the password or a passkey |
 | Disconnect | A password or passkey proof of the last ten minutes. It works while the provider is turned off |
 
-An account has one connection per provider, and an account at a provider belongs to one account here. Everybody keeps
-their password, so disconnecting or losing the account there locks nobody out.
+An account has one connection per provider, and an account at a provider belongs to one account here. The only way in
+can't be disconnected.
 
 A sign-in with a provider is a full sign-in for applications, but no proof of the password: changing the password, a
 factor, a connection, an application or an operator asks for the password first. So somebody who takes over an account
@@ -172,7 +239,7 @@ other name is refused for every provider.
 | `provider_error` | Meaning |
 | --- | --- |
 | `cancelled` | The person declined at the provider |
-| `not_connected` | Nobody can sign in with this account. The answer is the same for a suspended account |
+| `not_connected` | Nobody can sign in with this account. The answer is the same whether it is not connected, not allowed, suspended, or its address has an account here already. The server's log says which |
 | `taken` | It is connected to another account here |
 | `reauthenticate` | The password is needed again before connecting |
 | `password_needed` | The account must set up its second factor first, with its password or a passkey |
@@ -202,6 +269,9 @@ many. Both are described in [authentication operations](authentication-operation
 | `GET /v1/auth/provider/{provider}/callback` | The provider sends the browser here |
 | `GET /v1/me/providers`, `POST` and `DELETE /v1/me/providers/{provider}` | The owner of the account |
 | `GET /v1/admin/providers`, `PUT /v1/admin/providers/{provider}` | Enabled platform operators |
+| `GET` and `POST /v1/admin/providers/{provider}/rules`, `DELETE /v1/admin/providers/{provider}/rules/{rule_id}` | Enabled platform operators; a change needs a recent password or passkey |
+| `GET` and `POST /v1/applications/{app_id}/rules`, `DELETE /v1/applications/{app_id}/rules/{rule_id}` | The same, for one application |
+| `POST /v1/auth/passkey/reauth/start` and `/finish` | The owner of the account, to confirm a change with a passkey |
 
 ## Add a provider
 
@@ -223,6 +293,9 @@ A provider is one file with facts, one icon and one line. There is no code to wr
    ```
 
 6. Try it with a real registration, and add it to the tables above.
+
+A provider answers for no address (`AnswersFor::Nobody`) until its documentation says which ones it is responsible for. A claim
+that the address was checked once is not enough: with it, people could come in with an address that is not theirs anymore.
 
 If a provider needs something these files can't say, extend the shared code in `oidc.rs`, `user_endpoint.rs` or `wire.rs` with an
 option that names what it does. Never make a check weaker for all providers to fit one.

@@ -3,31 +3,31 @@
 //! Flow Overview: The section collects browser-local input, completes the existing
 //! authentication ceremony and calls its session-authenticated mutation API.
 
-use super::MfaAuthInput;
 use crate::{
     app_lib::{AppError, theme::Theme},
     components::{Alert, AlertKind, Button, Icon, IconName, Spinner, icon_size},
-    features::auth::{client as auth_client, opaque::reauthenticate},
+    features::auth::{client as auth_client, proof::confirm, state::use_auth},
+    routes::oauth::reauth::PasswordOnly,
 };
 use leptos::{ev::SubmitEvent, prelude::*};
 
 /// Regenerates recovery codes after password proof and shows them only in this view.
 #[component]
 pub(super) fn RecoveryCodesSection(
-    email: StoredValue<String>,
     left: Option<u32>,
     profile: LocalResource<Result<crate::features::me::types::MeProfile, AppError>>,
 ) -> impl IntoView {
+    let auth = use_auth();
     let none_left = left == Some(0);
     // Recovery codes signals
     let (show_recovery_codes_form, set_show_recovery_codes_form) = signal(false);
     let (recovery_password, set_recovery_password) = signal(String::new());
     let (regenerated_codes, set_regenerated_codes) = signal::<Option<Vec<String>>>(None);
 
-    let regenerate_codes_action = Action::new_local(move |input: &MfaAuthInput| {
-        let input = input.clone();
+    let regenerate_codes_action = Action::new_local(move |password: &String| {
+        let password = password.clone();
         async move {
-            reauthenticate(&input.email, input.password).await?;
+            confirm(auth, password).await?;
 
             // 2. Call regeneration endpoint
             let response = auth_client::regenerate_recovery_codes().await?;
@@ -77,7 +77,7 @@ pub(super) fn RecoveryCodesSection(
                                                 </div>
 
                                                 <Show when=move || show_recovery_codes_form.get()>
-                                                    {recovery_form(email, recovery_password, set_recovery_password, regenerate_codes_action, none_left)}
+                                                    {recovery_form(recovery_password, set_recovery_password, regenerate_codes_action, none_left)}
                                                 </Show>
 
                                                 <Show when=move || regenerated_codes.get().is_some()>
@@ -108,34 +108,31 @@ pub(super) fn RecoveryCodesSection(
 
 /// Confirms password proof before the owning section regenerates recovery codes.
 fn recovery_form(
-    email: StoredValue<String>,
     recovery_password: ReadSignal<String>,
     set_recovery_password: WriteSignal<String>,
-    regenerate_codes_action: Action<MfaAuthInput, Result<Vec<String>, AppError>>,
+    regenerate_codes_action: Action<String, Result<Vec<String>, AppError>>,
     none_left: bool,
 ) -> impl IntoView {
+    let auth = use_auth();
     view! { <form
         class="mt-6 space-y-4 max-w-md bg-gray-50 dark:bg-gray-900/50 p-4 rounded-lg border border-gray-100 dark:border-gray-700 shadow-sm"
         on:submit=move |event: SubmitEvent| {
             event.prevent_default();
             let password = recovery_password.get_untracked();
-            if password.trim().is_empty() {
+            if auth.lacks_password(&password) {
                 return;
             }
-            regenerate_codes_action.dispatch(MfaAuthInput {
-                email: email.get_value(),
-                password,
-            });
+            regenerate_codes_action.dispatch(password);
         }
     >
         <p class="text-xs text-gray-600 dark:text-gray-400 mb-4">
             {if none_left {
-                "Enter your password to create your recovery codes."
+                "Each code signs you in once without your device."
             } else {
-                "Regenerating codes will invalidate your existing set. Enter your password to continue."
+                "Regenerating codes will invalidate your existing set."
             }}
         </p>
-        <div>
+        <PasswordOnly><div>
             <label class="block mb-1 text-xs font-medium text-gray-700 dark:text-gray-300" for="recovery_password">
                 "Password"
             </label>
@@ -146,7 +143,7 @@ fn recovery_form(
                 required
                 on:input=move |event| set_recovery_password.set(event_target_value(&event))
             />
-        </div>
+        </div></PasswordOnly>
         <div class="pt-2 flex items-center gap-4">
             <Button button_type="submit" disabled=regenerate_codes_action.pending()>
                 {if none_left { "Create codes" } else { "Regenerate codes" }}

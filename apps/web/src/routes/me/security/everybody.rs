@@ -11,11 +11,14 @@ use crate::{
     app_lib::AppError,
     components::{Icon, IconName, icon_size, ui::Dialog},
     features::{
-        auth::{opaque::reauthenticate, state::use_auth},
+        auth::{proof::confirm, state::use_auth},
         users::client,
     },
     routes::{
-        oauth::common::{DESTRUCTIVE, FormError, INPUT, LABEL, SECONDARY, error_message},
+        oauth::{
+            common::{DESTRUCTIVE, FormError, INPUT, LABEL, SECONDARY, error_message},
+            reauth::PasswordOnly,
+        },
         paths,
     },
 };
@@ -35,12 +38,8 @@ pub(super) fn SignEverybodyOut() -> impl IntoView {
     let navigate = use_navigate();
     let end = Action::new_local(move |password: &String| {
         let password = password.clone();
-        let email = auth.session.get_untracked().map(|session| session.email);
         async move {
-            let email = email.ok_or_else(|| {
-                AppError::Config("Your session has expired. Sign in again.".to_owned())
-            })?;
-            reauthenticate(&email, password).await?;
+            confirm(auth, password).await?;
             client::sign_everybody_out().await
         }
     });
@@ -65,8 +64,9 @@ pub(super) fn SignEverybodyOut() -> impl IntoView {
         }
     });
     let busy = end.pending();
-    let ready =
-        Signal::derive(move || !busy.get() && typed.get() == PHRASE && !password.get().is_empty());
+    let ready = Signal::derive(move || {
+        !busy.get() && typed.get() == PHRASE && !auth.lacks_password(&password.get())
+    });
     view! {
         <Show when=move || auth.is_operator.get()>
         <section aria-labelledby="everybody-title" class="space-y-3 rounded-lg border border-red-200 bg-white p-5 dark:border-red-900 dark:bg-gray-800">
@@ -97,11 +97,13 @@ pub(super) fn SignEverybodyOut() -> impl IntoView {
                     <input id="everybody-phrase" class=INPUT autofocus autocomplete="off" spellcheck="false" aria-describedby="everybody-error"
                         prop:value=move || typed.get() disabled=move || busy.get() on:input=move |ev| typed.set(event_target_value(&ev)) />
                 </div>
+                <PasswordOnly>
                 <div>
                     <label for="everybody-password" class=LABEL>"Your password"</label>
                     <input id="everybody-password" type="password" class=INPUT autocomplete="current-password" aria-describedby="everybody-error"
                         prop:value=move || password.get() disabled=move || busy.get() on:input=move |ev| password.set(event_target_value(&ev)) />
                 </div>
+                </PasswordOnly>
                 <FormError id="everybody-error" error />
                 <div class="flex flex-wrap justify-end gap-3">
                     <button type="button" class=SECONDARY disabled=move || busy.get() on:click=move |_| open.set(false)>"Cancel"</button>

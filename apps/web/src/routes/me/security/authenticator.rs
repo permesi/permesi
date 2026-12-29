@@ -3,12 +3,12 @@
 //! Flow Overview: The section collects browser-local input, completes the existing
 //! authentication ceremony and calls its session-authenticated mutation API.
 
-use super::{MfaAuthInput, password_error};
+use super::password_error;
 use crate::{
     app_lib::{AppError, theme::Theme},
     components::{Alert, AlertKind, Icon, IconName, Spinner, icon_size},
-    features::auth::{client as auth_client, opaque::reauthenticate, state::use_auth},
-    routes::paths,
+    features::auth::{client as auth_client, proof::confirm, state::use_auth},
+    routes::{oauth::reauth::PasswordOnly, paths},
 };
 use leptos::{ev::SubmitEvent, prelude::*};
 use leptos_router::hooks::use_navigate;
@@ -16,7 +16,6 @@ use leptos_router::hooks::use_navigate;
 /// Owns authenticator settings and rechecks current session authority on removal.
 #[component]
 pub(super) fn AuthenticatorSection(
-    email: StoredValue<String>,
     enabled: bool,
     totp_enabled: bool,
     profile: LocalResource<Result<crate::features::me::types::MeProfile, AppError>>,
@@ -27,10 +26,10 @@ pub(super) fn AuthenticatorSection(
     let (delete_password, set_delete_password) = signal(String::new());
 
     // Derived security status from profile
-    let disable_totp_action = Action::new_local(move |input: &MfaAuthInput| {
-        let input = input.clone();
+    let disable_totp_action = Action::new_local(move |password: &String| {
+        let password = password.clone();
         async move {
-            reauthenticate(&input.email, input.password).await?;
+            confirm(auth, password).await?;
 
             // 2. Call disable endpoint
             auth_client::mfa_totp_disable().await
@@ -85,7 +84,7 @@ pub(super) fn AuthenticatorSection(
 
                                                 <Show when=move || show_delete_totp_form.get()>
                                                     <div class="mt-4">
-                                                        {removal_form(RemovalForm { email, delete_password, set_delete_password, set_show_delete_totp_form, disable_totp_action })}
+                                                        {removal_form(RemovalForm { delete_password, set_delete_password, set_show_delete_totp_form, disable_totp_action })}
                                                     </div>
                                                 </Show>
                                             </div>
@@ -96,35 +95,31 @@ pub(super) fn AuthenticatorSection(
 
 #[derive(Clone, Copy)]
 struct RemovalForm {
-    email: StoredValue<String>,
     delete_password: ReadSignal<String>,
     set_delete_password: WriteSignal<String>,
     set_show_delete_totp_form: WriteSignal<bool>,
-    disable_totp_action: Action<MfaAuthInput, Result<(), AppError>>,
+    disable_totp_action: Action<String, Result<(), AppError>>,
 }
 
 /// Renders the confirmation form using only its owning section's state.
 fn removal_form(state: RemovalForm) -> impl IntoView {
     let RemovalForm {
-        email,
         delete_password,
         set_delete_password,
         set_show_delete_totp_form,
         disable_totp_action,
     } = state;
+    let auth = use_auth();
     view! {
     <form
                                                                 class="space-y-4 max-w-md bg-red-50 dark:bg-red-900/10 p-4 rounded-lg border border-red-100 dark:border-red-900/30"
                                                                 on:submit=move |event: SubmitEvent| {
                                                                     event.prevent_default();
                                                                     let password = delete_password.get_untracked();
-                                                                    if password.trim().is_empty() {
+                                                                    if auth.lacks_password(&password) {
                                                                         return;
                                                                     }
-                                                                    disable_totp_action.dispatch(MfaAuthInput {
-                                                                        email: email.get_value(),
-                                                                        password,
-                                                                    });
+                                                                    disable_totp_action.dispatch(password);
                                                                 }
                                                             >
                                                                 <div class="flex items-start space-x-3 mb-2">
@@ -134,9 +129,9 @@ fn removal_form(state: RemovalForm) -> impl IntoView {
                                                                     </p>
                                                                 </div>
                                                                 <p class="text-xs text-red-700 dark:text-red-300 mb-4">
-                                                                    "Signing in will no longer accept codes from this app. Without a security key, two-factor authentication is off afterwards. Enter your password to confirm."
+                                                                    "Signing in will no longer accept codes from this app. Without a security key, two-factor authentication is off afterwards."
                                                                 </p>
-                                                                <div>
+                                                                <PasswordOnly><div>
                                                                     <label class="block mb-1 text-xs font-medium text-red-900 dark:text-red-200" for="delete_password">
                                                                         "Password"
                                                                     </label>
@@ -147,7 +142,7 @@ fn removal_form(state: RemovalForm) -> impl IntoView {
                                                                         required
                                                                         on:input=move |event| set_delete_password.set(event_target_value(&event))
                                                                     />
-                                                                </div>
+                                                                </div></PasswordOnly>
                                                                 <div class="pt-2 flex items-center gap-3">
                                                                     <button
                                                                         type="submit"

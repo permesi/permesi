@@ -6,7 +6,7 @@
 
 use crate::features::auth::{
     client,
-    types::{AdminElevateResponse, UserSession},
+    types::{AccountKind, AdminElevateResponse, UserSession},
 };
 use leptos::{prelude::*, task::spawn_local};
 
@@ -31,6 +31,9 @@ pub struct AuthContext {
     pub is_authenticated: Signal<bool>,
     pub is_full_session: Signal<bool>,
     pub is_operator: Signal<bool>,
+    /// What the owner proves themselves with. It keeps its last value after signing out, so that a
+    /// page on its way out is not rebuilt.
+    pub account: Signal<AccountKind>,
     pub is_loading: RwSignal<bool>,
     /// True while the server could not be asked whether somebody is signed in.
     pub is_unreachable: RwSignal<bool>,
@@ -57,6 +60,15 @@ impl AuthContext {
         .into();
         let is_operator =
             Memo::new(move |_| session.get().is_some_and(|session| session.is_operator)).into();
+        let account = Memo::new(move |before: Option<&AccountKind>| {
+            session.with(|session| {
+                session.as_ref().map_or_else(
+                    || before.copied().unwrap_or_default(),
+                    |session| session.account,
+                )
+            })
+        })
+        .into();
         let oauth_resuming = RwSignal::new(false);
         Self {
             session,
@@ -64,6 +76,7 @@ impl AuthContext {
             is_authenticated,
             is_full_session,
             is_operator,
+            account,
             is_loading,
             is_unreachable: RwSignal::new(false),
             oauth_resuming,

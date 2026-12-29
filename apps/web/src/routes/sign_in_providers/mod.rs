@@ -31,7 +31,7 @@ pub(crate) fn SignInProvidersPage() -> impl IntoView {
             <header class="px-3">
                 <h1 class="text-2xl font-semibold">"Sign-in providers"</h1>
                 <p class="mt-1 text-gray-600 dark:text-gray-300">
-                    "Let people sign in with an account they already have. They connect it to their account here first, under Security. "
+                    "Let people sign in with an account they already have. They connect it to their account here, or come in without one where you allow it. "
                     <a href=guide_url(GUIDE) target="_blank" rel="noopener noreferrer" class=LINK>"Read the guide"</a>
                 </p>
             </header>
