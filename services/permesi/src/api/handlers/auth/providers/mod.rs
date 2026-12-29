@@ -435,6 +435,15 @@ impl Failure {
     }
 }
 
+/// Refuses without telling the browser why. The log says it, without naming anybody.
+fn refused(provider: Provider, reason: &str) -> Failure {
+    tracing::info!(
+        provider = provider.id(),
+        "Sign-in provider: refused, {reason}"
+    );
+    Failure::NotConnected
+}
+
 /// Keeps a dependency's error out of the browser; its cause was logged without values.
 fn unavailable(step: &str, error: &dyn std::fmt::Display) -> Failure {
     tracing::error!("Sign-in provider: failed to {step}: {error}");

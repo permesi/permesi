@@ -258,6 +258,17 @@ other name is refused for every provider.
 | `failed` | The return doesn't belong to this browser, was used, took too long, or its token is not valid |
 | `unavailable` | The provider, OpenBao or the database did not answer, a limit was reached, or the provider refused the client ID, secret or return address. The server's log says which |
 
+For `not_connected`, look for `Sign-in provider: refused` in the log, which needs the log level `info`. It names nobody.
+
+| The log says | What to do |
+| --- | --- |
+| `the address already has an account, …` | That person signs in with a passkey or password and connects the provider under Security. Permesi never does it because the address is the same |
+| `nobody connected this account` | Nobody may come in without registering, or the provider isn't responsible for the address. See [who may come in](#let-people-in-without-registering) |
+| `no rule lets this address in` | Add the address to the list |
+| `the signup mode accepts nobody with this address` | Add the address to the list, or change `--signup-mode` |
+| `the domain of the address is refused here` | It is in `--signup-refused-domain` |
+| `the account is suspended, …` | Reactivate the account, if that is right |
+
 If the provider itself shows an error about the redirect URI, the return address there differs from the one in the console.
 
 ## Settings and limits

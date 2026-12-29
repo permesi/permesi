@@ -86,6 +86,8 @@ pub(super) enum Created {
     Account(Uuid),
     /// The address or the identifier has an account already, maybe since a moment ago.
     Exists,
+    /// This server takes no addresses of that domain.
+    RefusedDomain,
 }
 
 /// Creates the account, its connection and its origin, without any session. The caller must check
@@ -102,7 +104,10 @@ pub(super) async fn create(
     revision: Uuid,
 ) -> Result<Created, Failure> {
     let storage = |error: sqlx::Error| unavailable("create an account", &error);
-    if !policy.accepts_from_provider(&address.email) || !free(connection, &address.email).await? {
+    if !policy.accepts_from_provider(&address.email) {
+        return Ok(Created::RefusedDomain);
+    }
+    if !free(connection, &address.email).await? {
         return Ok(Created::Exists);
     }
     let created: Option<Uuid> = sqlx::query_scalar(
@@ -129,7 +134,10 @@ pub(super) async fn create(
     .rows_affected()
         == 1;
     if !connected {
-        return Err(Failure::NotConnected);
+        return Err(super::refused(
+            provider,
+            "another sign-in just connected this account",
+        ));
     }
     settings::hold(connection, provider, revision).await?;
     let recorded = sqlx::query(
@@ -154,7 +162,10 @@ pub(super) async fn create(
         == 1;
     // Somebody came in with it, disconnected it and still has that account.
     if !recorded {
-        return Err(Failure::NotConnected);
+        return Err(super::refused(
+            provider,
+            "somebody came in with this account before and disconnected it",
+        ));
     }
     Ok(Created::Account(user))
 }

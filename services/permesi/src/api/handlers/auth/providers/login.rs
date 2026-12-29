@@ -34,7 +34,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
-use tracing::{error, info, warn};
+use tracing::{error, warn};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -436,13 +436,8 @@ impl Visit<'_> {
         })
     }
 
-    /// Refuses without telling the browser why. The log says it, without naming anybody.
     fn refused(&self, reason: &str) -> Failure {
-        info!(
-            provider = self.provider.id(),
-            "Sign-in provider: refused, {reason}"
-        );
-        Failure::NotConnected
+        super::refused(self.provider, reason)
     }
 
     /// Finds the account, or creates it for somebody who may enter, and leaves it locked.
@@ -476,13 +471,19 @@ impl Visit<'_> {
                     return Ok((user, FirstFactor::Origin, tx));
                 }
                 // Two first clicks at once: the other one may have created it.
+                Created::RefusedDomain => {
+                    return Err(self.refused("the domain of the address is refused here"));
+                }
                 Created::Exists => {
                     owner = entry::owner(&mut *tx, self.provider, subject).await?;
                 }
             }
         }
-        let owner =
-            owner.ok_or_else(|| self.refused("the address has an account or is refused"))?;
+        let owner = owner.ok_or_else(|| {
+            self.refused(
+                "the address already has an account, which must connect the provider first",
+            )
+        })?;
         let first = self
             .lock_owner(&mut tx, owner, person, pending, attributed)
             .await?;
@@ -537,11 +538,11 @@ impl Visit<'_> {
         .rows_affected()
             == 1;
         if !still_connected {
-            return Err(Failure::NotConnected);
+            return Err(self.refused("the account was disconnected meanwhile"));
         }
         *attributed = Some(owner);
         if usable != Some(true) {
-            return Err(Failure::NotConnected);
+            return Err(self.refused("the account is suspended, or was contained meanwhile"));
         }
         settings::hold(tx, self.provider, pending.revision).await?;
         let came_this_way = entry::came_with(&mut **tx, owner, self.provider, &person.subject)

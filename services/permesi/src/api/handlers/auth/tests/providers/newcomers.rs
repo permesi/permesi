@@ -170,6 +170,71 @@ async fn newcomers_need_an_operator_who_lets_them_in() -> Result<()> {
     lab.stays_out(ALICE, &json!({})).await
 }
 
+/// Runs one sign-in and returns the line that says why it was refused.
+async fn logged_refusal(lab: &Lab, subject: &str, about: &Value) -> Result<String> {
+    use std::{io, sync::Mutex};
+    use tracing::instrument::WithSubscriber as _;
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+    impl io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let mut log = self.0.lock().map_err(|_| io::ErrorKind::Other)?;
+            log.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    lab.stays_out(subject, about)
+        .with_subscriber(subscriber)
+        .await?;
+    let written = log.0.lock().map_err(|_| anyhow!("log"))?.clone();
+    let written = String::from_utf8(written)?;
+    let mut lines = written.lines().filter(|line| line.contains("refused, "));
+    let line = lines.next().context("no reason in the log")?.to_owned();
+    assert_eq!(lines.next(), None, "more than one reason");
+    for private in ["gmail.com", subject] {
+        assert!(!written.contains(private), "{written}");
+    }
+    Ok(line)
+}
+
+/// The page never says why somebody can't sign in, so the log has to, and without naming them.
+#[tokio::test]
+async fn refused_people_leave_a_reason_in_the_log() -> Result<()> {
+    let lab = Lab::new().await?;
+    let alice = gmail("alice@gmail.com");
+    // Google isn't asked for an address yet, so it sends none.
+    let reason = logged_refusal(&lab, ALICE, &json!({})).await?;
+    assert!(reason.contains("nobody connected this account"), "{reason}");
+
+    lab.run("UPDATE identity_providers SET new_people='listed'")
+        .await?;
+    let reason = logged_refusal(&lab, ALICE, &alice).await?;
+    assert!(reason.contains("no rule lets this address in"), "{reason}");
+
+    lab.run("UPDATE identity_providers SET new_people='anyone'")
+        .await?;
+    let (user, _) = lab.enters(ALICE, &alice).await?;
+    let reason = logged_refusal(&lab, BOB, &alice).await?;
+    assert!(reason.contains("already has an account"), "{reason}");
+
+    sqlx::query("UPDATE users SET status='disabled' WHERE id=$1")
+        .bind(user)
+        .execute(lab.pool())
+        .await?;
+    let reason = logged_refusal(&lab, ALICE, &alice).await?;
+    assert!(reason.contains("suspended"), "{reason}");
+    Ok(())
+}
+
 /// Somebody may have registered the address of another person in advance and wait for the mail to be
 /// confirmed. Nothing of that is left after the owner's first click.
 #[tokio::test]
