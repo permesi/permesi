@@ -175,6 +175,29 @@ pub(crate) fn spawn_outbox_worker(
     }))
 }
 
+/// Says why the outbox could not be read or written, without the text of the error, which could
+/// hold an address. One failure that the next poll recovers from is only a warning.
+fn report_storage_failure(purpose: Purpose, failures: u32, error: &anyhow::Error) {
+    let purpose = purpose.name();
+    let reason = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<sqlx::Error>())
+        .map_or_else(
+            || "not a database error".to_owned(),
+            service_utils::database::safe_error_summary,
+        );
+    if failures > 1 {
+        tracing::error!(
+            purpose,
+            failures,
+            reason,
+            "email outbox storage unavailable"
+        );
+    } else {
+        tracing::warn!(purpose, reason, "email outbox storage unavailable");
+    }
+}
+
 /// Dependencies shared by the senders of one worker.
 struct Batch<'a> {
     pool: &'a PgPool,
@@ -192,12 +215,17 @@ impl Batch<'_> {
         sender: &mut transport::Sender,
         purpose: Purpose,
     ) -> std::convert::Infallible {
+        let mut failures = 0_u32;
         loop {
             let wait = match self.process(sender, purpose).await {
-                Ok(Some(cooldown)) => cooldown.max(self.config.poll_interval()),
-                Ok(None) => self.config.poll_interval(),
-                Err(_) => {
-                    tracing::error!("email outbox storage unavailable");
+                Ok(cooldown) => {
+                    failures = 0;
+                    let pause = self.config.poll_interval();
+                    cooldown.map_or(pause, |cooldown| cooldown.max(pause))
+                }
+                Err(error) => {
+                    failures = failures.saturating_add(1);
+                    report_storage_failure(purpose, failures, &error);
                     self.config.poll_interval()
                 }
             };

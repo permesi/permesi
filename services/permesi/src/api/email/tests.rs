@@ -444,3 +444,53 @@ async fn outbox_runtime_login_and_schema_reapplication_preserve_claims() -> Resu
     assert_eq!(outcomes, ["smtp_accepted", "smtp_rejected"]);
     Ok(())
 }
+
+/// The first failure is a warning and the next one an error; both say why, and neither repeats what
+/// the error text holds.
+#[test]
+fn storage_failure_is_logged_with_its_kind_and_without_its_text() -> Result<()> {
+    #[derive(Clone, Default)]
+    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let mut log = self.0.lock().map_err(|_| std::io::ErrorKind::Other)?;
+            log.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        let timed_out = anyhow::Error::new(sqlx::Error::PoolTimedOut).context("alice@example.com");
+        report_storage_failure(Purpose::PasswordReset, 1, &timed_out);
+        let other = anyhow::anyhow!("no key for alice@example.com");
+        report_storage_failure(Purpose::Verification, 2, &other);
+    });
+    let written = String::from_utf8(log.0.lock().map_err(|_| anyhow::anyhow!("log"))?.clone())?;
+    let lines: Vec<&str> = written.lines().collect();
+    let [first, second] = lines[..] else {
+        anyhow::bail!("expected two lines: {written}");
+    };
+    assert!(
+        first.contains("WARN") && first.contains("password_reset"),
+        "{first}"
+    );
+    assert!(
+        first.contains("timed out waiting for a connection"),
+        "{first}"
+    );
+    assert!(
+        second.contains("ERROR") && second.contains("verify_email"),
+        "{second}"
+    );
+    assert!(second.contains("not a database error"), "{second}");
+    assert!(!written.contains("alice"), "{written}");
+    Ok(())
+}
