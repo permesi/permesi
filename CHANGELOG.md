@@ -2,6 +2,30 @@
 
 Releases before 0.7.0 are described on the [releases page](https://github.com/permesi/permesi/releases).
 
+## Unreleased
+
+**This version needs an SQL upgrade of both databases.** Stop Permesi and Genesis, apply
+`db/sql/upgrade_permesi.sql` as `openbao_permesi` and `db/sql/upgrade_genesis.sql` as `openbao_genesis`, and only
+then start the new version. Neither starts before that. The OpenTofu module did not change. See
+[Upgrading the database](SETUP.md#upgrading-the-database).
+
+- **Google can let people in without registering.** Choose on the page of the provider who may do that: nobody, which
+  is the default, only addresses and companies you list, or anyone. An application can let in addresses and companies
+  of its own, so "only alice@gmail.com may use this application" is one entry. See
+  [Let people in without registering](docs/sign-in-providers.md#let-people-in-without-registering).
+- "Anyone" is no way around the signup of the server: with signup closed or restricted a new account is refused as in
+  the form, it counts against the same limits, and the human check is asked where it is on. People with an account are
+  never asked.
+- An account can exist without a password. Its owner confirms changes with a passkey and can set a password later.
+- People whom a company lets in sign in only with that company's account and are asked again after a set time, 24 hours
+  by default. Removing an entry ends what it gave at once.
+- An operator can sign one person out everywhere.
+- The Genesis database records its schema revision. One command upgrades it and checks the result, and Genesis refuses
+  to start on an older schema.
+- `/health` of Permesi reports its version, and the web app says when the server is older than itself.
+- A release no longer publishes the production web app by itself. `just publish-console` does, after the server was
+  upgraded, and refuses when the server is older.
+
 ## [0.7.1] - 2026-12-29
 
 **This version needs an SQL upgrade.** Stop Permesi, apply `db/sql/upgrade_permesi.sql` as `openbao_permesi`, and
