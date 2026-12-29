@@ -243,7 +243,13 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         .filter(|version| *version > 0)
         .context("expected a positive admission signing version")?;
     let (admission_issuer, admission_audience) = admission_identity(matches)?;
+    let metrics_addr = matches
+        .get_one::<std::net::SocketAddr>("metrics-addr")
+        .copied()
+        .map(service_utils::metrics_listener::MetricsAddr::try_from)
+        .transpose()?;
     Ok(Action::Server(Args {
+        metrics_addr,
         signing_version,
         admission_issuer,
         admission_audience,
@@ -624,6 +630,32 @@ mod tests {
                 Ok(())
             },
         )
+    }
+
+    #[test]
+    fn metrics_are_off_unless_an_address_is_given() {
+        let start = |extra: &[&str]| {
+            let base = [
+                "genesis",
+                "--tls-pem-bundle=bundle",
+                "--openbao-role-id=role",
+                "--openbao-secret-id=role-secret",
+                "--openbao-url=https://openbao.internal:8200",
+                "--admission-issuer=https://genesis.permesi.dev",
+                "--dsn=postgres://localhost/app",
+            ];
+            crate::cli::commands::new()
+                .mut_args(|arg| arg.env(None::<&str>))
+                .try_get_matches_from(base.iter().chain(extra))
+                .map_err(|error| error.to_string())
+                .and_then(|matches| handler(&matches).map_err(|error| error.to_string()))
+                .map(|Action::Server(args)| args.metrics_addr.is_some())
+        };
+        assert_eq!(start(&[]), Ok(false));
+        assert_eq!(start(&["--metrics-addr=127.0.0.1:9899"]), Ok(true));
+        assert_eq!(start(&["--metrics-addr=0.0.0.0:9899"]), Ok(true));
+        assert!(start(&["--metrics-addr=127.0.0.1:0"]).is_err());
+        assert!(start(&["--metrics-addr=localhost:9899"]).is_err());
     }
 
     #[test]

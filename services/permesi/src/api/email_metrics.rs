@@ -72,12 +72,12 @@ impl<'a> Listener<'a> {
                 let result = iam.await;
                 stop.cancel();
                 tokio::join!(
-                    super::stop_worker("email outbox", email_worker),
-                    super::stop_worker(first.0, first.1),
-                    super::stop_worker(second.0, second.1),
+                    shutdown::stop_worker("email outbox", email_worker),
+                    shutdown::stop_worker(first.0, first.1),
+                    shutdown::stop_worker(second.0, second.1),
                     async {
                         if let Some(worker) = avatar_worker {
-                            super::stop_worker("avatar cleanup", worker).await;
+                            shutdown::stop_worker("avatar cleanup", worker).await;
                         }
                     },
                 );

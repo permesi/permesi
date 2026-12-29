@@ -18,6 +18,7 @@ pub struct Args {
     pub database: service_utils::database::ConnectionTarget,
     pub db_pool: PoolConfig,
     pub http: service_utils::http_limits::HttpLimits,
+    pub metrics_addr: Option<service_utils::metrics_listener::MetricsAddr>,
     pub openbao_url: String,
     pub openbao_target: openbao::OpenBaoTarget,
     pub openbao_kubernetes: Option<openbao_client::kubernetes::KubernetesAuth>,
@@ -119,6 +120,7 @@ pub async fn execute(args: Args) -> Result<()> {
             admission_audience: args.admission_audience,
             metadata: args.metadata,
             http: args.http,
+            metrics_addr: args.metrics_addr,
         },
         &globals,
     )
@@ -266,6 +268,7 @@ mod tests {
                 Duration::from_secs(10),
                 Duration::from_secs(20),
             )?,
+            metrics_addr: None,
             openbao_url: openbao_url.to_string(),
             openbao_target: OpenBaoTarget::parse(openbao_url)?,
             openbao_kubernetes: None,

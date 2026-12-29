@@ -40,11 +40,10 @@ use std::{future::IntoFuture, sync::Arc, time::Duration};
 use tokio::{
     sync::{Mutex, mpsc},
     task::JoinHandle,
-    time::timeout,
 };
 use tokio_util::sync::CancellationToken;
 use tower_http::cors::{AllowOrigin, CorsLayer};
-use tracing::{debug, info, warn};
+use tracing::info;
 use url::Url;
 use utoipa_axum::router::OpenApiRouter;
 // Keep these internal to the crate while allowing CLI/server wiring to reference them.
@@ -489,30 +488,6 @@ pub(crate) fn test_http_limits() -> Result<service_utils::http_limits::HttpLimit
     )
 }
 
-/// Wait for a cancelled worker to finish, and abort it after
-/// [`shutdown::WORKER_STOP_TIMEOUT`].
-///
-/// Dropping the handle would only detach the task, which then ran on while the pool
-/// was being closed: an SMTP send could complete and its acknowledgement fail. The
-/// task is aborted at its next await point instead, and this waits until it has
-/// stopped. Its open transaction rolls back, so claimed outbox rows stay pending and
-/// are retried by the next process; a message whose send was interrupted can be
-/// delivered again, as delivery is at least once.
-async fn stop_worker(name: &str, mut worker: JoinHandle<()>) {
-    match timeout(shutdown::WORKER_STOP_TIMEOUT, &mut worker).await {
-        Ok(Ok(())) => debug!(worker = name, "background worker stopped"),
-        Ok(Err(err)) => warn!(worker = name, error = %err, "background worker failed"),
-        Err(_) => {
-            warn!(
-                worker = name,
-                "background worker did not stop in time; aborting it"
-            );
-            worker.abort();
-            let _ = worker.await;
-        }
-    }
-}
-
 /// Assemble the served router: documented routes, `/`, `OPTIONS /health`, the JSON
 /// error envelope, CORS, shared state, and request correlation (outermost, so every
 /// response carries it).
@@ -953,9 +928,12 @@ mod tests {
             }
         });
         // Bounded, so a regression fails here instead of hanging the test run.
-        timeout(Duration::from_secs(10), super::stop_worker("test", worker))
-            .await
-            .context("stop_worker waited for a worker that was never stopped")?;
+        timeout(
+            Duration::from_secs(10),
+            service_utils::shutdown::stop_worker("test", worker),
+        )
+        .await
+        .context("stop_worker waited for a worker that was never stopped")?;
         // Whatever the worker was waiting for arrives now; it must not act on it.
         let _ = release.send(());
         tokio::task::yield_now().await;

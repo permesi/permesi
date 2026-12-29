@@ -195,6 +195,30 @@ pub async fn os_signal() {
     }
 }
 
+/// Wait for a cancelled worker to finish, and abort it after
+/// [`WORKER_STOP_TIMEOUT`].
+///
+/// Dropping the handle would only detach the task, which then ran on while the pool
+/// was being closed: an SMTP send could complete and its acknowledgement fail. The
+/// task is aborted at its next await point instead, and this waits until it has
+/// stopped. Its open transaction rolls back, so claimed outbox rows stay pending and
+/// are retried by the next process; a message whose send was interrupted can be
+/// delivered again, as delivery is at least once.
+pub async fn stop_worker(name: &str, mut worker: tokio::task::JoinHandle<()>) {
+    match tokio::time::timeout(WORKER_STOP_TIMEOUT, &mut worker).await {
+        Ok(Ok(())) => tracing::debug!(worker = name, "background worker stopped"),
+        Ok(Err(err)) => tracing::warn!(worker = name, error = %err, "background worker failed"),
+        Err(_) => {
+            tracing::warn!(
+                worker = name,
+                "background worker did not stop in time; aborting it"
+            );
+            worker.abort();
+            let _ = worker.await;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ShutdownSignal, drain_ended, requested};

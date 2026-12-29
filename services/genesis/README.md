@@ -119,6 +119,12 @@ When serving over TCP/TLS (that is, without `--socket-path`), `genesis` first bi
 with dual-stack enabled so one listener can accept both IPv6 and IPv4 traffic. If the host does
 not provide a usable IPv6 stack, it falls back to `0.0.0.0:PORT`.
 
+### Metrics
+
+`--metrics-addr` (`GENESIS_METRICS_ADDR`) serves request counts, response times and database connections
+for Prometheus on a separate address. It is off when unset and must never be published. See
+[Metrics](../../docs/metrics.md).
+
 ### Connectivity Modes
 
 The examples below show only the connection. Every start also needs `GENESIS_ADMISSION_ISS`, the address of Genesis.

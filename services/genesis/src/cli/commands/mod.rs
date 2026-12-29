@@ -198,7 +198,14 @@ pub fn new() -> Command {
         );
     }
     let command = database::with_args(command);
-    let command = http::with_args(command);
+    let command = http::with_args(command).arg(
+        clap::Arg::new("metrics-addr")
+            .long("metrics-addr")
+            .env("GENESIS_METRICS_ADDR")
+            .value_name("IP:PORT")
+            .value_parser(clap::value_parser!(std::net::SocketAddr))
+            .help("Serve metrics for Prometheus on this separate address (off when unset). It has no TLS and no login: never publish it"),
+    );
     logging::with_args(command)
 }
 

@@ -110,7 +110,7 @@ pub fn make_span(request: &Request) -> Span {
 }
 
 /// The standard methods by name; an extension method is caller text of any length.
-fn method_name(method: &Method) -> &'static str {
+pub(crate) fn method_name(method: &Method) -> &'static str {
     match *method {
         Method::GET => "GET",
         Method::POST => "POST",

@@ -23,7 +23,8 @@ use service_utils::{
     api_error,
     database::{self, PoolConfig},
     http_limits::HttpLimits,
-    request_id, shutdown,
+    http_metrics::HttpMetrics,
+    metrics_listener, request_id, shutdown,
 };
 use std::{future::IntoFuture, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc};
@@ -65,6 +66,8 @@ pub struct Settings {
     pub metadata: peer::RequestMetadataPolicy,
     /// Request, header-read and shutdown-drain deadlines.
     pub http: HttpLimits,
+    /// Where Prometheus reads the metrics; nothing listens without it.
+    pub metrics_addr: Option<metrics_listener::MetricsAddr>,
 }
 
 /// Initialize and start the Genesis server.
@@ -87,6 +90,7 @@ pub async fn new(
         admission_audience,
         metadata,
         http,
+        metrics_addr,
     } = settings;
     // Renew bao token, gracefully shutdown if failed
     let (shutdown_tx, rx) = mpsc::unbounded_channel();
@@ -117,7 +121,8 @@ pub async fn new(
         });
     let metadata = Arc::new(metadata);
     let proxies = Arc::clone(&metadata);
-    let app = build_router(
+    let requests = HttpMetrics::new("genesis");
+    let app = requests.observe(build_router(
         AppState {
             public_budget: Arc::new(service_utils::work_limit::Budget::new(public_limits)),
             key_budget: Arc::new(service_utils::work_limit::Budget::new(public_limits)),
@@ -128,12 +133,25 @@ pub async fn new(
             pool: pool.clone(),
         },
         http,
-    );
+    ));
+    let stop = CancellationToken::new();
+    let reader = metrics_addr.map(|addr| {
+        let pool = pool.clone();
+        let render: metrics_listener::Render = Arc::new(move |out| {
+            requests.render(out)?;
+            metrics_listener::render_pool(out, "genesis", &pool)
+        });
+        tokio::spawn(metrics_listener::serve(addr, render, stop.child_token()))
+    });
 
     let served = match socket_path {
         Some(path) => serve_socket(app, path, rx, http.drain_timeout()).await,
         None => serve_tls(app, port, rx, http, proxies).await,
     };
+    stop.cancel();
+    if let Some(reader) = reader {
+        shutdown::stop_worker("metrics", reader).await;
+    }
     database::close(&pool).await;
 
     served
@@ -179,7 +197,9 @@ fn build_router(state: AppState, http: HttpLimits) -> Router {
         // allow `GET` and `POST` when accessing the resource
         .allow_methods([Method::GET, Method::POST])
         // allow requests from any origin
-        .allow_origin(Any);
+        .allow_origin(Any)
+        // Tells the console how long to wait after a refusal.
+        .expose_headers([axum::http::header::RETRY_AFTER]);
 
     let (router, _openapi) = router().split_for_parts();
     let app = api_error::with_error_envelope(
@@ -590,7 +610,8 @@ mod tests {
     }
 
     /// Neither minting nor key delivery can be used up from one address, and a forwarded
-    /// address from a peer that is no trusted proxy brings no fresh share.
+    /// address from a peer that is no trusted proxy brings no fresh share. The console may read
+    /// how long to wait, and the metrics count the refusals.
     #[tokio::test]
     async fn served_router_keeps_both_routes_for_other_clients_during_a_flood() -> Result<()> {
         use service_utils::work_limit::{Budget, Limits};
@@ -617,8 +638,10 @@ mod tests {
             Duration::from_secs(10),
             DRAIN,
         )?;
-        let app =
-            super::build_router(state, http).into_make_service_with_connect_info::<SocketAddr>();
+        let metrics = super::HttpMetrics::new("genesis");
+        let app = metrics
+            .observe(super::build_router(state, http))
+            .into_make_service_with_connect_info::<SocketAddr>();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("http://{}", listener.local_addr()?);
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
@@ -638,11 +661,26 @@ mod tests {
                     .header("x-forwarded-for", format!("198.51.100.{claimed}"))
                     .send()
                     .await?;
-                refused += usize::from(response.status() == 429);
+                if response.status() == 429 {
+                    refused += 1;
+                    let headers = response.headers();
+                    assert!(headers.contains_key("retry-after"));
+                    let readable = headers.get("access-control-expose-headers");
+                    assert_eq!(
+                        readable.map(axum::http::HeaderValue::as_bytes),
+                        Some(&b"retry-after"[..])
+                    );
+                }
             }
             assert!(refused > 20, "{path}: only {refused} of 40 refused");
             let response = other.get(format!("{base}{path}")).send().await?;
             assert_ne!(response.status(), 429, "{path}: one client used it up");
+            let mut counted = String::new();
+            metrics.render(&mut counted)?;
+            let line = format!(
+                "genesis_http_requests_total{{route=\"{path}\",method=\"GET\",status=\"4xx\"}} "
+            );
+            assert!(counted.contains(&line), "{counted}");
         }
         server.abort();
         Ok(())
