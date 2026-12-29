@@ -6,12 +6,28 @@
 
 use anyhow::{Context, Result, ensure};
 use clap::ArgMatches;
+use serde::Serialize;
+use utoipa::ToSchema;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Who may sign up here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(as = SignupMode)]
 enum Mode {
+    /// Everybody.
     Public,
+    /// Only addresses of the allowed domains.
     Restricted,
+    /// Nobody.
     Closed,
+}
+
+/// The signup setting of this server, for operators only.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub(crate) struct SignupRule {
+    mode: Mode,
+    /// The domains whose addresses may sign up while the mode is `restricted`.
+    allowed_domains: Vec<String>,
 }
 
 /// Server-owned signup admission; browser fields cannot override any policy decision.
@@ -176,6 +192,14 @@ impl Policy {
         };
         allowed.then_some(domain)
     }
+    /// What decides about new people whom no operator named. It authorizes nothing.
+    pub(crate) fn signup_rule(&self) -> SignupRule {
+        SignupRule {
+            mode: self.mode,
+            allowed_domains: self.allowed.clone(),
+        }
+    }
+
     pub(crate) fn sandbox(&self) -> bool {
         !self.development.is_empty()
     }

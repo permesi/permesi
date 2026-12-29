@@ -881,6 +881,10 @@ async fn provider_setting_decides_who_comes_in() -> Result<()> {
         at(&stored, "/entry"),
         json!({"new_people":"nobody","company_hours":24})
     );
+    assert_eq!(
+        at(&stored, "/signup"),
+        json!({"mode":"public","allowed_domains":[]})
+    );
     for wrong in [
         json!({"new_people":"anyone","company_hours":0}),
         json!({"new_people":"anyone","company_hours":721}),

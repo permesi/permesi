@@ -7,7 +7,7 @@
 use super::explain;
 use crate::{
     components::{Button, ui::CopyValue},
-    features::providers::{self, Change, Entry, NewPeople, RuleOwner, Settings},
+    features::providers::{self, Change, Entry, NewPeople, RuleOwner, Settings, Signup},
     routes::{
         entry_rules::EntryRules,
         oauth::{
@@ -169,9 +169,10 @@ fn EntryFields(
             NewPeople::Anyone,
             "anyone",
             "Anyone",
-            "Everybody with such an account can then use every application that is open to anyone with an account. New accounts follow the signup mode of this server: if signup is closed, only people you list come in.",
+            "Everybody with such an account can then use every application that is open to anyone with an account.",
         ),
     ];
+    let signup = saved.with_untracked(|saved| saved.signup.as_ref().map(Signup::note));
     saved.with_untracked(|saved| saved.entry.is_some()).then(|| view! {
         <fieldset class="space-y-3">
             <legend class="mb-2 text-sm font-medium">"Who may come in without registering first?"</legend>
@@ -179,7 +180,8 @@ fn EntryFields(
                 <label class="flex cursor-pointer items-start gap-3 rounded-lg border border-gray-200 p-3 hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-700/50">
                     <input type="radio" name="provider-new-people" class="mt-1" value=value prop:checked=move || draft.people.get() == choice
                         disabled=move || busy.get() on:change=move |_| draft.people.set(choice) />
-                    <span class="min-w-0"><span class="block text-sm font-medium">{label}</span><span class="block text-sm text-gray-500 dark:text-gray-400">{help}</span></span>
+                    <span class="min-w-0"><span class="block text-sm font-medium">{label}</span><span class="block text-sm text-gray-500 dark:text-gray-400">{help}</span>
+                        {(choice == NewPeople::Anyone).then(|| signup.clone()).flatten().map(|note| view! { <span id="provider-signup-mode" class="mt-1 block text-sm font-medium text-gray-700 dark:text-gray-200">{note}</span> })}</span>
                 </label>
             }).collect_view()}
         </fieldset>

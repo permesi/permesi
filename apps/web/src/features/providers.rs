@@ -149,6 +149,41 @@ pub struct Settings {
     /// Who may come in without registering. Absent for a provider that confirms no addresses.
     #[serde(default)]
     pub entry: Option<Entry>,
+    /// Who may sign up at this server, which also counts for new people of a provider.
+    #[serde(default)]
+    pub signup: Option<Signup>,
+}
+
+/// The signup setting of the server.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Signup {
+    pub mode: SignupMode,
+    pub allowed_domains: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignupMode {
+    Public,
+    Restricted,
+    Closed,
+}
+
+impl Signup {
+    /// What it means for new people when anyone may come in with a provider.
+    pub fn note(&self) -> String {
+        match self.mode {
+            SignupMode::Public => "Signup of this server is open, so it adds no limit.".to_owned(),
+            SignupMode::Restricted => format!(
+                "Signup of this server is restricted. New people come in only with an address of these domains, or if you list them: {}.",
+                self.allowed_domains.join(", ")
+            ),
+            SignupMode::Closed => {
+                "Signup of this server is closed. New people come in only if you list them."
+                    .to_owned()
+            }
+        }
+    }
 }
 
 /// Who may come in with a provider without registering first.

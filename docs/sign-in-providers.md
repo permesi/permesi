@@ -137,6 +137,7 @@ choose who may do that:
 - With `--signup-mode closed` nobody new comes in this way. With `restricted`, only addresses of the allowed domains do.
   People you list, here or in an application, still come in: naming them is your decision. Accounts that exist go on
   signing in.
+  The page of the provider shows the mode of this server and its domains under **Anyone**.
 - Every new person counts like a signup of their network, and where a [human check](human-check.md) is on, they may have
   to pass it. They come back to the sign-in page for it and then go to Google once more. Nobody who has an account, or
   whom you listed, is ever asked.

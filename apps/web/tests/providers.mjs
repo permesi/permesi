@@ -19,7 +19,7 @@ let ruleNumber = 0;
 let starts = [];
 const icon = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#4285F4"/></svg>').toString('base64');
 const google = {provider: 'google', name: 'Google', icon};
-let settings = {...google, summary: 'Personal Gmail accounts.', setup: ['Create a client.', 'Copy the client ID and secret.'], console: 'https://provider.invalid/console', asks_address: false, address: null, enabled: false, client_id: null, has_secret: false, redirect_uri: returnAddress, entry: {new_people: 'nobody', company_hours: 24}};
+let settings = {...google, summary: 'Personal Gmail accounts.', setup: ['Create a client.', 'Copy the client ID and secret.'], console: 'https://provider.invalid/console', asks_address: false, address: null, enabled: false, client_id: null, has_secret: false, redirect_uri: returnAddress, entry: {new_people: 'nobody', company_hours: 24}, signup: {mode: 'restricted', allowed_domains: ['one.example', 'two.example']}};
 // This app has never heard of it, and it runs on a server of its own.
 let another = {...settings, entry: null, provider: 'example_id', name: 'Example ID', summary: 'An account that nobody knows.', console: null, asks_address: true, address: 'https://id.example.test', redirect_uri: 'https://issuer.example.test/v1/auth/provider/example_id/callback'};
 
@@ -234,6 +234,7 @@ export async function checkProviderSettings({goto, wait, click, fill, evaluate, 
   // Who may come in without registering.
   await fill('provider-client-id', 'instance.example');
   assert(!await evaluate(says('People without an account')), 'The list appears only when it counts');
+  assert(await evaluate(says('Signup of this server is restricted. New people come in only with an address of these domains, or if you list them: one.example, two.example.')), 'The signup mode decides about anyone');
   await evaluate("document.querySelector('input[name=provider-new-people][value=listed]').click()");
   await fill('provider-company-hours', '0');
   await click('Save');

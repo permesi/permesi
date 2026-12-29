@@ -11,6 +11,7 @@ use super::{
         AuthState,
         authority_guard::{AuthorityGuard, FACTOR_RECENT_AUTH_SECONDS, Policy},
         principal::{Permission, require_auth},
+        registration::{self, SignupRule},
     },
     Provider, Providers, rules,
     settings::{self, NewPeople, Stored},
@@ -63,6 +64,9 @@ pub(crate) struct ProviderSettings {
     /// Who may come in without an account here. Missing for a provider that doesn't answer for the
     /// address of a person: with that one people always connect it to their account first.
     entry: Option<EntrySettings>,
+    /// The signup setting of the server, which also decides about new people when anyone may come
+    /// in. Missing when `entry` is.
+    signup: Option<SignupRule>,
 }
 
 /// People without an account here.
@@ -92,8 +96,14 @@ pub(crate) struct ProviderChange {
     entry: Option<EntrySettings>,
 }
 
-fn answer(providers: &Providers, provider: Provider, stored: Option<Stored>) -> ProviderSettings {
+fn answer(
+    providers: &Providers,
+    policy: &registration::Policy,
+    provider: Provider,
+    stored: Option<Stored>,
+) -> ProviderSettings {
     ProviderSettings {
+        signup: provider.confirms_addresses().then(|| policy.signup_rule()),
         provider,
         name: provider.name(),
         icon: provider.icon(),
@@ -157,7 +167,12 @@ pub(crate) async fn list_provider_settings(
     let mut list = Vec::new();
     for provider in Provider::all() {
         match Stored::read(&pool, provider).await {
-            Ok(stored) => list.push(answer(providers, provider, stored)),
+            Ok(stored) => list.push(answer(
+                providers,
+                auth.config().registration(),
+                provider,
+                stored,
+            )),
             Err(error) => return storage("read", &error),
         }
     }
@@ -248,7 +263,12 @@ pub(crate) async fn put_provider_settings(
     }
     (
         [(CACHE_CONTROL, "no-store")],
-        Json(answer(providers, provider, stored)),
+        Json(answer(
+            providers,
+            auth.config().registration(),
+            provider,
+            stored,
+        )),
     )
         .into_response()
 }
