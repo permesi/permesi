@@ -6,7 +6,6 @@ publish = false
 authors.workspace = true
 description = "Token Zero generator for permesi"
 documentation = "https://github.com/permesi/permesi/blob/main/services/genesis/README.md"
-homepage = "https://github.com/permesi/permesi"
 repository = "https://github.com/permesi/permesi"
 readme = "../../README.md"
 keywords = ["password", "security", "token"]

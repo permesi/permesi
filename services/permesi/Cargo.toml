@@ -6,7 +6,6 @@ publish = false
 authors.workspace = true
 description = "Identity and Access Management"
 documentation = "https://github.com/permesi/permesi/blob/main/README.md"
-homepage = "https://github.com/permesi/permesi"
 repository = "https://github.com/permesi/permesi"
 readme = "../../README.md"
 keywords = ["password", "security", "iam", "identity", "access"]
