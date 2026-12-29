@@ -260,6 +260,44 @@ async fn schema_never_grants_one_instance_to_the_runtime_of_another() -> Result<
     Ok(())
 }
 
+/// An extension that another role installed is not the owner's to change. Trying it anyway would
+/// print a warning for every column, among which one that matters is lost.
+#[tokio::test]
+async fn upgrade_is_quiet_when_another_role_installed_an_extension() -> Result<()> {
+    let (postgres, _admin) = cluster().await?;
+    let (permesi, genesis) = postgres.bootstrap_owner_passwords();
+    for (database, password) in [("permesi", permesi), ("genesis", genesis)] {
+        let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db(database)).await?;
+        sqlx::raw_sql("CREATE EXTENSION pg_stat_statements")
+            .execute(&mut admin)
+            .await?;
+        // Rights that somebody gave by hand on a table of the schema still go away.
+        let table = if database == "permesi" {
+            "users"
+        } else {
+            "clients"
+        };
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "GRANT TRUNCATE ON {table} TO PUBLIC"
+        )))
+        .execute(&mut admin)
+        .await?;
+        let owner = format!("openbao_{database}");
+        let upgrade = format!("upgrade_{database}.sql");
+        let (code, said) = postgres
+            .run_script(&upgrade, database, &owner, password)
+            .await?;
+        ensure!(code == 0 && !said.contains("WARNING"), "{database}: {said}");
+        let open: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT has_table_privilege('{database}_runtime','{table}','TRUNCATE')"
+        )))
+        .fetch_one(&mut admin)
+        .await?;
+        ensure!(!open, "{database}: a stray right survived");
+    }
+    Ok(())
+}
+
 /// Installations from before instances had names may call the owner of `permesi` anything, but
 /// not the owner of another instance.
 #[tokio::test]

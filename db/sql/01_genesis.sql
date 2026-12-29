@@ -68,6 +68,8 @@ DECLARE
 BEGIN
     EXECUTE pg_catalog.replace($policy$
 DO $body$
+DECLARE
+    own record;
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='genesis_runtime') THEN
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='genesis_runtime'
@@ -75,8 +77,15 @@ BEGIN
             OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member='genesis_runtime'::regrole) THEN
             RAISE EXCEPTION 'Runtime role has unexpected attributes or role memberships';
         END IF;
-        REVOKE ALL ON ALL TABLES IN SCHEMA public FROM genesis_runtime, PUBLIC;
-        REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM genesis_runtime, PUBLIC;
+        -- Not what other roles own, such as the views of an extension: this role can't change the
+        -- rights there, and PostgreSQL would warn about every column.
+        FOR own IN SELECT relname, relkind='S' AS is_sequence FROM pg_class
+            WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p','v','m','f','S')
+                AND pg_has_role(relowner,'USAGE')
+        LOOP
+            EXECUTE pg_catalog.format('REVOKE ALL ON %s public.%I FROM genesis_runtime, PUBLIC',
+                CASE WHEN own.is_sequence THEN 'SEQUENCE' ELSE 'TABLE' END,own.relname);
+        END LOOP;
         REVOKE CREATE ON SCHEMA public FROM genesis_runtime, PUBLIC;
         GRANT USAGE ON SCHEMA public TO genesis_runtime;
         EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM genesis_runtime',current_database());

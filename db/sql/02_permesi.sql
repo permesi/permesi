@@ -2647,6 +2647,8 @@ DECLARE
 BEGIN
     EXECUTE pg_catalog.replace($policy$
 DO $body$
+DECLARE
+    own record;
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'permesi_runtime') THEN
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='permesi_runtime'
@@ -2654,14 +2656,23 @@ BEGIN
             OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member='permesi_runtime'::regrole) THEN
             RAISE EXCEPTION 'Runtime role has unexpected attributes or role memberships';
         END IF;
-        REVOKE ALL ON ALL TABLES IN SCHEMA public FROM permesi_runtime, PUBLIC;
-        REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM permesi_runtime, PUBLIC;
+        -- Not what other roles own, such as the views of an extension: this role can't change the
+        -- rights there, and PostgreSQL would warn about every column.
+        FOR own IN SELECT relname, relkind='S' AS is_sequence FROM pg_class
+            WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p','v','m','f','S')
+                AND pg_has_role(relowner,'USAGE')
+        LOOP
+            EXECUTE pg_catalog.format('REVOKE ALL ON %s public.%I FROM permesi_runtime, PUBLIC',
+                CASE WHEN own.is_sequence THEN 'SEQUENCE' ELSE 'TABLE' END,own.relname);
+            IF NOT own.is_sequence THEN
+                EXECUTE pg_catalog.format('GRANT SELECT ON TABLE public.%I TO permesi_runtime',own.relname);
+            END IF;
+        END LOOP;
         REVOKE CREATE ON SCHEMA public FROM permesi_runtime, PUBLIC;
         GRANT USAGE ON SCHEMA public TO permesi_runtime;
         EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM permesi_runtime',current_database());
         EXECUTE pg_catalog.format('GRANT CONNECT, TEMPORARY ON DATABASE %I TO permesi_runtime',current_database());
         GRANT USAGE ON TYPE user_status,email_outbox_status TO permesi_runtime;
-        GRANT SELECT ON ALL TABLES IN SCHEMA public TO permesi_runtime;
         GRANT UPDATE(holder) ON email_outbox_slot TO permesi_runtime;
         GRANT INSERT, UPDATE(consumed_at) ON password_reset_tokens TO permesi_runtime;
         GRANT INSERT ON email_outbox_policy TO permesi_runtime;
