@@ -209,11 +209,12 @@ commits there. The Helm charts deploy both from one release.
 
 ### Upgrading the database
 
-One supported way exists: an offline upgrade from one release to the next, with Permesi stopped.
-`db/sql/upgrade_permesi.sql` recognizes the schema, upgrades it and checks the result. Use the
-`db/sql` directory of the version you are about to install.
+One supported way exists: an offline upgrade from one release to the next, with Permesi and Genesis
+stopped. `db/sql/upgrade_permesi.sql` and `db/sql/upgrade_genesis.sql` each recognize the schema of
+their database, upgrade it and check the result. Use the `db/sql` directory of the version you are
+about to install.
 
-| Schema found | Result |
+| Permesi schema found | Result |
 | --- | --- |
 | revision 4, which 0.7.1 creates | upgraded to revision 5; nothing is lost |
 | revision 5, which this version creates | applied again; nothing is lost |
@@ -222,22 +223,30 @@ One supported way exists: an offline upgrade from one release to the next, with 
 
 0.7.0 starts on an empty database. A database of 0.6 cannot be upgraded.
 
+| Genesis schema found | Result |
+| --- | --- |
+| no revision, with the tables of 0.7.1 | upgraded to revision 1; nothing is lost |
+| revision 1, which this version creates | applied again; nothing is lost |
+| other tables, a newer revision, or not Genesis | refused, unchanged |
+
 1. If user images are on, turn them off in the console.
-2. Stop every Permesi replica. Nobody can sign in until step 5. Genesis can keep running; its
-   schema is not part of this.
-3. Back up the database, for example with `pg_dump --format=custom`, and check that the backup
+2. Stop every Permesi and Genesis replica. Nobody can sign in until step 5.
+3. Back up both databases, for example with `pg_dump --format=custom`, and check that the backup
    can be read with `pg_restore --list`. See [backup and recovery](docs/backup-recovery.md).
-4. Run the upgrade as the role that owns the tables, with its password in a `PGPASSFILE`:
+4. Run each upgrade as the role that owns the tables, with its password in a `PGPASSFILE`:
 
    ```sh
    psql -X -w "host=<host> port=<port> dbname=permesi user=openbao_permesi sslmode=verify-full" \
      -f db/sql/upgrade_permesi.sql
+   psql -X -w "host=<host> port=<port> dbname=genesis user=openbao_genesis sslmode=verify-full" \
+     -f db/sql/upgrade_genesis.sql
    ```
 
-   A [second instance](docs/second-instance.md) uses its own database and owner here.
-   It ends with `The Permesi database is up to date.` and exit code 0. OpenBao manages this
-   password if you rotated it; the owner needs a login for this step.
-5. Start the new version, then publish its web application, and turn user images on again. See
+   A [second instance](docs/second-instance.md) uses its own databases and owners here.
+   They end with `The Permesi database is up to date.` and `The Genesis database is up to date.`, and
+   exit code 0. OpenBao manages these passwords if you rotated them; the owners need a login for this
+   step.
+5. Start the new version of Genesis and Permesi, then publish its web application, and turn user images on again. See
    [web application and server versions](#web-application-and-server-versions).
 
 The schema and its revision are committed together, after the result was checked. If the command
@@ -248,17 +257,19 @@ message says which:
 
 | Message | What to do |
 | --- | --- |
-| `Permesi is still connected to this database` | stop the remaining replicas, or wait until their connections are gone |
+| `Permesi is still connected to this database`, or `Genesis is …` | stop the remaining replicas, or wait until their connections are gone |
 | `This database belongs to Permesi 0.6 or older` | start with an empty database |
 | `Schema revision … cannot be upgraded to …` | upgrade through the releases in between; a newer revision needs its own release |
 | `Run the upgrade as the role that owns the Permesi tables` | connect as `openbao_permesi` |
+| `Run the upgrade as the role that owns the Genesis tables` | connect as `openbao_genesis` |
+| `The schema of this database is unknown` | the Genesis tables are not those of 0.7.1; nothing was changed |
 | `canceling statement due to lock timeout` | something else uses the tables, such as a backup; repeat afterwards |
 
 If the new version doesn't work, stop Permesi, restore the
 backup into an empty database and start the old version. Whatever was written after the upgrade is
 lost then. Installing an older version without restoring is not supported.
 
-The service compares the revision when it starts and refuses an older one. Upgrades with old and
+Both services compare the revision when they start and refuse an older one. Upgrades with old and
 new replicas running together are not supported yet.
 
 ### pg_cron setup (one-time)

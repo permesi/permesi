@@ -139,6 +139,15 @@ fn claims_expectations() -> ClaimsExpectations {
 }
 
 fn spawn_genesis(config: &TestConfig, tls: &TestTlsPaths) -> Result<ChildGuard> {
+    let child = genesis_command(config, tls)
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .context("Failed to spawn genesis binary")?;
+    Ok(ChildGuard(child))
+}
+
+fn genesis_command(config: &TestConfig, tls: &TestTlsPaths) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_genesis"));
     // Default to info logs so CI failures include useful context.
     if env::var("GENESIS_LOG_LEVEL").is_err() {
@@ -149,27 +158,22 @@ fn spawn_genesis(config: &TestConfig, tls: &TestTlsPaths) -> Result<ChildGuard> 
     command.env_remove("GENESIS_OPENBAO_WRAPPED_TOKEN");
     command.env_remove("GENESIS_TRUSTED_PROXIES");
 
-    let child = command
-        .args([
-            "--port",
-            &config.port.to_string(),
-            "--admission-issuer=https://genesis.permesi.dev",
-            "--dsn",
-            &config.dsn,
-            "--tls-pem-bundle",
-            &tls.bundle,
-            "--openbao-url",
-            &config.openbao_url,
-            "--openbao-role-id",
-            &config.role_id,
-            "--openbao-wrapped-token",
-            &config.wrapped_token,
-        ])
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .context("Failed to spawn genesis binary")?;
-    Ok(ChildGuard(child))
+    command.args([
+        "--port",
+        &config.port.to_string(),
+        "--admission-issuer=https://genesis.permesi.dev",
+        "--dsn",
+        &config.dsn,
+        "--tls-pem-bundle",
+        &tls.bundle,
+        "--openbao-url",
+        &config.openbao_url,
+        "--openbao-role-id",
+        &config.role_id,
+        "--openbao-wrapped-token",
+        &config.wrapped_token,
+    ]);
+    command
 }
 
 fn prepare_tls_assets() -> Result<Option<TestTlsPaths>> {
@@ -412,6 +416,45 @@ async fn token_endpoint_mints_and_persists() -> Result<()> {
         .execute(&pool)
         .await;
 
+    Ok(())
+}
+
+/// A database that lacks the revision this version needs stops the start and says what to do.
+#[tokio::test]
+async fn start_refuses_a_database_with_an_older_schema() -> Result<()> {
+    if let Err(err) = runtime::ensure_container_runtime() {
+        eprintln!("Skipping integration test: {err}");
+        return Ok(());
+    }
+    let Some(tls) = prepare_tls_assets()? else {
+        return Ok(());
+    };
+    let context = TestContext::new(tls).await?;
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&context.postgres.admin_dsn())
+        .await?;
+    sqlx::query("DELETE FROM schema_revisions")
+        .execute(&pool)
+        .await?;
+    let mut child = genesis_command(&context.config, &context.tls)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map(ChildGuard)?;
+    let status = wait_for_exit(&mut child, Duration::from_secs(20)).await?;
+    ensure!(!status.success());
+    let mut said = String::new();
+    child
+        .0
+        .stderr
+        .take()
+        .context("stderr")?
+        .read_to_string(&mut said)?;
+    ensure!(
+        said.contains("schema has revision none") && said.contains("upgrade_genesis.sql"),
+        "{said}"
+    );
     Ok(())
 }
 

@@ -241,6 +241,9 @@ Load the schema with (only if you did not run `db/sql/00_init.sql`):
 psql "$GENESIS_DSN" -v ON_ERROR_STOP=1 -f db/sql/01_genesis.sql
 ```
 
+An existing database is upgraded with [`upgrade_genesis.sql`](../../SETUP.md#upgrading-the-database). Its
+schema has a revision in `schema_revisions`, and Genesis refuses to start on an older one.
+
 OpenBao-managed DB credentials require bootstrap roles and grants. In production, run the
 canonical `db/sql/00_init.sql` unchanged, supplying distinct `PERMESI_DB_OWNER_PASSWORD` and
 `GENESIS_DB_OWNER_PASSWORD` and a protected passfile as described in

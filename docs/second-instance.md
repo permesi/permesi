@@ -134,9 +134,10 @@ Use separate servers when the pairs belong to different parties.
 ## Later
 
 - **Upgrade** each pair on its own, with [`upgrade_permesi.sql`](../SETUP.md#upgrading-the-database)
-  against `shop_permesi` as `openbao_shop_permesi`. The script takes the pair from the database it is
+  against `shop_permesi` as `openbao_shop_permesi`, and `upgrade_genesis.sql` against `shop_genesis` as
+  `openbao_shop_genesis`. Each script takes the pair from the database it is
   connected to. It refuses when the database and the owner belong to different pairs, for example
   after a backup was restored under another name. Any other database name counts as the first pair
-  when `openbao_permesi` owns it.
+  when `openbao_permesi` or `openbao_genesis` owns it.
 - **Reset.** `reset_all.sql` removes only the first pair. There is no script that removes one named
   pair.

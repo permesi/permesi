@@ -1,5 +1,6 @@
 //! Runs the shipped upgrade on a used database and starts the real service on it with runtime
-//! credentials. A database of 0.6 is refused and stays as it is.
+//! credentials. A database of 0.6 is refused and stays as it is. The database of Genesis has an
+//! upgrade of its own; the tests of that service start it on the result.
 
 use super::{
     API_HOST, OIDC_SIGNING_KEY, TestContext, prepare_tls_assets, spawn_permesi, test_https_client,
@@ -253,6 +254,154 @@ async fn upgrade_keeps_a_used_database_and_it_serves() -> Result<()> {
         bootstrap.is_err_and(|error| error.to_string().contains("02_permesi.sql")),
         "an older schema file must not run over a newer database"
     );
+    Ok(())
+}
+
+const GENESIS_OWNER: &str = "openbao_genesis";
+const GENESIS_USED: &str = "
+WITH client AS (INSERT INTO clients (name, is_reserved) VALUES ('Example', false) RETURNING id)
+INSERT INTO tokens (client_id, ip_address, country) SELECT id, '192.0.2.1', 'DE' FROM client;
+SELECT genesis_tokens_rollover(7, 2);";
+
+/// 0.7.1 records no revision for Genesis, so its schema is recognized by its tables.
+#[tokio::test]
+async fn genesis_upgrade_keeps_a_used_database_and_refuses_an_unknown_one() -> Result<()> {
+    let network = TestNetwork::new("genesis-upgrade");
+    let previous = PostgresConfig::new().with_files(scripts_of(PREVIOUS_RELEASE)?);
+    let (postgres, new) = tokio::try_join!(
+        started(network.name(), previous),
+        started(network.name(), PostgresConfig::new())
+    )?;
+    postgres.bootstrap_from(PREVIOUS_SCRIPTS).await?;
+    new.bootstrap().await?;
+    let mut fresh = PgConnection::connect(&new.admin_dsn_for_db("genesis")).await?;
+    // The same partitions as below: they belong to days, not to the schema.
+    sqlx::raw_sql(GENESIS_USED).execute(&mut fresh).await?;
+    let installed: Vec<String> = sqlx::query_scalar(DEFINITIONS)
+        .fetch_all(&mut fresh)
+        .await?;
+    drop((fresh, new));
+    let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("genesis")).await?;
+    sqlx::raw_sql(GENESIS_USED).execute(&mut admin).await?;
+    let before: String = sqlx::query_scalar(CONTENT).fetch_one(&mut admin).await?;
+    let old: Vec<String> = sqlx::query_scalar(DEFINITIONS)
+        .fetch_all(&mut admin)
+        .await?;
+
+    genesis_refusals(&postgres, &mut admin).await?;
+    let after: Vec<String> = sqlx::query_scalar(DEFINITIONS)
+        .fetch_all(&mut admin)
+        .await?;
+    assert_eq!(after, old, "a refusal changes nothing");
+
+    // Two at once, and once more afterwards.
+    let (_, owner_password) = postgres.bootstrap_owner_passwords();
+    let (first, second) = tokio::try_join!(
+        upgrade_genesis(&postgres, "genesis", GENESIS_OWNER, owner_password),
+        upgrade_genesis(&postgres, "genesis", GENESIS_OWNER, owner_password)
+    )?;
+    let again = upgrade_genesis(&postgres, "genesis", GENESIS_OWNER, owner_password).await?;
+    for (status, messages) in [first, second, again] {
+        ensure!(status == 0, "the upgrade failed: {messages}");
+    }
+    let after: String = sqlx::query_scalar(CONTENT).fetch_one(&mut admin).await?;
+    assert_eq!(after, before, "the upgrade changed stored data");
+    let upgraded: Vec<String> = sqlx::query_scalar(DEFINITIONS)
+        .fetch_all(&mut admin)
+        .await?;
+    // Rights of the owner on a partition are listed only once something was revoked there.
+    let schema = |facts: Vec<String>| -> Vec<String> {
+        let of_a_day = "grant relation tokens_2";
+        facts
+            .into_iter()
+            .filter(|fact| !(fact.starts_with(of_a_day) && fact.contains(" openbao_genesis ")))
+            .collect()
+    };
+    assert_eq!(schema(upgraded), schema(installed));
+
+    // A database of a later release is left alone, by the upgrade and by the plain schema.
+    sqlx::query("INSERT INTO schema_revisions (revision) VALUES (1000)")
+        .execute(&mut admin)
+        .await?;
+    let (status, messages) =
+        upgrade_genesis(&postgres, "genesis", GENESIS_OWNER, owner_password).await?;
+    ensure!(
+        status == 3 && messages.contains("Schema revision 1000 cannot be upgraded"),
+        "{messages}"
+    );
+    let (status, messages) = postgres
+        .run_script("01_genesis.sql", "genesis", GENESIS_OWNER, owner_password)
+        .await?;
+    ensure!(
+        status == 3 && messages.contains("newer than this file"),
+        "{messages}"
+    );
+    Ok(())
+}
+
+async fn upgrade_genesis(
+    postgres: &PostgresContainer,
+    database: &str,
+    user: &str,
+    password: &str,
+) -> Result<(i64, String)> {
+    postgres
+        .run_script("upgrade_genesis.sql", database, user, password)
+        .await
+}
+
+/// Tries it where it must stop, each time with another reason.
+async fn genesis_refusals(postgres: &PostgresContainer, admin: &mut PgConnection) -> Result<()> {
+    let (_, owner_password) = postgres.bootstrap_owner_passwords();
+    let (permesi_password, _) = postgres.bootstrap_owner_passwords();
+    let (status, messages) = upgrade_genesis(postgres, "permesi", OWNER, permesi_password).await?;
+    ensure!(
+        status == 3 && messages.contains("not a Genesis database"),
+        "{messages}"
+    );
+    let (status, messages) =
+        upgrade_genesis(postgres, "genesis", "postgres", postgres.password()).await?;
+    ensure!(
+        status == 3 && messages.contains("role that owns the Genesis tables"),
+        "{messages}"
+    );
+    // Something nobody shipped, a login of the service, and drift that only the final check sees.
+    for (change, undo, reason) in [
+        (
+            "ALTER TABLE tokens ADD COLUMN extra text",
+            "ALTER TABLE tokens DROP COLUMN extra",
+            "schema of this database is unknown",
+        ),
+        (
+            "ALTER TABLE clients DROP CONSTRAINT clients_uuid_key",
+            "ALTER TABLE clients ADD CONSTRAINT clients_uuid_key UNIQUE (uuid)",
+            "invalid Genesis tables",
+        ),
+    ] {
+        sqlx::raw_sql(change).execute(&mut *admin).await?;
+        let (status, messages) =
+            upgrade_genesis(postgres, "genesis", GENESIS_OWNER, owner_password).await?;
+        ensure!(
+            status == 3 && messages.contains(reason),
+            "{reason}: {messages}"
+        );
+        sqlx::raw_sql(undo).execute(&mut *admin).await?;
+    }
+    sqlx::raw_sql("CREATE ROLE old_replica LOGIN PASSWORD 'synthetic' IN ROLE genesis_runtime")
+        .execute(&mut *admin)
+        .await?;
+    let service = PgConnection::connect(&postgres.admin_dsn_for_db("genesis").replace(
+        &format!("{}:{}@", postgres.user(), postgres.password()),
+        "old_replica:synthetic@",
+    ))
+    .await?;
+    let (status, messages) =
+        upgrade_genesis(postgres, "genesis", GENESIS_OWNER, owner_password).await?;
+    ensure!(
+        status == 3 && messages.contains("stop every replica first"),
+        "{messages}"
+    );
+    service.close().await?;
     Ok(())
 }
 

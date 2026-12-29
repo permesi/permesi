@@ -11,6 +11,9 @@
   [SETUP.md](../../SETUP.md#upgrading-the-database). The first schema change after a release raises
   the revision in `02_permesi.sql` (twice), in this file and in `SCHEMA_REVISION`, lets this file
   accept the revision before it, and moves `PREVIOUS_RELEASE` in the upgrade test.
+- `upgrade_genesis.sql` — the same for Genesis, whose revision is in `01_genesis.sql` (twice), in this
+  file, in `verify_genesis.sql` and in `SCHEMA_REVISION` of that service.
+- `verify_genesis.sql` — read-only check of the Genesis schema; the upgrade and `check.sql` run it.
 - `after_restore.sql` — ends every sign-in that a restored backup brought back; see
   [backup and recovery](../../docs/backup-recovery.md).
 - `bootstrap_ownership.sql` — bounded application-object ownership transfer and runtime-role checks.
@@ -45,7 +48,8 @@ OAuth consent and refresh do not. Updates are monotonic even when an older trans
 commits later.
 
 
-`02_permesi.sql` describes a new database. An existing one is changed only by `upgrade_permesi.sql`; see
+`02_permesi.sql` describes a new database. An existing one is changed only by `upgrade_permesi.sql`,
+and one of Genesis only by `upgrade_genesis.sql`; see
 [SETUP.md](../../SETUP.md#upgrading-the-database). There is no row-level security. Codes, browser bindings and
 CSRF values of an authorization are stored as hashes, for a limited time and for one use. The cleanup function
 removes expired OAuth state after seven days.

@@ -587,6 +587,14 @@ pub(crate) fn fixture_request(
             "upgrade_permesi.sql",
             include_str!("../../../db/sql/upgrade_permesi.sql"),
         ),
+        (
+            "verify_genesis.sql",
+            include_str!("../../../db/sql/verify_genesis.sql"),
+        ),
+        (
+            "upgrade_genesis.sql",
+            include_str!("../../../db/sql/upgrade_genesis.sql"),
+        ),
     ];
     // Transfer files through the image archive API, never through a size-limited exec argument.
     let image = files.into_iter().fold(image, |req, (name, sql)| {

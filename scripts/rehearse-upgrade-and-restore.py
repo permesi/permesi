@@ -355,6 +355,8 @@ server {{
         """Upgrade the database and OpenBao with what the new version ships."""
         said = self.psql("-f", "/new/upgrade_permesi.sql", user=OWNER, database="permesi")
         assert "The Permesi database is up to date." in said, said[-500:]
+        said = self.psql("-f", "/new/upgrade_genesis.sql", user="openbao_genesis", database="genesis")
+        assert "The Genesis database is up to date." in said, said[-500:]
         self.tofu(REPO / "openbao/contrib/opentofu")
 
     def backup(self):

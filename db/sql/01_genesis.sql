@@ -15,6 +15,20 @@ BEGIN
     END IF;
 END $$;
 
+-- Which schema a database has. The first schema change after a release raises the revision here, in
+-- upgrade_genesis.sql, in verify_genesis.sql and in the service (SCHEMA_REVISION). 0.7.1 and older
+-- record none, the version after it is 1.
+CREATE TABLE IF NOT EXISTS schema_revisions (
+    revision INTEGER PRIMARY KEY CHECK (revision > 0),
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 1) THEN
+        RAISE EXCEPTION 'The database schema is newer than this file: use the SQL of the installed release';
+    END IF;
+END $$;
+
 CREATE TABLE IF NOT EXISTS clients (
     id SMALLINT PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
     name text NOT NULL,
@@ -67,6 +81,7 @@ BEGIN
         GRANT USAGE ON SCHEMA public TO genesis_runtime;
         EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM genesis_runtime',current_database());
         EXECUTE pg_catalog.format('GRANT CONNECT ON DATABASE %I TO genesis_runtime',current_database());
+        GRANT SELECT ON schema_revisions TO genesis_runtime;
         GRANT SELECT (id, uuid, is_reserved) ON clients TO genesis_runtime;
         GRANT INSERT (client_id, ip_address, country, user_agent), SELECT (id) ON tokens TO genesis_runtime;
         ALTER DEFAULT PRIVILEGES REVOKE ALL ON TABLES FROM genesis_runtime, PUBLIC;
@@ -78,3 +93,6 @@ BEGIN
 END $body$
 $policy$, 'genesis_runtime', prefix||'genesis_runtime');
 END $$;
+
+-- Last, so that it is recorded only when everything above succeeded.
+INSERT INTO schema_revisions (revision) VALUES (1) ON CONFLICT DO NOTHING;

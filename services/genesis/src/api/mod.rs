@@ -97,6 +97,8 @@ pub async fn new(
         .connect(database, env!("CARGO_PKG_NAME"))
         .await?;
 
+    check_schema(&pool).await?;
+
     let admission = Arc::new(
         admission::AdmissionSigner::new(
             globals,
@@ -135,6 +137,35 @@ pub async fn new(
     database::close(&pool).await;
 
     served
+}
+
+/// The revision `db/sql/01_genesis.sql` records. Raise both with the first schema change after a
+/// release.
+const SCHEMA_REVISION: i32 = 1;
+
+/// Refuses a database whose schema is older than this version. Otherwise the service would report
+/// ready and then fail to issue tokens.
+async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
+    let recorded: bool = sqlx::query_scalar(
+        "SELECT COALESCE(has_table_privilege(to_regclass('public.schema_revisions'),'SELECT'),false)",
+    )
+    .fetch_one(pool)
+    .await
+    .context("Failed to read the schema revision")?;
+    let revision: Option<i32> = if recorded {
+        sqlx::query_scalar("SELECT max(revision) FROM public.schema_revisions")
+            .fetch_one(pool)
+            .await
+            .context("Failed to read the schema revision")?
+    } else {
+        None
+    };
+    anyhow::ensure!(
+        revision >= Some(SCHEMA_REVISION),
+        "the database schema has revision {}, this version needs {SCHEMA_REVISION}: stop Genesis and apply db/sql/upgrade_genesis.sql, or db/sql/01_genesis.sql if the database is still empty",
+        revision.map_or_else(|| "none".to_owned(), |revision| revision.to_string())
+    );
+    Ok(())
 }
 
 /// Assemble the served router: documented routes, `/`, `OPTIONS /health`, the JSON
@@ -614,6 +645,31 @@ mod tests {
             assert_ne!(response.status(), 429, "{path}: one client used it up");
         }
         server.abort();
+        Ok(())
+    }
+
+    /// 0.7.1 records no revision at all, which must lead to the same clear answer.
+    #[tokio::test]
+    async fn schema_without_the_current_revision_is_refused() -> Result<()> {
+        let postgres = test_support::postgres::PostgresContainer::start("bridge").await?;
+        postgres.wait_until_ready().await?;
+        test_support::genesis::apply_genesis_schema(&postgres).await?;
+        let pool = sqlx::PgPool::connect(&postgres.admin_dsn()).await?;
+        super::check_schema(&pool).await?;
+        for older in [
+            "DELETE FROM schema_revisions",
+            "DROP TABLE schema_revisions",
+        ] {
+            sqlx::query(older).execute(&pool).await?;
+            let refused = super::check_schema(&pool)
+                .await
+                .err()
+                .map(|e| e.to_string());
+            assert!(
+                refused.is_some_and(|text| text.contains("upgrade_genesis.sql")),
+                "{older}"
+            );
+        }
         Ok(())
     }
 }

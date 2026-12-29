@@ -126,6 +126,7 @@ BEGIN
     END IF;
 END;
 $$;
+\ir verify_genesis.sql
 
 \echo 'Checking permesi schema...'
 \connect :permesi_db
