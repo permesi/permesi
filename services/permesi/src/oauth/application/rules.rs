@@ -2,7 +2,9 @@
 //! provider confirms. Only the application they are for changes; the provider's own setting may
 //! still let nobody in. A block of a person wins over every rule.
 
-use super::{ApplicationContext, Error, end_lost_access, finish, get, hold, transition};
+use super::{
+    ApplicationContext, Error, end_lost_access, finish, finish_and_sign_out, get, hold, transition,
+};
 use crate::api::{
     handlers::auth::providers::rules::{self, EntryRule, Refused, Wanted},
     mutation::MutationPolicy,
@@ -51,5 +53,5 @@ pub(crate) async fn remove(
     }
     transition(&mut tx, context, "entry_rule_remove", rule).await?;
     end_lost_access(&mut tx, context.application_id, None).await?;
-    finish(tx, context).await
+    finish_and_sign_out(pool, policy, tx, context).await
 }

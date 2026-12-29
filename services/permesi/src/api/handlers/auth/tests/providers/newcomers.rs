@@ -3,7 +3,7 @@
 
 use super::super::webauthn_exchange::Authenticator;
 use super::*;
-use crate::api::handlers::auth::providers::entry;
+use crate::api::handlers::auth::{providers::entry, storage};
 use crate::oauth::authorization::storage::access_allowed;
 
 const ALICE: &str = "200000000000000000001";
@@ -472,6 +472,147 @@ async fn first_passkey_needs_the_session_that_just_began() -> Result<()> {
     // Once there is one, it confirms the next.
     assert!(!first(new.clone()).await?);
     assert_eq!(ask(&new, "POST", options).await?, StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+/// A provider that somebody connected later vouches for the sign-in, not for a first passkey. Without
+/// this it could give itself lasting access while the owner signs in with the first one.
+#[tokio::test]
+async fn first_passkey_needs_the_provider_the_account_came_from() -> Result<()> {
+    let lab = Lab::new().await?;
+    lab.run("UPDATE identity_providers SET new_people='anyone'")
+        .await?;
+    lab.run("INSERT INTO identity_providers (provider,client_id,client_secret,enabled) VALUES ('github','x','vault:v1:y',TRUE)")
+        .await?;
+    let (alice, _) = lab.enters(ALICE, &gmail("alice@gmail.com")).await?;
+    // While she counts as somebody who came with GitHub, Google is the provider connected later.
+    lab.run("UPDATE user_origins SET provider='github'").await?;
+    lab.run("UPDATE identity_providers SET new_people='anyone' WHERE provider='github'")
+        .await?;
+    let (_, second) = lab.enters(ALICE, &gmail("alice@gmail.com")).await?;
+    upsert_mfa_state(lab.pool(), alice, MfaState::Enabled, None).await?;
+    let (_, unfinished) = lab.enters(ALICE, &gmail("alice@gmail.com")).await?;
+    lab.run("UPDATE user_origins SET provider='google'").await?;
+    let (_, own) = lab.enters(ALICE, &gmail("alice@gmail.com")).await?;
+    for (session, allowed) in [(second, false), (unfinished, false), (own, true)] {
+        let hash = hash_session_token(&session);
+        let first = entry::first_credential_allowed(lab.pool(), alice, &hash).await?;
+        assert_eq!(first, allowed);
+    }
+    Ok(())
+}
+
+/// Nobody can take away their own last way in, whatever they removed before.
+#[tokio::test]
+async fn only_way_in_cannot_be_disconnected() -> Result<()> {
+    let lab = Lab::new().await?;
+    lab.run("UPDATE identity_providers SET new_people='anyone'")
+        .await?;
+    let (alice, session) = lab.enters(ALICE, &gmail("alice@gmail.com")).await?;
+    // A passkey confirmed the session and was removed since.
+    lab.run("UPDATE user_sessions SET local_auth_at=NOW()")
+        .await?;
+    let f = &lab.f;
+    let disconnect = || {
+        call(
+            &f.router,
+            &session,
+            &f.admission,
+            "DELETE",
+            CONNECTION,
+            None,
+        )
+    };
+    assert_eq!(disconnect().await?.0, StatusCode::CONFLICT);
+    let connected = "SELECT count(*) FROM user_identities";
+    assert_eq!(lab.count(connected).await?, 1);
+    sqlx::query("UPDATE users SET opaque_registration_record='\\x01' WHERE id=$1")
+        .bind(alice)
+        .execute(lab.pool())
+        .await?;
+    assert_eq!(disconnect().await?.0, StatusCode::NO_CONTENT);
+    assert_eq!(lab.count(connected).await?, 0);
+    Ok(())
+}
+
+/// A sign-in locks the account and then the settings. Removing the rule at that moment neither
+/// blocks it for ever nor misses the session it is about to store.
+#[tokio::test]
+async fn removing_a_rule_waits_for_a_sign_in_that_is_under_way() -> Result<()> {
+    let lab = Lab::new().await?;
+    lab.run("UPDATE identity_providers SET new_people='listed'")
+        .await?;
+    let body = json!({"value":"alice@gmail.com"});
+    let (_, rule) = lab.send("POST", RULES, Some(body)).await?;
+    let (alice, _) = lab.enters(ALICE, &gmail("alice@gmail.com")).await?;
+    lab.run("DELETE FROM user_sessions WHERE local_auth_at IS NULL")
+        .await?;
+    let mut sign_in = lab.pool().begin().await?;
+    sqlx::query("SELECT FROM users WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(alice)
+        .execute(&mut *sign_in)
+        .await?;
+    let id = at(&rule, "/id");
+    let path = format!("{RULES}/{}", id.as_str().context("id")?);
+    let finish = async {
+        let waiting = "SELECT count(*) FROM pg_stat_activity
+            WHERE wait_event_type='Lock' AND query LIKE '%end_lost_entry%' AND pid<>pg_backend_pid()";
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while lab.count(waiting).await? == 0 {
+                tokio::task::yield_now().await;
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+        sqlx::query("SELECT FROM identity_providers WHERE provider='google' FOR SHARE NOWAIT")
+            .execute(&mut *sign_in)
+            .await?;
+        sqlx::query("INSERT INTO user_sessions (user_id,session_hash,expires_at) VALUES ($1,$2,NOW()+INTERVAL '1 hour')")
+            .bind(alice)
+            .bind(vec![7_u8; 32])
+            .execute(&mut *sign_in)
+            .await?;
+        sign_in.commit().await?;
+        anyhow::Ok(())
+    };
+    let (removed, finished) = tokio::join!(lab.send("DELETE", &path, None), finish);
+    finished?;
+    assert_eq!(removed?.0, StatusCode::NO_CONTENT);
+    let hers = "SELECT count(*) FROM user_sessions JOIN user_origins USING (user_id)";
+    assert_eq!(lab.count(hers).await?, 0);
+    Ok(())
+}
+
+/// A sign-in that waits for the second factor ends with the company's time too.
+#[tokio::test]
+async fn unfinished_company_sign_in_ends_with_the_time_of_the_company() -> Result<()> {
+    let lab = Lab::new().await?;
+    lab.run("UPDATE identity_providers SET new_people='listed',company_hours=2")
+        .await?;
+    lab.rule(None, "domain", "company.example").await?;
+    let (alice, _) = lab.enters(ALICE, &company("alice@company.example")).await?;
+    lab.run("UPDATE user_origins SET confirmed_at=NOW()-INTERVAL '55 minutes'")
+        .await?;
+    let limited = "SELECT (SELECT count(*) FROM user_mfa_challenge_sessions)
+        +(SELECT count(*) FROM user_mfa_bootstrap_sessions)";
+    let begin = async || -> Result<()> {
+        storage::insert_mfa_challenge_session(lab.pool(), alice, 900).await?;
+        storage::insert_mfa_bootstrap_session(lab.pool(), alice, 900).await?;
+        Ok(())
+    };
+    begin().await?;
+    lab.end_lost_entry().await?;
+    assert_eq!(lab.count(limited).await?, 2);
+    // A shorter time ends them, and new ones are no longer than what is left of it.
+    lab.run("UPDATE identity_providers SET company_hours=1")
+        .await?;
+    lab.end_lost_entry().await?;
+    assert_eq!(lab.count(limited).await?, 0);
+    begin().await?;
+    let capped = "SELECT count(*) FROM (SELECT expires_at FROM user_mfa_challenge_sessions
+        UNION ALL SELECT expires_at FROM user_mfa_bootstrap_sessions) s
+        WHERE expires_at<=NOW()+INTERVAL '5 minutes'";
+    assert_eq!(lab.count(capped).await?, 2);
     Ok(())
 }
 

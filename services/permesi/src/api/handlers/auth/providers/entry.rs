@@ -238,6 +238,20 @@ pub(super) async fn has_no_credential(
     .await
 }
 
+/// Whether nothing is left that signs this account in: no password, passkey or connection.
+pub(super) async fn nothing_signs_in(
+    connection: &mut PgConnection,
+    user: Uuid,
+) -> Result<bool, sqlx::Error> {
+    Ok(has_no_credential(&mut *connection, user).await?
+        && !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM user_identities WHERE user_id=$1)",
+        )
+        .bind(user)
+        .fetch_one(connection)
+        .await?)
+}
+
 /// Stores what the provider confirms now. The caller holds the lock of the account.
 ///
 /// The address of the account follows while it has no password. With one it stays, because it is a
@@ -337,7 +351,8 @@ pub(in crate::api::handlers::auth) async fn account_kind(
 }
 
 /// Authorizes the one step that rests on the provider alone: giving an account its first own
-/// credential. This very session must have begun with the provider the account came from, no longer
+/// credential. This very session must have begun with the provider the account came from, not another one that is
+/// connected, no longer
 /// ago than a password would count, and the account must have neither a password nor a passkey that
 /// could confirm it instead. It proves nothing else: the session still counts as never confirmed.
 pub(in crate::api::handlers) async fn first_credential_allowed(
@@ -348,11 +363,11 @@ pub(in crate::api::handlers) async fn first_credential_allowed(
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM (
                  SELECT created_at FROM user_sessions
-                 WHERE user_id=$1 AND session_hash=$2 AND local_auth_at IS NULL
+                 WHERE user_id=$1 AND session_hash=$2 AND local_auth_at IS NULL AND from_origin
                  UNION ALL SELECT created_at FROM user_mfa_bootstrap_sessions
-                 WHERE user_id=$1 AND session_hash=$2 AND NOT local_auth
+                 WHERE user_id=$1 AND session_hash=$2 AND NOT local_auth AND from_origin
                  UNION ALL SELECT created_at FROM user_mfa_challenge_sessions
-                 WHERE user_id=$1 AND session_hash=$2 AND NOT local_auth) s,
+                 WHERE user_id=$1 AND session_hash=$2 AND NOT local_auth AND from_origin) s,
              user_origins o JOIN users u ON u.id=o.user_id
              WHERE u.id=$1 AND u.status='active' AND u.opaque_registration_record IS NULL
                  AND LEAST(s.created_at,o.confirmed_at)>clock_timestamp()-$3*INTERVAL '1 second'

@@ -1286,6 +1286,10 @@ CREATE TABLE IF NOT EXISTS user_sessions (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Whether the provider that the account came from confirmed this sign-in. Another provider that its
+-- owner connected later doesn't count. Limited sessions carry it to the full one.
+ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS from_origin BOOLEAN NOT NULL DEFAULT FALSE;
+
 -- A session of somebody from a company ends when the company has to confirm them again, whoever
 -- issues it. One that would have ended already is refused.
 CREATE OR REPLACE FUNCTION limit_company_session() RETURNS TRIGGER
@@ -1856,6 +1860,15 @@ CREATE TABLE IF NOT EXISTS user_mfa_challenge_sessions (
 
 CREATE INDEX IF NOT EXISTS user_mfa_challenge_sessions_expires_at_idx ON user_mfa_challenge_sessions (expires_at);
 CREATE INDEX IF NOT EXISTS user_mfa_challenge_sessions_user_id_idx ON user_mfa_challenge_sessions (user_id);
+ALTER TABLE user_mfa_bootstrap_sessions ADD COLUMN IF NOT EXISTS from_origin BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE user_mfa_challenge_sessions ADD COLUMN IF NOT EXISTS from_origin BOOLEAN NOT NULL DEFAULT FALSE;
+-- A sign-in that is not finished ends with the company's time as well.
+DROP TRIGGER IF EXISTS limit_company_session ON user_mfa_bootstrap_sessions;
+CREATE TRIGGER limit_company_session BEFORE INSERT OR UPDATE OF expires_at ON user_mfa_bootstrap_sessions
+    FOR EACH ROW EXECUTE FUNCTION limit_company_session();
+DROP TRIGGER IF EXISTS limit_company_session ON user_mfa_challenge_sessions;
+CREATE TRIGGER limit_company_session BEFORE INSERT OR UPDATE OF expires_at ON user_mfa_challenge_sessions
+    FOR EACH ROW EXECUTE FUNCTION limit_company_session();
 
 -- -----------------------------------------------------------------------------
 -- TOTP MFA
@@ -2542,15 +2555,18 @@ DECLARE
     candidates UUID[];
     lost UUID[];
 BEGIN
+    -- Everybody who lost their way in, also without a session: the lock waits for a sign-in that is
+    -- under way and read the rules before they changed.
     SELECT array_agg(id) INTO candidates FROM (
         SELECT u.id FROM users u WHERE u.id IN (
             SELECT o.user_id FROM user_origins o
             WHERE EXISTS (SELECT 1 FROM user_sessions s WHERE s.user_id = o.user_id
                     AND s.expires_at > company_deadline(o.user_id))
-                OR ((EXISTS (SELECT 1 FROM user_sessions s WHERE s.user_id = o.user_id)
-                    OR EXISTS (SELECT 1 FROM user_mfa_bootstrap_sessions s WHERE s.user_id = o.user_id)
-                    OR EXISTS (SELECT 1 FROM user_mfa_challenge_sessions s WHERE s.user_id = o.user_id))
-                    AND NOT entry_allowed(o.user_id)))
+                OR EXISTS (SELECT 1 FROM user_mfa_bootstrap_sessions s WHERE s.user_id = o.user_id
+                    AND s.expires_at > company_deadline(o.user_id))
+                OR EXISTS (SELECT 1 FROM user_mfa_challenge_sessions s WHERE s.user_id = o.user_id
+                    AND s.expires_at > company_deadline(o.user_id))
+                OR NOT entry_allowed(o.user_id))
         ORDER BY u.id FOR NO KEY UPDATE) held;
     -- What applications may still do for people who lost only that application.
     UPDATE oauth_refresh_families SET revoked_at = clock_timestamp(), revocation_reason = 'authority'
@@ -2566,7 +2582,11 @@ BEGIN
         RETURN;
     END IF;
     -- Somebody may have been let in again while the rows were being locked.
-    SELECT COALESCE(array_agg(id), '{}') INTO lost FROM unnest(candidates) AS id WHERE NOT entry_allowed(id);
+    SELECT COALESCE(array_agg(person), '{}') INTO lost FROM unnest(candidates) AS held (person)
+    WHERE NOT entry_allowed(person)
+        AND (EXISTS (SELECT 1 FROM user_sessions s WHERE s.user_id = person)
+            OR EXISTS (SELECT 1 FROM user_mfa_bootstrap_sessions s WHERE s.user_id = person)
+            OR EXISTS (SELECT 1 FROM user_mfa_challenge_sessions s WHERE s.user_id = person));
     UPDATE users SET authorization_revision = uuidv4() WHERE id = ANY (lost);
     GET DIAGNOSTICS people = ROW_COUNT;
     WITH ended AS (
@@ -2579,8 +2599,11 @@ BEGIN
     -- The trigger limit_company_session does it.
     UPDATE user_sessions SET expires_at = expires_at
     WHERE user_id = ANY (candidates) AND expires_at > company_deadline(user_id);
-    DELETE FROM user_mfa_bootstrap_sessions WHERE user_id = ANY (lost);
-    DELETE FROM user_mfa_challenge_sessions WHERE user_id = ANY (lost);
+    -- An unfinished sign-in that would outlast the company's time starts again.
+    DELETE FROM user_mfa_bootstrap_sessions WHERE user_id = ANY (lost)
+        OR (user_id = ANY (candidates) AND expires_at > company_deadline(user_id));
+    DELETE FROM user_mfa_challenge_sessions WHERE user_id = ANY (lost)
+        OR (user_id = ANY (candidates) AND expires_at > company_deadline(user_id));
 END;
 $$;
 
@@ -2689,6 +2712,7 @@ BEGIN
         REVOKE ALL ON FUNCTION application_access_allowed(UUID,UUID),application_permits(UUID,UUID),
             entry_rule_matches(UUID,UUID),instance_admits(UUID),entry_allowed(UUID),own_sign_in_allowed(UUID),
             company_deadline(UUID),end_lost_entry() FROM PUBLIC;
+        REVOKE ALL ON FUNCTION limit_company_session(),refuse_company_password(),refuse_company_with_password() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION application_access_allowed(UUID,UUID),application_permits(UUID,UUID),
             entry_rule_matches(UUID,UUID),instance_admits(UUID),entry_allowed(UUID),own_sign_in_allowed(UUID),
             company_deadline(UUID),end_lost_entry() TO permesi_runtime;

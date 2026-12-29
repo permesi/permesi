@@ -260,18 +260,18 @@ impl AuthorityGuard {
         let query = match self.kind {
             SessionKind::Full => return Err(sqlx::Error::RowNotFound),
             SessionKind::MfaBootstrap => {
-                "SELECT local_auth FROM user_mfa_bootstrap_sessions WHERE user_id=$1 AND session_hash=$2"
+                "SELECT local_auth,from_origin FROM user_mfa_bootstrap_sessions WHERE user_id=$1 AND session_hash=$2"
             }
             SessionKind::MfaChallenge => {
-                "SELECT local_auth FROM user_mfa_challenge_sessions WHERE user_id=$1 AND session_hash=$2"
+                "SELECT local_auth,from_origin FROM user_mfa_challenge_sessions WHERE user_id=$1 AND session_hash=$2"
             }
         };
-        sqlx::query_scalar(query)
+        sqlx::query_as(query)
             .bind(self.user)
             .bind(&self.hash)
             .fetch_one(&mut *self.transaction)
             .await
-            .map(FirstFactor::from_local)
+            .map(|(local, origin)| FirstFactor::from_markers(local, origin))
     }
 
     /// Whether the locked limited session began with the account's own password or passkey.
@@ -316,15 +316,16 @@ impl AuthorityGuard {
 
     /// Replaces the locked full session. The new one is no more recently confirmed than the old.
     async fn renew_full(&mut self, ttl_seconds: i64) -> anyhow::Result<String> {
-        let kept = sqlx::query_scalar(
-            "SELECT local_auth_at FROM user_sessions WHERE user_id=$1 AND session_hash=$2",
+        let (at, from_origin) = sqlx::query_as(
+            "SELECT local_auth_at,from_origin FROM user_sessions WHERE user_id=$1 AND session_hash=$2",
         )
         .bind(self.user)
         .bind(&self.hash)
         .fetch_one(&mut *self.transaction)
         .await?;
         let user = self.user;
-        insert_session_on(self.connection(), user, ttl_seconds, LocalAuth::Kept(kept)).await
+        let kept = LocalAuth::Kept { at, from_origin };
+        insert_session_on(self.connection(), user, ttl_seconds, kept).await
     }
 
     /// Consumes the exact verified original session; failure rolls back replacement authority.

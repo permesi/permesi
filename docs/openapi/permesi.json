@@ -9552,7 +9552,7 @@
             }
           },
           "409": {
-            "description": "The account belongs to a company and signs in only with this provider.",
+            "description": "It is the only way to sign in to this account.",
             "content": {
               "application/json": {
                 "schema": {

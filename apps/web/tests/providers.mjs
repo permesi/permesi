@@ -10,6 +10,8 @@ const reauthenticate = [401, {error: {code: 'reauthentication_required', message
 let active = false;
 let recent = true;
 let connected = false;
+// Whether the server refuses to disconnect it.
+let onlyWay = false;
 let passkey = true;
 let rules = [];
 let ruleNumber = 0;
@@ -43,6 +45,7 @@ export function providerReply(method, path, input) {
     case 'GET /v1/me/providers': return [200, [{...google, enabled: true, connected, connected_at: connected ? time : null, last_used_at: null}]];
     case 'POST /v1/me/providers/google': return recent ? [200, {url: elsewhere}] : reauthenticate;
     case 'DELETE /v1/me/providers/google':
+      if (onlyWay) return [409, {}];
       if (!recent) return reauthenticate;
       connected = false;
       return [204];
@@ -143,6 +146,7 @@ export async function checkProviderConnection({goto, wait, click, evaluate, requ
   }
 
   connected = true;
+  onlyWay = true;
   await goto('/account/security?provider=done');
   await wait(`${row}.includes('You can use it to sign in.')`);
   const removals = () => requests.filter(request => request.method === 'DELETE' && request.path === '/v1/me/providers/google').length;
@@ -150,8 +154,11 @@ export async function checkProviderConnection({goto, wait, click, evaluate, requ
   await wait("document.querySelector('dialog[open]')?.innerText.includes('Your other ways to sign in stay')");
   assert.equal(removals(), 0, 'Disconnecting asks first');
   await evaluate("document.querySelector('dialog[open] form').requestSubmit()");
+  await wait("document.querySelector('dialog[open]')?.innerText.includes('It is your only way to sign in.')");
+  onlyWay = false;
+  await evaluate("document.querySelector('dialog[open] form').requestSubmit()");
   await wait(`${row}.includes('Not connected.') && ${row}.includes('Disconnected.')`);
-  assert.equal(removals(), 1);
+  assert.equal(removals(), 2);
   active = false;
 }
 

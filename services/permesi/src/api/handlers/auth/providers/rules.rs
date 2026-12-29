@@ -12,6 +12,7 @@ use super::{
     super::{
         AuthState,
         authority_guard::{AuthorityGuard, FACTOR_RECENT_AUTH_SECONDS, Policy},
+        operations,
         principal::{Permission, require_auth},
         registration::parse_domain,
         utils::{normalize_email, valid_email},
@@ -316,16 +317,43 @@ pub(crate) async fn remove(
     .map(|removed| removed.rows_affected() == 1)
 }
 
-/// Ends the sessions and the application access of everybody whom nothing lets in any more, on the
-/// transaction that took it away. See the function in the schema.
-pub(crate) async fn end_lost_entry(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
-    let people: i64 = sqlx::query_scalar("SELECT end_lost_entry()")
-        .fetch_one(connection)
-        .await?;
-    if people > 0 {
-        tracing::info!(people, "Signed out people whom no rule lets in any more");
+/// Ends the sessions and the application access of everybody whom nothing lets in any more. See the
+/// function in the schema.
+///
+/// Call it after committing the change that took it away, holding no lock. It locks accounts, and
+/// every sign-in locks its account first and the settings or application after it, so doing both in
+/// one transaction could make the two wait for each other. A sign-in that read the old settings held
+/// them until it committed, so this finds its session.
+///
+/// It goes on when the caller's request is dropped. The change stays if this fails three times;
+/// then the cleanup of the database, which calls the same function, ends the sessions.
+pub(crate) async fn end_lost_entry(pool: &PgPool, timeout_ms: i64) {
+    let pool = pool.clone();
+    let ended = tokio::spawn(async move {
+        for _ in 0..3 {
+            match sign_out_lost(&pool, timeout_ms).await {
+                Ok(0) => return,
+                Ok(people) => {
+                    tracing::info!(people, "Signed out people whom no rule lets in any more");
+                    return;
+                }
+                Err(error) => tracing::warn!("Could not end what people lost: {error}"),
+            }
+        }
+        tracing::error!("What people lost ends only with the next cleanup of the database");
+    });
+    if ended.await.is_err() {
+        tracing::error!("What people lost ends only with the next cleanup of the database");
     }
-    Ok(())
+}
+
+async fn sign_out_lost(pool: &PgPool, timeout_ms: i64) -> anyhow::Result<i64> {
+    let mut tx = operations::begin(pool, timeout_ms).await?;
+    let people = sqlx::query_scalar("SELECT end_lost_entry()")
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(people)
 }
 
 /// The wanted address or domain.
@@ -435,11 +463,7 @@ pub(crate) async fn delete_provider_rule(
         .bind(path.provider.id())
         .fetch_one(&mut *connection)
         .await?;
-        let removed = known && remove(connection, None, actor, path.rule_id).await?;
-        if removed {
-            end_lost_entry(connection).await?;
-        }
-        Ok::<_, sqlx::Error>(removed)
+        Ok::<_, sqlx::Error>(known && remove(connection, None, actor, path.rule_id).await?)
     };
     match removed.await {
         Ok(true) => {}
@@ -447,7 +471,10 @@ pub(crate) async fn delete_provider_rule(
         Err(error) => return storage("remove a rule for", &error),
     }
     match finish(guard).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            end_lost_entry(&pool, auth.config().opaque_exchange_timeout_ms()).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(response) => response,
     }
 }

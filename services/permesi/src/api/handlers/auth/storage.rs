@@ -75,12 +75,23 @@ pub(super) enum FirstFactor {
     Local,
     /// An outside provider. It never counts as a recent sign-in, not even after a second factor.
     External,
+    /// The same, by the provider that the account came from. Only such a sign-in may give an account
+    /// its first own credential.
+    Origin,
 }
 
 impl FirstFactor {
-    /// Reads the marker of a bootstrap or challenge session.
-    pub(super) const fn from_local(local: bool) -> Self {
-        if local { Self::Local } else { Self::External }
+    /// Reads the markers of a bootstrap or challenge session.
+    pub(super) const fn from_markers(local: bool, origin: bool) -> Self {
+        match (local, origin) {
+            (true, _) => Self::Local,
+            (false, true) => Self::Origin,
+            (false, false) => Self::External,
+        }
+    }
+
+    const fn is_origin(self) -> bool {
+        matches!(self, Self::Origin)
     }
 
     const fn is_local(self) -> bool {
@@ -94,10 +105,15 @@ impl FirstFactor {
 pub(super) enum LocalAuth {
     /// The transaction completes a sign-in with a password or passkey of this account.
     Now,
-    /// The session replaces another one and keeps its time, or its lack of one.
-    Kept(Option<Timestamp>),
+    /// The session replaces another one and keeps its time, or its lack of one, and who confirmed it.
+    Kept {
+        at: Option<Timestamp>,
+        from_origin: bool,
+    },
     /// The sign-in was confirmed by an outside provider.
     Never,
+    /// The same, by the provider that the account came from.
+    Origin,
 }
 
 impl From<FirstFactor> for LocalAuth {
@@ -105,6 +121,7 @@ impl From<FirstFactor> for LocalAuth {
         match first {
             FirstFactor::Local => Self::Now,
             FirstFactor::External => Self::Never,
+            FirstFactor::Origin => Self::Origin,
         }
     }
 }
@@ -421,15 +438,16 @@ pub(super) async fn insert_session_on(
     // Generate a random token, store only its hash, and return the raw value
     // so the caller can set the session cookie.
     let query = r"
-        INSERT INTO user_sessions (user_id, session_hash, expires_at, local_auth_at)
+        INSERT INTO user_sessions (user_id, session_hash, expires_at, local_auth_at, from_origin)
         VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'),
-                CASE WHEN $4 THEN NOW() ELSE $5 END)
+                CASE WHEN $4 THEN NOW() ELSE $5 END, $6)
         ON CONFLICT (session_hash) DO NOTHING
     ";
-    let (now, kept) = match local_auth {
-        LocalAuth::Now => (true, None),
-        LocalAuth::Kept(at) => (false, at),
-        LocalAuth::Never => (false, None),
+    let (now, kept, from_origin) = match local_auth {
+        LocalAuth::Now => (true, None, false),
+        LocalAuth::Kept { at, from_origin } => (false, at, from_origin),
+        LocalAuth::Never => (false, None, false),
+        LocalAuth::Origin => (false, None, true),
     };
     let span = tracing::info_span!(
         "db.query",
@@ -447,6 +465,7 @@ pub(super) async fn insert_session_on(
             .bind(ttl_seconds)
             .bind(now)
             .bind(kept)
+            .bind(from_origin)
             .execute(&mut *connection)
             .instrument(span.clone())
             .await;
@@ -561,8 +580,8 @@ pub(super) async fn insert_mfa_bootstrap_session_on(
 ) -> Result<String> {
     // TODO: Draft-only table `user_mfa_bootstrap_sessions` pending migrations.
     let query = r"
-        INSERT INTO user_mfa_bootstrap_sessions (user_id, session_hash, expires_at, local_auth)
-        VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'), $4)
+        INSERT INTO user_mfa_bootstrap_sessions (user_id, session_hash, expires_at, local_auth, from_origin)
+        VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'), $4, $5)
         ON CONFLICT (session_hash) DO NOTHING
     ";
     let span = tracing::info_span!(
@@ -580,6 +599,7 @@ pub(super) async fn insert_mfa_bootstrap_session_on(
             .bind(token_hash)
             .bind(ttl_seconds)
             .bind(first.is_local())
+            .bind(first.is_origin())
             .execute(&mut *connection)
             .instrument(span.clone())
             .await;
@@ -626,8 +646,8 @@ pub(super) async fn insert_mfa_challenge_session_on(
     // TODO: Draft-only table `user_mfa_challenge_sessions` pending migrations.
     let query = r"
         INSERT INTO user_mfa_challenge_sessions
-            (user_id, session_hash, expires_at, max_attempts, local_auth)
-        VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'), $4, $5)
+            (user_id, session_hash, expires_at, max_attempts, local_auth, from_origin)
+        VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'), $4, $5, $6)
         ON CONFLICT (session_hash) DO NOTHING
     ";
     let span = tracing::info_span!(
@@ -646,6 +666,7 @@ pub(super) async fn insert_mfa_challenge_session_on(
             .bind(ttl_seconds)
             .bind(max_attempts)
             .bind(first.is_local())
+            .bind(first.is_origin())
             .execute(&mut *connection)
             .instrument(span.clone())
             .await;

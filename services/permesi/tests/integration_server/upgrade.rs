@@ -50,12 +50,15 @@ session AS (
 INSERT INTO application_users (application_id, user_id, status, assigned_by)
 SELECT application.id, alice.id, 'allowed', alice.id FROM application, alice";
 
-/// The rows of every table that existed before, without the order they are stored in.
+/// The rows of every table that holds any, without their order and without columns that 0.7.1 did
+/// not have.
 const CONTENT: &str = "
-SELECT string_agg(concat_ws(' ', relname, (xpath('/row/rows/text()', query_to_xml(format(
-    'SELECT coalesce(md5(string_agg(entry::text, '','' ORDER BY entry::text)), ''-'') AS rows FROM %I AS entry',
-    relname), false, true, '')))[1]::text), E'\n' ORDER BY relname)
-FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')
+SELECT string_agg(concat_ws(' ', relname, rows), E'\n' ORDER BY relname) FILTER (WHERE rows <> '-')
+FROM pg_class, LATERAL (SELECT (xpath('/row/rows/text()', query_to_xml(format(
+    'SELECT coalesce(md5(string_agg(entry::text, '','' ORDER BY entry::text)), ''-'') AS rows
+     FROM (SELECT to_jsonb(stored) - ''from_origin'' AS entry FROM %I AS stored) AS stored',
+    relname), false, true, '')))[1]::text AS rows) AS content
+WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')
     AND relname <> 'schema_revisions'";
 
 /// Every definition, owner and grant, independent of the order things were created in.

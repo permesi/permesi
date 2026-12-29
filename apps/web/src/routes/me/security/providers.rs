@@ -6,6 +6,7 @@
 //! not such a proof. A company account has exactly the provider it came with.
 
 use crate::{
+    app_lib::AppError,
     app_lib::theme::Theme,
     components::{
         Alert, AlertKind, DateTime, IconName, StatusBadge, StatusTone,
@@ -131,6 +132,9 @@ fn ProviderRow(
         Some(Err(err)) if needs_reauthentication(&err) => {
             open.set(false);
             reauth.set(true);
+        }
+        Some(Err(AppError::Http { status: 409, .. })) => {
+            error.set("It is your only way to sign in. Create a passkey first.".to_owned());
         }
         Some(Err(err)) => error.set(err.friendly_message(FALLBACK)),
         None => {}

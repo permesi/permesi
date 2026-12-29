@@ -290,7 +290,7 @@ pub(super) async fn store(
     responses((status = 204, description = "Disconnected."),
         (status = 401, description = "No session, or no recent password or passkey."),
         (status = 404, description = "Not connected."),
-        (status = 409, description = "The account belongs to a company and signs in only with this provider."),
+        (status = 409, description = "It is the only way to sign in to this account."),
         (status = 429, description = "Rate limited."),
         (status = 503, description = "Database unavailable.")),
     tag = "me")]
@@ -316,6 +316,10 @@ pub(crate) async fn disconnect_provider(
             .rows_affected();
         if removed == 0 {
             return Ok(StatusCode::NOT_FOUND);
+        }
+        // Decided after the removal, under the lock of the account; returning undoes it.
+        if entry::nothing_signs_in(guard.connection(), principal.user_id).await? {
+            return Ok(StatusCode::CONFLICT);
         }
         activity::provider_changed(
             guard.connection(),

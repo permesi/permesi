@@ -260,6 +260,18 @@ async fn finish(
     Ok(())
 }
 
+/// As [`finish`], and then signs out people who came in only for this application and lost it.
+async fn finish_and_sign_out(
+    pool: &PgPool,
+    policy: MutationPolicy,
+    tx: Transaction<'_, Postgres>,
+    context: &ApplicationContext,
+) -> Result<(), Error> {
+    finish(tx, context).await?;
+    end_lost_entry(pool, policy.follow_up_ms()).await;
+    Ok(())
+}
+
 /// Lists live applications, newest first; the second value continues the list.
 pub(crate) async fn list(
     pool: &PgPool,
@@ -366,7 +378,7 @@ pub(crate) async fn update(
         transition(&mut tx, context, action, before.id).await?;
     }
     end_lost_access(&mut tx, context.application_id, None).await?;
-    finish(tx, context).await?;
+    finish_and_sign_out(pool, policy, tx, context).await?;
     Ok(after)
 }
 
@@ -404,7 +416,7 @@ pub(crate) async fn delete(
     )
     .await?;
     end_lost_access(&mut tx, context.application_id, None).await?;
-    finish(tx, context).await
+    finish_and_sign_out(pool, policy, tx, context).await
 }
 
 /// Lists the exceptions to the access rule, newest first.
@@ -497,7 +509,7 @@ pub(crate) async fn put_person(
     .bind(person)
     .fetch_one(&mut *tx)
     .await?;
-    finish(tx, context).await?;
+    finish_and_sign_out(pool, policy, tx, context).await?;
     Ok(row)
 }
 
@@ -523,7 +535,7 @@ pub(crate) async fn remove_person(
     }
     transition(&mut tx, context, "user_reset", person).await?;
     end_lost_access(&mut tx, context.application_id, Some(person)).await?;
-    finish(tx, context).await
+    finish_and_sign_out(pool, policy, tx, context).await
 }
 
 /// As [`hold`], with the operator and the person locked in ID order in between.
@@ -621,8 +633,6 @@ async fn end_lost_access(
     if !users.is_empty() {
         activity::client_access_revoked(tx, &users, application).await;
     }
-    // Somebody who came in only for this application has no reason to stay signed in either.
-    end_lost_entry(tx).await?;
     Ok(())
 }
 

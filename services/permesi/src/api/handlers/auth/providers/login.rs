@@ -342,7 +342,7 @@ impl Visit<'_> {
         self.limit_newcomers(person).await?;
         let mut attributed = None;
         let locked = self.lock_account(person, pending, &mut attributed).await;
-        let (user, tx) = match locked {
+        let (user, first, tx) = match locked {
             Ok(locked) => locked,
             Err(failure) => {
                 if matches!(failure, Failure::NotConnected | Failure::PasswordNeeded) {
@@ -352,9 +352,7 @@ impl Visit<'_> {
             }
         };
         let attempt = Attempt::new(self.provider.method(), self.client);
-        let response =
-            passkeys::issue_session_for_user(self.auth, user, tx, attempt, FirstFactor::External)
-                .await;
+        let response = passkeys::issue_session_for_user(self.auth, user, tx, attempt, first).await;
         if response.status() == StatusCode::NO_CONTENT {
             Ok(response.into_parts().0.headers)
         } else {
@@ -396,7 +394,7 @@ impl Visit<'_> {
         person: &Person,
         pending: &Pending,
         attributed: &mut Option<Uuid>,
-    ) -> Result<(Uuid, Transaction<'static, Postgres>), Failure> {
+    ) -> Result<(Uuid, FirstFactor, Transaction<'static, Postgres>), Failure> {
         let timeout = self.auth.config().opaque_exchange_timeout_ms();
         let mut tx = operations::begin(self.pool, timeout)
             .await
@@ -414,7 +412,7 @@ impl Visit<'_> {
                     if !entry::admitted(&mut tx, user).await? {
                         return Err(self.refused("no rule lets this address in"));
                     }
-                    return Ok((user, tx));
+                    return Ok((user, FirstFactor::Origin, tx));
                 }
                 // Two first clicks at once: the other one may have created it.
                 Created::Exists => {
@@ -424,9 +422,10 @@ impl Visit<'_> {
         }
         let owner =
             owner.ok_or_else(|| self.refused("the address has an account or is refused"))?;
-        self.lock_owner(&mut tx, owner, person, pending, attributed)
+        let first = self
+            .lock_owner(&mut tx, owner, person, pending, attributed)
             .await?;
-        Ok((owner, tx))
+        Ok((owner, first, tx))
     }
 
     /// Locks the account first, then the connection and the settings, as every change of them
@@ -438,7 +437,7 @@ impl Visit<'_> {
         person: &Person,
         pending: &Pending,
         attributed: &mut Option<Uuid>,
-    ) -> Result<(), Failure> {
+    ) -> Result<FirstFactor, Failure> {
         let storage = |error: &dyn std::fmt::Display| unavailable("sign in", error);
         // The cutoff is `-infinity` for most accounts, which only PostgreSQL can compare.
         let usable: Option<bool> = sqlx::query_scalar(
@@ -501,7 +500,11 @@ impl Visit<'_> {
         {
             return Err(Failure::PasswordNeeded);
         }
-        Ok(())
+        Ok(if came_this_way {
+            FirstFactor::Origin
+        } else {
+            FirstFactor::External
+        })
     }
 
     /// Counts a refused sign-in after its transaction ended. A failure to count is only logged.

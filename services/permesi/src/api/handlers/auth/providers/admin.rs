@@ -243,6 +243,7 @@ pub(crate) async fn put_provider_settings(
     if let Err(error) = guard.commit().await {
         return storage("commit", &error);
     }
+    rules::end_lost_entry(&pool, timeout).await;
     (
         [(CACHE_CONTROL, "no-store")],
         Json(answer(providers, provider, stored)),
@@ -403,7 +404,6 @@ async fn write(
     .bind(change.entry.map(|entry| entry.company_hours))
     .execute(guard.connection())
     .await?;
-    rules::end_lost_entry(guard.connection()).await?;
     // After the last lock wait: the session can have ended or grown too old meanwhile.
     if let Err(status) = guard.require_recent_auth(FACTOR_RECENT_AUTH_SECONDS).await {
         return Ok(Err(if status == StatusCode::UNAUTHORIZED {

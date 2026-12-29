@@ -155,6 +155,11 @@ impl MutationPolicy {
         }
     }
 
+    /// The deadline in milliseconds for work that follows a committed change in its own transaction.
+    pub(crate) fn follow_up_ms(self) -> i64 {
+        i64::from(self.timeout_ms).min(10_000)
+    }
+
     /// Installs transaction-local deadlines before any mutation or row lock.
     /// Existing nonzero database deadlines remain in force when they are stricter.
     /// The handler bounds pool acquisition; server deadlines also bound cancelled SQL work.
