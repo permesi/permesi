@@ -1506,6 +1506,9 @@ async fn opaque_signup_login_flow_success() -> Result<()> {
         .execute(&db.pool)
         .await?;
 
+    // Other tests of this process count as well.
+    let counted = |result| super::activity::SIGN_INS.value(["password", result]);
+    let before = (counted("started"), counted("success"));
     let mut rng = ChaCha20Rng::from_seed([12u8; 32]);
     let ksf = argon2::Argon2::default();
     let login_start = ClientLogin::<OpaqueSuite>::start(&mut rng, password)?;
@@ -1587,8 +1590,8 @@ async fn opaque_signup_login_flow_success() -> Result<()> {
     .await?;
     assert!(session_exists);
 
-    let user = lookup_user_id(&db.pool, email).await?;
-    activity::assert_password_login(&db.pool, user).await?;
+    activity::assert_password_login(&db.pool, user_id).await?;
+    assert!(counted("started") > before.0 && counted("success") > before.1);
     Ok(())
 }
 

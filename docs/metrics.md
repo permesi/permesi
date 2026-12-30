@@ -11,7 +11,11 @@ Each metric answers a question of whoever runs an instance. Nothing else is coll
 | --- | --- |
 | Does it work? | The share of `5xx` answers, by route |
 | Is it fast? | The time 95% of the requests stay under, by route |
-| Is somebody sending too much? | The rate of `4xx` answers, by route |
+| Can people sign in? | Sign-ins that worked, compared to passwords that were entered |
+| Is a sign-in provider down? | Its failures |
+| Is somebody attacking? | The rate of `4xx` answers, by route, and requests from banned networks |
+| Is OpenBao fine? | Failed requests, and when the credentials end |
+| Do the background tasks run? | The time since the last success of each |
 | Do mails go out? | [Mail delivery](authentication-operations.md#email-delivery-metrics) |
 | Is the limit of database connections close? | Connections in use compared to the maximum |
 
@@ -45,6 +49,23 @@ The names start with `permesi_` or `genesis_`.
 | `…_db_connections_open` | | Database connections this replica holds |
 | `…_db_connections_in_use` | | How many of them are working |
 | `…_db_connections_max` | | The most it may open |
+| `…_db_connection_wait_seconds` | | How long the last health check, every five seconds, waited for a connection |
+| `…_openbao_requests_total` | `result` | Requests to OpenBao: `ok`, `refused` (a client error, such as a denied policy) or `failed` |
+| `…_openbao_credential_expiry_timestamp_seconds` | `credential` | When the `token` and the `database_login` end unless they are renewed |
+| `permesi_sign_ins_total` | `method`, `result` | Steps of signing in, see below |
+| `permesi_provider_failures_total` | `provider` | Sign-ins that ended because the provider gave no usable answer |
+| `permesi_banned_requests_total` | | Requests refused because their network is banned |
+| `permesi_task_last_success_timestamp_seconds` | `task` | When each background task last worked |
+
+A series appears when there is something to count, so a replica that just started has fewer of them.
+
+`permesi_sign_ins_total` has these results: `success`; `second_factor_required`, when the first factor was right and
+another one follows; `failed`, when Permesi refused a proof; and `started`, for each password that was entered. Only the
+browser learns that a password was wrong, so a wrong one stays `started` without a result.
+
+The tasks are `admission_keys` (the public keys of Genesis; without them nobody can sign in after some minutes),
+`network_bans`, `human_check_mode`, `sign_out_messages`, and once an hour `sign_in_activity_cleanup` and
+`used_admissions_cleanup`.
 
 `route` is the pattern of the route, such as `/token`. All requests that match no route share the value
 `unmatched`. `status` is a class such as `2xx`. Labels never contain an address, a name, an ID of a user,
@@ -59,3 +80,18 @@ sum(rate(genesis_http_requests_total{status="5xx"}[5m])) / sum(rate(genesis_http
 # 95% of the token requests are faster than this, in seconds
 histogram_quantile(0.95, sum by (le) (rate(genesis_http_request_seconds_bucket{route="/token"}[5m])))
 ```
+
+## Dashboard and alerts
+
+- [`contrib/grafana/permesi.json`](../contrib/grafana/permesi.json) is a dashboard: import it in Grafana and choose the
+  Prometheus data source.
+- [`contrib/prometheus/alerts.yml`](../contrib/prometheus/alerts.yml) has the alerts: failing requests, passwords that
+  lead to no sign-in, a failing provider, waiting for database connections, OpenBao credentials that end soon, a
+  background task that stopped, and mail that waits. Name it under `rule_files` in Prometheus, or put its `groups` into a
+  `PrometheusRule` for the Prometheus Operator.
+
+They work with one or several installations: each keeps the labels that Prometheus adds, such as `job` or `namespace`. The
+thresholds are a start. An installation with few visitors may want a longer time before `PermesiSignInsFail`, a busy
+one a lower share for `PermesiErrors`.
+
+`just metrics-check` tests the alerts with made-up faults and refuses a query for a metric that no service reports.

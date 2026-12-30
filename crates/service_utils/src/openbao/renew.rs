@@ -32,7 +32,7 @@
 //! 7. Services may also reuse `ShutdownSignal` for fail-closed runtime probes
 //!    (for example database liveness checks).
 
-use crate::globals::GlobalArgs;
+use crate::{counters::CREDENTIALS, globals::GlobalArgs};
 use anyhow::{Result, anyhow};
 use openbao_client::OpenBaoTransport;
 use rand::{RngExt, rngs::StdRng};
@@ -229,6 +229,14 @@ impl Lease {
         }
     }
 
+    /// The name in the metrics.
+    const fn label(&self) -> &'static str {
+        match self {
+            Self::Token => "token",
+            Self::Database { .. } => "database_login",
+        }
+    }
+
     const fn failed(&self, expiry: Option<Instant>) -> ShutdownSignal {
         match self {
             Self::Token => ShutdownSignal::TokenRenewalFailed(expiry),
@@ -365,6 +373,12 @@ async fn renew_until_shutdown(
     let issued = initial.map_or(Duration::ZERO, |(_, lease)| lease);
     // When the current lease runs out, once that is known.
     let mut expiry = initial.and_then(|(requested, lease)| requested.checked_add(lease));
+    let note = |expiry: Option<Instant>| {
+        if let Some(expiry) = expiry {
+            CREDENTIALS.ends(lease.label(), expiry);
+        }
+    };
+    note(expiry);
     // Fresh credentials need no renewal yet. An Agent may have answered from its cache with a
     // lease that is older than it says, so its first renewal finds out what is left.
     if let Some((requested, lease)) = initial.filter(|_| token.is_some())
@@ -432,6 +446,7 @@ async fn renew_until_shutdown(
         ending.set_failing(&lease, false);
         full = full.max(granted);
         expiry = requested.checked_add(granted);
+        note(expiry);
 
         match plan(granted, full, rng.random_range(RENEW_PERCENT)) {
             Plan::RenewAfter(wait) => {

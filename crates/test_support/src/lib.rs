@@ -3,6 +3,7 @@ mod container;
 pub mod genesis;
 pub mod logs;
 pub mod mailpit;
+pub mod metrics;
 pub mod openbao;
 pub mod ownership;
 pub mod postgres;

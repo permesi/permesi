@@ -1,0 +1,66 @@
+# Alerts for Permesi and Genesis. See docs/metrics.md. Test: `just metrics-check`.
+# They keep every label that names an installation, such as job or namespace, so several can share
+# one Prometheus.
+groups:
+  - name: permesi
+    rules:
+      - alert: PermesiErrors
+        expr: |
+          sum without (instance, pod, route, method, status) (rate({__name__=~"(permesi|genesis)_http_requests_total", status="5xx"}[10m]))
+            / sum without (instance, pod, route, method, status) (rate({__name__=~"(permesi|genesis)_http_requests_total"}[10m])) > 0.05
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: More than 5% of the requests fail
+          description: Look at the routes with 5xx answers and at the log of the service.
+      - alert: PermesiSignInsFail
+        expr: |
+          sum without (instance, pod, method, result) (increase(permesi_sign_ins_total{method="password", result="started"}[30m])) > 20
+            unless
+          sum without (instance, pod, method, result) (increase(permesi_sign_ins_total{method="password", result=~"success|second_factor_required"}[30m]))
+            > 0.25 * sum without (instance, pod, method, result) (increase(permesi_sign_ins_total{method="password", result="started"}[30m]))
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: Most passwords that people enter lead to no sign-in
+          description: Somebody tries passwords, or signing in is broken. Compare with the errors and with the sign-in activity.
+      - alert: PermesiProviderFails
+        expr: sum without (instance, pod) (increase(permesi_provider_failures_total[15m])) > 5
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Signing in with {{ $labels.provider }} fails"
+          description: The provider gives no usable answer. The log has the reason; often its client secret expired.
+      - alert: PermesiDatabaseConnections
+        expr: |
+          {__name__=~"(permesi|genesis)_db_connection_wait_seconds"} > 1
+            or ({__name__="permesi_db_connections_in_use"} / {__name__="permesi_db_connections_max"} > 0.9)
+            or ({__name__="genesis_db_connections_in_use"} / {__name__="genesis_db_connections_max"} > 0.9)
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: Requests wait for a database connection
+          description: Look for slow queries first, then raise the limit of connections per replica.
+      - alert: PermesiOpenBaoCredentials
+        expr: '{__name__=~"(permesi|genesis)_openbao_credential_expiry_timestamp_seconds"} - time() < 900'
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "The {{ $labels.credential }} from OpenBao ends in less than 15 minutes"
+          description: It is renewed about once an hour, so that has failed for a while. The service stops before it ends. Is OpenBao unsealed and reachable?
+      - alert: PermesiTaskStopped
+        expr: |
+          time() - permesi_task_last_success_timestamp_seconds{task!~".*_cleanup"} > 600
+            or time() - permesi_task_last_success_timestamp_seconds{task=~".*_cleanup"} > 10800
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "The background task {{ $labels.task }} has not worked for a while"
+          description: Without admission_keys nobody can sign in after some minutes. The log has the reason.
+      - alert: PermesiMailWaits
+        expr: permesi_email_oldest_pending_seconds > 900
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: A mail has been waiting for more than 15 minutes
+          description: Nobody can register or reset a password without it. Look at the mail relay.

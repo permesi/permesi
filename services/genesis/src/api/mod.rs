@@ -20,7 +20,7 @@ use axum::{
     routing::{get, options},
 };
 use service_utils::{
-    api_error,
+    api_error, counters,
     database::{self, Logins, PoolConfig},
     http_limits::HttpLimits,
     http_metrics::HttpMetrics,
@@ -153,7 +153,8 @@ pub async fn new(
         let pool = pool.clone();
         let render: metrics_listener::Render = Arc::new(move |out| {
             requests.render(out)?;
-            metrics_listener::render_pool(out, "genesis", &pool)
+            metrics_listener::render_pool(out, "genesis", &pool)?;
+            counters::render_openbao(out, "genesis")
         });
         tokio::spawn(metrics_listener::serve(addr, render, stop.child_token()))
     });

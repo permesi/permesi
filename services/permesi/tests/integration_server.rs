@@ -91,6 +91,7 @@ struct TestContext {
     secret_id: String,
     dsn: String,
     smtp_port: u16,
+    metrics_port: u16,
 }
 
 impl TestContext {
@@ -138,6 +139,7 @@ impl TestContext {
             secret_id,
             dsn,
             smtp_port: pick_port()?,
+            metrics_port: pick_port()?,
         })
     }
 }
@@ -443,6 +445,10 @@ fn spawn_permesi(
     let issuer = format!("https://{API_HOST}:{}", ctx.port);
     let mut command = Command::new(env!("CARGO_BIN_EXE_permesi"));
     command.env("PERMESI_LOG_LEVEL", log_level);
+    command.env(
+        "PERMESI_METRICS_ADDR",
+        format!("127.0.0.1:{}", ctx.metrics_port),
+    );
     // Clear conflicting env vars that might leak from the host
     command.env_remove("PERMESI_OPENBAO_SECRET_ID");
     command.env_remove("PERMESI_OPENBAO_WRAPPED_TOKEN");
@@ -583,6 +589,37 @@ fn read_child_stderr(child: &mut ChildGuard) -> Result<String> {
     Ok(output)
 }
 
+/// The metrics have a port of their own, and the alerts find what they look for.
+async fn metrics_are_reported(
+    ctx: &TestContext,
+    client: &reqwest::Client,
+    base: &str,
+) -> Result<()> {
+    let address = format!("http://127.0.0.1:{}/metrics", ctx.metrics_port);
+    test_support::metrics::expect(
+        &address,
+        &[
+            "permesi_http_requests_total{route=\"/health\",method=\"GET\",status=\"2xx\"}",
+            "permesi_db_connections_max",
+            "permesi_db_connection_wait_seconds",
+            "permesi_openbao_requests_total{result=\"ok\"}",
+            "permesi_openbao_credential_expiry_timestamp_seconds{credential=\"token\"}",
+            "permesi_openbao_credential_expiry_timestamp_seconds{credential=\"database_login\"}",
+            "permesi_task_last_success_timestamp_seconds{task=\"admission_keys\"}",
+            "permesi_task_last_success_timestamp_seconds{task=\"network_bans\"}",
+            "permesi_task_last_success_timestamp_seconds{task=\"sign_in_activity_cleanup\"}",
+            "permesi_task_last_success_timestamp_seconds{task=\"used_admissions_cleanup\"}",
+            "permesi_task_last_success_timestamp_seconds{task=\"sign_out_messages\"}",
+        ],
+    )
+    .await?;
+    assert_eq!(
+        client.get(format!("{base}/metrics")).send().await?.status(),
+        StatusCode::NOT_FOUND
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn server_starts_and_connects_to_deps() -> Result<()> {
     runtime::ensure_container_runtime()?;
@@ -667,6 +704,8 @@ async fn server_starts_and_connects_to_deps() -> Result<()> {
         labelled >= 1,
         "expected pooled connections labelled 'permesi'"
     );
+
+    metrics_are_reported(&ctx, &client, &base).await?;
 
     // 5. SIGTERM drains and exits cleanly (status 0), unlike a fail-closed stop.
     let pid = child.0.id().to_string();

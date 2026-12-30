@@ -33,11 +33,16 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
+use service_utils::counters::Series;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 use tracing::{error, warn};
 use utoipa::ToSchema;
 use uuid::Uuid;
+
+/// Sign-ins that ended because the provider gave no usable answer, by provider.
+pub(crate) static PROVIDER_FAILURES: Series<1> =
+    Series::counter("provider_failures_total", ["provider"]);
 
 /// Providers that people can use here.
 #[derive(Debug, Serialize, ToSchema)]
@@ -372,7 +377,10 @@ impl Visit<'_> {
                 );
                 Failure::Failed
             }
-            RedeemError::Unavailable(reason) => unavailable("exchange the code", &reason),
+            RedeemError::Unavailable(reason) => {
+                PROVIDER_FAILURES.count([self.provider.id()]);
+                unavailable("exchange the code", &reason)
+            }
         })
     }
 

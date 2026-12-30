@@ -17,11 +17,16 @@
 
 use super::utils::Client;
 use anyhow::{Context, Result};
+use service_utils::counters::{Series, TASKS};
 use sqlx::{Connection as _, PgConnection, PgPool};
 use std::{borrow::Cow, time::Duration};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 use uuid::Uuid;
+
+/// Sign-ins by method and result. `started` counts every password that was entered: only the
+/// browser knows whether it was wrong, so those without a result were wrong or given up.
+pub(crate) static SIGN_INS: Series<2> = Series::counter("sign_ins_total", ["method", "result"]);
 
 const PURGE_INTERVAL: Duration = Duration::from_secs(3600);
 const PURGE_BATCH: i32 = 5000;
@@ -73,18 +78,24 @@ pub(crate) enum Method {
 }
 
 impl Method {
-    /// Stable database value. A provider adds its own name behind `provider:`.
-    pub(crate) fn name(self) -> Cow<'static, str> {
-        Cow::Borrowed(match self {
+    /// The name in the metrics.
+    const fn label(self) -> &'static str {
+        match self {
             Self::Password => "password",
             Self::Passkey => "passkey",
             Self::Totp => "totp",
             Self::SecurityKey => "security_key",
             Self::RecoveryCode => "recovery_code",
-            Self::Provider(provider) => {
-                return Cow::Owned(format!("{PROVIDER_PREFIX}{}", provider.id()));
-            }
-        })
+            Self::Provider(provider) => provider.id(),
+        }
+    }
+
+    /// Stable database value. A provider adds its own name behind `provider:`.
+    pub(crate) fn name(self) -> Cow<'static, str> {
+        match self {
+            Self::Provider(provider) => Cow::Owned(format!("{PROVIDER_PREFIX}{}", provider.id())),
+            other => Cow::Borrowed(other.label()),
+        }
     }
 }
 
@@ -112,6 +123,10 @@ impl<'a> Attempt<'a> {
     pub(super) const fn client(self) -> &'a Client {
         self.client
     }
+
+    fn count(self, result: &'static str) {
+        SIGN_INS.count([self.method.label(), result]);
+    }
 }
 
 /// Records a completed login. Call only on the transaction that issues the session.
@@ -137,8 +152,9 @@ async fn insert_login(
     connection: &mut PgConnection,
     user: Uuid,
     attempt: Attempt<'_>,
-    outcome: &str,
+    outcome: &'static str,
 ) -> Result<(), sqlx::Error> {
+    attempt.count(outcome);
     sqlx::query(
         "INSERT INTO sign_in_activity (kind,outcome,method,user_id,ip_address,country)
          VALUES ('login',$1,$2,$3,$4::inet,$5)",
@@ -163,10 +179,11 @@ pub(crate) async fn count_unsuccessful(
     attempt: Attempt<'_>,
     outcome: Unsuccessful,
 ) -> Result<Uuid, sqlx::Error> {
-    let outcome = match outcome {
-        Unsuccessful::Failed => "failed",
-        Unsuccessful::Incomplete => "incomplete",
+    let (outcome, counted) = match outcome {
+        Unsuccessful::Failed => ("failed", "failed"),
+        Unsuccessful::Incomplete => ("incomplete", "started"),
     };
+    attempt.count(counted);
     sqlx::query_scalar(
         "INSERT INTO sign_in_activity
             (kind,outcome,method,user_id,ip_address,bucket_start,bucket_key,country)
@@ -501,15 +518,20 @@ pub(crate) fn spawn_purge_worker(
             }
             tokio::select! {
                 () = cancel.cancelled() => break,
-                result = purge_expired(&pool, retention) => match result {
-                    Ok(0) => {}
-                    Ok(removed) => info!(removed, "Deleted expired sign-in activity"),
-                    Err(_) => error!("Could not delete expired sign-in activity"),
+                result = purge_expired(&pool, retention) => if let Ok(removed) = result {
+                    TASKS.succeeded("sign_in_activity_cleanup");
+                    if removed > 0 {
+                        info!(removed, "Deleted expired sign-in activity");
+                    }
+                } else {
+                    error!("Could not delete expired sign-in activity");
                 },
             }
             tokio::select! {
                 () = cancel.cancelled() => break,
-                result = super::zero_token::forget_expired(&pool) => if result.is_err() {
+                result = super::zero_token::forget_expired(&pool) => if result.is_ok() {
+                    TASKS.succeeded("used_admissions_cleanup");
+                } else {
                     error!("Could not delete used admission tokens");
                 },
             }

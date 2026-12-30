@@ -45,6 +45,7 @@ struct TestConfig {
     wrapped_token: String,
     client_id: String,
     port: u16,
+    metrics_port: u16,
 }
 
 struct TestContext {
@@ -104,6 +105,7 @@ impl TestContext {
             wrapped_token: openbao_config.wrapped_secret_id,
             client_id: DEFAULT_CLIENT_ID.to_string(),
             port: pick_port()?,
+            metrics_port: pick_port()?,
         };
 
         Ok(Self {
@@ -157,6 +159,10 @@ fn genesis_command(config: &TestConfig, tls: &TestTlsPaths) -> Command {
     command.env_remove("GENESIS_OPENBAO_SECRET_ID");
     command.env_remove("GENESIS_OPENBAO_WRAPPED_TOKEN");
     command.env_remove("GENESIS_TRUSTED_PROXIES");
+    command.env(
+        "GENESIS_METRICS_ADDR",
+        format!("127.0.0.1:{}", config.metrics_port),
+    );
 
     command.args([
         "--port",
@@ -400,6 +406,19 @@ async fn token_endpoint_mints_and_persists() -> Result<()> {
             && unknown.text().await?.contains("Unknown purpose"),
         "an unknown purpose is refused"
     );
+
+    let address = format!("http://127.0.0.1:{}/metrics", config.metrics_port);
+    test_support::metrics::expect(
+        &address,
+        &[
+            "genesis_http_requests_total{route=\"/token\",method=\"GET\",status=\"2xx\"}",
+            "genesis_db_connection_wait_seconds",
+            "genesis_openbao_requests_total{result=\"ok\"}",
+            "genesis_openbao_credential_expiry_timestamp_seconds{credential=\"token\"}",
+            "genesis_openbao_credential_expiry_timestamp_seconds{credential=\"database_login\"}",
+        ],
+    )
+    .await?;
 
     let token_id = Uuid::parse_str(&claims.jti).context("Token jti is not a UUID")?;
     let expected_uuid = Uuid::parse_str(&config.client_id).context("Client ID is not a UUID")?;

@@ -1,0 +1,42 @@
+# promtool test rules
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+tests:
+  - name: a healthy installation is quiet
+    interval: 1m
+    input_series:
+      - {series: 'permesi_http_requests_total{job="p",instance="a",route="/health",method="GET",status="2xx"}', values: '0+60x240'}
+      - {series: 'permesi_http_requests_total{job="p",instance="a",route="/x",method="GET",status="5xx"}', values: '0+1x240'}
+      - {series: 'permesi_sign_ins_total{job="p",instance="a",method="password",result="started"}', values: '0+2x240'}
+      - {series: 'permesi_sign_ins_total{job="p",instance="b",method="password",result="success"}', values: '0+1x240'}
+      - {series: 'permesi_db_connections_in_use{job="p",instance="a"}', values: '3x240'}
+      - {series: 'permesi_db_connections_max{job="p",instance="a"}', values: '10x240'}
+      - {series: 'permesi_db_connection_wait_seconds{job="p",instance="a"}', values: '0x240'}
+      - {series: 'permesi_openbao_credential_expiry_timestamp_seconds{job="p",instance="a",credential="token"}', values: '7200+60x240'}
+      - {series: 'permesi_task_last_success_timestamp_seconds{job="p",instance="a",task="network_bans"}', values: '0+60x240'}
+      - {series: 'permesi_task_last_success_timestamp_seconds{job="p",instance="a",task="sign_in_activity_cleanup"}', values: '0x59 3600x59 7200x59 10800x70'}
+    promql_expr_test:
+      - {expr: 'ALERTS{alertstate="firing"}', eval_time: 200m, exp_samples: []}
+  - name: each fault raises its own alert
+    interval: 1m
+    input_series:
+      - {series: 'genesis_http_requests_total{job="g",instance="a",route="/token",method="GET",status="2xx"}', values: '0+9x240'}
+      - {series: 'genesis_http_requests_total{job="g",instance="b",route="/token",method="GET",status="5xx"}', values: '0+1x240'}
+      - {series: 'permesi_sign_ins_total{job="p",instance="a",method="password",result="started"}', values: '0+5x240'}
+      - {series: 'permesi_provider_failures_total{job="p",instance="a",provider="google"}', values: '0+1x240'}
+      - {series: 'permesi_db_connections_in_use{job="p",instance="a"}', values: '10x240'}
+      - {series: 'permesi_db_connections_max{job="p",instance="a"}', values: '10x240'}
+      - {series: 'genesis_openbao_credential_expiry_timestamp_seconds{job="g",instance="a",credential="database_login"}', values: '7200x240'}
+      - {series: 'permesi_task_last_success_timestamp_seconds{job="p",instance="a",task="admission_keys"}', values: '3000x240'}
+      - {series: 'permesi_email_oldest_pending_seconds{job="p",instance="a"}', values: '0+60x240'}
+    promql_expr_test:
+      - expr: count by (alertname, job) (ALERTS{alertstate="firing"})
+        eval_time: 110m
+        exp_samples:
+          - {labels: '{alertname="PermesiDatabaseConnections", job="p"}', value: 1}
+          - {labels: '{alertname="PermesiErrors", job="g"}', value: 1}
+          - {labels: '{alertname="PermesiMailWaits", job="p"}', value: 1}
+          - {labels: '{alertname="PermesiOpenBaoCredentials", job="g"}', value: 1}
+          - {labels: '{alertname="PermesiProviderFails", job="p"}', value: 1}
+          - {labels: '{alertname="PermesiSignInsFail", job="p"}', value: 1}
+          - {labels: '{alertname="PermesiTaskStopped", job="p"}', value: 1}

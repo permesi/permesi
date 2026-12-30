@@ -22,7 +22,10 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use service_utils::api_error::ApiError;
+use service_utils::{
+    api_error::ApiError,
+    counters::{Series, TASKS},
+};
 use sqlx::{PgConnection, PgPool, types::ipnetwork::IpNetwork};
 use std::{
     net::IpAddr,
@@ -88,6 +91,9 @@ pub(super) fn matches((network, asn): Parts, client: &Client) -> bool {
         || (asn.is_some() && asn == client.asn())
 }
 
+/// Requests that were refused because their network is banned.
+pub(crate) static BANNED_REQUESTS: Series<0> = Series::counter("banned_requests_total", []);
+
 /// Refuses requests from banned networks, on every route but the health checks.
 pub(crate) async fn refuse_banned(
     State(auth): State<Arc<AuthState>>,
@@ -100,6 +106,7 @@ pub(crate) async fn refuse_banned(
     {
         return next.run(request).await;
     }
+    BANNED_REQUESTS.count([]);
     if crate::api::handlers::token::answers_in_oauth_format(path) {
         return crate::api::handlers::token::denied_response();
     }
@@ -140,7 +147,9 @@ async fn keep_fresh(pool: PgPool, auth: Arc<AuthState>, cancel: CancellationToke
         loop {
             tokio::time::sleep(REFRESH).await;
             let read = tokio::time::timeout(REFRESH, auth.network_bans().refresh(&pool)).await;
-            if !matches!(read, Ok(Ok(()))) {
+            if matches!(read, Ok(Ok(()))) {
+                TASKS.succeeded("network_bans");
+            } else {
                 error!("Could not read the banned networks; the known ones stay banned");
             }
         }

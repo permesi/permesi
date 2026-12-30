@@ -25,7 +25,10 @@ use serde_json::Value;
 use std::{
     net::{SocketAddr, ToSocketAddrs},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::time::timeout;
@@ -33,6 +36,23 @@ use tracing::debug;
 
 pub(crate) const OPENBAO_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const OPENBAO_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Requests of this process that succeeded, failed and were refused; see [`answers`].
+static SUCCEEDED: AtomicU64 = AtomicU64::new(0);
+static FAILED: AtomicU64 = AtomicU64::new(0);
+static REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// How many requests this process sent to `OpenBao`, by result: `ok`; `failed` without a usable
+/// answer or with an error of the server; `refused` with a client error, such as a denied policy.
+#[must_use]
+pub fn answers() -> [(&'static str, u64); 3] {
+    let count = |requests: &AtomicU64| requests.load(Ordering::Relaxed);
+    [
+        ("ok", count(&SUCCEEDED)),
+        ("failed", count(&FAILED)),
+        ("refused", count(&REFUSED)),
+    ]
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenBaoMode {
@@ -445,6 +465,27 @@ impl OpenBaoTransport {
     }
 
     async fn request_json_inner(
+        &self,
+        method: Method,
+        path: &str,
+        token: Option<&str>,
+        body: Option<&Value>,
+        headers: Option<HeaderMap>,
+        limit: Option<usize>,
+    ) -> Result<OpenBaoResponse> {
+        let answer = self
+            .exchange_json(method, path, token, body, headers, limit)
+            .await;
+        let result = match &answer {
+            Ok(answer) if answer.status.is_client_error() => &REFUSED,
+            Ok(answer) if !answer.status.is_server_error() => &SUCCEEDED,
+            _ => &FAILED,
+        };
+        result.fetch_add(1, Ordering::Relaxed);
+        answer
+    }
+
+    async fn exchange_json(
         &self,
         method: Method,
         path: &str,

@@ -31,6 +31,7 @@
 //! before the known expiry. No response body, lease ID or token identity is logged.
 
 use super::renew::{DRAIN_MARGIN, Ending, ShutdownSignal};
+use crate::counters::CREDENTIALS;
 use anyhow::{Context, Result, anyhow, bail};
 use http::{Method, StatusCode};
 use openbao_client::{DatabaseCreds, OpenBaoTransport};
@@ -217,6 +218,9 @@ pub(super) async fn watch(
             debug!("OpenBao Agent token does not expire; not watching it");
             return;
         };
+        if let Some(expiry) = token.expiry {
+            CREDENTIALS.ends("token", expiry);
+        }
         let poll = if failed {
             token.poll().min(RETRY_POLL)
         } else {

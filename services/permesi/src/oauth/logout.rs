@@ -22,6 +22,7 @@ use crate::outbound;
 use anyhow::{Context, Result, ensure};
 use secrecy::ExposeSecret;
 use serde::Serialize;
+use service_utils::counters::TASKS;
 use sqlx::{FromRow, PgPool, Row as _, postgres::PgRow};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::task::JoinSet;
@@ -175,8 +176,9 @@ impl Courier {
         if let Err(error) = self.expire().await {
             error!("Could not delete old sign-out messages: {error}");
         }
-        if let Err(error) = self.deliver_due().await {
-            error!("Could not deliver sign-out messages: {error:#}");
+        match self.deliver_due().await {
+            Ok(_) => TASKS.succeeded("sign_out_messages"),
+            Err(error) => error!("Could not deliver sign-out messages: {error:#}"),
         }
     }
 

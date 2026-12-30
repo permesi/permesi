@@ -73,6 +73,10 @@ test: fmt clippy web-build
 
 verify-release: fmt clippy test web-build
 
+[doc("Test the alert rules, and check that alerts and dashboard ask only for metrics that exist")]
+metrics-check:
+  python3 "{{root}}/scripts/check-metrics-files.py"
+
 # Same candidate prerequisites as `test`, since coverage executes the mail tests too.
 coverage:
   python3 "{{root}}/scripts/email-qualification.py" exec -- cargo llvm-cov --all-features --workspace

@@ -681,8 +681,11 @@ async fn provider_refuses_every_unusable_answer_of_google() -> Result<()> {
     ] {
         let trip = lab.leave(LOGIN).await?;
         lab.google_says(answer).await;
+        let counted = || super::super::providers::login::PROVIDER_FAILURES.value(["google"]);
+        let failures = counted();
         let landing = lab.land(Some(&trip.cookie), &trip.query()?).await?;
         landing.refused("/login", error);
+        assert!(error == "failed" || counted() > failures, "not counted");
     }
     assert_eq!(
         lab.count("SELECT count(*) FROM user_sessions").await?,

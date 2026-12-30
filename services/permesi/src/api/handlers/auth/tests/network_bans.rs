@@ -162,7 +162,10 @@ async fn a_ban_refuses_every_route_but_the_health_checks() -> Result<()> {
             assert_eq!(body.pointer("/error/code"), Some(&json!("network_banned")));
         }
         for path in ["/token", "/revoke", "/introspect"] {
+            let counted = || super::super::network_bans::BANNED_REQUESTS.value([]);
+            let before = counted();
             let response = visit(&router, "POST", path, ip, asn).await?;
+            assert!(counted() > before);
             assert_eq!(response.status(), StatusCode::FORBIDDEN);
             let body = to_bytes(response.into_body(), 4096).await?;
             assert_eq!(

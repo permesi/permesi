@@ -1,16 +1,22 @@
 //! What this replica reports to Prometheus, and the lifetime of the listener that serves it.
 //!
 //! Flow Overview:
-//! 1. The served router counts requests, and the mail worker counts deliveries, in memory.
+//! 1. The served router counts requests, the mail worker counts deliveries, and sign-ins, providers,
+//!    network bans and background tasks count in statics beside their code, all in memory.
 //! 2. With an address configured, [`service_utils::metrics_listener`] serves both on a listener of
 //!    its own. A monitor samples the mail queue meanwhile; reading the metrics sends no SQL.
 //! 3. The listener ends with IAM and before the pool closes. If it fails, IAM goes on without it.
 //!
 //! Security boundary: the IAM listener never serves the metrics, and labels are fixed names only.
 
-use super::email::metrics::EmailMetrics;
+use super::{
+    email::metrics::EmailMetrics,
+    handlers::auth::{
+        activity::SIGN_INS, network_bans::BANNED_REQUESTS, providers::login::PROVIDER_FAILURES,
+    },
+};
 use service_utils::{
-    database,
+    counters, database,
     http_metrics::HttpMetrics,
     metrics_listener::{self, MetricsAddr, Render},
     shutdown,
@@ -102,6 +108,11 @@ impl<'a> Listener<'a> {
         Arc::new(move |out| {
             requests.render(out)?;
             metrics_listener::render_pool(out, "permesi", &pool)?;
+            counters::render_openbao(out, "permesi")?;
+            counters::TASKS.render(out, "permesi")?;
+            SIGN_INS.render(out, "permesi")?;
+            PROVIDER_FAILURES.render(out, "permesi")?;
+            BANNED_REQUESTS.render(out, "permesi")?;
             email.render(out)
         })
     }

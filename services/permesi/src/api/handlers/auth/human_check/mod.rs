@@ -36,7 +36,7 @@ use axum::{
 use clap::ArgMatches;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
-use service_utils::api_error::ErrorBody;
+use service_utils::{api_error::ErrorBody, counters::TASKS};
 use sqlx::{PgConnection, PgPool};
 use std::{
     sync::{PoisonError, RwLock},
@@ -495,7 +495,9 @@ pub(crate) async fn start(
                     return;
                 };
                 let read = tokio::time::timeout(REFRESH, check.refresh(&pool)).await;
-                if !matches!(read, Ok(Ok(()))) {
+                if matches!(read, Ok(Ok(()))) {
+                    TASKS.succeeded("human_check_mode");
+                } else {
                     error!("Could not read the human check mode; the known one stays");
                 }
             }

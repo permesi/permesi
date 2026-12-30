@@ -20,7 +20,7 @@ use admission_token::{
     AdmissionPurpose, AdmissionTokenClaims, PaserkKeySet, VerificationOptions, verify_v4_public,
 };
 use anyhow::{Context, Result, ensure};
-use service_utils::openbao::token::ServiceToken;
+use service_utils::{counters::TASKS, openbao::token::ServiceToken};
 use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime},
@@ -239,7 +239,9 @@ impl AdmissionVerifier {
                         .install(authority.into_snapshot(started + max_age, revision)?)
                         .await
                 };
-                if !matches!(tokio::time::timeout(refresh, observation).await, Ok(Ok(()))) {
+                if matches!(tokio::time::timeout(refresh, observation).await, Ok(Ok(()))) {
+                    TASKS.succeeded("admission_keys");
+                } else {
                     let snapshot = verifier.snapshot.read().await;
                     let age_ms = snapshot
                         .as_ref()
