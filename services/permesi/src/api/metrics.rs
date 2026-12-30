@@ -12,7 +12,9 @@
 use super::{
     email::metrics::EmailMetrics,
     handlers::auth::{
-        activity::SIGN_INS, network_bans::BANNED_REQUESTS, providers::login::PROVIDER_FAILURES,
+        activity::SIGN_INS,
+        network_bans::BANNED_REQUESTS,
+        providers::{Provider, login::PROVIDER_FAILURES},
     },
 };
 use service_utils::{
@@ -92,6 +94,13 @@ impl<'a> Listener<'a> {
 
     /// Serve until `stop`, and sample the mail queue only as long as somebody can read it.
     async fn run(&self, addr: MetricsAddr, stop: &CancellationToken) {
+        BANNED_REQUESTS.expect([]);
+        for result in ["started", "success", "second_factor_required"] {
+            SIGN_INS.expect(["password", result]);
+        }
+        for provider in Provider::all() {
+            PROVIDER_FAILURES.expect([provider.id()]);
+        }
         let sampling = stop.child_token();
         tokio::join!(
             async {

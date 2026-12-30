@@ -50,17 +50,15 @@ The names start with `permesi_` or `genesis_`.
 | `…_db_connections_in_use` | | How many of them are working |
 | `…_db_connections_max` | | The most it may open |
 | `…_db_connection_wait_seconds` | | How long the last health check, every five seconds, waited for a connection |
-| `…_openbao_requests_total` | `result` | Requests to OpenBao: `ok`, `refused` (a client error, such as a denied policy) or `failed` |
-| `…_openbao_credential_expiry_timestamp_seconds` | `credential` | When the `token` and the `database_login` end unless they are renewed |
+| `…_openbao_requests_total` | `result` | Requests to OpenBao: `ok`, `refused` (a client error, such as a denied policy) or `failed`, also when there was no answer in time |
+| `…_openbao_credential_expiry_timestamp_seconds` | `credential` | When the `token` (`agent_token` with an OpenBao Agent) and the `database_login` end unless they are renewed |
 | `permesi_sign_ins_total` | `method`, `result` | Steps of signing in, see below |
-| `permesi_provider_failures_total` | `provider` | Sign-ins that ended because the provider gave no usable answer |
+| `permesi_provider_failures_total` | `provider` | Sign-ins and new connections of an account that ended because the provider gave no usable answer. A refused ID token is only in the log |
 | `permesi_banned_requests_total` | | Requests refused because their network is banned |
-| `permesi_task_last_success_timestamp_seconds` | `task` | When each background task last worked |
-
-A series appears when there is something to count, so a replica that just started has fewer of them.
+| `permesi_task_last_success_timestamp_seconds` | `task` | When each background task last worked, or when it started if it has not worked yet |
 
 `permesi_sign_ins_total` has these results: `success`; `second_factor_required`, when the first factor was right and
-another one follows; `failed`, when Permesi refused a proof; and `started`, for each password that was entered. Only the
+another one follows; `failed`, when Permesi refused a passkey, a second factor or an account of a provider; and `started`, for each password that was entered. Only the
 browser learns that a password was wrong, so a wrong one stays `started` without a result.
 
 The tasks are `admission_keys` (the public keys of Genesis; without them nobody can sign in after some minutes),

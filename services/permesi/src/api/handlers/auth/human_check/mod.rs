@@ -486,6 +486,7 @@ pub(crate) async fn start(
         .await
         .context("Failed to read the human check mode")?;
     let (pool, cancel) = (pool.clone(), workers.child_token());
+    TASKS.started("human_check_mode");
     // Only reads, so nothing has to wait for it at shutdown.
     tokio::spawn(async move {
         let work = async {

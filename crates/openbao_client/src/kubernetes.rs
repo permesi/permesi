@@ -100,12 +100,14 @@ pub async fn kubernetes_login(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| anyhow!("could not build OpenBao Kubernetes login client"))?;
+    let mut counted = crate::transport::Counted::new();
     let response = client
         .post(url)
         .json(&json!({ "role": config.role, "jwt": jwt }))
         .send()
         .await
         .map_err(|_| anyhow!("OpenBao Kubernetes login request failed"))?;
+    counted.answered(response.status());
     if !response.status().is_success() {
         return Err(anyhow!(
             "OpenBao Kubernetes login rejected (HTTP {})",

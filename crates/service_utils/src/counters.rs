@@ -20,7 +20,8 @@ use std::{
 };
 use tokio::time::Instant;
 
-/// When each background task last did its work without an error, in seconds since 1970.
+/// When each background task last did its work without an error, in seconds since 1970. Until its
+/// first success it is when the task started, so that one that never works is noticed as well.
 pub static TASKS: Series<1> = Series::gauge("task_last_success_timestamp_seconds", ["task"]);
 
 /// When the credentials of `OpenBao` that are in use end unless they are renewed.
@@ -32,10 +33,15 @@ pub(crate) static CREDENTIALS: Series<1> = Series::gauge(
 /// Milliseconds the last health check waited for a database connection.
 static DATABASE_WAIT: AtomicU64 = AtomicU64::new(0);
 
-/// Note how long a health check waited for a database connection.
-pub(crate) fn waited_for_database(time: Duration) {
-    let millis = u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
-    DATABASE_WAIT.store(millis, Ordering::Relaxed);
+/// Notes on drop how long a health check has waited for a database connection, so also when the
+/// check gives up.
+pub(crate) struct DatabaseWait(pub(crate) std::time::Instant);
+
+impl Drop for DatabaseWait {
+    fn drop(&mut self) {
+        let millis = u64::try_from(self.0.elapsed().as_millis()).unwrap_or(u64::MAX);
+        DATABASE_WAIT.store(millis, Ordering::Relaxed);
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -44,7 +50,8 @@ enum Kind {
     Gauge,
 }
 
-/// One metric with `N` labels. A combination of label values appears once it was counted or set.
+/// One metric with `N` labels. A combination of label values appears once it was counted, set or
+/// expected.
 #[derive(Debug)]
 pub struct Series<const N: usize> {
     name: &'static str,
@@ -75,6 +82,13 @@ impl<const N: usize> Series<N> {
         }
     }
 
+    /// Show a combination from now on, with zero until it is counted. Prometheus sees only the
+    /// growth of a series it knows, so the first events would be missing otherwise.
+    pub fn expect(&self, values: [&'static str; N]) {
+        let mut stored = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+        stored.entry(values).or_default();
+    }
+
     /// Add one.
     pub fn count(&self, values: [&'static str; N]) {
         let mut stored = self.values.lock().unwrap_or_else(PoisonError::into_inner);
@@ -85,6 +99,12 @@ impl<const N: usize> Series<N> {
     pub fn set(&self, values: [&'static str; N], value: u64) {
         let mut stored = self.values.lock().unwrap_or_else(PoisonError::into_inner);
         stored.insert(values, value);
+    }
+
+    /// Leave out what is no longer known.
+    pub(crate) fn forget(&self, values: [&'static str; N]) {
+        let mut stored = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+        stored.remove(&values);
     }
 
     /// The value so far, zero for one that was never counted.
@@ -103,13 +123,17 @@ impl<const N: usize> Series<N> {
             Kind::Counter => "counter",
             Kind::Gauge => "gauge",
         };
-        let stored = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+        // A copy, so that no request waits for the formatting.
+        let stored = {
+            let stored = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+            stored.clone()
+        };
         if stored.is_empty() {
             return Ok(());
         }
         let name = self.name;
         writeln!(out, "# TYPE {prefix}_{name} {kind}")?;
-        for (values, value) in &*stored {
+        for (values, value) in &stored {
             write!(out, "{prefix}_{name}")?;
             for (position, (label, text)) in self.labels.iter().zip(values).enumerate() {
                 let open = if position == 0 { '{' } else { ',' };
@@ -123,6 +147,13 @@ impl<const N: usize> Series<N> {
 }
 
 impl Series<1> {
+    /// Note that `task` starts, unless it is known already.
+    pub fn started(&self, task: &'static str) {
+        let now = unix_seconds(Duration::ZERO);
+        let mut stored = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+        stored.entry([task]).or_insert(now);
+    }
+
     /// Note that `task` just did its work.
     pub fn succeeded(&self, task: &'static str) {
         self.set([task], unix_seconds(Duration::ZERO));
@@ -172,6 +203,7 @@ mod tests {
         let mut out = String::new();
         SEEN.render(&mut out, "test")?;
         assert_eq!(out, "", "nothing was counted");
+        SEEN.expect(["passkey", "success"]);
         SEEN.count(["password", "success"]);
         SEEN.count(["passkey", "failed"]);
         SEEN.count(["password", "success"]);
@@ -180,6 +212,7 @@ mod tests {
             out,
             "# TYPE test_seen_total counter\n\
              test_seen_total{method=\"passkey\",result=\"failed\"} 1\n\
+             test_seen_total{method=\"passkey\",result=\"success\"} 0\n\
              test_seen_total{method=\"password\",result=\"success\"} 2\n"
         );
         Ok(())
@@ -201,6 +234,17 @@ mod tests {
         static TIMES: Series<1> = Series::gauge("times", ["what"]);
         let now = unix_seconds(Duration::ZERO);
         TIMES.succeeded("job");
+        TIMES.set(["other"], 7);
+        TIMES.started("other");
+        assert_eq!(
+            TIMES.value(["other"]),
+            7,
+            "a start hides no earlier success"
+        );
+        TIMES.started("new");
+        assert!((now..now + 5).contains(&TIMES.value(["new"])));
+        TIMES.forget(["new"]);
+        assert_eq!(TIMES.value(["new"]), 0);
         TIMES.ends("token", Instant::now() + Duration::from_mins(1));
         assert!((now..now + 5).contains(&TIMES.value(["job"])));
         assert!((now + 59..now + 65).contains(&TIMES.value(["token"])));

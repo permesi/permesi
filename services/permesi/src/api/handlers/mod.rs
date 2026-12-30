@@ -197,6 +197,7 @@ impl AdmissionVerifier {
         let transport = globals.openbao_transport.clone();
         let token = transport.is_tcp().then(|| globals.openbao_token.clone());
         let path = format!("/v1/{mount}/data/admission-authority");
+        TASKS.started("admission_keys");
         tokio::spawn(async move {
             use secrecy::ExposeSecret;
             let mut timer = tokio::time::interval(refresh);

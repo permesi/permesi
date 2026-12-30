@@ -215,11 +215,12 @@ pub(super) async fn watch(
     let mut failed = false;
     loop {
         let Some(restart_by) = token.restart_by() else {
+            CREDENTIALS.forget(["agent_token"]);
             debug!("OpenBao Agent token does not expire; not watching it");
             return;
         };
         if let Some(expiry) = token.expiry {
-            CREDENTIALS.ends("token", expiry);
+            CREDENTIALS.ends("agent_token", expiry);
         }
         let poll = if failed {
             token.poll().min(RETRY_POLL)

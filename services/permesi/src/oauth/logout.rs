@@ -155,6 +155,7 @@ impl Courier {
 
     /// Delivers until told to stop. A claimed message that is cut off comes back by itself.
     pub(crate) fn spawn(self, cancel: CancellationToken) -> tokio::task::JoinHandle<()> {
+        TASKS.started("sign_out_messages");
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(POLL_INTERVAL);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -176,9 +177,8 @@ impl Courier {
         if let Err(error) = self.expire().await {
             error!("Could not delete old sign-out messages: {error}");
         }
-        match self.deliver_due().await {
-            Ok(_) => TASKS.succeeded("sign_out_messages"),
-            Err(error) => error!("Could not deliver sign-out messages: {error:#}"),
+        if let Err(error) = self.deliver_due().await {
+            error!("Could not deliver sign-out messages: {error:#}");
         }
     }
 
@@ -203,6 +203,8 @@ impl Courier {
                     deliveries.spawn(async move { courier.attempt(&key, &message).await });
                 }
             }
+            // Here and not at the end, which many messages can put off for long.
+            TASKS.succeeded("sign_out_messages");
             // The next claim can find something new only when a client has all its places back.
             loop {
                 let Some(finished) = deliveries.join_next().await else {

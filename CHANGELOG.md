@@ -20,11 +20,13 @@ Releases before 0.7.0 are described on the [releases page](https://github.com/pe
 What changed:
 
 - Genesis and Permesi no longer restart every four hours. Tokens and database logins from OpenBao now last 2 hours, are
-  renewed after about half of that, and are replaced after at most 24 hours while the service runs. OpenBao can be away
-  for about an hour without harm, and gets fewer requests. See the [OpenBao guide](openbao/README.md), which also says
+  renewed after about half of that, and are replaced after at most 24 hours while the service runs. The token
+  of a direct AppRole login is only renewed. An outage of OpenBao of about an hour ends no service, but nobody can sign
+  in meanwhile. OpenBao also gets fewer requests. See the [OpenBao guide](openbao/README.md), which also says
   how to revoke the credentials of one service at once.
 - An admission token pays for one mail only. Before, it could be repeated until it expired.
 - An admission token is good for one step only: one for signing in cannot send a mail, for example.
+  Tokens that name no step, from an older web app, are still accepted in this version.
 - Prometheus can read how both services are doing: requests, response times, sign-ins, provider failures, database
   connections, OpenBao, background tasks and mail. It is off by default and has a port of its own. A Grafana dashboard
   and tested alerts come with it. See [Metrics](docs/metrics.md).

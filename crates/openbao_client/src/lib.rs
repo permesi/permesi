@@ -254,6 +254,7 @@ pub async fn unwrap(user_agent: &str, url: &str, token: &str) -> Result<String> 
         http.method = "POST",
         url = %unwrap_url
     );
+    let mut counted = transport::Counted::new();
     let response = client
         .post(&unwrap_url)
         .header("X-Vault-Token", token)
@@ -261,6 +262,7 @@ pub async fn unwrap(user_agent: &str, url: &str, token: &str) -> Result<String> 
         .instrument(span)
         .await?;
 
+    counted.answered(response.status());
     if !response.status().is_success() {
         let status = response.status();
         return Err(anyhow!("OpenBao unwrap failed (HTTP {status})"));
@@ -301,6 +303,7 @@ pub async fn approle_login(
         http.method = "POST",
         url = %loggable_url(url)
     );
+    let mut counted = transport::Counted::new();
     let response = client
         .post(url)
         .json(&login_payload)
@@ -309,6 +312,7 @@ pub async fn approle_login(
         .await
         .map_err(reqwest::Error::without_url)?;
 
+    counted.answered(response.status());
     if !response.status().is_success() {
         let status = response.status();
         return Err(anyhow!(

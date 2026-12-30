@@ -154,7 +154,6 @@ async fn insert_login(
     attempt: Attempt<'_>,
     outcome: &'static str,
 ) -> Result<(), sqlx::Error> {
-    attempt.count(outcome);
     sqlx::query(
         "INSERT INTO sign_in_activity (kind,outcome,method,user_id,ip_address,country)
          VALUES ('login',$1,$2,$3,$4::inet,$5)",
@@ -166,6 +165,8 @@ async fn insert_login(
     .bind(attempt.client.country())
     .execute(connection)
     .await?;
+    // Only the commit follows; a login whose record failed did not happen.
+    attempt.count(outcome);
     Ok(())
 }
 
@@ -508,6 +509,8 @@ pub(crate) fn spawn_purge_worker(
     retention: Retention,
     cancel: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
+    TASKS.started("sign_in_activity_cleanup");
+    TASKS.started("used_admissions_cleanup");
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(PURGE_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

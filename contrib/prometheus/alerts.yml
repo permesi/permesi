@@ -42,12 +42,15 @@ groups:
           summary: Requests wait for a database connection
           description: Look for slow queries first, then raise the limit of connections per replica.
       - alert: PermesiOpenBaoCredentials
-        expr: '{__name__=~"(permesi|genesis)_openbao_credential_expiry_timestamp_seconds"} - time() < 900'
+        # An Agent gets its next token when 5 to 10% of the time is left, so that one is lower for a while.
+        expr: |
+          {__name__=~"(permesi|genesis)_openbao_credential_expiry_timestamp_seconds", credential!="agent_token"} - time() < 900
+            or {__name__=~"(permesi|genesis)_openbao_credential_expiry_timestamp_seconds", credential="agent_token"} - time() < 150
         for: 1m
         labels: {severity: critical}
         annotations:
-          summary: "The {{ $labels.credential }} from OpenBao ends in less than 15 minutes"
-          description: It is renewed about once an hour, so that has failed for a while. The service stops before it ends. Is OpenBao unsealed and reachable?
+          summary: "The {{ $labels.credential }} from OpenBao ends soon"
+          description: It was not renewed or replaced in time. The service stops before it ends. Is OpenBao unsealed and reachable?
       - alert: PermesiTaskStopped
         expr: |
           time() - permesi_task_last_success_timestamp_seconds{task!~".*_cleanup"} > 600
@@ -58,9 +61,10 @@ groups:
           summary: "The background task {{ $labels.task }} has not worked for a while"
           description: Without admission_keys nobody can sign in after some minutes. The log has the reason.
       - alert: PermesiMailWaits
-        expr: permesi_email_oldest_pending_seconds > 900
+        # Every replica reports the same queue. A link to reset a password lasts 15 minutes by default.
+        expr: max without (instance, pod) (permesi_email_oldest_pending_seconds) > 300
         for: 5m
         labels: {severity: warning}
         annotations:
-          summary: A mail has been waiting for more than 15 minutes
+          summary: A mail has been waiting for more than 5 minutes
           description: Nobody can register or reset a password without it. Look at the mail relay.

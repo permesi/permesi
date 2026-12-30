@@ -135,6 +135,7 @@ pub(crate) async fn start(
         .refresh(pool)
         .await
         .context("Failed to read the banned networks")?;
+    TASKS.started("network_bans");
     // Only reads, so nothing has to wait for it at shutdown.
     tokio::spawn(keep_fresh(pool.clone(), auth, workers.child_token()));
     Ok(())

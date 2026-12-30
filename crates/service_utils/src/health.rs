@@ -5,7 +5,7 @@
 //! deadline. HTTP handlers read the last observation. Stale or missing samples
 //! report unavailable. Database authentication failures trigger credential renewal by restart.
 
-use crate::{counters::waited_for_database, openbao::renew::ShutdownSignal};
+use crate::{counters::DatabaseWait, openbao::renew::ShutdownSignal};
 use sqlx::{Connection, PgPool};
 use std::{
     future::Future,
@@ -72,9 +72,10 @@ impl Observation {
 }
 /// Measure the pool wait independently of the service-specific probe.
 async fn ping(pool: &PgPool, started: Instant) -> Result<(), sqlx::Error> {
+    // Also when none became free: then it is how long nobody got one.
+    let wait = DatabaseWait(started);
     let conn = pool.acquire().await;
-    // Also when none became free: then this is how long nobody got one.
-    waited_for_database(started.elapsed());
+    drop(wait);
     let mut conn = conn?;
     debug!(
         pool_wait_ms = started.elapsed().as_millis(),

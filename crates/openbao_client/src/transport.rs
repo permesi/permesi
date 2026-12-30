@@ -54,6 +54,32 @@ pub fn answers() -> [(&'static str, u64); 3] {
     ]
 }
 
+/// Counts one request when it is dropped: as failed, unless an answer was noted. So a request that
+/// its caller gave up counts as well.
+pub(crate) struct Counted(&'static AtomicU64);
+
+impl Counted {
+    pub(crate) const fn new() -> Self {
+        Self(&FAILED)
+    }
+
+    pub(crate) fn answered(&mut self, status: StatusCode) {
+        self.0 = if status.is_success() {
+            &SUCCEEDED
+        } else if status.is_client_error() {
+            &REFUSED
+        } else {
+            &FAILED
+        };
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenBaoMode {
     Tcp,
@@ -473,16 +499,12 @@ impl OpenBaoTransport {
         headers: Option<HeaderMap>,
         limit: Option<usize>,
     ) -> Result<OpenBaoResponse> {
+        let mut counted = Counted::new();
         let answer = self
             .exchange_json(method, path, token, body, headers, limit)
-            .await;
-        let result = match &answer {
-            Ok(answer) if answer.status.is_client_error() => &REFUSED,
-            Ok(answer) if !answer.status.is_server_error() => &SUCCEEDED,
-            _ => &FAILED,
-        };
-        result.fetch_add(1, Ordering::Relaxed);
-        answer
+            .await?;
+        counted.answered(answer.status);
+        Ok(answer)
     }
 
     async fn exchange_json(
@@ -736,10 +758,37 @@ fn check_socket_accessibility(path: &Path) -> Result<()> {
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
-    use super::{OpenBaoMode, OpenBaoTarget, OpenBaoTransport};
+    use super::{Counted, OpenBaoMode, OpenBaoTarget, OpenBaoTransport, answers};
+    use http::StatusCode;
 
     /// A target and a transport are formatted in startup diagnostics; the operator-supplied
     /// base URL must appear without its userinfo and query string.
+    #[test]
+    fn counted_requests_have_one_result() {
+        // Other tests of this process count as well.
+        let count = |name| {
+            answers()
+                .iter()
+                .find(|(result, _)| *result == name)
+                .map(|(_, count)| *count)
+        };
+        for (status, result) in [
+            (None, "failed"),
+            (Some(StatusCode::OK), "ok"),
+            (Some(StatusCode::TEMPORARY_REDIRECT), "failed"),
+            (Some(StatusCode::FORBIDDEN), "refused"),
+            (Some(StatusCode::SERVICE_UNAVAILABLE), "failed"),
+        ] {
+            let before = count(result);
+            let mut counted = Counted::new();
+            if let Some(status) = status {
+                counted.answered(status);
+            }
+            drop(counted);
+            assert!(count(result) > before, "{status:?}");
+        }
+    }
+
     #[test]
     fn target_and_transport_debug_output_drop_address_credentials() -> anyhow::Result<()> {
         let url = "https://proxy-user:proxy-password@openbao.internal:8200/?proxy_token=query-token-value";
