@@ -15,6 +15,7 @@ use super::super::{
     zero_token::{ZeroTokenError, require_unused, require_zero_token},
 };
 use crate::api::handlers::AdmissionVerifier;
+use admission_token::AdmissionPurpose;
 use axum::{
     Json,
     extract::{State, rejection::JsonRejection},
@@ -96,7 +97,7 @@ async fn admit_caller(
     action: RateLimitAction,
 ) -> axum::response::Result<()> {
     admit_network(auth, headers, action).await?;
-    require_zero_token(headers, verifier)
+    require_zero_token(headers, verifier, AdmissionPurpose::Reset)
         .await
         .map_err(|_| StatusCode::FORBIDDEN)?;
     Ok(())
@@ -162,7 +163,7 @@ pub(crate) async fn request(
     admit_network(&auth, &headers, action).await?;
     // Asking for a mail uses the token up. Every refusal of it looks the same.
     let timeout = auth.config().registration().timeout_ms;
-    let admission = require_unused(&headers, &verifier, &pool, timeout)
+    let admission = require_unused(&headers, &verifier, &pool, timeout, AdmissionPurpose::Reset)
         .await
         .map_err(|error| match error {
             ZeroTokenError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,

@@ -12,8 +12,8 @@
 //! 5. `paserk_snapshot` provides the keyset for offline verification by Permesi.
 
 use admission_token::{
-    AdmissionTokenClaims, AdmissionTokenFooter, PaserkKey, PaserkKeySet, build_token,
-    encode_signing_input, rfc3339_from_unix,
+    AdmissionPurpose, AdmissionTokenClaims, AdmissionTokenFooter, PaserkKey, PaserkKeySet,
+    build_token, encode_signing_input, rfc3339_from_unix,
 };
 use anyhow::{Context, Result, anyhow};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
@@ -157,6 +157,7 @@ impl AdmissionSigner {
         exp_unix_seconds: i64,
         jti: String,
         sub: Option<String>,
+        purpose: Option<AdmissionPurpose>,
     ) -> Result<AdmissionTokenClaims> {
         if self.issuer.is_empty() || self.audience.is_empty() || self.action.is_empty() {
             return Err(anyhow!("admission config missing issuer/audience/action"));
@@ -179,6 +180,7 @@ impl AdmissionSigner {
             jti,
             action: self.action.clone(),
             sub,
+            purpose,
         })
     }
 
@@ -407,6 +409,7 @@ pub(super) mod tests {
             now + MIN_TOKEN_TTL_SECONDS - 1,
             "jti".to_string(),
             None,
+            None,
         );
         assert!(too_short.is_err());
 
@@ -414,6 +417,7 @@ pub(super) mod tests {
             now,
             now + MAX_TOKEN_TTL_SECONDS + 1,
             "jti".to_string(),
+            None,
             None,
         );
         assert!(too_long.is_err());

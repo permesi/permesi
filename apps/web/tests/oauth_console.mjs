@@ -101,6 +101,9 @@ let mutationForbidden=false;
 let denyNextLifecycle=false;
 const requests=[];
 const fixtureFailures=[];
+// Permesi refuses an admission token that was requested for another step. The purposes that were used.
+const admittedFor=new Set();
+const purposeOf=path=>[['signup',/^\/v1\/auth\/(opaque\/signup\/|verify-email$|resend-verification$)/],['reset',/^\/v1\/auth\/opaque\/password-reset\//],['account',/^\/v1\/(auth\/opaque\/(reauth|password)\/|me\/webauthn\/)/],['limit',/^\/v1\/auth\/network-limit-requests$/]].find(([,steps])=>steps.test(path))?.[0]??'login';
 // null answers 404, as a server from before this setting does; a number fails with that status.
 let passwordResetEnabled=null;
 let holdLogout=null, unloadQuestions=0;
@@ -121,6 +124,8 @@ const server=http.createServer(async(req,res)=>{
  if(p==='/health'&&health&&req.headers['sec-fetch-dest']==='empty')return send(...health);
  if(p.startsWith('/v1/')) {
   requests.push({method:req.method,path:p,input});
+  const admission=req.headers['x-permesi-zero-token'];
+  if(admission){admittedFor.add(purposeOf(p));if(admission!==`fixture-admission-${purposeOf(p)}`)fixtureFailures.push(`${p} came with ${admission}`);}
   if(mutationForbidden && req.method!=='GET')return send(404,'');
   const passkey=passkeyReply(p,input,()=>{sessionKind='full';});if(passkey)return send(...passkey);
   const provider=providerReply(req.method,p,input);if(provider)return send(...provider);
@@ -395,7 +400,7 @@ const server=http.createServer(async(req,res)=>{
  }
  if(p==='/config.js'&&!hasConfig){res.writeHead(200,{'Content-Type':'application/javascript'});return res.end('window.PERMESI_CONFIG={api_base_url:location.origin,client_id:" "};');}
  if(p==='/config.js'){res.writeHead(200,{'Content-Type':'application/javascript'});return res.end(`window.PERMESI_CONFIG={api_base_url:location.origin,token_base_url:location.origin,client_id:'00000000-0000-0000-0000-000000000000',opaque_server_id:'auth.permesi.dev'};`);}
- if(p==='/token')return send(200,{token:'fixture-admission'});
+ if(p==='/token')return send(200,{token:`fixture-admission-${url.searchParams.get('purpose')}`});
  if(/^\/[^/]+\/profile\.json$/.test(p)){
   const handle=decodeURIComponent(p.slice(1,p.length-'/profile.json'.length)).toLowerCase();
   return (publicProfile.profile_public&&(handle===publicId||publicProfile.username===handle))?send(200,buildPublicDto(reqOrigin)):send(404,'');
@@ -1631,6 +1636,7 @@ try {
  }
  assert.deepEqual(exceptions,[]);
  assert.deepEqual(fixtureFailures,[]);
+ assert.deepEqual([...admittedFor].sort(),['account','login'],'Steps that sent an admission token');
  console.log('Browser smoke passed: composed security settings, five rejected OPAQUE mutation proofs with unchanged factors, keyboard authenticator controls, connected-app consent display/revocation, Lucide SVG icons with visible scope labels, keyboard/focus, dark/mobile checks, operator-only application pages, application creation with a required access answer and one-time values, people rules and exceptions, pausing, typed application deletion with recent-auth feedback, paging, empty states, client creation, public ID/copy, exact redirect bytes, rejected drafts, scope assignment/system immutability, name edits, lifecycle, typed deletion, role rejection, fixed 390px layout, dark mode, busy Escape/forced-close protection, queued-close reopening, independent navigation/icon states, disabled cursor, unchanged redirect save, resource/action composition and grouped assignment, opaque authorization login/MFA resume, enrollment recovery-code acknowledgement, malicious return-handle rejection, confidential one-time disclosure/copy/clearing, overlap rotation, revocation, response-loss recovery, and credential role rejection, no JS exceptions.');
  console.log('Browser screenshots: '+workspace.directory);
 } finally {socket?.close();browser.kill('SIGTERM');await delay(500);server.close();fs.rmSync(profile,{recursive:true,force:true});}

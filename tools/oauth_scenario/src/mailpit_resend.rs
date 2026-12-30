@@ -165,7 +165,7 @@ async fn race_resend(api: &Api, gateway: &Gateway, email: &str) -> Result<()> {
     let start = &start;
     let on_replica = |index| async move {
         let client = gateway.replica_client(index)?;
-        let admission = api.admission_token().await?;
+        let admission = api.admission_token(RESEND).await?;
         start.wait().await;
         client
             .post(format!("http://localhost{RESEND}"))

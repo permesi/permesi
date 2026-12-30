@@ -1,4 +1,4 @@
-use crate::{Error, PaserkKeySet};
+use crate::{AdmissionPurpose, Error, PaserkKeySet};
 use base64ct::{Base64UrlUnpadded, Encoding};
 use pasetors::Public;
 use pasetors::errors::Error as PasetorsError;
@@ -21,6 +21,10 @@ pub struct AdmissionTokenClaims {
     pub action: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sub: Option<String>,
+    /// What the token was requested for. A Genesis before 0.7.3, or a caller that names nothing,
+    /// leaves it out; the verifier decides what that means.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<AdmissionPurpose>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -256,6 +260,7 @@ mod tests {
             jti: jti.to_string(),
             action: ACTION.to_string(),
             sub: Some("client-123".to_string()),
+            purpose: None,
         })
     }
 
@@ -496,6 +501,7 @@ mod tests {
             jti: "paseto-ttl".to_string(),
             action: ACTION.to_string(),
             sub: None,
+            purpose: None,
         };
         let token = sign_token(&claims, &keyset.active_kid, &signing_key)?;
 

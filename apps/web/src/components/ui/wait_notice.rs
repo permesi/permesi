@@ -64,7 +64,7 @@ fn HigherLimitRequest() -> impl IntoView {
     let send = Action::new_local(move |(): &()| {
         let note = note.get_untracked();
         async move {
-            let zero_token = token::fetch_zero_token().await?;
+            let zero_token = token::fetch_zero_token(token::Purpose::Limit).await?;
             client::request_higher_limit(&note, &zero_token).await
         }
     });

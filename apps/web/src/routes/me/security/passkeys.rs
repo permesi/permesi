@@ -136,6 +136,6 @@ async fn delete_passkey_with_reauth(
     password: String,
 ) -> Result<(), AppError> {
     confirm(auth, password).await?;
-    let zero_token = token::fetch_zero_token().await?;
+    let zero_token = token::fetch_zero_token(token::Purpose::Account).await?;
     client::delete_credential(&credential_id, &zero_token).await
 }

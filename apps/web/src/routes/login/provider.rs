@@ -53,7 +53,7 @@ pub(super) fn ProviderSignIn() -> impl IntoView {
         };
         async move {
             let result = async {
-                let zero_token = token::fetch_zero_token().await?;
+                let zero_token = token::fetch_zero_token(token::Purpose::Login).await?;
                 providers::leave(&providers::start_login(&provider, &login, &zero_token).await?)
             };
             if let Err(err) = result.await {

@@ -5,6 +5,7 @@
 //! requires a fresh zero token for sensitive registration actions.
 
 use crate::api::{email::notice::Notice, timestamp::rfc3339};
+use admission_token::AdmissionPurpose;
 use axum::{
     Json,
     extract::{Extension, Path, State, rejection::JsonRejection},
@@ -779,6 +780,7 @@ fn decode_credential_id(encoded: &str) -> Result<Vec<u8>, HandlerError> {
         .map_err(|_| Box::new((StatusCode::BAD_REQUEST, "Invalid credential id").into_response()))
 }
 
+/// Requires a token that was requested for a change to the own account.
 async fn require_zero_token(
     headers: &HeaderMap,
     admission: &AdmissionVerifier,
@@ -795,7 +797,7 @@ async fn require_zero_token(
         ));
     };
 
-    if verify_token(admission, &zero_token).await {
+    if verify_token(admission, &zero_token, AdmissionPurpose::Account).await {
         Ok(())
     } else {
         Err(Box::new(

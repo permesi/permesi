@@ -26,7 +26,7 @@ Permesi is an identity and access management (IAM) and OpenID Connect (OIDC) pro
   - Applications with an access rule, managed by platform operators ([applications](applications.md)).
   - OAuth 2.0 / OIDC client and scope management, Authorization Code + S256 PKCE, transactional RS256 token exchange, rotating refresh families, UserInfo, and revocation ([OAuth foundation](oauth-foundation.md)).
   - Platform-operator governance: applications, auditable account containment, and two-operator designation ([account containment](account-containment.md), [operator designation](operator-designation.md)).
-- **Local admission verification:** Verifies Genesis Admission/Zero Tokens locally using a PASERK keyset (`sig`, `iss`, `aud`, `action`, `iat`/`exp`, and TTL bounds). Steps that send mail also [use the token up](registration-security.md). The verifier receives versioned public keys and the withdrawal floor from core OpenBao.
+- **Local admission verification:** Verifies Genesis Admission/Zero Tokens locally using a PASERK keyset (`sig`, `iss`, `aud`, `action`, `purpose`, `iat`/`exp`, and TTL bounds). Steps that send mail also [use the token up](registration-security.md). The verifier receives versioned public keys and the withdrawal floor from core OpenBao.
 
 ### 3. `apps/web` (Web Console)
 
@@ -49,7 +49,7 @@ Admission and Zero Tokens decouple edge admission from core identity traffic:
 
 1. `genesis` signs a PASETO `v4.public` token in OpenBao Transit and places the PASERK key ID (`k4.pid...`) in the footer as `kid`.
 2. `permesi` parses the footer `kid`, resolves the matching `k4.public...` key in its PASERK keyset, and verifies the Ed25519 signature locally.
-3. `permesi` validates `iss`, `aud`, `action`, `iat`, `exp`, and TTL bounds, rejecting any mismatch before touching application state.
+3. `permesi` validates `iss`, `aud`, `action`, `purpose` (when the token names one), `iat`, `exp`, and TTL bounds, rejecting any mismatch before touching application state.
 
 Core OpenBao owns the KV v2 record `admission-authority` under Permesi's KV mount.
 A background reader begins with an empty snapshot and accepts only approved Ed25519

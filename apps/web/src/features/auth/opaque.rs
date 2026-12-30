@@ -74,7 +74,7 @@ pub async fn reauthenticate(email: &str, password: String) -> Result<(), crate::
     let request = OpaqueReauthStartRequest {
         credential_request: STANDARD.encode(start.message.serialize()),
     };
-    let admission = token::fetch_zero_token().await?;
+    let admission = token::fetch_zero_token(token::Purpose::Account).await?;
     let response = client::opaque_reauth_start(&request, &admission).await?;
     let bytes = STANDARD
         .decode(response.credential_response)
@@ -96,7 +96,7 @@ pub async fn reauthenticate(email: &str, password: String) -> Result<(), crate::
         login_id: response.login_id,
         credential_finalization: STANDARD.encode(finish.message.serialize()),
     };
-    let admission = token::fetch_zero_token().await?;
+    let admission = token::fetch_zero_token(token::Purpose::Account).await?;
     client::opaque_reauth_finish(&request, &admission).await
 }
 
@@ -158,7 +158,7 @@ pub async fn reset_password(
         token: reset_token.clone(),
         registration_request: STANDARD.encode(start.message.serialize()),
     };
-    let admission = token::fetch_zero_token().await?;
+    let admission = token::fetch_zero_token(token::Purpose::Reset).await?;
     let response = client::password_reset_start(&request, &admission)
         .await
         .map_err(reset_refusal)?;
@@ -181,7 +181,7 @@ pub async fn reset_password(
         token: reset_token,
         registration_record: STANDARD.encode(finish.message.serialize()),
     };
-    let admission = token::fetch_zero_token().await?;
+    let admission = token::fetch_zero_token(token::Purpose::Reset).await?;
     client::password_reset_finish(&request, &admission)
         .await
         .map_err(reset_refusal)

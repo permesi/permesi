@@ -150,7 +150,7 @@ async fn perform_password_login(input: LoginInput) -> Result<LoginResult, AppErr
             .encode(start.message.serialize()),
     };
     // Zero tokens gate permesi auth calls and are separate from sessions.
-    let zero_token = token::fetch_zero_token().await?;
+    let zero_token = token::fetch_zero_token(token::Purpose::Login).await?;
     let start_response = client::opaque_login_start(&start_request, &zero_token).await?;
 
     // Decode the server's OPAQUE response before finishing the exchange.
@@ -183,7 +183,7 @@ async fn perform_password_login(input: LoginInput) -> Result<LoginResult, AppErr
         credential_finalization: base64::engine::general_purpose::STANDARD
             .encode(finish.message.serialize()),
     };
-    let zero_token = token::fetch_zero_token().await?;
+    let zero_token = token::fetch_zero_token(token::Purpose::Login).await?;
     // Finish login so the server can mint the session cookie.
     client::opaque_login_finish(&finish_request, &zero_token).await?;
     // Hydrate auth state by fetching the session established via cookie.

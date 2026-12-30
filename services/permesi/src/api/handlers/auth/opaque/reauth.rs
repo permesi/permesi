@@ -21,6 +21,7 @@ use crate::api::handlers::{
         zero_token::{require_zero_token, zero_token_error_response},
     },
 };
+use admission_token::AdmissionPurpose;
 use axum::{
     Json,
     extract::State,
@@ -102,7 +103,7 @@ pub async fn opaque_reauth_start(
         return refused.into_response();
     }
 
-    if let Err(err) = require_zero_token(&headers, &admission).await {
+    if let Err(err) = require_zero_token(&headers, &admission, AdmissionPurpose::Account).await {
         let (status, message) = zero_token_error_response(&err);
         return (status, message).into_response();
     }
@@ -290,7 +291,7 @@ pub async fn opaque_reauth_finish(
         None => return (StatusCode::BAD_REQUEST, "Missing payload".to_string()).into_response(),
     };
 
-    if let Err(err) = require_zero_token(&headers, &admission).await {
+    if let Err(err) = require_zero_token(&headers, &admission, AdmissionPurpose::Account).await {
         let (status, message) = zero_token_error_response(&err);
         return (status, message).into_response();
     }

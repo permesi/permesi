@@ -121,7 +121,7 @@ fn RequestForm(
             challenge_token: token.clone(),
         };
         async move {
-            let zero_token = token::fetch_zero_token().await?;
+            let zero_token = token::fetch_zero_token(token::Purpose::Reset).await?;
             client::password_reset_request(&request, &zero_token).await
         }
     });

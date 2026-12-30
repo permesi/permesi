@@ -46,7 +46,7 @@ Implemented routes (see `services/genesis/src/api/mod.rs` and `services/genesis/
 
 | Method | Path | Notes |
 |---|---|---|
-| `GET` | `/token?client_id=<uuid>` | Mints an Admission Token and stores `jti` + metadata in Postgres |
+| `GET` | `/token?client_id=<uuid>&purpose=<step>` | Mints an Admission Token and stores `jti` + metadata in Postgres. The optional `purpose` (`signup`, `login`, `reset`, `account` or `limit`) is signed into the token, and Permesi accepts it only for those steps; any other value gets `400` |
 | `GET` | `/paserk.json` | PASERK keyset derived from the configured signing key |
 | `GET` | `/live` | Liveness probe (process-only) |
 | `GET` | `/ready` | Readiness probe (Postgres connectivity) |

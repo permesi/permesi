@@ -22,7 +22,8 @@ assert(fs.existsSync(path.join(root, 'index.html')), 'Run just web-build first')
 
 const capability = 'synthetic-verification-capability';
 const binding = 'synthetic-signup-binding';
-const admission = 'fixture-admission';
+// Names what it was requested for, as Genesis signs it: Permesi refuses it for another step.
+const admission = purpose => `fixture-admission-${purpose}`;
 const TIMEOUT_MS = 15000;
 
 /** Reject when an awaited browser or fixture signal does not arrive; never a synchronization. */
@@ -59,9 +60,9 @@ const checked = {
 };
 
 // What the API fixture answers and what reached it. `gate` holds the verification reply.
-const fixture = {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, settings: 0, onSubmission() {}};
+const fixture = {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, settings: 0, presented: [], onSubmission() {}};
 const resetFixture = (overrides = {}) =>
-  Object.assign(fixture, {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, settings: 0, raisable: false, requests: [], check: false, checks: [], tickets: [], onSubmission() {}}, overrides);
+  Object.assign(fixture, {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, settings: 0, raisable: false, requests: [], check: false, checks: [], tickets: [], presented: [], onSubmission() {}}, overrides);
 
 const web = await listen((req, res) => {
   const pathname = new URL(req.url, 'http://fixture').pathname;
@@ -82,6 +83,7 @@ const api = await listen(async (req, res) => {
     res.writeHead(204, {...cors, 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'content-type,x-permesi-zero-token'});
     return res.end();
   }
+  if (req.method === 'POST') fixture.presented.push(req.headers['x-permesi-zero-token']);
   if (req.method === 'GET' && pathname === '/v1/auth/session') {
     res.writeHead(fixture.session ? 200 : 401, {...cors, 'Content-Type': 'application/json'});
     return res.end(fixture.session ? JSON.stringify(fixture.session) : '');
@@ -91,7 +93,7 @@ const api = await listen(async (req, res) => {
     for await (const chunk of req) body += chunk;
     fixture.submissions.push({
       capability: JSON.parse(body).token === capability,
-      admitted: req.headers['x-permesi-zero-token'] === admission,
+      admitted: req.headers['x-permesi-zero-token'] === admission('signup'),
       bound: (req.headers.cookie ?? '').split('; ').includes(`permesi_signup=${binding}`),
     });
     fixture.onSubmission();
@@ -129,7 +131,7 @@ const api = await listen(async (req, res) => {
   if (req.method === 'POST' && pathname === '/v1/auth/network-limit-requests') {
     let body = '';
     for await (const chunk of req) body += chunk;
-    fixture.requests.push([JSON.parse(body), req.headers['x-permesi-zero-token'] === admission]);
+    fixture.requests.push([JSON.parse(body), req.headers['x-permesi-zero-token'] === admission('limit')]);
     res.writeHead(204, cors);
     return res.end();
   }
@@ -137,14 +139,14 @@ const api = await listen(async (req, res) => {
   res.end();
 });
 const genesis = await listen((req, res) => {
-  const pathname = new URL(req.url, 'http://fixture').pathname;
+  const {pathname, searchParams} = new URL(req.url, 'http://fixture');
   if (req.method !== 'GET' || pathname !== '/token') {
     res.writeHead(404);
     return res.end();
   }
   fixture.admissions += 1;
   res.writeHead(200, {'Access-Control-Allow-Origin': web.origin, 'Content-Type': 'application/json'});
-  res.end(JSON.stringify({token: admission}));
+  res.end(JSON.stringify({token: admission(searchParams.get('purpose'))}));
 });
 const owned = new Set([web.origin, api.origin, genesis.origin]);
 
@@ -421,6 +423,7 @@ try {
     await page.reach('the result', `document.querySelector('main').textContent.includes('${done}')`);
     assert.equal(await page.evaluate("document.querySelector('.human-check')===null&&window.widgets.every(widget=>widget.removed)"), true);
     assert.deepEqual(fixture.checks, [null, 'bad', 'good']);
+    assert.deepEqual([...new Set(fixture.presented)], [admission(action === 'reset' ? 'reset' : 'signup')], 'Every request names its step');
     // Only the reset page reads the settings, to learn whether reset is offered: the refusal brings the site key.
     assert.equal(fixture.settings, action === 'reset' ? 1 : 0);
     assert.deepEqual(fixture.tickets, action === 'signup' ? ['fixture-ticket'] : []);

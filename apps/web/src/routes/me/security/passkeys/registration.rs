@@ -200,7 +200,7 @@ fn prepare_options(state: Registration, announce: bool) {
     set_prepare_pending.set(true);
     spawn_local(async move {
         let result: Result<PasskeyRegisterOptionsResponse, AppError> = async {
-            let zero_token = token::fetch_zero_token().await?;
+            let zero_token = token::fetch_zero_token(token::Purpose::Account).await?;
             client::register_options(&zero_token).await
         }
         .await;
@@ -329,7 +329,7 @@ async fn complete_registration(
     let result: Result<_, AppError> = async {
         let response = webauthn::finish_register_passkey(promise).await?;
 
-        let zero_token = token::fetch_zero_token().await?;
+        let zero_token = token::fetch_zero_token(token::Purpose::Account).await?;
         client::register_finish(
             &PasskeyRegisterFinishRequest {
                 reg_id: options.reg_id,

@@ -30,6 +30,7 @@ use crate::api::handlers::{
     webauthn_payload_status,
 };
 use crate::webauthn::{PasskeyCredential, PasskeyService, deserialize_passkey, serialize_passkey};
+use admission_token::AdmissionPurpose;
 use axum::{
     Json,
     extract::{Extension, State, rejection::JsonRejection},
@@ -102,7 +103,7 @@ pub async fn passkey_login_start(
     {
         return refused.into_response();
     }
-    if let Err(err) = require_zero_token(&headers, &admission).await {
+    if let Err(err) = require_zero_token(&headers, &admission, AdmissionPurpose::Login).await {
         let (status, message) = zero_token_error_response(&err);
         return (status, message).into_response();
     }
@@ -195,7 +196,7 @@ pub async fn passkey_login_finish(
         return refused.into_response();
     }
 
-    if let Err(err) = require_zero_token(&headers, &admission).await {
+    if let Err(err) = require_zero_token(&headers, &admission, AdmissionPurpose::Login).await {
         let (status, message) = zero_token_error_response(&err);
         return (status, message).into_response();
     }

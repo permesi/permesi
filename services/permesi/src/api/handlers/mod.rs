@@ -16,7 +16,9 @@ pub(crate) mod token;
 pub(crate) mod userinfo;
 pub mod users;
 
-use admission_token::{AdmissionTokenClaims, PaserkKeySet, VerificationOptions, verify_v4_public};
+use admission_token::{
+    AdmissionPurpose, AdmissionTokenClaims, PaserkKeySet, VerificationOptions, verify_v4_public,
+};
 use anyhow::{Context, Result, ensure};
 use service_utils::openbao::token::ServiceToken;
 use std::{
@@ -298,14 +300,24 @@ fn now_unix_seconds() -> i64 {
 
 /// Verify issuer, audience, action, time bounds and signature against the current local snapshot.
 #[instrument(skip_all)]
-pub async fn verify_token(verifier: &AdmissionVerifier, token: &str) -> bool {
-    verify_token_claims(verifier, token).await.is_some()
+pub async fn verify_token(
+    verifier: &AdmissionVerifier,
+    token: &str,
+    purpose: AdmissionPurpose,
+) -> bool {
+    verify_token_claims(verifier, token, purpose)
+        .await
+        .is_some()
 }
 
 /// Reject unknown keys and expired observations locally. Only the reader contacts OpenBao.
+///
+/// A token that was requested for another purpose is refused. One without a purpose still passes,
+/// because web apps before 0.7.3 name none; the version after that can refuse it.
 pub async fn verify_token_claims(
     verifier: &AdmissionVerifier,
     token: &str,
+    purpose: AdmissionPurpose,
 ) -> Option<AdmissionTokenClaims> {
     let stored = verifier.snapshot.read().await;
     let snapshot = stored.as_ref().filter(|s| s.is_current())?;
@@ -318,7 +330,9 @@ pub async fn verify_token_claims(
         max_ttl_seconds: MAX_TOKEN_TTL_SECONDS,
         iat_leeway_seconds: verifier.iat_leeway_seconds,
     };
-    let result = verify_v4_public(token, &snapshot.keyset, &options).ok();
+    let result = verify_v4_public(token, &snapshot.keyset, &options)
+        .ok()
+        .filter(|claims| claims.purpose.is_none_or(|named| named == purpose));
     debug!(accepted = result.is_some(), "admission verification");
     result
 }
@@ -374,6 +388,7 @@ mod tests {
             jti: jti.to_string(),
             action: ADMISSION_ACTION.to_string(),
             sub: None,
+            purpose: None,
         })
     }
 
@@ -389,7 +404,7 @@ mod tests {
         let token = sign_token(&claims, &kid, &signing_key)?;
         let verifier = AdmissionVerifier::new(keyset, ISSUER.to_string(), AUDIENCE.to_string());
 
-        let verified_claims = verify_token_claims(&verifier, &token)
+        let verified_claims = verify_token_claims(&verifier, &token, AdmissionPurpose::Login)
             .await
             .ok_or(AdmissionError::InvalidSignature)?;
         assert_eq!(verified_claims.jti, expected_jti);
@@ -409,7 +424,7 @@ mod tests {
         let token = sign_token(&claims, &other_keyset.active_kid, &other_signing_key)?;
         let verifier = AdmissionVerifier::new(keyset, ISSUER.to_string(), AUDIENCE.to_string());
 
-        let claims_result = verify_token_claims(&verifier, &token).await;
+        let claims_result = verify_token_claims(&verifier, &token, AdmissionPurpose::Login).await;
         assert!(claims_result.is_none());
         Ok(())
     }
@@ -439,16 +454,32 @@ mod tests {
                 .with_iat_leeway(leeway)
         };
         let strict = verifier(0);
-        assert!(verify_token_claims(&strict, &inside).await.is_none());
+        assert!(
+            verify_token_claims(&strict, &inside, AdmissionPurpose::Login)
+                .await
+                .is_none()
+        );
         let tolerant = verifier(10);
-        assert!(verify_token_claims(&tolerant, &inside).await.is_some());
-        assert!(verify_token_claims(&tolerant, &outside).await.is_none());
+        assert!(
+            verify_token_claims(&tolerant, &inside, AdmissionPurpose::Login)
+                .await
+                .is_some()
+        );
+        assert!(
+            verify_token_claims(&tolerant, &outside, AdmissionPurpose::Login)
+                .await
+                .is_none()
+        );
         let widest = verifier(admission_token::MAX_IAT_LEEWAY_SECONDS);
-        assert!(verify_token_claims(&widest, &outside).await.is_some());
+        assert!(
+            verify_token_claims(&widest, &outside, AdmissionPurpose::Login)
+                .await
+                .is_some()
+        );
         // A setting that escaped validation cannot exceed the ceiling.
         for unvalidated in [3_600, i64::MAX] {
             assert!(
-                verify_token_claims(&verifier(unvalidated), &beyond)
+                verify_token_claims(&verifier(unvalidated), &beyond, AdmissionPurpose::Login)
                     .await
                     .is_none()
             );
@@ -509,8 +540,10 @@ mod tests {
         let accepted = std::sync::atomic::AtomicBool::new(false);
         let logs = test_support::logs::capture_until("admission verification", || async {
             for token in &tokens {
-                let admitted = verify_token(&verifier, token).await
-                    || verify_token_claims(&verifier, token).await.is_some();
+                let admitted = verify_token(&verifier, token, AdmissionPurpose::Login).await
+                    || verify_token_claims(&verifier, token, AdmissionPurpose::Login)
+                        .await
+                        .is_some();
                 accepted.fetch_or(admitted, std::sync::atomic::Ordering::Relaxed);
             }
         })
@@ -566,15 +599,15 @@ mod tests {
             .into_snapshot(deadline, revision)
         };
         let future = Instant::now() + Duration::from_secs(60);
-        assert!(!verify_token(&verifier, &token).await);
+        assert!(!verify_token(&verifier, &token, AdmissionPurpose::Login).await);
         verifier.install(observation(1, future, 1)?).await?;
-        assert!(verify_token(&verifier, &token).await);
+        assert!(verify_token(&verifier, &token, AdmissionPurpose::Login).await);
         verifier.install(observation(1, Instant::now(), 2)?).await?;
-        assert!(!verify_token(&verifier, &token).await);
+        assert!(!verify_token(&verifier, &token, AdmissionPurpose::Login).await);
         assert!(verifier.install(observation(1, future, 1)?).await.is_err());
         verifier.install(observation(2, future, 3)?).await?;
         assert!(verifier.install(observation(1, future, 1)?).await.is_err());
-        assert!(!verify_token(&verifier, &token).await);
+        assert!(!verify_token(&verifier, &token, AdmissionPurpose::Login).await);
         Ok(())
     }
 }

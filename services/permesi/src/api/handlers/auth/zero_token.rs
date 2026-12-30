@@ -3,6 +3,9 @@
 //! Flow Overview:
 //! - Every step that asks for a token checks it offline with [`require_zero_token`]. The same token
 //!   may come again until it expires; sign-ins have a single-use exchange of their own.
+//! - A token that names what it was requested for fits only those steps. Each caller says which
+//!   purpose it accepts, and any other one is an invalid token. Tokens without a purpose come from
+//!   web apps before 0.7.3 and still fit everywhere.
 //! - The steps that send mail use [`require_unused`] instead. It also asks the database, before
 //!   anything is charged to a mailbox, so a repeated token uses up nobody's allowance.
 //! - [`Admission::spend`] then stores the token's ID as the first statement of the transaction that
@@ -17,6 +20,8 @@ use anyhow::Result;
 use axum::http::{HeaderMap, StatusCode};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
+
+use admission_token::AdmissionPurpose;
 
 use crate::api::handlers::{AdmissionVerifier, verify_token, verify_token_claims};
 
@@ -89,9 +94,10 @@ pub(super) async fn require_unused(
     admission: &AdmissionVerifier,
     pool: &PgPool,
     timeout_ms: i64,
+    purpose: AdmissionPurpose,
 ) -> Result<Admission, ZeroTokenError> {
     let token = extract_zero_token(headers).ok_or(ZeroTokenError::Missing)?;
-    let claims = verify_token_claims(admission, &token)
+    let claims = verify_token_claims(admission, &token, purpose)
         .await
         .ok_or(ZeroTokenError::Invalid)?;
     let (Ok(id), Ok(expires_at)) = (
@@ -119,15 +125,17 @@ pub(super) async fn require_unused(
     Ok(Admission { id, expires_at })
 }
 
+/// Requires a valid token that was requested for this purpose.
 pub(super) async fn require_zero_token(
     headers: &HeaderMap,
     admission: &AdmissionVerifier,
+    purpose: AdmissionPurpose,
 ) -> Result<(), ZeroTokenError> {
     let Some(zero_token) = extract_zero_token(headers) else {
         return Err(ZeroTokenError::Missing);
     };
 
-    if verify_token(admission, &zero_token).await {
+    if verify_token(admission, &zero_token, purpose).await {
         Ok(())
     } else {
         Err(ZeroTokenError::Invalid)
@@ -162,7 +170,7 @@ mod tests {
         zero_token_error_response,
     };
     use crate::api::handlers::AdmissionVerifier;
-    use admission_token::{PaserkKey, PaserkKeySet};
+    use admission_token::{AdmissionPurpose, PaserkKey, PaserkKeySet};
     use anyhow::Result;
     use axum::http::{HeaderMap, HeaderValue, StatusCode};
 
@@ -199,7 +207,9 @@ mod tests {
     async fn require_zero_token_missing_header() -> Result<()> {
         let headers = HeaderMap::new();
         let admission = admission_verifier()?;
-        let err = require_zero_token(&headers, &admission).await.err();
+        let err = require_zero_token(&headers, &admission, AdmissionPurpose::Login)
+            .await
+            .err();
         assert!(matches!(err, Some(ZeroTokenError::Missing)));
         Ok(())
     }

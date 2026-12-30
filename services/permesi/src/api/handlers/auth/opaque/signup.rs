@@ -29,6 +29,7 @@ use crate::api::handlers::{
         },
     },
 };
+use admission_token::AdmissionPurpose;
 use axum::{
     Json,
     extract::State,
@@ -90,7 +91,7 @@ pub async fn opaque_signup_start(
     }
     // Only a caller with a valid admission token may spend the account's budget: anyone can
     // name an address, and an exhausted budget keeps its owner out.
-    if let Err(err) = require_zero_token(&headers, &admission).await {
+    if let Err(err) = require_zero_token(&headers, &admission, AdmissionPurpose::Signup).await {
         let (status, message) = zero_token_error_response(&err);
         return (status, message).into_response();
     }
@@ -214,7 +215,8 @@ pub async fn opaque_signup_finish(
     }
     // As at the start: without admission, nobody else's budget is spent.
     let timeout = auth_state.config().registration().timeout_ms;
-    let admitted = match require_unused(&headers, &admission, &pool, timeout).await {
+    let purpose = AdmissionPurpose::Signup;
+    let admitted = match require_unused(&headers, &admission, &pool, timeout, purpose).await {
         Ok(admitted) => admitted,
         Err(err) => return zero_token_error_response(&err).into_response(),
     };

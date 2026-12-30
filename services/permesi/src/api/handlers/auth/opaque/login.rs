@@ -24,6 +24,7 @@ use crate::api::handlers::{
         zero_token::{require_zero_token, zero_token_error_response},
     },
 };
+use admission_token::AdmissionPurpose;
 use anyhow::anyhow;
 use axum::{
     Json,
@@ -90,7 +91,7 @@ pub async fn opaque_login_start(
     };
     // Only a caller with a valid admission token may spend the account's budget: anyone can
     // name an address, and an exhausted budget keeps its owner out.
-    if let Err(err) = require_zero_token(&headers, &admission).await {
+    if let Err(err) = require_zero_token(&headers, &admission, AdmissionPurpose::Login).await {
         let (status, message) = zero_token_error_response(&err);
         return (status, message).into_response();
     }
@@ -266,7 +267,7 @@ pub async fn opaque_login_finish(
         None => return (StatusCode::BAD_REQUEST, "Missing payload".to_string()).into_response(),
     };
 
-    if let Err(err) = require_zero_token(&headers, &admission).await {
+    if let Err(err) = require_zero_token(&headers, &admission, AdmissionPurpose::Login).await {
         let (status, message) = zero_token_error_response(&err);
         return (status, message).into_response();
     }

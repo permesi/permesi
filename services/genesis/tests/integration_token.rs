@@ -10,7 +10,7 @@
 //! The primary goal is to ensure that the binary correctly integrates its
 //! dependencies (DB, OpenBao, TLS) and adheres to the admission token contract.
 
-use admission_token::{PaserkKeySet, VerificationOptions, verify_v4_public};
+use admission_token::{AdmissionPurpose, PaserkKeySet, VerificationOptions, verify_v4_public};
 use anyhow::{Context, Result, bail, ensure};
 use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair};
 use reqwest::StatusCode;
@@ -378,6 +378,27 @@ async fn token_endpoint_mints_and_persists() -> Result<()> {
         "Token subject mismatch: expected {}, got {:?}",
         config.client_id,
         claims.sub
+    );
+
+    ensure!(claims.purpose.is_none(), "nobody named a purpose");
+    let for_login = format!("{}&purpose=login", config.client_id);
+    let token = request_token(&client, &base, &for_login).await?;
+    let named = verify_v4_public(&token, &keyset, &verification_options(&expectations))?;
+    ensure!(
+        named.purpose == Some(AdmissionPurpose::Login),
+        "the signed token names what it was requested for"
+    );
+    let unknown = client
+        .get(format!(
+            "{base}/token?client_id={}&purpose=admin",
+            config.client_id
+        ))
+        .send()
+        .await?;
+    ensure!(
+        unknown.status() == StatusCode::BAD_REQUEST
+            && unknown.text().await?.contains("Unknown purpose"),
+        "an unknown purpose is refused"
     );
 
     let token_id = Uuid::parse_str(&claims.jti).context("Token jti is not a UUID")?;

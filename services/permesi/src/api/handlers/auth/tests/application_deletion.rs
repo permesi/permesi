@@ -81,6 +81,7 @@ impl Fixture {
                 exp: admission_token::rfc3339_from_unix(now + 120)?,
                 jti: Uuid::new_v4().to_string(),
                 sub: None,
+                purpose: None,
                 action: "admission".to_owned(),
             },
             &AdmissionTokenFooter { kid: key.kid },

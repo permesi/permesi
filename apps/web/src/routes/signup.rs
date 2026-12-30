@@ -281,7 +281,7 @@ async fn perform_signup(input: SignupInput) -> Result<(), AppError> {
             .encode(start.message.serialize()),
         challenge_token: input.challenge_token,
     };
-    let zero_token = token::fetch_zero_token().await?;
+    let zero_token = token::fetch_zero_token(token::Purpose::Signup).await?;
     let start_response = client::opaque_signup_start(&start_request, &zero_token).await?;
 
     let response_bytes = base64::engine::general_purpose::STANDARD
@@ -310,6 +310,6 @@ async fn perform_signup(input: SignupInput) -> Result<(), AppError> {
             .encode(finish.message.serialize()),
         signup_ticket: start_response.signup_ticket,
     };
-    let zero_token = token::fetch_zero_token().await?;
+    let zero_token = token::fetch_zero_token(token::Purpose::Signup).await?;
     client::opaque_signup_finish(&finish_request, &zero_token).await
 }

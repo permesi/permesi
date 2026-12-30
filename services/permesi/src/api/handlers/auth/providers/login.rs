@@ -22,6 +22,7 @@ use super::{
     wire::{RedeemError, Redemption},
 };
 use crate::api::handlers::AdmissionVerifier;
+use admission_token::AdmissionPurpose;
 use axum::{
     Json,
     extract::{Path, RawQuery, State},
@@ -125,7 +126,7 @@ pub(crate) async fn start_login(
     {
         return refused.into_response();
     }
-    if let Err(err) = require_zero_token(&headers, &admission).await {
+    if let Err(err) = require_zero_token(&headers, &admission, AdmissionPurpose::Login).await {
         return zero_token_error_response(&err).into_response();
     }
     let Some(providers) = auth.providers() else {

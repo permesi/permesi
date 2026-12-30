@@ -115,7 +115,7 @@ fn start_passkey_prepare_and_auth<N>(
     set_passkey_prepare_pending.set(true);
     spawn_local(async move {
         let result: Result<PasskeyLoginStartResponse, AppError> = async {
-            let zero_token = token::fetch_zero_token().await?;
+            let zero_token = token::fetch_zero_token(token::Purpose::Login).await?;
             client::passkey_login_start(&PasskeyLoginStartRequest {}, &zero_token).await
         }
         .await;
@@ -160,7 +160,7 @@ fn start_passkey_auth<N>(
     spawn_local(async move {
         let result: Result<LoginResult, AppError> = async {
             let response = webauthn::finish_authenticate_key(promise).await?;
-            let zero_token = token::fetch_zero_token().await?;
+            let zero_token = token::fetch_zero_token(token::Purpose::Login).await?;
             client::passkey_login_finish(
                 &PasskeyLoginFinishRequest {
                     auth_id: options.auth_id,

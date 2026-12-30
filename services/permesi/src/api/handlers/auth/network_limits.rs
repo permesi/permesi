@@ -20,6 +20,7 @@ use super::{
     zero_token::{require_zero_token, zero_token_error_response},
 };
 use crate::api::handlers::AdmissionVerifier;
+use admission_token::AdmissionPurpose;
 use axum::{
     Json,
     extract::State,
@@ -111,7 +112,7 @@ pub async fn request_higher_limit(
     State(admission): State<Arc<AdmissionVerifier>>,
     Json(request): Json<HigherLimitRequest>,
 ) -> Response {
-    if let Err(err) = require_zero_token(&headers, &admission).await {
+    if let Err(err) = require_zero_token(&headers, &admission, AdmissionPurpose::Limit).await {
         return zero_token_error_response(&err).into_response();
     }
     let client = Client::of(&headers);

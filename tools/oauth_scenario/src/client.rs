@@ -251,13 +251,29 @@ impl Api {
         )
     }
 
-    /// Fetch one real Genesis token; it stays in memory and is never a diagnostic.
-    pub(crate) async fn admission_token(&self) -> Result<SecretString> {
+    /// Fetch one real Genesis token for the step at `path`; it stays in memory and is never a
+    /// diagnostic. Permesi refuses a token for another purpose, so this has to agree with it.
+    pub(crate) async fn admission_token(&self, path: &str) -> Result<SecretString> {
+        let purpose = match path.trim_start_matches("/v1/auth/") {
+            "verify-email" | "resend-verification" => "signup",
+            step if step.starts_with("opaque/signup/") => "signup",
+            step if step.starts_with("opaque/password-reset/") => "reset",
+            step if step.starts_with("opaque/reauth/") || step.starts_with("opaque/password/") => {
+                "account"
+            }
+            _ => "login",
+        };
         let url = self.admission.as_ref().map_or_else(
-            || format!("{}/admission/token?client_id={}", self.origin, Uuid::nil()),
+            || {
+                format!(
+                    "{}/admission/token?client_id={}&purpose={purpose}",
+                    self.origin,
+                    Uuid::nil()
+                )
+            },
             |admission| {
                 format!(
-                    "{}/token?client_id={}",
+                    "{}/token?client_id={}&purpose={purpose}",
                     admission.genesis_origin, admission.client_id
                 )
             },
@@ -290,7 +306,7 @@ impl Api {
         body: Value,
         cookie: &str,
     ) -> Result<reqwest::Response> {
-        let token = self.admission_token().await?;
+        let token = self.admission_token(path).await?;
         let mut request = self
             .client
             .post(format!("{}{path}", self.origin))

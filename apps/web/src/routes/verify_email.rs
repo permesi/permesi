@@ -104,7 +104,7 @@ pub fn VerifyEmailPage() -> impl IntoView {
         let token_value = token_value.clone();
         async move {
             let request = VerifyEmailRequest { token: token_value };
-            let zero_token = token::fetch_zero_token().await?;
+            let zero_token = token::fetch_zero_token(token::Purpose::Signup).await?;
             client::verify_email(&request, &zero_token).await
         }
     });
@@ -289,7 +289,7 @@ fn ResendVerification() -> impl IntoView {
             challenge_token: token.clone(),
         };
         async move {
-            let zero_token = token::fetch_zero_token().await?;
+            let zero_token = token::fetch_zero_token(token::Purpose::Signup).await?;
             client::resend_verification(&request, &zero_token).await
         }
     });

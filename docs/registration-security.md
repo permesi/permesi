@@ -15,6 +15,22 @@ another verification mail. If the transaction fails, the token can be used again
 a token was used, the answer is 503. The IDs are deleted every hour and by the daily cleanup job, once the token
 expired. Every other step only verifies the token; signing in has a single-use exchange of its own.
 
+**An admission token fits only what it was requested for.** The web app names the step when it asks Genesis for a
+token (`/token?client_id=<uuid>&purpose=signup`), and Genesis signs it into the token as the claim `purpose`:
+
+| Purpose | Accepted for |
+|---|---|
+| `signup` | registering, confirming an address, asking for the verification mail again |
+| `login` | signing in with a password, a passkey or an identity provider |
+| `reset` | asking for a password reset and finishing it |
+| `account` | signing in again, changing the password, adding or removing a passkey |
+| `limit` | asking for a higher limit for a network |
+
+A token for another purpose gets the same answer as an invalid one and is not used up. The caller chooses the purpose,
+so it proves nothing about them; it keeps tokens collected for one step from being spent on another one. For now a
+token without a purpose is accepted everywhere, so Genesis, Permesi and the web app can be updated in any order. A
+later version will refuse it, so other clients of `/token` should name the purpose now.
+
 This policy addresses synthetic signup and verification-boundary abuse. In the
 incident pattern that motivated it, synthetic accounts were followed by application
 code trusting self-declared asset ownership and accepting stale business actions.

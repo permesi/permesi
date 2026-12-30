@@ -4,7 +4,7 @@
 //! It verifies the client identity in the database, records the request metadata,
 //! and signs the token using OpenBao Transit.
 
-use admission_token::AdmissionTokenClaims;
+use admission_token::{AdmissionPurpose, AdmissionTokenClaims};
 use axum::{
     Json,
     extract::{Query, State, rejection::QueryRejection},
@@ -46,6 +46,11 @@ pub struct Token {
 pub struct ClientArgs {
     // uuid of the client
     client_id: String,
+    /// What the token is for: `signup`, `login`, `reset`, `account` or `limit`. Permesi refuses it
+    /// for anything else. Without a purpose the token still fits every step, which a later version
+    /// ends.
+    #[param(example = "login")]
+    purpose: Option<String>,
 }
 
 #[derive(Debug)]
@@ -64,6 +69,7 @@ trait AdmissionSignerLike {
         exp: i64,
         jti: String,
         sub: Option<String>,
+        purpose: Option<AdmissionPurpose>,
     ) -> anyhow::Result<AdmissionTokenClaims>;
     fn sign<'a>(
         &'a self,
@@ -78,8 +84,9 @@ impl AdmissionSignerLike for AdmissionSigner {
         exp: i64,
         jti: String,
         sub: Option<String>,
+        purpose: Option<AdmissionPurpose>,
     ) -> anyhow::Result<AdmissionTokenClaims> {
-        self.make_claims(now, exp, jti, sub)
+        self.make_claims(now, exp, jti, sub, purpose)
     }
 
     fn sign<'a>(
@@ -96,7 +103,7 @@ impl AdmissionSignerLike for AdmissionSigner {
     params(ClientArgs),
     responses (
         (status = 200, description = "Return token", body = Token),
-        (status = 400, description = "Missing or invalid client ID", body = String),
+        (status = 400, description = "Missing or invalid client ID, or unknown purpose", body = String),
         (status = 429, description = "Public work capacity exceeded"),
         (status = 500, description = "Error creating the token", body = String),
         (status = 503, description = "Database credentials lost their privileges; the service is restarting", body = String)
@@ -115,6 +122,7 @@ pub async fn token(
 ) -> TokenResponse {
     let args = parse_client_args(query)?;
     let client_uuid = parse_client_uuid(&args.client_id)?;
+    let purpose = parse_purpose(args.purpose.as_deref())?;
 
     debug!("Client UUID: {}", client_uuid);
 
@@ -129,7 +137,7 @@ pub async fn token(
     debug!("Client ID: {}", client_id);
 
     let token_id = insert_token_and_metadata(&pool, client_id, &metadata).await?;
-    let token = issue_admission_token(&*admission, token_id, client_uuid).await?;
+    let token = issue_admission_token(&*admission, token_id, client_uuid, purpose).await?;
     let mut response_headers = HeaderMap::new();
     response_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok((StatusCode::OK, response_headers, Json(token)))
@@ -213,6 +221,14 @@ fn parse_client_uuid(client_id: &str) -> Result<Uuid, (StatusCode, String)> {
             "Invalid Client ID format".to_string(),
         )
     })
+}
+
+/// Signs only purposes this version knows, so that a typo doesn't become a token that nothing accepts.
+fn parse_purpose(purpose: Option<&str>) -> Result<Option<AdmissionPurpose>, (StatusCode, String)> {
+    purpose
+        .map(str::parse)
+        .transpose()
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Unknown purpose".to_string()))
 }
 
 /// Longest `User-Agent` kept with a token record. The header is caller-controlled and is
@@ -365,6 +381,7 @@ async fn issue_admission_token<S: AdmissionSignerLike>(
     admission: &S,
     token_id: Uuid,
     client_uuid: Uuid,
+    purpose: Option<AdmissionPurpose>,
 ) -> Result<Token, (StatusCode, String)> {
     let now = Timestamp::now().as_second();
     let exp = now + TOKEN_EXPIRATION;
@@ -375,6 +392,7 @@ async fn issue_admission_token<S: AdmissionSignerLike>(
             exp,
             token_id.to_string(),
             Some(client_uuid.to_string()),
+            purpose,
         )
         .map_err(|err| {
             error!("Failed to build admission claims: {err:#}");
@@ -489,6 +507,7 @@ mod tests {
     fn parse_client_args_accepts_valid_query() {
         let query = Ok(Query(ClientArgs {
             client_id: "client-123".to_string(),
+            purpose: None,
         }));
         let parsed = parse_client_args(query);
         assert!(matches!(parsed, Ok(args) if args.client_id == "client-123"));
@@ -506,6 +525,21 @@ mod tests {
             Err((StatusCode::BAD_REQUEST, msg)) if msg == "Missing Client ID"
         ));
         Ok(())
+    }
+
+    #[test]
+    fn parse_purpose_accepts_only_known_ones() {
+        assert_eq!(parse_purpose(None), Ok(None));
+        assert_eq!(
+            parse_purpose(Some("reset")),
+            Ok(Some(AdmissionPurpose::Reset))
+        );
+        for unknown in ["", "admission", "RESET"] {
+            assert_eq!(
+                parse_purpose(Some(unknown)),
+                Err((StatusCode::BAD_REQUEST, "Unknown purpose".to_string()))
+            );
+        }
     }
 
     #[test]
@@ -711,6 +745,7 @@ mod tests {
             exp: i64,
             jti: String,
             sub: Option<String>,
+            purpose: Option<AdmissionPurpose>,
         ) -> anyhow::Result<AdmissionTokenClaims> {
             if self.fail_claims {
                 return Err(anyhow!("claims error"));
@@ -730,6 +765,7 @@ mod tests {
                 jti,
                 action: "admission".to_string(),
                 sub: Some(sub),
+                purpose,
             })
         }
 
@@ -759,7 +795,7 @@ mod tests {
             fail_sign: false,
         };
 
-        let token = issue_admission_token(&signer, token_id, client_uuid)
+        let token = issue_admission_token(&signer, token_id, client_uuid, None)
             .await
             .map_err(|err| anyhow!("issue_admission_token failed: {err:?}"))?;
         assert_eq!(token.token, "signed-token");
@@ -778,7 +814,7 @@ mod tests {
             fail_sign: false,
         };
 
-        let result = issue_admission_token(&signer, token_id, client_uuid).await;
+        let result = issue_admission_token(&signer, token_id, client_uuid, None).await;
         assert!(matches!(
             result,
             Err((StatusCode::INTERNAL_SERVER_ERROR, msg)) if msg == "Failed to build token claims"
@@ -797,7 +833,7 @@ mod tests {
             fail_sign: true,
         };
 
-        let result = issue_admission_token(&signer, token_id, client_uuid).await;
+        let result = issue_admission_token(&signer, token_id, client_uuid, None).await;
         assert!(matches!(
             result,
             Err((StatusCode::INTERNAL_SERVER_ERROR, msg)) if msg == "Failed to sign token"

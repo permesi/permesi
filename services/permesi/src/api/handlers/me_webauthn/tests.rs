@@ -134,6 +134,7 @@ fn build_admission() -> anyhow::Result<(Arc<AdmissionVerifier>, String)> {
         exp: admission_token::rfc3339_from_unix(now_unix + 120)?,
         jti: "test".to_string(),
         sub: None,
+        purpose: None,
         action: "admission".to_string(),
     };
     let footer = AdmissionTokenFooter { kid: key.kid };

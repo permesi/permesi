@@ -7,6 +7,7 @@
 //! Resend serializes status/cooldown and enqueue against activation. Mailbox proof
 //! never overrides disabled state or grants application access.
 
+use admission_token::AdmissionPurpose;
 use axum::{
     Json,
     extract::State,
@@ -80,7 +81,7 @@ pub async fn verify_email(
         return refused.into_response();
     }
 
-    if let Err(err) = require_zero_token(&headers, &admission).await {
+    if let Err(err) = require_zero_token(&headers, &admission, AdmissionPurpose::Signup).await {
         let (status, message) = zero_token_error_response(&err);
         return (status, message).into_response();
     }
@@ -202,7 +203,15 @@ pub async fn resend_verification(
     // Only a caller with a valid admission token may spend the account's budget: anyone can
     // name an address, and an exhausted budget keeps its owner out.
     let timeout = auth_state.config().registration().timeout_ms;
-    let admitted = match require_unused(&headers, &admission, &pool, timeout).await {
+    let admitted = match require_unused(
+        &headers,
+        &admission,
+        &pool,
+        timeout,
+        AdmissionPurpose::Signup,
+    )
+    .await
+    {
         Ok(admitted) => admitted,
         Err(ZeroTokenError::Unavailable) => {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();

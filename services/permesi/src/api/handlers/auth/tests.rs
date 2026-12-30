@@ -9,6 +9,7 @@ mod admin_passkey;
 mod admin_passkey_trust;
 mod admin_user_images;
 mod admin_username;
+mod admission_purpose;
 mod application_deletion;
 mod human_check;
 mod local_proof;
@@ -907,6 +908,15 @@ fn test_admission_context() -> Result<(
 
 /// Mint a short-lived zero-token used by OPAQUE endpoints in integration-style tests.
 fn issue_zero_token(signing_key: &ed25519_dalek::SigningKey, kid: &str) -> Result<String> {
+    issue_zero_token_for(signing_key, kid, None)
+}
+
+/// The same, requested for one purpose.
+fn issue_zero_token_for(
+    signing_key: &ed25519_dalek::SigningKey,
+    kid: &str,
+    purpose: Option<admission_token::AdmissionPurpose>,
+) -> Result<String> {
     use admission_token::{
         AdmissionTokenClaims, AdmissionTokenFooter, build_token, encode_signing_input,
         rfc3339_from_unix,
@@ -921,6 +931,7 @@ fn issue_zero_token(signing_key: &ed25519_dalek::SigningKey, kid: &str) -> Resul
         exp: rfc3339_from_unix(now_unix + 120)?,
         jti: Uuid::new_v4().to_string(),
         sub: None,
+        purpose,
         action: "admission".to_string(),
     };
     let footer = AdmissionTokenFooter {
@@ -1909,6 +1920,7 @@ async fn password_change_flow() -> Result<()> {
         exp: admission_token::rfc3339_from_unix(now_unix + 120)?,
         jti: "test".to_string(),
         sub: None,
+        purpose: None,
         action: "admission".to_string(),
     };
     let footer = AdmissionTokenFooter {
@@ -2104,6 +2116,7 @@ async fn password_change_fails_with_invalid_reauth() -> Result<()> {
         exp: admission_token::rfc3339_from_unix(now_unix + 120)?,
         jti: "test".to_string(),
         sub: None,
+        purpose: None,
         action: "admission".to_string(),
     };
     let si = encode_signing_input(
