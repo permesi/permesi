@@ -35,7 +35,9 @@ BEGIN
         SELECT oid INTO STRICT owner_id FROM pg_catalog.pg_roles WHERE rolname=service_owner;
         SELECT oid INTO STRICT runtime_id FROM pg_catalog.pg_roles WHERE rolname=runtime_role;
         SELECT rolname,oid INTO object_owner,object_owner_id FROM pg_catalog.pg_roles
-            WHERE rolname=config.schema_owner_name;
+            WHERE rolname=config.schema_owner_name
+            -- separate_owner.sql gives OpenBao the role. One that only has the name decides nothing.
+            AND EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE roleid=pg_roles.oid AND member=owner_id);
         IF object_owner_id IS NULL THEN
             object_owner := service_owner;
             object_owner_id := owner_id;

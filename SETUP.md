@@ -383,6 +383,7 @@ The apply takes the database target, `database_sslmode` and the two owner passwo
       TF_VAR_pki_* | TF_VAR_permesi_dns_sans | TF_VAR_genesis_dns_sans) ;;
       TF_VAR_instance | TF_VAR_enable_approle | TF_VAR_kubernetes_auth_mount | TF_VAR_kubernetes_auth_audience) ;;
       TF_VAR_permesi_kubernetes_agent | TF_VAR_genesis_kubernetes_agent) ;;
+      TF_VAR_permesi_kubernetes_upgrade | TF_VAR_permesi_upgrade_seconds) ;;
       TF_CLI_ARGS* | TF_LOG* | TF_VAR_*) echo "unset $v first: it can override the reviewed inputs" >&2; exit 2 ;;
     esac
   done

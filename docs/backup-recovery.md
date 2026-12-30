@@ -64,6 +64,9 @@ tool such as pgBackRest, which copies the whole cluster and therefore also the r
    psql -X -U openbao_permesi -d permesi -f db/sql/after_restore.sql
    ```
 
+   If OpenBao rotated the password of `openbao_permesi`, nobody knows it: run the same command as the
+   administrator instead, here `-U postgres`. It changes no ownership.
+
    Access tokens that applications already hold stay valid until they expire, 5 minutes by default.
 
 5. Bring the mail relay up before Permesi. After a failed delivery Permesi waits up to a minute.

@@ -9,7 +9,7 @@
 -- This will:
 --   - Terminate active connections to the `genesis` and `permesi` databases.
 --   - Drop the `genesis` and `permesi` databases.
---   - Drop the OpenBao root roles and runtime roles.
+--   - Drop the OpenBao root roles, the runtime roles and the role of separate_owner.sql.
 --
 -- Further instances (00_init.sql with `-v instance=<name>`) are not touched.
 
@@ -36,6 +36,13 @@ WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'genesis_runtime')\gexec
 
 SELECT format('DROP ROLE %I', 'permesi_runtime')
 WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'permesi_runtime')\gexec
+
+SELECT format('DROP ROLE %I', 'permesi_schema_owner')
+WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'permesi_schema_owner')\gexec
+
+-- 00_init.sql lets them connect to this database.
+SELECT format('REVOKE ALL ON DATABASE %I FROM %I', current_database(), rolname)
+FROM pg_roles WHERE rolname IN ('openbao_genesis', 'openbao_permesi')\gexec
 
 SELECT format('DROP ROLE %I', 'openbao_genesis')
 WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openbao_genesis')\gexec

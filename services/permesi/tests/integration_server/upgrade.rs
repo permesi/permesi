@@ -403,11 +403,22 @@ async fn a_short_lived_login_upgrades_a_database_with_a_separate_owner() -> Resu
         "{messages}"
     );
     service.close().await?;
+    // Some installations let OpenBao connect as a manager of its own, which may not stop it either.
+    sqlx::raw_sql(
+        "CREATE ROLE openbao_permesi_manager LOGIN CREATEROLE PASSWORD 'upgrade';
+         GRANT permesi_runtime TO openbao_permesi_manager WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+         GRANT CONNECT ON DATABASE permesi TO openbao_permesi_manager",
+    )
+    .execute(&mut admin)
+    .await?;
+    let separate = dsn_of(&postgres, "permesi", "openbao_permesi_manager", "upgrade");
+    let separate = PgConnection::connect(&separate).await?;
     // Two at once, and once more afterwards.
     let (first, second) = tokio::try_join!(upgrade(), upgrade())?;
     for (status, messages) in [first, second, upgrade().await?] {
         ensure!(status == 0, "the upgrade failed: {messages}");
     }
+    separate.close().await?;
     let after: String = sqlx::query_scalar(CONTENT).fetch_one(&mut admin).await?;
     assert_eq!(after, before, "the upgrade changed stored data");
     let owners: String = sqlx::query_scalar(OWNERS).fetch_one(&mut admin).await?;

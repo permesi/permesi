@@ -259,7 +259,13 @@ impl LeaseFixture {
                 ensure!(
                     still_there
                         && status.code() == Some(1)
-                        && self.log()?.contains("openbao_token_max_ttl_reached"),
+                        && [
+                            "openbao_token_max_ttl_reached",
+                            // Seen, but in the last moment.
+                            "openbao_agent_token_replaced",
+                        ]
+                        .iter()
+                        .any(|reason| self.log().is_ok_and(|log| log.contains(reason))),
                     "unexpected stop with {status} (user still there: {still_there}): {}",
                     self.log()?
                 );

@@ -53,8 +53,8 @@ BEGIN
     IF EXISTS (SELECT FROM pg_catalog.pg_stat_activity AS session
         JOIN pg_catalog.pg_roles AS login ON login.oid = session.usesysid
         WHERE session.datname = current_database() AND NOT login.rolsuper
-            -- OpenBao keeps a connection of its own.
-            AND login.rolname NOT IN (current_user, 'openbao_'||prefix||'permesi')
+            -- OpenBao keeps a connection of its own, in some installations with a separate manager.
+            AND login.rolname NOT IN (current_user, 'openbao_'||prefix||'permesi', 'openbao_'||prefix||'permesi_manager')
             AND pg_catalog.pg_has_role(login.oid, runtime, 'MEMBER')) THEN
         RAISE EXCEPTION 'Permesi is still connected to this database: stop every replica first';
     END IF;

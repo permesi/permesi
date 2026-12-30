@@ -95,6 +95,38 @@ async fn second_instance_shares_the_cluster_and_nothing_else() -> Result<()> {
     Ok(())
 }
 
+/// Only `separate_owner.sql` gives the tables to another role, and then the bootstrap keeps it.
+#[tokio::test]
+async fn bootstrap_keeps_the_owner_of_the_tables() -> Result<()> {
+    let (postgres, mut admin) = cluster().await?;
+    postgres.bootstrap_instance("shop").await?;
+    // A role that only has the name, for example from an installation that was removed.
+    sqlx::raw_sql("CREATE ROLE permesi_schema_owner NOLOGIN")
+        .execute(&mut admin)
+        .await?;
+    let (password, _) = postgres.bootstrap_owner_passwords();
+    let owner = "openbao_shop_permesi";
+    let (status, messages) = postgres
+        .run_script("separate_owner.sql", "shop_permesi", owner, password)
+        .await?;
+    ensure!(status == 0, "{messages}");
+    postgres.bootstrap().await?;
+    postgres.bootstrap_instance("shop").await?;
+    for (database, expected) in [
+        ("permesi", "openbao_permesi"),
+        ("shop_permesi", "shop_permesi_schema_owner"),
+    ] {
+        let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db(database)).await?;
+        let found: String = sqlx::query_scalar(
+            "SELECT relowner::regrole::text FROM pg_class WHERE oid = 'public.users'::regclass",
+        )
+        .fetch_one(&mut admin)
+        .await?;
+        assert_eq!(found, expected, "{database}");
+    }
+    Ok(())
+}
+
 /// How an owner's attempt to end every session of `user` ends.
 async fn terminate(owner: &mut PgConnection, user: &str) -> Result<bool> {
     let ended = sqlx::query_scalar::<_, bool>(
