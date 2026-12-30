@@ -1,10 +1,13 @@
-use super::{AnswersFor, Description, IdForm, Identity, Issuer, Server};
+use super::{AnswersFor, Description, IdForm, Identity, Issuer, Proof, Server};
 
 /// <https://docs.github.com/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps>
+/// <https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps>
+/// <https://docs.github.com/en/rest/users/emails#list-email-addresses-for-the-authenticated-user>
+/// <https://docs.github.com/en/account-and-profile/reference/email-addresses-reference>
 pub(super) const PROVIDER: Description = Description {
     id: "github",
     name: "GitHub",
-    summary: "For developers. Permesi asks for no permission and learns only which account it is.",
+    summary: "For developers. New people need a verified primary email address. GitHub privacy aliases cannot be used.",
     setup: &[
         "In the settings of your GitHub account or organization open Developer settings, then OAuth apps.",
         "Choose New OAuth app. Use it only for this server.",
@@ -21,10 +24,14 @@ pub(super) const PROVIDER: Description = Description {
     identity: Identity::UserEndpoint {
         address: "https://api.github.com/user",
         scope: None,
+        email_scope: "user:email",
         id: IdForm::Number,
     },
     // GitHub announces `iss`, but its guide for OAuth apps doesn't mention it. A wrong one is refused.
     names_issuer: false,
     choose_account: true,
-    answers_for: AnswersFor::Nobody,
+    answers_for: AnswersFor::Verified(Proof::Primary {
+        endpoint: "https://api.github.com/user/emails",
+        excluded_domain: "users.noreply.github.com",
+    }),
 };

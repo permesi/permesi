@@ -140,12 +140,13 @@ pub(super) fn ProviderForm(saved: RwSignal<Settings>) -> impl IntoView {
 /// The list counts only while it is what the operator chose, and it needs a stored registration.
 fn lists_people(saved: &Settings) -> bool {
     saved.has_secret
+        && saved.supports_rules()
         && saved
             .entry
             .is_some_and(|entry| entry.new_people == NewPeople::Listed)
 }
 
-/// Who may come in without registering. Only for providers that confirm addresses.
+/// Show list and company controls only when the server supports hosted addresses.
 #[component]
 fn EntryFields(
     saved: RwSignal<Settings>,
@@ -157,7 +158,7 @@ fn EntryFields(
             NewPeople::Nobody,
             "nobody",
             "Nobody",
-            "People connect this account to the one they have here. An application can still let in addresses of its own.",
+            "People must connect this provider to an account they already have here. Whoever came in through it before can't sign in any more.",
         ),
         (
             NewPeople::Listed,
@@ -169,28 +170,30 @@ fn EntryFields(
             NewPeople::Anyone,
             "anyone",
             "Anyone",
-            "Everybody with such an account can then use every application that is open to anyone with an account.",
+            "New people need an email address the provider confirms. They can use applications open to everyone here.",
         ),
     ];
+    let lists = saved.with_untracked(Settings::supports_rules);
     let signup = saved.with_untracked(|saved| saved.signup.as_ref().map(Signup::note));
     saved.with_untracked(|saved| saved.entry.is_some()).then(|| view! {
         <fieldset class="space-y-3">
             <legend class="mb-2 text-sm font-medium">"Who may come in without registering first?"</legend>
-            {CHOICES.into_iter().map(|(choice, value, label, help)| view! {
+            {lists.then(|| view! { <p class=HELP>"People on an application’s list can still come in, even with Nobody or closed signup."</p> })}
+            {CHOICES.into_iter().filter(|(choice, ..)| lists || *choice != NewPeople::Listed).map(|(choice, value, label, help)| view! {
                 <label class="flex cursor-pointer items-start gap-3 rounded-lg border border-gray-200 p-3 hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-700/50">
-                    <input type="radio" name="provider-new-people" class="mt-1" value=value prop:checked=move || draft.people.get() == choice
+                    <input type="radio" name="provider-new-people" class="mt-1 cursor-pointer hover:ring-2" value=value prop:checked=move || draft.people.get() == choice
                         disabled=move || busy.get() on:change=move |_| draft.people.set(choice) />
                     <span class="min-w-0"><span class="block text-sm font-medium">{label}</span><span class="block text-sm text-gray-500 dark:text-gray-400">{help}</span>
                         {(choice == NewPeople::Anyone).then(|| signup.clone()).flatten().map(|note| view! { <span id="provider-signup-mode" class="mt-1 block text-sm font-medium text-gray-700 dark:text-gray-200">{note}</span> })}</span>
                 </label>
             }).collect_view()}
         </fieldset>
-        <div>
+        {lists.then(|| view! { <div>
             <label for="provider-company-hours" class=LABEL>"Ask the company again after (hours)"</label>
             <input id="provider-company-hours" type="number" min="1" max="720" step="1" required class=format!("{INPUT} max-w-32") aria-describedby="provider-company-hours-help"
                 prop:value=move || draft.hours.get() disabled=move || busy.get() on:input=move |ev| draft.hours.set(event_target_value(&ev)) />
             <p id="provider-company-hours-help" class=HELP>"From 1 hour to 720 hours (30 days). Only for people whom a company lets in. When the time is over they sign in again, also in applications. So somebody who left the company is out by then at the latest."</p>
-        </div>
+        </div> })}
     })
 }
 
@@ -201,6 +204,7 @@ fn Steps(settings: Settings) -> impl IntoView {
     view! {
         <div class="space-y-3">
             <h2 class="text-sm font-medium">{format!("Register this server at {name}")}</h2>
+            <p class="text-sm">"Turning this on doesn't connect your own account. Connect it under Security."</p>
             <ol class="list-decimal space-y-1.5 pl-5 text-sm text-gray-700 marker:text-gray-400 dark:text-gray-300">
                 {settings.setup.into_iter().map(|step| view! { <li>{step}</li> }).collect_view()}
             </ol>

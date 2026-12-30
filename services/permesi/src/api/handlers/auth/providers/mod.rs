@@ -13,7 +13,8 @@
 //! 2) The provider sends the browser to `callback`. Cookie, state and issuer have to match the
 //!    row, which is consumed before anything else happens.
 //! 3) The server exchanges the code and learns which account it is: from an ID token in [`oidc`],
-//!    or from the provider's account address in [`user_endpoint`].
+//!    or from the provider's account address in [`user_endpoint`]. When needed, a second
+//!    request uses that same exchange to verify an address for entry only.
 //! 4) One transaction locks the account, the connection and the provider's settings, and issues
 //!    the session or stores the connection.
 //!
@@ -156,10 +157,24 @@ impl Provider {
         }
     }
 
-    /// Whether the provider is responsible for any address, so that people can come in without
-    /// registering here first.
+    /// Whether the provider has a source of address evidence for new accounts.
     const fn confirms_addresses(self) -> bool {
         !matches!(self.0.answers_for, AnswersFor::Nobody)
+    }
+
+    /// Only a mailbox host can authorize address and company rules for operators.
+    const fn supports_rules(self) -> bool {
+        matches!(self.0.answers_for, AnswersFor::Hosted { .. })
+    }
+
+    /// The same choices drive validation and the operator console.
+    const fn entry_modes(self) -> &'static [settings::NewPeople] {
+        use settings::NewPeople::{Anyone, Listed, Nobody};
+        match self.0.answers_for {
+            AnswersFor::Nobody => &[],
+            AnswersFor::Verified(_) => &[Nobody, Anyone],
+            AnswersFor::Hosted { .. } => &[Nobody, Listed, Anyone],
+        }
     }
 
     /// The sign-in page. It asks for the permanent identifier, and for the address only while it
@@ -193,8 +208,15 @@ impl Provider {
                     )
                     .append_pair("nonce", nonce);
             }
-            Identity::UserEndpoint { scope, .. } => {
-                if let Some(scope) = scope {
+            Identity::UserEndpoint {
+                scope, email_scope, ..
+            } => {
+                let requested = if registration.with_email {
+                    Some(email_scope)
+                } else {
+                    scope
+                };
+                if let Some(scope) = requested {
                     query.append_pair("scope", scope);
                 }
             }
@@ -322,6 +344,40 @@ impl Providers {
         Ok(providers)
     }
 
+    /// Exercise the real exchange against the test stand-in without a database or `OpenBao`.
+    /// Only the test identity and the accepted address leave the provider module.
+    #[cfg(test)]
+    pub(in crate::api::handlers::auth) async fn test_exchange(
+        &self,
+        provider: Provider,
+        entered: Option<&str>,
+        client_id: &str,
+        nonce: &str,
+    ) -> Result<(String, Option<String>)> {
+        let person = self
+            .redeem(
+                provider,
+                entered,
+                &Redemption {
+                    answers: &provider.0.answers_for,
+                    code: "fixture",
+                    client_id,
+                    client_secret: &secrecy::SecretString::from("fixture"),
+                    redirect_uri: &self.redirect_uri(provider),
+                    verifier: "fixture",
+                    nonce,
+                },
+            )
+            .await?;
+        Ok((
+            person.subject,
+            person
+                .address
+                .ok()
+                .map(|address| address.email().to_owned()),
+        ))
+    }
+
     /// The providers that are on and can let in somebody who has no account here: anyone, somebody in
     /// the list of the instance, or somebody whom an application names. `strangers` says whether the
     /// signup options of this server let in people whom no operator named. It authorizes nobody.
@@ -330,6 +386,10 @@ impl Providers {
         connection: &mut PgConnection,
         strangers: bool,
     ) -> Result<Vec<Provider>, sqlx::Error> {
+        let hosts: Vec<&str> = Provider::all()
+            .filter(|provider| provider.supports_rules())
+            .map(Provider::id)
+            .collect();
         let responsible: Vec<&str> = Provider::all()
             .filter(|provider| provider.confirms_addresses())
             .map(Provider::id)
@@ -338,12 +398,13 @@ impl Providers {
             "SELECT p.provider,p.address FROM identity_providers p
              WHERE p.enabled AND p.provider=ANY($1) AND ((p.new_people='anyone' AND $2)
                  OR EXISTS(SELECT FROM entry_rules r LEFT JOIN applications a ON a.id=r.application_id
-                     WHERE r.provider=p.provider AND CASE WHEN r.application_id IS NULL
+                     WHERE r.provider=p.provider AND r.provider=ANY($3) AND CASE WHEN r.application_id IS NULL
                          THEN p.new_people<>'nobody'
                          ELSE a.disabled_at IS NULL AND a.deleted_at IS NULL END))",
         )
         .bind(responsible)
         .bind(strangers)
+        .bind(hosts)
         .fetch_all(connection)
         .await?;
         // Such a server is refused at every sign-in once the options of this one exclude it.
@@ -398,24 +459,10 @@ impl Providers {
                 let Addresses {
                     token, destination, ..
                 } = &addresses;
-                let expected = (issuer, &provider.0.answers_for);
-                oidc::redeem(
-                    &self.wire,
-                    *destination,
-                    token,
-                    client,
-                    expected,
-                    redemption,
-                )
-                .await
+                oidc::redeem(&self.wire, *destination, token, client, issuer, redemption).await
             }
             Identity::UserEndpoint { address, id, .. } => {
-                user_endpoint::redeem(&self.wire, &addresses.token, address, id, redemption)
-                    .await
-                    .map(|subject| Person {
-                        subject,
-                        address: None,
-                    })
+                user_endpoint::redeem(&self.wire, &addresses.token, address, id, redemption).await
             }
         }
     }
@@ -443,6 +490,10 @@ enum Failure {
     Cancelled,
     /// Nobody can sign in with this outside account.
     NotConnected,
+    /// Only previously connected accounts can sign in.
+    NoNewPeople,
+    /// The provider did not supply the required proof for this address.
+    Unverified,
     /// They would get a new account, but have to show first that they are human. Only somebody who
     /// just signed in at the provider and may come in learns this.
     CheckNeeded,
@@ -463,6 +514,8 @@ impl Failure {
         match self {
             Self::Cancelled => "cancelled",
             Self::NotConnected => "not_connected",
+            Self::NoNewPeople => "no_new_people",
+            Self::Unverified => "unverified_address",
             Self::CheckNeeded => "check_needed",
             Self::Taken => "taken",
             Self::Reauthenticate => "reauthenticate",

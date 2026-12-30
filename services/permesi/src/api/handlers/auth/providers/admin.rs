@@ -4,7 +4,8 @@
 //! password or passkey, which is checked again on the transaction that writes. The client secret
 //! goes in and never comes out: answers only say that one is stored. A change ends pending round
 //! trips and leaves sessions and connections alone, except of people who came in with the provider
-//! and whom the new settings no longer let in.
+//! and whom the new settings no longer let in. The catalog determines which entry modes
+//! operators may select. Verifiers can allow public signup but cannot grant listed entry.
 
 use super::{
     super::{
@@ -61,8 +62,9 @@ pub(crate) struct ProviderSettings {
     has_secret: bool,
     /// The return address to enter at the provider, character by character.
     redirect_uri: String,
-    /// Who may come in without an account here. Missing for a provider that doesn't answer for the
-    /// address of a person: with that one people always connect it to their account first.
+    /// Only a host can offer listed entry, company settings or application rules.
+    entry_modes: Vec<NewPeople>,
+    /// Who may come in without an account here. Absent if there is no address evidence.
     entry: Option<EntrySettings>,
     /// The signup setting of the server, which also decides about new people when anyone may come
     /// in. Missing when `entry` is.
@@ -103,6 +105,7 @@ fn answer(
     stored: Option<Stored>,
 ) -> ProviderSettings {
     ProviderSettings {
+        entry_modes: provider.entry_modes().to_vec(),
         signup: provider.confirms_addresses().then(|| policy.signup_rule()),
         provider,
         name: provider.name(),
@@ -184,7 +187,7 @@ pub(crate) async fn list_provider_settings(
     params(("provider" = String, Path, description = "The provider.")),
     request_body = ProviderChange,
     responses((status = 200, description = "Stored.", body = ProviderSettings),
-        (status = 400, description = "Malformed JSON, or an unusable client ID or secret."),
+        (status = 400, description = "Malformed JSON, unusable credentials or an entry mode outside `entry_modes`."),
         (status = 401, description = "No session, or no recent password or passkey."),
         (status = 403, description = "Not an enabled platform operator."),
         (status = 409, description = "The secret is missing, or people are connected to another server."),
@@ -283,7 +286,7 @@ fn usable(value: &str) -> bool {
 /// Refuses a setting that this provider can't honour, or a time out of range.
 fn invalid_entry(provider: Provider, change: &ProviderChange) -> Option<Response> {
     let entry = change.entry?;
-    if !provider.confirms_addresses() {
+    if !provider.entry_modes().contains(&entry.new_people) {
         return Some(rules::Refused::Provider.into_response());
     }
     (!COMPANY_HOURS.contains(&entry.company_hours)).then(|| {

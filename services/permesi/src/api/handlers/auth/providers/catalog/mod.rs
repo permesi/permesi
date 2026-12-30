@@ -11,6 +11,11 @@
 //! as an option that says what it means for security. Names and addresses come from the provider's
 //! own documentation; never change the issuer of an entry that is in use, because people are
 //! connected by an identifier that only this issuer guarantees.
+//!
+//! Flow Overview:
+//! 1. Ask for identity alone on connections and when no entry decision needs email.
+//! 2. Read proof only from the selected source for that identity. A verified address may
+//!    support public signup. Only a host can also vouch for a listed address or company.
 
 /// Declares the modules and collects their entries, in the order people see them.
 macro_rules! catalog {
@@ -49,14 +54,32 @@ pub(super) struct Description {
     pub(super) answers_for: AnswersFor,
 }
 
-/// The email addresses the provider is responsible for. It is a promise about who gets an address,
-/// not about whether it was verified once; use `Nobody` unless its documentation makes it.
+/// The most an address can authorize. Use `Nobody` when no proof was requested.
 pub(super) enum AnswersFor {
     Nobody,
+    /// The provider checked the address. It can never establish membership or satisfy a rule.
+    Verified(Proof),
     /// Its own domains, and those of companies whose accounts it manages: it names the company in the
     /// claim `hd`.
     Hosted {
         own: &'static [&'static str],
+    },
+}
+
+/// Which evidence must accompany the address for an unlisted, personal signup.
+pub(super) enum Proof {
+    /// A signed ID token with a true `email_verified` claim.
+    IdToken,
+    /// The ID token must attest to the email domain owner with `xms_edov`.
+    DomainOwner,
+    /// Fetch `email_verified` from this issuer path and bind the reply to the ID token subject.
+    UserInfo { path: &'static str },
+    /// The account endpoint itself supplies both `email` and `verified`.
+    Account,
+    /// Only the verified primary mailbox from this list counts. Exclude privacy aliases.
+    Primary {
+        endpoint: &'static str,
+        excluded_domain: &'static str,
     },
 }
 
@@ -100,6 +123,8 @@ pub(super) enum Identity {
         address: &'static str,
         /// The least that lets the address answer.
         scope: Option<&'static str>,
+        /// Full scope to request when the address can affect entry.
+        email_scope: &'static str,
         id: IdForm,
     },
 }

@@ -63,6 +63,29 @@ async fn stranger_needs_a_signup_mode_that_accepts_the_address() -> Result<()> {
     Ok(())
 }
 
+/// The same public signup restrictions for every catalog entry, irrespective of proof source.
+pub(super) fn refusals() -> [Policy; 3] {
+    [
+        Policy::default().closed(),
+        Policy::default().restricted(&["other.example"]),
+        Policy::default().refusing(&["partner.example"]),
+    ]
+}
+
+/// Configure the real challenge decision without sending any visitor data.
+pub(super) async fn challenge(
+    lab: &Lab,
+    url: String,
+    mode: Mode,
+    after: i64,
+) -> Result<HumanCheck> {
+    let check = HumanCheck::for_tests(url, after)?;
+    mode.store(&mut *lab.pool().acquire().await?, lab.f.user)
+        .await?;
+    check.refresh(lab.pool()).await?;
+    Ok(check)
+}
+
 /// Google and a stand-in for the provider of the check.
 struct Checked {
     lab: Lab,
@@ -74,10 +97,7 @@ impl Checked {
         let mut lab = Lab::new().await?;
         lab.run(ANYONE).await?;
         let turnstile = MockServer::start().await;
-        let check = HumanCheck::for_tests(turnstile.uri(), automatic_after)?;
-        mode.store(&mut *lab.pool().acquire().await?, lab.f.user)
-            .await?;
-        check.refresh(lab.pool()).await?;
+        let check = challenge(&lab, turnstile.uri(), mode, automatic_after).await?;
         let limiter = RateLimiter::postgres(
             lab.pool().clone(),
             RateLimitConfig::new(600, 100, 50),

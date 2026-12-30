@@ -28,6 +28,9 @@ What changed
   confirmation mail. Turning off the last provider does not reopen registration. Existing accounts can still sign
   in and reset their passwords. The sign-up page then offers only providers that let new people in.
   [#101](https://github.com/permesi/permesi/issues/101)
+- GitHub, Discord, GitLab, Microsoft and another Permesi can now let in new people with a confirmed address.
+  Nothing opens by itself. The default stays **Nobody**. Only Google supports lists of addresses and companies.
+  [#103](https://github.com/permesi/permesi/issues/103)
 - An idle Genesis asks OpenBao for a signature once a minute instead of every five seconds, and a busy one not at
   all, because real tokens count as a check. That keeps the audit log of OpenBao small. Without traffic, `/ready`
   can take about 75 seconds to notice that OpenBao no longer signs.

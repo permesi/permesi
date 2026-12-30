@@ -1,6 +1,9 @@
-use super::{AnswersFor, ClientAuthentication, Description, Identity, Issuer, Server};
+use super::{AnswersFor, ClientAuthentication, Description, Identity, Issuer, Proof, Server};
 
 /// <https://learn.microsoft.com/entra/identity-platform/v2-oauth2-auth-code-flow>
+/// <https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference>
+/// <https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims>
+/// <https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc>
 ///
 /// `sub` is different for every client ID, so replacing the registration ends all connections.
 pub(super) const PROVIDER: Description = Description {
@@ -12,6 +15,7 @@ pub(super) const PROVIDER: Description = Description {
         "As supported account types choose Any Entra ID Tenant + Personal Microsoft accounts.",
         "Add a redirect URI of the type Web with the return address below.",
         "Copy the Application (client) ID. Create a client secret under Certificates & secrets and copy its value, not its ID.",
+        "For Anyone, open Manifest and add xms_edov to optionalClaims.idToken. Save the manifest. Microsoft must confirm the domain owner, even for personal accounts. This does not prove who reads the mailbox.",
         "Note when the secret expires. Enter a new one here before that day, and keep the registration: with another client ID everybody has to connect again.",
     ],
     console: Some("https://entra.microsoft.com"),
@@ -29,5 +33,5 @@ pub(super) const PROVIDER: Description = Description {
     },
     names_issuer: false,
     choose_account: true,
-    answers_for: AnswersFor::Nobody,
+    answers_for: AnswersFor::Verified(Proof::DomainOwner),
 };

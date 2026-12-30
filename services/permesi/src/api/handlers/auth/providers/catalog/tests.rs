@@ -146,6 +146,24 @@ fn every_entry_is_complete() {
     }
 }
 
+/// Every provider offers public signup, but only hosts can enable address or company rules.
+#[test]
+fn every_provider_has_the_expected_entry_modes() {
+    use super::super::{
+        Provider,
+        settings::NewPeople::{Anyone, Listed, Nobody},
+    };
+    for provider in Provider::all() {
+        let modes: &[_] = if provider.id() == "google" {
+            &[Nobody, Listed, Anyone]
+        } else {
+            &[Nobody, Anyone]
+        };
+        assert_eq!(provider.entry_modes(), modes, "{provider:?}");
+        assert_eq!(provider.supports_rules(), provider.id() == "google");
+    }
+}
+
 #[test]
 fn every_address_is_https_without_parameters() {
     let plain = |address: &str| {
@@ -191,6 +209,18 @@ fn every_address_is_https_without_parameters() {
             addresses.push(address);
             // An access token must never go to an address that somebody entered.
             assert!(!entry.asks_address(), "{}", entry.id);
+        }
+        match entry.answers_for {
+            AnswersFor::Verified(Proof::Primary { endpoint, .. }) => {
+                assert!(!entry.asks_address());
+                addresses.push(endpoint);
+            }
+            AnswersFor::Verified(Proof::UserInfo { path }) => {
+                assert!(entry.asks_address());
+                assert!(path.starts_with('/') && !path.starts_with("//"));
+                assert!(plain(&format!("https://example.test{path}")));
+            }
+            _ => {}
         }
         addresses.extend(entry.console);
         for address in addresses {

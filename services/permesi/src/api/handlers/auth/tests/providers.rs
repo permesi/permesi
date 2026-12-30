@@ -711,12 +711,12 @@ async fn provider_signs_in_only_an_active_connected_account() -> Result<()> {
     let before = lab.count(users).await?;
     lab.sign_in(SUBJECT)
         .await?
-        .refused("/login", "not_connected");
+        .refused("/login", "no_new_people");
     assert_eq!(lab.count(users).await?, before, "it never creates accounts");
     lab.connect().await?;
     lab.sign_in("another")
         .await?
-        .refused("/login", "not_connected");
+        .refused("/login", "no_new_people");
 
     // A suspension ends round trips from before it, also after it is lifted.
     let early = lab.leave(LOGIN).await?;
@@ -770,7 +770,7 @@ async fn provider_signs_in_only_an_active_connected_account() -> Result<()> {
     assert_eq!(lab.configure(true).await?.0, StatusCode::OK);
     lab.sign_in(SUBJECT)
         .await?
-        .refused("/login", "not_connected");
+        .refused("/login", "no_new_people");
     Ok(())
 }
 

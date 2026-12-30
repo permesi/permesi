@@ -1295,7 +1295,7 @@
             }
           },
           "400": {
-            "description": "Malformed JSON, or an unusable client ID or secret.",
+            "description": "Malformed JSON, unusable credentials or an entry mode outside `entry_modes`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1470,7 +1470,7 @@
             }
           },
           "400": {
-            "description": "Malformed JSON, not an address or domain, a domain where everybody can get an address, or a provider that confirms none.",
+            "description": "Malformed JSON, not an address or domain, a domain where everybody can get an address, or a provider that does not support lists.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3744,7 +3744,7 @@
             }
           },
           "400": {
-            "description": "Invalid ID, not an address or domain, a domain where everybody can get an address, or a provider that confirms none.",
+            "description": "Invalid ID, not an address or domain, a domain where everybody can get an address, or a provider that does not support lists.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8398,7 +8398,7 @@
         "tags": [
           "auth"
         ],
-        "summary": "Where the provider returns to. It always answers with a redirect to the console, and the page\nthere reads the result from `provider` or `provider_error`.",
+        "summary": "Where the provider returns to. It always answers with a redirect to the console, and the page\nthere reads the result from `provider` or `provider_error`. Entry can return `no_new_people`,\n`unverified_address`, `check_needed` or `not_connected`. An address conflict stays private.",
         "operationId": "provider_callback",
         "parameters": [
           {
@@ -15327,7 +15327,8 @@
           "asks_address",
           "enabled",
           "has_secret",
-          "redirect_uri"
+          "redirect_uri",
+          "entry_modes"
         ],
         "properties": {
           "address": {
@@ -15361,12 +15362,19 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/EntrySettings",
-                "description": "Who may come in without an account here. Missing for a provider that doesn't answer for the\naddress of a person: with that one people always connect it to their account first."
+                "description": "Who may come in without an account here. Absent if there is no address evidence."
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "entry_modes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NewPeople"
+            },
+            "description": "Only a host can offer listed entry, company settings or application rules."
           },
           "has_secret": {
             "type": "boolean",

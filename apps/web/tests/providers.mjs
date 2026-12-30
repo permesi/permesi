@@ -19,9 +19,9 @@ let ruleNumber = 0;
 let starts = [];
 const icon = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#4285F4"/></svg>').toString('base64');
 const google = {provider: 'google', name: 'Google', icon};
-let settings = {...google, summary: 'Personal Gmail accounts.', setup: ['Create a client.', 'Copy the client ID and secret.'], console: 'https://provider.invalid/console', asks_address: false, address: null, enabled: false, client_id: null, has_secret: false, redirect_uri: returnAddress, entry: {new_people: 'nobody', company_hours: 24}, signup: {mode: 'restricted', allowed_domains: ['one.example', 'two.example']}};
+let settings = {...google, entry_modes: ['nobody', 'listed', 'anyone'], summary: 'Personal Gmail accounts.', setup: ['Create a client.', 'Copy the client ID and secret.'], console: 'https://provider.invalid/console', asks_address: false, address: null, enabled: false, client_id: null, has_secret: false, redirect_uri: returnAddress, entry: {new_people: 'nobody', company_hours: 24}, signup: {mode: 'restricted', allowed_domains: ['one.example', 'two.example']}};
 // This app has never heard of it, and it runs on a server of its own.
-let another = {...settings, entry: null, provider: 'example_id', name: 'Example ID', summary: 'An account that nobody knows.', console: null, asks_address: true, address: 'https://id.example.test', redirect_uri: 'https://issuer.example.test/v1/auth/provider/example_id/callback'};
+let another = {...settings, entry_modes: ['nobody', 'anyone'], provider: 'example_id', name: 'Example ID', summary: 'An account that nobody knows.', console: null, asks_address: true, address: 'https://id.example.test', redirect_uri: 'https://issuer.example.test/v1/auth/provider/example_id/callback'};
 
 /** Answers the provider endpoints while one of the checks below runs. */
 export function providerReply(method, path, input) {
@@ -67,7 +67,7 @@ export function providerReply(method, path, input) {
       return [200, settings];
     case 'PUT /v1/admin/providers/example_id':
       if (input.address === 'https://used.example.test') return [409, {error: {code: 'provider_address_in_use', message: 'People are connected to the current server.'}}];
-      another = {...another, enabled: input.enabled, client_id: input.client_id, address: input.address, has_secret: true};
+      another = {...another, enabled: input.enabled, client_id: input.client_id, address: input.address, has_secret: true, entry: input.entry};
       return [200, another];
     default: return null;
   }
@@ -107,7 +107,9 @@ export async function checkProviderSignIn({goto, wait, click, evaluate, requests
   // The results the server can report, and one that somebody else wrote.
   for (const [error, message] of [
     ['cancelled', 'You cancelled.'],
-    ['not_connected', 'Otherwise ask the person who runs this site.'],
+    ['not_connected', "This account isn't connected"],
+    ['no_new_people', 'This provider accepts no new people'],
+    ['unverified_address', 'did not verify your email address'],
     ['password_needed', 'to set it up'],
     ['unavailable', "This isn't available right now."],
     ['call-0900-1234', "That didn't work, or took too long."],
@@ -234,7 +236,7 @@ export async function checkProviderSettings({goto, wait, click, fill, evaluate, 
   // Who may come in without registering.
   await fill('provider-client-id', 'instance.example');
   assert(!await evaluate(says('People without an account')), 'The list appears only when it counts');
-  assert(await evaluate(says('Signup of this server is restricted. New people come in only with an address of these domains, or if you list them: one.example, two.example.')), 'The signup mode decides about anyone');
+  assert(await evaluate(says('Signup is restricted to one.example, two.example.')), 'The signup mode decides about anyone');
   await evaluate("document.querySelector('input[name=provider-new-people][value=listed]').click()");
   await fill('provider-company-hours', '0');
   await click('Save');
@@ -251,7 +253,12 @@ export async function checkProviderSettings({goto, wait, click, fill, evaluate, 
   await evaluate(`${open('Example ID')}.click()`);
   await wait("document.getElementById('provider-server')?.value==='https://id.example.test'");
   assert.equal(await evaluate("document.getElementById('provider-client-secret').value"), '');
-  assert.equal(await evaluate("document.getElementById('provider-company-hours')"), null, 'It confirms no addresses');
+  assert.equal(await evaluate("document.getElementById('provider-company-hours')"), null, 'No company settings for a verifier');
+  assert(await evaluate(says("Turning this on doesn't connect your own account. Connect it under Security.")));
+  const choices = "document.querySelectorAll('input[name=provider-new-people]')";
+  assert.deepEqual(await evaluate(`[...${choices}].map(input=>input.value)`), ['nobody', 'anyone']);
+  assert(await evaluate(`${choices}[0].checked`));
+  await evaluate(`${choices}[1].click()`);
   const others = () => requests.filter(request => request.method === 'PUT' && request.path === '/v1/admin/providers/example_id').map(request => request.input);
   await fill('provider-server', 'https://used.example.test/');
   await fill('provider-client-id', 'example-client');
@@ -261,7 +268,7 @@ export async function checkProviderSettings({goto, wait, click, fill, evaluate, 
   await fill('provider-server', 'https://own.example.test/');
   await click('Save');
   await wait(says('Saved.'));
-  assert.deepEqual(others().at(-1), {enabled: true, client_id: 'example-client', address: 'https://own.example.test', client_secret: 'example-secret'});
+  assert.deepEqual(others().at(-1), {enabled: true, client_id: 'example-client', address: 'https://own.example.test', client_secret: 'example-secret', entry: {new_people: 'anyone', company_hours: 24}});
   await fill('provider-server', 'https://third.example.test');
   await wait("document.getElementById('provider-client-secret').required");
 
@@ -308,7 +315,7 @@ export async function checkApplicationRules({goto, wait, click, fill, evaluate, 
   const ready = settings;
   settings = {...ready, enabled: false};
   await goto(`${route}/people`);
-  await wait(says('Turn on Google under'));
+  await wait(says('turn on Google under'));
   settings = {...ready, enabled: true};
   await goto(`${route}/people`);
   await checkRules({wait, click, fill, evaluate, requests, api, sent: {provider: 'google', value: '@company.example'}});

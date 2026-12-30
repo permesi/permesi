@@ -74,7 +74,7 @@ pub(crate) async fn list_application_rules(
     params(("app_id" = String, Path, description = "UUID")),
     responses(
         (status = 200, description = "The stored rule, also if it existed.", body = EntryRule),
-        (status = 400, description = "Invalid ID, not an address or domain, a domain where everybody can get an address, or a provider that confirms none."),
+        (status = 400, description = "Invalid ID, not an address or domain, a domain where everybody can get an address, or a provider that does not support lists."),
         (status = 401, description = "Missing or invalid full session, or `reauthentication_required`: the sign-in is too old."),
         (status = 403, description = "Enabled platform operator required."),
         (status = 404, description = "Application not found."),

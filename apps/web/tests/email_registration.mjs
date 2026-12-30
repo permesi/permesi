@@ -97,7 +97,9 @@ export async function checkSignupSettings({goto, wait, evaluate, screenshots, se
   assert(!await evaluate("document.querySelector('main form')"));
   // GitHub lets in nobody without an account, so it would only lead somebody new to a refusal.
   assert(!await evaluate(`${only}.innerText.includes('GitHub')`));
-  providers = [providers[1]];
+  providers = [{...providers[1], accepts_new_people: true}];
+  await page('github', `${only}?.innerText.includes('Continue with GitHub')`);
+  providers = [{...providers[0], accepts_new_people: false}];
   await page('nobody-new', `${only}?.innerText.includes('Registration is closed')`);
   providers = [];
   await page('closed', `${only}?.innerText.includes('Registration is closed')`);

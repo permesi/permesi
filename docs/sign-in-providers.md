@@ -3,28 +3,35 @@
 People can sign in with an account they already have somewhere else. An operator chooses where: nothing is on until
 the operator enters the registration that the provider gave to this instance.
 
-| Provider | For whom | Server | What Permesi reads |
+| Provider | Server | Permanent identity | Address proof for new people |
 | --- | --- | --- | --- |
-| Google | Gmail and Google Workspace | Fixed | ID token |
-| Microsoft | Outlook, Hotmail, Xbox and Microsoft 365 | Fixed | ID token |
-| GitHub | Developers | Fixed | The account's number |
-| GitLab | Developers | GitLab.com or your own | ID token |
-| Discord | Communities | Fixed | The account's number |
-| Permesi | People with an account on another Permesi | The other server | ID token |
+| Google | Fixed | ID token subject | Verified Gmail or Google Workspace address |
+| Microsoft | Fixed | Tenant and ID token subject | Email and verified domain owner in the ID token |
+| GitHub | Fixed | Account number from `/user` | Verified primary email from `/user/emails` |
+| GitLab | GitLab.com or your own | ID token subject | Verified email in the ID token |
+| Discord | Fixed | Account number from `/users/@me` | Verified email in the same reply |
+| Permesi | The other server | ID token subject | Verified email from `/userinfo` for that subject |
 
-There are two ways to use a provider:
+There are two ways to use a provider.
 
-- **Connect it.** Somebody with an account here connects the provider under **Security**, while signed in with a password
-  or passkey.
-- **Come in without registering.** An operator decides who may do that; at first it is nobody. Today only Google can
-  be used for it. See [without registering](#let-people-in-without-registering).
+- **Connect it.** If you already have an account here, sign in as usual, open **Security** and choose **Connect**.
+  Confirm with your password or passkey. Do this once for each provider you want to use.
+- **Come in without registering.** An operator can let new people in through any provider. The default is
+  **Nobody**. See [who may come in](#let-people-in-without-registering).
+
+**Turning a provider on connects nobody, even the operator who turned it on.** Until you connect it,
+**Continue with GitHub** cannot sign you in to your existing account. When Permesi needs only the account
+number, it requests no scope and GitHub may show “Public data only”.
 
 Permesi never connects an existing account because the e-mail address is the same. Otherwise whoever controls an address
-at the provider could take over the account that uses it here. It asks for nothing but the permanent identifier, and for
-the address only where somebody could come in without registering. It never asks for a name or contacts.
+at the provider could take over the account that uses it here. Connecting never requests an email address.
+Sign-in asks for one only when the provider can admit people or has already brought somebody in. An existing
+connection uses the permanent identifier alone. A person who first came in through the provider needs fresh
+address proof on each sign-in with it, even after a switch back to **Nobody**.
 
-Applications notice nothing of this. They send people to Permesi as before, and the sign-in page offers the providers
-that are on.
+Applications that receive the `email` scope can read `email_verified: true` from UserInfo for a new account,
+just as after a confirmed registration by email. This records the proof accepted at signup. It does not
+guarantee continued control of a mailbox or membership in a company.
 
 ## Set one up
 
@@ -62,6 +69,8 @@ Use a registration of its own for each environment, and only for Permesi.
 4. **Clients:** choose **Create client** and the type **Web application**. Under **Authorized redirect URIs**
    add the return address, character by character. JavaScript origins stay empty.
 5. Copy the client ID and the client secret. Google shows the secret only now.
+6. For new people, allow `openid email`. Permesi requires a verified Gmail address or a managed account
+   with the Workspace domain in `hd`.
 
 ### Microsoft
 
@@ -71,6 +80,15 @@ Use a registration of its own for each environment, and only for Permesi.
    this type.
 3. Add the return address as a redirect URI of the type **Web**.
 4. Copy the **Application (client) ID**, create a client secret, and copy its value. Its ID is not the secret.
+5. For **Anyone**, open **Manifest** and add `{"name":"xms_edov"}` to the `optionalClaims.idToken` array.
+   Keep any existing entries and save. See [configuring optional claims](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims).
+
+Permesi requests `openid email` when it needs an address. Microsoft documents
+[`xms_edov`](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference) as a Boolean
+about the **domain owner**. An administrator can set an email address. This claim gives no independent proof
+that the person read a message there. Choose **Anyone** only if you accept that distinction. Permesi requires
+both a usable email and the Boolean `true` in the ID token. Personal accounts have no exception. A missing claim
+or the string `"true"` does not qualify.
 
 A secret of Microsoft expires. Note the day and enter a new one before it. Microsoft also gives a person
 [another identifier for every client ID](https://learn.microsoft.com/entra/identity-platform/id-token-claims-reference),
@@ -81,25 +99,36 @@ allows an app first.
 
 Under **Settings → Developer settings → OAuth apps** of your account or organization choose **New OAuth app**, and enter
 the return address as **Authorization callback URL**. Then generate a client secret. A GitHub App is something else and is
-not needed. Permesi asks for [no scope](https://docs.github.com/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps),
-which allows reading public information only.
+not needed. For new people Permesi asks for [`user:email`](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps).
+It uses the same access token for `/user` and [`GET /user/emails?per_page=100`](https://docs.github.com/en/rest/users/emails#list-email-addresses-for-the-authenticated-user),
+then discards it. Only a single verified primary address counts. A secondary address, a public profile address
+or a [privacy alias](https://docs.github.com/en/account-and-profile/reference/email-addresses-reference) at
+`users.noreply.github.com` cannot replace it. A missing permission or a 403 or 404 on the list gives no proof.
 
 ### GitLab
 
 Add an [application](https://docs.gitlab.com/integration/oauth_provider/) for your user, a group or the whole server, with
-the return address as redirect URI, **Confidential** ticked and only the scope `openid`. For a server of your own, replace
-`https://gitlab.com` with its address.
+the return address as redirect URI, **Confidential** ticked and the scopes `openid` and `email`. Update existing
+registrations before selecting **Anyone**. GitLab supplies [`email` and `email_verified`](https://docs.gitlab.com/integration/openid_connect_provider/)
+in the ID token when the application has the email scope: the primary address, or only a public one in old versions.
+For another server, replace `https://gitlab.com` with its address. **Choose Anyone only for a server you trust.**
+Its operators can claim any address.
 
 ### Discord
 
 Create an application in the [developer portal](https://discord.com/developers/applications). Its **OAuth2** page
-has the client ID and secret, and the list of redirects for the return address. Permesi asks for the scope `identify`.
+has the client ID and secret, and the list of redirects for the return address. Permesi requests `identify` alone
+for identity, and `identify email` when it also needs an address. The [current user](https://docs.discord.com/developers/resources/user#get-current-user)
+must have an `email` and `verified` must be true.
 
 ### Another Permesi
 
 On the other server an operator creates an [application](connect-your-first-app.md) of the kind **Website with a server**
 with the return address as its callback address, and decides there who may sign in. Enter its client ID and secret here
-together with the address of that server, which is its `PERMESI_OIDC_ISSUER`.
+together with the address of that server, which is its `PERMESI_OIDC_ISSUER`. Allow the `email` scope alongside
+`openid` for **Anyone**. **Choose Anyone only for a server you trust.** Its operators can claim any address.
+Permesi returns the address only through [UserInfo](../services/permesi/src/oauth/userinfo.rs). The same
+exchange supplies the access token. The `sub` in the response must exactly match the ID token's subject.
 
 ### The address of a server
 
@@ -123,14 +152,17 @@ are under way; saving the same settings again, without entering a secret, does n
 
 ## Let people in without registering
 
-Somebody clicks **Continue with Google** and is in, without a form and without a password. On the page of the provider
-choose who may do that:
+An operator chooses who can get an account on the first sign-in with each provider.
 
 | Choice | Who comes in |
 | --- | --- |
-| **Nobody** | Only people who connected the provider before. This is the default |
-| **Only addresses and companies I list** | `alice@gmail.com`, or `@example.com` for everybody whose account that company manages |
-| **Anyone** | Everybody with a Google account. They can then use every application that is open to anyone with an account |
+| **Nobody** | No new people. This is the default. Accounts that connected the provider still sign in with it. People who first came in through it can't sign in any more |
+| **Only addresses and companies I list** | Google only. A specific address or a managed domain such as `@example.com` |
+| **Anyone** | New people with the required address proof who meet the signup policy. They can use applications open to everyone |
+
+Only Google can grant entry by a list, on this server or in an application. The other providers can verify
+an address without controlling who keeps it. They always create personal accounts. Their operators can choose
+**Nobody** or **Anyone**.
 
 **Anyone** follows the signup of this server for people who are new, so it is no way around it:
 
@@ -139,12 +171,12 @@ choose who may do that:
   signing in.
   The page of the provider shows the mode of this server and its domains under **Anyone**.
 - Every new person counts like a signup of their network, and where a [human check](human-check.md) is on, they may have
-  to pass it. They come back to the sign-in page for it and then go to Google once more. Nobody who has an account, or
+  to pass it. They come back to the sign-in page for it and then go to the provider once more. Nobody who has an account, or
   whom you listed, is ever asked.
 
 Domains in `--signup-refused-domain` can't come in at all.
 
-An application can let in addresses and companies of its own, on its page **Who can sign in**. That also works while the
+An application can let in Google addresses and companies of its own, on its page **Who can sign in**. That also works while the
 provider's choice is **Nobody**. These people get this application and no other. So "only alice@gmail.com may use this
 application" is one entry there. Somebody blocked in an application stays blocked, whatever a list says.
 
@@ -162,9 +194,9 @@ providers that let new people in; the sign-in page offers every enabled one.
 ### What counts
 
 1. **The permanent identifier decides who somebody is.** The address only decides whether they may come in.
-2. **An address counts only if Google is responsible for it:** `@gmail.com`, or an account that a company manages with
-   Google Workspace. Other addresses are refused, because
-   [Google doesn't keep checking them](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token).
+2. **Require the proof in the table above.** Missing, false, null, repeated or string verification fields
+   never count. Google must also [host the account](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)
+   on Gmail or Google Workspace. An address verified once by another provider can qualify only for **Anyone**.
 3. **A listed address belongs to the first person who comes in with it.** If the address is given to somebody else later,
    that person is refused. Remove the entry and add it again to let them in.
 4. **A company is what Google says about the account, not the text after the `@`.** It has to be the same domain exactly.
@@ -233,7 +265,8 @@ Connecting and disconnecting appear in the [activity](sign-in-activity.md) of th
 3. The server deletes the row that `state` and the cookie name together, and commits that before it uses the code.
    Every answer therefore works once, in the browser that started it.
 4. It exchanges the code outside of any database transaction, using PKCE, and learns which account it is: from the claims of
-   an ID token, or from the provider's account address with an access token that it then forgets.
+   an ID token or from the provider's account endpoint. When required it also checks address proof from
+   that exchange. It discards the access token after the last request.
 5. One transaction locks the account, the connection and the settings, and issues the session or stores the connection. A
    change of the settings, a suspended account or an ended session since step 1 refuses it.
 6. The browser goes to `/login` or `/account/security` with `provider=done` or a fixed `provider_error`. These
@@ -260,6 +293,9 @@ other name is refused for every provider.
 | `provider_error` | Meaning |
 | --- | --- |
 | `cancelled` | The person declined at the provider |
+| `no_new_people` | This provider accepts no new people. Sign in another way and connect it under Security |
+| `unverified_address` | The provider did not confirm a usable address. Verify it and permit sharing, or use another provider |
+| `check_needed` | Complete the human check and continue with the same provider account |
 | `not_connected` | Nobody can sign in with this account. The answer is the same whether it is not connected, not allowed, suspended, or its address has an account here already. The server's log says which |
 | `taken` | It is connected to another account here |
 | `reauthenticate` | The password is needed again before connecting |
@@ -267,14 +303,16 @@ other name is refused for every provider.
 | `failed` | The return doesn't belong to this browser, was used, took too long, or its token is not valid |
 | `unavailable` | The provider, OpenBao or the database did not answer, a limit was reached, or the provider refused the client ID, secret or return address. The server's log says which |
 
-For `not_connected`, look for `Sign-in provider: refused` in the log, which needs the log level `info`. It names nobody.
+For these refusals, look for `Sign-in provider: refused` in the log, which needs the log level `info`. It names nobody.
 
 | The log says | What to do |
 | --- | --- |
 | `the address already has an account, …` | That person signs in with a passkey or password and connects the provider under Security. Permesi never does it because the address is the same |
-| `nobody connected this account` | Nobody may come in without registering, or the provider isn't responsible for the address. See [who may come in](#let-people-in-without-registering) |
-| `no rule lets this address in` | Add the address to the list |
-| `the signup mode accepts nobody with this address` | Add the address to the list, or change `--signup-mode` |
+| `nobody connected this account …` | See [who may come in](#let-people-in-without-registering) or connect under Security |
+| `a usable email with xms_edov=true is required` | Check the [Microsoft registration](#microsoft) and the domain verification |
+| `the provider confirmed no usable email address` | Check the address, its verification and the permissions granted to the provider app |
+| `no rule lets this address in` | Check the entry setting or, for Google, add the address to the list |
+| `the signup mode accepts nobody with this address` | Check `--signup-mode` or the allowed domains. Google also supports lists |
 | `the domain of the address is refused here` | It is in `--signup-refused-domain` |
 | `the account is suspended, …` | Reactivate the account, if that is right |
 
@@ -305,6 +343,10 @@ many. Both are described in [authentication operations](authentication-operation
 | `GET` and `POST /v1/applications/{app_id}/rules`, `DELETE /v1/applications/{app_id}/rules/{rule_id}` | The same, for one application |
 | `POST /v1/auth/passkey/reauth/start` and `/finish` | The owner of the account, to confirm a change with a passkey |
 
+Operator settings include `entry_modes`. Supplying `listed` or adding an instance or application rule for
+a provider without that mode returns HTTP 400 with `provider_confirms_no_addresses`. This code means the
+provider cannot vouch for addresses on a list.
+
 ## Add a provider
 
 A provider is one file with facts, one icon and one line. There is no code to write, no page to change and no database change.
@@ -326,8 +368,9 @@ A provider is one file with facts, one icon and one line. There is no code to wr
 
 6. Try it with a real registration, and add it to the tables above.
 
-A provider answers for no address (`AnswersFor::Nobody`) until its documentation says which ones it is responsible for. A claim
-that the address was checked once is not enough: with it, people could come in with an address that is not theirs anymore.
+Start with `AnswersFor::Nobody`. Choose `Verified` only with documented evidence and identify the exact source
+in `Proof`. Reserve `Hosted` for a provider responsible for assigning the address or managing the company.
+Test identity alone as well as public signup and refusal cases in `every/entry.rs`.
 
 If a provider needs something these files can't say, extend the shared code in `oidc.rs`, `user_endpoint.rs` or `wire.rs` with an
 option that names what it does. Never make a check weaker for all providers to fit one.

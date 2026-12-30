@@ -192,7 +192,7 @@ pub(crate) fn PeoplePage() -> impl IntoView {
 }
 
 /// Addresses and companies that may use this application without having registered. It needs a
-/// provider that confirms addresses and that the operators have set up.
+/// provider that hosts addresses and that the operators have set up.
 #[component]
 fn Newcomers(paths: StoredValue<ApplicationPaths>) -> impl IntoView {
     let providers = LocalResource::new(|| async { providers::settings().await });
@@ -200,13 +200,13 @@ fn Newcomers(paths: StoredValue<ApplicationPaths>) -> impl IntoView {
         <Suspense>{move || providers.get().map(|result| match result {
             Ok(list) => {
                 let ready: Vec<_> = list.into_iter()
-                    .filter(|settings| settings.enabled && settings.entry.is_some())
+                    .filter(|settings| settings.enabled && settings.supports_rules() && settings.entry.is_some())
                     .map(|settings| settings.provider)
                     .collect();
                 if ready.is_empty() {
                     view! {
                         <p class="text-sm text-gray-600 dark:text-gray-300">
-                            "Do you want to let in people who have no account here yet? Turn on Google under "
+                            "To list addresses or companies, turn on Google under "
                             <A href=paths::SIGN_IN_PROVIDERS attr:class=LINK>"Sign-in providers"</A>" first."
                         </p>
                     }.into_any()

@@ -3,6 +3,8 @@
 //! The client secret is encrypted by the Transit engine of `OpenBao` with a key that never leaves
 //! it. PostgreSQL stores only the ciphertext, which is bound to the provider and the client ID, and
 //! the secret is in this process only while one code is exchanged. Nothing returns it.
+//! Login requests address proof when entry depends on it. Only hosted providers can
+//! need that proof for a list. Existing origins still need it after entry closes.
 
 use super::{Failure, Provider, unavailable};
 use crate::cli::globals::GlobalArgs;
@@ -27,7 +29,7 @@ pub(crate) enum NewPeople {
     Nobody,
     /// Also the addresses and companies in the rules of the instance.
     Listed,
-    /// Everybody whose address the provider answers for.
+    /// People with the required address proof who meet the signup policy.
     Anyone,
 }
 
@@ -109,11 +111,12 @@ pub(super) async fn admits_people<'e>(
         return Ok(false);
     }
     sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM identity_providers WHERE provider=$1 AND new_people<>'nobody')
-             OR EXISTS(SELECT FROM entry_rules WHERE provider=$1)
+        "SELECT EXISTS(SELECT FROM identity_providers WHERE provider=$1 AND (new_people='anyone' OR ($2 AND new_people='listed')))
+             OR ($2 AND EXISTS(SELECT FROM entry_rules WHERE provider=$1))
              OR EXISTS(SELECT FROM user_origins WHERE provider=$1)",
     )
     .bind(provider.id())
+    .bind(provider.supports_rules())
     .fetch_one(executor)
     .await
 }

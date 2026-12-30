@@ -5,7 +5,8 @@
 //! the rules of the instance, [`crate::oauth::application::rules`] for those of an application.
 //!
 //! Security boundary: a rule names an address or a company, never an account. It is matched against
-//! what the provider confirms at a sign-in (see [`super::entry`]), so a rule for an address without
+//! what a host confirms at sign-in (see [`super::entry`]). Both routes reject providers that
+//! only verified an address. A rule for an address without
 //! an account says nothing about whether there is one, except to an operator.
 
 use super::{
@@ -102,7 +103,7 @@ fn timestamp<S: serde::Serializer>(
 /// Why a rule was not stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refused {
-    /// This provider answers for no address.
+    /// This provider cannot authorize an address or company list.
     Provider,
     /// Not an address or a domain.
     Value,
@@ -121,7 +122,7 @@ impl IntoResponse for Refused {
             Self::Provider => (
                 StatusCode::BAD_REQUEST,
                 "provider_confirms_no_addresses",
-                "This provider doesn't confirm addresses, so people have to connect it first.",
+                "This provider does not support lists of addresses or companies.",
             ),
             Self::Value => (
                 StatusCode::BAD_REQUEST,
@@ -161,6 +162,7 @@ pub(crate) struct Wanted {
 }
 
 impl Wanted {
+    /// Only hosts can authorize a rule, for either an instance or an application.
     /// Reads `alice@example.com` or `@example.com`. A domain can be written without the `@`.
     pub(crate) fn parse(provider: Provider, text: &str) -> Result<Self, Refused> {
         let AnswersFor::Hosted { own } = &provider.0.answers_for else {
@@ -407,7 +409,7 @@ pub(crate) async fn list_provider_rules(
     params(("provider" = String, Path, description = "The provider.")),
     request_body = NewEntryRule,
     responses((status = 200, description = "The stored rule, also if it existed.", body = EntryRule),
-        (status = 400, description = "Malformed JSON, not an address or domain, a domain where everybody can get an address, or a provider that confirms none."),
+        (status = 400, description = "Malformed JSON, not an address or domain, a domain where everybody can get an address, or a provider that does not support lists."),
         (status = 401, description = "No session, or no recent password or passkey."),
         (status = 403, description = "Not an enabled platform operator."),
         (status = 409, description = "The provider is not set up, the address has an account, or there are too many rules."),

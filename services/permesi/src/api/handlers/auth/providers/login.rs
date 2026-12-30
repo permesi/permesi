@@ -2,7 +2,8 @@
 //!
 //! The provider sends the browser to one return address for signing in and for connecting; the
 //! consumed round trip decides which of the two it is. The browser always ends on a page of the
-//! console, never on an address from the request.
+//! console, never on an address from the request. Address proof is opt-in for login only.
+//! Missing proof cannot create an account or renew an origin, but a connection uses only identity.
 
 use super::{
     super::{
@@ -14,7 +15,9 @@ use super::{
         storage::FirstFactor,
         zero_token::{require_zero_token, zero_token_error_response},
     },
-    Failure, Provider, ProviderRedirect, Providers, back_to, connect,
+    Failure, Provider, ProviderRedirect, Providers, back_to,
+    catalog::{AnswersFor, Proof},
+    connect,
     entry::{self, Address, Created, Person},
     exchange::{self, Pending, Purpose, Registration, StartError, Starter},
     settings::{self, Stored},
@@ -247,7 +250,8 @@ impl Answer {
 }
 
 /// Where the provider returns to. It always answers with a redirect to the console, and the page
-/// there reads the result from `provider` or `provider_error`.
+/// there reads the result from `provider` or `provider_error`. Entry can return `no_new_people`,
+/// `unverified_address`, `check_needed` or `not_connected`. An address conflict stays private.
 #[utoipa::path(get, path = "/v1/auth/provider/{provider}/callback",
     params(("provider" = String, Path, description = "The provider."),
         ("state" = Option<String>, Query, description = "Set by this server when the round trip started."),
@@ -356,7 +360,8 @@ impl Visit<'_> {
         }
     }
 
-    /// Checks who answered, and exchanges the code outside of any transaction.
+    /// Checks who answered and exchanges the code outside any transaction. Check the purpose
+    /// and current policy again before accepting unsolicited email or requesting any extra data.
     async fn redeem(&self, answer: Answer, pending: &Pending) -> Result<Person, Failure> {
         let stored = Stored::enabled(self.pool, self.provider)
             .await
@@ -375,7 +380,16 @@ impl Visit<'_> {
             .ok_or(Failure::Failed)?;
         let derived =
             |value: anyhow::Result<String>| value.map_err(|error| unavailable("derive", &error));
+        let with_email = matches!(pending.purpose, Purpose::Login)
+            && settings::admits_people(self.pool, self.provider)
+                .await
+                .map_err(|error| unavailable("read provider entry settings", &error))?;
         let redemption = Redemption {
+            answers: if with_email {
+                &self.provider.0.answers_for
+            } else {
+                &AnswersFor::Nobody
+            },
             code: &code,
             client_id: &stored.client_id,
             client_secret: &secret,
@@ -412,7 +426,13 @@ impl Visit<'_> {
         let (user, first, tx) = match locked {
             Ok(locked) => locked,
             Err(failure) => {
-                if matches!(failure, Failure::NotConnected | Failure::PasswordNeeded) {
+                if matches!(
+                    failure,
+                    Failure::NotConnected
+                        | Failure::NoNewPeople
+                        | Failure::Unverified
+                        | Failure::PasswordNeeded
+                ) {
                     self.record_refusal(attributed).await;
                 }
                 return Err(failure);
@@ -436,7 +456,7 @@ impl Visit<'_> {
         pending: &Pending,
     ) -> Result<Checked, Failure> {
         let known = entry::owner(self.pool, self.provider, &person.subject).await?;
-        if person.address.is_none() || known.is_some() {
+        if person.address.is_err() || known.is_some() {
             return Ok(Checked::Missing);
         }
         let limiter = self.auth.rate_limiter();
@@ -467,6 +487,24 @@ impl Visit<'_> {
         super::refused(self.provider, reason)
     }
 
+    /// Refuse missing proof without disclosing any address or local account information.
+    fn required_address<'a>(&self, person: &'a Person) -> Result<&'a Address, Failure> {
+        person.address.as_ref().map_err(|failure| {
+            let reason = match (failure, &self.provider.0.answers_for) {
+                (Failure::NoNewPeople, _) => "nobody connected this account and new entry is off",
+                (_, AnswersFor::Verified(Proof::DomainOwner)) => {
+                    "a usable email with xms_edov=true is required"
+                }
+                _ => "the provider confirmed no usable email address",
+            };
+            tracing::info!(
+                provider = self.provider.id(),
+                "Sign-in provider: refused, {reason}"
+            );
+            *failure
+        })
+    }
+
     /// Finds the account, or creates it for somebody who may enter, and leaves it locked.
     async fn lock_account(
         &self,
@@ -481,18 +519,16 @@ impl Visit<'_> {
             .map_err(|error| unavailable("sign in", &error))?;
         let mut owner = entry::owner(&mut *tx, self.provider, &person.subject).await?;
         if owner.is_none() {
-            let Some(address) = &person.address else {
-                return Err(self.refused("nobody connected this account"));
-            };
+            let address = self.required_address(person)?;
             let policy = self.auth.config().registration();
             let subject = &person.subject;
             let revision = pending.revision;
             match entry::create(&mut tx, policy, self.provider, subject, address, revision).await? {
                 Created::Account(user) => {
-                    if !entry::admitted(&mut tx, user).await? {
+                    if !entry::admitted(&mut tx, user, self.provider).await? {
                         return Err(self.refused("no rule lets this address in"));
                     }
-                    if !entry::named(&mut tx, user).await? {
+                    if !entry::named(&mut tx, user, self.provider).await? {
                         self.accept_stranger(address, checked)?;
                     }
                     return Ok((user, FirstFactor::Origin, tx));
@@ -576,11 +612,10 @@ impl Visit<'_> {
             .await
             .map_err(|error| storage(&error))?;
         let allowed = if came_this_way {
-            let Some(address) = &person.address else {
-                return Err(self.refused("the provider confirms no address any more"));
-            };
+            let address = self.required_address(person)?;
             let policy = self.auth.config().registration();
-            entry::confirm(tx, policy, owner, address).await? && entry::admitted(tx, owner).await?
+            entry::confirm(tx, policy, owner, address).await?
+                && entry::admitted(tx, owner, self.provider).await?
         } else {
             entry::own_sign_in_allowed(&mut **tx, owner)
                 .await

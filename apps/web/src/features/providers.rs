@@ -55,6 +55,8 @@ pub enum Outcome {
 pub enum Failure {
     Cancelled,
     NotConnected,
+    NoNewPeople,
+    Unverified,
     CheckNeeded,
     Taken,
     Reauthenticate,
@@ -71,6 +73,8 @@ impl Outcome {
             return Some(Self::Failed(match error.as_str() {
                 "cancelled" => Failure::Cancelled,
                 "not_connected" => Failure::NotConnected,
+                "no_new_people" => Failure::NoNewPeople,
+                "unverified_address" => Failure::Unverified,
                 "check_needed" => Failure::CheckNeeded,
                 "taken" => Failure::Taken,
                 "reauthenticate" => Failure::Reauthenticate,
@@ -88,8 +92,14 @@ impl Failure {
     pub const fn message(self) -> &'static str {
         match self {
             Self::Cancelled => "You cancelled. Nothing was changed.",
+            Self::NoNewPeople => {
+                "This provider accepts no new people here. If you have an account, sign in another way and connect it under Security. Otherwise try another provider."
+            }
+            Self::Unverified => {
+                "The provider did not verify your email address. Verify it there and allow sharing, or try another provider."
+            }
             Self::NotConnected => {
-                "We can't sign you in with this account. If you already have an account here, sign in with your passkey or password, then connect it under Security. Otherwise ask the person who runs this site."
+                "This account isn't connected or can't sign in here. Sign in another way and connect it under Security. Otherwise ask the person who runs this site."
             }
             Self::CheckNeeded => {
                 "You are new here. Continue with the same account once more and confirm that you are human. Then your account is created."
@@ -149,12 +159,22 @@ pub struct Settings {
     pub asks_address: bool,
     /// The stored server, or the usual one as a suggestion.
     pub address: Option<String>,
+    /// Only providers that host addresses can offer lists and company settings.
+    #[serde(default)]
+    pub entry_modes: Vec<NewPeople>,
     /// Who may come in without registering. Absent for a provider that confirms no addresses.
     #[serde(default)]
     pub entry: Option<Entry>,
     /// Who may sign up at this server, which also counts for new people of a provider.
     #[serde(default)]
     pub signup: Option<Signup>,
+}
+
+impl Settings {
+    /// A provider can offer instance and application rules only if the server offers listed entry.
+    pub fn supports_rules(&self) -> bool {
+        self.entry_modes.contains(&NewPeople::Listed)
+    }
 }
 
 /// The signup setting of the server.
@@ -178,13 +198,10 @@ impl Signup {
         match self.mode {
             SignupMode::Public => "Signup of this server is open, so it adds no limit.".to_owned(),
             SignupMode::Restricted => format!(
-                "Signup of this server is restricted. New people come in only with an address of these domains, or if you list them: {}.",
+                "Signup is restricted to {}.",
                 self.allowed_domains.join(", ")
             ),
-            SignupMode::Closed => {
-                "Signup of this server is closed. New people come in only if you list them."
-                    .to_owned()
-            }
+            SignupMode::Closed => "Signup is closed. Choosing Anyone will not open it.".to_owned(),
         }
     }
 }
@@ -369,6 +386,14 @@ mod tests {
         let read = |name: &'static str, value: &'static str| {
             Outcome::from_lookup(move |asked| (asked == name).then(|| value.to_owned()))
         };
+        for (code, failure) in [
+            ("no_new_people", Failure::NoNewPeople),
+            ("unverified_address", Failure::Unverified),
+            ("not_connected", Failure::NotConnected),
+        ] {
+            assert_eq!(read("provider_error", code), Some(Outcome::Failed(failure)));
+            assert!(failure.message().contains("another"));
+        }
         assert_eq!(read("provider", "done"), Some(Outcome::Done));
         assert_eq!(read("provider", "other"), None);
         assert_eq!(read("something", "done"), None);

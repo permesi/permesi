@@ -1,6 +1,8 @@
 //! Every provider of the catalog, with the requests it documents written out here once more. A
 //! wrong address or a forgotten check in an entry fails here, before anybody registers anything.
 
+mod entry;
+
 use super::*;
 use crate::api::handlers::auth::providers::Provider;
 use base64::engine::general_purpose::STANDARD;
@@ -277,7 +279,7 @@ async fn every_provider_connects_and_signs_in() -> Result<()> {
         let trip = lab.leave(&case.login()).await?;
         case.left_correctly(&trip)?;
         let landing = case.round_trip(&lab, &case.login(), "4711").await?;
-        landing.refused("/login", "not_connected");
+        landing.refused("/login", "no_new_people");
 
         let landing = case.round_trip(&lab, &case.connection(), "4711").await?;
         assert_eq!(
@@ -289,7 +291,7 @@ async fn every_provider_connects_and_signs_in() -> Result<()> {
         assert!(landing.session.is_some(), "{id}");
         case.exchanged_correctly(&lab).await?;
         let landing = case.round_trip(&lab, &case.login(), "4712").await?;
-        landing.refused("/login", "not_connected");
+        landing.refused("/login", "no_new_people");
     }
     // The same number is another account at every provider, and has the tenant where it needs one.
     let subjects: Vec<(String, String)> =

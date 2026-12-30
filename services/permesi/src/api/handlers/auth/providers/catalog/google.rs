@@ -1,6 +1,7 @@
 use super::{AnswersFor, ClientAuthentication, Description, Identity, Issuer, Server};
 
 /// <https://developers.google.com/identity/openid-connect/openid-connect>
+/// <https://developers.google.com/identity/gsi/web/guides/verify-google-id-token>
 pub(super) const PROVIDER: Description = Description {
     id: "google",
     name: "Google",

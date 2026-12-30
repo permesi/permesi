@@ -1,6 +1,7 @@
-use super::{AnswersFor, Description, IdForm, Identity, Issuer, Server};
+use super::{AnswersFor, Description, IdForm, Identity, Issuer, Proof, Server};
 
 /// <https://docs.discord.com/developers/topics/oauth2>
+/// <https://docs.discord.com/developers/resources/user#user-object>
 pub(super) const PROVIDER: Description = Description {
     id: "discord",
     name: "Discord",
@@ -20,9 +21,10 @@ pub(super) const PROVIDER: Description = Description {
     identity: Identity::UserEndpoint {
         address: "https://discord.com/api/v10/users/@me",
         scope: Some("identify"),
+        email_scope: "identify email",
         id: IdForm::Digits,
     },
     names_issuer: true,
     choose_account: false,
-    answers_for: AnswersFor::Nobody,
+    answers_for: AnswersFor::Verified(Proof::Account),
 };

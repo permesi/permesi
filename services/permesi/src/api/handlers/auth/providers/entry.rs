@@ -1,7 +1,8 @@
 //! People who come in through a provider without registering here first.
 //!
 //! Flow Overview:
-//! 1) The provider confirms a permanent identifier and, if it answers for it, an address.
+//! 1) The provider confirms a permanent identifier and, when asked, proof of an address.
+//!    Only a host can bind an address to a rule. Verified addresses always use the stranger path.
 //! 2) An unknown identifier gets an account in the transaction of its first sign-in, if the settings
 //!    of the provider or a rule of an application let it in. Somebody whom no rule names, because the
 //!    provider is open to anyone, also needs what the signup form needs: a signup mode that accepts
@@ -30,14 +31,25 @@ use uuid::Uuid;
 pub(super) struct Person {
     /// The permanent identifier.
     pub(super) subject: String,
-    /// Missing unless the provider was asked and answers for this address.
-    pub(super) address: Option<Address>,
+    /// A missing address matters only for people relying on this provider for entry.
+    pub(super) address: Result<Address, Failure>,
+}
+
+impl Person {
+    /// Keep identity independent of address proof so a connection works without email.
+    pub(super) fn new(subject: String, answers: &AnswersFor, address: Option<Address>) -> Self {
+        let address = match answers {
+            AnswersFor::Nobody => Err(Failure::NoNewPeople),
+            _ => address.ok_or(Failure::Unverified),
+        };
+        Self { subject, address }
+    }
 }
 
 /// What `users.email` holds.
 const MAX_EMAIL_BYTES: usize = 255;
 
-/// An address the provider is responsible for.
+/// An address supported by the proof required for this provider.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Address {
     email: String,
@@ -50,17 +62,14 @@ impl Address {
         &self.email
     }
 
-    /// Reads the claims `email`, `email_verified` and `hd`. A verified address alone is not enough:
-    /// the provider may only have sent a mail there once, long before it belonged to somebody else.
+    /// Require literal Boolean proof and a usable mailbox. A verifier may only have checked
+    /// delivery once, so only a host may assert an organization or a domain it owns.
     pub(super) fn confirmed(
         answers: &AnswersFor,
         email: Option<&Value>,
         verified: Option<&Value>,
         hosted: Option<&Value>,
     ) -> Option<Self> {
-        let AnswersFor::Hosted { own } = answers else {
-            return None;
-        };
         if verified != Some(&Value::Bool(true)) {
             return None;
         }
@@ -70,11 +79,16 @@ impl Address {
         }
         let mailbox = email.parse::<lettre::Address>().ok()?;
         let domain = parse_domain(mailbox.domain()).ok()?;
-        let organization = match hosted {
-            Some(hosted) => Some(parse_domain(hosted.as_str()?).ok()?),
-            None => None,
+        let organization = match answers {
+            AnswersFor::Nobody => return None,
+            AnswersFor::Verified(_) => None,
+            AnswersFor::Hosted { own } => match hosted {
+                Some(hosted) => Some(parse_domain(hosted.as_str()?).ok()?),
+                None if own.contains(&domain.as_str()) => None,
+                None => return None,
+            },
         };
-        (organization.is_some() || own.contains(&domain.as_str())).then_some(Self {
+        Some(Self {
             email,
             organization,
         })
@@ -317,19 +331,25 @@ pub(super) async fn confirm(
 }
 
 /// Authorizes entering: the provider's settings, a rule, or a permission of an operator for this
-/// person must allow it now. Ties the rules for this address to the person first; a caller that is
-/// refused rolls that back.
-pub(super) async fn admitted(connection: &mut PgConnection, user: Uuid) -> Result<bool, Failure> {
+/// person must allow it now. Bind rules only for hosts. On refusal the caller rolls back
+/// any binding. A verifier never supplies an organization or binds an address rule.
+pub(super) async fn admitted(
+    connection: &mut PgConnection,
+    user: Uuid,
+    provider: Provider,
+) -> Result<bool, Failure> {
     let storage = |error: sqlx::Error| unavailable("read who may enter", &error);
-    sqlx::query(
-        "UPDATE entry_rules r SET subject=o.subject FROM user_origins o
-         WHERE o.user_id=$1 AND r.provider=o.provider AND r.kind='address' AND r.value=o.address
-             AND r.subject IS NULL",
-    )
-    .bind(user)
-    .execute(&mut *connection)
-    .await
-    .map_err(storage)?;
+    if provider.supports_rules() {
+        sqlx::query(
+            "UPDATE entry_rules r SET subject=o.subject FROM user_origins o
+             WHERE o.user_id=$1 AND r.provider=o.provider AND r.kind='address' AND r.value=o.address
+                 AND r.subject IS NULL",
+        )
+        .bind(user)
+        .execute(&mut *connection)
+        .await
+        .map_err(storage)?;
+    }
     sqlx::query_scalar("SELECT entry_allowed($1)")
         .bind(user)
         .fetch_one(connection)
@@ -339,8 +359,15 @@ pub(super) async fn admitted(connection: &mut PgConnection, user: Uuid) -> Resul
 
 /// Whether an operator named this person: by address, by company, or for one application. Without
 /// that only a provider that is open to anyone lets them in, and then the rules for strangers apply
-/// too. Call it after [`admitted`], which ties the rules for the address to the person.
-pub(super) async fn named(connection: &mut PgConnection, user: Uuid) -> Result<bool, Failure> {
+/// too. A verifier can never name a person. Call it after [`admitted`], which ties the rules for the address to the person.
+pub(super) async fn named(
+    connection: &mut PgConnection,
+    user: Uuid,
+    provider: Provider,
+) -> Result<bool, Failure> {
+    if !provider.supports_rules() {
+        return Ok(false);
+    }
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM user_origins o JOIN entry_rules r ON r.provider=o.provider
              LEFT JOIN applications a ON a.id=r.application_id
@@ -446,7 +473,7 @@ pub(in crate::api::handlers::auth) async fn exercise(
     let Created::Account(user) = created.map_err(failed)? else {
         anyhow::bail!("no account");
     };
-    ensure!(admitted(&mut tx, user).await.map_err(failed)?);
+    ensure!(admitted(&mut tx, user, google).await.map_err(failed)?);
     ensure!(
         confirm(&mut tx, &policy, user, &address)
             .await
@@ -487,6 +514,39 @@ pub(in crate::api::handlers::auth) async fn exercise(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// No verified address can assert a company, even with a plausible hosted-domain claim.
+    #[test]
+    fn verified_addresses_are_personal_and_need_boolean_proof() {
+        use super::super::catalog::Proof;
+        let answers = AnswersFor::Verified(Proof::IdToken);
+        let email = json!("Person@Partner.Example");
+        let read = |proof: Option<&Value>| {
+            Address::confirmed(
+                &answers,
+                Some(&email),
+                proof,
+                Some(&json!("partner.example")),
+            )
+        };
+        assert_eq!(
+            read(Some(&json!(true))),
+            Some(Address {
+                email: "person@partner.example".into(),
+                organization: None,
+            })
+        );
+        assert_eq!(read(None), None);
+        for proof in [
+            json!(false),
+            json!(null),
+            json!("true"),
+            json!(1),
+            json!([true]),
+        ] {
+            assert_eq!(read(Some(&proof)), None);
+        }
+    }
 
     /// Google answers for its own mail and for the accounts of its Workspace customers.
     #[test]

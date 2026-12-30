@@ -4,7 +4,7 @@
 //! `--provider-private-addresses` lets an address that an operator entered lead to a provider
 //! inside the same network. Errors name neither the address with its parameters nor the content.
 
-use super::catalog::ClientAuthentication;
+use super::catalog::{AnswersFor, ClientAuthentication};
 use crate::outbound;
 use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -28,6 +28,8 @@ pub(super) enum RedeemError {
 
 /// One code and what has to match it.
 pub(super) struct Redemption<'a> {
+    /// Evidence allowed for this login. Connections always use identity alone.
+    pub(super) answers: &'a AnswersFor,
     pub(super) code: &'a str,
     pub(super) client_id: &'a str,
     pub(super) client_secret: &'a SecretString,
@@ -50,6 +52,7 @@ pub(super) enum Destination {
 pub(super) struct Tokens {
     pub(super) id_token: Option<SecretString>,
     pub(super) access_token: Option<SecretString>,
+    pub(super) scope: Option<String>,
     error: Option<String>,
 }
 
@@ -151,9 +154,11 @@ impl Wire {
         tokens.ok_or_else(|| RedeemError::Unavailable("the answer is not usable".to_owned()))
     }
 
-    /// Reads the account an access token belongs to.
+    /// Read a fixed account endpoint or the `UserInfo` path of the validated issuer.
+    /// The latter always uses the guarded client. Neither client follows redirects.
     pub(super) async fn account<T: DeserializeOwned>(
         &self,
+        destination: Destination,
         address: &str,
         access_token: &SecretString,
     ) -> Result<T, RedeemError> {
@@ -164,10 +169,18 @@ impl Wire {
         .map_err(|_| RedeemError::Unavailable("the access token is not usable".to_owned()))?;
         bearer.set_sensitive(true);
         let request = self
-            .client(Destination::Known)
+            .client(destination)
             .get(self.address(address))
             .header("authorization", bearer);
         let (status, answer) = send(request).await?;
+        if matches!(
+            status,
+            reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::NOT_FOUND
+        ) {
+            return Err(RedeemError::Refused(
+                "the provider denied access to the requested account data",
+            ));
+        }
         if !status.is_success() {
             return Err(http(status));
         }

@@ -3,10 +3,12 @@
 //! The ID token comes directly from the provider's token endpoint over verified TLS. `OpenID`
 //! Connect Core 3.1.3.7 (rule 6) allows that connection to stand in for checking the signature, and
 //! the keys to check it with would come over the same kind of connection. Every other rule about
-//! the claims is applied. An ID token from anywhere else must never be passed to this module.
+//! the claims is applied. Address evidence comes only from the configured claim or from
+//! `UserInfo` at the same issuer after checking the ID token and matching its subject.
+//! An ID token from anywhere else must never be passed to this module.
 
 use super::{
-    catalog::{AnswersFor, ClientAuthentication, Issuer},
+    catalog::{AnswersFor, ClientAuthentication, Issuer, Proof},
     entry::{Address, Person},
     wire::{Destination, RedeemError, Redemption, Wire},
 };
@@ -101,15 +103,24 @@ struct Claims {
     email_verified: Option<serde_json::Value>,
     #[serde(default)]
     hd: Option<serde_json::Value>,
+    xms_edov: Option<serde_json::Value>,
 }
 
-/// Exchanges the code and returns whose account it is.
+#[derive(Deserialize)]
+struct UserInfo {
+    sub: String,
+    email: Option<serde_json::Value>,
+    email_verified: Option<serde_json::Value>,
+}
+
+/// Exchange the code and validate its ID token first. Only a configured `UserInfo` source
+/// may receive this exchange's bearer token, and only for its own subject (OIDC Core 5.3.2).
 pub(super) async fn redeem(
     wire: &Wire,
     destination: Destination,
     token: &str,
     client: ClientAuthentication,
-    (issuer, answers): (ExpectedIssuer<'_>, &AnswersFor),
+    issuer: ExpectedIssuer<'_>,
     redemption: &Redemption<'_>,
 ) -> Result<Person, RedeemError> {
     let tokens = wire
@@ -118,14 +129,42 @@ pub(super) async fn redeem(
     let id_token = tokens
         .id_token
         .ok_or_else(|| RedeemError::Unavailable("the answer has no ID token".to_owned()))?;
-    person(
+    let answers = redemption.answers;
+    let mut person = person(
         id_token.expose_secret(),
         (issuer, answers),
         redemption.client_id,
         redemption.nonce,
         jiff::Timestamp::now().as_second(),
     )
-    .map_err(RedeemError::Refused)
+    .map_err(RedeemError::Refused)?;
+    if let AnswersFor::Verified(Proof::UserInfo { path }) = answers {
+        let ExpectedIssuer::Entered(origin) = issuer else {
+            return Err(RedeemError::Refused("missing UserInfo issuer"));
+        };
+        let access = tokens
+            .access_token
+            .ok_or(RedeemError::Refused("missing UserInfo access token"))?;
+        let info: UserInfo = wire
+            .account(Destination::Entered, &format!("{origin}{path}"), &access)
+            .await?;
+        if info.sub != person.subject {
+            return Err(RedeemError::Refused(
+                "UserInfo subject differs from ID token",
+            ));
+        }
+        person = Person::new(
+            person.subject,
+            answers,
+            Address::confirmed(
+                answers,
+                info.email.as_ref(),
+                info.email_verified.as_ref(),
+                None,
+            ),
+        );
+    }
+    Ok(person)
 }
 
 /// Applies the claim rules of `OpenID` Connect Core 3.1.3.7 to a token that came directly from
@@ -163,25 +202,30 @@ pub(super) fn person(
     if claims.sub.is_empty() || claims.sub.len() > MAX_SUBJECT_BYTES || !claims.sub.is_ascii() {
         return Err("the ID token has no usable identifier");
     }
-    let address = Address::confirmed(
-        answers,
-        claims.email.as_ref(),
-        claims.email_verified.as_ref(),
-        claims.hd.as_ref(),
-    );
+    let proof = match answers {
+        AnswersFor::Hosted { .. } | AnswersFor::Verified(Proof::IdToken) => {
+            claims.email_verified.as_ref()
+        }
+        AnswersFor::Verified(Proof::DomainOwner) => claims.xms_edov.as_ref(),
+        _ => None,
+    };
+    let address = Address::confirmed(answers, claims.email.as_ref(), proof, claims.hd.as_ref());
     let subject = issuer
         .identifier(claims)
         .ok_or("the identifier is too long")?;
-    Ok(Person { subject, address })
+    Ok(Person::new(subject, answers, address))
 }
 
 fn claims(token: &str) -> Result<Claims> {
     let mut parts = token.split('.');
-    let (Some(_), Some(claims), Some(_), None) =
+    let (Some(header), Some(claims), Some(signature), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
         return Err(anyhow!("not a compact token"));
     };
+    if header.is_empty() || signature.is_empty() {
+        return Err(anyhow!("missing token header or signature"));
+    }
     Ok(serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims)?)?)
 }
 
@@ -268,6 +312,64 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    /// A different proof source or duplicate verification claim cannot grant entry.
+    #[test]
+    fn id_token_uses_only_the_configured_evidence() -> Result<()> {
+        let mut claims = valid();
+        let fields = claims.as_object_mut().ok_or_else(|| anyhow!("claims"))?;
+        fields.insert("email".into(), json!("person@partner.example"));
+        fields.insert("email_verified".into(), json!(true));
+        let accepted = |claims: &Value, proof| {
+            let answers = AnswersFor::Verified(proof);
+            person(&token(claims), (EXPECTED, &answers), "client", "n", NOW)
+                .is_ok_and(|who| who.address.is_ok())
+        };
+        assert!(accepted(&claims, Proof::IdToken));
+        assert!(!accepted(&claims, Proof::UserInfo { path: "/userinfo" }));
+        assert!(!accepted(&claims, Proof::DomainOwner));
+        for proof in [
+            json!("true"),
+            json!(false),
+            json!(null),
+            json!(1),
+            json!(true),
+        ] {
+            claims
+                .as_object_mut()
+                .ok_or_else(|| anyhow!("claims"))?
+                .insert("xms_edov".into(), proof.clone());
+            assert_eq!(accepted(&claims, Proof::DomainOwner), proof == json!(true));
+        }
+        for name in ["xms_edov", "email_verified", "email"] {
+            let duplicate = format!(
+                r#"{{"{name}":null,{}"#,
+                claims.to_string().trim_start_matches('{')
+            );
+            let compact = format!("e30.{}.c2ln", URL_SAFE_NO_PAD.encode(duplicate));
+            assert!(
+                person(
+                    &compact,
+                    (EXPECTED, &AnswersFor::Verified(Proof::DomainOwner)),
+                    "client",
+                    "n",
+                    NOW
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            serde_json::from_str::<UserInfo>(
+                r#"{"sub":"1","email_verified":null,"email_verified":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<UserInfo>(r#"{"sub":"1","sub":"2","email_verified":true}"#)
+                .is_err()
+        );
+        Ok(())
     }
 
     #[test]

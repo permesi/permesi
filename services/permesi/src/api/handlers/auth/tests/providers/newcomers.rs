@@ -1,5 +1,5 @@
 //! People without an account here who come in with Google: who is let in, into what, and what is left
-//! after a rule goes away. Every refusal must look the same and leave nothing behind.
+//! after a rule goes away. A refusal never identifies an existing address or stores a new account.
 
 use super::super::webauthn_exchange::Authenticator;
 use super::*;
@@ -60,11 +60,14 @@ impl Lab {
     }
 
     pub(super) async fn stays_out(&self, subject: &str, about: &Value) -> Result<()> {
+        self.refused_entry(subject, about, "not_connected").await
+    }
+
+    /// A rejected callback must not leave a user or session behind.
+    async fn refused_entry(&self, subject: &str, about: &Value, code: &str) -> Result<()> {
         let before = self.count("SELECT count(*) FROM users").await?;
         let sessions = self.count("SELECT count(*) FROM user_sessions").await?;
-        self.enter(subject, about)
-            .await?
-            .refused("/login", "not_connected");
+        self.enter(subject, about).await?.refused("/login", code);
         assert_eq!(self.count("SELECT count(*) FROM users").await?, before);
         assert_eq!(
             self.count("SELECT count(*) FROM user_sessions").await?,
@@ -130,7 +133,7 @@ async fn newcomers_need_an_operator_who_lets_them_in() -> Result<()> {
     assert_eq!(trip.sent("scope")?, "openid");
     lab.arrive(&trip, ALICE, &gmail("alice@gmail.com"))
         .await?
-        .refused("/login", "not_connected");
+        .refused("/login", "no_new_people");
     assert_eq!(lab.count("SELECT count(*) FROM users").await?, people);
 
     lab.run("UPDATE identity_providers SET new_people='anyone'")
@@ -142,11 +145,11 @@ async fn newcomers_need_an_operator_who_lets_them_in() -> Result<()> {
         json!({"email":"alice@gmail.com"}),
         json!({"email":"alice@gmail.com","email_verified":false}),
         gmail("alice@elsewhere.example"),
-        // The operator's own address: an account is never found by address.
-        json!({"email":EMAIL,"email_verified":true,"hd":"deletion-browser.test"}),
     ] {
-        lab.stays_out(ALICE, &about).await?;
+        lab.refused_entry(ALICE, &about, "unverified_address")
+            .await?;
     }
+    lab.stays_out(ALICE, &company(EMAIL)).await?;
 
     let (user, session) = lab.enters(ALICE, &gmail("Alice@gmail.com")).await?;
     let (address, bare, never_confirmed): (String, bool, bool) = sqlx::query_as(
@@ -167,7 +170,8 @@ async fn newcomers_need_an_operator_who_lets_them_in() -> Result<()> {
     // An address that belongs to somebody here stays theirs.
     lab.stays_out(ALICE, &gmail("alice@gmail.com")).await?;
     // Without an address Google no longer answers for them.
-    lab.stays_out(ALICE, &json!({})).await
+    lab.refused_entry(ALICE, &json!({}), "unverified_address")
+        .await
 }
 
 /// Runs one sign-in and returns the line that says why it was refused.
@@ -192,7 +196,12 @@ async fn logged_refusal(lab: &Lab, subject: &str, about: &Value) -> Result<Strin
         .with_ansi(false)
         .with_writer(move || writer.clone())
         .finish();
-    lab.stays_out(subject, about)
+    let expected = if about.get("email").is_none() {
+        "no_new_people"
+    } else {
+        "not_connected"
+    };
+    lab.refused_entry(subject, about, expected)
         .with_subscriber(subscriber)
         .await?;
     let written = log.0.lock().map_err(|_| anyhow!("log"))?.clone();
@@ -400,8 +409,9 @@ async fn company_account_depends_on_the_company() -> Result<()> {
     lab.rule(None, "domain", "company.example").await?;
     let open = lab.application("Open", "everyone").await?;
     // The company behind the account counts, not what follows the @.
+    lab.refused_entry(ALICE, &gmail("alice@company.example"), "unverified_address")
+        .await?;
     for about in [
-        gmail("alice@company.example"),
         json!({"email":"alice@company.example","email_verified":true,"hd":"sub.company.example"}),
         json!({"email":"alice@company.example","email_verified":true,"hd":"company.example.org"}),
     ] {
@@ -908,7 +918,7 @@ async fn provider_setting_decides_who_comes_in() -> Result<()> {
     // Nobody has used the entry yet; her next sign-in does.
     assert!(!lab.lives(&session).await?);
     lab.enters(ALICE, &gmail("alice@gmail.com")).await?;
-    let github = json!({"enabled":true,"client_id":"x","client_secret":"y","entry":anyone});
+    let github = json!({"enabled":true,"client_id":"x","client_secret":"y","entry":{"new_people":"listed","company_hours":12}});
     let (status, _) = lab
         .send("PUT", "/v1/admin/providers/github", Some(github))
         .await?;
