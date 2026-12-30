@@ -310,6 +310,6 @@ async fn perform_signup(input: SignupInput) -> Result<(), AppError> {
             .encode(finish.message.serialize()),
         signup_ticket: start_response.signup_ticket,
     };
-    let zero_token = token::fetch_zero_token(token::Purpose::Signup).await?;
+    let zero_token = zero_token.for_next_step().await?;
     client::opaque_signup_finish(&finish_request, &zero_token).await
 }

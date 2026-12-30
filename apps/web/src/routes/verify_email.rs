@@ -5,7 +5,8 @@
 //! fragment to stay out of server logs; it is moved into memory and the
 //! fragment is removed from history before anything else happens. The token
 //! never reaches storage, a request URL or a log, and it is dropped after one
-//! submission, so a second press or a reload has nothing to send.
+//! submission, so a second press or a reload has nothing to send. It is kept
+//! when it was never submitted, because Genesis gave no admission token.
 //!
 //! If the browser refuses to rewrite history the page fails closed: the token
 //! is discarded and no action is offered. Continuing would leave the link in
@@ -51,15 +52,25 @@ enum VerifyStatus {
     Waiting(Wait),
     /// The server refused for now without saying how long; the token is still held.
     Busy,
+    /// Genesis gave no admission token, so nothing was sent; the token is still held.
+    Unsent,
     Success,
     Error(String),
+}
+
+/// How far one press got.
+#[derive(Clone)]
+enum Attempt {
+    /// The link never left the browser.
+    Unsent(AppError),
+    Answered(Result<(), AppError>),
 }
 
 impl VerifyStatus {
     /// Whether the press that submits the link token is on offer or in flight.
     fn offers_verification(&self) -> bool {
         match self {
-            Self::Ready | Self::Pending | Self::Waiting(_) | Self::Busy => true,
+            Self::Ready | Self::Pending | Self::Waiting(_) | Self::Busy | Self::Unsent => true,
             Self::MissingToken | Self::FragmentNotCleared | Self::Success | Self::Error(_) => false,
         }
     }
@@ -68,7 +79,12 @@ impl VerifyStatus {
     fn needs_new_link(&self) -> bool {
         match self {
             Self::MissingToken | Self::FragmentNotCleared | Self::Error(_) => true,
-            Self::Ready | Self::Pending | Self::Waiting(_) | Self::Busy | Self::Success => false,
+            Self::Ready
+            | Self::Pending
+            | Self::Waiting(_)
+            | Self::Busy
+            | Self::Unsent
+            | Self::Success => false,
         }
     }
 }
@@ -104,16 +120,30 @@ pub fn VerifyEmailPage() -> impl IntoView {
         let token_value = token_value.clone();
         async move {
             let request = VerifyEmailRequest { token: token_value };
-            let zero_token = token::fetch_zero_token(token::Purpose::Signup).await?;
-            client::verify_email(&request, &zero_token).await
+            match token::fetch_zero_token(token::Purpose::Signup).await {
+                Ok(zero_token) => {
+                    Attempt::Answered(client::verify_email(&request, &zero_token).await)
+                }
+                Err(err) => Attempt::Unsent(err),
+            }
         }
     });
 
     Effect::new(move |_| {
-        if let Some(result) = verify_action.value().get() {
+        if let Some(attempt) = verify_action.value().get() {
             if status.get_untracked() == VerifyStatus::Success {
                 return;
             }
+            let result = match attempt {
+                Attempt::Answered(result) => result,
+                Attempt::Unsent(err) => {
+                    set_status.set(
+                        err.wait()
+                            .map_or(VerifyStatus::Unsent, VerifyStatus::Waiting),
+                    );
+                    return;
+                }
+            };
             if let Err(Some(wait)) = result.as_ref().map_err(AppError::wait) {
                 set_status.set(VerifyStatus::Waiting(wait));
                 return;
@@ -135,7 +165,7 @@ pub fn VerifyEmailPage() -> impl IntoView {
     let on_verify = Callback::new(move |_: MouseEvent| {
         if !matches!(
             status.get_untracked(),
-            VerifyStatus::Ready | VerifyStatus::Busy
+            VerifyStatus::Ready | VerifyStatus::Busy | VerifyStatus::Unsent
         ) {
             return;
         }
@@ -224,6 +254,15 @@ fn VerificationResult(
                                         <Alert
                                             kind=AlertKind::Error
                                             message="Too many attempts right now. Your link still works: try again in a few minutes.".to_string()
+                                        />
+                                    </div>
+                                }
+                                .into_any(),
+                                VerifyStatus::Unsent => view! {
+                                    <div class="mt-4">
+                                        <Alert
+                                            kind=AlertKind::Error
+                                            message="Your email could not be verified right now. Your link still works: try again in a moment.".to_string()
                                         />
                                     </div>
                                 }

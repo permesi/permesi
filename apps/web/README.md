@@ -332,7 +332,7 @@ The health page at `/health` shows frontend build metadata (version and commit)
 alongside backend health details so deploys can be verified quickly.
 - Home (`/`) is a placeholder ("Home").
 - Header shows "Sign In" or "Sign Up" depending on the current route; authenticated sessions see "Sign Out".
-- Login performs OPAQUE (`/v1/auth/opaque/login/start` + `/finish`) and fetches a Genesis zero token for each step; permesi sets an HttpOnly session cookie and the frontend reads `/v1/auth/session` to hydrate state.
+- Login performs OPAQUE (`/v1/auth/opaque/login/start` + `/finish`) and uses one Genesis zero token for both steps (a new one if the first is older than a minute, as in every ceremony with two steps); permesi sets an HttpOnly session cookie and the frontend reads `/v1/auth/session` to hydrate state.
 - Session-authenticated frontend calls rely on the HttpOnly cookie (`credentials: include`); the UI does not use `Authorization: Bearer` for normal session flows.
 - Signup performs an OPAQUE registration (`/v1/auth/opaque/signup/start` + `/finish`) with Genesis zero tokens and shows a verify-email prompt.
 - Verify email reads the fragment token and POSTs to `/v1/auth/verify-email`; resend is available on the same page (both require zero tokens).

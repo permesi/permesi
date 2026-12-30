@@ -143,7 +143,7 @@ async fn change_password(input: ChangePasswordInput) -> Result<(), AppError> {
         registration_record: base64::engine::general_purpose::STANDARD
             .encode(reg_finish.message.serialize()),
     };
-    let zero_token = token::fetch_zero_token(token::Purpose::Account).await?;
+    let zero_token = zero_token.for_next_step().await?;
     auth_client::opaque_password_finish(&finish_request, &zero_token).await?;
     Ok(())
 }

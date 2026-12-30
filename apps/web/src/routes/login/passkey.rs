@@ -114,18 +114,21 @@ fn start_passkey_prepare_and_auth<N>(
 {
     set_passkey_prepare_pending.set(true);
     spawn_local(async move {
-        let result: Result<PasskeyLoginStartResponse, AppError> = async {
+        let result: Result<_, AppError> = async {
             let zero_token = token::fetch_zero_token(token::Purpose::Login).await?;
-            client::passkey_login_start(&PasskeyLoginStartRequest {}, &zero_token).await
+            let options =
+                client::passkey_login_start(&PasskeyLoginStartRequest {}, &zero_token).await?;
+            Ok((options, zero_token))
         }
         .await;
 
         match result {
-            Ok(options) => {
+            Ok((options, zero_token)) => {
                 start_passkey_auth(
                     auth,
                     navigate,
                     options,
+                    zero_token,
                     set_passkey_feedback,
                     set_passkey_pending,
                 );
@@ -143,6 +146,7 @@ fn start_passkey_auth<N>(
     auth: crate::features::auth::state::AuthContext,
     navigate: N,
     options: PasskeyLoginStartResponse,
+    zero_token: token::ZeroToken,
     set_passkey_feedback: WriteSignal<Option<Feedback>>,
     set_passkey_pending: WriteSignal<bool>,
 ) where
@@ -160,7 +164,7 @@ fn start_passkey_auth<N>(
     spawn_local(async move {
         let result: Result<LoginResult, AppError> = async {
             let response = webauthn::finish_authenticate_key(promise).await?;
-            let zero_token = token::fetch_zero_token(token::Purpose::Login).await?;
+            let zero_token = zero_token.for_next_step().await?;
             client::passkey_login_finish(
                 &PasskeyLoginFinishRequest {
                     auth_id: options.auth_id,

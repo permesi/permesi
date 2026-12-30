@@ -400,7 +400,7 @@ const server=http.createServer(async(req,res)=>{
  }
  if(p==='/config.js'&&!hasConfig){res.writeHead(200,{'Content-Type':'application/javascript'});return res.end('window.PERMESI_CONFIG={api_base_url:location.origin,client_id:" "};');}
  if(p==='/config.js'){res.writeHead(200,{'Content-Type':'application/javascript'});return res.end(`window.PERMESI_CONFIG={api_base_url:location.origin,token_base_url:location.origin,client_id:'00000000-0000-0000-0000-000000000000',opaque_server_id:'auth.permesi.dev'};`);}
- if(p==='/token')return send(200,{token:`fixture-admission-${url.searchParams.get('purpose')}`});
+ if(p==='/token'){requests.push({method:req.method,path:p});return send(200,{token:`fixture-admission-${url.searchParams.get('purpose')}`});}
  if(/^\/[^/]+\/profile\.json$/.test(p)){
   const handle=decodeURIComponent(p.slice(1,p.length-'/profile.json'.length)).toLowerCase();
   return (publicProfile.profile_public&&(handle===publicId||publicProfile.username===handle))?send(200,buildPublicDto(reqOrigin)):send(404,'');
@@ -759,7 +759,7 @@ try {
  await click('Revoke access');await wait("document.body.innerText.includes('No saved application access on this page.') && document.body.innerText.includes('Revoked saved access for Jobs reader.')");
  assert.equal(savedGrants.length,0);
  await checkSecuritySettings({goto,wait,click,fill,evaluate,call,requests});
- await checkPasskeyRegistration({goto,wait,click,fill,evaluate});
+ await checkPasskeyRegistration({goto,wait,click,fill,evaluate,requests});
  sessionKind='none';await checkPasskeySignIn({goto,wait,click,evaluate,requests});sessionKind='full';
  await checkProviderSignIn({goto,wait,click,evaluate,requests,session:kind=>{sessionKind=kind;}});
  await checkProviderConnection({goto,wait,click,evaluate,requests});

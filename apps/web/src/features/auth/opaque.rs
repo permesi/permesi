@@ -96,7 +96,7 @@ pub async fn reauthenticate(email: &str, password: String) -> Result<(), crate::
         login_id: response.login_id,
         credential_finalization: STANDARD.encode(finish.message.serialize()),
     };
-    let admission = token::fetch_zero_token(token::Purpose::Account).await?;
+    let admission = admission.for_next_step().await?;
     client::opaque_reauth_finish(&request, &admission).await
 }
 
@@ -181,7 +181,7 @@ pub async fn reset_password(
         token: reset_token,
         registration_record: STANDARD.encode(finish.message.serialize()),
     };
-    let admission = token::fetch_zero_token(token::Purpose::Reset).await?;
+    let admission = admission.for_next_step().await?;
     client::password_reset_finish(&request, &admission)
         .await
         .map_err(reset_refusal)

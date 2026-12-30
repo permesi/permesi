@@ -278,7 +278,7 @@ export async function resetBrowser({ page, recovery, capture, until, web, api, e
     await enterPassword(tab);
     await route(tab, "/reset-password", `${mark("reset-password", "success")} && ${resetAlertWithoutForm}`);
     const [start, finish] = await completed(tab, 2);
-    demand(recovery.admissionCount(tab) === 2, "Reset did not obtain separate admission tokens.");
+    demand(recovery.admissionCount(tab) === 1, "Reset did not use one admission token for both steps.");
     const exchange = JSON.parse(await reset(tab, start, { stage: "start", status: 200, secret: token }));
     demand(Object.keys(exchange).sort().join() === "client_identifier,registration_response" &&
       exchange.client_identifier === email && typeof exchange.registration_response === "string" &&
@@ -292,7 +292,7 @@ export async function resetBrowser({ page, recovery, capture, until, web, api, e
     await link(tab, "Continue to sign in", "/login");
     await route(tab, "/login", heading("Sign in"));
     await signedOut(tab, api);
-    demand(recovery.posts(tab).length === 2 && recovery.admissionCount(tab) === 2, "Recovery attempted automatic sign in.");
+    demand(recovery.posts(tab).length === 2 && recovery.admissionCount(tab) === 1, "Recovery attempted automatic sign in.");
   });
 
   const after = snapshot(email);

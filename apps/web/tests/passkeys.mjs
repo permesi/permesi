@@ -66,13 +66,15 @@ export async function checkPasskeySignIn({goto, wait, click, evaluate, requests}
   await click('Use passkey');
   await wait("location.pathname!=='/login'");
   assert.equal(sent('/v1/auth/passkey/login/start').length, 4, 'Every attempt asks for its own challenge');
+  assert.equal(sent('/token').length, 4, 'The start and the finish of an attempt share one admission token');
   const used = sent('/v1/auth/passkey/login/finish').map(request => request.input.auth_id);
   assert.equal(new Set(used).size, used.length, 'No challenge is sent twice');
   active = false;
 }
 
-export async function checkPasskeyRegistration({goto, wait, click, fill, evaluate}) {
+export async function checkPasskeyRegistration({goto, wait, click, fill, evaluate, requests}) {
   active = true;
+  const before = requests.length;
   await goto('/account/security');
   for (const [error, message, hinted] of [
     ['NotAllowedError', cancelled, true],
@@ -81,20 +83,19 @@ export async function checkPasskeyRegistration({goto, wait, click, fill, evaluat
   ]) {
     await wait(says('Create passkey'));
     await evaluate(offer('create', {error}));
-    // The page may still be fetching a challenge; it then asks for another click.
-    for (let tries = 0; tries < 20 && !await evaluate(says(message)); tries++) {
-      await click('Create passkey');
-      await new Promise(resolve => setTimeout(resolve, 200));
+    if (error === 'NotAllowedError') {
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const early = requests.slice(before).filter(({path}) => path === '/token' || path === '/v1/me/webauthn/register/options');
+      assert.deepEqual(early, [], 'Opening the page prepares nothing');
     }
+    await click('Create passkey');
     await wait(says(message));
     assert.equal(await evaluate(says(hint)), hinted, `${error} hint`);
   }
 
   await evaluate(offer('create', {error: 'NotAllowedError'}));
-  for (let tries = 0; tries < 20 && !await evaluate(says(hint)); tries++) {
-    await click('Create passkey');
-    await new Promise(resolve => setTimeout(resolve, 200));
-  }
+  await click('Create passkey');
+  await wait(says(hint));
   await click('Security keys');
   await wait("location.hash==='#security-keys'&&document.getElementById('security-keys').innerText.includes('Security keys')");
   await wait("(()=>{const box=document.getElementById('security-keys').getBoundingClientRect();return box.top>=0&&box.top<innerHeight;})()");

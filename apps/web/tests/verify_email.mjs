@@ -62,7 +62,7 @@ const checked = {
 // What the API fixture answers and what reached it. `gate` holds the verification reply.
 const fixture = {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, settings: 0, presented: [], onSubmission() {}};
 const resetFixture = (overrides = {}) =>
-  Object.assign(fixture, {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, settings: 0, raisable: false, requests: [], check: false, checks: [], tickets: [], presented: [], onSubmission() {}}, overrides);
+  Object.assign(fixture, {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, settings: 0, mintFails: false, raisable: false, requests: [], check: false, checks: [], tickets: [], presented: [], onSubmission() {}}, overrides);
 
 const web = await listen((req, res) => {
   const pathname = new URL(req.url, 'http://fixture').pathname;
@@ -142,6 +142,10 @@ const genesis = await listen((req, res) => {
   const {pathname, searchParams} = new URL(req.url, 'http://fixture');
   if (req.method !== 'GET' || pathname !== '/token') {
     res.writeHead(404);
+    return res.end();
+  }
+  if (fixture.mintFails) {
+    res.writeHead(503, {'Access-Control-Allow-Origin': web.origin});
     return res.end();
   }
   fixture.admissions += 1;
@@ -371,6 +375,23 @@ try {
     await page.close();
   }
 
+  // Without an admission token nothing was sent, so the link is kept for another press.
+  {
+    resetFixture({mintFails: true});
+    const page = await openPage({fragment: `#token=${capability}`});
+    await page.open();
+    await page.reach('the verify-email page', heading);
+    await page.pressWithPointer((await page.buttons('Verify email'))[0]);
+    await page.reach('the failure', `${alert}?.textContent.includes('Your link still works')`);
+    assert.equal(fixture.submissions.length, 0);
+    assert.deepEqual(await page.buttons('Resend verification'), []);
+    fixture.mintFails = false;
+    await page.pressWithPointer((await page.buttons('Verify email'))[0]);
+    await page.reach('the verified state', `${alert}?.textContent.includes('Email verified')`);
+    assert.deepEqual([fixture.submissions.length, fixture.admissions], [1, 1]);
+    await page.close();
+  }
+
   // Asking for a higher limit is offered only when the whole network is blocked, and sends the
   // note once.
   for (const raisable of [false, true]) {
@@ -501,7 +522,7 @@ try {
     assert.equal((await page.history()).filter(entry => entry.pathname === '/verify-email').length, 1, 'No navigation is attempted');
     await page.close();
   }
-  console.log('Verify-email browser passed: 16 cases (passive mount and single press, refusal and reload, wait and retry, 2 refusals for now, 2 blocked networks, 4 human checks, 3 unusable fragments, signed-in gating, refused history rewrite).');
+  console.log('Verify-email browser passed: 17 cases (passive mount and single press, refusal and reload, wait and retry, 2 refusals for now, no admission token, 2 blocked networks, 4 human checks, 3 unusable fragments, signed-in gating, refused history rewrite).');
 } finally {
   // A DevTools close lets Chromium remove the files it keeps outside the profile; a signal
   // leaves them in the temporary directory. A browser that will not go is killed.
