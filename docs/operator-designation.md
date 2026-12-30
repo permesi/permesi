@@ -10,9 +10,9 @@ Permesi replicas; an admin elevation is not required and adds nothing to them.
 The console shows the requester, reason and request time for pending approvals,
 and lets the actor choose a fixed audit reason; it does not accept free-form
 incident text.
-Admin elevation, the step-up that opens the infrastructure status and the
-user image switch, is recorded in PostgreSQL against the exact session. Every replica
-reads the same record, and it is deleted with the session.
+Admin elevation, the step-up that opens the dashboard settings, is recorded in PostgreSQL
+against the exact session. Every replica reads the same record, and it is deleted with the
+session.
 
 `POST /v1/users/{id}/operator/request-enable` records a pending request with a
 fixed audit reason; it grants no authority. A different enabled operator approves
@@ -33,7 +33,7 @@ immediately. Self-action and disabling the last enabled operator are rejected.
 Disable and enable rotate the designation's token revision and remove the target's
 full/limited sessions and unfinished OPAQUE/WebAuthn exchanges. A fresh login is
 required after approval. Every admin elevation binds the operator's current
-revision; infrastructure access rechecks it against PostgreSQL, so an elevation
+revision. Settings access rechecks it against PostgreSQL, so an elevation
 from before disable cannot revive after re-enablement. Infrastructure access
 also checks that the operator account is currently active, so suspension blocks an
 otherwise valid elevation. Account status transitions rotate the revision,
@@ -180,16 +180,25 @@ token, the link or a passkey was used.
 `POST /v1/auth/admin/elevate` takes an OpenBao token carrying the operator policy
 from an enabled operator's full session. The token is validated with OpenBao on every
 call and never stored. On success Permesi writes one row for that session in
-`platform_operator_elevations` and returns only its expiry. `GET /v1/auth/admin/infra`
-is then authorized by the session cookie and that row: `401` without a live full
-session of an active account, `403` while the session holds no current elevation.
-Its `admission_key_ids` lists the public IDs of the Genesis keys Permesi accepts, so an
+`platform_operator_elevations` and returns only its expiry.
+
+The live dashboard stays open when elevation ends. Anyone holding an operator's session cookie
+can read `GET /v1/auth/admin/infra` until the session ends or the operator loses access.
+This read grants no ability to change anything. Each request checks the active account, live
+full session and enabled operator designation in PostgreSQL. A missing, expired or limited
+session or an inactive account gets 401. A user without an enabled designation gets 403,
+regardless of role. A failed lookup gets 503. Reading status never updates session activity,
+extends the session or renews an elevation.
+
+The `admission_key_ids` in that status list the public IDs of the Genesis keys Permesi accepts, so an
 operator can compare them with the active key in `/paserk.json` of Genesis. It is `null`
-while Permesi could not read those keys and refuses every admission token. Permesi reads
+while Permesi accepts no keys, including when all keys were withdrawn. Permesi reads
 them from OpenBao and never asks Genesis.
-The [user image switch](public-identity.md#turning-all-user-images-off) and
-[removing one account's image](public-identity.md#removing-one-accounts-image) need the same
-elevation, rechecked under the identity and session locks when something changes.
+
+Reading or changing [registration with email](registration-security.md#registration-with-email),
+the [human check](human-check.md) or the [user image switch](public-identity.md#turning-all-user-images-off) requires
+a current elevation, as does [removing one account's image](public-identity.md#removing-one-accounts-image).
+Changes recheck elevation under the identity and session locks.
 
 The elevation lasts no longer than `--platform-admin-ttl-seconds` (1 to 46800, default
 43200), the remaining life of the OpenBao token, or the session. The OpenBao bound is
@@ -218,12 +227,8 @@ OpenBao or of storage answers `503`. A reservation that cannot be completed, bec
 the attempt log cannot be read or written, answers `429`: a limit that cannot be
 checked is treated as reached. A request that fails creates or replaces no grant,
 unless the failure was the loss of the commit's acknowledgement; an earlier grant of
-the same session that is still live keeps authorizing. `GET /v1/auth/admin/infra`
-shows whether the session is elevated now; it cannot tell which step-up produced that.
-
-Because the cookie is the credential, a session that has elevated can read
-infrastructure status from any tab or client holding that cookie until the elevation
-ends. The same cookie already carries the operator's user-management authority.
+the same session that is still live keeps authorizing. A successful status read says nothing
+about whether the session is elevated.
 
 The actor/target identities are locked in UUID order, and a bounded PostgreSQL
 transaction rechecks the exact session and enabled operator record after waiting.

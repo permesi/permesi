@@ -31,7 +31,7 @@ Permesi is an identity and access management (IAM) and OpenID Connect (OIDC) pro
 ### 3. `apps/web` (Web Console)
 
 - **Role:** Static client-side-rendered (CSR) Leptos WebAssembly application built with Trunk and Tailwind CSS.
-- **Trust model:** Runs entirely in the browser with no server-side secrets. All access control is enforced by `permesi` over HTTPS using `HttpOnly` session cookies (the elevated infrastructure view is a short-lived server-side step-up of the same session). See [apps/web/README.md](../apps/web/README.md).
+- **Trust model:** Runs entirely in the browser with no server-side secrets. All access control is enforced by `permesi` over HTTPS using `HttpOnly` session cookies (dashboard settings require a short-lived server-side step-up of the same session). See [apps/web/README.md](../apps/web/README.md).
 
 ### 4. PostgreSQL 19 & OpenBao 2.7 (Data & Cryptography Plane)
 
@@ -72,7 +72,7 @@ and a fixed non-token Transit signature.
 
 ## Multi-Replica Authentication & Session Flow
 
-No user authentication ceremony, rate limit, or OAuth state relies on process-local memory or sticky sessions. Start and finish requests can land on different `permesi` replicas behind any load balancer. Platform-operator admin elevation for `/v1/auth/admin/infra` follows the same rule: it is a PostgreSQL row tied to the session, readable by every replica.
+No user authentication ceremony, rate limit, or OAuth state relies on process-local memory or sticky sessions. Start and finish requests can land on different `permesi` replicas behind any load balancer. Platform-operator elevation for dashboard settings follows the same rule. It is a PostgreSQL row tied to the session, readable by every replica.
 
 ![Multi-Replica Authentication and MFA Session Flow](diagrams/auth-session-flow.svg)
 
@@ -117,7 +117,7 @@ grants** apart. None of them includes another.
 *Source: [diagrams/application-authorization-model.d2](diagrams/application-authorization-model.d2)*
 
 - **Applications:** Each has a name, an access rule and its own token audience, and owns OAuth clients and a delegated scope registry. Deleting one takes everything it owns along; the rows remain ([applications](applications.md)).
-- **Platform operators (`platform:admin`):** Authorized via `platform_operators` for applications (`/v1/applications`), sign-in activity (`/v1/admin/activity`), auditable account containment, and two-operator designation. OpenBao step-up elevation records a short-lived, session-bound grant for `/v1/auth/admin/infra`. Platform operators cannot grant themselves OAuth scopes, and managing an application does not let them sign in to it.
+- **Platform operators (`platform:admin`):** Authorized via `platform_operators` for applications (`/v1/applications`), sign-in activity (`/v1/admin/activity`), auditable account containment, and two-operator designation. An enabled operator can read `/v1/auth/admin/infra` with a full session. Dashboard settings also require a short-lived, session-bound elevation. Platform operators cannot grant themselves OAuth scopes, and managing an application does not let them sign in to it.
 - **Access rule (`everyone` or `assigned`):** Decides who may sign in to one application, with one exception per person. It is checked at consent, code exchange, refresh, UserInfo and introspection. Accounts without operator rights get `403` for every management route, whether or not the application exists.
 - **Delegated OAuth scopes:** Distinct from internal `Principal.scopes`. Application scopes follow `<resource>:<action>` (with `platform:` and `users:` namespaces reserved), while OIDC protocol scopes (`openid`, `profile`, `email`, `address`, `phone`, `offline_access`) are system-managed. Every grant binds one user, one client and one application.
 

@@ -1,7 +1,7 @@
 //! Operator elevation stored in PostgreSQL and tied to the session that earned it.
 //!
 //! An elevation is the step-up an enabled platform operator performs with an OpenBao
-//! token before reading the infrastructure status route. It used to be a PASETO signed
+//! token or trusted passkey before accessing settings. It used to be a PASETO signed
 //! with a key each process generated at start, which another replica could not verify
 //! and which stayed valid after its session ended. A row removes both problems without
 //! a shared signing key: every replica reads the same table, and the row is deleted
@@ -18,7 +18,9 @@
 //!    instead, which calls [`grant_with_passkey`]; see `admin_passkey`.
 //! 3. `GET /v1/auth/admin/infra` calls [`authorize`] with the session cookie's hash.
 //!    One statement decides from the session, the account, the designation and the grant.
-//!    The user image switch uses the same check, on its own transaction when it changes.
+//!    Status alone needs only the enabled operator designation. Anyone holding that
+//!    full session cookie can read it until the session ends or access is withdrawn.
+//!    Settings require a current grant too, rechecked on the transaction for a change.
 //!
 //! ## Security boundaries
 //! The grant is keyed by the session, so it cannot name another account and no browser
@@ -43,13 +45,15 @@ use sqlx::{PgConnection, PgExecutor, PgPool};
 use tracing::Instrument;
 use uuid::Uuid;
 
-/// What the session cookie may do on the routes that need an elevation.
+/// The authority of a session on operator routes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Access {
     /// A live full session of an active account holds a current, unexpired grant.
     Elevated,
-    /// The session is valid, and it holds no grant that is still good.
-    NotElevated,
+    /// Enabled operator with a live full session but no current grant. Status only.
+    Operator,
+    /// A full session without an enabled operator designation.
+    NotOperator,
     /// No live full session of an active account matches the cookie.
     NoSession,
 }
@@ -217,20 +221,19 @@ async fn record(
         .context("failed to record operator elevation")
 }
 
-/// Decides whether the session behind `session_hash` may use the elevated operator routes.
+/// Classifies a full session for status and elevated operator routes.
 ///
-/// Authorizes only a live full session of an active account whose user is an enabled
-/// platform operator and which holds an unexpired grant issued under the operator's
-/// current designation revision. Every input is server data read in one statement; no
-/// header, claim or role supplied by the client takes part. Read-only, with no side
-/// effects: it does not touch the session's activity time.
+/// Status requires a live session of an active account and an enabled operator designation.
+/// Elevated access additionally requires an unexpired grant bound to the current designation
+/// revision and, for a passkey grant, a still trusted passkey. One read-only statement
+/// uses server data and ignores client claims and roles. It leaves session activity untouched.
 ///
 /// # Errors
 /// Returns an error if the lookup fails; callers must treat that as a refusal.
 pub(super) async fn authorize<'e>(db: impl PgExecutor<'e>, session_hash: &[u8]) -> Result<Access> {
     let query = r"
-        SELECT (po.enabled
-                AND e.operator_revision = po.token_revision
+        SELECT po.enabled IS TRUE AS operator_enabled,
+               (e.operator_revision = po.token_revision
                 AND e.expires_at > clock_timestamp()
                 AND (e.credential_id IS NULL OR p.trusted_at IS NOT NULL)) IS TRUE AS elevated
         FROM user_sessions s
@@ -248,15 +251,16 @@ pub(super) async fn authorize<'e>(db: impl PgExecutor<'e>, session_hash: &[u8]) 
         db.operation = "SELECT",
         db.statement = query
     );
-    let elevated: Option<bool> = sqlx::query_scalar(query)
+    let access: Option<(bool, bool)> = sqlx::query_as(query)
         .bind(session_hash)
         .fetch_optional(db)
         .instrument(span)
         .await
         .context("failed to look up operator elevation")?;
-    Ok(match elevated {
-        Some(true) => Access::Elevated,
-        Some(false) => Access::NotElevated,
+    Ok(match access {
+        Some((true, true)) => Access::Elevated,
+        Some((true, false)) => Access::Operator,
+        Some((false, _)) => Access::NotOperator,
         None => Access::NoSession,
     })
 }

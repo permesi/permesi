@@ -5,7 +5,8 @@
 //! 2) Apply bootstrap gating + recent-auth checks + rate limits.
 //! 3) Validate OpenBao step-up tokens on every elevation.
 //! 4) Record the elevation in PostgreSQL against the exact session, under the
-//!    identity and session locks, and authorize infrastructure reads from that row.
+//!    identity and session locks. Settings require this grant. Infrastructure reads
+//!    require a live full session and an enabled designation alone.
 //!
 //! Security boundaries:
 //! - OpenBao tokens are never persisted or logged.
@@ -234,13 +235,15 @@ pub async fn admin_status(
     (StatusCode::OK, Json(response)).into_response()
 }
 
+/// Read infrastructure status with an enabled operator's live full session.
+/// No elevation is needed. Reading status neither updates session activity nor extends access.
 #[utoipa::path(
     get,
     path = "/v1/auth/admin/infra",
     responses(
         (status = 200, description = "Detailed infrastructure status. Cache-Control: no-store.", body = AdminInfraResponse),
         (status = 401, description = "Missing, expired or limited session, or inactive account."),
-        (status = 403, description = "The session holds no current elevation: never elevated, expired, disabled operator, or stale designation revision."),
+        (status = 403, description = "The account has no enabled platform operator designation."),
         (status = 503, description = "Authorization storage unavailable; the read is refused."),
     ),
     tag = "auth"
@@ -251,8 +254,11 @@ pub async fn admin_infra(
     admin_state: State<Arc<AdminState>>,
     admission: State<Arc<AdmissionVerifier>>,
 ) -> impl IntoResponse {
-    if let Err(status) = require_elevation(&headers, &pool).await {
-        return status.into_response();
+    match operator_access(&headers, &pool).await {
+        Ok(Access::Elevated | Access::Operator) => {}
+        Ok(Access::NotOperator) => return StatusCode::FORBIDDEN.into_response(),
+        Ok(Access::NoSession) => return StatusCode::UNAUTHORIZED.into_response(),
+        Err(status) => return status.into_response(),
     }
 
     let db_status = if pool.acquire().await.is_ok() {
@@ -324,19 +330,26 @@ pub(super) async fn require_elevation(
     headers: &HeaderMap,
     pool: &PgPool,
 ) -> Result<(), StatusCode> {
+    match operator_access(headers, pool).await? {
+        Access::Elevated => Ok(()),
+        Access::Operator | Access::NotOperator => Err(StatusCode::FORBIDDEN),
+        Access::NoSession => Err(StatusCode::UNAUTHORIZED),
+    }
+}
+
+/// Classify the full session cookie without recording activity. Only the status handler
+/// accepts an enabled operator without a grant. All other callers require elevation.
+async fn operator_access(headers: &HeaderMap, pool: &PgPool) -> Result<Access, StatusCode> {
     let token = extract_session_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
     if SessionKind::from_token(&token) != SessionKind::Full {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    match admin_elevation::authorize(pool, &hash_session_token(&token)).await {
-        Ok(Access::Elevated) => Ok(()),
-        Ok(Access::NotElevated) => Err(StatusCode::FORBIDDEN),
-        Ok(Access::NoSession) => Err(StatusCode::UNAUTHORIZED),
-        Err(err) => {
+    admin_elevation::authorize(pool, &hash_session_token(&token))
+        .await
+        .map_err(|err| {
             error!("Failed to look up operator elevation: {err}");
-            Err(StatusCode::SERVICE_UNAVAILABLE)
-        }
-    }
+            StatusCode::SERVICE_UNAVAILABLE
+        })
 }
 
 #[utoipa::path(

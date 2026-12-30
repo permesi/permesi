@@ -2,7 +2,7 @@
 //! routes, a real database, a stub OpenBao and an authenticator that signs for real.
 
 use super::{
-    admin_elevation::{Fixture, operator, send},
+    admin_elevation::{Fixture, operator, send, settings},
     admin_passkey::{Person, forget_attempts, infra, passkey, person, request, step_up},
     *,
 };
@@ -235,7 +235,8 @@ async fn ending_the_trust_closes_the_pages_at_once() -> Result<()> {
     let (status, _) = untrust(&app, &alice.cookie, &alice.key.id).await?;
     assert_eq!(status, StatusCode::NO_CONTENT, "also the last one");
     blocker.rollback().await?;
-    assert_eq!(infra(&app, &alice.cookie).await?, StatusCode::FORBIDDEN);
+    assert_eq!(infra(&app, &alice.cookie).await?, StatusCode::OK);
+    assert_eq!(settings(&app, &alice.cookie).await?, StatusCode::FORBIDDEN);
     let (trusted, _, records, mails) = facts(pool).await?;
     assert_eq!((trusted, records, mails), (0, 2, 1));
     let (status, _) = untrust(&app, &alice.cookie, &alice.key.id).await?;

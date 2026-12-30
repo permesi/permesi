@@ -282,7 +282,7 @@ async fn infra(router: &Router, cookie: Option<&str>) -> Result<StatusCode> {
         body.pointer("/database/permesi_size_bytes")
             .is_some_and(Value::is_i64)
     );
-    // Only an elevated operator sees which Genesis keys are accepted, and only their public IDs.
+    // Only an enabled operator sees which Genesis keys are accepted, and only their public IDs.
     let key_ids = body.pointer("/admission_key_ids").and_then(Value::as_array);
     assert_eq!(status == StatusCode::OK, key_ids.is_some());
     assert!(key_ids.is_none_or(|ids| {
@@ -292,6 +292,89 @@ async fn infra(router: &Router, cookie: Option<&str>) -> Result<StatusCode> {
                 .all(|id| id.as_str().is_some_and(|id| id.starts_with("k4.pid.")))
     }));
     Ok(status)
+}
+
+/// A settings read still proves that this exact session holds a current grant.
+pub(super) async fn settings(router: &Router, cookie: &str) -> Result<StatusCode> {
+    let request = Request::builder()
+        .uri("/v1/auth/admin/user-images")
+        .header(COOKIE, format!("__Host-permesi_session={cookie}"))
+        .body(Body::empty())?;
+    Ok(send(router, request).await?.0)
+}
+
+/// A status read must confer no authority to read or change any dashboard setting.
+async fn settings_forbidden(router: &Router, cookie: &str) -> Result<()> {
+    for (name, change) in [
+        ("email-registration", json!({"enabled":false})),
+        ("human-check", json!({"mode":"always"})),
+        ("user-images", json!({"enabled":false})),
+    ] {
+        for method in ["GET", "PUT"] {
+            let request = Request::builder()
+                .method(method)
+                .uri(format!("/v1/auth/admin/{name}"))
+                .header(COOKIE, format!("__Host-permesi_session={cookie}"))
+                .header(CONTENT_TYPE, "application/json")
+                .body(if method == "GET" {
+                    Body::empty()
+                } else {
+                    Body::from(change.to_string())
+                })?;
+            assert_eq!(
+                send(router, request).await?.0,
+                StatusCode::FORBIDDEN,
+                "{method} {name}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Status observes the designation on each request, without renewing the session or a grant.
+#[tokio::test]
+async fn infra_requires_operator_and_leaves_session_and_settings_untouched() -> Result<()> {
+    let f = Fixture::new().await?;
+    let router = f.replica(DEFAULT_TTL)?;
+    let pool = &f.db.pool;
+    let id = user(pool).await?;
+    let cookie = storage::insert_session(pool, id, 3600).await?;
+    assert_eq!(infra(&router, Some(&cookie)).await?, StatusCode::FORBIDDEN);
+    sqlx::query("INSERT INTO user_roles(user_id,role) VALUES($1,'owner')")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    assert_eq!(infra(&router, Some(&cookie)).await?, StatusCode::FORBIDDEN);
+
+    let (operator_id, full) = operator(pool).await?;
+    let times = async || {
+        sqlx::query_as::<_, (jiff_sqlx::Timestamp, Option<jiff_sqlx::Timestamp>)>(
+            "SELECT expires_at,last_seen_at FROM user_sessions WHERE session_hash=$1",
+        )
+        .bind(hash_session_token(&full))
+        .fetch_one(pool)
+        .await
+    };
+    let before = times().await?;
+    assert_eq!(infra(&router, Some(&full)).await?, StatusCode::OK);
+    assert_eq!(times().await?, before);
+    settings_forbidden(&router, &full).await?;
+    assert_eq!(grants(pool).await?, 0);
+    for limited in [
+        storage::insert_mfa_bootstrap_session(pool, operator_id, 600).await?,
+        storage::insert_mfa_challenge_session(pool, operator_id, 600).await?,
+    ] {
+        assert_eq!(
+            infra(&router, Some(&limited)).await?,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    sqlx::query("UPDATE platform_operators SET enabled=FALSE WHERE user_id=$1")
+        .bind(operator_id)
+        .execute(pool)
+        .await?;
+    assert_eq!(infra(&router, Some(&full)).await?, StatusCode::FORBIDDEN);
+    Ok(())
 }
 
 pub(super) async fn logout(router: &Router, cookie: &str) -> Result<StatusCode> {
@@ -358,14 +441,15 @@ async fn grants(pool: &PgPool) -> Result<i64> {
 /// a token signed with a key only the issuing process had. It is now a row every
 /// replica reads, so it also survives a restart of the replica that recorded it.
 #[tokio::test]
-async fn elevation_recorded_by_one_replica_authorizes_the_status_route_on_another() -> Result<()> {
+async fn elevation_recorded_by_one_replica_authorizes_settings_on_another() -> Result<()> {
     let f = Fixture::new().await?;
     f.openbao_token(3600, Duration::ZERO).await;
     let (first, second) = (f.replica(DEFAULT_TTL)?, f.replica(DEFAULT_TTL)?);
     let (_, cookie) = operator(&f.db.pool).await?;
 
     assert_eq!(infra(&first, None).await?, StatusCode::UNAUTHORIZED);
-    assert_eq!(infra(&second, Some(&cookie)).await?, StatusCode::FORBIDDEN);
+    assert_eq!(infra(&second, Some(&cookie)).await?, StatusCode::OK);
+    settings_forbidden(&second, &cookie).await?;
 
     let (status, body) = elevate(&first, &cookie).await?;
     assert_eq!(status, StatusCode::OK);
@@ -392,6 +476,8 @@ async fn elevation_recorded_by_one_replica_authorizes_the_status_route_on_anothe
     assert_eq!(infra(&first, Some(&cookie)).await?, StatusCode::OK);
     let restarted = f.replica(DEFAULT_TTL)?;
     assert_eq!(infra(&restarted, Some(&cookie)).await?, StatusCode::OK);
+    assert_eq!(settings(&second, &cookie).await?, StatusCode::OK);
+    assert_eq!(settings(&restarted, &cookie).await?, StatusCode::OK);
     // The cookie is the only credential; nothing a caller puts in a header elevates.
     assert_eq!(infra(&second, None).await?, StatusCode::UNAUTHORIZED);
     let (_, plain) = operator(&f.db.pool).await?;
@@ -400,7 +486,7 @@ async fn elevation_recorded_by_one_replica_authorizes_the_status_route_on_anothe
         (Some(plain.as_str()), StatusCode::FORBIDDEN),
     ] {
         let mut request = Request::builder()
-            .uri(INFRA)
+            .uri("/v1/auth/admin/user-images")
             .header(AUTHORIZATION, format!("Bearer {reported}"));
         if let Some(cookie) = cookie {
             request = request.header(COOKIE, format!("__Host-permesi_session={cookie}"));
@@ -486,8 +572,8 @@ async fn elevation_belongs_to_one_session_and_ends_at_logout() -> Result<()> {
     assert_eq!(attempts_succeeded(pool, operator_id).await?, Some(true));
     assert_eq!(infra(&router, Some(&elevated)).await?, StatusCode::OK);
     for (cookie, expected) in [
-        (same_user.clone(), StatusCode::FORBIDDEN),
-        (other_operator, StatusCode::FORBIDDEN),
+        (same_user.clone(), StatusCode::OK),
+        (other_operator, StatusCode::OK),
         (ordinary, StatusCode::FORBIDDEN),
         // A limited-session prefix on the elevated cookie is not a full session.
         (format!("mfa_setup_{elevated}"), StatusCode::UNAUTHORIZED),
@@ -500,6 +586,7 @@ async fn elevation_belongs_to_one_session_and_ends_at_logout() -> Result<()> {
         assert_eq!(infra(&router, Some(&cookie)).await?, expected, "{cookie}");
     }
 
+    settings_forbidden(&router, &same_user).await?;
     assert_eq!(logout(&router, &elevated).await?, StatusCode::NO_CONTENT);
     assert_eq!(
         infra(&router, Some(&elevated)).await?,
@@ -511,12 +598,9 @@ async fn elevation_belongs_to_one_session_and_ends_at_logout() -> Result<()> {
         "the grant is deleted with its session"
     );
     // The user's other session, and a later login, start without elevation.
-    assert_eq!(
-        infra(&router, Some(&same_user)).await?,
-        StatusCode::FORBIDDEN
-    );
+    assert_eq!(settings(&router, &same_user).await?, StatusCode::FORBIDDEN);
     let later = storage::insert_session(pool, operator_id, 3600).await?;
-    assert_eq!(infra(&router, Some(&later)).await?, StatusCode::FORBIDDEN);
+    assert_eq!(settings(&router, &later).await?, StatusCode::FORBIDDEN);
     Ok(())
 }
 
@@ -540,7 +624,7 @@ async fn password_rotation_ends_the_elevation() -> Result<()> {
     assert_eq!(grants(pool).await?, 0);
     let after_login = storage::insert_session(pool, operator_id, 3600).await?;
     assert_eq!(
-        infra(&router, Some(&after_login)).await?,
+        settings(&router, &after_login).await?,
         StatusCode::FORBIDDEN
     );
     Ok(())
@@ -557,7 +641,7 @@ async fn elevation_stops_with_the_designation_the_account_or_its_lifetime() -> R
     for (change, expected) in [
         (
             "UPDATE platform_operators SET token_revision=uuidv4() WHERE user_id=$1",
-            StatusCode::FORBIDDEN,
+            StatusCode::OK,
         ),
         (
             "UPDATE platform_operators SET enabled=FALSE WHERE user_id=$1",
@@ -572,7 +656,7 @@ async fn elevation_stops_with_the_designation_the_account_or_its_lifetime() -> R
              SET created_at=NOW()-INTERVAL '2 hours',
                  expires_at=NOW()-INTERVAL '1 millisecond'
              FROM user_sessions s WHERE s.id=e.session_id AND s.user_id=$1",
-            StatusCode::FORBIDDEN,
+            StatusCode::OK,
         ),
         (
             "UPDATE users SET status='disabled' WHERE id=$1",
@@ -593,6 +677,11 @@ async fn elevation_stops_with_the_designation_the_account_or_its_lifetime() -> R
         let changed = sqlx::query(change).bind(operator_id).execute(pool).await?;
         assert_eq!(changed.rows_affected(), 1, "{change}");
         assert_eq!(infra(&router, Some(&cookie)).await?, expected, "{change}");
+        if expected == StatusCode::OK {
+            settings_forbidden(&router, &cookie).await?;
+        } else {
+            assert_eq!(settings(&router, &cookie).await?, expected, "{change}");
+        }
     }
     Ok(())
 }
@@ -670,7 +759,7 @@ async fn openbao_token_without_remaining_lifetime_grants_nothing() -> Result<()>
             StatusCode::FORBIDDEN,
             "ttl {ttl}"
         );
-        assert_eq!(infra(&router, Some(&cookie)).await?, StatusCode::FORBIDDEN);
+        assert_eq!(settings(&router, &cookie).await?, StatusCode::FORBIDDEN);
     }
     assert_eq!(grants(&f.db.pool).await?, 0);
     Ok(())
@@ -864,9 +953,9 @@ async fn renewed_step_up_replaces_a_grant_from_an_earlier_revision() -> Result<(
         .bind(operator_id)
         .execute(pool)
         .await?;
-    assert_eq!(infra(&router, Some(&cookie)).await?, StatusCode::FORBIDDEN);
+    assert_eq!(settings(&router, &cookie).await?, StatusCode::FORBIDDEN);
     assert_eq!(elevate(&router, &cookie).await?.0, StatusCode::OK);
-    assert_eq!(infra(&router, Some(&cookie)).await?, StatusCode::OK);
+    assert_eq!(settings(&router, &cookie).await?, StatusCode::OK);
 
     let second: (Uuid, jiff_sqlx::Timestamp) =
         sqlx::query_as("SELECT operator_revision,created_at FROM platform_operator_elevations")
@@ -934,7 +1023,7 @@ async fn replaced_session_does_not_inherit_the_elevation() -> Result<()> {
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        infra(&router, Some(&replacement)).await?,
+        settings(&router, &replacement).await?,
         StatusCode::FORBIDDEN
     );
     assert_eq!(grants(pool).await?, 0);
@@ -1146,6 +1235,8 @@ async fn runtime_role_can_record_and_replace_a_grant_but_not_move_or_delete_one(
     assert_eq!(send(&router, switch(true)?).await?.0, StatusCode::OK);
 
     for forbidden in [
+        "DELETE FROM email_registration_events",
+        "UPDATE email_registration_events SET enabled=TRUE",
         "DELETE FROM user_image_switch_events",
         "UPDATE human_check_events SET mode='off'",
         "DELETE FROM human_check_events",

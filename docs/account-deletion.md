@@ -40,7 +40,7 @@ leads to nobody. Applications know the same ID as `sub`, so a person who signs u
 | Addresses and companies that operators let in or removed | Who gave whom access | 1 year after the event |
 | Removed pictures and withdrawn usernames, the latter with the name | Answering a complaint | 1 year after the event |
 | Blocked pictures, as a hash of the file | They stay blocked, whoever uploaded them first | Until unblocked |
-| Who became or stopped being a platform operator, or opened the infrastructure pages | Decides who may approve the next one | As long as the instance |
+| Who became or stopped being a platform operator, or elevated a session | Decides who may approve the next one | As long as the instance |
 | What the person did as an operator: network limits and bans, switches, applications, signing everybody out | History of the instance | As long as that history |
 | Messages to applications that the access ended, with the account ID | Applications end their own sessions | Until delivered, 1 day at most |
 | The public username, without the account | Nobody can pose as the previous owner | 90 days |

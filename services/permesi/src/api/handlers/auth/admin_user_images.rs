@@ -151,7 +151,7 @@ pub(super) async fn confirm_elevation(
         .map_err(|err| unavailable("look up operator elevation", &err))?
     {
         Access::Elevated => Ok(()),
-        Access::NotElevated => Err(StatusCode::FORBIDDEN),
+        Access::Operator | Access::NotOperator => Err(StatusCode::FORBIDDEN),
         Access::NoSession => Err(StatusCode::UNAUTHORIZED),
     }
 }

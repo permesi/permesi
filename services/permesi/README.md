@@ -201,8 +201,8 @@ Browser clients authenticate with the `permesi_session` cookie. Admin bootstrap/
 (`POST /v1/auth/admin/bootstrap` and `POST /v1/auth/admin/elevate`) require this cookie-backed
 session and accept the OpenBao token in the JSON request body. On successful elevation, `permesi`
 records a short-lived elevation for that exact session in PostgreSQL and returns its expiry. The
-same cookie then authorizes `GET /v1/auth/admin/infra` on any replica until the elevation expires or
-the session ends. No admin bearer token exists; see
+dashboard settings require this elevation. An enabled operator's full session can read
+`GET /v1/auth/admin/infra` on any replica even after elevation ends. See
 [operator designation](../../docs/operator-designation.md#admin-elevation).
 
 ### Passkeys (WebAuthn)

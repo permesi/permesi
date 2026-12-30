@@ -259,7 +259,8 @@ pub struct AdminInfraResponse {
     pub openbao: OpenBaoStatus,
     pub platform: PlatformStats,
     /// IDs of the public Genesis keys whose admission tokens Permesi accepts, to compare with the
-    /// key Genesis signs with. Null when Permesi could not read them lately, and accepts no token.
+    /// key Genesis signs with. Null while Permesi accepts no token: it could not read the
+    /// keys lately, or all of them were withdrawn.
     #[serde(default)]
     pub admission_key_ids: Option<Vec<String>>,
 }

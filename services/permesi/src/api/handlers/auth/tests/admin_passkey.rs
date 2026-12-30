@@ -3,7 +3,7 @@
 
 use super::*;
 use super::{
-    admin_elevation::{Fixture, elevate, operator, send, user},
+    admin_elevation::{Fixture, elevate, operator, send, settings, user},
     webauthn_exchange::Authenticator,
 };
 use crate::api::handlers::auth::storage;
@@ -376,11 +376,17 @@ async fn passkey_elevation_ends_with_passkey_trust_and_designation() -> Result<(
     let f = Fixture::new().await?;
     let (state, app) = f.served_state()?;
     let pool = &f.db.pool;
-    for sql in [
-        "DELETE FROM passkeys",
-        "UPDATE passkeys SET trusted_at=NULL",
-        "UPDATE platform_operators SET token_revision=uuidv4()",
-        "UPDATE platform_operators SET enabled=FALSE",
+    for (sql, expected) in [
+        ("DELETE FROM passkeys", StatusCode::OK),
+        ("UPDATE passkeys SET trusted_at=NULL", StatusCode::OK),
+        (
+            "UPDATE platform_operators SET token_revision=uuidv4()",
+            StatusCode::OK,
+        ),
+        (
+            "UPDATE platform_operators SET enabled=FALSE",
+            StatusCode::FORBIDDEN,
+        ),
     ] {
         let mut alice = person(&state).await?;
         sqlx::query("INSERT INTO platform_operators(user_id) VALUES($1)")
@@ -395,10 +401,11 @@ async fn passkey_elevation_ends_with_passkey_trust_and_designation() -> Result<(
         );
         trust(pool, &alice.key).await?;
         assert_eq!(step_up(&app, &mut alice).await?, StatusCode::OK);
-        assert_eq!(infra(&app, &alice.cookie).await?, StatusCode::OK);
+        assert_eq!(settings(&app, &alice.cookie).await?, StatusCode::OK);
         sqlx::query(sql).execute(pool).await?;
+        assert_eq!(infra(&app, &alice.cookie).await?, expected, "{sql}");
         assert_eq!(
-            infra(&app, &alice.cookie).await?,
+            settings(&app, &alice.cookie).await?,
             StatusCode::FORBIDDEN,
             "{sql}"
         );
@@ -415,9 +422,12 @@ async fn passkey_elevation_rechecks_trust_and_operator_when_it_is_recorded() -> 
     let f = Fixture::new().await?;
     let (state, app) = f.served_state()?;
     let pool = &f.db.pool;
-    for sql in [
-        "UPDATE passkeys SET trusted_at=NULL",
-        "UPDATE platform_operators SET enabled=FALSE",
+    for (sql, expected) in [
+        ("UPDATE passkeys SET trusted_at=NULL", StatusCode::OK),
+        (
+            "UPDATE platform_operators SET enabled=FALSE",
+            StatusCode::FORBIDDEN,
+        ),
     ] {
         let mut alice = person(&state).await?;
         sqlx::query("INSERT INTO platform_operators(user_id) VALUES($1)")
@@ -429,7 +439,12 @@ async fn passkey_elevation_rechecks_trust_and_operator_when_it_is_recorded() -> 
         sqlx::query(sql).execute(pool).await?;
         let (status, _) = send(&app, request(ELEVATE, &alice.cookie, &body)?).await?;
         assert_eq!(status, StatusCode::FORBIDDEN, "{sql}");
-        assert_eq!(infra(&app, &alice.cookie).await?, StatusCode::FORBIDDEN);
+        assert_eq!(infra(&app, &alice.cookie).await?, expected, "{sql}");
+        assert_eq!(
+            settings(&app, &alice.cookie).await?,
+            StatusCode::FORBIDDEN,
+            "{sql}"
+        );
     }
     Ok(())
 }
