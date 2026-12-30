@@ -96,38 +96,37 @@ fn GenesisBadges(
 ) -> impl IntoView {
     let badge_state = Memo::new(move |_| {
         let state = health.get();
+        let live = matches!(state, HealthState::Live { .. });
         let old = overdue.get() && state.is_live();
-        let tone = if old {
-            StatusTone::Warning
+        let legacy = matches!(state, HealthState::LiveWithoutVersion { .. });
+        let mismatch = matches!(alignment.get(), KeyAlignment::Mismatch { .. });
+        let (tone, label) = if old {
+            (StatusTone::Warning, "Stale")
+        } else if legacy {
+            (StatusTone::Warning, "Update needed")
+        } else if mismatch && live {
+            (StatusTone::Warning, "Key not accepted")
         } else {
-            badge_tone(&state)
+            (badge_tone(&state), state.badge_label())
         };
-        let label = if old { "Stale" } else { state.badge_label() };
-        (
-            tone,
-            label,
-            matches!(state, HealthState::Live { .. }) && !old && !paused.get(),
-            matches!(state, HealthState::LiveWithoutVersion { .. }),
-            matches!(alignment.get(), KeyAlignment::Mismatch { .. }),
-        )
+        let extra_mismatch_badge = mismatch && (old || legacy || state.is_bad());
+        let pulse = live && !old && !mismatch && !paused.get();
+        (tone, label, pulse, extra_mismatch_badge)
     });
 
     view! {
         {move || {
-            let (tone, label, live, legacy, mismatch) = badge_state.get();
+            let (tone, label, pulse, extra_mismatch_badge) = badge_state.get();
             view! {
                 <div class="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-                    {(live && !mismatch).then(|| view! {
+                    {pulse.then(|| view! {
                         <span class="relative flex size-2.5 shrink-0" aria-hidden="true">
                             <span class="absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75 motion-safe:animate-ping motion-reduce:hidden"></span>
                             <span class="relative inline-flex size-2.5 rounded-full bg-emerald-500"></span>
                         </span>
                     })}
                     <StatusBadge tone label />
-                    {legacy.then(|| view! {
-                        <StatusBadge tone=StatusTone::Warning label="Update needed" />
-                    })}
-                    {mismatch.then(|| view! {
+                    {extra_mismatch_badge.then(|| view! {
                         <StatusBadge tone=StatusTone::Warning label="Key not accepted" />
                     })}
                 </div>
@@ -262,9 +261,9 @@ fn render_health_notice(state: &HealthState) -> AnyView {
         HealthState::LiveWithoutVersion { .. } => view! {
             <div class="mt-3">
                 <Alert
-                    kind=AlertKind::Error
+                    kind=AlertKind::Warning
                     quiet=true
-                    message="Genesis answers, but it is older than 0.7.3. This Permesi refuses tokens from older versions, so nobody can sign in, sign up, or reset a password until Genesis is updated.".to_owned()
+                    message="Genesis answers, but it is older than 0.7.3. This Permesi refuses its tokens, so nobody can start signing in, signing up, or resetting a password until Genesis is updated.".to_owned()
                 />
             </div>
         }
@@ -274,7 +273,7 @@ fn render_health_notice(state: &HealthState) -> AnyView {
                 <Alert
                     kind=AlertKind::Error
                     quiet=true
-                    message="Genesis reports that it is not ready (HTTP 503). If Genesis cannot issue tokens, nobody can start signing in, signing up, or resetting a password; people already signed in stay signed in.".to_owned()
+                    message="Genesis reports that it is not ready (HTTP 503). New sign-ins, sign-ups, and password resets fail while Genesis cannot issue tokens.".to_owned()
                 />
             </div>
         }
@@ -284,7 +283,7 @@ fn render_health_notice(state: &HealthState) -> AnyView {
                 <Alert
                     kind=AlertKind::Error
                     quiet=true
-                    message="Genesis did not answer your browser in time. If Genesis cannot issue tokens, nobody can start signing in, signing up, or resetting a password; people already signed in stay signed in.".to_owned()
+                    message="Genesis did not answer your browser in time. If visitors cannot reach Genesis either, they cannot start signing in, signing up, or resetting a password.".to_owned()
                 />
             </div>
         }
@@ -294,7 +293,7 @@ fn render_health_notice(state: &HealthState) -> AnyView {
                 <Alert
                     kind=AlertKind::Error
                     quiet=true
-                    message="Your browser could not reach Genesis. If Genesis cannot issue tokens, nobody can start signing in, signing up, or resetting a password; people already signed in stay signed in.".to_owned()
+                    message="Your browser could not reach Genesis. If visitors cannot reach Genesis either, they cannot start signing in, signing up, or resetting a password.".to_owned()
                 />
             </div>
         }
@@ -305,7 +304,7 @@ fn render_health_notice(state: &HealthState) -> AnyView {
                     kind=AlertKind::Error
                     quiet=true
                     message=format!(
-                        "The answer at the Genesis address (HTTP {code}) does not look like Genesis. If Genesis cannot issue tokens, nobody can start signing in, signing up, or resetting a password; people already signed in stay signed in."
+                        "The answer at the Genesis address (HTTP {code}) does not look like Genesis. Check the configured token address; new sign-ins fail if Genesis cannot issue tokens."
                     )
                 />
             </div>
@@ -316,7 +315,7 @@ fn render_health_notice(state: &HealthState) -> AnyView {
                 <Alert
                     kind=AlertKind::Error
                     quiet=true
-                    message="The Genesis address in this web app's settings is not a valid HTTP or HTTPS URL. Nobody can start signing in, signing up, or resetting a password; people already signed in stay signed in.".to_owned()
+                    message="The Genesis address in this web app's settings is not a valid HTTP or HTTPS URL, so browsers cannot request entry tokens.".to_owned()
                 />
             </div>
         }
@@ -355,19 +354,19 @@ fn KeyMismatchBanner(alignment: Signal<KeyAlignment>) -> impl IntoView {
 fn mismatch_copy(active_kid: &str, accepted_key_ids: &[String]) -> (&'static str, String) {
     if accepted_key_ids.is_empty() {
         let detail = if active_kid.is_empty() {
-            "Permesi currently accepts no signing keys and will reject every new entry token. Nobody can start signing in, signing up, or resetting a password; people already signed in stay signed in."
+            "Permesi currently accepts no signing keys and will reject every new entry token until at least one public key is configured."
                 .to_owned()
         } else {
             format!(
-                "Permesi currently accepts no signing keys (Genesis signs with {active_kid}). Permesi will reject every new entry token: nobody can start signing in, signing up, or resetting a password; people already signed in stay signed in."
+                "Permesi currently accepts no signing keys (Genesis signs with {active_kid}) and will reject every new entry token."
             )
         };
-        ("Permesi accepts no Genesis signing keys", detail)
+        ("Permesi accepts no signing keys", detail)
     } else {
         (
             "Genesis signs with a key that Permesi does not accept",
             format!(
-                "Genesis signs new entry tokens with {active_kid}, which is not in Permesi's accepted list ({}). Permesi will reject new entry tokens: nobody can start signing in, signing up, or resetting a password; people already signed in stay signed in.",
+                "Genesis signs new entry tokens with {active_kid}, which is not in Permesi's accepted list ({}). Permesi will reject new entry tokens until the keys match.",
                 accepted_key_ids.join(", ")
             ),
         )

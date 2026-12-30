@@ -85,17 +85,7 @@ fn Dashboard(refused: RwSignal<bool>) -> impl IntoView {
             }
         })
     });
-
-    let trouble = Signal::derive(move || {
-        let bad = |(tone, _): (StatusTone, String)| {
-            matches!(tone, StatusTone::Warning | StatusTone::Danger)
-        };
-        infra.with(|snap| {
-            bad(platform_badge(snap)) || bad(database_badge(snap)) || bad(openbao_badge(snap))
-        }) || monitor.genesis_health.with(|health| {
-            health.is_bad() || matches!(health, HealthState::LiveWithoutVersion { .. })
-        }) || matches!(alignment.get(), KeyAlignment::Mismatch { .. })
-    });
+    let trouble = derive_trouble(monitor, infra, alignment);
 
     view! {
         <div class="min-w-0 space-y-6">
@@ -140,6 +130,23 @@ fn Dashboard(refused: RwSignal<bool>) -> impl IntoView {
             <AdminNavCards />
         </div>
     }
+}
+
+fn derive_trouble(
+    monitor: AdminMonitor,
+    infra: Signal<InfraSnapshot>,
+    alignment: Signal<KeyAlignment>,
+) -> Signal<bool> {
+    Signal::derive(move || {
+        let bad = |(tone, _): (StatusTone, String)| {
+            matches!(tone, StatusTone::Warning | StatusTone::Danger)
+        };
+        infra.with(|snap| {
+            bad(platform_badge(snap)) || bad(database_badge(snap)) || bad(openbao_badge(snap))
+        }) || monitor.genesis_health.with(|health| {
+            health.is_bad() || matches!(health, HealthState::LiveWithoutVersion { .. })
+        }) || matches!(alignment.get(), KeyAlignment::Mismatch { .. })
+    })
 }
 
 #[component]
@@ -237,7 +244,7 @@ fn PlatformSettingsSection(settings_refresh: RwSignal<u32>) -> impl IntoView {
     view! {
         <section
             aria-labelledby="admin-settings-heading"
-            class="min-w-0 space-y-4 rounded-xl border border-gray-200 bg-slate-50/90 p-4 sm:p-6 dark:border-gray-700/80 dark:bg-gray-900/60"
+            class="min-w-0 space-y-4 rounded-xl border border-gray-200 bg-slate-50/90 p-3.5 sm:p-6 dark:border-gray-700/80 dark:bg-gray-900/60"
         >
             <div class="min-w-0 space-y-1">
                 <h2
@@ -393,6 +400,18 @@ fn DatabaseCard(infra: Signal<InfraSnapshot>) -> impl IntoView {
                 .map_or_else(|| "—".to_owned(), |d| format_connections(&d.database))
         })
     });
+    let reported_status = Memo::new(move |_| {
+        infra.with(|snap| {
+            if snap.is_stale() {
+                "Stale".to_owned()
+            } else {
+                snap.last_good
+                    .as_ref()
+                    .map_or_else(|| "Unavailable".to_owned(), |d| d.database.status.clone())
+            }
+        })
+    });
+
     let size_text = Memo::new(move |_| {
         infra.with(|snap| {
             snap.last_good.as_ref().map_or_else(
@@ -427,7 +446,7 @@ fn DatabaseCard(infra: Signal<InfraSnapshot>) -> impl IntoView {
                     <div class="space-y-2">
                         <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
                             <span class="text-gray-500 dark:text-gray-400">"Status"</span>
-                            <span class="min-w-0 break-words font-medium text-gray-900 dark:text-white">{move || badge.get().1}</span>
+                            <span class="min-w-0 break-words font-medium text-gray-900 dark:text-white">{move || reported_status.get()}</span>
                         </div>
                         <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
                             <span class="text-gray-500 dark:text-gray-400">"Pool Size"</span>
@@ -546,12 +565,13 @@ fn database_badge(snap: &InfraSnapshot) -> (StatusTone, String) {
     } else if snap.is_stale() {
         (StatusTone::Warning, "Stale".to_owned())
     } else if let Some(data) = &snap.last_good {
-        let tone = if data.database.status == "ok" {
-            StatusTone::Positive
+        if data.database.status != "ok" {
+            (StatusTone::Danger, data.database.status.clone())
+        } else if data.database.permesi_size_bytes.is_none() {
+            (StatusTone::Warning, "Partial".to_owned())
         } else {
-            StatusTone::Danger
-        };
-        (tone, data.database.status.clone())
+            (StatusTone::Positive, data.database.status.clone())
+        }
     } else {
         (StatusTone::Danger, "Unavailable".to_owned())
     }

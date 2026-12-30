@@ -47,7 +47,7 @@ pub fn SignUpPage() -> impl IntoView {
         <Show
             when=move || !is_loading.get()
             fallback=|| view! {
-                <div class="min-h-[70vh] flex items-center justify-center px-6 py-10">
+                <div class="flex min-h-[70vh] items-center justify-center px-1 py-8 sm:px-6 sm:py-10">
                     <Spinner />
                 </div>
             }
@@ -58,9 +58,13 @@ pub fn SignUpPage() -> impl IntoView {
                 } else {
                     match settings.get() {
                         None => view! {
-                            <div class="min-h-[70vh] flex items-center justify-center px-6 py-10"><Spinner /></div>
+                            <div class="flex min-h-[70vh] items-center justify-center px-1 py-8 sm:px-6 sm:py-10">
+                                <Spinner />
+                            </div>
                         }.into_any(),
-                        Some(Ok(settings)) if !settings.email_registration_enabled => view! { <WithProviderOnly /> }.into_any(),
+                        Some(Ok(settings)) if !settings.email_registration_enabled => {
+                            view! { <WithProviderOnly /> }.into_any()
+                        }
                         // The server decides, so a setting that can't be read hides nothing.
                         Some(_) => view! { <SignupForm /> }.into_any(),
                     }
@@ -70,22 +74,36 @@ pub fn SignUpPage() -> impl IntoView {
     }
 }
 
-/// What somebody new can do here while nobody registers with an email address.
+/// What a first-time visitor sees when email registration is off and new accounts use providers.
 #[component]
 fn WithProviderOnly() -> impl IntoView {
     view! {
-        <div class="min-h-[70vh] flex items-center justify-center px-6 py-10">
-            <section id="signup-provider-only" class="min-w-0 w-full max-w-md space-y-5 rounded-2xl border border-slate-200 bg-white/90 p-6 shadow-[0_20px_60px_-40px_rgba(15,23,42,0.35)] backdrop-blur sm:p-8 dark:border-slate-700 dark:bg-slate-900">
-                <div class="space-y-1.5">
-                    <h1 class="text-2xl font-semibold text-slate-900 dark:text-white">"Create account"</h1>
-                    <p class="text-sm text-slate-600 dark:text-slate-300">
-                        "You can't register with an email address here. Continue with an account you already have. If you are new, this also creates your account."
+        <div class="flex min-h-[70vh] items-center justify-center px-1 py-8 sm:px-6 sm:py-10">
+            <section
+                id="signup-provider-only"
+                class="min-w-0 w-full max-w-md space-y-5 rounded-2xl border border-slate-200 bg-white/95 p-5 shadow-[0_20px_60px_-40px_rgba(15,23,42,0.35)] backdrop-blur sm:p-8 dark:border-slate-700 dark:bg-slate-900 dark:shadow-none"
+            >
+                <div class="space-y-2">
+                    <h1 class="text-2xl font-semibold text-slate-900 dark:text-white">
+                        "Create account"
+                    </h1>
+                    <p class="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                        "New accounts here use a sign-in provider instead of an email address and password. If you are new, continuing with a provider also creates your account."
                     </p>
                 </div>
-                <ProviderSignIn new_people=true when_none="Registration is closed at the moment." />
-                <p class="text-sm text-slate-600 dark:text-slate-300">
+                <ProviderSignIn
+                    new_people=true
+                    when_none="Registration is closed right now. No sign-in provider is currently open to new accounts."
+                />
+                <p class="border-t border-slate-100 pt-4 text-sm text-slate-600 dark:border-slate-700/80 dark:text-slate-300">
                     "Already have an account? "
-                    <A href={paths::LOGIN} {..} class="cursor-pointer font-medium text-blue-700 hover:underline dark:text-blue-300">"Sign in"</A>
+                    <A
+                        href={paths::LOGIN}
+                        {..}
+                        class="cursor-pointer rounded font-medium text-blue-700 hover:text-blue-800 hover:underline focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-blue-400 dark:hover:text-blue-300"
+                    >
+                        "Sign in"
+                    </A>
                 </p>
             </section>
         </div>
@@ -140,60 +158,71 @@ fn SignupForm() -> impl IntoView {
         submit(None);
     };
 
+    let action_pending = signup_action.pending();
+    let form_busy = Signal::derive(move || {
+        action_pending.get() || error.get().is_some_and(|err| err.wait().is_some())
+    });
+    let on_challenge = Callback::new(move |token| submit(Some(token)));
+
     view! {
-        <div class="min-h-[70vh] flex items-center justify-center px-6 py-10">
+        <div class="flex min-h-[70vh] items-center justify-center px-1 py-8 sm:px-6 sm:py-10">
             <form
-                                class="w-full max-w-md rounded-2xl border border-slate-200 bg-white/90 p-6 shadow-[0_20px_60px_-40px_rgba(15,23,42,0.35)] backdrop-blur sm:p-8"
-                                on:submit=on_submit
-                            >
-                                <div class="space-y-1.5">
-                                    <h1 class="text-2xl font-semibold text-slate-900">
-                                        "Create account"
-                                    </h1>
-                                    <p class="text-sm text-slate-500">
-                                        "Start with a password. You can add passkeys after signing in."
-                                    </p>
-                                </div>
+                class="min-w-0 w-full max-w-md rounded-2xl border border-slate-200 bg-white/95 p-5 shadow-[0_20px_60px_-40px_rgba(15,23,42,0.35)] backdrop-blur sm:p-8 dark:border-slate-700 dark:bg-slate-900 dark:shadow-none"
+                on:submit=on_submit
+            >
+                <div class="space-y-1.5">
+                    <h1 class="text-2xl font-semibold text-slate-900 dark:text-white">
+                        "Create account"
+                    </h1>
+                    <p class="text-sm text-slate-600 dark:text-slate-300">
+                        "Start with a password. You can add passkeys after signing in."
+                    </p>
+                </div>
 
-                                <SignupFields set_email set_password set_confirm_password pending=Signal::derive(move || signup_action.pending().get() || error.get().is_some_and(|err| err.wait().is_some())) />
-
-                                {move || {
-                                    signup_action
-                                        .pending()
-                                        .get()
-                                        .then_some(view! { <div class="mt-4"><Spinner /></div> })
-                                }}
-                                {move || {
-                                    success
-                                        .get()
-                                        .then_some(view! {
-                                            <div class="mt-4">
-                                                <Alert
-                                                    kind=AlertKind::Success
-                                                    message="Check your email to verify your account. Open the link in this browser. If nothing arrives, you may already have an account or have asked a moment ago.".to_string()
-                                                />
-                                            </div>
-                                        })
-                                }}
-                                {move || {
-                                    error.get().map(|err| {
-                                        if let Some(challenge) = err.challenge().cloned() {
-                                            return view! {
-                                                <HumanCheck action="signup" challenge on_token=move |token| submit(Some(token)) />
-                                            }
-                                            .into_any();
-                                        }
-                                        let message = err.signup_message();
-                                        view! {
-                                            <div class="mt-4">
-                                                <ErrorNotice error=err message=message on_end=move |()| set_error.set(None) />
-                                            </div>
-                                        }
-                                        .into_any()
-                                    })
-                                }}
+                <SignupFields set_email set_password set_confirm_password pending=form_busy />
+                <SignupFeedback pending=action_pending.into() success error set_error on_challenge />
             </form>
         </div>
+    }
+}
+
+#[component]
+fn SignupFeedback(
+    pending: Signal<bool>,
+    success: ReadSignal<bool>,
+    error: ReadSignal<Option<AppError>>,
+    set_error: WriteSignal<Option<AppError>>,
+    on_challenge: Callback<String>,
+) -> impl IntoView {
+    view! {
+        {move || pending.get().then_some(view! { <div class="mt-4"><Spinner /></div> })}
+        {move || {
+            success.get().then_some(view! {
+                <div class="mt-4">
+                    <Alert
+                        kind=AlertKind::Success
+                        message="Check your email to verify your account. Open the link in this browser. If nothing arrives, you may already have an account or have asked a moment ago.".to_string()
+                    />
+                </div>
+            })
+        }}
+        {move || {
+            error.get().map(|err| {
+                if let Some(challenge) = err.challenge().cloned() {
+                    return view! {
+                        <HumanCheck action="signup" challenge on_token=move |token| on_challenge.run(token) />
+                    }
+                    .into_any();
+                }
+                let message = err.signup_message();
+                view! {
+                    <div class="mt-4">
+                        <ErrorNotice error=err message=message on_end=move |()| set_error.set(None) />
+                    </div>
+                }
+                .into_any()
+            })
+        }}
     }
 }
 
@@ -205,67 +234,60 @@ fn SignupFields(
     set_confirm_password: WriteSignal<String>,
     pending: Signal<bool>,
 ) -> impl IntoView {
+    const LABEL_CLASS: &str = "mb-2 block text-sm font-medium text-slate-700 dark:text-slate-200";
+    const INPUT_CLASS: &str = "w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:ring-2 focus:ring-slate-200 focus:outline-none dark:border-slate-600 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400 dark:focus:border-blue-400 dark:focus:ring-blue-500/30";
+
     view! {
-                                <div class="mt-6 space-y-4">
-                                    <div>
-                                        <label
-                                            class="block mb-2 text-sm font-medium text-slate-700"
-                                            for="email"
-                                        >
-                                            "Email"
-                                        </label>
-                                        <input
-                                            id="email"
-                                            type="email"
-                                            autofocus
-                                            class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
-                                            autocomplete="email"
-                                            inputmode="email"
-                                            placeholder="name@inbox.im"
-                                            required
-                                            on:input=move |event| set_email.set(event_target_value(&event))
-                                        />
-                                    </div>
-                                    <div>
-                                        <label
-                                            class="block mb-2 text-sm font-medium text-slate-700"
-                                            for="password"
-                                        >
-                                            "Password"
-                                        </label>
-                                        <input
-                                            id="password"
-                                            type="password"
-                                            class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
-                                            autocomplete="new-password"
-                                            required
-                                            on:input=move |event| set_password.set(event_target_value(&event))
-                                        />
-                                    </div>
-                                    <div>
-                                        <label
-                                            class="block mb-2 text-sm font-medium text-slate-700"
-                                            for="confirm_password"
-                                        >
-                                            "Confirm password"
-                                        </label>
-                                        <input
-                                            id="confirm_password"
-                                            type="password"
-                                            class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
-                                            autocomplete="new-password"
-                                            required
-                                            on:input=move |event| {
-                                                set_confirm_password.set(event_target_value(&event));
-                                            }
-                                        />
-                                    </div>
+        <div class="mt-6 space-y-4">
+            <div>
+                <label class=LABEL_CLASS for="email">
+                    "Email"
+                </label>
+                <input
+                    id="email"
+                    type="email"
+                    autofocus
+                    class=INPUT_CLASS
+                    autocomplete="email"
+                    inputmode="email"
+                    placeholder="name@inbox.im"
+                    required
+                    on:input=move |event| set_email.set(event_target_value(&event))
+                />
+            </div>
+            <div>
+                <label class=LABEL_CLASS for="password">
+                    "Password"
+                </label>
+                <input
+                    id="password"
+                    type="password"
+                    class=INPUT_CLASS
+                    autocomplete="new-password"
+                    required
+                    on:input=move |event| set_password.set(event_target_value(&event))
+                />
+            </div>
+            <div>
+                <label class=LABEL_CLASS for="confirm_password">
+                    "Confirm password"
+                </label>
+                <input
+                    id="confirm_password"
+                    type="password"
+                    class=INPUT_CLASS
+                    autocomplete="new-password"
+                    required
+                    on:input=move |event| {
+                        set_confirm_password.set(event_target_value(&event));
+                    }
+                />
+            </div>
 
-                                    <Button button_type="submit" disabled=pending>
-                                        "Create account"
-                                    </Button>
-                                </div>
-
+            <Button button_type="submit" disabled=pending>
+                "Create account"
+            </Button>
+        </div>
     }
 }
 

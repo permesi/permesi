@@ -91,7 +91,8 @@ impl InfraSnapshot {
             InfraDigestPhase::Stale
         } else if let Some(data) = &self.last_good {
             InfraDigestPhase::Fresh {
-                database_ok: data.database.status == "ok",
+                database_ok: data.database.status == "ok"
+                    && data.database.permesi_size_bytes.is_some(),
                 openbao_ok: data.openbao.status == "ok" && data.openbao.sealed == Some(false),
                 platform_ok: data.platform.operator_count.is_some()
                     && data.platform.recent_attempts_count.is_some(),
@@ -478,7 +479,13 @@ impl AdminMonitor {
                 tracker.note_failure(retry_after);
             }
 
-            if should_fetch_keyset_after_health(fetched_keys_upfront, &prev_health, &next_health) {
+            let refresh_keys = !self.is_paused.try_get_untracked().unwrap_or(true)
+                && should_fetch_keyset_after_health(
+                    fetched_keys_upfront,
+                    &prev_health,
+                    &next_health,
+                );
+            if refresh_keys {
                 let _ = self
                     .rhythm
                     .try_update_value(|r| r.record_keyset_checked(js_sys::Date::now()));

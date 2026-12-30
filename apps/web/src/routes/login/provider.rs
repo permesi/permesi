@@ -11,7 +11,7 @@
 
 use crate::{
     app_lib::AppError,
-    components::{Alert, AlertKind, ErrorNotice, HumanCheck, ui::ProviderIcon},
+    components::{Alert, AlertKind, ErrorNotice, HumanCheck, Spinner, ui::ProviderIcon},
     features::{
         auth::{client, state::use_auth, token},
         providers::{self, Failure, Login, Outcome, Provider},
@@ -77,17 +77,26 @@ pub(crate) fn ProviderSignIn(
     let blocked =
         move || start.pending().get() || error.get().is_some_and(|error| error.wait().is_some());
     view! {
+        {move || (!when_none.is_empty() && list.get().is_none()).then(|| view! {
+            <div class="flex justify-center border-t border-slate-100 pt-4 dark:border-slate-700/80">
+                <Spinner />
+            </div>
+        })}
         {move || list.get().filter(|list| !list.is_empty()).map(|list| view! {
-            <div class="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-700">
+            <div class="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-700/80">
                 {list.into_iter().map(|provider| {
                     let label = format!("Continue with {}", provider.name);
                     let icon = provider.icon();
                     view! {
-                        <button type="button"
-                            class="flex w-full cursor-pointer items-center justify-center gap-3 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-70"
+                        <button
+                            type="button"
+                            class="flex min-w-0 w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-800 shadow-xs transition hover:border-slate-400 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-70 sm:px-4 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:hover:border-slate-500 dark:hover:bg-slate-700"
                             disabled=blocked
-                            on:click=move |_| go(provider.clone(), None)>
-                            <ProviderIcon icon size="size-5 border-0" />
+                            on:click=move |_| go(provider.clone(), None)
+                        >
+                            {icon.map(|src| view! {
+                                <ProviderIcon icon=Some(src) size="size-6 p-1 border-0" />
+                            })}
                             <span class="min-w-0 [overflow-wrap:anywhere]">{label}</span>
                         </button>
                     }
@@ -147,7 +156,7 @@ pub(super) fn ProviderReturn() -> impl IntoView {
     }
     view! {
         {move || failure.get().map(|failure| view! {
-            <div class="mx-auto w-full max-w-md px-6 pt-6">
+            <div class="mx-auto w-full max-w-md px-1 pt-6 sm:px-6">
                 <Alert kind=AlertKind::Info message=failure.message().to_owned() />
             </div>
         })}

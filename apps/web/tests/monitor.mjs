@@ -114,7 +114,11 @@ async function checkLiveCards({wait, evaluate, screenshots, count, armed, fire})
   assert(await evaluate('keptCards.every(c=>c && c.isConnected) && document.activeElement===refreshButton'), 'Refresh keeps the cards and keyboard focus');
 
   // The next check changes values in place: the same elements, and opened details stay open.
-  await evaluate(`${card}.querySelector('details').open=true;window.keptCard=${card};window.keptDetails=${card}.querySelector('details');void 0`);
+  const tops = "JSON.stringify(['admin-database','admin-openbao'].map(id=>document.getElementById(id).getBoundingClientRect().top+scrollY))";
+  const topsBefore = await evaluate(tops);
+  await evaluate(`${card}.querySelector('details').open=true;void 0`);
+  assert.equal(await evaluate(tops), topsBefore, 'Opened key details do not move the other cards');
+  await evaluate(`window.keptCard=${card};window.keptDetails=${card}.querySelector('details');void 0`);
   await screenshots('monitor-keys');
   let [healthReads, keyReads] = [count('/health'), count('/paserk.json')];
   health = [200, {...live, version: '0.0.2'}];
