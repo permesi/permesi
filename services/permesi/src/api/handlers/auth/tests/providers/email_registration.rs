@@ -27,9 +27,22 @@ impl Lab {
     async fn can_turn_off(&self) -> Result<bool> {
         let (status, body) = self.send("GET", SWITCH, None).await?;
         assert_eq!(status, StatusCode::OK, "{body}");
-        body.get("provider_accepts_new_people")
+        let open = body
+            .get("provider_accepts_new_people")
             .and_then(Value::as_bool)
-            .context("provider_accepts_new_people")
+            .context("provider_accepts_new_people")?;
+        assert_eq!(open, self.provider_for_new_people().await?);
+        Ok(open)
+    }
+
+    /// Whether the sign-up page may offer a provider to somebody new, as anybody can read it.
+    async fn provider_for_new_people(&self) -> Result<bool> {
+        let (_, body) = self.send("GET", "/v1/auth/providers", None).await?;
+        let list = body.pointer("/providers").and_then(Value::as_array);
+        Ok(list
+            .context("providers")?
+            .iter()
+            .any(|provider| provider.get("accepts_new_people") == Some(&json!(true))))
     }
 
     async fn offered(&self) -> Result<bool> {

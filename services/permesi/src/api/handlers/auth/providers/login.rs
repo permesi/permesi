@@ -58,6 +58,9 @@ pub(crate) struct AvailableProvider {
     name: &'static str,
     /// An SVG image as a `data:` address.
     icon: String,
+    /// Whether somebody without an account here can come in with it, at least somebody whom an
+    /// operator named. Each sign-in is still decided on its own.
+    accepts_new_people: bool,
 }
 
 /// Lists the providers operators enabled. The answer is the same for everybody.
@@ -70,13 +73,28 @@ pub(crate) async fn list_providers(
     State(auth): State<Arc<AuthState>>,
 ) -> Response {
     let mut list = Vec::new();
-    if auth.providers().is_some() {
+    if let Some(providers) = auth.providers() {
+        let strangers = auth.config().registration().takes_signups();
+        let open = async {
+            let mut connection = pool.acquire().await?;
+            providers
+                .open_to_new_people(&mut connection, strangers)
+                .await
+        };
+        let open = match open.await {
+            Ok(open) => open,
+            Err(error) => {
+                error!("Failed to read which sign-in providers accept new people: {error}");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        };
         for provider in Provider::all() {
             match Stored::enabled(&pool, provider).await {
                 Ok(Some(_)) => list.push(AvailableProvider {
                     provider,
                     name: provider.name(),
                     icon: provider.icon(),
+                    accepts_new_people: open.iter().any(|open| open.id() == provider.id()),
                 }),
                 Ok(None) => {}
                 Err(error) => {

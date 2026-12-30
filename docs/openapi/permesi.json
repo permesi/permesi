@@ -12534,9 +12534,14 @@
         "required": [
           "provider",
           "name",
-          "icon"
+          "icon",
+          "accepts_new_people"
         ],
         "properties": {
+          "accepts_new_people": {
+            "type": "boolean",
+            "description": "Whether somebody without an account here can come in with it, at least somebody whom an\noperator named. Each sign-in is still decided on its own."
+          },
           "icon": {
             "type": "string",
             "description": "An SVG image as a `data:` address."

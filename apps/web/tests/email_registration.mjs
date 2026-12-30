@@ -90,10 +90,15 @@ export async function checkSignupSettings({goto, wait, evaluate, screenshots, se
   settingsStatus(true);
   await page('on', form);
   status.enabled = false;
-  providers = [{provider: 'google', name: 'Google', icon: ''}];
+  providers = [{provider: 'google', name: 'Google', icon: '', accepts_new_people: true},
+    {provider: 'github', name: 'GitHub', icon: '', accepts_new_people: false}];
   await page('providers', `${only}?.querySelector('button')?.innerText.includes('Continue with Google')`);
   assert(await evaluate(`${only}.innerText.includes('also creates your account')`));
   assert(!await evaluate("document.querySelector('main form')"));
+  // GitHub lets in nobody without an account, so it would only lead somebody new to a refusal.
+  assert(!await evaluate(`${only}.innerText.includes('GitHub')`));
+  providers = [providers[1]];
+  await page('nobody-new', `${only}?.innerText.includes('Registration is closed')`);
   providers = [];
   await page('closed', `${only}?.innerText.includes('Registration is closed')`);
   assert(!await evaluate("document.querySelector('main form, #signup-provider-only button')"));

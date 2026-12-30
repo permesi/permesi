@@ -82,7 +82,7 @@ fn WithProviderOnly() -> impl IntoView {
                         "You can't register with an email address here. Continue with an account you already have. If you are new, this also creates your account."
                     </p>
                 </div>
-                <ProviderSignIn when_none="Registration is closed at the moment." />
+                <ProviderSignIn new_people=true when_none="Registration is closed at the moment." />
                 <p class="text-sm text-slate-600 dark:text-slate-300">
                     "Already have an account? "
                     <A href={paths::LOGIN} {..} class="cursor-pointer font-medium text-blue-700 hover:underline dark:text-blue-300">"Sign in"</A>

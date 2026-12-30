@@ -39,10 +39,18 @@ impl Newcomer {
 
 /// Offers the providers the operators enabled. Without any, or when the list can't be read,
 /// only `when_none` is shown, on the sign-in page nothing: the other ways to sign in work without it.
+/// With `new_people` it leaves out the providers that let in nobody without an account.
 #[component]
-pub(crate) fn ProviderSignIn(#[prop(optional)] when_none: &'static str) -> impl IntoView {
+pub(crate) fn ProviderSignIn(
+    #[prop(optional)] when_none: &'static str,
+    #[prop(optional)] new_people: bool,
+) -> impl IntoView {
     let error = RwSignal::new(None::<AppError>);
-    let list = LocalResource::new(|| async { providers::available().await.unwrap_or_default() });
+    let list = LocalResource::new(move || async move {
+        let mut list = providers::available().await.unwrap_or_default();
+        list.retain(|provider| !new_people || provider.accepts_new_people);
+        list
+    });
     let new_account = use_context::<Newcomer>().is_some_and(|newcomer| newcomer.0);
     let chosen = RwSignal::new(None::<Provider>);
     let start = Action::new_local(move |(provider, token): &(Provider, Option<String>)| {

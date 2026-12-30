@@ -116,11 +116,10 @@ async fn read(
     Ok(EmailRegistrationStatus {
         enabled: email_registration::enabled(&mut *connection).await?,
         provider_accepts_new_people: match auth.providers() {
-            Some(providers) => {
-                providers
-                    .accept_new_people(connection, policy.takes_signups())
-                    .await?
-            }
+            Some(providers) => !providers
+                .open_to_new_people(connection, policy.takes_signups())
+                .await?
+                .is_empty(),
             None => false,
         },
         signup: policy.signup_rule(),

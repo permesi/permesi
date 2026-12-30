@@ -29,6 +29,9 @@ pub struct Provider {
     /// The name people know.
     pub name: String,
     icon: String,
+    /// Whether somebody without an account here can come in with it. Only the public list says it.
+    #[serde(default)]
+    pub accepts_new_people: bool,
 }
 
 impl Provider {

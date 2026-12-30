@@ -322,20 +322,20 @@ impl Providers {
         Ok(providers)
     }
 
-    /// Whether a provider that is on can let in somebody who has no account here: anyone, somebody in
+    /// The providers that are on and can let in somebody who has no account here: anyone, somebody in
     /// the list of the instance, or somebody whom an application names. `strangers` says whether the
     /// signup options of this server let in people whom no operator named. It authorizes nobody.
-    pub(super) async fn accept_new_people(
+    pub(super) async fn open_to_new_people(
         &self,
         connection: &mut PgConnection,
         strangers: bool,
-    ) -> Result<bool, sqlx::Error> {
+    ) -> Result<Vec<Provider>, sqlx::Error> {
         let responsible: Vec<&str> = Provider::all()
             .filter(|provider| provider.confirms_addresses())
             .map(Provider::id)
             .collect();
-        let servers: Vec<Option<String>> = sqlx::query_scalar(
-            "SELECT p.address FROM identity_providers p
+        let servers: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT p.provider,p.address FROM identity_providers p
              WHERE p.enabled AND p.provider=ANY($1) AND ((p.new_people='anyone' AND $2)
                  OR EXISTS(SELECT FROM entry_rules r LEFT JOIN applications a ON a.id=r.application_id
                      WHERE r.provider=p.provider AND CASE WHEN r.application_id IS NULL
@@ -347,11 +347,16 @@ impl Providers {
         .fetch_all(connection)
         .await?;
         // Such a server is refused at every sign-in once the options of this one exclude it.
-        Ok(servers.iter().any(|address| {
-            address
-                .as_deref()
-                .is_none_or(|address| self.accepts_address(address))
-        }))
+        Ok(Provider::all()
+            .filter(|provider| {
+                servers.iter().any(|(id, address)| {
+                    id == provider.id()
+                        && address
+                            .as_deref()
+                            .is_none_or(|address| self.accepts_address(address))
+                })
+            })
+            .collect())
     }
 
     /// The return address that has to be registered at the provider, character by character.
