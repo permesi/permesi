@@ -282,6 +282,15 @@ async fn infra(router: &Router, cookie: Option<&str>) -> Result<StatusCode> {
         body.pointer("/database/permesi_size_bytes")
             .is_some_and(Value::is_i64)
     );
+    // Only an elevated operator sees which Genesis keys are accepted, and only their public IDs.
+    let key_ids = body.pointer("/admission_key_ids").and_then(Value::as_array);
+    assert_eq!(status == StatusCode::OK, key_ids.is_some());
+    assert!(key_ids.is_none_or(|ids| {
+        !ids.is_empty()
+            && ids
+                .iter()
+                .all(|id| id.as_str().is_some_and(|id| id.starts_with("k4.pid.")))
+    }));
     Ok(status)
 }
 

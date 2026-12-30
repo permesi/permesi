@@ -47,7 +47,10 @@ use super::{
     },
     utils::{Client, hash_session_token},
 };
-use crate::openbao::step_up::{LookupSelfError, StepUpClient};
+use crate::{
+    api::handlers::AdmissionVerifier,
+    openbao::step_up::{LookupSelfError, StepUpClient},
+};
 use openbao_client::OpenBaoTransport;
 
 const DEFAULT_ADMIN_TTL_SECONDS: i64 = 12 * 60 * 60; // 12 hours
@@ -246,6 +249,7 @@ pub async fn admin_infra(
     headers: HeaderMap,
     pool: State<sqlx::PgPool>,
     admin_state: State<Arc<AdminState>>,
+    admission: State<Arc<AdmissionVerifier>>,
 ) -> impl IntoResponse {
     if let Err(status) = require_elevation(&headers, &pool).await {
         return status.into_response();
@@ -298,6 +302,7 @@ pub async fn admin_infra(
         database,
         openbao,
         platform,
+        admission_key_ids: admission.accepted_key_ids().await,
     };
     (StatusCode::OK, Json(response)).into_response()
 }

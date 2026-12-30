@@ -183,6 +183,10 @@ call and never stored. On success Permesi writes one row for that session in
 `platform_operator_elevations` and returns only its expiry. `GET /v1/auth/admin/infra`
 is then authorized by the session cookie and that row: `401` without a live full
 session of an active account, `403` while the session holds no current elevation.
+Its `admission_key_ids` lists the public IDs of the Genesis keys Permesi accepts, so an
+operator can compare them with the active key in `/paserk.json` of Genesis. It is `null`
+while Permesi could not read those keys and refuses every admission token. Permesi reads
+them from OpenBao and never asks Genesis.
 The [user image switch](public-identity.md#turning-all-user-images-off) and
 [removing one account's image](public-identity.md#removing-one-accounts-image) need the same
 elevation, rechecked under the identity and session locks when something changes.

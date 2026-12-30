@@ -12232,6 +12232,16 @@
           "platform"
         ],
         "properties": {
+          "admission_key_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "IDs of the public Genesis keys whose admission tokens Permesi accepts, to compare with the\nkey Genesis signs with. Null when Permesi could not read them lately, and accepts no token."
+          },
           "database": {
             "$ref": "#/components/schemas/DatabaseStats"
           },

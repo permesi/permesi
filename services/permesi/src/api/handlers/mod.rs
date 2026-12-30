@@ -176,6 +176,21 @@ impl AdmissionVerifier {
         self
     }
 
+    /// The IDs of the public keys whose tokens are accepted right now. `None` when that is not
+    /// known, because the last observation is too old; then every token is refused.
+    pub(crate) async fn accepted_key_ids(&self) -> Option<Vec<String>> {
+        let stored = self.snapshot.read().await;
+        let snapshot = stored.as_ref().filter(|snapshot| snapshot.is_current())?;
+        Some(
+            snapshot
+                .keyset
+                .keys
+                .iter()
+                .map(|key| key.kid.clone())
+                .collect(),
+        )
+    }
+
     /// Poll only the core-controlled KV v2 record. Read failures age out the last
     /// successful observation. Stopping the service drops the reader's weak reference.
     pub(crate) fn start(
@@ -603,12 +618,20 @@ mod tests {
         };
         let future = Instant::now() + Duration::from_secs(60);
         assert!(!verify_token(&verifier, &token, AdmissionPurpose::Login).await);
+        // Operators see the IDs of the keys exactly while their tokens are accepted.
+        assert_eq!(verifier.accepted_key_ids().await, None);
         verifier.install(observation(1, future, 1)?).await?;
+        assert_eq!(
+            verifier.accepted_key_ids().await,
+            Some(vec![keys.active_kid.clone()])
+        );
         assert!(verify_token(&verifier, &token, AdmissionPurpose::Login).await);
         verifier.install(observation(1, Instant::now(), 2)?).await?;
+        assert_eq!(verifier.accepted_key_ids().await, None);
         assert!(!verify_token(&verifier, &token, AdmissionPurpose::Login).await);
         assert!(verifier.install(observation(1, future, 1)?).await.is_err());
         verifier.install(observation(2, future, 3)?).await?;
+        assert_eq!(verifier.accepted_key_ids().await, None);
         assert!(verifier.install(observation(1, future, 1)?).await.is_err());
         assert!(!verify_token(&verifier, &token, AdmissionPurpose::Login).await);
         Ok(())
