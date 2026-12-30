@@ -93,20 +93,19 @@ pub(super) fn EmailRegistrationCard(refresh: RwSignal<u32>) -> impl IntoView {
                     <span class="min-w-0 break-words">"Registration with email"</span>
                 </h2>
                 {move || shown.get().map(|answer| {
-                    let (tone, label) = badge(answer.as_ref().ok());
+                    let (tone, label) = if unconfirmed.get() {
+                        (StatusTone::Neutral, "Checking…")
+                    } else {
+                        badge(answer.as_ref().ok())
+                    };
                     view! { <StatusBadge tone label /> }
                 })}
             </div>
             <p class="text-sm text-gray-500 dark:text-gray-400">
                 "Lets new people create an account with an email address and a password. Turn this off if new accounts should only be created through a sign-in provider such as Google. People who already have an account can still sign in as usual."
             </p>
-            <div aria-live="polite">
-                {move || {
-                    let message = error.get();
-                    (!message.is_empty()).then(|| view! { <Alert kind=AlertKind::Error message=message quiet=true /> })
-                }}
-            </div>
-            {move || match shown.get() {
+            <ChangeError error shown unconfirmed />
+            {move || match shown.get().filter(|_| !unconfirmed.get()) {
                 Some(Ok(status)) => view! { <Policy status /> }.into_any(),
                 Some(Err(())) => view! {
                     <p class="text-sm text-gray-700 dark:text-gray-200">
@@ -121,13 +120,43 @@ pub(super) fn EmailRegistrationCard(refresh: RwSignal<u32>) -> impl IntoView {
     }
 }
 
-/// A button that is switched off loses the keyboard focus, so it gets it back after a change.
+/// What went wrong with a change, and where the state on the card comes from. An answer that got
+/// lost says nothing about the change, which can even end later.
+#[component]
+fn ChangeError(
+    error: RwSignal<String>,
+    shown: RwSignal<Option<Result<EmailRegistration, ()>>>,
+    unconfirmed: RwSignal<bool>,
+) -> impl IntoView {
+    view! {
+        <div aria-live="polite">
+            {move || {
+                let mut message = error.get();
+                if message.is_empty() {
+                    return None;
+                }
+                if unconfirmed.get() {
+                    message.push_str(" Reading the current state…");
+                } else if shown.with(|shown| matches!(shown, Some(Ok(_)))) {
+                    message.push_str(" The state below was read afterwards.");
+                }
+                Some(view! { <Alert kind=AlertKind::Error message=message quiet=true /> })
+            }}
+        </div>
+    }
+}
+
+/// A button that is switched off loses the keyboard focus, so it gets it back after a change,
+/// unless the operator went on to something else meanwhile.
 fn focus_after(busy: Signal<bool>, toggle: NodeRef<leptos::html::Button>) {
     Effect::new(move |was_busy: Option<bool>| {
         let busy = busy.get();
         if was_busy == Some(true) && !busy {
             request_animation_frame(move || {
-                if let Some(button) = toggle.try_get_untracked().flatten() {
+                let lost = document()
+                    .active_element()
+                    .is_none_or(|element| element.tag_name() == "BODY");
+                if lost && let Some(button) = toggle.try_get_untracked().flatten() {
                     let _ = button.focus();
                 }
             });
@@ -238,7 +267,7 @@ fn change_failure(error: &AppError) -> String {
         } if code == "no_provider_for_new_people" => {
             "Registration with email stays on: no sign-in provider lets new people in any more."
         }
-        _ => "The change could not be confirmed. The state shown here is being read again.",
+        _ => "The change could not be confirmed.",
     }
     .to_owned()
 }

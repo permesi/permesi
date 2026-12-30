@@ -119,6 +119,8 @@ fn WithProviderOnly() -> impl IntoView {
 /// instead of offering a form that may lead nowhere. Providers work without the setting.
 #[component]
 fn SettingsUnreadable(#[prop(into)] retry: Callback<()>) -> impl IntoView {
+    // The next answer builds this page anew.
+    let trying_again = RwSignal::new(false);
     view! {
         <div class="flex min-h-[70vh] items-center justify-center px-1 py-8 sm:px-6 sm:py-10">
             <section
@@ -130,8 +132,19 @@ fn SettingsUnreadable(#[prop(into)] retry: Callback<()>) -> impl IntoView {
                     kind=AlertKind::Info
                     message="We could not check how to create an account here. Please try again.".to_owned()
                 />
-                <Button on_click=move |_| retry.run(())>"Try again"</Button>
-                <ProviderSignIn new_people=true />
+                <Button
+                    disabled=trying_again
+                    on_click=move |_| {
+                        trying_again.set(true);
+                        retry.run(());
+                    }
+                >
+                    "Try again"
+                </Button>
+                <ProviderSignIn
+                    new_people=true
+                    when_none="No sign-in provider is currently open to new accounts."
+                />
             </section>
         </div>
     }

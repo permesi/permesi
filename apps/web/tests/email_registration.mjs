@@ -107,6 +107,7 @@ export async function checkRegistrationCard({wait, click, evaluate, requests, sc
   await wait(says('could not be confirmed'));
   loseWrite = false;
   await wait(`${disable}?.disabled===false`);
+  await wait(says('was read afterwards'));
   assert(!await evaluate(says('upstream')));
 
   // The last provider closed while the dialog was open.
@@ -164,10 +165,19 @@ export async function checkSignupSettings({goto, wait, evaluate, screenshots, se
   assert(!await evaluate(`${only}.innerText.includes('Registration is closed')`));
   providersDown = false;
   providers = [{provider: 'google', name: 'Google', icon: '', accepts_new_people: true}];
-  const again = "[...document.querySelectorAll('main button')].find(b=>b.textContent.trim()==='Try again')";
-  await evaluate(`${again}.click()`);
+  const button = text => `[...document.querySelectorAll('main button')].find(b=>b.textContent.trim()===${JSON.stringify(text)})`;
+  const again = button('Try again'), load = button('Load providers again');
+  await evaluate(`${load}.click()`);
   await wait(`${only}?.innerText.includes('Continue with Google')`);
   settingsStatus(503);
+  // Both answers are missing: each can be asked for again.
+  providersDown = true;
+  await page('both-down', `${again} && ${load}`);
+  providersDown = false;
+  await evaluate(`${load}.click()`);
+  await wait("document.querySelector('#signup-unreadable')?.innerText.includes('Continue with Google')");
+  await evaluate(`${again}.click()`);
+  await wait(`${again}?.disabled===false`);
   await page('unreadable', "document.querySelector('#signup-unreadable')?.innerText.includes('Continue with Google')");
   assert(!await evaluate(`Boolean(${form})`), 'No form that may lead nowhere');
   settingsStatus(true);

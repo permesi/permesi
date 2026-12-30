@@ -52,7 +52,15 @@ pub(crate) fn ProviderSignIn(
         list.retain(|provider| !new_people || provider.accepts_new_people);
         Ok::<_, ()>(list)
     });
-    let list_again = Callback::new(move |()| list.refetch());
+    let trying_again = RwSignal::new(false);
+    Effect::new(move |_| {
+        list.track();
+        trying_again.set(false);
+    });
+    let list_again = move |_| {
+        trying_again.set(true);
+        list.refetch();
+    };
     let new_account = use_context::<Newcomer>().is_some_and(|newcomer| newcomer.0);
     let chosen = RwSignal::new(None::<Provider>);
     let start = Action::new_local(move |(provider, token): &(Provider, Option<String>)| {
@@ -88,7 +96,7 @@ pub(crate) fn ProviderSignIn(
             <div class="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-700/80">
                 {new_people.then(|| view! {
                     <p class="text-sm text-slate-600 dark:text-slate-300">
-                        "If you are new, continuing also creates your account. Whoever runs this service decides who may join."
+                        "If you are new and may join, continuing also creates your account. Whoever runs this service decides who may join."
                     </p>
                 })}
                 {list.into_iter().map(|provider| {
@@ -120,7 +128,7 @@ pub(crate) fn ProviderSignIn(
                         kind=AlertKind::Info
                         message="The sign-in providers could not be loaded.".to_owned()
                     />
-                    <Button on_click=move |_| list_again.run(())>"Try again"</Button>
+                    <Button disabled=trying_again on_click=list_again>"Load providers again"</Button>
                 </div>
             }.into_any(),
         }))}
