@@ -2,6 +2,37 @@
 
 Releases before 0.7.0 are described on the [releases page](https://github.com/permesi/permesi/releases).
 
+## Unreleased
+
+**Apply the SQL before starting the new Permesi.** Stop every replica and run `db/sql/upgrade_permesi.sql` as
+`openbao_permesi` on the database of 0.7.3. Permesi needs revision 7 to start. Genesis needs no SQL.
+See [Upgrading the database](SETUP.md#upgrading-the-database).
+
+**Coming from before 0.7.3?** Upgrade through the releases in between. Update Genesis first, then the web app,
+then Permesi, and reload pages that were already open. Every admission token must now name its purpose.
+An older Genesis or a page that still runs the old web app cannot start a sign-in. [#85](https://github.com/permesi/permesi/issues/85)
+
+What changed
+
+- The web app asks Genesis for one admission token per sign-in. It uses the same token for the start and finish
+  while it is less than a minute old. Permesi still checks it at both steps. Signup, password reset and password
+  changes do the same.
+- The hourly cleanup of expired receipts for used admission tokens works again. In 0.7.3 it tried to lock rows
+  without the right to update them, so only the optional daily job removed them.
+- **Admin Dashboard** checks Genesis, Permesi, the database and OpenBao every 30 seconds. It warns when Permesi
+  does not accept the key Genesis signs with, and marks old readings as stale. [#90](https://github.com/permesi/permesi/issues/90)
+- Anyone holding an enabled operator's full session cookie can read that status until the session ends. This grants
+  no right to change anything. Dashboard settings still require [elevation](docs/operator-designation.md#admin-elevation).
+- [Registration with email](docs/registration-security.md#registration-with-email) is on by default. Operators can
+  turn it off while a sign-in provider lets new people in. Pending signups then cannot finish and get no further
+  confirmation mail. Turning off the last provider does not reopen registration. Existing accounts can still sign
+  in and reset their passwords. The sign-up page then offers only providers that let new people in.
+  [#101](https://github.com/permesi/permesi/issues/101)
+- An idle Genesis asks OpenBao for a signature once a minute instead of every five seconds, and a busy one not at
+  all, because real tokens count as a check. That keeps the audit log of OpenBao small. Without traffic, `/ready`
+  can take about 75 seconds to notice that OpenBao no longer signs.
+  [#100](https://github.com/permesi/permesi/issues/100)
+
 ## [0.7.3] - 2026-12-30
 
 **This version needs an SQL upgrade of the Permesi database.** Stop Permesi, apply `db/sql/upgrade_permesi.sql` as
