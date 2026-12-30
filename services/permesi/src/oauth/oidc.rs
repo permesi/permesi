@@ -16,6 +16,7 @@ use rsa::{PublicKey, pkcs8::DecodePublicKey, traits::PublicKeyParts};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use serde_json::Value;
+use service_utils::openbao::token::ServiceToken;
 use sha2::{Digest, Sha256};
 use std::{
     sync::{Arc, OnceLock},
@@ -40,7 +41,7 @@ pub struct OAuthState {
     /// Bounded credential hashing; all credential authority lives in PostgreSQL.
     pub credentials: super::credentials::CredentialService,
     transport: OpenBaoTransport,
-    token: SecretString,
+    token: ServiceToken,
     transit_mount: String,
     cache: Arc<Mutex<Option<CachedJwks>>>,
     exchange_slots: Arc<OnceLock<Semaphore>>,
@@ -64,6 +65,11 @@ impl OAuthState {
             cache: Arc::new(Mutex::new(None)),
             exchange_slots: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// The token for the next request; the Agent adds its own.
+    fn token(&self) -> Option<SecretString> {
+        self.transport.is_tcp().then(|| self.token.current())
     }
 
     /// Reserve a connection for other work in a multi-connection pool.
@@ -116,7 +122,8 @@ impl OAuthState {
             "/v1/{}/keys/{}",
             self.transit_mount, self.config.signing_key
         );
-        let token = self.transport.is_tcp().then(|| self.token.expose_secret());
+        let token = self.token();
+        let token = token.as_ref().map(ExposeSecret::expose_secret);
         let response = self
             .transport
             .request_json(Method::GET, &path, token, None)

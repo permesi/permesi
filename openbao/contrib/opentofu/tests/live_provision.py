@@ -227,9 +227,9 @@ def agent_approle(bao, ca, work_root, outputs, tokens, names):
         agent_path = f"auth/approle/role/{service}-agent"
         _, role = bao.call("GET", agent_path)
         cfg = role["data"]
-        check(f"{service} Agent has single-use, one-hour SecretIDs and a four-hour non-periodic token cap",
+        check(f"{service} Agent has single-use, one-hour SecretIDs and a one-day non-periodic token cap",
               cfg["bind_secret_id"] and cfg["secret_id_num_uses"] == 1 and cfg["secret_id_ttl"] == 3600
-              and cfg["token_max_ttl"] == 14400 and cfg["token_period"] == 0)
+              and cfg["token_max_ttl"] == 86400 and cfg["token_period"] == 0)
         directory = work_root / f"{service}-agent"
         wrapped = directory / "wrapped"
         sink = directory / "agent-token"
@@ -406,7 +406,7 @@ def kubernetes_and_dns(bao, image, tofu, env, certs, cert_login, work_root):
         auth = granted.get("auth", {})
         check(f"{svc} ServiceAccount logs in with only its service and runtime PKI policies",
               st == 200 and sorted(auth["policies"]) == sorted([svc, f"{svc}-agent"])
-              and auth["lease_duration"] == 3600 and auth["renewable"] and auth["token_type"] == "service", str(st))
+              and auth["lease_duration"] == 7200 and auth["renewable"] and auth["token_type"] == "service", str(st))
         if st == 200:
             st, _ = bao.call("POST", f"pki-int/issue/{svc}-runtime", token=auth["client_token"], body={"common_name": names[svc][0]})
             check(f"{svc} Kubernetes login issues the runtime certificate for the custom name", st == 200, str(st))

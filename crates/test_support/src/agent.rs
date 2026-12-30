@@ -8,8 +8,8 @@
 //!
 //! The two scenarios reproduce the ways an Agent token ends before the database lease
 //! it owns: [`LeaseFixture::agent_logs_in_again`] and [`LeaseFixture::agent_restarts`].
-//! Both require the service to stop while its database user still exists, and the next
-//! process to hold a lease that belongs to the Agent's new token. Ownership is proven
+//! Both require the service to keep running and to move to a lease that belongs to the
+//! Agent's new token. Ownership is proven
 //! by its effect: revoking the old token spares the new database user, and revoking
 //! the new token removes it.
 
@@ -48,17 +48,10 @@ use tokio::{
 const OPENBAO_TAG: &str = "2.7.4";
 const AGENT_PORT: u16 = 8100;
 /// Agent token TTL and max TTL. The database lease may outlive the token by far.
-const TOKEN_TTL: u64 = 30;
-const TOKEN_MAX_TTL: u64 = 60;
+const TOKEN_TTL: u64 = 40;
+const TOKEN_MAX_TTL: u64 = 80;
 const LEASE_TTL: u64 = 30;
 const LEASE_MAX_TTL: u64 = 600;
-/// Both are correct when the Agent logs in late: that moment is random, and starting a new
-/// Agent on a slow host can take what the old token has left.
-const PLANNED_STOPS: [&str; 2] = [
-    "openbao_agent_token_replaced",
-    "openbao_token_max_ttl_reached",
-];
-
 /// Seconds the old token must have left for the service to be sure to notice the new one:
 /// its margin of a fifth of the TTL and several lookups.
 const NOTICEABLE: u64 = TOKEN_TTL / 5 + 6;
@@ -108,6 +101,8 @@ impl Drop for Relay {
 struct Running {
     child: Child,
     user: String,
+    /// Every database user there was once it had its own.
+    known: Vec<String>,
     /// Accessors of the Agent tokens that were live once it had its lease.
     tokens: Vec<String>,
 }
@@ -220,8 +215,8 @@ impl LeaseFixture {
     /// partway through, holds a younger lease of the old token.
     ///
     /// # Errors
-    /// Returns an error if the service loses its database user before it stops, or the
-    /// next lease does not belong to the new token.
+    /// Returns an error if the service stops, or its next lease does not belong to the new
+    /// token.
     pub async fn agent_logs_in_again(&self) -> Result<()> {
         let first = self.start_service().await?;
         let first_user = first.user.clone();
@@ -229,14 +224,14 @@ impl LeaseFixture {
         first.terminate().await?;
         let second = self.start_service().await?;
         ensure!(second.user != first_user, "the restart kept its lease");
-        self.moves_to_the_new_token(second, &PLANNED_STOPS).await
+        self.moves_to_the_new_token(second, true).await
     }
 
     /// Only the Agent restarts, so nobody renews its old token any more.
     ///
     /// # Errors
-    /// Returns an error if the service loses its database user before it stops, or the
-    /// next lease does not belong to the new token.
+    /// Returns an error if the service stops, or its next lease does not belong to the new
+    /// token.
     pub async fn agent_restarts(&mut self) -> Result<()> {
         let service = self.start_service().await?;
         let settled = self.wait_between_renewals(&service.tokens).await;
@@ -244,45 +239,51 @@ impl LeaseFixture {
             agent.rm().await.context("could not remove the Agent")?;
         }
         self.start_agent().await?;
-        // With time left, the service has to notice the new token itself.
-        let stops = if settled && self.seconds_left(&service.tokens).await >= NOTICEABLE {
-            &PLANNED_STOPS[..1]
-        } else {
-            &PLANNED_STOPS[..]
-        };
-        self.moves_to_the_new_token(service, stops).await
+        // Starting a new Agent on a slow host can take what the old token has left. With time
+        // left, the service has to notice the new token.
+        let noticeable = settled && self.seconds_left(&service.tokens).await >= NOTICEABLE;
+        self.moves_to_the_new_token(service, !noticeable).await
     }
 
-    async fn moves_to_the_new_token(&self, mut running: Running, stops: &[&str]) -> Result<()> {
-        let status = running
-            .exit(Duration::from_secs(TOKEN_MAX_TTL + 15))
-            .await?;
-        let still_there = self.users().await?.contains(&running.user);
-        let log = self.log()?;
-        let stopped = log
-            .lines()
-            .rev()
-            .find(|line| line.contains("Shutdown requested: "))
-            .unwrap_or("no reason logged");
-        ensure!(
-            still_there,
-            "the database user was gone before the service stopped ({stopped})"
-        );
-        ensure!(
-            status.code() == Some(1) && stops.iter().any(|reason| stopped.contains(reason)),
-            "unexpected stop with {status}: {stopped}"
-        );
-        ensure!(
-            stopped.contains("openbao_agent_token_replaced")
-                == stopped.starts_with("service stopped for a planned restart: "),
-            "only the planned restart may be reported as one: {stopped}"
-        );
-
-        let next = self.start_service().await?;
-        ensure!(next.user != running.user, "the restart kept the old lease");
+    /// The same process has to end up with a login that only the new token owns.
+    ///
+    /// The Agent may have its new token too late for that with the short TTL of this fixture,
+    /// because the moment of its login is random. `may_stop` allows for it: the service then has to stop
+    /// while its database user still exists, and the next process gets the new login.
+    async fn moves_to_the_new_token(&self, mut running: Running, may_stop: bool) -> Result<()> {
+        let mut replacement = None;
+        let deadline = Instant::now() + Duration::from_secs(TOKEN_MAX_TTL + 15);
+        let next = loop {
+            if may_stop && let Some(status) = running.child.try_wait()? {
+                let still_there = self.users().await?.contains(&running.user);
+                ensure!(
+                    still_there
+                        && status.code() == Some(1)
+                        && self.log()?.contains("openbao_token_max_ttl_reached"),
+                    "unexpected stop with {status} (user still there: {still_there}): {}",
+                    self.log()?
+                );
+                let next = self.start_service().await?;
+                break replacement.insert(next).user.clone();
+            }
+            self.still_runs(&mut running)?;
+            let next = self
+                .users()
+                .await?
+                .into_iter()
+                .find(|user| !running.known.contains(user));
+            if let Some(next) = next {
+                break next;
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "the service got no new database user"
+            );
+            sleep(Duration::from_millis(100)).await;
+        };
         // Creation times have whole seconds and cannot order two quick logins.
-        let (old, new): (Vec<_>, Vec<_>) = next
-            .tokens
+        let tokens = self.agent_accessors().await?;
+        let (old, new): (Vec<_>, Vec<_>) = tokens
             .iter()
             .partition(|token| running.tokens.contains(token));
         ensure!(
@@ -290,19 +291,54 @@ impl LeaseFixture {
             "expected one new Agent token, got {}",
             new.len()
         );
+        let old_user = running.user.clone();
+        let mut serving = if let Some(next) = replacement {
+            next
+        } else {
+            let text = "OpenBao credentials replaced while running";
+            self.wait_for_log(&mut running, text).await?;
+            running
+        };
         for token in old {
             self.revoke_or_expired(token).await?;
         }
-        self.wait_until_dropped("old", &running.user).await?;
+        self.wait_until_dropped("old", &old_user).await?;
         ensure!(
-            self.users().await? == [next.user.clone()] && self.healthy().await,
+            self.users().await? == [next.clone()],
             "the new lease ended with the old token"
         );
-        self.assert_log_is_clean(&next.tokens)?;
+        // Longer than the service trusts one health observation, so this is a fresh one.
+        for _ in 0..20 {
+            sleep(Duration::from_secs(1)).await;
+            self.still_runs(&mut serving)?;
+        }
+        ensure!(
+            self.healthy().await,
+            "the service is not healthy with its new user"
+        );
+        self.assert_log_is_clean(&tokens)?;
         for token in new {
             self.revoke(token).await?;
         }
-        self.wait_until_dropped("new", &next.user).await
+        self.wait_until_dropped("new", &next).await
+    }
+
+    fn still_runs(&self, running: &mut Running) -> Result<()> {
+        if let Some(status) = running.child.try_wait()? {
+            anyhow::bail!("the service stopped with {status}: {}", self.log()?);
+        }
+        Ok(())
+    }
+
+    async fn wait_for_log(&self, running: &mut Running, text: &str) -> Result<()> {
+        for _ in 0..40 {
+            if self.log()?.contains(text) {
+                return Ok(());
+            }
+            self.still_runs(running)?;
+            sleep(Duration::from_millis(250)).await;
+        }
+        anyhow::bail!("the service never logged: {text}")
     }
 
     async fn start_agent(&mut self) -> Result<()> {
@@ -395,6 +431,7 @@ impl LeaseFixture {
         let mut running = Running {
             child,
             user: String::new(),
+            known: Vec::new(),
             tokens: Vec::new(),
         };
         // Long enough to wait for the Agent's next token at startup.
@@ -406,11 +443,12 @@ impl LeaseFixture {
             ensure!(Instant::now() < deadline, "the service is not healthy");
             sleep(Duration::from_millis(100)).await;
         }
-        running.user = self
-            .users()
-            .await?
-            .into_iter()
+        running.known = self.users().await?;
+        running.user = running
+            .known
+            .iter()
             .find(|user| !before.contains(user))
+            .cloned()
             .context("the service has no new database user")?;
         running.tokens = self.agent_accessors().await?;
         Ok(running)
@@ -499,8 +537,8 @@ impl LeaseFixture {
             let left = self.seconds_left(tokens).await;
             steady = if left <= last { steady + 1 } else { 0 };
             last = left;
-            // The service looks every 1.5 s; the Agent renews with a third of the TTL left.
-            if steady >= 4 && left > TOKEN_TTL / 3 + 3 {
+            // The service looks every 2 s; the Agent renews with a third of the TTL left.
+            if steady >= 4 && left > TOKEN_TTL * 2 / 3 {
                 return true;
             }
             sleep(Duration::from_secs(1)).await;

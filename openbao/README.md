@@ -223,7 +223,7 @@ Use this flow on VMs. It also runs on Kubernetes, but prefer
 [Kubernetes auth](#agent-with-kubernetes-auth) there. OpenBao authenticates both
 the workload Agent and its issuer with AppRole. Permesi and Genesis use the
 workload Agent's Unix socket. Each workload Agent role adds its runtime PKI
-policy and caps tokens at four hours. All roles in this flow require a single-use
+policy and ends tokens after 24 hours. All roles in this flow require a single-use
 SecretID with a one-hour TTL.
 
 1. Apply [the OpenTofu module](contrib/opentofu/README.md). Supply the Agent's RoleID
@@ -254,8 +254,8 @@ SecretID with a one-hour TTL.
    unread wrappers after eight minutes. Wrappers expire
    after ten minutes. Run one helper and delivery directory per replica. This
    supplies the wrapper on first start, after an Agent restart, and during
-   reauthentication at the four-hour cap. In the last two cases the application
-   [restarts once](#agent-tokens-and-database-leases). Application
+   reauthentication at the 24-hour cap. In the last two cases the application
+   [moves to a new database login](#agent-tokens-and-database-leases). Application
    restarts and normal token renewals use the existing Agent token.
 4. Configure the workload Agent. Keep the listener, auto-authenticated API proxy
    and TLS templates from the [PKI guide](contrib/opentofu/README.md#4-pki-bootstrap-and-openbao-agent-cert-auth).
@@ -335,22 +335,26 @@ already logged in again and the lease has time left. Renewing the lease through 
 token succeeds until then but does not change its owner. This applies to every auth
 method the Agent can use.
 
-Permesi and Genesis therefore watch the Agent's token through the socket and restart
-before the token that owns their lease expires:
+Permesi and Genesis therefore watch the Agent's token through the socket and move to a
+new lease before the token that owns the current one expires:
 
 1. At startup the service looks up the Agent's token before and after it requests
    database credentials, and requests them again if the token changed or came close to its
    expiry in between. While the token is about to expire, it waits for the next one, at most
    until ten seconds after the expiry.
-2. While running, it repeats the lookup every 30 seconds, or every twentieth of the token
-   TTL for TTLs under ten minutes. The Agent hides its token and accessor, so the service
-   compares the token's issue and creation times, which renewals do not change.
-3. After the Agent logged in again or restarted, the service picks a random moment within
-   the first 80% of the time the old token has left, less one minute for the drain. It
-   then stops with `openbao_agent_token_replaced`, logged as `INFO` because it is planned.
-   The exit code is still 1, so that every supervisor restarts it. The next start gets a
-   lease that belongs to the new token.
-4. If the token comes within one minute of its expiry (a fifth of the TTL for TTLs under
+2. While running, it repeats the lookup every five minutes, or every twentieth of the token
+   TTL for TTLs under 100 minutes. After a failed lookup it asks again within 30 seconds. The
+   Agent hides its token and accessor, so the service compares the token's issue and creation
+   times, which renewals do not change.
+3. After the Agent logged in again or restarted, the service requests a database login that
+   belongs to the new token, tests it, and uses it for new connections. Running requests
+   finish on the old one. The process keeps running and logs
+   `OpenBao credentials replaced while running`.
+4. If that keeps failing, the service stops at a random moment between 40% and 80% of the
+   time the old token has left, less one minute for the drain. The reason is
+   `openbao_agent_token_replaced`, logged as `INFO`. The exit code is 1, so that every
+   supervisor restarts it.
+5. If the token comes within one minute of its expiry (a fifth of the TTL for TTLs under
    five minutes) and no new one appeared, the service stops with
    `openbao_token_max_ttl_reached`. This leaves no time for a random delay, so replicas
    behind one Agent that is down can stop together.
@@ -362,16 +366,17 @@ Operational requirements:
 
 - The Agent's policy must allow `read` on `auth/token/lookup-self`. The policies in this
   repository do. Startup fails with a message naming the path if it is refused.
-- Use a `token_ttl` of at least 30 minutes; the default is one hour. The Agent can log in
+- Use a `token_ttl` of at least one hour; the default is two hours. The Agent can log in
   again with only about a tenth of the TTL left, which has to cover the lookup interval, a
-  slow lookup and the drain. With less, the service may miss the new token and use step 4.
+  slow lookup and the drain. With less, the service may miss the new token and use step 5.
   TTLs under five minutes also shorten the drain and suit tests only.
 - Let the Agent log in with a method that issues expiring service tokens, such as AppRole,
   Kubernetes or cert. Batch tokens and the development-only `token_file` method are not
   supported, because their logins cannot be told apart reliably.
-- Keep a supervisor restart policy for the service; it exits with an error on purpose.
-- After a new login, replicas choose their moment independently. Overlapping restarts are unlikely but
-  possible, also when all Agents restarted together, so size replicas for it.
+- Keep a supervisor restart policy for the service. When nothing else is left, it exits with
+  an error on purpose.
+- Allow one more database connection per replica than its pool has: the new login is tested
+  with a connection of its own.
 
 ## Configuration knobs
 
@@ -429,16 +434,123 @@ TokenReview or Secret-read privileges. Configure OpenBao's Kubernetes auth backe
 with its cluster API/trust/reviewer identity, separately from application roles.
 
 Startup reads the JWT afresh and refuses missing, unreadable or empty files and
-tokens without a usable renewable lease. The existing application worker renews
-the resulting OpenBao token and the database lease. OpenBao caps both at their
-max TTL: when a renewal stops extending a lease, the service requests its
-restart one minute before the final expiry, so it drains with working
-credentials. A failed renewal is retried with backoff for as long as the lease
-still covers that drain, which rides out an OpenBao restart or leader change;
-after revocation or when time runs out the service shuts down fail-closed.
-Configure Kubernetes/supervisor restart so the next process reads the latest
-projection, logs in again and fetches new dynamic database credentials. This is
-**restart-based reauthentication**, not seamless hot token replacement: a live
-process does not swap token clones, pools or operator-token precedence. Revoked
-database credentials likewise require restart/reacquisition. Account for restart
-availability with replicas and tested readiness/drain behavior.
+tokens without a usable renewable lease. While running, the service renews its OpenBao
+token and its database login, and logs in again before either ends; the section below
+describes both. For the new login it reads the token file again, so it uses the JWT that
+Kubernetes last projected. OpenBao checks the JWT of the *first* login at every renewal and
+refuses once that JWT has expired. The service then logs in again after five minutes of
+failed renewals.
+
+## How long credentials last
+
+The OpenTofu module gives OpenBao tokens and database logins a validity of two hours and a
+maximum age of 24 hours.
+
+| What | When | Work for OpenBao and PostgreSQL |
+| --- | --- | --- |
+| Renewal | after about half of the validity, so about once an hour | one request each for the token and the database login; OpenBao moves the login's expiry in PostgreSQL |
+| Replacement | once, when a renewal can no longer grant two full hours | one login to OpenBao, one new database login |
+
+The other half of the validity is the reserve: OpenBao may be unreachable for almost an hour
+before a service is affected. A renewal that fails is repeated with increasing pauses, up to
+30 seconds. Only after five minutes does the service also try a new login, so an OpenBao
+restart does not make every replica request new database logins. If the database refuses the
+new login or is down, the service keeps that login and tries it again, for ten minutes before
+it asks for another one, and it stops trying when renewing works again.
+
+A replacement does not restart the service. The new database login has to connect before
+the pool uses it, connections of the old one are closed when they come back to the pool, and
+the old login stays valid until OpenBao ends it. That leaves work in progress an hour or more.
+Only after an outage of nearly an hour can it be less than a long request takes. If no replacement succeeds, the service
+drains and exits one minute before its credentials end, and its supervisor starts it again.
+
+A service that logs in with **AppRole and without an Agent** is different: its SecretID works
+once, so it cannot log in again. The `permesi` and `genesis` AppRoles therefore issue tokens
+with a two-hour period and without a maximum age. Such a token ends two hours after the
+service stops renewing it, or when you revoke it. Its database logins still get replaced
+every day. With a `token_max_ttl` instead, the service has to be restarted with a new
+SecretID each time that limit is reached. Prefer an Agent or Kubernetes login where you can.
+
+A longer validity bridges longer outages. A shorter one limits how long a copied credential
+works when nobody notices the theft. When you do notice, do not wait for either:
+
+## Revoke the credentials of one service at once
+
+Use this when a host or pod may be compromised. It ends every OpenBao token and database
+login of that service, on all replicas. It needs an administrator token. The example is for
+`genesis`; use `service=permesi` for Permesi. For [a second
+instance](../docs/second-instance.md), set `BAO_NAMESPACE` to its namespace first.
+
+1. Remove the service's logins first, or the attacker logs in again. Delete those you use;
+   tokens that already exist are not affected by this:
+
+   ```bash
+   service=genesis
+   bao delete "auth/approle/role/$service"
+   bao delete "auth/approle/role/$service-agent"
+   bao delete "auth/cert/certs/$service-agent"
+   bao delete "auth/kubernetes/role/$service-agent"
+   ```
+
+   Use your own role and mount names where they differ. SecretIDs of a deleted AppRole are
+   worthless, also after the role is created again.
+
+2. End the tokens. A token takes its database logins with it, and OpenBao closes their
+   database sessions.
+
+   ```bash
+   for accessor in $(bao list -format=json auth/token/accessors | tr -d '[]", '); do
+     if bao token lookup -format=json -accessor "$accessor" | tr -d ' \n' |
+       grep -qE "\"policies\":\[[^]]*\"$service\""; then
+       bao token revoke -accessor "$accessor"
+     fi
+   done
+   ```
+
+   Run it again until it revokes nothing more. A token that expires during the loop makes
+   `bao` print an error; any other error means that a token was not checked.
+
+   If the issuer of the Agent's SecretIDs ran on the same host, delete its AppRole
+   `genesis-agent-secret-id-issuer` too and run the loop with that name as `service`. Set
+   `service` back before the next step.
+
+3. End database logins that are left, for example of tokens already gone:
+
+   ```bash
+   bao lease revoke -prefix "database/creds/$service"
+   ```
+
+4. Check that no login is left. As the database administrator, this has to return no row
+   once OpenBao has worked through its queue. `openbao_genesis` is OpenBao's own account:
+
+   ```sql
+   SELECT rolname, rolvaliduntil FROM pg_roles
+   WHERE pg_has_role(oid, 'genesis_runtime', 'member') AND rolcanlogin AND NOT rolsuper
+     AND rolname <> 'openbao_genesis';
+   ```
+
+   For a second instance the names are `<instance>_genesis_runtime` and
+   `openbao_<instance>_genesis`. With the wrong names the answer is empty although logins remain.
+
+5. If an Agent logged in with a certificate, revoke that certificate, and the runtime
+   certificate of the same host. OpenBao checks a certificate login only against lists that
+   were loaded into the login itself, so revoking alone does not lock anybody out:
+
+   ```bash
+   bao write pki-int/revoke serial_number="<serial number>"
+   bao read -field=certificate pki-int/cert/crl > crl.pem
+   bao write auth/cert/crls/pki-int crl=@crl.pem
+   ```
+
+   A loaded list does not update itself. Load it again after every further revocation, and
+   before the date in it (`openssl crl -in crl.pem -noout -nextupdate`) is over.
+
+6. Put a clean host or pod in place, apply the OpenTofu module again to restore the login
+   from step 1, and start the service with a new SecretID, certificate or ServiceAccount. A
+   new AppRole has a new RoleID.
+
+The service notices the lost database login at its next readiness check and stops. Its
+supervisor may restart it until step 6 is done; it cannot log in meanwhile.
+
+Tokens and logins are only the way in. If the service could read long-lived keys, replace
+those as well: see [key material lifetimes](../docs/key-material-lifetimes.md).

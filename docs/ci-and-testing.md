@@ -64,13 +64,22 @@ A green job means its counted cases ran in that run. The recipes above run only 
 ## OpenBao Agent Lease Tests
 
 The `openbao_agent_lease` target of each service runs the real binary with PostgreSQL, OpenBao
-2.7.4 and an OpenBao Agent whose token lives for one minute. It lets the Agent log in again and
-restarts only the Agent, and requires the service to stop while its database user still exists and
-to come back with a lease of the Agent's new token. The Agent logs in with AppRole; Genesis also
+2.7.4 and an OpenBao Agent whose token lives for 80 seconds. It lets the Agent log in again and
+restarts only the Agent, and requires the same process to keep running and to move to a lease of
+the Agent's new token. The Agent logs in with AppRole; Genesis also
 covers certificate and Kubernetes logins, the latter with a stubbed `TokenReview`.
 
 ```sh
 cargo test --locked -p genesis -p permesi --test openbao_agent_lease
+```
+
+The `rotate_live` target of `service_utils` replaces credentials while workers use the database
+without a pause, with limits of seconds, and fails if a single statement does. It covers a database
+login at its maximum age, a Kubernetes login that OpenBao no longer renews, and the restart that
+remains when no new login succeeds.
+
+```sh
+cargo test --locked -p service_utils --test rotate_live
 ```
 
 ## Fixture Runtime Profiling

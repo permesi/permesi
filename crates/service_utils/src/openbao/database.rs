@@ -37,7 +37,8 @@ pub async fn database_creds(globals: &mut GlobalArgs, role: &str) -> Result<()> 
         globals.openbao_agent_token = Some(owner);
         (creds, requested)
     } else {
-        let token = Some(globals.openbao_token.expose_secret()).filter(|token| !token.is_empty());
+        let token = globals.openbao_token.current();
+        let token = Some(token.expose_secret()).filter(|token| !token.is_empty());
         let requested = tokio::time::Instant::now();
         let creds = request_creds(&globals.openbao_transport, token, role).await?;
         (creds, requested)

@@ -209,10 +209,15 @@ async fn transit(
     let token = globals
         .openbao_transport
         .is_tcp()
-        .then(|| globals.openbao_token.expose_secret());
+        .then(|| globals.openbao_token.current());
     let response = globals
         .openbao_transport
-        .request_json(Method::POST, &path, token, Some(payload))
+        .request_json(
+            Method::POST,
+            &path,
+            token.as_ref().map(ExposeSecret::expose_secret),
+            Some(payload),
+        )
         .await?;
     ensure!(
         response.status.is_success(),

@@ -17,7 +17,7 @@ use admission_token::{
 };
 use anyhow::{Context, Result, anyhow};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
-use secrecy::SecretString;
+use service_utils::openbao::token::ServiceToken;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -48,7 +48,7 @@ pub struct AdmissionSigner {
     action: String,
     key_name: String,
     transit_mount: String,
-    openbao_token: Option<SecretString>,
+    openbao_token: Option<ServiceToken>,
     openbao_transport: openbao::OpenBaoTransport,
     cache: Arc<RwLock<Option<CachedKeySet>>>,
     /// Held by the one refresh in progress; keeps when the last one failed.
@@ -129,7 +129,10 @@ impl AdmissionSigner {
         let snapshot = self.paserk_snapshot().await?;
         let sig = openbao::transit::sign_ed25519(
             &self.openbao_transport,
-            self.openbao_token.as_ref(),
+            self.openbao_token
+                .as_ref()
+                .map(ServiceToken::current)
+                .as_ref(),
             &self.transit_mount,
             &self.key_name,
             snapshot.latest_version,
@@ -195,7 +198,10 @@ impl AdmissionSigner {
         let start = Instant::now();
         let signature = openbao::transit::sign_ed25519(
             &self.openbao_transport,
-            self.openbao_token.as_ref(),
+            self.openbao_token
+                .as_ref()
+                .map(ServiceToken::current)
+                .as_ref(),
             &self.transit_mount,
             &self.key_name,
             key_version,
@@ -283,7 +289,10 @@ impl AdmissionSigner {
     async fn refresh_paserk(&self) -> Result<PaserkSnapshot> {
         let transit = openbao::transit::fetch_ed25519_keys(
             &self.openbao_transport,
-            self.openbao_token.as_ref(),
+            self.openbao_token
+                .as_ref()
+                .map(ServiceToken::current)
+                .as_ref(),
             &self.transit_mount,
             &self.key_name,
         )
@@ -382,7 +391,7 @@ pub(super) mod tests {
             action: ADMISSION_ACTION.to_string(),
             key_name: TRANSIT_KEY_NAME.to_string(),
             transit_mount: TRANSIT_MOUNT_DEFAULT.to_string(),
-            openbao_token: Some(SecretString::from("token".to_string())),
+            openbao_token: Some(secrecy::SecretString::from("token".to_string()).into()),
             openbao_transport,
             cache: Arc::new(RwLock::new(None)),
             refresh: Arc::new(Mutex::new(None)),

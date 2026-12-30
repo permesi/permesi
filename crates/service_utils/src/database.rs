@@ -10,10 +10,10 @@
 //! A short acquire timeout turns pool exhaustion into a prompt error instead of
 //! letting requests queue for sqlx's 30-second default, usually behind a proxy
 //! that has already given up on them. Connections are recycled after
-//! `max_lifetime`; recycling more often would not refresh credentials, because
-//! the OpenBao-issued username and password are fixed in the DSN for the life of
-//! the process (a new lease means a restart), and OpenBao's revocation statements
-//! already terminate live sessions. `test_before_acquire` replaces connections a
+//! `max_lifetime`. When OpenBao issues a new database login while the process runs,
+//! [`Logins::replace`] gives it to the pool: new connections use it, and older ones are
+//! closed instead of being handed out again, because OpenBao ends their sessions together
+//! with the old login. `test_before_acquire` replaces connections a
 //! proxy or the database dropped while idle.
 //!
 //! Every option is set explicitly, including those equal to sqlx defaults, so a
@@ -38,15 +38,17 @@
 //! transaction and schedules rollback before the connection can be reused.
 
 use anyhow::{Result, bail};
+use secrecy::{ExposeSecret, SecretString};
 use sqlx::{
-    PgPool, Postgres, Transaction,
+    Connection, PgConnection, PgPool, Postgres, Transaction,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use std::{
     fmt,
     net::{IpAddr, ToSocketAddrs},
     str::FromStr,
-    time::Duration,
+    sync::{Arc, PoisonError, RwLock},
+    time::{Duration, Instant},
 };
 use tracing::warn;
 
@@ -207,6 +209,13 @@ impl PoolConfig {
     /// connection whose settings could not be applied is not handed out.
     #[must_use]
     pub fn pool_options(&self) -> PgPoolOptions {
+        self.pool_options_for(&Logins::default())
+    }
+
+    /// [`Self::pool_options`] for a pool that never hands out a connection of a login that
+    /// `logins` replaced.
+    fn pool_options_for(&self, logins: &Logins) -> PgPoolOptions {
+        let (opened, idle) = (logins.clone(), logins.clone());
         let statement = format!("{}ms", self.statement_timeout.as_millis());
         let lock = format!("{}ms", self.lock_timeout.as_millis());
         PgPoolOptions::new()
@@ -218,18 +227,30 @@ impl PoolConfig {
             .test_before_acquire(true)
             .after_connect(move |connection, _metadata| {
                 let (statement, lock) = (statement.clone(), lock.clone());
+                let opened = opened.clone();
                 Box::pin(async move {
-                    sqlx::query(
-                        "SELECT set_config('statement_timeout', $1, false), \
+                    let login: String = sqlx::query_scalar(
+                        "SELECT session_user::text, \
+                         set_config('statement_timeout', $1, false), \
                          set_config('lock_timeout', $2, false), \
                          set_config('default_transaction_isolation', 'read committed', false)",
                     )
                     .bind(statement)
                     .bind(lock)
-                    .execute(connection)
-                    .await
-                    .map(|_| ())
+                    .fetch_one(connection)
+                    .await?;
+                    // The pool reads the login before it connects, which can take a while.
+                    if opened.is_replaced(&login) {
+                        return Err(sqlx::Error::Protocol(
+                            "opened with a replaced login".to_string(),
+                        ));
+                    }
+                    Ok(())
                 })
+            })
+            .before_acquire(move |_, connection| {
+                let current = !idle.is_outdated(connection.age);
+                Box::pin(async move { Ok(current) })
             })
     }
 
@@ -245,6 +266,20 @@ impl PoolConfig {
         &self,
         target: ConnectionTarget,
         application_name: &str,
+    ) -> Result<PgPool> {
+        self.connect_with_logins(target, application_name, &Logins::default())
+            .await
+    }
+
+    /// [`Self::connect`] with a handle that can later give the pool another login.
+    ///
+    /// # Errors
+    /// Returns an error if the initial connections fail.
+    pub async fn connect_with_logins(
+        &self,
+        target: ConnectionTarget,
+        application_name: &str,
+        logins: &Logins,
     ) -> Result<PgPool> {
         let options = target.options.application_name(application_name);
         // A pinned name is tried at each loopback address it resolved to, in turn, as
@@ -263,7 +298,7 @@ impl PoolConfig {
         let last = attempts.len().saturating_sub(1);
         let mut failure = None;
         for (index, attempt) in attempts.into_iter().enumerate() {
-            match self.pool_options().connect_with(attempt).await {
+            match self.pool_options_for(logins).connect_with(attempt).await {
                 Ok(pool) => return Ok(pool),
                 // The pool retries a refused connection until its acquire timeout and
                 // then reports the timeout, so both mean the address did not answer.
@@ -281,6 +316,81 @@ impl PoolConfig {
             |error| safe_error_summary(&error),
         );
         Err(anyhow::anyhow!("Failed to connect to database: {failure}"))
+    }
+}
+
+/// Time between the login check of a new connection and the moment the pool counts its age
+/// from. Whatever was opened this shortly after a switch counts as opened before it.
+const SWITCH_SLACK: Duration = Duration::from_secs(1);
+/// SQLSTATE `too_many_connections`.
+const TOO_MANY_CONNECTIONS: &str = "53300";
+
+/// The login a pool gave up, and when.
+#[derive(Debug)]
+struct Replaced {
+    username: String,
+    at: Instant,
+}
+
+/// Lets a pool change its login while it is in use. Clones share it.
+#[derive(Debug, Clone, Default)]
+pub struct Logins(Arc<RwLock<Option<Replaced>>>);
+
+impl Logins {
+    /// Let `pool` use `username` from now on.
+    ///
+    /// Work in progress keeps its connection. Every other connection of the old login is
+    /// closed instead of being handed out again.
+    ///
+    /// # Errors
+    /// Fails without changing anything when the new login cannot connect.
+    pub async fn replace(
+        &self,
+        pool: &PgPool,
+        username: &str,
+        password: &SecretString,
+    ) -> Result<()> {
+        let before = pool.connect_options();
+        let options = PgConnectOptions::clone(&before)
+            .username(username)
+            .password(password.expose_secret());
+        match PgConnection::connect_with(&options).await {
+            Ok(connection) => {
+                connection.close().await.ok();
+            }
+            // PostgreSQL has no room for one more connection, so it cannot be tested. Changing
+            // the login makes room: connections of the old one close as they become idle.
+            Err(sqlx::Error::Database(error))
+                if error.code().as_deref() == Some(TOO_MANY_CONNECTIONS) => {}
+            Err(error) => anyhow::bail!("the new login: {}", safe_error_summary(&error)),
+        }
+        let mut replaced = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        // Under the lock: a connection opened with either login is checked before or after both.
+        pool.set_connect_options(options);
+        *replaced = Some(Replaced {
+            username: before.get_username().to_string(),
+            at: Instant::now(),
+        });
+        Ok(())
+    }
+
+    /// Whether a new connection still has the login the pool gave up. A connection pooler with
+    /// a user of its own shows another name than either login, which is no reason to refuse it.
+    fn is_replaced(&self, login: &str) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|replaced| replaced.username == login)
+    }
+
+    /// Whether a connection of this age may have been opened with a replaced login.
+    fn is_outdated(&self, age: Duration) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|replaced| age + SWITCH_SLACK >= replaced.at.elapsed())
     }
 }
 
@@ -804,13 +914,29 @@ pub async fn close(pool: &PgPool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConnectionTarget, PoolConfig, loggable_dsn};
+    use super::{ConnectionTarget, Logins, PoolConfig, Replaced, loggable_dsn};
     use sqlx::ConnectOptions;
     use std::{
         io,
-        sync::{Arc, Mutex},
-        time::Duration,
+        sync::{Arc, Mutex, RwLock},
+        time::{Duration, Instant},
     };
+
+    /// A pooler that connects with a user of its own must not be cut off by a new login.
+    #[test]
+    fn only_the_login_that_was_given_up_is_refused() {
+        assert!(!Logins::default().is_replaced("old"));
+        assert!(!Logins::default().is_outdated(Duration::from_hours(1)));
+        let at = Instant::now();
+        let logins = Logins(Arc::new(RwLock::new(Some(Replaced {
+            username: "old".to_string(),
+            at,
+        }))));
+        assert!(logins.is_replaced("old"));
+        assert!(!logins.is_replaced("new"));
+        assert!(!logins.is_replaced("pooler"));
+        assert!(logins.is_outdated(at.elapsed() + Duration::from_secs(5)));
+    }
 
     const PG_ENV: [&str; 7] = [
         "PGHOST",

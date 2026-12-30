@@ -35,7 +35,12 @@ use axum::{
     },
     routing::{get, options},
 };
-use service_utils::{api_error, database::PoolConfig, request_id, shutdown};
+use service_utils::{
+    api_error,
+    database::{Logins, PoolConfig},
+    openbao::rotate::{self, Login, Rotation},
+    request_id, shutdown,
+};
 use std::{future::IntoFuture, sync::Arc, time::Duration};
 use tokio::{
     sync::{Mutex, mpsc},
@@ -112,6 +117,8 @@ pub struct AppConfig {
     pub kv: OpenBaoKvConfig,
     /// PostgreSQL pool shape shared by handlers and the email outbox worker.
     pub database: PoolConfig,
+    /// How to get new OpenBao credentials while running.
+    pub openbao_login: Login,
     /// Request, header-read and shutdown-drain deadlines.
     pub http: service_utils::http_limits::HttpLimits,
     /// Opt-in OAuth issuer and bounded transaction lifetimes.
@@ -139,6 +146,32 @@ async fn init_oauth(
     Ok(oauth_state)
 }
 
+/// Connect the pool and keep the OpenBao credentials behind it valid. `shutdown` gets a signal
+/// when only a restart can still do that.
+async fn open_database(
+    config: &AppConfig,
+    database: service_utils::database::ConnectionTarget,
+    globals: &GlobalArgs,
+    shutdown: mpsc::UnboundedSender<openbao::renew::ShutdownSignal>,
+) -> Result<sqlx::PgPool> {
+    let logins = Logins::default();
+    let pool = config
+        .database
+        .connect_with_logins(database, env!("CARGO_PKG_NAME"), &logins)
+        .await?;
+    rotate::keep(
+        globals,
+        shutdown,
+        Rotation {
+            login: config.openbao_login.clone(),
+            database_role: "permesi",
+            pool: pool.clone(),
+            logins,
+        },
+    )?;
+    Ok(pool)
+}
+
 /// Start the server
 /// # Errors
 /// Return error if failed to start the server
@@ -152,7 +185,7 @@ pub async fn new(
 ) -> Result<()> {
     let (shutdown_tx, rx) = mpsc::unbounded_channel();
 
-    // Resolve SMTP and avatar bucket credentials before renewal starts or the pool opens.
+    // Resolve SMTP and avatar bucket credentials before the pool opens and renewal starts.
     let pool = Box::pin(async {
         let (mail, mount) = (&mut config.email_delivery, &config.kv.mount);
         mail.load_smtp_credentials(globals, mount).await?;
@@ -161,11 +194,7 @@ pub async fn new(
         if let Some(check) = &mut config.auth.human_check {
             check.load_secret(globals, mount).await?;
         }
-        openbao::renew::try_renew(globals, shutdown_tx.clone()).await?;
-        config
-            .database
-            .connect(database, env!("CARGO_PKG_NAME"))
-            .await
+        open_database(&config, database, globals, shutdown_tx.clone()).await
     })
     .await?;
 

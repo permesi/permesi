@@ -18,6 +18,7 @@ pub mod users;
 
 use admission_token::{AdmissionTokenClaims, PaserkKeySet, VerificationOptions, verify_v4_public};
 use anyhow::{Context, Result, ensure};
+use service_utils::openbao::token::ServiceToken;
 use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime},
@@ -206,7 +207,15 @@ impl AdmissionVerifier {
                 let started = Instant::now();
                 let observation = async {
                     let response = transport
-                        .read_bounded(&path, token.as_ref().map(ExposeSecret::expose_secret), 8192)
+                        .read_bounded(
+                            &path,
+                            token
+                                .as_ref()
+                                .map(ServiceToken::current)
+                                .as_ref()
+                                .map(ExposeSecret::expose_secret),
+                            8192,
+                        )
                         .await?;
                     ensure!(
                         response.status.is_success(),

@@ -548,7 +548,7 @@ bao write auth/cert/certs/permesi-agent \
   display_name="permesi-agent" \
   token_policies="permesi-agent,permesi" \
   token_no_default_policy=true \
-  token_ttl=3600 token_max_ttl=14400 \
+  token_ttl=7200 token_max_ttl=86400 \
   certificate=@/path/to/pki-int.pem \
   allowed_dns_sans="auth.permesi.localhost"
 
@@ -556,7 +556,7 @@ bao write auth/cert/certs/genesis-agent \
   display_name="genesis-agent" \
   token_policies="genesis-agent,genesis" \
   token_no_default_policy=true \
-  token_ttl=3600 token_max_ttl=14400 \
+  token_ttl=7200 token_max_ttl=86400 \
   certificate=@/path/to/pki-int.pem \
   allowed_dns_sans="genesis.permesi.localhost"
 ```

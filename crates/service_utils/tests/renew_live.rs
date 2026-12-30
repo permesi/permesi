@@ -46,7 +46,7 @@ async fn token_at_max_ttl_requests_restart_while_still_valid() -> Result<()> {
     globals.openbao_db_lease_duration = 3600;
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    try_renew(&globals, tx).await?;
+    try_renew(&globals, &tx)?;
 
     let signal = loop {
         match timeout(Duration::from_secs(40), rx.recv()).await {

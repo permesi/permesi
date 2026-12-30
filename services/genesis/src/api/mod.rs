@@ -21,10 +21,12 @@ use axum::{
 };
 use service_utils::{
     api_error,
-    database::{self, PoolConfig},
+    database::{self, Logins, PoolConfig},
     http_limits::HttpLimits,
     http_metrics::HttpMetrics,
-    metrics_listener, request_id, shutdown,
+    metrics_listener,
+    openbao::rotate::{self, Login, Rotation},
+    request_id, shutdown,
 };
 use std::{future::IntoFuture, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc};
@@ -68,6 +70,8 @@ pub struct Settings {
     pub http: HttpLimits,
     /// Where Prometheus reads the metrics; nothing listens without it.
     pub metrics_addr: Option<metrics_listener::MetricsAddr>,
+    /// How to get new OpenBao credentials while running.
+    pub openbao_login: Login,
 }
 
 /// Initialize and start the Genesis server.
@@ -91,15 +95,25 @@ pub async fn new(
         metadata,
         http,
         metrics_addr,
+        openbao_login,
     } = settings;
-    // Renew bao token, gracefully shutdown if failed
     let (shutdown_tx, rx) = mpsc::unbounded_channel();
 
-    openbao::renew::try_renew(globals, shutdown_tx.clone()).await?;
-
+    let logins = Logins::default();
     let pool = pool_config
-        .connect(database, env!("CARGO_PKG_NAME"))
+        .connect_with_logins(database, env!("CARGO_PKG_NAME"), &logins)
         .await?;
+    // Keep the OpenBao credentials valid; asks for a shutdown when that is impossible.
+    rotate::keep(
+        globals,
+        shutdown_tx.clone(),
+        Rotation {
+            login: openbao_login,
+            database_role: "genesis",
+            pool: pool.clone(),
+            logins,
+        },
+    )?;
 
     check_schema(&pool).await?;
 

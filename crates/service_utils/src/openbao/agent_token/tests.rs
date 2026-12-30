@@ -1,9 +1,9 @@
-use super::{AgentToken, SPREAD_PERCENT, lookup, spread, watch};
+use super::{AgentToken, LOOKUP_TIMEOUT, RETRY_POLL, SPREAD_PERCENT, lookup, spread, watch};
 use crate::{
     globals::GlobalArgs,
     openbao::{
         database::database_creds,
-        renew::{ShutdownSignal, try_renew},
+        renew::{Ending, ShutdownSignal, try_renew},
     },
 };
 use anyhow::{Context, Result};
@@ -229,7 +229,7 @@ async fn database_creds_replaces_a_lease_whose_token_reached_the_margin() -> Res
 async fn try_renew_requires_a_known_lease_owner_in_agent_mode() -> Result<()> {
     let (_agent, globals) = Agent::start(3600, 3600)?;
     let (tx, _rx) = mpsc::unbounded_channel();
-    assert!(try_renew(&globals, tx).await.is_err());
+    assert!(try_renew(&globals, &tx).is_err());
     Ok(())
 }
 
@@ -238,7 +238,7 @@ async fn watch_requests_restart_while_the_replaced_token_is_valid() -> Result<()
     let (agent, mut globals) = Agent::start(10, 10)?;
     database_creds(&mut globals, "service").await?;
     let (tx, mut rx) = mpsc::unbounded_channel();
-    try_renew(&globals, tx).await?;
+    try_renew(&globals, &tx)?;
     let old_expiry = agent.state().expires;
     agent.state().log_in(3600);
 
@@ -269,7 +269,7 @@ async fn watch_acts_on_the_known_expiry_while_the_agent_is_unavailable() -> Resu
         }
         let started = Instant::now();
         let (tx, mut rx) = mpsc::unbounded_channel();
-        try_renew(&globals, tx).await?;
+        try_renew(&globals, &tx)?;
         assert!(matches!(
             signal(&mut rx).await?,
             ShutdownSignal::TokenExhausted(Some(_))
@@ -291,7 +291,7 @@ async fn watch_follows_renewals_through_a_short_outage() -> Result<()> {
     let (agent, mut globals) = Agent::start(5, 5)?;
     database_creds(&mut globals, "service").await?;
     let (tx, mut rx) = mpsc::unbounded_channel();
-    try_renew(&globals, tx).await?;
+    try_renew(&globals, &tx)?;
     agent.state().lookup_status = StatusCode::BAD_GATEWAY;
     sleep(Duration::from_millis(1500)).await;
     {
@@ -310,7 +310,12 @@ async fn watch_looks_once_more_before_it_gives_a_token_up() -> Result<()> {
     let mut seen = lookup(&globals.openbao_transport).await?;
     seen.expiry = Some(Instant::now() + seen.margin() + Duration::from_millis(200));
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let watching = tokio::spawn(watch(globals.openbao_transport.clone(), seen, tx));
+    let watching = tokio::spawn(watch(
+        globals.openbao_transport.clone(),
+        seen,
+        tx,
+        Ending::default(),
+    ));
     assert!(timeout(Duration::from_secs(2), rx.recv()).await.is_err());
     watching.abort();
     Ok(())
@@ -325,7 +330,12 @@ async fn watch_gives_a_short_token_up_before_it_expires() -> Result<()> {
     let expiry = Instant::now() + seen.margin();
     seen.expiry = Some(expiry);
     let (tx, mut rx) = mpsc::unbounded_channel();
-    tokio::spawn(watch(globals.openbao_transport.clone(), seen, tx));
+    tokio::spawn(watch(
+        globals.openbao_transport.clone(),
+        seen,
+        tx,
+        Ending::default(),
+    ));
     let signal = timeout(Duration::from_secs(2), rx.recv()).await?;
     assert!(matches!(signal, Some(ShutdownSignal::TokenExhausted(_))));
     assert!(
@@ -384,15 +394,25 @@ fn token_identity_ignores_renewals() {
 
 #[test]
 fn margin_and_interval_follow_the_token_ttl() {
-    let production = token(3600, 3600);
+    let production = token(7200, 7200);
     assert_eq!(production.margin(), Duration::from_mins(1));
-    assert_eq!(production.poll(), Duration::from_secs(30));
+    assert_eq!(production.poll(), Duration::from_mins(5));
     // The Agent renews a token with at least (1 - 0.2) / 3 of its TTL left. A lookup must
     // still see that renewal before the margin begins, or a healthy token looks dying.
-    for full in [30, 60, 120, 300, 600, 900, 3600] {
+    for full in [30, 60, 120, 300, 600, 900, 3600, 7200] {
         let token = token(full, full);
         assert!(
             token.margin() + token.poll() < token.full * 4 / 15,
+            "{full}"
+        );
+    }
+    // It logs in again with about a tenth left. From one hour on, that covers a lookup just
+    // before, one that fails, the next one, and a minute to get a new database login.
+    for full in [3600, 7200] {
+        let token = token(full, full);
+        let seen = token.poll() + LOOKUP_TIMEOUT + RETRY_POLL + LOOKUP_TIMEOUT;
+        assert!(
+            token.margin() + seen + Duration::from_mins(1) < token.full / 10,
             "{full}"
         );
     }

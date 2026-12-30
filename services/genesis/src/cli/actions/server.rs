@@ -1,7 +1,7 @@
 use crate::{api, cli::globals::GlobalArgs, openbao};
 use anyhow::{Context, Result, anyhow};
 use secrecy::{ExposeSecret, SecretString};
-use service_utils::database::PoolConfig;
+use service_utils::{database::PoolConfig, openbao::rotate::Login};
 use tracing::{debug, info};
 
 pub struct Args {
@@ -44,8 +44,8 @@ impl std::fmt::Debug for Args {
 }
 
 /// Start with Agent, `AppRole`, or the explicitly selected Kubernetes login.
-/// Kubernetes token renewal uses the existing fail-closed shutdown; a supervisor
-/// restart reads the current JWT and reacquires all credentials, without hot replacement.
+/// Credentials that OpenBao no longer extends are replaced while the service runs, see
+/// [`service_utils::openbao::rotate`].
 /// # Errors
 /// Returns an error if OpenBao login fails, DB credentials cannot be fetched, or the server fails to start.
 pub async fn execute(args: Args) -> Result<()> {
@@ -56,6 +56,7 @@ pub async fn execute(args: Args) -> Result<()> {
         ));
     }
     log_startup_args(&args);
+    let openbao_login = openbao_login(&args);
     let openbao_transport =
         openbao::OpenBaoTransport::from_target(crate::APP_USER_AGENT, args.openbao_target.clone())?;
     let mut globals = GlobalArgs::new(args.openbao_url, openbao_transport);
@@ -121,10 +122,23 @@ pub async fn execute(args: Args) -> Result<()> {
             metadata: args.metadata,
             http: args.http,
             metrics_addr: args.metrics_addr,
+            openbao_login,
         },
         &globals,
     )
     .await
+}
+
+/// How the running service gets new credentials when OpenBao no longer extends the old ones.
+fn openbao_login(args: &Args) -> Login {
+    match &args.openbao_kubernetes {
+        Some(config) => Login::Kubernetes {
+            config: config.clone(),
+            user_agent: crate::APP_USER_AGENT,
+        },
+        None if args.openbao_target.is_tcp() => Login::AppRole,
+        None => Login::Agent,
+    }
 }
 
 /// Logs the effective configuration once at startup. Addresses are reduced to what is

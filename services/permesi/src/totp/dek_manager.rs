@@ -12,7 +12,7 @@ use crate::{
 use anyhow::{Context, Result, anyhow, ensure};
 use base64ct::{Base64, Encoding};
 use http::Method;
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use std::{
@@ -142,11 +142,11 @@ impl DekManager {
         Ok(())
     }
 
-    fn openbao_token(&self) -> Option<&str> {
+    fn openbao_token(&self) -> Option<SecretString> {
         self.globals
             .openbao_transport
             .is_tcp()
-            .then(|| self.globals.openbao_token.expose_secret())
+            .then(|| self.globals.openbao_token.current())
     }
 
     /// Unwraps persisted material without including an OpenBao response body in errors.
@@ -161,7 +161,14 @@ impl DekManager {
         let response = self
             .globals
             .openbao_transport
-            .request_json(Method::POST, &path, self.openbao_token(), Some(&payload))
+            .request_json(
+                Method::POST,
+                &path,
+                self.openbao_token()
+                    .as_ref()
+                    .map(ExposeSecret::expose_secret),
+                Some(&payload),
+            )
             .await?;
 
         if !response.status.is_success() {
@@ -191,7 +198,14 @@ impl DekManager {
         let response = self
             .globals
             .openbao_transport
-            .request_json(Method::POST, &path, self.openbao_token(), None)
+            .request_json(
+                Method::POST,
+                &path,
+                self.openbao_token()
+                    .as_ref()
+                    .map(ExposeSecret::expose_secret),
+                None,
+            )
             .await?;
 
         if !response.status.is_success() {

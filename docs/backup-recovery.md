@@ -82,7 +82,7 @@ backups, its login fails; set the password in PostgreSQL and in `database/config
 | Signal | Meaning |
 | --- | --- |
 | `permesi_email_pending_depth` stays above zero, or `permesi_email_oldest_pending_seconds` keeps growing | the relay is down or refuses mail |
-| Permesi or Genesis exits, or keeps restarting | it could not renew its OpenBao token or database login. The services stop on purpose instead of running on with credentials about to end; the last `ERROR` line says why |
+| Permesi or Genesis exits, or keeps restarting | it could neither renew nor replace its OpenBao token or database login. The services stop on purpose instead of running on with credentials about to end; the last `ERROR` line says why |
 | `/health` of Permesi answers `503`, or `200` with the status `degraded` | the database cannot be reached, or the admission keys cannot be read from OpenBao |
 | OpenBao is sealed or has no leader | the services run until their credentials end, then stop |
 | Age of the newest backup, and of the last rehearsed restore | how much you would lose |

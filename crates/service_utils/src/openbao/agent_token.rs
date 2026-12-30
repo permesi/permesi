@@ -12,9 +12,10 @@
 //!    after requesting credentials and starts over if the token changed in between,
 //!    so the lease is known to belong to the token it returns. A token about to
 //!    expire is waited out; its lease would only cause another restart.
-//! 2. [`watch`] repeats the lookup. When the Agent holds another token it requests a
-//!    restart at a random moment while the old one is still valid, so replicas are
-//!    unlikely to drain together and the next process gets a lease of the new token.
+//! 2. [`watch`] repeats the lookup. When the Agent holds another token it reports that at
+//!    once, so that [`super::rotate`] can get a lease of the new token while the process
+//!    runs. If that does not happen, it requests a restart at a random moment in the second
+//!    half of the usable time, so replicas are unlikely to drain together.
 //! 3. If the token nears its expiry without a successor, the restart is requested one
 //!    margin before that, after a last short look: the Agent may have renewed the token
 //!    since the previous one. No time is left to spread these restarts.
@@ -29,7 +30,7 @@
 //! timeouts and refusals keep the last known state, which still ends in a restart
 //! before the known expiry. No response body, lease ID or token identity is logged.
 
-use super::renew::{DRAIN_MARGIN, ShutdownSignal};
+use super::renew::{DRAIN_MARGIN, Ending, ShutdownSignal};
 use anyhow::{Context, Result, anyhow, bail};
 use http::{Method, StatusCode};
 use openbao_client::{DatabaseCreds, OpenBaoTransport};
@@ -42,8 +43,11 @@ use tokio::{
 use tracing::{debug, info, warn};
 
 const LOOKUP_PATH: &str = "/v1/auth/token/lookup-self";
-/// Longest wait between lookups; shorter tokens are looked up more often.
-const MAX_POLL: Duration = Duration::from_secs(30);
+/// Longest wait between lookups; shorter tokens are looked up more often. The Agent logs in
+/// again with about a tenth of the TTL left, twelve minutes of the usual two hours.
+const MAX_POLL: Duration = Duration::from_mins(5);
+/// Longest wait after a lookup that failed, so one failure does not cost a whole interval.
+const RETRY_POLL: Duration = Duration::from_secs(30);
 /// Shortest wait between lookups.
 const MIN_POLL: Duration = Duration::from_secs(1);
 /// Longest wait for one lookup, so a hanging Agent cannot stretch the interval much.
@@ -204,30 +208,40 @@ pub(super) async fn watch(
     transport: OpenBaoTransport,
     mut token: AgentToken,
     tx: mpsc::UnboundedSender<ShutdownSignal>,
+    ending: Ending,
 ) {
     let mut rng = rand::make_rng::<StdRng>();
+    let mut failed = false;
     loop {
         let Some(restart_by) = token.restart_by() else {
             debug!("OpenBao Agent token does not expire; not watching it");
             return;
         };
-        sleep_until(restart_by.min(Instant::now() + token.poll())).await;
+        let poll = if failed {
+            token.poll().min(RETRY_POLL)
+        } else {
+            token.poll()
+        };
+        sleep_until(restart_by.min(Instant::now() + poll)).await;
         let last = Instant::now() >= restart_by;
         let attempt_by = if last {
             Instant::now() + LAST_LOOKUP_TIMEOUT.min(token.margin() / 2)
         } else {
             restart_by.min(Instant::now() + LOOKUP_TIMEOUT)
         };
-        match timeout_at(attempt_by, lookup(&transport)).await {
+        let answer = timeout_at(attempt_by, lookup(&transport)).await;
+        failed = !matches!(answer, Ok(Ok(_)));
+        match answer {
             Ok(Ok(seen)) if !seen.is_same(&token) => {
                 let wait = spread(
                     restart_by.saturating_duration_since(Instant::now()),
-                    rng.random_range(0..=SPREAD_PERCENT),
+                    rng.random_range(SPREAD_PERCENT / 2..=SPREAD_PERCENT),
                 );
                 info!(
-                    shutdown_in_seconds = wait.as_secs(),
-                    "OpenBao Agent uses a new token; restarting before the old one ends the database lease"
+                    restart_in_seconds = wait.as_secs(),
+                    "OpenBao Agent uses a new token; a new database login is needed before the old token ends"
                 );
+                ending.set_final();
                 sleep(wait).await;
                 let _ = tx.send(ShutdownSignal::AgentTokenReplaced(token.expiry));
                 return;

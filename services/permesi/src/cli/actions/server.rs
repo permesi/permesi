@@ -5,7 +5,7 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow};
 use secrecy::{ExposeSecret, SecretString};
-use service_utils::database::PoolConfig;
+use service_utils::{database::PoolConfig, openbao::rotate::Login};
 use std::time::Duration;
 use tracing::{debug, info};
 use url::Url;
@@ -173,6 +173,18 @@ pub async fn execute(args: Args) -> Result<()> {
     .await
 }
 
+/// How the running service gets new credentials when OpenBao no longer extends the old ones.
+fn openbao_login(args: &Args) -> Login {
+    match &args.openbao_kubernetes {
+        Some(config) => Login::Kubernetes {
+            config: config.clone(),
+            user_agent: crate::APP_USER_AGENT,
+        },
+        None if args.openbao_target.is_tcp() => Login::AppRole,
+        None => Login::Agent,
+    }
+}
+
 /// Start the admission verifier with the operator's settings. It is separate from
 /// `execute`, which needs a live OpenBao, so a test can confirm that each setting,
 /// the clock-skew allowance in particular, reaches the verifier that judges tokens.
@@ -257,6 +269,7 @@ fn build_app_config(args: &Args, openbao_addr: String) -> api::AppConfig {
         metrics_addr: args.metrics_addr,
         kv: kv_config,
         database: args.db_pool,
+        openbao_login: openbao_login(args),
         http: args.http,
         oauth: args.oauth.clone(),
         application_changes: args.application_changes,

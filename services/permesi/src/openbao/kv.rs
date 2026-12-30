@@ -37,13 +37,18 @@ pub async fn read_config_secrets(
     let token = globals
         .openbao_transport
         .is_tcp()
-        .then(|| globals.openbao_token.expose_secret());
+        .then(|| globals.openbao_token.current());
 
     let path = format!("/v1/{kv_mount}/data/{kv_path}");
 
     let response = globals
         .openbao_transport
-        .request_json(Method::GET, &path, token, None)
+        .request_json(
+            Method::GET,
+            &path,
+            token.as_ref().map(ExposeSecret::expose_secret),
+            None,
+        )
         .await?;
 
     if !response.status.is_success() {
@@ -104,13 +109,13 @@ pub(crate) async fn read_mail_keys(
     let token = globals
         .openbao_transport
         .is_tcp()
-        .then(|| globals.openbao_token.expose_secret());
+        .then(|| globals.openbao_token.current());
     let response = globals
         .openbao_transport
         .request_json(
             Method::GET,
             &format!("/v1/{mount}/data/email-outbox"),
-            token,
+            token.as_ref().map(ExposeSecret::expose_secret),
             None,
         )
         .await?;
@@ -187,13 +192,13 @@ async fn read_credentials<const N: usize>(
     let token = globals
         .openbao_transport
         .is_tcp()
-        .then(|| globals.openbao_token.expose_secret());
+        .then(|| globals.openbao_token.current());
     let response = globals
         .openbao_transport
         .request_json(
             Method::GET,
             &format!("/v1/{mount}/data/{record}"),
-            token,
+            token.as_ref().map(ExposeSecret::expose_secret),
             None,
         )
         .await

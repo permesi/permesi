@@ -11,7 +11,7 @@ use base64::{
 };
 use http::Method;
 use rsa::{Pkcs1v15Sign, PublicKey, pkcs8::DecodePublicKey as _, traits::PublicKeyParts as _};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -38,7 +38,7 @@ impl OAuthState {
             .request_json(
                 Method::GET,
                 &path,
-                self.transport.is_tcp().then(|| self.token.expose_secret()),
+                self.token().as_ref().map(ExposeSecret::expose_secret),
                 None,
             )
             .await?;
@@ -100,7 +100,7 @@ impl OAuthState {
             .request_json(
                 Method::POST,
                 &path,
-                self.transport.is_tcp().then(|| self.token.expose_secret()),
+                self.token().as_ref().map(ExposeSecret::expose_secret),
                 Some(&json!({
                     "input":STANDARD.encode(input.as_bytes()), "key_version":key.version,
                     "hash_algorithm":"sha2-256", "signature_algorithm":"pkcs1v15", "prehashed":false

@@ -2,9 +2,8 @@
 //!
 //! Flow Overview: validate the origin and relative auth mount, read the projected
 //! service-account JWT afresh, then exchange it for a renewable OpenBao token.
-//! The services keep that token for their process lifetime; renewal failure closes
-//! the service and a supervisor restart reads the current JWT and logs in again.
-//! This is restart-based reauthentication, not seamless hot token replacement.
+//! The services log in this way again, with the JWT the file holds by then, before the
+//! token reaches its maximum age or when renewing it keeps failing.
 //! Neither credentials nor remote error bodies may escape through diagnostics.
 
 use anyhow::{Result, anyhow};
@@ -15,7 +14,7 @@ use std::path::PathBuf;
 use url::Url;
 
 /// Non-secret Kubernetes login settings; the JWT is never stored in configuration.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct KubernetesAuth {
     pub mount: String,
     pub role: String,

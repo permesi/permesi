@@ -132,7 +132,7 @@ export TF_VAR_genesis_kubernetes_agent='{namespace="permesi",service_account="pe
 export TF_VAR_kubernetes_auth_mount="kubernetes" TF_VAR_kubernetes_auth_audience="openbao"
 ```
 
-Each variable adds one role, `permesi-agent` or `genesis-agent`, with the policies and token limits of the Agent AppRole of the same name: one hour, renewable up to four hours, without the `default` policy. Leaving a variable unset creates no role, and unsetting it later removes the role. The Genesis role also gets the `genesis-kubernetes-agent` rate-limit quota.
+Each variable adds one role, `permesi-agent` or `genesis-agent`, with the policies and token limits of the Agent AppRole of the same name: two hours, renewable up to 24 hours, without the `default` policy. Leaving a variable unset creates no role, and unsetting it later removes the role. The Genesis role also gets the `genesis-kubernetes-agent` rate-limit quota.
 
 A role accepts one ServiceAccount in one namespace, with one audience. The module refuses wildcards, lists and one ServiceAccount for both services. Give each service its own ServiceAccount, because every pod that runs under it can log in. The default audience `openbao` matches the Helm chart's `openbao.agent.auth.audience`; set the chart's `openbao.agent.auth.role` to the role name.
 

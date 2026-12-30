@@ -11,7 +11,7 @@
 //! This struct is passed around to various subsystems (API handlers, background tasks)
 //! to provide access to these shared resources.
 
-use crate::openbao::agent_token::AgentToken;
+use crate::openbao::{agent_token::AgentToken, token::ServiceToken};
 use openbao_client::OpenBaoTransport;
 use secrecy::SecretString;
 use tokio::time::Instant;
@@ -23,8 +23,9 @@ pub struct GlobalArgs {
     pub openbao_url: String,
     /// The configured transport for communicating with OpenBao (TCP or Agent).
     pub openbao_transport: OpenBaoTransport,
-    /// The current OpenBao authentication token (if using TCP mode).
-    pub openbao_token: SecretString,
+    /// The current OpenBao authentication token (if using TCP mode). Clones of these
+    /// arguments share it, so a new login reaches all of them.
+    pub openbao_token: ServiceToken,
     /// Lease (in seconds) the token was issued with at login; zero when unknown.
     pub openbao_token_lease_duration: u64,
     /// Start of the token request used to bound its initial validity.
@@ -56,7 +57,7 @@ impl GlobalArgs {
         Self {
             openbao_url: vurl,
             openbao_transport: transport,
-            openbao_token: SecretString::default(),
+            openbao_token: ServiceToken::default(),
             openbao_token_lease_duration: 0,
             openbao_token_requested_at: None,
             openbao_transit_mount: String::new(),
@@ -69,9 +70,9 @@ impl GlobalArgs {
         }
     }
 
-    /// Update the stored OpenBao token.
+    /// Store the OpenBao token of the login at startup.
     pub fn set_token(&mut self, token: SecretString) {
-        self.openbao_token = token;
+        self.openbao_token = token.into();
     }
 
     /// Record the lease a login issued the token with, so the renewal task knows
@@ -127,7 +128,7 @@ mod tests {
         let transport = OpenBaoTransport::from_target("test", target).unwrap();
         let args = GlobalArgs::new(vurl, transport);
         assert_eq!(args.openbao_url, "https://localhost:8200");
-        assert_eq!(args.openbao_token.expose_secret(), "");
+        assert_eq!(args.openbao_token.current().expose_secret(), "");
     }
 
     /// The globals are formatted at `DEBUG` on every start. The OpenBao address may carry

@@ -12,11 +12,13 @@ resource "vault_approle_auth_backend_role" "permesi" {
   role_name               = "permesi"
   token_policies          = [vault_policy.permesi.name]
   token_no_default_policy = true
-  token_ttl               = 3600
-  token_max_ttl           = 14400
-  secret_id_num_uses      = 1
-  secret_id_ttl           = 3600 # 1 hour
-  bind_secret_id          = true
+  # The service signs in once, because its secret ID works once. Its token therefore has no
+  # maximum age: it lasts while it is renewed, and ends two hours after that stops.
+  # README.md says how to end it in an emergency.
+  token_period       = 7200
+  secret_id_num_uses = 1
+  secret_id_ttl      = 3600 # 1 hour
+  bind_secret_id     = true
 }
 
 resource "vault_approle_auth_backend_role" "genesis" {
@@ -25,11 +27,13 @@ resource "vault_approle_auth_backend_role" "genesis" {
   role_name               = "genesis"
   token_policies          = [vault_policy.genesis.name]
   token_no_default_policy = true
-  token_ttl               = 3600
-  token_max_ttl           = 14400
-  secret_id_num_uses      = 1
-  secret_id_ttl           = 3600 # 1 hour
-  bind_secret_id          = true
+  # The service signs in once, because its secret ID works once. Its token therefore has no
+  # maximum age: it lasts while it is renewed, and ends two hours after that stops.
+  # README.md says how to end it in an emergency.
+  token_period       = 7200
+  secret_id_num_uses = 1
+  secret_id_ttl      = 3600 # 1 hour
+  bind_secret_id     = true
 }
 
 resource "vault_approle_auth_backend_role" "permesi_agent" {
@@ -38,8 +42,8 @@ resource "vault_approle_auth_backend_role" "permesi_agent" {
   role_name               = "permesi-agent"
   token_policies          = [vault_policy.permesi_agent.name, vault_policy.permesi.name]
   token_no_default_policy = true
-  token_ttl               = 3600
-  token_max_ttl           = 14400
+  token_ttl               = 7200
+  token_max_ttl           = 86400
   token_period            = 0
   secret_id_num_uses      = 1
   secret_id_ttl           = 3600
@@ -52,8 +56,8 @@ resource "vault_approle_auth_backend_role" "genesis_agent" {
   role_name               = "genesis-agent"
   token_policies          = [vault_policy.genesis_agent.name, vault_policy.genesis.name]
   token_no_default_policy = true
-  token_ttl               = 3600
-  token_max_ttl           = 14400
+  token_ttl               = 7200
+  token_max_ttl           = 86400
   token_period            = 0
   secret_id_num_uses      = 1
   secret_id_ttl           = 3600

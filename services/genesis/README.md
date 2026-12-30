@@ -26,7 +26,7 @@ TL;DR:
 - Use auto-unseal or keep a documented unseal runbook.
 - Alert on health, sealed state, and token/lease renew failures.
 
-When OpenBao token renewal or the DB lease renewal keeps failing until the lease can no longer cover a drain, `genesis` shuts down with an error so your supervisor can restart it and force a fresh OpenBao login; shorter OpenBao outages (a restart, a standby/active transition) are retried with backoff instead. Leases also end at their max TTL (4 hours with the shipped OpenTofu module): one minute before that, `genesis` requests the same restart while its credentials still work. `genesis` also fails closed when `/ready` (and the detailed `/health`) sees Postgres authentication-style failures (for example expired/revoked dynamic users), so those credential failures trigger a restart and fresh credential fetch.
+`genesis` renews its OpenBao token and database login about once an hour and replaces them about once a day, without a restart; see [how long credentials last](../../openbao/README.md#how-long-credentials-last). OpenBao outages are retried with backoff. Only when nothing worked until one minute before the credentials end, `genesis` shuts down with an error while they still work, so your supervisor can restart it. `genesis` also fails closed when `/ready` (and the detailed `/health`) sees Postgres authentication-style failures (for example expired/revoked dynamic users), so those credential failures trigger a restart and fresh credential fetch.
 
 On `SIGTERM` or `SIGINT` (Kubernetes pod termination, `systemctl stop`, Ctrl-C), `genesis` stops accepting connections and lets in-flight requests finish for up to 20 seconds (`--shutdown-drain-seconds` / `GENESIS_SHUTDOWN_DRAIN_SECONDS`, range 1-50: the drain and the shutdown after it have to end within the 60 seconds of validity kept before a lease runs out), then flushes telemetry, removes its Unix socket when serving on one, and exits with status 0. The fail-closed shutdowns above use the same drain but exit with an error so the supervisor restarts the process. A second `SIGTERM` or `SIGINT` during the drain ends it immediately. When the drain ends, by its limit or by that second signal, a request still in a handler is abandoned: its handler is dropped, an open transaction rolls back, and the caller gets `503`. What follows the drain is bounded as well: 4 seconds for background workers, 4 for the database pool and, when traces are exported, about 5 for the telemetry flush. A stop therefore takes about 28 seconds at most with the default drain, or about 33 with trace export, plus whatever blocking work a dropped handler had already started, so give the supervisor a grace period of the drain plus 15 seconds or more (35 with the default drain; the Helm charts set 60, enough for drains up to 45). The second signal shortens only the drain; the steps after it always run.
 
@@ -111,7 +111,7 @@ The DSN is checked before the driver sees it. Its query may hold only the parame
 
 The session timeouts are set on each connection when it is opened, which holds for a direct connection and for a pooler in session mode. Behind PgBouncer in transaction mode a session setting does not stay with the service's transactions; set `statement_timeout` and `lock_timeout` on the database there instead (`ALTER DATABASE ... SET`). A setting on the shared runtime role does not reach the per-lease logins OpenBao creates, which only inherit its privileges.
 
-The pool is shared by request handlers and background work. A request that cannot get a connection within the acquire timeout fails promptly instead of queueing for sqlx's 30 second default. Connections are labelled with `application_name` (`genesis`) in `pg_stat_activity`, and the pool is closed after the server drains. Recycling connections more often than the lifetime would not refresh credentials: the OpenBao-issued username and password are fixed for the life of the process, and a new database lease means a restart.
+The pool is shared by request handlers and background work. A request that cannot get a connection within the acquire timeout fails promptly instead of queueing for sqlx's 30 second default. Connections are labelled with `application_name` (`genesis`) in `pg_stat_activity`, and the pool is closed after the server drains. When the service replaces its database login, about once a day, it closes the connections of the old login as they become idle, whatever their lifetime.
 
 Local dev note: when running the workspace frontend (Trunk on `:8081` behind HAProxy), use `--port 8000` to avoid collisions.
 
@@ -176,10 +176,9 @@ projected token instead of broad default automount. Kubernetes-only settings are
 rejected in other auth modes.
 
 Each login reads the current JWT file and requires a usable renewable OpenBao token
-with a positive lease. The existing renewal worker owns that token; repeated token
-or database renewal failure shuts down fail-closed. A supervisor restart logs in with
-the current projection and reacquires database credentials. This is restart-based
-reauthentication, not seamless hot token replacement. See the
+with a positive lease. Before that token reaches its maximum age, or when renewing it
+keeps failing, the service logs in with the current projection again and replaces its
+token and database login while running. If that fails too, it shuts down fail-closed. See the
 [OpenBao native-auth operations notes](../../openbao/README.md#native-kubernetes-authentication)
 for role/audience boundaries and reviewer permissions; the application ServiceAccount
 must not receive TokenReview privileges.

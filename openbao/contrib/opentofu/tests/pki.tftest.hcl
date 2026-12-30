@@ -98,10 +98,26 @@ run "agent_approle_roles_and_issuers" {
         toset(role.token_policies) == toset([service, "${service}-agent"]) &&
         role.token_no_default_policy && role.bind_secret_id &&
         role.secret_id_num_uses == 1 && role.secret_id_ttl == 3600 &&
-        role.token_ttl == 3600 && role.token_max_ttl == 14400 && role.token_period == 0
+        role.token_ttl == 7200 && role.token_max_ttl == 86400 && role.token_period == 0
       )
     ])
-    error_message = "Agent AppRoles must have only the service and PKI policies, single-use one-hour SecretIDs and a four-hour non-periodic token cap."
+    error_message = "Agent AppRoles must have only the service and PKI policies, single-use one-hour SecretIDs and a one-day non-periodic token cap."
+  }
+
+  assert {
+    condition = alltrue([
+      for role in [vault_approle_auth_backend_role.permesi[0], vault_approle_auth_backend_role.genesis[0]] :
+      role.token_period == 7200 && role.secret_id_num_uses == 1 && role.token_no_default_policy
+    ])
+    error_message = "Direct AppRole logins sign in once, so their two-hour token has to stay renewable."
+  }
+
+  assert {
+    condition = alltrue([
+      for role in [vault_database_secret_backend_role.permesi, vault_database_secret_backend_role.genesis] :
+      role.default_ttl == 7200 && role.max_ttl == 86400
+    ])
+    error_message = "Database logins must last two hours, and one day however often they are renewed."
   }
 
   assert {

@@ -10,8 +10,8 @@ resource "vault_cert_auth_backend_role" "permesi_agent" {
   allowed_dns_sans        = var.permesi_dns_sans
   token_policies          = [vault_policy.permesi_agent.name, vault_policy.permesi.name]
   token_no_default_policy = true
-  token_ttl               = 3600
-  token_max_ttl           = 14400
+  token_ttl               = 7200
+  token_max_ttl           = 86400
 }
 
 resource "vault_cert_auth_backend_role" "genesis_agent" {
@@ -21,6 +21,6 @@ resource "vault_cert_auth_backend_role" "genesis_agent" {
   allowed_dns_sans        = var.genesis_dns_sans
   token_policies          = [vault_policy.genesis_agent.name, vault_policy.genesis.name]
   token_no_default_policy = true
-  token_ttl               = 3600
-  token_max_ttl           = 14400
+  token_ttl               = 7200
+  token_max_ttl           = 86400
 }

@@ -31,8 +31,8 @@ resource "vault_database_secret_backend_role" "permesi" {
   backend     = vault_mount.db.path
   name        = "permesi"
   db_name     = vault_database_secret_backend_connection.permesi.name
-  default_ttl = 3600
-  max_ttl     = 14400
+  default_ttl = 7200
+  max_ttl     = 86400
 
   # SECURITY NOTE: Dynamic users should not be able to create schemas/tables.
   # Local dev enforces this by revoking `CREATE` on the `public` schema (see `db/sql/00_init.sql`).
@@ -78,8 +78,8 @@ resource "vault_database_secret_backend_role" "genesis" {
   backend     = vault_mount.db.path
   name        = "genesis"
   db_name     = vault_database_secret_backend_connection.genesis.name
-  default_ttl = 3600
-  max_ttl     = 14400
+  default_ttl = 7200
+  max_ttl     = 86400
 
   # SECURITY NOTE: Dynamic users should not be able to create schemas/tables.
   # Local dev enforces this by revoking `CREATE` on the `public` schema (see `db/sql/00_init.sql`).
