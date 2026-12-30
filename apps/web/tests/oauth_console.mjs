@@ -1265,6 +1265,8 @@ try {
  sessionKind='full';accountDeletion=['last_operator','reauthentication_required'];
  const deletions=()=>requests.filter(r=>r.path==='/v1/me'&&r.method==='DELETE').length;
  // A build without the settings of its instance names what is missing and asks no server.
+ // The page before it may still have a request under way, so it is left first.
+ await goto('/favicon.svg');await delay(100);
  hasConfig=false;const before=requests.length;await goto('/login');
  await wait("document.querySelector('main [role=alert]')?.innerText.includes('token_base_url, client_id, opaque_server_id')");
  assert.equal(requests.length,before,'An unconfigured site must not contact a server');hasConfig=true;
