@@ -11,7 +11,7 @@
       "name": "BSD-3-Clause",
       "identifier": "BSD-3-Clause"
     },
-    "version": "0.7.3"
+    "version": "0.7.4"
   },
   "paths": {
     "/health": {
@@ -129,8 +129,8 @@
           {
             "name": "purpose",
             "in": "query",
-            "description": "What the token is for: `signup`, `login`, `reset`, `account` or `limit`. Permesi refuses it\nfor anything else. Without a purpose the token still fits every step, which a later version\nends.",
-            "required": false,
+            "description": "What the token is for: `signup`, `login`, `reset`, `account` or `limit`. Permesi refuses it\nfor anything else.",
+            "required": true,
             "schema": {
               "type": "string"
             },
@@ -149,7 +149,7 @@
             }
           },
           "400": {
-            "description": "Missing or invalid client ID, or unknown purpose",
+            "description": "Missing or invalid client ID, or missing or unknown purpose",
             "content": {
               "application/json": {
                 "schema": {
