@@ -17,7 +17,7 @@ use axum::{
     extract::{Request, State},
     http::{
         HeaderMap, HeaderValue, StatusCode,
-        header::{COOKIE, ORIGIN},
+        header::{CACHE_CONTROL, COOKIE, ORIGIN},
     },
     middleware::Next,
     response::{IntoResponse, Response},
@@ -70,7 +70,11 @@ pub(super) async fn enforce(
         && request.uri().path().starts_with("/v1/")
         && !boundary.origin_allowed(request.headers())
     {
-        return ApiError::from_status(StatusCode::FORBIDDEN).into_response();
+        return (
+            [(CACHE_CONTROL, "no-store")],
+            ApiError::from_status(StatusCode::FORBIDDEN),
+        )
+            .into_response();
     }
     join_cookies(request.headers_mut(), boundary.host_cookies_only);
     next.run(request).await

@@ -71,34 +71,7 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
         .routes(routes!(auth::verification::resend_verification))
         .routes(routes!(auth::session::session))
         .routes(routes!(auth::session::logout))
-        .routes(routes!(auth::admin::admin_status))
-        .routes(routes!(auth::admin::admin_infra))
-        .merge(
-            OpenApiRouter::new()
-                .routes(routes!(auth::admin::admin_bootstrap))
-                .routes(routes!(auth::admin::admin_elevate))
-                .routes(routes!(auth::admin_passkey::operator_passkey_start))
-                .routes(routes!(auth::admin_passkey::operator_passkey_elevate))
-                .routes(routes!(
-                    auth::admin_passkey_trust::operator_passkey_trust_start
-                ))
-                .routes(routes!(auth::admin_passkey_trust::operator_passkey_trust))
-                .routes(routes!(auth::admin_passkey_trust::untrust_passkey))
-                .routes(routes!(auth::admin_passkey::operator_link))
-                .layer(DefaultBodyLimit::max(auth::admin::MAX_BODY_BYTES)),
-        )
-        .routes(routes!(
-            auth::admin_user_images::get_user_images,
-            auth::admin_user_images::set_user_images
-        ))
-        .routes(routes!(
-            auth::admin_email_registration::get_email_registration,
-            auth::admin_email_registration::set_email_registration
-        ))
-        .routes(routes!(
-            auth::admin_human_check::get_human_check,
-            auth::admin_human_check::set_human_check
-        ))
+        .merge(operator_routes())
         .merge(provider_routes())
         .merge(network_limit_routes())
         .routes(routes!(
@@ -250,6 +223,44 @@ fn user_lifecycle_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(users::operator::request_enable))
         .routes(routes!(users::operator::enable))
         .routes(routes!(users::operator::disable))
+}
+
+/// Register operator status, step-up and platform settings routes.
+fn operator_routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(auth::admin::admin_status))
+        .routes(routes!(auth::admin::admin_infra))
+        .routes(routes!(auth::admin_flow_check::flow_check))
+        .merge(
+            OpenApiRouter::new()
+                .routes(routes!(auth::admin::admin_bootstrap))
+                .routes(routes!(auth::admin::admin_elevate))
+                .routes(routes!(auth::admin_passkey::operator_passkey_start))
+                .routes(routes!(auth::admin_passkey::operator_passkey_elevate))
+                .routes(routes!(
+                    auth::admin_passkey_trust::operator_passkey_trust_start
+                ))
+                .routes(routes!(auth::admin_passkey_trust::operator_passkey_trust))
+                .routes(routes!(auth::admin_passkey_trust::untrust_passkey))
+                .routes(routes!(auth::admin_passkey::operator_link))
+                .layer(DefaultBodyLimit::max(auth::admin::MAX_BODY_BYTES)),
+        )
+        .routes(routes!(
+            auth::admin_user_images::get_user_images,
+            auth::admin_user_images::set_user_images
+        ))
+        .routes(routes!(
+            auth::admin_email_registration::get_email_registration,
+            auth::admin_email_registration::set_email_registration
+        ))
+        .routes(routes!(
+            auth::admin_human_check::get_human_check,
+            auth::admin_human_check::set_human_check
+        ))
+        .routes(routes!(
+            auth::admin_request_limits::get_request_limits,
+            auth::admin_request_limits::set_request_limits
+        ))
 }
 
 /// Documents the issued Bearer credential accepted by OIDC `UserInfo` only.

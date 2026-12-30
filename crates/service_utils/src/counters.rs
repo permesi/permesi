@@ -114,6 +114,15 @@ impl<const N: usize> Series<N> {
         stored.get(&values).copied().unwrap_or_default()
     }
 
+    /// Copy the fixed-label values so callers can aggregate without parsing exposition text.
+    #[must_use]
+    pub fn snapshot(&self) -> BTreeMap<[&'static str; N], u64> {
+        self.values
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// Append what was counted, or nothing if that is nothing.
     ///
     /// # Errors
@@ -124,10 +133,7 @@ impl<const N: usize> Series<N> {
             Kind::Gauge => "gauge",
         };
         // A copy, so that no request waits for the formatting.
-        let stored = {
-            let stored = self.values.lock().unwrap_or_else(PoisonError::into_inner);
-            stored.clone()
-        };
+        let stored = self.snapshot();
         if stored.is_empty() {
             return Ok(());
         }
@@ -144,6 +150,12 @@ impl<const N: usize> Series<N> {
         }
         Ok(())
     }
+}
+
+/// Credential kinds and their known expiry times, in Unix seconds.
+#[must_use]
+pub fn credential_expiries() -> BTreeMap<[&'static str; 1], u64> {
+    CREDENTIALS.snapshot()
 }
 
 impl Series<1> {

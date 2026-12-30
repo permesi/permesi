@@ -93,3 +93,34 @@ thresholds are a start. An installation with few visitors may want a longer time
 one a lower share for `PermesiErrors`.
 
 `just metrics-check` tests the alerts with made-up faults and refuses a query for a metric that no service reports.
+
+## Traffic in the admin console
+
+An enabled operator can open **Traffic & Limits** with a live full session. It reads the same
+response as **Admin Dashboard**, which identifies the replica with a random ID assigned at
+startup and reports up to one hour of 30-second slots from that replica. The last
+slot is still open. Restarts clear the history. A later read can reach a different
+replica.
+
+Request, 5xx, latency and sign-in counts come from the same instrumentation as
+Prometheus. The 429 count is a subset of the HTTP 4xx count. Latency counts are
+cumulative within each reported bound. Admissions count successful checks for the
+purpose required by each authentication step. A token checked at two steps can
+contribute twice. Console diagnostics contribute no admission or sign-in count.
+
+The readiness worker measures connection acquisition separately from a trivial
+PostgreSQL query. A slot counts pool acquisition timeouts and reports the most
+recent connection and query measurements available at sampling time. A missing
+query time means the probe obtained no connection. The OpenBao health worker probes
+once per slot, and a slot without that observation has no OpenBao reading.
+
+The console keeps the last 100 changes in database and OpenBao health, high pool
+use, overdue tasks, credentials nearing expiry and high 5xx rates. Recovery also
+creates an event. Task timestamps, pool usage and credential deadlines use the
+Prometheus thresholds. The 5xx event requires more than 5% failures in a closed
+slot with at least 20 answers. Prometheus evaluates its own rolling windows and
+alert durations and retains history across service restarts.
+
+A request limit change adjusts the public and protocol rate on each replica.
+Refusals still contribute to the same 429 count. The `request_limits` background
+task timestamp records when the replica last read its policy.

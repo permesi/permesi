@@ -122,6 +122,34 @@ pub(super) async fn require_unused(
     Ok(Admission { id, expires_at })
 }
 
+/// Outcome of a diagnostic check with the sign-in verifier. Keeps token details private.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LoginAdmission {
+    Accepted,
+    Rejected,
+    Unavailable,
+}
+
+/// Inspect the admission header after the caller has authorized an operator. This offline
+/// check never spends the token, records an admission or logs a verification result.
+pub(crate) async fn inspect_login(
+    headers: &HeaderMap,
+    admission: &AdmissionVerifier,
+) -> LoginAdmission {
+    let Some(token) = extract_zero_token(headers) else {
+        return LoginAdmission::Rejected;
+    };
+    match admission
+        .inspect_token(&token, AdmissionPurpose::Login)
+        .await
+    {
+        Some(Some(_)) => LoginAdmission::Accepted,
+        Some(None) => LoginAdmission::Rejected,
+        None => LoginAdmission::Unavailable,
+    }
+}
+
 /// Requires a valid token that was requested for this purpose.
 pub(super) async fn require_zero_token(
     headers: &HeaderMap,

@@ -253,6 +253,42 @@ account. A resource that validates OAuth access JWTs offline accepts issued ones
 expire; see [Ending access](ending-access.md). Operator designation does not itself confer any
 delegated OAuth scope.
 
+## Traffic and authentication diagnostics
+
+**Admin Dashboard** and **Traffic & Limits** open with an enabled operator's full session.
+Both use `GET /v1/auth/admin/infra` so the status and history come from the same
+replica. Recent attempts count bootstrap and elevation reservations made in the
+last hour. A reservation starts with its failure flag set. It remains set until
+the operation commits successfully, so the failure count also includes attempts
+still in progress. See [metrics](metrics.md#traffic-in-the-admin-console).
+
+**Test authentication flow** on **Admin Dashboard** asks Genesis for a real token first. The check then sends a fresh login admission in the
+`X-Permesi-Zero-Token` header of an empty `POST /v1/auth/admin/flow-check`. The
+same offline verifier used by real sign-in returns accepted, rejected, or
+unavailable when the verifier has no usable keys. A missing header is rejected.
+The endpoint also runs a bounded PostgreSQL query and an OpenBao health probe.
+It leaves the token usable, creates no sign-in, and makes no database changes.
+Each replica accepts up to three checks per operator per minute and runs one at a
+time. A refused check returns HTTP 429 with `Retry-After`.
+
+## Request limits
+
+1. Elevate in the console and open **Traffic & Limits**. **Request limits** shows the deployment
+   default and the rate in use on the replica that answers.
+2. Enter a public or protocol rate between 64 and 1024 requests per second or
+   choose the deployment default. A save applies both fields together and
+   appends the actor and change time to the database audit. The API reports the
+   timestamp and keeps the actor's identity in the audit table.
+3. Allow a few seconds for the other replicas to pick up the change. A restart
+   restores the stored policy. To undo the change, save the deployment defaults.
+
+The public budget serves signup, recovery and other browser authentication work.
+The protocol budget covers OIDC and OAuth routes and their session checks. A
+small bounded fallback gives sign-in traffic a path through a reduced budget.
+A distributed flood can still exhaust a shared pool of requests, the fallback or
+another dependency. The usual network and account protections apply throughout.
+See [request limit configuration](../services/permesi/README.md#request-limits).
+
 ## Testing
 
 Runtime-role PostgreSQL and HTTP tests cover distinct-operator approvals, the

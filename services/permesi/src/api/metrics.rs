@@ -62,7 +62,7 @@ impl<'a> Listener<'a> {
         avatar_worker: Option<JoinHandle<()>>,
         others: super::Workers,
     ) -> anyhow::Result<()> {
-        let [first, second] = others;
+        let [first, second, traffic] = others;
         let (served, ()) = tokio::join!(
             biased;
             async {
@@ -72,6 +72,7 @@ impl<'a> Listener<'a> {
                     shutdown::stop_worker("email outbox", email_worker),
                     shutdown::stop_worker(first.0, first.1),
                     shutdown::stop_worker(second.0, second.1),
+                    shutdown::stop_worker(traffic.0, traffic.1),
                     async {
                         if let Some(worker) = avatar_worker {
                             shutdown::stop_worker("avatar cleanup", worker).await;

@@ -41,6 +41,35 @@ impl Fixture {
         })
     }
 
+    /// A harmless health response from the local stub.
+    pub(super) async fn openbao_health(&self, delay: Duration) {
+        Mock::given(method("GET"))
+            .and(path("/v1/sys/health"))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .set_delay(delay)
+                    .set_body_json(json!({
+                        "version": "2.7.4+private-build-metadata",
+                        "sealed": false,
+                        "standby": true
+                    })),
+            )
+            .mount(&self.openbao)
+            .await;
+    }
+
+    /// Number of local health requests received by this fixture.
+    pub(super) async fn health_requests(&self) -> Result<usize> {
+        Ok(self
+            .openbao
+            .received_requests()
+            .await
+            .context("recorded OpenBao requests")?
+            .iter()
+            .filter(|request| request.url.path() == "/v1/sys/health")
+            .count())
+    }
+
     /// Makes OpenBao report an operator token with `ttl` seconds left, after `delay`.
     pub(super) async fn openbao_token(&self, ttl: i64, delay: Duration) {
         stub_openbao(&self.openbao, ttl, delay).await;
@@ -1234,7 +1263,24 @@ async fn runtime_role_can_record_and_replace_a_grant_but_not_move_or_delete_one(
     assert_eq!(send(&router, switch(false)?).await?.0, StatusCode::OK);
     assert_eq!(send(&router, switch(true)?).await?.0, StatusCode::OK);
 
+    let limits = Request::put("/v1/auth/admin/request-limits")
+        .header(COOKIE, format!("__Host-permesi_session={cookie}"))
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"public":64,"protocol":null}"#))?;
+    assert_eq!(send(&router, limits).await?.0, StatusCode::OK);
+    assert_eq!(
+        sqlx::query_scalar::<_, i32>("SELECT public_rate FROM request_limit_events")
+            .fetch_one(&service)
+            .await?,
+        64
+    );
+
     for forbidden in [
+        "UPDATE request_limit_events SET public_rate=128",
+        "DELETE FROM request_limit_events",
+        "TRUNCATE request_limit_events",
+        "INSERT INTO request_limit_events (id, actor_id) OVERRIDING SYSTEM VALUE VALUES (20000, uuidv4())",
+        "INSERT INTO request_limit_events (actor_id, created_at) VALUES (uuidv4(), now())",
         "DELETE FROM email_registration_events",
         "UPDATE email_registration_events SET enabled=TRUE",
         "DELETE FROM user_image_switch_events",

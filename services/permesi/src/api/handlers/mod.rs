@@ -22,7 +22,10 @@ use admission_token::{
 use anyhow::{Context, Result, ensure};
 use service_utils::{counters::TASKS, openbao::token::ServiceToken};
 use std::{
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime},
 };
 use tokio::sync::RwLock;
@@ -88,6 +91,7 @@ enum DependencyStatus {
 #[derive(Debug)]
 pub struct AdmissionVerifier {
     snapshot: RwLock<Option<Snapshot>>,
+    admissions: AtomicU64,
     issuer: String,
     audience: String,
     /// Clock skew tolerated on a token's `iat`; Genesis runs on other hosts.
@@ -157,6 +161,7 @@ impl AdmissionVerifier {
                 floor: 1,
                 revision: 1,
             })),
+            admissions: AtomicU64::new(0),
             issuer,
             audience,
             iat_leeway_seconds: 0,
@@ -174,6 +179,38 @@ impl AdmissionVerifier {
     pub fn with_iat_leeway(mut self, seconds: i64) -> Self {
         self.iat_leeway_seconds = seconds;
         self
+    }
+
+    /// Count of admission checks that accepted a token for the requested step.
+    pub(crate) fn admissions(&self) -> u64 {
+        self.admissions.load(Ordering::Relaxed)
+    }
+
+    /// Verify a token for the requested step using only the usable local key snapshot.
+    /// The outer option is absent when the authority snapshot cannot validate any token.
+    /// The inner option is absent when a current snapshot refuses this token. Diagnostic
+    /// callers get the same verification without logging, charging or spending a token.
+    async fn inspect_token(
+        &self,
+        token: &str,
+        purpose: AdmissionPurpose,
+    ) -> Option<Option<AdmissionTokenClaims>> {
+        let stored = self.snapshot.read().await;
+        let snapshot = stored.as_ref().filter(|s| s.is_current())?;
+        let options = VerificationOptions {
+            expected_issuer: &self.issuer,
+            expected_audience: &self.audience,
+            expected_action: ADMISSION_ACTION,
+            now_unix_seconds: now_unix_seconds(),
+            min_ttl_seconds: MIN_TOKEN_TTL_SECONDS,
+            max_ttl_seconds: MAX_TOKEN_TTL_SECONDS,
+            iat_leeway_seconds: self.iat_leeway_seconds,
+        };
+        Some(
+            verify_v4_public(token, &snapshot.keyset, &options)
+                .ok()
+                .filter(|claims| claims.purpose == Some(purpose)),
+        )
     }
 
     /// The IDs of the public keys whose tokens are accepted right now. `None` when that is not
@@ -204,6 +241,7 @@ impl AdmissionVerifier {
     ) -> Arc<Self> {
         let verifier = Arc::new(Self {
             snapshot: RwLock::new(None),
+            admissions: AtomicU64::new(0),
             issuer,
             audience,
             iat_leeway_seconds,
@@ -337,20 +375,10 @@ pub async fn verify_token_claims(
     token: &str,
     purpose: AdmissionPurpose,
 ) -> Option<AdmissionTokenClaims> {
-    let stored = verifier.snapshot.read().await;
-    let snapshot = stored.as_ref().filter(|s| s.is_current())?;
-    let options = VerificationOptions {
-        expected_issuer: &verifier.issuer,
-        expected_audience: &verifier.audience,
-        expected_action: ADMISSION_ACTION,
-        now_unix_seconds: now_unix_seconds(),
-        min_ttl_seconds: MIN_TOKEN_TTL_SECONDS,
-        max_ttl_seconds: MAX_TOKEN_TTL_SECONDS,
-        iat_leeway_seconds: verifier.iat_leeway_seconds,
-    };
-    let result = verify_v4_public(token, &snapshot.keyset, &options)
-        .ok()
-        .filter(|claims| claims.purpose == Some(purpose));
+    let result = verifier.inspect_token(token, purpose).await?;
+    if result.is_some() {
+        verifier.admissions.fetch_add(1, Ordering::Relaxed);
+    }
     debug!(accepted = result.is_some(), "admission verification");
     result
 }
@@ -605,6 +633,7 @@ mod tests {
         )?;
         let verifier = AdmissionVerifier {
             snapshot: RwLock::new(None),
+            admissions: AtomicU64::new(0),
             issuer: ISSUER.into(),
             audience: AUDIENCE.into(),
             iat_leeway_seconds: 0,

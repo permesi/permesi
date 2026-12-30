@@ -129,11 +129,10 @@ async fn served_router_keeps_work_slots_free_of_stalled_bodies() -> Result<()> {
     use service_utils::work_limit::{Budget, Limits};
     let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/permesi")?;
     let mut state = crate::api::AppState::for_tests(pool)?;
-    let single = || Ok::<_, anyhow::Error>(Arc::new(Budget::new(Limits::new(1024, 1024, 1)?)));
-    state.management_budget = single()?;
-    state.protocol_budget = single()?;
-    state.public_budget = single()?;
-    state.avatar_mutation_budget = single()?;
+    let single = Limits::new(1024, 1024, 1)?;
+    state.management_budget = Arc::new(Budget::new(single));
+    state.request_limits = crate::api::request_limits::RequestLimits::new(single, single)?;
+    state.avatar_mutation_budget = Arc::new(Budget::new(single));
     let app = crate::api::build_router(&state, crate::api::test_http_limits()?)?;
     let mut stalled = tokio::task::JoinSet::new();
     for path in [
@@ -153,9 +152,9 @@ async fn served_router_keeps_work_slots_free_of_stalled_bodies() -> Result<()> {
         "a stalled request was answered"
     );
     for budget in [
-        &state.management_budget,
-        &state.protocol_budget,
-        &state.public_budget,
+        state.management_budget.as_ref(),
+        &state.request_limits.protocol,
+        &state.request_limits.public,
     ] {
         let slot = budget.enter();
         assert!(slot.is_some(), "a stalled body holds the only work slot");

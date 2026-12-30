@@ -231,8 +231,17 @@ async fn record(
 /// # Errors
 /// Returns an error if the lookup fails; callers must treat that as a refusal.
 pub(super) async fn authorize<'e>(db: impl PgExecutor<'e>, session_hash: &[u8]) -> Result<Access> {
+    Ok(identify(db, session_hash).await?.0)
+}
+
+/// Classify access from the live session and return the account ID only for an enabled
+/// operator. Used for per-operator diagnostic throttling, without marking session activity.
+pub(super) async fn identify<'e>(
+    db: impl PgExecutor<'e>,
+    session_hash: &[u8],
+) -> Result<(Access, Option<Uuid>)> {
     let query = r"
-        SELECT po.enabled IS TRUE AS operator_enabled,
+        SELECT s.user_id, po.enabled IS TRUE AS operator_enabled,
                (e.operator_revision = po.token_revision
                 AND e.expires_at > clock_timestamp()
                 AND (e.credential_id IS NULL OR p.trusted_at IS NOT NULL)) IS TRUE AS elevated
@@ -251,16 +260,16 @@ pub(super) async fn authorize<'e>(db: impl PgExecutor<'e>, session_hash: &[u8]) 
         db.operation = "SELECT",
         db.statement = query
     );
-    let access: Option<(bool, bool)> = sqlx::query_as(query)
+    let access: Option<(Uuid, bool, bool)> = sqlx::query_as(query)
         .bind(session_hash)
         .fetch_optional(db)
         .instrument(span)
         .await
         .context("failed to look up operator elevation")?;
     Ok(match access {
-        Some((true, true)) => Access::Elevated,
-        Some((true, false)) => Access::Operator,
-        Some((false, _)) => Access::NotOperator,
-        None => Access::NoSession,
+        Some((user, true, true)) => (Access::Elevated, Some(user)),
+        Some((user, true, false)) => (Access::Operator, Some(user)),
+        Some((_, false, _)) => (Access::NotOperator, None),
+        None => (Access::NoSession, None),
     })
 }

@@ -5104,6 +5104,103 @@
         ]
       }
     },
+    "/v1/auth/admin/flow-check": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Checks a login admission and the two dependencies for a live enabled operator.\nThe admission is validated offline, without charging login limits, counting a\nsign-in or writing to storage. This endpoint does not require elevation.",
+        "operationId": "flow_check",
+        "parameters": [
+          {
+            "name": "x-permesi-zero-token",
+            "in": "header",
+            "description": "Login admission token",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Diagnostic results. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlowCheck"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body must be empty.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired or limited session, or inactive account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No enabled operator designation or cross-site request refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Diagnostic limit reached.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authorization storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/auth/admin/human-check": {
       "get": {
         "tags": [
@@ -5954,6 +6051,166 @@
           },
           "503": {
             "description": "Authentication storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/admin/request-limits": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Read both replica-local effective rates. Requires a live full session and current elevation.",
+        "operationId": "get_request_limits",
+        "responses": {
+          "200": {
+            "description": "Limits applied on this replica. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestLimitsStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired or limited session, or inactive account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No current operator elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authorization storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Store a new policy. The authenticated actor is recorded server-side and is never in the\nresponse. The full session and current operator elevation are rechecked on the transaction.",
+        "operationId": "set_request_limits",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestLimitsChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Limits applied on this replica. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestLimitsStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired or limited session, or inactive account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No current operator elevation or cross-site request refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the size limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request fields or rate outside the override bounds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Could not confirm the change. Read the settings before retrying.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12388,6 +12645,7 @@
       },
       "AdminInfraResponse": {
         "type": "object",
+        "description": "Aggregate infrastructure status for the replica serving the request.",
         "required": [
           "database",
           "openbao",
@@ -12406,6 +12664,17 @@
           },
           "database": {
             "$ref": "#/components/schemas/DatabaseStats"
+          },
+          "history": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TrafficHistory",
+                "description": "Short, process-local traffic history."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "openbao": {
             "$ref": "#/components/schemas/OpenBaoStatus"
@@ -13089,6 +13358,49 @@
           }
         }
       },
+      "DatabaseProbe": {
+        "type": "object",
+        "required": [
+          "ok",
+          "wait_ms",
+          "in_use",
+          "open",
+          "timeouts"
+        ],
+        "properties": {
+          "in_use": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "open": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "timeouts": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "wait_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "DatabaseStats": {
         "type": "object",
         "required": [
@@ -13122,6 +13434,26 @@
           },
           "status": {
             "type": "string"
+          }
+        }
+      },
+      "DependencyProbe": {
+        "type": "object",
+        "description": "One timed, read-only dependency check. A missing duration means no query ran.",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "ok": {
+            "type": "boolean"
           }
         }
       },
@@ -13407,6 +13739,26 @@
           }
         },
         "additionalProperties": false
+      },
+      "FlowCheck": {
+        "type": "object",
+        "description": "The login token and dependency check outcomes, free of credential or account data.",
+        "required": [
+          "token",
+          "database",
+          "openbao"
+        ],
+        "properties": {
+          "database": {
+            "$ref": "#/components/schemas/DependencyProbe"
+          },
+          "openbao": {
+            "$ref": "#/components/schemas/DependencyProbe"
+          },
+          "token": {
+            "$ref": "#/components/schemas/LoginAdmission"
+          }
+        }
       },
       "Health": {
         "type": "object",
@@ -13712,6 +14064,15 @@
             "description": "Written by an unknown visitor: show it as text and don't trust what it says."
           }
         }
+      },
+      "LoginAdmission": {
+        "type": "string",
+        "description": "Outcome of a diagnostic check with the sign-in verifier. Keeps token details private.",
+        "enum": [
+          "accepted",
+          "rejected",
+          "unavailable"
+        ]
       },
       "LogoutMetadata": {
         "type": "object",
@@ -14550,6 +14911,7 @@
       },
       "OpenBaoStatus": {
         "type": "object",
+        "description": "Latest OpenBao health and known service token expiry.",
         "required": [
           "status",
           "version"
@@ -14562,11 +14924,33 @@
             ],
             "description": "Missing when OpenBao could not be asked, so that nobody unseals one that only the network\nhides."
           },
+          "standby": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether this node is on standby when reported by OpenBao."
+          },
           "status": {
             "type": "string"
           },
+          "token_ending": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the token is within the expiry alert threshold, when its deadline is known."
+          },
+          "token_expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Expiry of the service token in RFC 3339, when known."
+          },
           "version": {
-            "type": "string"
+            "type": "string",
+            "description": "Numeric release from the health response, or `unknown`."
           }
         }
       },
@@ -15207,6 +15591,14 @@
           "recent_attempts_count"
         ],
         "properties": {
+          "failed_attempts_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Attempts still flagged as failures, including in-progress attempts."
+          },
           "operator_count": {
             "type": [
               "integer",
@@ -15769,6 +16161,93 @@
           "other"
         ]
       },
+      "RequestLimitsChange": {
+        "type": "object",
+        "description": "Both requested rates in requests per second. Each field must be supplied.\nNull restores that replica's deployment setting, which may be outside the override range.",
+        "required": [
+          "public",
+          "protocol"
+        ],
+        "properties": {
+          "protocol": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "public": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RequestLimitsStatus": {
+        "type": "object",
+        "description": "Effective limits and time of the most recent applied operator change.",
+        "required": [
+          "public",
+          "protocol",
+          "changed_at"
+        ],
+        "properties": {
+          "changed_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/RequestRate"
+          },
+          "public": {
+            "$ref": "#/components/schemas/RequestRate"
+          }
+        }
+      },
+      "RequestRate": {
+        "type": "object",
+        "description": "A surface's configured, requested and applied rate, with its allowed override range.",
+        "required": [
+          "default",
+          "requested",
+          "effective",
+          "min",
+          "max"
+        ],
+        "properties": {
+          "default": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "effective": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "min": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "requested": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "ResendVerificationRequest": {
         "type": "object",
         "required": [
@@ -16120,6 +16599,199 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "TrafficEvent": {
+        "type": "object",
+        "required": [
+          "at",
+          "component",
+          "severity",
+          "code"
+        ],
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "component": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          }
+        }
+      },
+      "TrafficHistory": {
+        "type": "object",
+        "description": "The replica's current and recently closed slots, in chronological order.",
+        "required": [
+          "replica",
+          "started_at",
+          "version",
+          "now",
+          "slot_seconds",
+          "slots",
+          "bounds_ms",
+          "connections_max",
+          "tasks",
+          "events"
+        ],
+        "properties": {
+          "bounds_ms": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          "connections_max": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrafficEvent"
+            }
+          },
+          "now": {
+            "type": "string"
+          },
+          "replica": {
+            "type": "string"
+          },
+          "slot_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrafficSlot"
+            }
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrafficTask"
+            }
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "TrafficSlot": {
+        "type": "object",
+        "required": [
+          "start",
+          "requests",
+          "failed",
+          "refused",
+          "within",
+          "admissions",
+          "sign_ins"
+        ],
+        "properties": {
+          "admissions": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "database": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DatabaseProbe"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "openbao": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DependencyProbe"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "refused": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "requests": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sign_ins": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": false,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                }
+              ]
+            }
+          },
+          "start": {
+            "type": "string"
+          },
+          "within": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        }
+      },
+      "TrafficTask": {
+        "type": "object",
+        "required": [
+          "task",
+          "last_success_at",
+          "overdue"
+        ],
+        "properties": {
+          "last_success_at": {
+            "type": "string"
+          },
+          "overdue": {
+            "type": "boolean"
+          },
+          "task": {
+            "type": "string"
           }
         }
       },

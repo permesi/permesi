@@ -202,7 +202,9 @@ Browser clients authenticate with the `permesi_session` cookie. Admin bootstrap/
 session and accept the OpenBao token in the JSON request body. On successful elevation, `permesi`
 records a short-lived elevation for that exact session in PostgreSQL and returns its expiry. The
 dashboard settings require this elevation. An enabled operator's full session can read
-`GET /v1/auth/admin/infra` on any replica even after elevation ends. See
+`GET /v1/auth/admin/infra` on any replica even after elevation ends. Its traffic history
+is kept in memory for up to one hour per replica. The console can also run an offline login
+admission diagnostic and bounded dependency checks with `POST /v1/auth/admin/flow-check`. See
 [operator designation](../../docs/operator-designation.md#admin-elevation).
 
 ### Passkeys (WebAuthn)
@@ -366,6 +368,27 @@ Operators enter the provider itself, such as Google, in the console; see
 
 The SMTP, lease and capacity settings are in
 [registration security](../../docs/registration-security.md#email-delivery); retries have no attempt limit.
+
+### Request limits
+
+`--public-requests-per-second`, `--public-burst` and `--public-max-in-flight`
+set the per-replica public budget. The corresponding `--protocol-*` flags set the
+protocol budget. By default each budget admits 128 requests per second with a
+burst of 128 and up to eight concurrent requests.
+
+The operator console can change each rate to 64–1024 requests per
+second. The burst scales with the deployment's burst-to-rate ratio. Fractional
+requests round down, with a minimum burst of one. Existing credit and in-flight
+permits carry over. Resetting a rate restores the deployment value, including a
+value outside the console range. Each replica reads the latest stored override
+before serving and refreshes it every three seconds. Read errors and invalid
+stored rates leave the last known policy in effect on a running replica.
+
+If a reduced budget refuses a sign-in request, the sign-in routes can use a
+fallback limited to one in-flight request and up to eight requests per second
+with a burst up to eight. Smaller configured public rates and bursts also limit
+that fallback. The normal network, admission token and account restrictions
+still apply. Management uses its deployment-configured budget.
 
 ### Database pool flags
 

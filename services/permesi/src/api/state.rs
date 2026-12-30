@@ -31,8 +31,8 @@ pub struct AppState {
     /// Counts what the served routers answer.
     #[from_ref(skip)]
     pub requests: Arc<service_utils::http_metrics::HttpMetrics>,
-    #[from_ref(skip)]
-    pub public_budget: Arc<service_utils::work_limit::Budget>,
+    /// Replica-local adjustable public and protocol budgets.
+    pub(crate) request_limits: Arc<super::request_limits::RequestLimits>,
     #[from_ref(skip)]
     pub public_identity_budget: Arc<service_utils::work_limit::Budget>,
     #[from_ref(skip)]
@@ -41,11 +41,11 @@ pub struct AppState {
     pub avatar_mutation_budget: Arc<service_utils::work_limit::Budget>,
     #[from_ref(skip)]
     pub management_budget: Arc<service_utils::work_limit::Budget>,
-    #[from_ref(skip)]
-    pub protocol_budget: Arc<service_utils::work_limit::Budget>,
 
     /// Last bounded background readiness observation.
     pub observation: service_utils::health::Observation,
+    /// Bounded traffic history, shared with the replica sampler.
+    pub(crate) traffic: Arc<super::traffic::Traffic>,
     /// Operator limits for application mutation handlers and their transactions.
     pub application_changes: super::mutation::MutationPolicy,
     /// OPAQUE, session, MFA, and rate-limit state for the auth endpoints.
@@ -86,7 +86,6 @@ impl AppState {
             totp::DekManager,
             webauthn::PasskeyConfig,
         };
-        use admission_token::{PaserkKey, PaserkKeySet};
         use std::time::Duration;
 
         let openbao_url = "http://127.0.0.1:1".to_string();
@@ -96,33 +95,32 @@ impl AppState {
                 base_url: openbao_url.clone(),
             },
         )?;
-        let key = PaserkKey::from_ed25519_public_key_bytes(&[7u8; 32])?;
-        let keyset = PaserkKeySet {
-            version: "v4".to_string(),
-            purpose: "public".to_string(),
-            active_kid: key.kid.clone(),
-            keys: vec![key],
-        };
         let origins = vec!["https://permesi.dev".to_string()];
         let mut auth_config = AuthConfig::new("https://permesi.dev".to_string())
             .with_registration(crate::api::handlers::auth::registration::Policy::development());
         auth_config.mail_writer = Some(crate::api::email::fixtures::writer());
 
         let globals = GlobalArgs::new(openbao_url.clone(), transport.clone());
-        let budget = || {
-            Ok::<_, anyhow::Error>(Arc::new(service_utils::work_limit::Budget::new(
-                service_utils::work_limit::Limits::new(100, 100, 20)?,
-            )))
-        };
+        let test_limits = service_utils::work_limit::Limits::new(100, 100, 20)?;
+        let budget = || Arc::new(service_utils::work_limit::Budget::new(test_limits));
+        let requests = service_utils::http_metrics::HttpMetrics::new("permesi");
+        let observation = service_utils::health::Observation::default();
+        let admission = Self::test_admission()?;
+        let traffic = super::traffic::Traffic::new(
+            Arc::clone(&requests),
+            Arc::clone(&admission),
+            observation.clone(),
+            pool.options().get_max_connections(),
+        );
         Ok(Self {
-            public_budget: budget()?,
-            requests: service_utils::http_metrics::HttpMetrics::new("permesi"),
-            public_identity_budget: budget()?,
-            avatar_storage_budget: budget()?,
-            avatar_mutation_budget: budget()?,
-            protocol_budget: budget()?,
-            management_budget: budget()?,
-            observation: service_utils::health::Observation::default(),
+            request_limits: super::request_limits::RequestLimits::new(test_limits, test_limits)?,
+            requests,
+            public_identity_budget: budget(),
+            avatar_storage_budget: budget(),
+            avatar_mutation_budget: budget(),
+            management_budget: budget(),
+            observation,
+            traffic,
             application_changes: super::mutation::MutationPolicy::for_tests(),
             oauth: Arc::new(crate::oauth::oidc::OAuthState::new(
                 crate::oauth::config::OAuthConfig::for_tests(),
@@ -144,11 +142,7 @@ impl AppState {
                 pool.clone(),
                 transport.clone(),
             )?),
-            admission: Arc::new(AdmissionVerifier::new(
-                keyset,
-                "https://genesis.test".to_string(),
-                "permesi".to_string(),
-            )),
+            admission,
             shutdown: mpsc::unbounded_channel().0,
             totp: TotpService::new(
                 DekManager::new(GlobalArgs::new(openbao_url, transport)),
@@ -180,5 +174,22 @@ impl AppState {
             pool,
             public_identity: Arc::new(crate::public_identity::PublicIdentityConfig::for_tests()),
         })
+    }
+    /// Supply a local test keyset without a background OpenBao reader.
+    fn test_admission() -> anyhow::Result<Arc<AdmissionVerifier>> {
+        use admission_token::{PaserkKey, PaserkKeySet};
+
+        let key = PaserkKey::from_ed25519_public_key_bytes(&[7u8; 32])?;
+        let keyset = PaserkKeySet {
+            version: "v4".to_string(),
+            purpose: "public".to_string(),
+            active_kid: key.kid.clone(),
+            keys: vec![key],
+        };
+        Ok(Arc::new(AdmissionVerifier::new(
+            keyset,
+            "https://genesis.test".to_string(),
+            "permesi".to_string(),
+        )))
     }
 }

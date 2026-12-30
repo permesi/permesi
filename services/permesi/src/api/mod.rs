@@ -61,8 +61,10 @@ mod browser;
 mod ingress;
 pub mod mutation;
 mod openapi;
+mod request_limits;
 mod state;
 pub(crate) mod timestamp;
+mod traffic;
 
 #[doc(hidden)]
 pub use email::external_smtp_smoke;
@@ -230,46 +232,51 @@ pub async fn new(
         service_utils::health::Observation::monitor(pool.clone(), shutdown_tx.clone(), || async {
             true
         });
-    let shared_auth = Arc::clone(&auth_state);
-    let courier_oauth = Arc::clone(&oauth_state);
-    let operations = auth_state.config().operations().clone();
-    let public_identity = Arc::clone(&config.public_identity);
     let make_budget = |limits| Arc::new(service_utils::work_limit::Budget::new(limits));
     let requests = service_utils::http_metrics::HttpMetrics::new("permesi");
-    let app = build_router(
-        &AppState {
-            requests: Arc::clone(&requests),
-            public_budget: make_budget(config.public_limits),
-            public_identity_budget: make_budget(config.protocol_limits),
-            avatar_storage_budget: make_budget(config.protocol_limits),
-            avatar_mutation_budget: make_budget(config.protocol_limits),
-            management_budget: make_budget(config.protocol_limits),
-            protocol_budget: make_budget(config.protocol_limits),
-            observation,
-            application_changes: config.application_changes,
-            oauth: oauth_state,
-            auth: auth_state,
-            admin: admin_state,
-            admission,
-            shutdown: shutdown_tx,
-            pool: pool.clone(),
-            totp: totp_service,
-            security_keys: Arc::new(security_key_service),
-            passkeys: Arc::new(passkey_service),
-            public_identity: Arc::clone(&public_identity),
-        },
-        config.http,
-    )?;
+    let traffic = traffic::Traffic::new(
+        Arc::clone(&requests),
+        Arc::clone(&admission),
+        observation.clone(),
+        pool.options().get_max_connections(),
+    );
+    let state = AppState {
+        requests: Arc::clone(&requests),
+        request_limits: request_limits::RequestLimits::new(
+            config.public_limits,
+            config.protocol_limits,
+        )?,
+        public_identity_budget: make_budget(config.protocol_limits),
+        avatar_storage_budget: make_budget(config.protocol_limits),
+        avatar_mutation_budget: make_budget(config.protocol_limits),
+        management_budget: make_budget(config.protocol_limits),
+        observation,
+        traffic,
+        application_changes: config.application_changes,
+        oauth: oauth_state,
+        auth: auth_state,
+        admin: admin_state,
+        admission,
+        shutdown: shutdown_tx,
+        pool: pool.clone(),
+        totp: totp_service,
+        security_keys: Arc::new(security_key_service),
+        passkeys: Arc::new(passkey_service),
+        public_identity: Arc::clone(&config.public_identity),
+    };
+    let app = build_router(&state, config.http)?;
+
+    let workers = CancellationToken::new();
+    let _stop_workers = workers.clone().drop_guard();
+    follow_operator_settings(&state, &workers).await?;
 
     // Only SMTP consumes durable claims. The listener never waits on the relay.
-    let workers = CancellationToken::new();
-    follow_operator_settings(&pool, shared_auth, &workers).await?;
     let avatar_worker = handlers::public_profile::spawn_avatar_cleanup_worker(
         pool.clone(),
-        public_identity,
+        config.public_identity,
         workers.child_token(),
     );
-    let others = spawn_workers(&pool, config.activity_retention, courier_oauth, &workers)?;
+    let others = spawn_workers(&state, config.activity_retention, &workers)?;
     let email_worker = email::spawn_outbox_worker(
         pool.clone(),
         config.email_delivery,
@@ -279,6 +286,7 @@ pub async fn new(
         workers.child_token(),
     )?;
 
+    let operations = state.auth.config().operations().clone();
     let iam = serve_iam(app, socket_path, port, rx, config.http, operations);
     serve_with_workers(
         metrics::Listener::new(config.metrics_addr, &pool, &email_metrics, requests),
@@ -343,30 +351,32 @@ fn build_auth_state(
 }
 
 /// Workers that run whatever the configuration says, with the name to log when one won't stop.
-type Workers = [(&'static str, JoinHandle<()>); 2];
+type Workers = [(&'static str, JoinHandle<()>); 3];
 
+/// Start the traffic, activity retention and logout workers after validating their inputs.
 fn spawn_workers(
-    pool: &sqlx::PgPool,
+    state: &AppState,
     retention: auth::activity::Retention,
-    oauth: Arc<crate::oauth::oidc::OAuthState>,
     stop: &CancellationToken,
 ) -> Result<Workers> {
-    let logout = crate::oauth::logout::Courier::new(pool.clone(), oauth)?;
-    let activity = auth::activity::spawn_purge_worker(pool.clone(), retention, stop.child_token());
+    let logout = crate::oauth::logout::Courier::new(state.pool.clone(), Arc::clone(&state.oauth))?;
+    let activity =
+        auth::activity::spawn_purge_worker(state.pool.clone(), retention, stop.child_token());
+    let traffic = Arc::clone(&state.traffic).spawn(Arc::clone(&state.admin), stop.child_token());
     Ok([
         ("sign-in activity cleanup", activity),
         ("sign-out messages", logout.spawn(stop.child_token())),
+        ("traffic history", traffic),
     ])
 }
 
-/// Reads what operators change at runtime before the first request, and keeps it fresh.
-async fn follow_operator_settings(
-    pool: &sqlx::PgPool,
-    auth: Arc<auth::AuthState>,
-    workers: &CancellationToken,
-) -> Result<()> {
-    auth::network_bans::start(pool, Arc::clone(&auth), workers).await?;
-    auth::human_check::start(pool, auth, workers).await
+/// Read operator settings before the first request and keep them fresh until shutdown.
+async fn follow_operator_settings(state: &AppState, workers: &CancellationToken) -> Result<()> {
+    Arc::clone(&state.request_limits)
+        .start(&state.pool, workers)
+        .await?;
+    auth::network_bans::start(&state.pool, Arc::clone(&state.auth), workers).await?;
+    auth::human_check::start(&state.pool, Arc::clone(&state.auth), workers).await
 }
 
 async fn serve_with_workers(
@@ -427,7 +437,7 @@ fn initialize_mfa(required: bool, pepper: Vec<u8>) -> Result<auth::mfa::MfaConfi
 
 /// The revision `db/sql/02_permesi.sql` records. Raise both with the first schema change after
 /// a release.
-const SCHEMA_REVISION: i32 = 7;
+const SCHEMA_REVISION: i32 = 8;
 
 /// Refuses a database that lacks what this version writes to. Otherwise the service would
 /// report ready and then fail every application change, user deletion and avatar upload.
@@ -668,6 +678,27 @@ fn is_protocol_route(path: &str) -> bool {
     )
 }
 
+/// Routes required to complete local or provider sign-in and reopen the operator console.
+fn is_sign_in_route(path: &str) -> bool {
+    matches!(
+        path,
+        "/v1/auth/settings"
+            | "/v1/auth/session"
+            | "/v1/auth/logout"
+            | "/v1/auth/opaque/login/start"
+            | "/v1/auth/opaque/login/finish"
+            | "/v1/auth/passkey/login/start"
+            | "/v1/auth/passkey/login/finish"
+            | "/v1/auth/providers"
+            | "/v1/auth/provider/{provider}/login"
+            | "/v1/auth/provider/{provider}/callback"
+            | "/v1/auth/opaque/reauth/start"
+            | "/v1/auth/opaque/reauth/finish"
+            | "/v1/auth/passkey/reauth/start"
+            | "/v1/auth/passkey/reauth/finish"
+    ) || path.starts_with("/v1/auth/mfa/")
+}
+
 /// Shed work before invoking handlers, acquiring a database connection or signing.
 /// Route selection uses the router's matched path, independent of caller headers. One client
 /// network gets only its share of a budget, so a flood from it leaves the others working.
@@ -683,12 +714,12 @@ async fn limit_public_work(
         .map_or("", |p| p.as_str());
     let budget = match path {
         "/live" | "/ready" | "/health" | "/" => return next.run(request).await,
-        _ if is_protocol_route(path) => &state.protocol_budget,
+        _ if is_protocol_route(path) => &state.request_limits.protocol,
         // Separate authenticated owner avatar mutations (/v1/me/avatar) from anonymous
         // public avatar delivery (/a/*) so public reads cannot block owner uploads/deletions,
         // and neither can starve management or public profile budgets.
-        "/v1/me/avatar" => &state.avatar_mutation_budget,
-        _ if path.starts_with("/a/") => &state.avatar_storage_budget,
+        "/v1/me/avatar" => state.avatar_mutation_budget.as_ref(),
+        _ if path.starts_with("/a/") => state.avatar_storage_budget.as_ref(),
         _ if [
             "/v1/admin",
             "/v1/auth/admin",
@@ -704,13 +735,18 @@ async fn limit_public_work(
                     .is_some_and(|tail| tail.starts_with('/'))
         }) =>
         {
-            &state.management_budget
+            state.management_budget.as_ref()
         }
-        handlers::public_profile::keys::KEY_FILE_ROUTE => &state.public_identity_budget,
-        _ if path.starts_with("/{profile}/") => &state.public_identity_budget,
-        _ => &state.public_budget,
+        handlers::public_profile::keys::KEY_FILE_ROUTE => state.public_identity_budget.as_ref(),
+        _ if path.starts_with("/{profile}/") => state.public_identity_budget.as_ref(),
+        _ => &state.request_limits.public,
     };
-    let Some(_permit) = budget.enter_for(ingress::client_address(request.headers())) else {
+    let client = ingress::client_address(request.headers());
+    let Some(_permit) = budget.enter_for(client).or_else(|| {
+        (is_sign_in_route(path) && budget.reduced())
+            .then(|| state.request_limits.sign_in.enter_for(client))
+            .flatten()
+    }) else {
         tracing::debug!(route = path, "public work rejected");
         if handlers::token::answers_in_oauth_format(path) {
             return handlers::token::limited_response();
@@ -1403,15 +1439,17 @@ mod tests {
         let pool =
             sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/permesi")?;
         let mut state = super::AppState::for_tests(pool)?;
-        state.public_budget = std::sync::Arc::new(service_utils::work_limit::Budget::new(
+        state.request_limits = super::request_limits::RequestLimits::new(
             service_utils::work_limit::Limits::new(1, 1, 1)?,
-        ));
+            service_utils::work_limit::Limits::new(100, 100, 20)?,
+        )?;
         state.management_budget = std::sync::Arc::new(service_utils::work_limit::Budget::new(
             service_utils::work_limit::Limits::new(1024, 1024, 1)?,
         ));
         let management = state.management_budget.clone();
-        let budget = state.public_budget.clone();
-        let _busy = budget
+        let _busy = state
+            .request_limits
+            .public
             .enter()
             .ok_or_else(|| anyhow::anyhow!("missing fixture permit"))?;
         let app = super::build_router(&state, super::test_http_limits()?)?;

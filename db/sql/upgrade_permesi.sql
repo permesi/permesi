@@ -8,7 +8,7 @@
 -- For a further instance use its database and owner, <instance>_permesi and
 -- openbao_<instance>_permesi. Only that instance's runtime role gets access.
 --
--- It accepts the schema of 0.7.3 and refuses anything else before it changes something. A database
+-- It accepts the schema of 0.7.4 and refuses anything else before it changes something. A database
 -- of 0.6 cannot be upgraded: 0.7.0 starts with a new, empty one. Schema and revision are committed
 -- together, after the result was checked; a failure leaves the old schema in place. Running it
 -- again, or twice at once, is safe.
@@ -27,7 +27,7 @@ SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('permesi-schema-boot
 DO $$
 DECLARE
     -- The revision that 02_permesi.sql in this directory brings.
-    target CONSTANT INTEGER := 7;
+    target CONSTANT INTEGER := 8;
     found INTEGER;
     prefix TEXT := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)permesi$'),'');
     runtime TEXT := prefix||'permesi_runtime';
@@ -65,7 +65,7 @@ BEGIN
     IF COALESCE(found, 0) < 3 THEN
         RAISE EXCEPTION 'This database belongs to Permesi 0.6 or older: 0.7.0 starts with a new, empty database';
     END IF;
-    IF found NOT IN (6, target) THEN
+    IF found NOT IN (7, target) THEN
         RAISE EXCEPTION 'Schema revision % cannot be upgraded to %: use the release that follows it first', found, target;
     END IF;
 END $$;

@@ -30,14 +30,14 @@ END $$;
 
 -- Which schema a database has. The first schema change after a release raises the revision here,
 -- in upgrade_permesi.sql and in the service (SCHEMA_REVISION). 0.7.0 is revision 3, 0.7.1 is 4,
--- 0.7.2 is 5, 0.7.3 is 6, the version after it is 7.
+-- 0.7.2 is 5, 0.7.3 is 6, 0.7.4 is 7, the version after it is 8.
 CREATE TABLE IF NOT EXISTS schema_revisions (
     revision INTEGER PRIMARY KEY CHECK (revision > 0),
     applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 7) THEN
+    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 8) THEN
         RAISE EXCEPTION 'The database schema is newer than this file: use the SQL of the installed release';
     END IF;
 END $$;
@@ -2356,6 +2356,16 @@ CREATE TABLE IF NOT EXISTS human_check_events (
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 
+-- Append-only request limit changes. The newest event applies; NULL uses deployment settings.
+-- The actor is retained in the audit record even if the account is later deleted.
+CREATE TABLE IF NOT EXISTS request_limit_events (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    actor_id UUID NOT NULL,
+    public_rate INTEGER CONSTRAINT request_limit_public_bounds CHECK (public_rate BETWEEN 64 AND 1024),
+    protocol_rate INTEGER CONSTRAINT request_limit_protocol_bounds CHECK (protocol_rate BETWEEN 64 AND 1024),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
 -- Append-only history of operator decisions about single images. The newest relevant event
 -- is the current state. `target_id` has no foreign key: the history outlives the account
 -- and never prevents its deletion, and a removal needs no lock on other accounts.
@@ -2720,6 +2730,7 @@ BEGIN
             user_public_profiles,username_reservations,user_avatars,
             avatar_storage_deletions
             TO permesi_runtime;
+        GRANT INSERT (actor_id,public_rate,protocol_rate) ON request_limit_events TO permesi_runtime;
         GRANT INSERT ON TABLE platform_operators,platform_operator_enable_requests,
             platform_operator_audit_log,role_audit_log,user_lifecycle_audit_log,user_deletion_audit_log,user_profile_audit_log,application_audit_log,oauth_grant_scopes,
             applications,application_users,oauth_clients,oauth_grants,
@@ -2802,4 +2813,4 @@ $policy$, 'permesi_runtime', prefix||'permesi_runtime');
 END $$;
 
 -- Last, so that it is recorded only when everything above succeeded.
-INSERT INTO schema_revisions (revision) VALUES (7) ON CONFLICT DO NOTHING;
+INSERT INTO schema_revisions (revision) VALUES (8) ON CONFLICT DO NOTHING;

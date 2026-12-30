@@ -47,7 +47,21 @@ struct Route {
     /// How many took at most as long as each bound.
     buckets: [u64; BUCKETS.len()],
     count: u64,
+    refused: u64,
     sum: Duration,
+}
+
+/// Replica totals without route or method labels. `within` uses [`HttpMetrics::bounds_ms`].
+#[derive(Debug, Default)]
+pub struct HttpSnapshot {
+    /// Completed responses.
+    pub requests: u64,
+    /// Responses with status 5xx.
+    pub failed: u64,
+    /// Responses with status 429, a subset of 4xx.
+    pub refused: u64,
+    /// Cumulative response time buckets, excluding the implicit infinity bucket.
+    pub within: [u64; BUCKETS.len()],
 }
 
 /// Counts of one replica since it started. The prefix names the service.
@@ -72,6 +86,32 @@ impl HttpMetrics {
         router.layer(middleware::from_fn_with_state(Arc::clone(self), count))
     }
 
+    /// Upper bounds of the exported histogram in milliseconds, in bucket order.
+    #[must_use]
+    pub fn bounds_ms() -> [u64; BUCKETS.len()] {
+        BUCKETS.map(|(bound, _)| u64::try_from(bound.as_millis()).unwrap_or(u64::MAX))
+    }
+
+    /// Read aggregate totals from the same series used by the Prometheus renderer.
+    #[must_use]
+    pub fn snapshot(&self) -> HttpSnapshot {
+        let routes = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut total = HttpSnapshot::default();
+        for series in routes.values() {
+            total.requests += series.count;
+            total.failed += series
+                .requests
+                .iter()
+                .filter_map(|((_, class), count)| (*class == 5).then_some(count))
+                .sum::<u64>();
+            total.refused += series.refused;
+            for (bucket, count) in total.within.iter_mut().zip(series.buckets) {
+                *bucket += count;
+            }
+        }
+        total
+    }
+
     fn record(&self, route: &str, method: &'static str, status: u16, elapsed: Duration) {
         let mut routes = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
         if !routes.contains_key(route) {
@@ -82,6 +122,7 @@ impl HttpMetrics {
             series.requests.entry((method, 5)).or_default();
             *series.requests.entry((method, status / 100)).or_default() += 1;
             series.count += 1;
+            series.refused += u64::from(status == 429);
             series.sum = series.sum.saturating_add(elapsed);
             for ((bound, _), bucket) in BUCKETS.iter().zip(&mut series.buckets) {
                 *bucket += u64::from(elapsed <= *bound);
@@ -192,6 +233,10 @@ mod tests {
         assert_eq!(send(&app, Method::GET, "/things/1", false).await?, 200);
         assert_eq!(send(&app, Method::GET, "/things/2", false).await?, 200);
         assert_eq!(send(&app, Method::GET, "/things/3", true).await?, 429);
+        let snapshot = metrics.snapshot();
+        assert_eq!(snapshot.requests, 3);
+        assert_eq!(snapshot.failed, 0);
+        assert_eq!(snapshot.refused, 1);
         let text = rendered(&metrics)?;
         for line in [
             "test_http_requests_total{route=\"/things/{id}\",method=\"GET\",status=\"2xx\"} 2",

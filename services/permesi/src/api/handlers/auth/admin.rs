@@ -23,14 +23,15 @@ use axum::{
     http::{HeaderMap, StatusCode, header::CONTENT_LENGTH},
     response::IntoResponse,
 };
-use sqlx::{PgPool, Row};
-use std::sync::Arc;
+use sqlx::PgPool;
+use std::{sync::Arc, time::Duration};
 use tracing::error;
 use uuid::Uuid;
 
 use super::{
     AuthState,
     admin_elevation::{self, Access},
+    admin_flow_check::FlowChecks,
     admin_passkey::usable_passkeys,
     admin_passkey_trust::untrusted,
     admin_rate_limit::{AdminRateLimitError, AdminRateLimiter},
@@ -49,7 +50,7 @@ use super::{
     utils::{Client, hash_session_token},
 };
 use crate::{
-    api::handlers::AdmissionVerifier,
+    api::{handlers::AdmissionVerifier, traffic::Traffic},
     openbao::step_up::{LookupSelfError, StepUpClient},
 };
 use openbao_client::OpenBaoTransport;
@@ -139,6 +140,7 @@ pub struct AdminState {
     config: AdminConfig,
     rate_limiter: AdminRateLimiter,
     openbao_client: StepUpClient,
+    pub(super) flow_checks: FlowChecks,
 }
 
 impl AdminState {
@@ -154,6 +156,7 @@ impl AdminState {
             config,
             rate_limiter: AdminRateLimiter::new(pool),
             openbao_client,
+            flow_checks: FlowChecks::default(),
         })
     }
 
@@ -251,66 +254,58 @@ pub async fn admin_status(
 pub async fn admin_infra(
     headers: HeaderMap,
     pool: State<sqlx::PgPool>,
-    admin_state: State<Arc<AdminState>>,
+    State(traffic): State<Arc<Traffic>>,
     admission: State<Arc<AdmissionVerifier>>,
 ) -> impl IntoResponse {
-    match operator_access(&headers, &pool).await {
-        Ok(Access::Elevated | Access::Operator) => {}
-        Ok(Access::NotOperator) => return StatusCode::FORBIDDEN.into_response(),
-        Ok(Access::NoSession) => return StatusCode::UNAUTHORIZED.into_response(),
-        Err(status) => return status.into_response(),
+    if let Err(status) = require_operator(&headers, &pool).await {
+        return status.into_response();
     }
 
-    let db_status = if pool.acquire().await.is_ok() {
-        "ok"
-    } else {
-        "unhealthy"
-    };
-    let permesi_size_bytes = database_size_bytes(&pool).await;
+    let (size, operators, attempts) = tokio::join!(
+        tokio::time::timeout(Duration::from_secs(1), database_size_bytes(&pool)),
+        tokio::time::timeout(Duration::from_secs(1), platform_operator_count(&pool)),
+        tokio::time::timeout(Duration::from_secs(1), attempt_counts(&pool)),
+    );
     let database = DatabaseStats {
-        status: db_status.to_string(),
+        status: if traffic.database_healthy() {
+            "ok"
+        } else {
+            "unhealthy"
+        }
+        .to_owned(),
         pool_size: pool.size(),
         active_connections: pool
             .size()
             .saturating_sub(u32::try_from(pool.num_idle()).unwrap_or(0)),
         idle_connections: u32::try_from(pool.num_idle()).unwrap_or(0),
-        permesi_size_bytes,
+        permesi_size_bytes: size.ok().flatten(),
     };
-
-    let openbao = match admin_state.openbao_client().health().await {
-        Ok(status) => status,
-        Err(err) => {
-            error!("Failed to get OpenBao health: {err}");
-            crate::api::handlers::auth::types::OpenBaoStatus {
-                status: "error".to_string(),
-                version: "unknown".to_string(),
-                sealed: None,
-            }
-        }
-    };
-
-    // A count that could not be read is reported as absent, never as zero.
-    let operator_count = platform_operator_count(&pool).await.ok();
-    let recent_attempts = sqlx::query(
-        "SELECT COUNT(*) FROM admin_attempts WHERE created_at > NOW() - INTERVAL '1 hour'",
-    )
-    .fetch_one(&*pool)
-    .await
-    .ok()
-    .map(|row| row.get::<i64, _>(0));
-
+    let attempts = attempts.ok().and_then(Result::ok);
     let platform = PlatformStats {
-        operator_count,
-        recent_attempts_count: recent_attempts,
+        operators: operators.ok().and_then(Result::ok),
+        recent_attempts_count: attempts.map(|(recent, _)| recent),
+        failed_attempts_count: attempts.map(|(_, failed)| failed),
     };
-
+    let (history, openbao) = traffic.read();
     let response = AdminInfraResponse {
         database,
         openbao,
         platform,
         admission_key_ids: admission.accepted_key_ids().await,
+        history: Some(history),
     };
     (StatusCode::OK, Json(response)).into_response()
+}
+
+/// Count attempts in one snapshot. Reservations start as failures and only a committed
+/// bootstrap or elevation clears that flag.
+async fn attempt_counts(pool: &PgPool) -> Result<(i64, i64), sqlx::Error> {
+    sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE is_failure)
+         FROM admin_attempts WHERE created_at > now() - interval '1 hour'",
+    )
+    .fetch_one(pool)
+    .await
 }
 
 /// Returns the size in bytes of the database this instance uses, or `None` when unavailable.
@@ -330,21 +325,46 @@ pub(super) async fn require_elevation(
     headers: &HeaderMap,
     pool: &PgPool,
 ) -> Result<(), StatusCode> {
+    elevated_operator(headers, pool).await.map(|_| ())
+}
+
+/// Return the server-side actor solely for a full session with current elevation.
+/// This read does not update session activity or replace a transactional authority check.
+pub(super) async fn elevated_operator(
+    headers: &HeaderMap,
+    pool: &PgPool,
+) -> Result<Uuid, StatusCode> {
     match operator_access(headers, pool).await? {
-        Access::Elevated => Ok(()),
-        Access::Operator | Access::NotOperator => Err(StatusCode::FORBIDDEN),
-        Access::NoSession => Err(StatusCode::UNAUTHORIZED),
+        (Access::Elevated, Some(user)) => Ok(user),
+        (Access::Operator | Access::NotOperator, _) => Err(StatusCode::FORBIDDEN),
+        _ => Err(StatusCode::UNAUTHORIZED),
     }
 }
 
-/// Classify the full session cookie without recording activity. Only the status handler
-/// accepts an enabled operator without a grant. All other callers require elevation.
-async fn operator_access(headers: &HeaderMap, pool: &PgPool) -> Result<Access, StatusCode> {
+/// Read-only monitoring requires a live full session of an active, enabled operator.
+/// The returned account ID is for internal throttling and is never returned by the API.
+pub(super) async fn require_operator(
+    headers: &HeaderMap,
+    pool: &PgPool,
+) -> Result<Uuid, StatusCode> {
+    match operator_access(headers, pool).await? {
+        (Access::Elevated | Access::Operator, Some(user)) => Ok(user),
+        (Access::NotOperator, _) => Err(StatusCode::FORBIDDEN),
+        _ => Err(StatusCode::UNAUTHORIZED),
+    }
+}
+
+/// Classify the full session cookie without recording activity. The database's live
+/// session, account, designation and elevation records determine the result.
+async fn operator_access(
+    headers: &HeaderMap,
+    pool: &PgPool,
+) -> Result<(Access, Option<Uuid>), StatusCode> {
     let token = extract_session_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
     if SessionKind::from_token(&token) != SessionKind::Full {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    admin_elevation::authorize(pool, &hash_session_token(&token))
+    admin_elevation::identify(pool, &hash_session_token(&token))
         .await
         .map_err(|err| {
             error!("Failed to look up operator elevation: {err}");

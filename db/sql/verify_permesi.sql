@@ -1113,6 +1113,47 @@ BEGIN
     END IF;
 END $$;
 
+-- Runtime can append and read request limit events. The table itself enforces the
+-- same bounds as the operator API for each surface.
+DO $$
+DECLARE
+    actor UUID := uuidv4();
+    bad INTEGER;
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname=pg_temp.runtime_role()) AND (
+        NOT has_table_privilege(pg_temp.runtime_role(),'request_limit_events','SELECT')
+        OR has_table_privilege(pg_temp.runtime_role(),'request_limit_events','INSERT')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'request_limit_events','actor_id','INSERT')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'request_limit_events','public_rate','INSERT')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'request_limit_events','protocol_rate','INSERT')
+        OR has_column_privilege(pg_temp.runtime_role(),'request_limit_events','id','INSERT')
+        OR has_column_privilege(pg_temp.runtime_role(),'request_limit_events','created_at','INSERT')
+        OR has_any_column_privilege(pg_temp.runtime_role(),'request_limit_events','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'request_limit_events','DELETE')
+        OR has_table_privilege(pg_temp.runtime_role(),'request_limit_events','TRUNCATE')
+        OR has_any_column_privilege(pg_temp.runtime_role(),'request_limit_events','REFERENCES')
+        OR has_table_privilege(pg_temp.runtime_role(),'request_limit_events','TRIGGER')
+        OR has_table_privilege(pg_temp.runtime_role(),'request_limit_events','MAINTAIN')) THEN
+        RAISE EXCEPTION 'invalid runtime request limit event privileges';
+    END IF;
+
+    INSERT INTO request_limit_events (id, actor_id, public_rate, protocol_rate)
+        OVERRIDING SYSTEM VALUE VALUES (-1, actor, 64, 1024), (-2, actor, NULL, NULL);
+    FOREACH bad IN ARRAY ARRAY[63, 1025]
+    LOOP
+        BEGIN
+            INSERT INTO request_limit_events (id, actor_id, public_rate) OVERRIDING SYSTEM VALUE VALUES (-3, actor, bad);
+            RAISE EXCEPTION 'public request limit accepted an out-of-bounds rate';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+        BEGIN
+            INSERT INTO request_limit_events (id, actor_id, protocol_rate) OVERRIDING SYSTEM VALUE VALUES (-3, actor, bad);
+            RAISE EXCEPTION 'protocol request limit accepted an out-of-bounds rate';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+    END LOOP;
+END $$;
+
 ROLLBACK TO SAVEPOINT verification;
 \if :{?verify_inside}
 \else

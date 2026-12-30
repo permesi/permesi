@@ -75,15 +75,25 @@ impl StepUpClient {
     pub async fn health(&self) -> Result<crate::api::handlers::auth::types::OpenBaoStatus> {
         let response = self
             .transport
-            .request_json(Method::GET, "/v1/sys/health", None, None)
+            .read_bounded("/v1/sys/health", None, 16 * 1024)
             .await?;
 
+        // The numeric release identifies the OpenBao version without reflecting
+        // arbitrary build metadata from an upstream response.
         let version = response
             .body
             .get("version")
             .and_then(Value::as_str)
+            .and_then(|version| version.split(['-', '+']).next())
+            .filter(|release| {
+                release.len() <= 32
+                    && release.split('.').count() == 3
+                    && release
+                        .split('.')
+                        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            })
             .unwrap_or("unknown")
-            .to_string();
+            .to_owned();
         let sealed = response.body.get("sealed").and_then(Value::as_bool);
 
         Ok(crate::api::handlers::auth::types::OpenBaoStatus {
@@ -97,6 +107,9 @@ impl StepUpClient {
             },
             version,
             sealed,
+            standby: response.body.get("standby").and_then(Value::as_bool),
+            token_expires_at: None,
+            token_ending: None,
         })
     }
 }

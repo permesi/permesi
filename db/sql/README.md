@@ -95,6 +95,12 @@ own ownership. Future tables/sequences require explicit runtime grants; broad
 default grants are removed. See [database hardening](../../docs/database-hardening.md)
 for the privilege model, rollout guidance, and verification commands.
 
+Each change to the public and protocol request rates appends a row to
+`request_limit_events`. The latest event supplies the override for each surface.
+A null rate selects the replica's deployment configuration. The runtime role
+reads events and inserts an actor and the two rates. PostgreSQL assigns the event
+order and timestamp, and enforces the inclusive 64–1024 override bounds.
+
 ## Runtime role & grant checks
 
 Shared OPAQUE state adds `opaque_exchanges`: hashed external references, AEAD-sealed

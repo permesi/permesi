@@ -253,6 +253,7 @@ pub struct AdminElevateResponse {
     pub expires_at: String,
 }
 
+/// Aggregate infrastructure status for the replica serving the request.
 #[derive(ToSchema, Serialize, Deserialize, Debug)]
 pub struct AdminInfraResponse {
     pub database: DatabaseStats,
@@ -263,6 +264,9 @@ pub struct AdminInfraResponse {
     /// keys lately, or all of them were withdrawn.
     #[serde(default)]
     pub admission_key_ids: Option<Vec<String>>,
+    /// Short, process-local traffic history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<crate::api::traffic::TrafficHistory>,
 }
 
 #[derive(ToSchema, Serialize, Deserialize, Debug)]
@@ -274,23 +278,38 @@ pub struct DatabaseStats {
     pub permesi_size_bytes: Option<i64>,
 }
 
-#[derive(ToSchema, Serialize, Deserialize, Debug)]
+/// Latest OpenBao health and known service token expiry.
+#[derive(ToSchema, Serialize, Deserialize, Debug, Clone)]
 pub struct OpenBaoStatus {
     pub status: String,
+    /// Numeric release from the health response, or `unknown`.
     pub version: String,
     /// Missing when OpenBao could not be asked, so that nobody unseals one that only the network
     /// hides.
     pub sealed: Option<bool>,
+    /// Whether this node is on standby when reported by OpenBao.
+    #[serde(default)]
+    pub standby: Option<bool>,
+    /// Expiry of the service token in RFC 3339, when known.
+    #[serde(default)]
+    pub token_expires_at: Option<String>,
+    /// Whether the token is within the expiry alert threshold, when its deadline is known.
+    #[serde(default)]
+    pub token_ending: Option<bool>,
 }
 
 #[derive(ToSchema, Serialize, Deserialize, Debug)]
 pub struct PlatformStats {
     /// Operator designations, enabled or not; `null` when the count could not be read.
     #[schema(required = true)]
-    pub operator_count: Option<i64>,
+    #[serde(rename = "operator_count")]
+    pub operators: Option<i64>,
     /// Bootstrap and elevation attempts in the last hour; `null` when unreadable.
     #[schema(required = true)]
     pub recent_attempts_count: Option<i64>,
+    /// Attempts still flagged as failures, including in-progress attempts.
+    #[serde(default)]
+    pub failed_attempts_count: Option<i64>,
 }
 
 #[cfg(test)]
