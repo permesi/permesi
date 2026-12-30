@@ -25,10 +25,13 @@ token (`/token?client_id=<uuid>&purpose=signup`), and Genesis signs it into the 
 | `account` | signing in again, changing the password, adding or removing a passkey |
 | `limit` | asking for a higher limit for a network |
 
-A token for another purpose gets the same answer as an invalid one and is not used up. The caller chooses the purpose,
-so it proves nothing about them; it keeps tokens collected for one step from being spent on another one. For now a
-token without a purpose is accepted everywhere, so Genesis, Permesi and the web app can be updated in any order. A
-later version will refuse it, so other clients of `/token` should name the purpose now.
+A token for another purpose, or without one, gets the same answer as an invalid one and is not used up. Genesis
+refuses a request that names no purpose (`400`). The caller chooses the purpose,
+so it proves nothing about them; it keeps tokens collected for one step from being spent on another one.
+
+Genesis and the web app name the purpose since 0.7.3. When you update from an older version, update Genesis first,
+then the web app, then Permesi: Permesi refuses the tokens of an older Genesis or web app. A page that was opened
+before the update has to be reloaded once. Never put a Genesis before 0.7.3 in front of this version.
 
 This policy addresses synthetic signup and verification-boundary abuse. In the
 incident pattern that motivated it, synthetic accounts were followed by application

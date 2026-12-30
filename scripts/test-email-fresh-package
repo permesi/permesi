@@ -1166,7 +1166,7 @@ owner_row_count() { owner_sql openbao_genesis genesis <<<"$1"; }
 pass no_default_client_rows
 genesis_token_status() {
   curl --silent --noproxy '*' --max-time 10 --cacert "$scratch/ca.pem" -o /dev/null -w '%{http_code}' \
-    "https://localhost:$genesis_port/token?client_id=$1"
+    "https://localhost:$genesis_port/token?client_id=$1&purpose=login"
 }
 [[ "$(genesis_token_status 00000000-0000-0000-0000-000000000000)" == 400 ]] || die 'Genesis did not refuse the zero client'
 pass genesis_refuses_zero_client

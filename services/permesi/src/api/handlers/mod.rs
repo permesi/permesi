@@ -330,8 +330,8 @@ pub async fn verify_token(
 
 /// Reject unknown keys and expired observations locally. Only the reader contacts OpenBao.
 ///
-/// A token that was requested for another purpose is refused. One without a purpose still passes,
-/// because web apps before 0.7.3 name none; the version after that can refuse it.
+/// A token fits only the purpose it was requested for. One that names none, as a Genesis or web app
+/// before 0.7.3 leaves it, is refused.
 pub async fn verify_token_claims(
     verifier: &AdmissionVerifier,
     token: &str,
@@ -350,7 +350,7 @@ pub async fn verify_token_claims(
     };
     let result = verify_v4_public(token, &snapshot.keyset, &options)
         .ok()
-        .filter(|claims| claims.purpose.is_none_or(|named| named == purpose));
+        .filter(|claims| claims.purpose == Some(purpose));
     debug!(accepted = result.is_some(), "admission verification");
     result
 }
@@ -406,7 +406,7 @@ mod tests {
             jti: jti.to_string(),
             action: ADMISSION_ACTION.to_string(),
             sub: None,
-            purpose: None,
+            purpose: Some(AdmissionPurpose::Login),
         })
     }
 

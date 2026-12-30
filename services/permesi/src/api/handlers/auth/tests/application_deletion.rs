@@ -4,12 +4,7 @@
 #![allow(clippy::too_many_lines, clippy::too_many_arguments)]
 
 use super::*;
-use crate::api::{AppState, handlers::AdmissionVerifier};
-use admission_token::{
-    AdmissionTokenClaims, AdmissionTokenFooter, PaserkKey, PaserkKeySet, build_token,
-    encode_signing_input,
-};
-use ed25519_dalek::Signer;
+use crate::api::AppState;
 use serde_json::Value;
 
 pub(super) const EMAIL: &str = "owner@deletion-browser.test";
@@ -60,37 +55,9 @@ impl Fixture {
         let token = generate_session_token()?;
         sqlx::query("INSERT INTO user_sessions (user_id,session_hash,created_at,auth_time,local_auth_at,expires_at) VALUES ($1,$2,NOW()-INTERVAL '20 minutes',NOW()-INTERVAL '20 minutes',NOW()-INTERVAL '20 minutes',NOW()+INTERVAL '1 hour')")
             .bind(user).bind(hash_session_token(&token)).execute(&db.pool).await?;
-        let signing = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
-        let key = PaserkKey::from_ed25519_public_key_bytes(&signing.verifying_key().to_bytes())?;
-        state.admission = Arc::new(AdmissionVerifier::new(
-            PaserkKeySet {
-                version: "v4".to_owned(),
-                purpose: "public".to_owned(),
-                active_kid: key.kid.clone(),
-                keys: vec![key.clone()],
-            },
-            "https://genesis.test".to_owned(),
-            "permesi".to_owned(),
-        ));
-        let now = unix_now();
-        let input = encode_signing_input(
-            &AdmissionTokenClaims {
-                iss: "https://genesis.test".to_owned(),
-                aud: "permesi".to_owned(),
-                iat: admission_token::rfc3339_from_unix(now)?,
-                exp: admission_token::rfc3339_from_unix(now + 120)?,
-                jti: Uuid::new_v4().to_string(),
-                sub: None,
-                purpose: None,
-                action: "admission".to_owned(),
-            },
-            &AdmissionTokenFooter { kid: key.kid },
-        )?;
-        let admission = build_token(
-            &input.payload,
-            &input.footer,
-            &signing.sign(&input.pre_auth).to_bytes(),
-        );
+        let (verifier, signing, kid) = test_admission_context()?;
+        state.admission = verifier;
+        let admission = issue_zero_token(&signing, &kid, AdmissionPurpose::Account)?;
         let router = router(&state);
         let application = sqlx::query_scalar(
             "INSERT INTO applications (name,access,issuer,created_by)

@@ -12,7 +12,7 @@ use fixture::{Step, World};
 async fn a_token_that_was_used_changes_nothing() -> Result<()> {
     for step in Step::ALL {
         let world = World::new().await?;
-        let token = world.token()?;
+        let token = world.token(step.purpose())?;
         assert_eq!(
             world.call(step, "pending@example.com", &token).await?,
             step.accepted(),
@@ -37,7 +37,7 @@ async fn a_token_that_was_used_changes_nothing() -> Result<()> {
         );
         assert_eq!(
             world
-                .call(step, "other@example.com", &world.token()?)
+                .call(step, "other@example.com", &world.token(step.purpose())?)
                 .await?,
             step.accepted(),
             "{step:?}: a new token works"
@@ -50,7 +50,7 @@ async fn a_token_that_was_used_changes_nothing() -> Result<()> {
 #[tokio::test]
 async fn a_token_works_once_when_it_arrives_twice_at_once() -> Result<()> {
     let world = World::new().await?;
-    let token = world.token()?;
+    let token = world.token(AdmissionPurpose::Signup)?;
     let addresses: Vec<String> = (0..6).map(|n| format!("person{n}@example.com")).collect();
     let mut calls = tokio::task::JoinSet::new();
     for address in addresses {
@@ -74,7 +74,7 @@ async fn a_token_works_once_when_it_arrives_twice_at_once() -> Result<()> {
 #[tokio::test]
 async fn a_failed_transaction_gives_the_token_back() -> Result<()> {
     let world = World::new().await?;
-    let token = world.token()?;
+    let token = world.token(AdmissionPurpose::Signup)?;
     let block = "ALTER TABLE email_outbox ADD CONSTRAINT closed CHECK (false) NOT VALID";
     sqlx::query(block).execute(&world.db.pool).await?;
     let address = "new@example.com";
@@ -100,7 +100,7 @@ async fn a_token_is_refused_when_nobody_can_say_whether_it_was_used() -> Result<
     let before = world.mails().await?;
     for step in Step::ALL {
         let answer = world
-            .call(step, "pending@example.com", &world.token()?)
+            .call(step, "pending@example.com", &world.token(step.purpose())?)
             .await?;
         assert_eq!(answer, StatusCode::SERVICE_UNAVAILABLE, "{step:?}");
     }
@@ -171,16 +171,13 @@ async fn used_tokens_are_forgotten_with_the_rights_of_the_service() -> Result<()
 #[tokio::test]
 async fn signing_in_does_not_use_the_token_up() -> Result<()> {
     let world = World::new().await?;
-    let token = world.token()?;
+    let token = world.token(AdmissionPurpose::Login)?;
+    let before = world.state().await?;
     for _ in 0..2 {
         assert_eq!(world.start_login(&token).await?, StatusCode::OK);
     }
-    assert_eq!(
-        world
-            .call(Step::Resend, "pending@example.com", &token)
-            .await?,
-        Step::Resend.accepted()
-    );
+    // The last entry lists the used tokens.
+    assert_eq!(world.state().await?.last(), before.last());
     Ok(())
 }
 
@@ -207,6 +204,13 @@ mod fixture {
             match self {
                 Self::Signup => StatusCode::CREATED,
                 Self::Resend | Self::Reset => StatusCode::NO_CONTENT,
+            }
+        }
+
+        pub(super) const fn purpose(self) -> AdmissionPurpose {
+            match self {
+                Self::Signup | Self::Resend => AdmissionPurpose::Signup,
+                Self::Reset => AdmissionPurpose::Reset,
             }
         }
 
@@ -262,7 +266,7 @@ mod fixture {
                 kid,
                 record: STANDARD.encode(opaque_test_record()?),
             };
-            let zero = world.token()?;
+            let zero = world.token(AdmissionPurpose::Signup)?;
             run_opaque_signup(
                 &world.router,
                 "pending@example.com",
@@ -352,8 +356,8 @@ mod fixture {
             Ok(found)
         }
 
-        pub(super) fn token(&self) -> Result<String> {
-            issue_zero_token(&self.signer, &self.kid)
+        pub(super) fn token(&self, purpose: AdmissionPurpose) -> Result<String> {
+            issue_zero_token(&self.signer, &self.kid, purpose)
         }
     }
 }

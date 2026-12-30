@@ -290,11 +290,27 @@ async fn wait_for_exit(
     }
 }
 
+/// A token for no known purpose would open nothing, so Genesis issues none.
+async fn check_refused_purposes(client: &reqwest::Client, base: &str, id: &str) -> Result<()> {
+    for (query, reason) in [
+        ("&purpose=admin", "Unknown purpose"),
+        ("", "Missing purpose"),
+    ] {
+        let url = format!("{base}/token?client_id={id}{query}");
+        let refused = client.get(url).send().await?;
+        ensure!(
+            refused.status() == StatusCode::BAD_REQUEST && refused.text().await?.contains(reason),
+            "{reason}: refused"
+        );
+    }
+    Ok(())
+}
+
 async fn request_token(client: &reqwest::Client, base: &str, client_id: &str) -> Result<String> {
     // What an edge would send. The test client is not a trusted proxy, so neither value
     // may reach the audit record.
     let response = client
-        .get(format!("{base}/token?client_id={client_id}"))
+        .get(format!("{base}/token?client_id={client_id}&purpose=login"))
         .header("CF-Connecting-IP", "203.0.113.77")
         .header("CF-IPCountry", "ZZ")
         .send()
@@ -377,26 +393,11 @@ async fn token_endpoint_mints_and_persists() -> Result<()> {
         claims.sub
     );
 
-    ensure!(claims.purpose.is_none(), "nobody named a purpose");
-    let for_login = format!("{}&purpose=login", config.client_id);
-    let token = request_token(&client, &base, &for_login).await?;
-    let named = verify_v4_public(&token, &keyset, &verification_options(&expectations))?;
     ensure!(
-        named.purpose == Some(AdmissionPurpose::Login),
+        claims.purpose == Some(AdmissionPurpose::Login),
         "the signed token names what it was requested for"
     );
-    let unknown = client
-        .get(format!(
-            "{base}/token?client_id={}&purpose=admin",
-            config.client_id
-        ))
-        .send()
-        .await?;
-    ensure!(
-        unknown.status() == StatusCode::BAD_REQUEST
-            && unknown.text().await?.contains("Unknown purpose"),
-        "an unknown purpose is refused"
-    );
+    check_refused_purposes(&client, &base, &config.client_id).await?;
 
     // A client that may not have tokens gets none, and leaves no receipt.
     let receipts = "SELECT count(*) FROM tokens";

@@ -67,7 +67,10 @@ async fn ask(router: &Router, ip: &str, note: &str, admitted: bool) -> Result<St
         .header("x-permesi-client-ip", ip)
         .header(CONTENT_TYPE, "application/json");
     if admitted {
-        request = request.header("X-Permesi-Zero-Token", issue_zero_token(&key, &kid)?);
+        request = request.header(
+            "X-Permesi-Zero-Token",
+            issue_zero_token(&key, &kid, AdmissionPurpose::Limit)?,
+        );
     }
     let body = Body::from(json!({"note": note}).to_string());
     Ok(router.clone().oneshot(request.body(body)?).await?.status())

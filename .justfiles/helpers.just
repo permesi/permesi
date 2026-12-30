@@ -22,7 +22,7 @@ genesis-token:
     verify=(--verify "$ca_path")
   fi
   token="$(
-    xh --ignore-stdin "${verify[@]}" GET "${base}/token?client_id=00000000-0000-0000-0000-000000000000" \
+    xh --ignore-stdin "${verify[@]}" GET "${base}/token?client_id=00000000-0000-0000-0000-000000000000&purpose=login" \
       | jq -er '.token'
   )"
   python3 - "$token" <<'PY'

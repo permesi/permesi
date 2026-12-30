@@ -29,7 +29,7 @@ fn issue_zero_token(signing_key: &ed25519_dalek::SigningKey, kid: &str) -> Resul
         exp: rfc3339_from_unix(now_unix + 120)?,
         jti: Uuid::new_v4().to_string(),
         sub: None,
-        purpose: None,
+        purpose: Some(admission_token::AdmissionPurpose::Signup),
         action: "admission".to_string(),
     };
     let footer = AdmissionTokenFooter {

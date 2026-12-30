@@ -3,9 +3,8 @@
 //! Flow Overview:
 //! - Every step that asks for a token checks it offline with [`require_zero_token`]. The same token
 //!   may come again until it expires; sign-ins have a single-use exchange of their own.
-//! - A token that names what it was requested for fits only those steps. Each caller says which
-//!   purpose it accepts, and any other one is an invalid token. Tokens without a purpose come from
-//!   web apps before 0.7.3 and still fit everywhere.
+//! - A token fits only the steps it was requested for. Each caller says which purpose it accepts,
+//!   and a token with any other one, or with none, is an invalid token.
 //! - The steps that send mail use [`require_unused`] instead. It also asks the database, before
 //!   anything is charged to a mailbox, so a repeated token uses up nobody's allowance.
 //! - [`Admission::spend`] then stores the token's ID as the first statement of the transaction that

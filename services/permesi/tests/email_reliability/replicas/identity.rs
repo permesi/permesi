@@ -208,7 +208,13 @@ impl Binding {
                 .client
                 .post(format!("{}/v1/auth/verify-email", app.origin))
                 .header(ORIGIN, FRONTEND)
-                .header("X-Permesi-Zero-Token", admission(&fixture.admission)?)
+                .header(
+                    "X-Permesi-Zero-Token",
+                    admission(
+                        &fixture.admission,
+                        admission_token::AdmissionPurpose::Signup,
+                    )?,
+                )
                 .json(&json!({"token": token}));
             if let Some(cookie) = cookie {
                 request = request.header(COOKIE, cookie);
@@ -235,10 +241,18 @@ impl Binding {
 /// Sends one actual admission-protected operation without logging a payload or response.
 async fn post(app: &Served, fixture: &Fixture, request: (&str, Value)) -> Result<Response> {
     let (path, payload) = request;
+    let purpose = if path.contains("/login/") {
+        admission_token::AdmissionPurpose::Login
+    } else {
+        admission_token::AdmissionPurpose::Signup
+    };
     app.client
         .post(format!("{}{path}", app.origin))
         .header(ORIGIN, FRONTEND)
-        .header("X-Permesi-Zero-Token", admission(&fixture.admission)?)
+        .header(
+            "X-Permesi-Zero-Token",
+            admission(&fixture.admission, purpose)?,
+        )
         .json(&payload)
         .send()
         .await
@@ -267,7 +281,7 @@ fn decode(body: &Value, field: &str) -> Result<Vec<u8>> {
 }
 
 /// Mints short-lived proofs accepted only by the fixture's disposable authority.
-fn admission(issuer: &SigningKey) -> Result<String> {
+fn admission(issuer: &SigningKey, purpose: admission_token::AdmissionPurpose) -> Result<String> {
     let now = jiff::Timestamp::now().as_second();
     let claims = AdmissionTokenClaims {
         iss: ADMISSION_ISSUER.into(),
@@ -276,7 +290,7 @@ fn admission(issuer: &SigningKey) -> Result<String> {
         exp: rfc3339_from_unix(now + 120)?,
         jti: Uuid::new_v4().to_string(),
         sub: None,
-        purpose: None,
+        purpose: Some(purpose),
         action: "admission".into(),
     };
     let footer = AdmissionTokenFooter {

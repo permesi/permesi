@@ -217,7 +217,7 @@ fn reset_router(
     let (admission, signer, kid) = test_admission_context()?;
     let app = opaque_router(state, admission, pool.clone());
     Ok((with_request_correlation(app), move || {
-        issue_zero_token(&signer, &kid)
+        issue_zero_token(&signer, &kid, AdmissionPurpose::Reset)
     }))
 }
 

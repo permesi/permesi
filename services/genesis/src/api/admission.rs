@@ -157,7 +157,7 @@ impl AdmissionSigner {
         exp_unix_seconds: i64,
         jti: String,
         sub: Option<String>,
-        purpose: Option<AdmissionPurpose>,
+        purpose: AdmissionPurpose,
     ) -> Result<AdmissionTokenClaims> {
         if self.issuer.is_empty() || self.audience.is_empty() || self.action.is_empty() {
             return Err(anyhow!("admission config missing issuer/audience/action"));
@@ -180,7 +180,7 @@ impl AdmissionSigner {
             jti,
             action: self.action.clone(),
             sub,
-            purpose,
+            purpose: Some(purpose),
         })
     }
 
@@ -409,7 +409,7 @@ pub(super) mod tests {
             now + MIN_TOKEN_TTL_SECONDS - 1,
             "jti".to_string(),
             None,
-            None,
+            AdmissionPurpose::Login,
         );
         assert!(too_short.is_err());
 
@@ -418,7 +418,7 @@ pub(super) mod tests {
             now + MAX_TOKEN_TTL_SECONDS + 1,
             "jti".to_string(),
             None,
-            None,
+            AdmissionPurpose::Login,
         );
         assert!(too_long.is_err());
         Ok(())

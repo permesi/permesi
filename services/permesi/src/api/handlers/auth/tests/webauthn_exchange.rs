@@ -894,7 +894,7 @@ async fn webauthn_http_login_commits_authority_and_rejects_replay_or_disabled_us
     )
     .await?;
     let (admission, signer, kid) = test_admission_context()?;
-    let zero = issue_zero_token(&signer, &kid)?;
+    let zero = issue_zero_token(&signer, &kid, AdmissionPurpose::Login)?;
     let single = PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(Duration::from_secs(1))
@@ -1040,7 +1040,7 @@ async fn webauthn_http_passkey_mfa_storage_failure_returns_unavailable_and_rolls
     let before = serialize_passkey(&key)?;
     PasskeyRepo::create_passkey(&db.pool, user, &authenticator.id, &before, None).await?;
     let (admission, signer, kid) = test_admission_context()?;
-    let zero = issue_zero_token(&signer, &kid)?;
+    let zero = issue_zero_token(&signer, &kid, AdmissionPurpose::Login)?;
     let router = with_request_correlation(
         Router::new()
             .route("/finish", post(passkeys::passkey_login_finish))
@@ -1713,7 +1713,7 @@ async fn webauthn_http_concurrent_logins_do_not_starve_the_issuance_pool() -> Re
     };
     let a = self::passkeys(db.pool.clone(), 300, 100)?;
     let (admission, signer, kid) = test_admission_context()?;
-    let zero = issue_zero_token(&signer, &kid)?;
+    let zero = issue_zero_token(&signer, &kid, AdmissionPurpose::Login)?;
     let pool = PgPoolOptions::new()
         .max_connections(3)
         .acquire_timeout(Duration::from_secs(1))
@@ -1826,7 +1826,7 @@ async fn webauthn_http_login_cutoff_rechecks_consumed_proof_after_identity_wait(
     )
     .await?;
     let (admission, signer, kid) = test_admission_context()?;
-    let zero = issue_zero_token(&signer, &kid)?;
+    let zero = issue_zero_token(&signer, &kid, AdmissionPurpose::Login)?;
     let state = AppState {
         admission,
         passkeys: Arc::new(service),

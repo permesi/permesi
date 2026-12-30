@@ -45,6 +45,12 @@ pub(super) async fn post_from(
     cookie: Option<&str>,
     client_ip: Option<&str>,
 ) -> Result<Response> {
+    let fitting = fitting_token(path)?;
+    let admission = if admission == FITTING {
+        &fitting
+    } else {
+        admission
+    };
     let mut request = Request::builder()
         .method("POST")
         .uri(path)
@@ -121,11 +127,12 @@ async fn opaque_login_completes_after_replica_restart_and_rejects_replay() -> Re
         return Ok(());
     };
     let (admission, signing, kid) = test_admission_context()?;
-    let token = issue_zero_token(&signing, &kid)?;
+    let token = issue_zero_token(&signing, &kid, AdmissionPurpose::Login)?;
     let router_a = opaque_router(auth_state(), admission.clone(), db.pool.clone());
     let email = "shared-exchange@example.com";
     let password = test_password();
-    run_opaque_signup(&router_a, email, &password, &token, [17; 32]).await?;
+    let signup = fitting_token("/signup/")?;
+    run_opaque_signup(&router_a, email, &password, &signup, [17; 32]).await?;
     sqlx::query("UPDATE users SET status='active',email_verified_at=NOW() WHERE email=$1")
         .bind(email)
         .execute(&db.pool)
@@ -653,7 +660,8 @@ async fn opaque_exchange_authenticates_every_authority_metadata_binding() -> Res
         return Ok(());
     };
     let other_email = "other-binding@test.example";
-    run_opaque_signup(&f.a, other_email, &f.password, &f.zero, [37; 32]).await?;
+    let signup = fitting_token("/v1/auth/opaque/signup/start")?;
+    run_opaque_signup(&f.a, other_email, &f.password, &signup, [37; 32]).await?;
     sqlx::query("UPDATE users SET status='active',email_verified_at=NOW() WHERE email=$1")
         .bind(other_email)
         .execute(&f.db.pool)
@@ -741,7 +749,6 @@ impl Fixture {
             return Ok(None);
         };
         let (admission, signing, kid) = test_admission_context()?;
-        let zero = issue_zero_token(&signing, &kid)?;
         let a = opaque_router(
             state_with([0; 32], "auth.permesi.dev", ttl, maximum),
             admission.clone(),
@@ -753,7 +760,7 @@ impl Fixture {
             db.pool.clone(),
         );
         let password = test_password();
-        let signup = issue_zero_token(&signing, &kid)?;
+        let signup = issue_zero_token(&signing, &kid, AdmissionPurpose::Signup)?;
         run_opaque_signup(&a, EMAIL, &password, &signup, [13; 32]).await?;
         sqlx::query("UPDATE users SET status='active',email_verified_at=NOW() WHERE email=$1")
             .bind(EMAIL)
@@ -770,7 +777,7 @@ impl Fixture {
             a,
             b,
             admission,
-            zero,
+            zero: FITTING.to_owned(),
             password,
             user,
             first,
@@ -1501,7 +1508,7 @@ async fn full_sign_in_flows_make_room_under_the_runtime_role() -> Result<()> {
         ))
         .await?;
     let (admission, signing, kid) = test_admission_context()?;
-    let zero = issue_zero_token(&signing, &kid)?;
+    let zero = issue_zero_token(&signing, &kid, AdmissionPurpose::Login)?;
     let state = state_with([0; 32], "auth.permesi.dev", Duration::from_secs(300), 2);
     let app = opaque_router(state, admission, pool.clone());
     let passkeys = ExchangeStore::new(pool, &[1; 32], "example.com".into(), 300, 2, 1000)?;

@@ -465,7 +465,7 @@ async fn operator_link_browser_real_postgres_and_passkey() -> Result<()> {
         .local_addr()?
         .port();
     let (admission, key, kid) = test_admission_context()?;
-    let token = issue_zero_token(&key, &kid)?;
+    let token = issue_zero_token(&key, &kid, AdmissionPurpose::Account)?;
     let app = f.served_at(&format!("http://localhost:{web}"), admission)?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let api = format!("http://{}", listener.local_addr()?);
@@ -633,7 +633,7 @@ async fn operator_link_works_with_the_narrow_database_rights() -> Result<()> {
 async fn last_trusted_passkey_of_an_operator_stays() -> Result<()> {
     let f = Fixture::new().await?;
     let (admission, signing, kid) = test_admission_context()?;
-    let zero = issue_zero_token(&signing, &kid)?;
+    let zero = issue_zero_token(&signing, &kid, AdmissionPurpose::Account)?;
     let (mut state, _) = f.served_state()?;
     state.admission = admission;
     let app = crate::api::build_router(&state, crate::api::test_http_limits()?)?;

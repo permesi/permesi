@@ -106,7 +106,7 @@ async fn authenticated_rotation_cancels_only_the_targets_pending_reset() -> Resu
         &f.router,
         "/v1/auth/opaque/password/finish",
         json!({"registration_record":upload}),
-        &f.zero()?,
+        FITTING,
         Some(&cookie),
     )
     .await?;

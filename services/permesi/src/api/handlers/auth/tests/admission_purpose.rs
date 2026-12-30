@@ -250,12 +250,15 @@ async fn a_token_fits_only_the_steps_it_was_requested_for() -> Result<()> {
                 assert!(!used, "{path} spends a token for {purpose:?}");
             }
         }
-        // Web apps before 0.7.3 name no purpose. Two steps answer the same now: one always does, and
-        // the link of the other is used up.
-        if !["/v1/auth/resend-verification", "/v1/auth/verify-email"].contains(&path.as_str()) {
-            let answer = ask(&issue_zero_token(&signer, &kid)?).await?;
-            assert_ne!(answer, refused, "{path} refuses a token without a purpose");
-        }
+        // A Genesis or web app before 0.7.3 names no purpose.
+        let before = spent().await?;
+        let answer = ask(&issue_zero_token_for(&signer, &kid, None)?).await?;
+        assert_eq!(answer, refused, "{path} accepts a token without a purpose");
+        assert_eq!(
+            spent().await?,
+            before,
+            "{path} spends one without a purpose"
+        );
     }
     Ok(())
 }

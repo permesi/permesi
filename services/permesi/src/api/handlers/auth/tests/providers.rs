@@ -115,7 +115,15 @@ impl Lab {
         body: Option<Value>,
     ) -> Result<(StatusCode, Value)> {
         let f = &self.f;
-        call(&f.router, &f.token, &f.admission, method, path, body).await
+        call(
+            &f.router,
+            &f.token,
+            &fitting_token(path)?,
+            method,
+            path,
+            body,
+        )
+        .await
     }
 
     /// Restarts the service with something changed; the database stays.
@@ -139,7 +147,7 @@ impl Lab {
             .method("POST")
             .uri(path)
             .header(COOKIE, format!("__Host-permesi_session={}", self.f.token))
-            .header("X-Permesi-Zero-Token", &self.f.admission)
+            .header("X-Permesi-Zero-Token", fitting_token(path)?)
             .body(Body::empty())?;
         let response = self.f.router.clone().oneshot(request).await?;
         assert_eq!(response.status(), StatusCode::OK, "{path}");
@@ -937,12 +945,12 @@ async fn provider_login_start_is_limited_and_needs_admission() -> Result<()> {
     // Changing the address inside of one IPv6 network makes no difference.
     for host in 1..=share {
         let ip = format!("2001:db8:0:1::{host:x}");
-        assert_eq!(start(&lab.f.admission, &ip).await?, StatusCode::OK);
+        assert_eq!(start(&fitting_token(LOGIN)?, &ip).await?, StatusCode::OK);
     }
-    let own = start(&lab.f.admission, "2001:db8:0:1:ffff::1").await?;
+    let own = start(&fitting_token(LOGIN)?, "2001:db8:0:1:ffff::1").await?;
     assert_eq!(own, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(lab.count(pending).await?, share);
-    let other = start(&lab.f.admission, "2001:db8:0:2::1").await?;
+    let other = start(&fitting_token(LOGIN)?, "2001:db8:0:2::1").await?;
     assert_eq!(other, StatusCode::OK, "another network has its own share");
     Ok(())
 }

@@ -95,7 +95,7 @@ async fn signup_rejects_ninety_two_synthetic_accounts_without_side_effects() -> 
         MfaConfig::new(),
     ));
     let (admission, key, kid) = test_admission_context()?;
-    let zero = issue_zero_token(&key, &kid)?;
+    let zero = issue_zero_token(&key, &kid, AdmissionPurpose::Signup)?;
     let app = opaque_router(state, admission, db.pool.clone());
     let record = opaque_test_record()?;
     for index in 0..92 {
@@ -369,11 +369,12 @@ async fn resend_concurrent_requests_queue_only_one_message() -> Result<()> {
 async fn pending_signup_password_cannot_obtain_session() -> Result<()> {
     let db = TestDb::new().await?.context("PostgreSQL is required")?;
     let (admission, key, kid) = test_admission_context()?;
-    let zero = issue_zero_token(&key, &kid)?;
+    let signup = issue_zero_token(&key, &kid, AdmissionPurpose::Signup)?;
+    let zero = issue_zero_token(&key, &kid, AdmissionPurpose::Login)?;
     let app = opaque_router(auth_state(), admission, db.pool.clone());
     let email = "pending@example.com";
     let password = test_password();
-    run_opaque_signup(&app, email, &password, &zero, [31; 32]).await?;
+    run_opaque_signup(&app, email, &password, &signup, [31; 32]).await?;
     let mut rng = ChaCha20Rng::from_seed([32; 32]);
     let start = ClientLogin::<OpaqueSuite>::start(&mut rng, &password)?;
     let response = app.clone().oneshot(Request::builder().method("POST").uri("/v1/auth/opaque/login/start").header(CONTENT_TYPE,"application/json").header("X-Permesi-Zero-Token",&zero).body(Body::from(json!({"email":email,"credential_request":STANDARD.encode(start.message.serialize())}).to_string()))?).await?;
@@ -559,7 +560,7 @@ async fn verification_succeeds_with_single_connection_pool() -> Result<()> {
         MfaConfig::new(),
     ));
     let (admission, key, kid) = test_admission_context()?;
-    let zero = issue_zero_token(&key, &kid)?;
+    let zero = issue_zero_token(&key, &kid, AdmissionPurpose::Signup)?;
     let mut headers = axum::http::HeaderMap::new();
     headers.insert("X-Permesi-Zero-Token", zero.parse()?);
     headers.insert(COOKIE, signup_cookie(&db.pool, user).await?.parse()?);
@@ -590,7 +591,7 @@ async fn verification_succeeds_with_single_connection_pool() -> Result<()> {
 async fn signup_link_activates_only_the_record_its_browser_registered() -> Result<()> {
     let db = TestDb::new().await?.context("PostgreSQL is required")?;
     let (admission, key, kid) = test_admission_context()?;
-    let zero = || issue_zero_token(&key, &kid);
+    let zero = || issue_zero_token(&key, &kid, AdmissionPurpose::Signup);
     // Without a cooldown every signup replaces the link; the cooldown has its own test below.
     let state = Arc::new(AuthState::new(
         auth_config().with_resend_cooldown_seconds(0),
@@ -771,7 +772,7 @@ fn policy_router(
         MfaConfig::new(),
     ));
     let (admission, signer, kid) = test_admission_context()?;
-    let zero = move || issue_zero_token(&signer, &kid);
+    let zero = move || issue_zero_token(&signer, &kid, AdmissionPurpose::Signup);
     Ok((opaque_router(state, admission, pool.clone()), zero))
 }
 

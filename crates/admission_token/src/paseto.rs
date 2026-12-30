@@ -21,8 +21,8 @@ pub struct AdmissionTokenClaims {
     pub action: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sub: Option<String>,
-    /// What the token was requested for. A Genesis before 0.7.3, or a caller that names nothing,
-    /// leaves it out; the verifier decides what that means.
+    /// What the token was requested for. A Genesis before 0.7.3 leaves it out, and Permesi refuses
+    /// such a token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<AdmissionPurpose>,
 }

@@ -76,7 +76,7 @@ impl<'a> Signup<'a> {
         let mut rng = StdRng::try_from_rng(&mut SysRng)?;
         let start = ClientRegistration::<Suite>::start(&mut rng, password)?;
         let start_payload = json!({"email":email,"registration_request":STANDARD.encode(start.message.serialize())});
-        let proof = admission(issuer)?;
+        let proof = admission(issuer, admission_token::AdmissionPurpose::Signup)?;
         let registration = if let Some(browser) = browser.as_deref_mut() {
             let result = browser
                 .post(("start", "original"), &proof, &start_payload)
@@ -114,7 +114,7 @@ impl<'a> Signup<'a> {
             ClientRegistrationFinishParameters::new(identifiers(email), Some(&ksf)),
         )?;
         let finish_payload = json!({"email":email,"registration_record":STANDARD.encode(finish.message.serialize())});
-        let proof = admission(issuer)?;
+        let proof = admission(issuer, admission_token::AdmissionPurpose::Signup)?;
         let client = if let Some(browser) = browser {
             let result = browser
                 .post(("finish", "original"), &proof, &finish_payload)
@@ -158,7 +158,11 @@ impl<'a> Signup<'a> {
             }
             Client::Chromium(browser) => {
                 let elsewhere = browser
-                    .post(("verify", "other"), &admission(self.issuer)?, &payload)
+                    .post(
+                        ("verify", "other"),
+                        &admission(self.issuer, admission_token::AdmissionPurpose::Signup)?,
+                        &payload,
+                    )
                     .await?
                     .status()?;
                 ensure!(
@@ -166,7 +170,11 @@ impl<'a> Signup<'a> {
                     "Browser unbound redemption was not 409"
                 );
                 browser
-                    .post(("verify", "original"), &admission(self.issuer)?, &payload)
+                    .post(
+                        ("verify", "original"),
+                        &admission(self.issuer, admission_token::AdmissionPurpose::Signup)?,
+                        &payload,
+                    )
                     .await?
                     .status()?
             }
@@ -197,7 +205,12 @@ fn verify_post(
     issuer: &SigningKey,
     body: &serde_json::Value,
 ) -> Result<reqwest::RequestBuilder> {
-    Ok(native_post(app, "/v1/auth/verify-email", &admission(issuer)?).json(body))
+    Ok(native_post(
+        app,
+        "/v1/auth/verify-email",
+        &admission(issuer, admission_token::AdmissionPurpose::Signup)?,
+    )
+    .json(body))
 }
 
 /// Canonical OPAQUE identities used for signup, login and recovery at the served API.

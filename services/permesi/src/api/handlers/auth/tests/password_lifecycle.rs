@@ -59,7 +59,7 @@ fn password_router(pool: PgPool) -> Result<(Router, String)> {
                 admission,
                 pool,
             }),
-        issue_zero_token(&signer, &kid)?,
+        issue_zero_token(&signer, &kid, AdmissionPurpose::Account)?,
     ))
 }
 

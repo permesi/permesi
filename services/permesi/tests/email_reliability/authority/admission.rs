@@ -11,7 +11,10 @@ use uuid::Uuid;
 use crate::fixture::ADMISSION_ISSUER;
 
 /// Issues a unique, short-lived proof for a single served IAM request; raw proofs stay in memory.
-pub(in super::super) fn admission(issuer: &SigningKey) -> Result<String> {
+pub(in super::super) fn admission(
+    issuer: &SigningKey,
+    purpose: admission_token::AdmissionPurpose,
+) -> Result<String> {
     let now = jiff::Timestamp::now().as_second();
     let claims = AdmissionTokenClaims {
         iss: ADMISSION_ISSUER.into(),
@@ -20,7 +23,7 @@ pub(in super::super) fn admission(issuer: &SigningKey) -> Result<String> {
         exp: rfc3339_from_unix(now + 120)?,
         jti: Uuid::new_v4().to_string(),
         sub: None,
-        purpose: None,
+        purpose: Some(purpose),
         action: "admission".into(),
     };
     let footer = AdmissionTokenFooter {

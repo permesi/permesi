@@ -105,7 +105,7 @@ impl Checked {
             .method("POST")
             .uri(LOGIN)
             .header(CONTENT_TYPE, "application/json")
-            .header("X-Permesi-Zero-Token", &self.lab.f.admission)
+            .header("X-Permesi-Zero-Token", fitting_token(LOGIN)?)
             .body(Body::from(body.to_string()))?;
         let response = self.lab.f.router.clone().oneshot(request).await?;
         let status = response.status();

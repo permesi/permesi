@@ -32,8 +32,6 @@ struct Checked {
     provider: MockServer,
     state: Arc<AuthState>,
     router: Router,
-    key: ed25519_dalek::SigningKey,
-    kid: String,
     admission: Arc<AdmissionVerifier>,
 }
 
@@ -47,7 +45,7 @@ impl Checked {
             mode.store(&mut connection, operator).await?;
         }
         let provider = MockServer::start().await;
-        let (admission, key, kid) = test_admission_context()?;
+        let (admission, _, _) = test_admission_context()?;
         let (state, router) =
             replica(&f, &provider, automatic_after, Arc::clone(&admission)).await?;
         Ok(Self {
@@ -55,8 +53,6 @@ impl Checked {
             provider,
             state,
             router,
-            key,
-            kid,
             admission,
         })
     }
@@ -78,10 +74,7 @@ impl Checked {
             .uri(path)
             .header(CONTENT_TYPE, "application/json")
             .header("x-permesi-client-ip", ip)
-            .header(
-                "X-Permesi-Zero-Token",
-                issue_zero_token(&self.key, &self.kid)?,
-            )
+            .header("X-Permesi-Zero-Token", fitting_token(path)?)
             .body(Body::from(body.to_string()))?;
         let response = self.router.clone().oneshot(request).await?;
         let status = response.status();

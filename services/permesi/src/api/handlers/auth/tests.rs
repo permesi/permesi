@@ -42,6 +42,7 @@ use super::{
     },
     zero_token::{Admission, ZeroTokenError, zero_token_error_response},
 };
+use admission_token::AdmissionPurpose;
 use anyhow::{Context, Result, anyhow};
 use axum::{
     Router,
@@ -906,16 +907,20 @@ fn test_admission_context() -> Result<(
     Ok((verifier, signing_key, key.kid))
 }
 
-/// Mint a short-lived zero-token used by OPAQUE endpoints in integration-style tests.
-fn issue_zero_token(signing_key: &ed25519_dalek::SigningKey, kid: &str) -> Result<String> {
-    issue_zero_token_for(signing_key, kid, None)
+/// Mint a short-lived admission token for the steps of one purpose.
+fn issue_zero_token(
+    signing_key: &ed25519_dalek::SigningKey,
+    kid: &str,
+    purpose: AdmissionPurpose,
+) -> Result<String> {
+    issue_zero_token_for(signing_key, kid, Some(purpose))
 }
 
-/// The same, requested for one purpose.
+/// The same, or without a purpose, as a Genesis before 0.7.3 issued it.
 fn issue_zero_token_for(
     signing_key: &ed25519_dalek::SigningKey,
     kid: &str,
-    purpose: Option<admission_token::AdmissionPurpose>,
+    purpose: Option<AdmissionPurpose>,
 ) -> Result<String> {
     use admission_token::{
         AdmissionTokenClaims, AdmissionTokenFooter, build_token, encode_signing_input,
@@ -944,6 +949,25 @@ fn issue_zero_token_for(
         &signing_input.footer,
         &signature.to_bytes(),
     ))
+}
+
+/// Given to `post` instead of a token: the request gets a new one for the purpose of its path.
+const FITTING: &str = "a token for this step";
+
+/// A new admission token that names the purpose of `path`, as the web app asks for it. For tests
+/// about something else; `admission_purpose.rs` checks which purpose each path accepts.
+fn fitting_token(path: &str) -> Result<String> {
+    let purpose = if path.contains("/password-reset/") {
+        AdmissionPurpose::Reset
+    } else if path.contains("/signup/") || path.contains("verif") {
+        AdmissionPurpose::Signup
+    } else if path.contains("login") {
+        AdmissionPurpose::Login
+    } else {
+        AdmissionPurpose::Account
+    };
+    let (_, key, kid) = test_admission_context()?;
+    issue_zero_token(&key, &kid, purpose)
 }
 
 /// Run OPAQUE signup start+finish through HTTP handlers to populate registration records.
@@ -1484,14 +1508,14 @@ async fn opaque_signup_login_flow_success() -> Result<()> {
         return Ok(());
     };
 
-    let (admission, signing_key, kid) = test_admission_context()?;
-    let zero_token = issue_zero_token(&signing_key, &kid)?;
+    let (admission, _, _) = test_admission_context()?;
+    let (signup, zero_token) = (fitting_token("/signup/")?, fitting_token("/login/")?);
     let app = opaque_router(auth_state(), admission, db.pool.clone());
 
     let email = "opaque-flow@example.com";
     let password = test_password();
     let password = password.as_slice();
-    run_opaque_signup(&app, email, password, &zero_token, [11u8; 32]).await?;
+    run_opaque_signup(&app, email, password, &signup, [11u8; 32]).await?;
 
     let row = sqlx::query("SELECT id, status::text FROM users WHERE email = $1")
         .bind(email)
@@ -1602,7 +1626,7 @@ async fn opaque_login_finish_rejects_wrong_password() -> Result<()> {
     };
 
     let (admission, signing_key, kid) = test_admission_context()?;
-    let zero_token = issue_zero_token(&signing_key, &kid)?;
+    let zero_token = issue_zero_token(&signing_key, &kid, AdmissionPurpose::Signup)?;
     let app = opaque_router(auth_state(), admission, db.pool.clone());
 
     let email = "opaque-wrong-password@example.com";
@@ -1611,6 +1635,7 @@ async fn opaque_login_finish_rejects_wrong_password() -> Result<()> {
     let wrong_password = test_password();
     let wrong_password = wrong_password.as_slice();
     run_opaque_signup(&app, email, real_password, &zero_token, [13u8; 32]).await?;
+    let zero_token = issue_zero_token(&signing_key, &kid, AdmissionPurpose::Login)?;
 
     sqlx::query("UPDATE users SET status = 'active', email_verified_at = NOW() WHERE email = $1")
         .bind(email)
@@ -1714,7 +1739,7 @@ async fn opaque_login_finish_rejects_unknown_user_after_dummy_flow() -> Result<(
     };
 
     let (admission, signing_key, kid) = test_admission_context()?;
-    let zero_token = issue_zero_token(&signing_key, &kid)?;
+    let zero_token = issue_zero_token(&signing_key, &kid, AdmissionPurpose::Login)?;
     let app = opaque_router(auth_state(), admission, db.pool.clone());
 
     let email = "opaque-unknown-user@example.com";
@@ -1923,7 +1948,7 @@ async fn password_change_flow() -> Result<()> {
         exp: admission_token::rfc3339_from_unix(now_unix + 120)?,
         jti: "test".to_string(),
         sub: None,
-        purpose: None,
+        purpose: Some(AdmissionPurpose::Account),
         action: "admission".to_string(),
     };
     let footer = AdmissionTokenFooter {
@@ -2119,7 +2144,7 @@ async fn password_change_fails_with_invalid_reauth() -> Result<()> {
         exp: admission_token::rfc3339_from_unix(now_unix + 120)?,
         jti: "test".to_string(),
         sub: None,
-        purpose: None,
+        purpose: Some(AdmissionPurpose::Account),
         action: "admission".to_string(),
     };
     let si = encode_signing_input(

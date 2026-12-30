@@ -257,8 +257,15 @@ async fn post(
     path: &str,
     body: Value,
 ) -> Result<reqwest::Response> {
-    Ok(native_post(app, path, &admission(&fixture.admission)?)
-        .json(&body)
-        .send()
-        .await?)
+    let purpose = if path.contains("/login/") {
+        admission_token::AdmissionPurpose::Login
+    } else {
+        admission_token::AdmissionPurpose::Reset
+    };
+    Ok(
+        native_post(app, path, &admission(&fixture.admission, purpose)?)
+            .json(&body)
+            .send()
+            .await?,
+    )
 }
