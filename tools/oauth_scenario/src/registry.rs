@@ -226,6 +226,11 @@ pub const CASES: &[Case] = &[
         description: "Tampered state on an actual Better Auth callback is rejected with unchanged state; a fresh valid control succeeds",
         group: "interop",
     },
+    Case {
+        id: "load.steady",
+        description: "Opt-in measurement: sign-ins and token exchanges per second, times and connections of one replica",
+        group: "load",
+    },
 ];
 
 /// Validates explicit IDs before startup; unsupported IDs cannot silently reduce coverage.
@@ -242,7 +247,8 @@ pub fn select(suite: Suite, ids: &[String]) -> Result<Vec<Case>> {
                 return ids.iter().any(|id| id == c.id);
             }
             match suite {
-                Suite::Full => true,
+                // A measurement checks no behavior that the other cases leave out.
+                Suite::Full => c.group != "load",
                 Suite::Smoke => c.group == "smoke",
                 Suite::Security => c.group == "security",
                 Suite::Lifecycle => c.group == "lifecycle",
@@ -275,7 +281,12 @@ mod tests {
     use super::*;
     #[test]
     fn registry_selection_is_explicit_and_stable() -> Result<()> {
-        assert_eq!(select(Suite::Full, &[])?.len(), CASES.len());
+        let measured = select(Suite::Full, &["load.steady".into()])?;
+        assert_eq!(measured.len(), 1);
+        assert_eq!(
+            select(Suite::Full, &[])?.len(),
+            CASES.len() - measured.len()
+        );
         assert_eq!(select(Suite::Smoke, &[])?.len(), 3);
         assert_eq!(select(Suite::Lifecycle, &[])?.len(), 8);
         assert_eq!(select(Suite::Interop, &[])?.len(), 9);

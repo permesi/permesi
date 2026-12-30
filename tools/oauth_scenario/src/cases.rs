@@ -45,6 +45,7 @@ mod containment;
 mod ha;
 mod interop;
 mod lifecycle;
+mod load;
 mod refresh;
 mod registration;
 mod token;
@@ -70,6 +71,7 @@ pub struct Context<'a> {
     pub manifest: &'a crate::manifest::Manifest,
     pub better_auth: Option<&'a crate::better_auth::BetterAuth>,
     pub fixture_seed: u64,
+    pub load_seconds: u32,
 }
 
 /// Security-sensitive request material stays in memory and has no Debug/Serialize implementation.
@@ -203,6 +205,7 @@ pub async fn execute(id: &str, context: &mut Context<'_>, fixture: &Fixture) -> 
         "redemption.redirect_remove_restore" => {
             lifecycle::restore_code(context, fixture, lifecycle::Mutation::Redirects).await
         }
+        "load.steady" => load::steady(context, fixture).await,
         _ => Err(Failure::harness("Case has no implementation.")),
     }
 }

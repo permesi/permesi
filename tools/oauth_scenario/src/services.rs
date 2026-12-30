@@ -238,6 +238,7 @@ impl Services {
                 ]
                 .into_iter()
                 .chain(mail_arguments(infra.smtp_port, options.mailpit.reset))
+                .chain(pool_arguments(options.db_max_connections))
                 .collect(),
             })
             .collect();
@@ -472,6 +473,18 @@ impl Services {
         }
         errors
     }
+}
+
+/// Limits the database connections of one process. The minimum may not be above the maximum.
+fn pool_arguments(max: Option<u32>) -> Vec<String> {
+    max.map_or_else(Vec::new, |max| {
+        vec![
+            "--db-max-connections".into(),
+            max.to_string(),
+            "--db-min-connections".into(),
+            max.min(2).to_string(),
+        ]
+    })
 }
 
 /// Restricts every scenario replica to the same owned capture listener.

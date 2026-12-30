@@ -106,6 +106,12 @@ pub struct Options {
     /// Keeps repeated shared-client race cases within a finite fixture-only budget.
     #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(i64).range(1..=100_000))]
     pub oauth_token_rate_client_ip_attempts: i64,
+    /// How long `load.steady` runs each workload with each number of people.
+    #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..=300))]
+    pub load_seconds: u32,
+    /// Starts the services with this many database connections instead of the product default.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=200))]
+    pub db_max_connections: Option<u32>,
     #[arg(long, default_value = "localhost/permesi-scenario-browser:1")]
     pub browser_image: String,
 }

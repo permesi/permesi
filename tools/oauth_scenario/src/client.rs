@@ -59,8 +59,9 @@ impl Api {
         fields: &[(&str, &str)],
         basic: Option<&str>,
     ) -> Result<reqwest::Response> {
-        let mut form = url::form_urlencoded::Serializer::new(String::new());
-        form.extend_pairs(fields.iter().copied());
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(fields.iter().copied())
+            .finish();
         let mut request = self
             .client
             .post(format!("{}/token", self.origin))
@@ -68,7 +69,7 @@ impl Api {
                 reqwest::header::CONTENT_TYPE,
                 "application/x-www-form-urlencoded",
             )
-            .body(form.finish());
+            .body(form);
         if let Some(basic) = basic {
             request = request.header(reqwest::header::AUTHORIZATION, basic);
         }
@@ -278,12 +279,14 @@ impl Api {
                 )
             },
         );
-        let token: Value = self
+        let response = self
             .client
             .get(url)
             .send()
             .await
-            .safe("Admission token request failed.")?
+            .safe("Admission token request failed.")?;
+        check(!refused(response.status()), REFUSED)?;
+        let token: Value = response
             .error_for_status()
             .safe("Genesis rejected admission token issuance.")?
             .json()
@@ -321,6 +324,7 @@ impl Api {
     /// Uses a fresh real admission token for every OPAQUE/email mutation.
     async fn auth_post(&self, path: &str, body: Value, expected: StatusCode) -> Result<Value> {
         let response = self.auth_response(path, body).await?;
+        check(!refused(response.status()), REFUSED)?;
         if response.status() != expected {
             let body = response
                 .text()
@@ -620,6 +624,17 @@ impl PasswordFlow {
             Self::Reauthenticate => "/v1/auth/opaque/reauth/finish",
         }
     }
+}
+
+/// Tells an answer of a limit from every other failure.
+pub(crate) const REFUSED: &str = "A limit refused the request.";
+
+/// Whether a limit of the service answered instead of the step itself.
+pub(crate) fn refused(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+    )
 }
 
 /// Real client finalization retained only in memory; no Debug or Serialize implementation.

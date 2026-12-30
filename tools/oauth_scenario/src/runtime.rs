@@ -142,6 +142,7 @@ impl Runtime {
                     manifest: inputs.manifest,
                     better_auth: self.better_auth.as_ref(),
                     fixture_seed: options.seed,
+                    load_seconds: options.load_seconds,
                 };
                 cases::execute(case.id, &mut context, &fixture).await
             }

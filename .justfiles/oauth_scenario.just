@@ -23,3 +23,9 @@ oauth-scenario-better-auth *args: oauth-scenario-build oauth-scenario-better-aut
 oauth-scenario-harness-test *args:
   python3 -m unittest discover -s "{{root}}/tools/oauth_scenario/tests" -p '*_test.py'
   python3 "{{root}}/tools/oauth_scenario/tests/harness.py" {{args}}
+
+# Release builds, because the clients compute password hashes; the raised budgets are per network, and all load has one address.
+[doc("Measure sign-ins and token exchanges of one replica on a disposable local Podman stack")]
+load-test *args: (web-build "dist")
+  cargo build --locked --release -p permesi -p genesis -p permesi-oauth-scenario
+  "{{root}}/target/release/permesi-oauth-scenario" --case load.steady --permesi-bin "{{root}}/target/release/permesi" --genesis-bin "{{root}}/target/release/genesis" --auth-rate-limit-ip-attempts 100000 --auth-rate-limit-account-attempts 100000 --oauth-token-rate-ip-attempts 100000 --oauth-token-rate-client-ip-attempts 100000 {{args}}

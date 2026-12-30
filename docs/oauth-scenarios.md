@@ -78,7 +78,7 @@ on A, code exchange uses B and refresh rotation uses C. Both service databases u
 see [database hardening](database-hardening.md) for rollout requirements.
 This is multi-process state coverage on one host; see [High-availability topology and recovery](#high-availability-topology-and-recovery)
 for rolling replacements, abrupt backend loss, and journaled process recovery.
-Multi-host transport and load testing remain separate.
+Multi-host transport remains separate. `load.steady` measures one replica under load. It is part of no suite; see [Load](load.md).
 
 Service children receive explicit existing CLI inputs and fresh private credential
 environments, with inherited deployment/proxy/OpenBao settings cleared. The runner

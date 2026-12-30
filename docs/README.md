@@ -33,6 +33,7 @@ This directory holds the engineering, security, protocol, and operational docume
 - [Human Check](human-check.md) — Turning on Cloudflare Turnstile with your own keys for signup, resend and password reset, and when visitors are asked
 - [Authentication Admission & Operations](authentication-operations.md) — Cluster-wide pending-state quotas, per-subject HMAC caps, transport/proxy IP trust, 429/503 responses, outcome tracing, private email delivery metrics, and XChaCha20-Poly1305 key lifetime policy.
 - [Metrics](metrics.md) — What Permesi and Genesis report to Prometheus, how to turn it on, and why the port must stay private.
+- [Load](load.md) — How many sign-ins and token exchanges one replica does, how to measure it again, and why ten database connections are the default.
 - [Sign-in Activity](sign-in-activity.md) — What is recorded for logins, application sign-ins, password resets and revoked access, how growth is bounded, and the 90-day retention of records and IP addresses.
 - [Authentication Key Material in Memory](key-material-lifetimes.md) — Ownership, lifetime and wiping of the OPAQUE seed, MFA pepper and TOTP keys in the running process, with proposed hardening.
 
