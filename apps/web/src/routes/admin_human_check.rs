@@ -2,12 +2,11 @@
 //! who may change it; this card only shows and requests a mode.
 
 use crate::{
-    app_lib::AppError,
     components::{Alert, AlertKind, Icon, IconName, StatusBadge, StatusTone, icon_size},
     features::auth::{
         client,
         state::use_auth,
-        types::{AdminElevateResponse, HumanCheckMode, HumanCheckStatus},
+        types::{HumanCheckMode, HumanCheckStatus},
     },
     routes::oauth::common::SECONDARY,
 };
@@ -19,39 +18,17 @@ use leptos::prelude::*;
 pub(super) fn HumanCheckCard(refresh: RwSignal<u32>) -> impl IntoView {
     let auth = use_auth();
     let error = RwSignal::new(String::new());
-    // Drops the elevation the refused request was sent with, never a newer one.
-    let refused = move |err: &AppError, used: Option<&AdminElevateResponse>| {
-        if let AppError::Http {
-            status: status @ (401 | 403),
-            ..
-        } = err
-        {
-            auth.forget_rejected_elevation(used);
-            if *status == 401 {
-                auth.reconcile_session_after_refusal();
-            }
-        }
-    };
     let state = LocalResource::new(move || {
         refresh.track();
-        let used = auth.admin_elevation.get();
-        async move {
-            let answer = client::admin_human_check().await;
-            if let Err(err) = &answer {
-                refused(err, used.as_ref());
-            }
-            answer
-        }
+        super::admin::setting_request(auth, client::admin_human_check())
     });
     let change = Action::new_local(move |mode: &HumanCheckMode| {
         let mode = *mode;
-        let used = auth.admin_elevation.get_untracked();
-        async move { (client::admin_set_human_check(mode).await, used) }
+        async move { super::admin::setting_request(auth, client::admin_set_human_check(mode)).await }
     });
     Effect::new(move |_| {
-        if let Some((result, used)) = change.value().get() {
+        if let Some(result) = change.value().get() {
             if let Err(err) = result {
-                refused(&err, used.as_ref());
                 error.set(err.friendly_message(
                     "The change could not be confirmed. Check the state shown here.",
                 ));

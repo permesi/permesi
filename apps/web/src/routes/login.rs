@@ -20,6 +20,7 @@ use crate::{
 };
 use leptos::prelude::*;
 use password::LoginForm;
+pub(super) use provider::ProviderSignIn;
 use provider::{Newcomer, ProviderReturn};
 
 /// Session returned after the server has established its authentication cookie.

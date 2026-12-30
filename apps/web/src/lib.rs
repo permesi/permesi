@@ -19,6 +19,9 @@ pub mod me_types;
 #[path = "features/auth/authorization.rs"]
 pub mod authorization;
 
+#[path = "features/genesis/domain.rs"]
+pub mod genesis;
+
 #[path = "lib/config.rs"]
 pub mod config;
 

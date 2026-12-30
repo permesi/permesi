@@ -2,15 +2,10 @@
 //! The server decides who may use it; this card only shows and requests a state.
 
 use crate::{
-    app_lib::AppError,
     components::{
         Alert, AlertKind, Icon, IconName, StatusBadge, StatusTone, icon_size, ui::Dialog,
     },
-    features::auth::{
-        client,
-        state::use_auth,
-        types::{AdminElevateResponse, UserImagesSwitch},
-    },
+    features::auth::{client, state::use_auth, types::UserImagesSwitch},
     routes::oauth::common::{DESTRUCTIVE, SECONDARY},
 };
 use leptos::prelude::*;
@@ -23,40 +18,18 @@ pub(super) fn UserImagesCard(refresh: RwSignal<u32>) -> impl IntoView {
     let auth = use_auth();
     let confirm_open = RwSignal::new(false);
     let error = RwSignal::new(String::new());
-    // Drops the elevation the refused request was sent with, never a newer one.
-    let refused = move |err: &AppError, used: Option<&AdminElevateResponse>| {
-        if let AppError::Http {
-            status: status @ (401 | 403),
-            ..
-        } = err
-        {
-            auth.forget_rejected_elevation(used);
-            if *status == 401 {
-                auth.reconcile_session_after_refusal();
-            }
-        }
-    };
     let state = LocalResource::new(move || {
         refresh.track();
-        let used = auth.admin_elevation.get();
-        async move {
-            let answer = client::admin_user_images().await;
-            if let Err(err) = &answer {
-                refused(err, used.as_ref());
-            }
-            answer
-        }
+        super::admin::setting_request(auth, client::admin_user_images())
     });
     let change = Action::new_local(move |enabled: &bool| {
         let request = UserImagesSwitch { enabled: *enabled };
-        let used = auth.admin_elevation.get_untracked();
-        async move { (client::admin_set_user_images(&request).await, used) }
+        async move { super::admin::setting_request(auth, client::admin_set_user_images(&request)).await }
     });
     Effect::new(move |_| {
-        if let Some((result, used)) = change.value().get() {
+        if let Some(result) = change.value().get() {
             confirm_open.set(false);
             if let Err(err) = result {
-                refused(&err, used.as_ref());
                 error.set(err.friendly_message(
                     "The change could not be confirmed. Check the state shown here.",
                 ));

@@ -1,29 +1,30 @@
 //! Access to the operator pages, as the server reports it.
 
 use crate::app_lib::AppError;
-use crate::components::{
-    Unreachable,
-    ui::{ElevationPrompt, Spinner},
-};
+use crate::components::{Unreachable, ui::Spinner};
 use crate::features::auth::{client, state::use_auth};
-use crate::routes::{NotFoundContent, paths};
+use crate::routes::NotFoundContent;
 use leptos::prelude::*;
 use leptos_router::components::Outlet;
-use leptos_router::hooks::use_location;
 
-/// Layout wrapper for the admin subtree. It enforces access control based on
-/// operator status or bootstrap mode.
+/// Opens the operator pages for operators, and for everybody while nobody operates this instance.
+/// Each page asks for the elevation itself: with the page replaced from here, the router would
+/// never finish going to it and the address bar would keep the previous one. Showing a page grants
+/// nothing, because each endpoint checks its own authority.
 #[component]
 pub fn AdminLayout() -> impl IntoView {
     let auth = use_auth();
-    let location = use_location();
-    let status_key = Signal::derive(move || auth.session.get().map(|session| session.user_id));
+    let status_key = Memo::new(move |_| {
+        auth.session
+            .get()
+            .map(|session| (session.user_id, session.is_operator))
+    });
 
     // Resource to fetch admin status (bootstrap mode and operator status).
     let status = LocalResource::new(move || {
-        let user_id = status_key.get();
+        let session = status_key.get();
         async move {
-            if user_id.is_none() {
+            if session.is_none() {
                 return Err(AppError::Config("Sign in required.".to_string()));
             }
             client::admin_status().await
@@ -44,18 +45,7 @@ pub fn AdminLayout() -> impl IntoView {
                         match status.get() {
                             // Access control: allowed if bootstrap is open or user is an operator.
                             Some(Ok(res)) if res.bootstrap_open || res.operator => {
-                                let is_claim_page = location.pathname.get() == paths::ADMIN_CLAIM;
-                                let has_token = auth.admin_elevation.get().is_some_and(|token| {
-                                    !client::is_token_expired(&token.expires_at)
-                                });
-
-                                if is_claim_page || has_token {
-                                    // Already elevated or on the claim page.
-                                    view! { <Outlet /> }.into_any()
-                                } else {
-                                    // Operator but not elevated, and not on the claim page.
-                                    view! { <ElevationPrompt /> }.into_any()
-                                }
+                                view! { <Outlet /> }.into_any()
                             }
                             // No answer is not a refusal.
                             Some(Err(AppError::Timeout(_) | AppError::Network(_) | AppError::Http { status: 429 | 500.., .. })) => {

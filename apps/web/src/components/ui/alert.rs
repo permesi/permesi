@@ -1,5 +1,5 @@
-//! Alert banners for success and error messages. Messages must be safe to render
-//! and should never include secrets or tokens.
+//! Alert banners for success, info, and error messages. Messages must be
+//! safe to render and should never include secrets or tokens.
 
 use super::{Icon, IconName, icon_size};
 use leptos::prelude::*;
@@ -15,8 +15,9 @@ pub enum AlertKind {
 /// Renders a styled alert banner. The leading icon is decorative and reinforces
 /// the colour so the state is not conveyed by colour alone; the message text is
 /// the accessible content.
+/// Set `quiet` where something else already tells screen readers about it.
 #[component]
-pub fn Alert(kind: AlertKind, message: String) -> impl IntoView {
+pub fn Alert(kind: AlertKind, message: String, #[prop(optional)] quiet: bool) -> impl IntoView {
     let (class, icon) = match kind {
         AlertKind::Error => (
             "flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-400 dark:bg-red-900/30 dark:text-red-200",
@@ -33,8 +34,8 @@ pub fn Alert(kind: AlertKind, message: String) -> impl IntoView {
     };
 
     view! {
-        <div class=class role="alert">
-            <Icon name=icon size=icon_size::CONTROL class="mt-0.5" />
+        <div class=class role=(!quiet).then_some("alert")>
+            <Icon name=icon size=icon_size::CONTROL class="mt-0.5 shrink-0" />
             <span class="min-w-0 break-words">{message}</span>
         </div>
     }

@@ -11,6 +11,8 @@ import assert from 'node:assert/strict';
 import {createBrowserWorkspace,devToolsListUrl,devToolsReady} from './browser_files.mjs';
 import {checkSecuritySettings} from './security_settings.mjs';
 import {checkProviderConnection, checkProviderSettings, checkProviderSignIn, checkApplicationRules, checkWithoutPassword, checkSignOutPerson, providerReply} from './providers.mjs';
+import {checkRegistrationCard, checkSignupSettings, emailRegistrationSetting, registrationReply} from './email_registration.mjs';
+import {checkMonitor, monitorInfra, monitorReply} from './monitor.mjs';
 import {checkPasskeyRegistration, checkPasskeySignIn, passkeyReply} from './passkeys.mjs';
 const webRoot = path.resolve(import.meta.dirname, '..');
 const root = process.env.PERMESI_WEB_TEST_DIST
@@ -108,7 +110,7 @@ const purposeOf=path=>[['signup',/^\/v1\/auth\/(opaque\/signup\/|verify-email$|r
 let passwordResetEnabled=null;
 let holdLogout=null, unloadQuestions=0;
 // What /health answers: status and body. null keeps the page of the web app, which is no answer.
-let health=null;
+let health=null;const monitorReads=[];
 // Outages of single endpoints, and the second factors of the account.
 let factorsStale=false,holdSession=null,sessionDown=false,logoutDown=false,totpEnabled=true,recoveryCodesLeft=8;
 const server=http.createServer(async(req,res)=>{
@@ -121,6 +123,8 @@ const server=http.createServer(async(req,res)=>{
  let input=(rawBody.length && !contentType.startsWith('image/'))?JSON.parse(rawBody.toString('utf8')):null;
  const send=(status,value)=>{res.writeHead(status,{'Content-Type':typeof value==='string'?'text/plain':'application/json'});res.end(value===undefined?'':typeof value==='string'?value:JSON.stringify(value));};
  const reqOrigin=`http://${req.headers.host??'127.0.0.1'}`;
+ const watched=await monitorReply(p,req.headers['sec-fetch-dest']==='empty',req.headers.cookie);
+ if(watched){monitorReads.push(p);Object.entries(watched[2]??{}).forEach(([name,value])=>res.setHeader(name,value));return send(watched[0],watched[1]);}
  if(p==='/health'&&health&&req.headers['sec-fetch-dest']==='empty')return send(...health);
  if(p.startsWith('/v1/')) {
   requests.push({method:req.method,path:p,input});
@@ -128,6 +132,7 @@ const server=http.createServer(async(req,res)=>{
   if(admission){admittedFor.add(purposeOf(p));if(admission!==`fixture-admission-${purposeOf(p)}`)fixtureFailures.push(`${p} came with ${admission}`);}
   if(mutationForbidden && req.method!=='GET')return send(404,'');
   const passkey=passkeyReply(p,input,()=>{sessionKind='full';});if(passkey)return send(...passkey);
+  const registration=registrationReply(req.method,p,input);if(registration)return send(...registration);
   const provider=providerReply(req.method,p,input);if(provider)return send(...provider);
   if(p==='/v1/auth/mfa/totp/verify'&&req.method==='POST'){if(lockTotpCodes){res.setHeader('Retry-After','86400');return send(429,'Rate limited');}if(exhaustMfaChallenge)return send(429,{error:{code:'mfa_challenge_exhausted',message:'MFA challenge exhausted. Sign in again.'}});assert.equal(input.code,'123456');sessionKind='full';return send(200,null);}
   if(p==='/v1/auth/mfa/recovery'&&req.method==='POST'){assert.equal(input.code,'TEST-RECOVERY');sessionKind='mfa_bootstrap';return send(200,null);}
@@ -135,7 +140,7 @@ const server=http.createServer(async(req,res)=>{
   if(p==='/v1/auth/mfa/totp/enroll/start'){return send(200,{secret:'JBSWY3DPEHPK3PXP',qr_code_url:'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E',credential_id:'test-enrollment'});}
   if(p==='/v1/auth/mfa/totp/enroll/finish'){assert.equal(input.code,'123456');sessionKind='full';return send(200,{codes:['TEST-RECOVERY-CODE']});}
   if(p==='/v1/auth/logout'&&req.method==='POST'){await holdLogout;if(logoutDown)return send(503,'');sessionKind='none';return send(204);}
-  if(p==='/v1/auth/settings'){assert.equal(req.headers.cookie,undefined);if(passwordResetEnabled===null)return send(404,'');return typeof passwordResetEnabled==='number'?send(passwordResetEnabled,''):send(200,{password_reset_enabled:passwordResetEnabled});}
+  if(p==='/v1/auth/settings'){assert.equal(req.headers.cookie,undefined);if(passwordResetEnabled===null)return send(404,'');return typeof passwordResetEnabled==='number'?send(passwordResetEnabled,''):send(200,{password_reset_enabled:passwordResetEnabled,email_registration_enabled:emailRegistrationSetting()});}
   if(p==='/v1/auth/session')await holdSession;
   if(p==='/v1/auth/session'&&sessionDown)return send(503,'');
   if(p==='/v1/auth/session')return sessionKind==='none'||(sessionKind==='mfa_challenge'&&exhaustMfaChallenge)?send(401,''):send(200,{user_id:sessionUser?.id??profileId,email:sessionUser?.email??'ui@example.test',is_operator:sessionIsOperator,session_kind:sessionKind,totp_enabled:true,webauthn_enabled:lockTotpCodes,account:sessionAccount});
@@ -161,7 +166,7 @@ const server=http.createServer(async(req,res)=>{
    return activeSessions.length<before?send(204):send(404,'');
   }
   if(p==='/v1/auth/admin/status')return send(200,{bootstrap_open:bootstrapOpen,operator:sessionIsOperator,usable_passkeys:0,cooldown_seconds:0});
-  if(p==='/v1/auth/admin/infra'&&req.method==='GET'){infraAuthorization.push(req.headers.authorization??null);return infraStatus===200?send(200,{database:{status:'ok',pool_size:5,active_connections:1,idle_connections:4,permesi_size_bytes:1024},openbao:{status:'ok',version:'fixture',sealed:false},platform:{operator_count:1,recent_attempts_count:null}}):send(infraStatus,'');}
+  if(p==='/v1/auth/admin/infra'&&req.method==='GET'){infraAuthorization.push(req.headers.authorization??null);const monitored=monitorInfra(),status=monitored?.status??infraStatus;return status===200?send(200,{...monitored?.extra,database:{status:'ok',pool_size:5,active_connections:1,idle_connections:4,permesi_size_bytes:1024},openbao:{status:'ok',version:'fixture',sealed:false},platform:{operator_count:1,recent_attempts_count:null}}):send(status,'');}
   if(p==='/v1/auth/admin/human-check'){
    if(humanCheckStatus!==200)return send(humanCheckStatus);
    if(req.method==='PUT'){humanCheckChanges.push(input);humanCheck={...humanCheck,mode:input.mode};}
@@ -492,10 +497,13 @@ try {
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  };
  const screenshots=async(name)=>{
-  for(const [width,scheme] of [[1280,'light'],[390,'light'],[390,'dark']]) {
+  const detailed=/^(monitor|registration|signup)-/.test(name);
+  const sizes=detailed ? [1280,390,320].flatMap(width=>[[width,'light'],[width,'dark']]) : [[1280,'light'],[390,'light'],[390,'dark']];
+  for(const [width,scheme] of sizes) {
    await call('Emulation.setDeviceMetricsOverride',{width,height:950,deviceScaleFactor:1,mobile:false});
    await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});await delay(150);
    assert(await evaluate(`document.documentElement.scrollWidth<=${width}`),`${name} must fit ${width}px`);
+   if(detailed)assert(await evaluate("[...document.querySelectorAll('main,dialog[open]')].every(e=>e.scrollWidth<=e.clientWidth)"),`${name} must not scroll sideways at ${width}px`);
    const image=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});workspace.writeScreenshot(`permesi-${name}-${width}-${scheme}.png`,Buffer.from(image.data,'base64'));
   }
   await call('Emulation.setEmulatedMedia',{features:[]});await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
@@ -1259,13 +1267,24 @@ try {
  sessionIsOperator=true;await goto('/console/admin/claim');await wait("document.querySelector('input[placeholder=\"s.xxxxx\"]')");
  const stepUp=async()=>{await wait("document.querySelector('input[placeholder=\"s.xxxxx\"]')");await evaluate("(()=>{const input=document.querySelector('input[placeholder=\"s.xxxxx\"]');input.value='fixture-step-up';input.dispatchEvent(new Event('input',{bubbles:true}));})()");await click('Elevate');await wait("location.pathname==='/console/admin'");};
  const overview=async()=>{await click('Admin Overview');await wait("document.body.innerText.includes('Pool Size')");};
- await stepUp();await overview();
- assert(await evaluate("document.body.innerText.includes('Unavailable')"),'A count the server could not read must not be shown as zero');
- // The server ends an elevation without telling the browser: the next refused read must drop the remembered one and offer a new step-up.
- for(const rejected of [403,401]){infraStatus=rejected;await click('Refresh system status');await wait("document.body.innerText.includes('Elevation Required')");infraStatus=200;await click('Elevate Session');await stepUp();await overview();}
+ const reelevate=async()=>{await click('Elevate Session');await stepUp();await overview();};
+ await checkMonitor({goto,wait,click,evaluate,requests,reads:monitorReads,screenshots,reelevate,open:async()=>{await stepUp();await overview();}});
+ await checkRegistrationCard({wait,click,evaluate,requests,screenshots,reelevate});
+ assert.deepEqual(exceptions,[],'No dashboard step crashes the page');
  assert(infraAuthorization.length>=5&&infraAuthorization.every(value=>value===null),'Infrastructure status is authorized by the session cookie, never a bearer credential');
- // A session the server no longer knows leaves the console for the entry point, as logout does, and comes back signed in.
- infraStatus=401;sessionKind='none';await click('Refresh system status');await wait("location.pathname==='/'");
+ // Both explicit sign-out and loss of the server session clear the live values.
+ const leftDashboard=async()=>{
+  await wait("location.pathname==='/'");
+  assert(!await evaluate("document.querySelector('#genesis, #admin-database, #admin-openbao, #admin-platform')"));
+  const endedReads=infraAuthorization.length;
+  await delay(300);
+  assert.equal(infraAuthorization.length,endedReads,'No more status reads after the session ends');
+  assert.deepEqual(exceptions,[],'Leaving the dashboard does not crash the page');
+ };
+ await click('Sign Out');await leftDashboard();assert.equal(sessionKind,'none');
+ sessionKind='full';await goto('/console/admin');
+ await wait("document.querySelector('#admin-settings-notice') && document.querySelector('#admin-database')?.innerText.includes('1.00 KiB')");
+ infraStatus=401;sessionKind='none';await click('Refresh system status');await leftDashboard();
  // Checked last, because it ends the session: deleting one's own account needs the exact address, a recent password and a second confirmation.
  sessionKind='full';accountDeletion=['last_operator','reauthentication_required'];
  const deletions=()=>requests.filter(r=>r.path==='/v1/me'&&r.method==='DELETE').length;
@@ -1330,6 +1349,7 @@ try {
   const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
   workspace.writeScreenshot('permesi-signup-desktop.png',Buffer.from(shot.data,'base64'));
  }
+ await checkSignupSettings({goto,wait,evaluate,screenshots,settingsStatus:value=>{passwordResetEnabled=value;}});
  // A page only offers what it could check, and checks again on request.
  passwordResetEnabled=503;
  await goto('/forgot-password');await wait("document.querySelector('#forgot-password')?.dataset.state==='unknown'");

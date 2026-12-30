@@ -104,7 +104,7 @@ const api = await listen(async (req, res) => {
   if (req.method === 'GET' && pathname === '/v1/auth/settings') {
     fixture.settings += 1;
     res.writeHead(200, {...cors, 'Content-Type': 'application/json'});
-    return res.end(JSON.stringify({password_reset_enabled: true}));
+    return res.end(JSON.stringify({password_reset_enabled: true, email_registration_enabled: true}));
   }
   if (fixture.check && req.method === 'POST' && checked[pathname]) {
     let body = '';
@@ -445,8 +445,8 @@ try {
     assert.equal(await page.evaluate("document.querySelector('.human-check')===null&&window.widgets.every(widget=>widget.removed)"), true);
     assert.deepEqual(fixture.checks, [null, 'bad', 'good']);
     assert.deepEqual([...new Set(fixture.presented)], [admission(action === 'reset' ? 'reset' : 'signup')], 'Every request names its step');
-    // Only the reset page reads the settings, to learn whether reset is offered: the refusal brings the site key.
-    assert.equal(fixture.settings, action === 'reset' ? 1 : 0);
+    // Signup and reset read their availability once. The refusal brings the site key.
+    assert.equal(fixture.settings, action === 'resend' ? 0 : 1);
     assert.deepEqual(fixture.tickets, action === 'signup' ? ['fixture-ticket'] : []);
     await page.close([apiScript]);
   }

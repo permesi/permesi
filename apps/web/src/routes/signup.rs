@@ -4,7 +4,8 @@
 //! gated to avoid unauthenticated abuse.
 //!
 //! Flow Overview: Start OPAQUE registration, finish the exchange, then display
-//! the verification prompt.
+//! the verification prompt. Where the server takes no registration with an email address, the page
+//! offers the sign-in providers instead.
 
 use crate::{
     app_lib::{AppError, config::AppConfig},
@@ -18,9 +19,11 @@ use crate::{
         token,
         types::{OpaqueSignupFinishRequest, OpaqueSignupStartRequest},
     },
+    routes::{login::ProviderSignIn, paths},
 };
 use base64::Engine;
 use leptos::{ev::SubmitEvent, prelude::*};
+use leptos_router::components::A;
 use opaque_ke::{ClientRegistration, ClientRegistrationFinishParameters, RegistrationResponse};
 
 /// Minimum password length enforced by the client for early UX feedback.
@@ -39,6 +42,7 @@ struct SignupInput {
 pub fn SignUpPage() -> impl IntoView {
     let auth = use_auth();
     let is_loading = auth.is_loading;
+    let settings = LocalResource::new(client::auth_settings);
     view! {
         <Show
             when=move || !is_loading.get()
@@ -52,10 +56,39 @@ pub fn SignUpPage() -> impl IntoView {
                 if auth.is_full_session.get() {
                     view! { <AlreadySignedInPanel /> }.into_any()
                 } else {
-                    view! { <SignupForm /> }.into_any()
+                    match settings.get() {
+                        None => view! {
+                            <div class="min-h-[70vh] flex items-center justify-center px-6 py-10"><Spinner /></div>
+                        }.into_any(),
+                        Some(Ok(settings)) if !settings.email_registration_enabled => view! { <WithProviderOnly /> }.into_any(),
+                        // The server decides, so a setting that can't be read hides nothing.
+                        Some(_) => view! { <SignupForm /> }.into_any(),
+                    }
                 }
             }}
         </Show>
+    }
+}
+
+/// What somebody new can do here while nobody registers with an email address.
+#[component]
+fn WithProviderOnly() -> impl IntoView {
+    view! {
+        <div class="min-h-[70vh] flex items-center justify-center px-6 py-10">
+            <section id="signup-provider-only" class="min-w-0 w-full max-w-md space-y-5 rounded-2xl border border-slate-200 bg-white/90 p-6 shadow-[0_20px_60px_-40px_rgba(15,23,42,0.35)] backdrop-blur sm:p-8 dark:border-slate-700 dark:bg-slate-900">
+                <div class="space-y-1.5">
+                    <h1 class="text-2xl font-semibold text-slate-900 dark:text-white">"Create account"</h1>
+                    <p class="text-sm text-slate-600 dark:text-slate-300">
+                        "You can't register with an email address here. Continue with an account you already have. If you are new, this also creates your account."
+                    </p>
+                </div>
+                <ProviderSignIn when_none="Registration is closed at the moment." />
+                <p class="text-sm text-slate-600 dark:text-slate-300">
+                    "Already have an account? "
+                    <A href={paths::LOGIN} {..} class="cursor-pointer font-medium text-blue-700 hover:underline dark:text-blue-300">"Sign in"</A>
+                </p>
+            </section>
+        </div>
     }
 }
 

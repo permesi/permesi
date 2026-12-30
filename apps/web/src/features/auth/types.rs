@@ -90,6 +90,13 @@ pub struct ResendVerificationRequest {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct AuthSettings {
     pub password_reset_enabled: bool,
+    /// A server before 0.7.4 doesn't say it. Then the form is shown, and the server decides.
+    #[serde(default = "assume_enabled")]
+    pub email_registration_enabled: bool,
+}
+
+const fn assume_enabled() -> bool {
+    true
 }
 
 /// When visitors have to pass the human check.
@@ -407,20 +414,42 @@ pub enum NetworkLimitChange {
     },
 }
 
+/// Registration with an email address as operators see it.
+#[derive(Clone, Debug, Deserialize)]
+pub struct EmailRegistration {
+    pub enabled: bool,
+    pub provider_accepts_new_people: bool,
+    pub signup: crate::features::providers::Signup,
+}
+
 /// Platform-wide switch for user-uploaded images (`/v1/auth/admin/user-images`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UserImagesSwitch {
     pub enabled: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// A present null reports zero accepted keys. Only omission skips comparison.
+fn null_is_none_accepted<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    Ok(Some(
+        Option::<Vec<String>>::deserialize(value)?.unwrap_or_default(),
+    ))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminInfraResponse {
     pub database: DatabaseStats,
     pub openbao: OpenBaoStatus,
     pub platform: PlatformStats,
+    /// PASERK key IDs (`k4.pid.…`) accepted by Permesi for admission tokens.
+    /// `None` from an older server that does not report them. `null` means that Permesi accepts none
+    /// right now, so it reads as an empty list.
+    #[serde(default, deserialize_with = "null_is_none_accepted")]
+    pub admission_key_ids: Option<Vec<String>>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatabaseStats {
     pub status: String,
     pub pool_size: u32,
@@ -429,7 +458,7 @@ pub struct DatabaseStats {
     pub permesi_size_bytes: Option<i64>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenBaoStatus {
     pub status: String,
     pub version: String,
@@ -437,7 +466,7 @@ pub struct OpenBaoStatus {
     pub sealed: Option<bool>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformStats {
     pub operator_count: Option<i64>,
     pub recent_attempts_count: Option<i64>,
@@ -471,6 +500,42 @@ mod tests {
         let deserialized: HealthResponse = serde_json::from_str(&json)?;
         assert_eq!(deserialized.commit, "abcdef1");
         assert_eq!(deserialized.status, "ok");
+        Ok(())
+    }
+
+    #[test]
+    fn admin_infra_response_accepts_optional_admission_key_ids() -> Result<(), serde_json::Error> {
+        let absent: AdminInfraResponse = serde_json::from_str(
+            r#"{
+                "database": {"status":"ok","pool_size":5,"active_connections":1,"idle_connections":4,"permesi_size_bytes":1024},
+                "openbao": {"status":"ok","version":"2.1.0","sealed":false},
+                "platform": {"operator_count":1,"recent_attempts_count":0}
+            }"#,
+        )?;
+        assert_eq!(absent.admission_key_ids, None);
+
+        let explicit_null: AdminInfraResponse = serde_json::from_str(
+            r#"{
+                "database": {"status":"ok","pool_size":5,"active_connections":1,"idle_connections":4,"permesi_size_bytes":1024},
+                "openbao": {"status":"ok","version":"2.1.0","sealed":false},
+                "platform": {"operator_count":1,"recent_attempts_count":0},
+                "admission_key_ids": null
+            }"#,
+        )?;
+        assert_eq!(explicit_null.admission_key_ids, Some(Vec::new()));
+
+        let populated: AdminInfraResponse = serde_json::from_str(
+            r#"{
+                "database": {"status":"ok","pool_size":5,"active_connections":1,"idle_connections":4,"permesi_size_bytes":1024},
+                "openbao": {"status":"ok","version":"2.1.0","sealed":false},
+                "platform": {"operator_count":1,"recent_attempts_count":0},
+                "admission_key_ids": ["k4.pid.abc"]
+            }"#,
+        )?;
+        assert_eq!(
+            populated.admission_key_ids,
+            Some(vec!["k4.pid.abc".to_owned()])
+        );
         Ok(())
     }
 }

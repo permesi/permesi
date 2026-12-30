@@ -1,56 +1,174 @@
-//! Admin overview showing neutral navigation cards and semantic system-health status.
+//! Admin overview acting as a calm, flicker-free live monitor across Genesis,
+//! Platform, Database, and `OpenBao`, clearly separated from operator settings and
+//! directory navigation.
 
+use super::{
+    admin_genesis::GenesisCard,
+    admin_monitor::{
+        AdminMonitor, InfraSnapshot, MonitorStatusBar, PoliteStateAnnouncer, create_admin_monitor,
+    },
+};
 use crate::{
     app_lib::AppError,
-    components::{Icon, IconName, StatusBadge, StatusTone, icon_size},
-    features::auth::{client, state::use_auth, types::AdminInfraResponse},
+    components::{
+        Alert, AlertKind, Icon, IconName, Spinner, StatusBadge, StatusTone, icon_size,
+        ui::ElevationPrompt,
+    },
+    features::{
+        auth::{
+            state::{AuthContext, use_auth},
+            types::DatabaseStats,
+        },
+        genesis::{HealthState, KeyAlignment, check_key_alignment, monitor::format_elapsed_age},
+    },
     routes::paths,
 };
 use leptos::prelude::*;
 use leptos_router::{components::A, hooks::use_query_map};
 
-/// Renders the admin dashboard with real-time system stats.
+pub(super) const CARD_NORMAL: &str = "min-w-0 rounded-lg border border-gray-200 bg-white p-4 sm:p-5 dark:border-gray-700 dark:bg-gray-800";
+pub(super) const CARD_WARNING: &str = "min-w-0 rounded-lg border border-amber-300 border-l-4 border-l-amber-500 bg-white p-4 sm:p-5 dark:border-amber-700 dark:border-l-amber-400 dark:bg-gray-800";
+pub(super) const CARD_DANGER: &str = "min-w-0 rounded-lg border border-red-300 border-l-4 border-l-red-500 bg-white p-4 sm:p-5 dark:border-red-800 dark:border-l-red-500 dark:bg-gray-800";
+
+/// Renders the admin dashboard with flicker-free periodic health monitoring and an
+/// isolated settings section that does not trigger parent layout `Suspense` on Refresh.
 #[component]
 pub fn AdminPage() -> impl IntoView {
     let auth = use_auth();
-    let refresh = RwSignal::new(0_u32);
-    let passkey_trusted = use_query_map().with_untracked(|query| query.get("passkey").is_some());
+    let refused = RwSignal::new(false);
+    let open = move || auth.is_operator.get() && auth.is_full_session.get() && !refused.get();
+    view! {
+        <Show when=open fallback=ElevationPrompt>
+            <Dashboard refused />
+        </Show>
+    }
+}
 
-    let infra = LocalResource::new(move || {
-        // Tracked so the status reloads when the session is elevated again.
-        let elevation = auth.admin_elevation.get();
-        async move {
-            let status = client::admin_infra().await;
-            // The server decides. When it refuses, the elevation remembered here is
-            // stale (ended, or the session is gone), so the console asks for a new
-            // step-up instead of showing an elevation that no longer exists.
-            if let Err(AppError::Http {
-                status: rejected @ (401 | 403),
-                ..
-            }) = &status
-            {
-                auth.forget_rejected_elevation(elevation.as_ref());
-                if *rejected == 401 {
-                    auth.reconcile_session_after_refusal();
-                }
+/// Mount a single monitor until status is refused or the operator leaves the overview.
+#[component]
+fn Dashboard(refused: RwSignal<bool>) -> impl IntoView {
+    let auth = use_auth();
+    // Only settings cards subscribe to `settings_refresh`.
+    let settings_refresh = RwSignal::new(0_u32);
+    let passkey_trusted = use_query_map().with_untracked(|query| query.get("passkey").is_some());
+    let monitor = create_admin_monitor(refused);
+
+    let overdue = monitor.overdue();
+    let infra = Signal::derive(move || InfraSnapshot {
+        overdue: overdue.get(),
+        ..monitor.infra.get()
+    });
+
+    let accepted_key_ids = Signal::derive(move || {
+        infra.with(|snap| {
+            if snap.is_stale() {
+                None
+            } else {
+                snap.last_good
+                    .as_ref()
+                    .and_then(|data| data.admission_key_ids.clone())
             }
-            status
-        }
+        })
+    });
+
+    let alignment = Signal::derive(move || {
+        let accepted = accepted_key_ids.get();
+        monitor.genesis_keyset.with(|ks| {
+            // Even when Genesis's keyset is stale, Permesi accepting zero keys is an immediate warning.
+            let no_accepted_keys = accepted
+                .as_ref()
+                .is_some_and(|ids| ids.iter().all(|id| id.trim().is_empty()));
+            if ks.is_stale() && !no_accepted_keys {
+                KeyAlignment::Unknown
+            } else {
+                check_key_alignment(&ks.latest, accepted.as_deref())
+            }
+        })
+    });
+
+    let trouble = Signal::derive(move || {
+        let bad = |(tone, _): (StatusTone, String)| {
+            matches!(tone, StatusTone::Warning | StatusTone::Danger)
+        };
+        infra.with(|snap| {
+            bad(platform_badge(snap)) || bad(database_badge(snap)) || bad(openbao_badge(snap))
+        }) || monitor.genesis_health.with(|health| {
+            health.is_bad() || matches!(health, HealthState::LiveWithoutVersion { .. })
+        }) || matches!(alignment.get(), KeyAlignment::Mismatch { .. })
     });
 
     view! {
-        <div class="space-y-6">
-            <div class="flex items-center justify-between">
-                <div class="space-y-1">
-                    <h1 class="text-2xl font-semibold text-gray-900 dark:text-white">
-                        "Admin Dashboard"
-                    </h1>
-                    <p class="text-sm text-gray-500 dark:text-gray-400">
-                        "System health and platform metrics."
-                    </p>
+        <div class="min-w-0 space-y-6">
+            <AdminHeader monitor settings_refresh />
+
+            {passkey_trusted.then(|| view! {
+                <Alert
+                    kind=AlertKind::Success
+                    message="Next time, your passkey opens these pages.".to_owned()
+                />
+            })}
+
+            <PoliteStateAnnouncer monitor infra alignment />
+            <MonitorStatusBar monitor overdue=overdue.into() trouble />
+            <InfraErrorNotice infra now_ms=monitor.now_ms.into() />
+
+            // Two independent desktop columns so expanding Genesis `<details>` never moves Database or OpenBao.
+            <div class="grid grid-cols-1 items-start gap-5 md:grid-cols-2">
+                <div class="min-w-0 space-y-5">
+                    <GenesisCard
+                        health=monitor.genesis_health.into()
+                        keyset=monitor.genesis_keyset.into()
+                        alignment
+                        accepted_key_ids
+                        now_ms=monitor.now_ms.into()
+                        overdue=overdue.into()
+                        paused=monitor.is_paused.into()
+                    />
+                    <PlatformCard infra />
                 </div>
+                <div class="min-w-0 space-y-5">
+                    <DatabaseCard infra />
+                    <OpenBaoCard infra />
+                </div>
+            </div>
+
+            <Show when=move || auth.admin_elevation.get().is_some_and(|grant|
+                js_sys::Date::parse(&grant.expires_at) > js_sys::Date::now()
+            ) fallback=SettingsNotice>
+                <PlatformSettingsSection settings_refresh />
+            </Show>
+            <AdminNavCards />
+        </div>
+    }
+}
+
+#[component]
+fn AdminHeader(monitor: AdminMonitor, settings_refresh: RwSignal<u32>) -> impl IntoView {
+    view! {
+        <div class="flex min-w-0 flex-wrap items-center justify-between gap-3">
+            <div class="min-w-0 space-y-1">
+                <h1 class="text-2xl font-semibold text-gray-900 dark:text-white">
+                    "Admin Dashboard"
+                </h1>
+                <p class="text-sm text-gray-500 dark:text-gray-400">
+                    "Live service health and platform settings."
+                </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
                 <button
-                    on:click=move |_| { infra.refetch(); refresh.update(|count| *count = count.wrapping_add(1)); }
+                    type="button"
+                    on:click=move |_| monitor.toggle_pause()
+                    class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-600 hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800"
+                >
+                    <Icon name=IconName::Clock size=icon_size::INLINE />
+                    {move || if monitor.is_user_paused.get() { "Resume" } else { "Pause" }}
+                </button>
+                <button
+                    type="button"
+                    on:click=move |_| {
+                        monitor.manual_refresh();
+                        settings_refresh.update(|count| *count = count.wrapping_add(1));
+                    }
                     class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-600 hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800"
                     aria-label="Refresh system status"
                     title="Refresh system status"
@@ -59,133 +177,443 @@ pub fn AdminPage() -> impl IntoView {
                     "Refresh"
                 </button>
             </div>
-
-            {passkey_trusted.then(|| view! {
-                <crate::components::ui::Alert kind=crate::components::ui::AlertKind::Success message="Next time, your passkey opens these pages.".to_owned() />
-            })}
-            <Suspense fallback=move || view! { <crate::components::ui::Spinner /> }.into_any()>
-                {move || match infra.get() {
-                    Some(Ok(data)) => render_infra_grid(data).into_any(),
-                    Some(Err(err)) => {
-                        view! { <crate::components::ui::Alert kind=crate::components::ui::AlertKind::Error message=err.to_string() /> }
-                            .into_any()
-                    }
-                    None => view! { <crate::components::ui::Spinner /> }.into_any(),
-                }}
-            </Suspense>
-
-            <super::admin_human_check::HumanCheckCard refresh />
-            <super::admin_user_images::UserImagesCard refresh />
-
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mt-8">
-                <A href={paths::USERS} {..} class="cursor-pointer min-w-0 p-6 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 hover:border-gray-400 dark:hover:border-gray-500 focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors">
-                    <div class="flex items-start gap-3">
-                        <Icon name=IconName::Users size=icon_size::CONTROL class="mt-1 shrink-0 text-gray-400 dark:text-gray-500" />
-                        <div class="min-w-0">
-                            <h2 class="break-words text-lg font-medium text-gray-900 dark:text-white">"Users"</h2>
-                            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">"Manage platform users and permissions."</p>
-                        </div>
-                    </div>
-                </A>
-                <A href={paths::APPLICATIONS} {..} class="cursor-pointer min-w-0 p-6 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 hover:border-gray-400 dark:hover:border-gray-500 focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors">
-                    <div class="flex items-start gap-3">
-                        <Icon name=IconName::AppWindow size=icon_size::CONTROL class="mt-1 shrink-0 text-gray-400 dark:text-gray-500" />
-                        <div class="min-w-0">
-                            <h2 class="break-words text-lg font-medium text-gray-900 dark:text-white">"Applications"</h2>
-                            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">"Manage the websites and apps people sign in to."</p>
-                        </div>
-                    </div>
-                </A>
-            </div>
         </div>
     }
 }
 
-/// Displays infrastructure metrics without changing the server-reported health state.
-fn render_infra_grid(data: AdminInfraResponse) -> impl IntoView {
-    let db_tone = if data.database.status == "ok" {
-        StatusTone::Positive
-    } else {
-        StatusTone::Danger
-    };
-    let openbao_tone = if data.openbao.status == "ok" && data.openbao.sealed == Some(false) {
-        StatusTone::Positive
-    } else {
-        StatusTone::Danger
-    };
+/// Offer the existing step-up flow without mounting any settings resources.
+#[component]
+fn SettingsNotice() -> impl IntoView {
+    view! {
+        <div id="admin-settings-notice" class="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-slate-50/90 p-4 text-sm text-gray-700 sm:p-6 dark:border-gray-700/80 dark:bg-gray-900/60 dark:text-gray-300">
+            <p>"Confirm that it's you to see and change settings."</p>
+            // Not the router's `<A>`, see `ElevationPrompt`.
+            <a href=paths::ADMIN_CLAIM class=super::oauth::common::SECONDARY>
+                "Elevate Session"
+            </a>
+        </div>
+    }
+}
+
+/// Run a dashboard settings read or change only while the remembered elevation is live.
+/// Check again before polling the request in case a timer expired during a refresh.
+/// The server authorizes each operation. A refusal only clears the grant it used.
+pub(super) async fn setting_request<T>(
+    auth: AuthContext,
+    request: impl Future<Output = Result<T, AppError>>,
+) -> Result<T, AppError> {
+    let grant = auth
+        .admin_elevation
+        .get_untracked()
+        .filter(|grant| js_sys::Date::parse(&grant.expires_at) > js_sys::Date::now());
+    if grant.is_none() || !auth.is_full_session.get_untracked() {
+        return Err(AppError::Config("Elevation required".to_owned()));
+    }
+    let result = request.await;
+    if let Err(AppError::Http {
+        status: status @ (401 | 403),
+        ..
+    }) = &result
+    {
+        let status = *status;
+        // Forgetting the elevation removes the cards. Let the card that asked react to its answer
+        // first, because its effects read signals that go away with it.
+        gloo_timers::callback::Timeout::new(0, move || {
+            auth.forget_rejected_elevation(grant.as_ref());
+            if status == 401 {
+                auth.reconcile_session_after_refusal();
+            }
+        })
+        .forget();
+    }
+    result
+}
+
+/// Groups manual operator switches in a distinct settings tray and isolates child
+/// `LocalResource` refetches inside `<Transition>` so clicking Refresh never triggers
+/// `AdminLayout`'s outer `<Suspense>` fallback or drops keyboard focus.
+#[component]
+fn PlatformSettingsSection(settings_refresh: RwSignal<u32>) -> impl IntoView {
+    view! {
+        <section
+            aria-labelledby="admin-settings-heading"
+            class="min-w-0 space-y-4 rounded-xl border border-gray-200 bg-slate-50/90 p-4 sm:p-6 dark:border-gray-700/80 dark:bg-gray-900/60"
+        >
+            <div class="min-w-0 space-y-1">
+                <h2
+                    id="admin-settings-heading"
+                    class="flex items-center gap-2 text-base font-semibold text-gray-900 dark:text-white"
+                >
+                    <Icon name=IconName::Settings size=icon_size::CONTROL class="text-gray-400 dark:text-gray-500" />
+                    "Platform settings"
+                </h2>
+                <p class="text-xs text-gray-500 dark:text-gray-400">
+                    "Manual controls for sign-up, bot checks, and profile photos. These are settings rather than live health checks; they reload when you change them or click Refresh."
+                </p>
+            </div>
+            <Transition fallback=|| ()>
+                <div class="min-w-0 space-y-4">
+                    <super::admin_email_registration::EmailRegistrationCard refresh=settings_refresh />
+                    <super::admin_human_check::HumanCheckCard refresh=settings_refresh />
+                    <super::admin_user_images::UserImagesCard refresh=settings_refresh />
+                </div>
+            </Transition>
+        </section>
+    }
+}
+
+/// Reports Permesi `/v1/auth/admin/infra` errors and explicitly marks retained values as old.
+/// Screen readers hear about it from the announcer (`quiet=true`).
+#[component]
+fn InfraErrorNotice(infra: Signal<InfraSnapshot>, now_ms: Signal<f64>) -> impl IntoView {
+    let error_state = Memo::new(move |_| {
+        infra.with(|snap| {
+            snap.latest_error
+                .clone()
+                .map(|err| (err, snap.last_good.is_some()))
+        })
+    });
+    let good_at = Memo::new(move |_| infra.with(|snap| snap.last_good_at_ms));
 
     view! {
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-            // Database Card
-            <div class="min-w-0 p-6 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700">
-                <div class="flex items-center justify-between gap-3 mb-4">
-                    <h3 class="text-sm font-semibold text-gray-900 dark:text-white">"Database"</h3>
-                    <Icon name=IconName::Database size=icon_size::CONTROL class="text-gray-400 dark:text-gray-500" />
+        {move || match error_state.get() {
+            None => ().into_any(),
+            Some((message, false)) => view! {
+                <Alert
+                    kind=AlertKind::Error
+                    message=format!("The status of Permesi could not be loaded: {message}.")
+                    quiet=true
+                />
+            }
+            .into_any(),
+            Some((message, true)) => view! {
+                <div class="space-y-1.5 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-200">
+                    <div class="flex items-start gap-2">
+                        <Icon name=IconName::Warning size=icon_size::CONTROL class="mt-0.5 shrink-0" />
+                        <span class="min-w-0 break-words">
+                            {format!(
+                                "The status of Permesi could not be refreshed: {message}. The values of Database, OpenBao, and Platform below are old."
+                            )}
+                        </span>
+                    </div>
+                    <p class="pl-6 text-xs text-amber-800 dark:text-amber-300">
+                        "Showing Permesi values from "
+                        <span class="tabular-nums font-medium">
+                            {move || good_at.get().map_or_else(
+                                || "an earlier check".to_owned(),
+                                |ts| format_elapsed_age(now_ms.get() - ts),
+                            )}
+                        </span>
+                        "."
+                    </p>
                 </div>
-                <div class="space-y-2">
-                    <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm">
-                        <span class="text-gray-500 dark:text-gray-400">"Status"</span>
-                        <StatusBadge tone=db_tone label=data.database.status />
-                    </div>
-                    <div class="flex justify-between text-sm">
-                        <span class="text-gray-500 dark:text-gray-400">"Pool Size"</span>
-                        <span class="font-medium dark:text-white">{data.database.pool_size}</span>
-                    </div>
-                    <div class="flex justify-between text-sm">
-                        <span class="text-gray-500 dark:text-gray-400">"Active / Idle"</span>
-                        <span class="font-medium dark:text-white">{data.database.active_connections} " / " {data.database.idle_connections}</span>
-                    </div>
-                    <div class="flex justify-between text-sm">
-                        <span class="text-gray-500 dark:text-gray-400">"Permesi Size"</span>
-                        <span class="font-medium dark:text-white">{format_bytes(data.database.permesi_size_bytes)}</span>
-                    </div>
-                </div>
-            </div>
+            }
+            .into_any(),
+        }}
+    }
+}
 
-            // OpenBao Card
-            <div class="min-w-0 p-6 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700">
-                <div class="flex items-center justify-between gap-3 mb-4">
-                    <h3 class="text-sm font-semibold text-gray-900 dark:text-white">"OpenBao"</h3>
-                    <Icon name=IconName::LockedKey size=icon_size::CONTROL class="text-gray-400 dark:text-gray-500" />
-                </div>
-                <div class="space-y-2">
-                    <div class="flex min-w-0 justify-between gap-3 text-sm">
-                        <span class="shrink-0 text-gray-500 dark:text-gray-400">"Version"</span>
-                        <span class="min-w-0 break-words text-right font-medium dark:text-white">{data.openbao.version}</span>
-                    </div>
-                    <div class="flex justify-between text-sm">
-                        <span class="text-gray-500 dark:text-gray-400">"Sealed"</span>
-                        <span class="font-medium dark:text-white">{match data.openbao.sealed {
-                            Some(true) => "Yes",
-                            Some(false) => "No",
-                            None => "Unknown",
-                        }}</span>
-                    </div>
-                    <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm">
-                        <span class="text-gray-500 dark:text-gray-400">"Status"</span>
-                        <StatusBadge tone=openbao_tone label=data.openbao.status />
-                    </div>
-                </div>
-            </div>
+#[component]
+fn PlatformCard(infra: Signal<InfraSnapshot>) -> impl IntoView {
+    let badge = Memo::new(move |_| infra.with(platform_badge));
+    let initial_loading = Memo::new(move |_| infra.with(|snap| snap.initial_loading));
+    let operators = Memo::new(move |_| {
+        infra.with(|snap| {
+            snap.last_good.as_ref().map_or_else(
+                || "—".to_owned(),
+                |d| format_count(d.platform.operator_count),
+            )
+        })
+    });
+    let attempts = Memo::new(move |_| {
+        infra.with(|snap| {
+            snap.last_good.as_ref().map_or_else(
+                || "—".to_owned(),
+                |d| format_count(d.platform.recent_attempts_count),
+            )
+        })
+    });
 
-            // Platform Card
-            <div class="min-w-0 p-6 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700">
-                <div class="flex items-center justify-between gap-3 mb-4">
-                    <h3 class="text-sm font-semibold text-gray-900 dark:text-white">"Platform"</h3>
+    view! {
+        <section
+            id="admin-platform"
+            aria-labelledby="admin-platform-heading"
+            class=move || card_class_for_tone(badge.get().0)
+        >
+            <div class="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-2">
+                <div class="flex min-w-0 items-center gap-2">
                     <Icon name=IconName::Health size=icon_size::CONTROL class="text-gray-400 dark:text-gray-500" />
+                    <h2 id="admin-platform-heading" class="text-sm font-semibold text-gray-900 dark:text-white">
+                        "Platform"
+                    </h2>
                 </div>
-                <div class="space-y-2">
-                    <div class="flex justify-between text-sm">
-                        <span class="text-gray-500 dark:text-gray-400">"Operators"</span>
-                        <span class="font-medium dark:text-white">{format_count(data.platform.operator_count)}</span>
-                    </div>
-                    <div class="flex flex-wrap justify-between gap-x-3 gap-y-1 text-sm">
-                        <span class="text-gray-500 dark:text-gray-400">"Recent Elevation Attempts"</span>
-                        <span class="font-medium dark:text-white">{format_count(data.platform.recent_attempts_count)}</span>
-                    </div>
-                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-2">"Attempts tracked in the last hour"</p>
-                </div>
+                {move || {
+                    let (tone, label) = badge.get();
+                    view! { <StatusBadge tone label /> }
+                }}
             </div>
+            {move || if initial_loading.get() {
+                view! { <div class="py-2"><Spinner /></div> }.into_any()
+            } else {
+                view! {
+                    <div class="space-y-2">
+                        <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
+                            <span class="text-gray-500 dark:text-gray-400">"Operators"</span>
+                            <span class="min-w-0 break-words font-medium text-gray-900 dark:text-white">{move || operators.get()}</span>
+                        </div>
+                        <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
+                            <span class="text-gray-500 dark:text-gray-400">"Recent Elevation Attempts"</span>
+                            <span class="min-w-0 break-words font-medium text-gray-900 dark:text-white">{move || attempts.get()}</span>
+                        </div>
+                        <p class="pt-1 text-xs text-gray-500 dark:text-gray-400">
+                            "Attempts tracked in the last hour"
+                        </p>
+                    </div>
+                }.into_any()
+            }}
+        </section>
+    }
+}
+
+#[component]
+fn DatabaseCard(infra: Signal<InfraSnapshot>) -> impl IntoView {
+    let badge = Memo::new(move |_| infra.with(database_badge));
+    let initial_loading = Memo::new(move |_| infra.with(|snap| snap.initial_loading));
+    let pool_size = Memo::new(move |_| {
+        infra.with(|snap| {
+            snap.last_good
+                .as_ref()
+                .map_or_else(|| "—".to_owned(), |d| d.database.pool_size.to_string())
+        })
+    });
+    let connections = Memo::new(move |_| {
+        infra.with(|snap| {
+            snap.last_good
+                .as_ref()
+                .map_or_else(|| "—".to_owned(), |d| format_connections(&d.database))
+        })
+    });
+    let size_text = Memo::new(move |_| {
+        infra.with(|snap| {
+            snap.last_good.as_ref().map_or_else(
+                || "—".to_owned(),
+                |d| format_bytes(d.database.permesi_size_bytes),
+            )
+        })
+    });
+
+    view! {
+        <section
+            id="admin-database"
+            aria-labelledby="admin-database-heading"
+            class=move || card_class_for_tone(badge.get().0)
+        >
+            <div class="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-2">
+                <div class="flex min-w-0 items-center gap-2">
+                    <Icon name=IconName::Database size=icon_size::CONTROL class="text-gray-400 dark:text-gray-500" />
+                    <h2 id="admin-database-heading" class="text-sm font-semibold text-gray-900 dark:text-white">
+                        "Database"
+                    </h2>
+                </div>
+                {move || {
+                    let (tone, label) = badge.get();
+                    view! { <StatusBadge tone label /> }
+                }}
+            </div>
+            {move || if initial_loading.get() {
+                view! { <div class="py-2"><Spinner /></div> }.into_any()
+            } else {
+                view! {
+                    <div class="space-y-2">
+                        <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
+                            <span class="text-gray-500 dark:text-gray-400">"Status"</span>
+                            <span class="min-w-0 break-words font-medium text-gray-900 dark:text-white">{move || badge.get().1}</span>
+                        </div>
+                        <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
+                            <span class="text-gray-500 dark:text-gray-400">"Pool Size"</span>
+                            <span class="min-w-0 break-words font-medium text-gray-900 dark:text-white">{move || pool_size.get()}</span>
+                        </div>
+                        <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
+                            <span class="text-gray-500 dark:text-gray-400">"Active / Idle"</span>
+                            <span class="min-w-0 break-words font-medium text-gray-900 dark:text-white">{move || connections.get()}</span>
+                        </div>
+                        <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
+                            <span class="text-gray-500 dark:text-gray-400">"Permesi Size"</span>
+                            <span class="min-w-0 break-words font-medium text-gray-900 dark:text-white">{move || size_text.get()}</span>
+                        </div>
+                    </div>
+                }.into_any()
+            }}
+        </section>
+    }
+}
+
+#[component]
+fn OpenBaoCard(infra: Signal<InfraSnapshot>) -> impl IntoView {
+    let badge = Memo::new(move |_| infra.with(openbao_badge));
+    let initial_loading = Memo::new(move |_| infra.with(|snap| snap.initial_loading));
+    let version = Memo::new(move |_| {
+        infra.with(|snap| {
+            snap.last_good
+                .as_ref()
+                .map_or_else(|| "—".to_owned(), |d| d.openbao.version.clone())
+        })
+    });
+    let sealed = Memo::new(move |_| {
+        infra.with(|snap| {
+            snap.last_good
+                .as_ref()
+                .map_or("—", |d| match d.openbao.sealed {
+                    Some(true) => "Yes",
+                    Some(false) => "No",
+                    None => "Unknown",
+                })
+        })
+    });
+    let reported_status = Memo::new(move |_| {
+        infra.with(|snap| {
+            if snap.is_stale() {
+                "Stale".to_owned()
+            } else {
+                snap.last_good
+                    .as_ref()
+                    .map_or_else(|| "Unavailable".to_owned(), |d| d.openbao.status.clone())
+            }
+        })
+    });
+
+    view! {
+        <section
+            id="admin-openbao"
+            aria-labelledby="admin-openbao-heading"
+            class=move || card_class_for_tone(badge.get().0)
+        >
+            <div class="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-2">
+                <div class="flex min-w-0 items-center gap-2">
+                    <Icon name=IconName::LockedKey size=icon_size::CONTROL class="text-gray-400 dark:text-gray-500" />
+                    <h2 id="admin-openbao-heading" class="text-sm font-semibold text-gray-900 dark:text-white">
+                        "OpenBao"
+                    </h2>
+                </div>
+                {move || {
+                    let (tone, label) = badge.get();
+                    view! { <StatusBadge tone label /> }
+                }}
+            </div>
+            {move || if initial_loading.get() {
+                view! { <div class="py-2"><Spinner /></div> }.into_any()
+            } else {
+                view! {
+                    <div class="space-y-2">
+                        <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
+                            <span class="text-gray-500 dark:text-gray-400">"Status"</span>
+                            <span class="min-w-0 break-words font-medium text-gray-900 dark:text-white">{move || reported_status.get()}</span>
+                        </div>
+                        <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
+                            <span class="text-gray-500 dark:text-gray-400">"Version"</span>
+                            <span class="min-w-0 break-all font-medium text-gray-900 dark:text-white">{move || version.get()}</span>
+                        </div>
+                        <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
+                            <span class="text-gray-500 dark:text-gray-400">"Sealed"</span>
+                            <span class="min-w-0 break-words font-medium text-gray-900 dark:text-white">{move || sealed.get()}</span>
+                        </div>
+                    </div>
+                }.into_any()
+            }}
+        </section>
+    }
+}
+
+fn platform_badge(snap: &InfraSnapshot) -> (StatusTone, String) {
+    if snap.initial_loading {
+        (StatusTone::Neutral, "Checking".to_owned())
+    } else if snap.is_stale() {
+        (StatusTone::Warning, "Stale".to_owned())
+    } else if let Some(data) = &snap.last_good {
+        if data.platform.operator_count.is_some() && data.platform.recent_attempts_count.is_some() {
+            (StatusTone::Positive, "Live".to_owned())
+        } else {
+            (StatusTone::Warning, "Partial".to_owned())
+        }
+    } else {
+        (StatusTone::Danger, "Unavailable".to_owned())
+    }
+}
+
+fn database_badge(snap: &InfraSnapshot) -> (StatusTone, String) {
+    if snap.initial_loading {
+        (StatusTone::Neutral, "Checking".to_owned())
+    } else if snap.is_stale() {
+        (StatusTone::Warning, "Stale".to_owned())
+    } else if let Some(data) = &snap.last_good {
+        let tone = if data.database.status == "ok" {
+            StatusTone::Positive
+        } else {
+            StatusTone::Danger
+        };
+        (tone, data.database.status.clone())
+    } else {
+        (StatusTone::Danger, "Unavailable".to_owned())
+    }
+}
+
+fn openbao_badge(snap: &InfraSnapshot) -> (StatusTone, String) {
+    if snap.initial_loading {
+        (StatusTone::Neutral, "Checking".to_owned())
+    } else if snap.is_stale() {
+        (StatusTone::Warning, "Stale".to_owned())
+    } else if let Some(data) = &snap.last_good {
+        let tone = if data.openbao.status == "ok" && data.openbao.sealed == Some(false) {
+            StatusTone::Positive
+        } else {
+            StatusTone::Danger
+        };
+        let label = match (data.openbao.sealed, data.openbao.status.as_str()) {
+            (Some(true), _) => "sealed".to_owned(),
+            (None, "ok") => "Seal state unknown".to_owned(),
+            (_, status) => status.to_owned(),
+        };
+        (tone, label)
+    } else {
+        (StatusTone::Danger, "Unavailable".to_owned())
+    }
+}
+
+fn format_connections(db: &DatabaseStats) -> String {
+    format!("{} / {}", db.active_connections, db.idle_connections)
+}
+
+const fn card_class_for_tone(tone: StatusTone) -> &'static str {
+    match tone {
+        StatusTone::Positive | StatusTone::Neutral => CARD_NORMAL,
+        StatusTone::Warning => CARD_WARNING,
+        StatusTone::Danger => CARD_DANGER,
+    }
+}
+
+/// Primary links from the admin overview to user and application management.
+#[component]
+fn AdminNavCards() -> impl IntoView {
+    view! {
+        <div class="grid grid-cols-1 gap-5 md:grid-cols-2">
+            <A href={paths::USERS} {..} class="cursor-pointer min-w-0 rounded-lg border border-gray-200 bg-white p-4 sm:p-6 hover:border-gray-400 focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors dark:border-gray-700 dark:bg-gray-800 dark:hover:border-gray-500">
+                <div class="flex min-w-0 items-start gap-3">
+                    <Icon name=IconName::Users size=icon_size::CONTROL class="mt-1 shrink-0 text-gray-400 dark:text-gray-500" />
+                    <div class="min-w-0">
+                        <h2 class="break-words text-lg font-medium text-gray-900 dark:text-white">"Users"</h2>
+                        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">"Manage platform users and permissions."</p>
+                    </div>
+                </div>
+            </A>
+            <A href={paths::APPLICATIONS} {..} class="cursor-pointer min-w-0 rounded-lg border border-gray-200 bg-white p-4 sm:p-6 hover:border-gray-400 focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors dark:border-gray-700 dark:bg-gray-800 dark:hover:border-gray-500">
+                <div class="flex min-w-0 items-start gap-3">
+                    <Icon name=IconName::AppWindow size=icon_size::CONTROL class="mt-1 shrink-0 text-gray-400 dark:text-gray-500" />
+                    <div class="min-w-0">
+                        <h2 class="break-words text-lg font-medium text-gray-900 dark:text-white">"Applications"</h2>
+                        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">"Manage the websites and apps people sign in to."</p>
+                    </div>
+                </div>
+            </A>
         </div>
     }
 }

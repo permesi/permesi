@@ -51,10 +51,11 @@ pub(crate) fn guide_url(path: &str) -> String {
 }
 
 pub(crate) use api::{
-    delete_json_with_headers_with_credentials, get_json_with_base, get_json_with_credentials,
-    get_optional_json_with_credentials, get_public_json, post_empty_with_credentials,
-    post_json_with_headers, post_json_with_headers_response,
-    post_json_with_headers_with_credentials, post_json_with_headers_with_credentials_response,
+    RawBaseResponse, delete_json_with_headers_with_credentials, get_json_with_base,
+    get_json_with_credentials, get_optional_json_with_credentials, get_public_json,
+    get_text_with_base, post_empty_with_credentials, post_json_with_headers,
+    post_json_with_headers_response, post_json_with_headers_with_credentials,
+    post_json_with_headers_with_credentials_response,
 };
 pub(crate) use errors::AppError;
 

@@ -38,9 +38,9 @@ impl Newcomer {
 }
 
 /// Offers the providers the operators enabled. Without any, or when the list can't be read,
-/// nothing is shown: the other ways to sign in work without it.
+/// only `when_none` is shown, on the sign-in page nothing: the other ways to sign in work without it.
 #[component]
-pub(super) fn ProviderSignIn() -> impl IntoView {
+pub(crate) fn ProviderSignIn(#[prop(optional)] when_none: &'static str) -> impl IntoView {
     let error = RwSignal::new(None::<AppError>);
     let list = LocalResource::new(|| async { providers::available().await.unwrap_or_default() });
     let new_account = use_context::<Newcomer>().is_some_and(|newcomer| newcomer.0);
@@ -70,7 +70,7 @@ pub(super) fn ProviderSignIn() -> impl IntoView {
         move || start.pending().get() || error.get().is_some_and(|error| error.wait().is_some());
     view! {
         {move || list.get().filter(|list| !list.is_empty()).map(|list| view! {
-            <div class="space-y-3 border-t border-slate-100 pt-4">
+            <div class="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-700">
                 {list.into_iter().map(|provider| {
                     let label = format!("Continue with {}", provider.name);
                     let icon = provider.icon();
@@ -80,12 +80,14 @@ pub(super) fn ProviderSignIn() -> impl IntoView {
                             disabled=blocked
                             on:click=move |_| go(provider.clone(), None)>
                             <ProviderIcon icon size="size-5 border-0" />
-                            <span>{label}</span>
+                            <span class="min-w-0 [overflow-wrap:anywhere]">{label}</span>
                         </button>
                     }
                 }).collect_view()}
             </div>
         })}
+        {move || (!when_none.is_empty() && list.get().is_some_and(|list| list.is_empty()))
+            .then(|| view! { <Alert kind=AlertKind::Info message=when_none.to_owned() /> })}
         {move || error.get().map(|value| match value.challenge().cloned() {
             Some(challenge) => view! {
                 <HumanCheck action="provider" challenge on_token=move |token| {

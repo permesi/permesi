@@ -11,7 +11,7 @@ use gloo_net::http::Request;
 use gloo_timers::callback::Timeout;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::to_string;
-use web_sys::{AbortController, RequestCredentials};
+use web_sys::{AbortController, RequestCache, RequestCredentials, RequestRedirect};
 
 /// Default request timeout (milliseconds) applied to all HTTP helpers.
 const DEFAULT_TIMEOUT_MS: u32 = 10_000;
@@ -70,6 +70,28 @@ pub async fn get_json_with_credentials<T: DeserializeOwned>(path: &str) -> Resul
     handle_json_response(response).await
 }
 
+/// Fetches session-authenticated JSON while also preserving any `Retry-After` header
+/// seconds on non-2xx responses (such as `503` or `429`) for monitor backoff scheduling.
+pub(crate) async fn get_json_with_credentials_and_retry_after<T: DeserializeOwned>(
+    path: &str,
+) -> Result<T, (AppError, Option<u32>)> {
+    let url = build_url(path);
+    let response = send_with_timeout(|signal| {
+        Request::get(&url)
+            .credentials(RequestCredentials::Include)
+            .abort_signal(Some(signal))
+            .build()
+            .map_err(|err| AppError::Serialization(format!("Failed to build request: {err}")))
+    })
+    .await
+    .map_err(|err| (err, None))?;
+
+    let retry_after = asked_to_wait(&response).map(|wait| wait.seconds);
+    handle_json_response(response)
+        .await
+        .map_err(|err| (err, retry_after))
+}
+
 /// Fetches JSON from an explicit base URL, used for genesis token calls.
 pub async fn get_json_with_base<T: DeserializeOwned>(
     base_url: &str,
@@ -86,6 +108,50 @@ pub async fn get_json_with_base<T: DeserializeOwned>(
     .await?;
 
     handle_json_response(response).await
+}
+
+/// Raw unauthenticated response from an explicit base URL, preserving HTTP status,
+/// `Retry-After` seconds, and full body text so structured non-2xx responses (such
+/// as Genesis `503` health bodies) can be inspected without truncation.
+pub(crate) struct RawBaseResponse {
+    pub(crate) status: u16,
+    pub(crate) retry_after_seconds: Option<u32>,
+    pub(crate) body: String,
+}
+
+/// Sends an unauthenticated `GET` to `base_url` without cookies or custom headers. The answer comes
+/// from the server itself: never from a cache, and never from another address.
+pub(crate) async fn get_text_with_base(
+    base_url: &str,
+    path: &str,
+) -> Result<RawBaseResponse, AppError> {
+    let url = build_url_with_base(base_url, path);
+    let response = send_with_timeout(|signal| {
+        Request::get(&url)
+            .credentials(RequestCredentials::Omit)
+            .cache(RequestCache::NoStore)
+            .redirect(RequestRedirect::Error)
+            .abort_signal(Some(signal))
+            .build()
+            .map_err(|err| AppError::Serialization(format!("Failed to build request: {err}")))
+    })
+    .await?;
+
+    let status = response.status();
+    let retry_after_seconds = response
+        .headers()
+        .get("Retry-After")
+        .and_then(|value| value.trim().parse::<u32>().ok());
+    let body = response
+        .text()
+        .await
+        .map_err(|err| map_request_error(&err))?;
+
+    Ok(RawBaseResponse {
+        status,
+        retry_after_seconds,
+        body,
+    })
 }
 
 /// Posts JSON with custom headers and expects an empty response body.
@@ -335,7 +401,8 @@ async fn send_with_timeout(
         .map_err(|_| AppError::Config("Failed to initialize request timeout.".to_string()))?;
     let signal = controller.signal();
     let timeout_controller = controller.clone();
-    let _timeout = Timeout::new(DEFAULT_TIMEOUT_MS, move || timeout_controller.abort());
+    // It also covers the body, which is read later. After a complete answer it changes nothing.
+    Timeout::new(DEFAULT_TIMEOUT_MS, move || timeout_controller.abort()).forget();
 
     let request = build_request(&signal)?;
     request.send().await.map_err(|err| map_request_error(&err))

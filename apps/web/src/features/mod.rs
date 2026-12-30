@@ -5,6 +5,7 @@
 pub(crate) mod activity;
 pub(crate) mod applications;
 pub(crate) mod auth;
+pub(crate) mod genesis;
 pub(crate) mod me;
 pub(crate) mod navigation;
 pub(crate) mod oauth;

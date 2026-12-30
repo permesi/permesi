@@ -279,8 +279,8 @@ sequenceDiagram
   
   ## Admin Elevation Flow
   
-  Platform operators must elevate their session to open the Admin Overview, Sign-in Activity and
-  Network Limits pages under `/console/admin`. Elevation is a short-lived step-up with an OpenBao token,
+  An enabled platform operator can open the overview with a full session. The settings cards,
+  Sign-in Activity and Network Limits pages require elevation. Elevation is a short-lived step-up with an OpenBao token,
   or with a passkey that the operator made trusted. The diagram shows the token.
   
   ```mermaid
@@ -300,21 +300,38 @@ sequenceDiagram
     API-->>Web: expires_at
   
     Note over Web,API: Authenticated Admin Request
-    Web->>API: GET /v1/auth/admin/infra (session cookie)
+    Web->>API: GET /v1/auth/admin/user-images (session cookie)
     API->>API: Check the session's elevation in PostgreSQL
-    API-->>Web: Infrastructure status
+    API-->>Web: User image setting
   ```
   
   1. **OpenBao Step-up**: The operator provides an OpenBao token, which the API validates once and never stores. The token is not kept in the browser either.
   2. **Server-side Elevation**: The API records the elevation against the exact session, so every replica honours it and it ends with the session: logout, a password change, suspension or disabling the operator all end it. The browser receives only the expiry time and holds no admin credential.
-  3. **In-Memory Only**: The browser keeps the expiry strictly in memory. After reloading the page or closing the tab the operator proves it again, with the token or the passkey.
+  3. **In-Memory Only**: The browser keeps the expiry strictly in memory. After a reload the operator confirms again to see settings.
   4. **Chained Bootstrap**: During the initial setup (zero operators), the UI automatically chains the bootstrap and elevation calls. Entering the OpenBao token once creates the first operator and immediately elevates the session.
   5. **Passkey instead of a token**: With "Use my passkey from now on" the same form sends the token together with a passkey to `/v1/auth/admin/passkey/trust`. The passkey list under Security shows which passkey opens the admin pages, and ends it. See [operator designation](../../docs/operator-designation.md#opening-the-admin-pages-with-a-passkey).
 
   Endpoint auth split for admin:
   - `/v1/auth/admin/status`, `/v1/auth/admin/bootstrap`, and `/v1/auth/admin/elevate` use the session cookie (`credentials: include`).
   - OpenBao token is sent in JSON payload for bootstrap/elevate (`{ "openbao_token": "..." }`).
-  - `/v1/auth/admin/infra` uses the session cookie too and answers only while that session is elevated.
+  - Anyone holding an enabled operator's full session cookie can read `/v1/auth/admin/infra` until
+    that session ends or access is withdrawn. This allows no changes. Reading status never extends
+    the session or updates its activity time. When elevation expires, checks continue and the
+    settings cards give way to a prompt to confirm again. The overview also opens after
+    a reload. Other protected admin pages still require elevation.
+  - On **Admin Dashboard**, **Refresh** reads settings only while the operator is elevated.
+    Without elevation the page makes no settings requests. Automatic checks update
+    Genesis, Platform, Database and OpenBao in place. Checks run every 30 seconds after the last
+    cycle finishes, with up to five seconds of jitter. Failures increase the wait to 60 then
+    120 seconds. A longer `Retry-After` can extend it to five minutes before jitter.
+  - The browser reads Genesis `/health` and `/paserk.json` without credentials, caching or redirects.
+    It never requests a token for monitoring. It checks the keys every five minutes, on health
+    changes and when keys disagree. A missing `admission_key_ids` skips comparison. A null or
+    empty list means Permesi accepts no key. A Genesis without a version needs an update.
+  - Checks pause in a hidden tab or on **Pause**. On return or **Resume**, overdue checks run
+    immediately. Failed reads and values more than 30 seconds past the planned check show as
+    **Stale**. A 401 or 403 from the infrastructure endpoint clears the dashboard and stops checks
+    until the operator elevates again.
   
   ## Password Change Flow (OPAQUE)
   
@@ -334,7 +351,12 @@ alongside backend health details so deploys can be verified quickly.
 - Header shows "Sign In" or "Sign Up" depending on the current route; authenticated sessions see "Sign Out".
 - Login performs OPAQUE (`/v1/auth/opaque/login/start` + `/finish`) and uses one Genesis zero token for both steps (a new one if the first is older than a minute, as in every ceremony with two steps); permesi sets an HttpOnly session cookie and the frontend reads `/v1/auth/session` to hydrate state.
 - Session-authenticated frontend calls rely on the HttpOnly cookie (`credentials: include`); the UI does not use `Authorization: Bearer` for normal session flows.
-- Signup performs an OPAQUE registration (`/v1/auth/opaque/signup/start` + `/finish`) with Genesis zero tokens and shows a verify-email prompt.
+- An elevated operator can change [Registration with email](../../docs/registration-security.md#registration-with-email)
+  on **Admin Dashboard**. The signup page reads `email_registration_enabled` from `/v1/auth/settings`
+  without cookies. When false, it offers provider buttons and explains that continuing can create
+  an account. Without providers it shows a notice. An unreadable or missing setting leaves the
+  form available for compatibility. The server enforces the policy on every request.
+- Email signup performs an OPAQUE registration (`/v1/auth/opaque/signup/start` + `/finish`) with Genesis zero tokens and shows a verify-email prompt.
 - Verify email reads the fragment token and POSTs to `/v1/auth/verify-email`; resend is available on the same page (both require zero tokens).
 - Auth is UX-only; real access control must be enforced by the API.
 

@@ -11,20 +11,20 @@ use crate::{
     },
     features::auth::types::{
         AdminBootstrapRequest, AdminBootstrapResponse, AdminElevateRequest, AdminElevateResponse,
-        AdminInfraResponse, AdminStatusResponse, AuthSettings, HigherLimitRequest, HumanCheckMode,
-        HumanCheckStatus, MfaRecoveryRequest, MfaTotpEnrollFinishRequest,
-        MfaTotpEnrollStartResponse, MfaTotpVerifyRequest, NetworkLimitChange, NetworkLimits,
-        OpaqueLoginFinishRequest, OpaqueLoginStartRequest, OpaqueLoginStartResponse,
-        OpaquePasswordFinishRequest, OpaquePasswordStartRequest, OpaquePasswordStartResponse,
-        OpaqueReauthFinishRequest, OpaqueReauthStartRequest, OpaqueSignupFinishRequest,
-        OpaqueSignupStartRequest, OpaqueSignupStartResponse, OperatorLinkRequest,
-        OperatorPasskeyRequest, OperatorPasskeyStartResponse, OperatorPasskeyTrustRequest,
-        PasskeyLoginFinishRequest, PasskeyLoginStartRequest, PasskeyLoginStartResponse,
-        PasswordResetFinishRequest, PasswordResetRequest, PasswordResetStartRequest,
-        PasswordResetStartResponse, RecoveryCodesResponse, ResendVerificationRequest,
-        UserImagesSwitch, UserSession, VerifyEmailRequest, WebauthnAuthenticateFinishRequest,
-        WebauthnAuthenticateStartResponse, WebauthnRegisterFinishRequest,
-        WebauthnRegisterStartResponse,
+        AdminInfraResponse, AdminStatusResponse, AuthSettings, EmailRegistration,
+        HigherLimitRequest, HumanCheckMode, HumanCheckStatus, MfaRecoveryRequest,
+        MfaTotpEnrollFinishRequest, MfaTotpEnrollStartResponse, MfaTotpVerifyRequest,
+        NetworkLimitChange, NetworkLimits, OpaqueLoginFinishRequest, OpaqueLoginStartRequest,
+        OpaqueLoginStartResponse, OpaquePasswordFinishRequest, OpaquePasswordStartRequest,
+        OpaquePasswordStartResponse, OpaqueReauthFinishRequest, OpaqueReauthStartRequest,
+        OpaqueSignupFinishRequest, OpaqueSignupStartRequest, OpaqueSignupStartResponse,
+        OperatorLinkRequest, OperatorPasskeyRequest, OperatorPasskeyStartResponse,
+        OperatorPasskeyTrustRequest, PasskeyLoginFinishRequest, PasskeyLoginStartRequest,
+        PasskeyLoginStartResponse, PasswordResetFinishRequest, PasswordResetRequest,
+        PasswordResetStartRequest, PasswordResetStartResponse, RecoveryCodesResponse,
+        ResendVerificationRequest, UserImagesSwitch, UserSession, VerifyEmailRequest,
+        WebauthnAuthenticateFinishRequest, WebauthnAuthenticateStartResponse,
+        WebauthnRegisterFinishRequest, WebauthnRegisterStartResponse,
     },
 };
 
@@ -315,15 +315,31 @@ pub async fn admin_status() -> Result<AdminStatusResponse, AppError> {
     get_json_with_credentials("/v1/auth/admin/status").await
 }
 
-/// Fetches detailed infrastructure status for operators. The session cookie is the
-/// credential; the server authorizes it from the elevation recorded for that session.
-pub async fn admin_infra() -> Result<AdminInfraResponse, AppError> {
-    get_json_with_credentials("/v1/auth/admin/infra").await
+/// Fetches detailed infrastructure status for operators while preserving any
+/// `Retry-After` seconds on `429` or `503` responses for the live dashboard monitor.
+/// The server checks the full session and enabled operator designation on each
+/// request. The overview needs no elevation and reads do not extend the session.
+pub(crate) async fn admin_infra() -> Result<AdminInfraResponse, (AppError, Option<u32>)> {
+    crate::app_lib::api::get_json_with_credentials_and_retry_after("/v1/auth/admin/infra").await
 }
 
 /// Reads the platform-wide user image switch; the server requires an elevated operator.
 pub async fn admin_user_images() -> Result<UserImagesSwitch, AppError> {
     get_json_with_credentials("/v1/auth/admin/user-images").await
+}
+
+/// Reads whether people can register with an email address; the server requires an elevated operator.
+pub async fn admin_email_registration() -> Result<EmailRegistration, AppError> {
+    get_json_with_credentials("/v1/auth/admin/email-registration").await
+}
+
+/// Turns registration with an email address on or off; the server requires an elevated operator.
+pub async fn admin_set_email_registration(enabled: bool) -> Result<EmailRegistration, AppError> {
+    put_json_with_credentials(
+        "/v1/auth/admin/email-registration",
+        &serde_json::json!({ "enabled": enabled }),
+    )
+    .await
 }
 
 /// Reads when visitors must pass the human check; the server requires an elevated operator.

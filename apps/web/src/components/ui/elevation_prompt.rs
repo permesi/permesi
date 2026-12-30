@@ -3,9 +3,10 @@
 use super::{Icon, IconName, icon_size};
 use crate::routes::paths;
 use leptos::prelude::*;
-use leptos_router::components::A;
 
-/// Renders a prompt for operators to elevate their session.
+/// Renders a prompt for operators to elevate their session. Its link is a plain one, which the router
+/// follows all the same: signing out can draw this once more while the page around it goes away, and
+/// the router's `<A>` crashes there.
 #[component]
 pub fn ElevationPrompt() -> impl IntoView {
     view! {
@@ -16,14 +17,13 @@ pub fn ElevationPrompt() -> impl IntoView {
                 <p class="text-gray-500 dark:text-gray-400 mb-6 text-sm">
                     "You are a platform operator, but this section requires an active admin elevation. Please elevate your session to continue."
                 </p>
-                <A
-                    href={paths::ADMIN_CLAIM}
-                    {..}
+                <a
+                    href=paths::ADMIN_CLAIM
                     class="inline-flex cursor-pointer items-center px-4 py-2 text-sm font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 focus-visible:ring-2 focus-visible:ring-blue-500"
                 >
                     <Icon name=IconName::KeyRound size=icon_size::CONTROL class="mr-2" />
                     "Elevate Session"
-                </A>
+                </a>
             </div>
         </div>
     }
