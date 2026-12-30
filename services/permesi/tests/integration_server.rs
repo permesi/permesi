@@ -22,13 +22,14 @@ use sqlx::{Connection, PgConnection};
 use std::{
     env, fs,
     io::Read,
-    net::TcpListener,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
     process::{Child, Command, ExitStatus, Stdio},
     time::Duration,
 };
-use test_support::{TestNetwork, openbao::OpenBaoContainer, postgres::PostgresContainer, runtime};
+use test_support::{
+    TestNetwork, openbao::OpenBaoContainer, port, postgres::PostgresContainer, runtime,
+};
 use tokio::time::sleep;
 use uuid::Uuid;
 
@@ -133,13 +134,13 @@ impl TestContext {
             postgres,
             openbao,
             tls,
-            port: pick_port()?,
+            port: port::free()?,
             openbao_url,
             role_id,
             secret_id,
             dsn,
-            smtp_port: pick_port()?,
-            metrics_port: pick_port()?,
+            smtp_port: port::free()?,
+            metrics_port: port::free()?,
         })
     }
 }
@@ -309,14 +310,6 @@ async fn bootstrap_runtime_role(conn: &mut PgConnection) -> Result<()> {
 async fn apply_schema(connection: &mut PgConnection, sql: &str) -> Result<()> {
     test_support::sql::execute_script(&mut *connection, "schema", sql).await?;
     Ok(())
-}
-
-fn pick_port() -> Result<u16> {
-    let listener = TcpListener::bind("127.0.0.1:0").context("Failed to bind a local port")?;
-    Ok(listener
-        .local_addr()
-        .context("Failed to read local port")?
-        .port())
 }
 
 fn prepare_tls_assets() -> Result<TestTlsPaths> {

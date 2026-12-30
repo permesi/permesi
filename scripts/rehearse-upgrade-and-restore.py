@@ -263,6 +263,8 @@ class Rehearsal:
     def web(self, image):
         """Start the web application with this rehearsal's addresses."""
         self.container("web", image, "-v", f"{self.work}/tls/config.js:/usr/share/nginx/html/config.js:ro,z")
+        # The browser opens a page once. The proxy's error page would stay there.
+        until(lambda: self.curl("https://permesi.localhost:8443/login", "-f"), "web to serve")
 
     def mail(self):
         """Start the mail relay, which keeps what it gets."""

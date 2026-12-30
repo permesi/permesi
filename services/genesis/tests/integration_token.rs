@@ -19,13 +19,12 @@ use sqlx::postgres::PgPoolOptions;
 use std::{
     env, fs,
     io::{ErrorKind, Read},
-    net::TcpListener,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     process::{Child, Command, Stdio},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use test_support::{
-    TestNetwork, genesis as genesis_support, openbao::OpenBaoContainer,
+    TestNetwork, genesis as genesis_support, openbao::OpenBaoContainer, port,
     postgres::PostgresContainer, runtime,
 };
 use tokio::time::sleep;
@@ -104,8 +103,8 @@ impl TestContext {
             role_id: openbao_config.role_id,
             wrapped_token: openbao_config.wrapped_secret_id,
             client_id: DEFAULT_CLIENT_ID.to_string(),
-            port: pick_port()?,
-            metrics_port: pick_port()?,
+            port: port::free()?,
+            metrics_port: port::free()?,
         };
 
         Ok(Self {
@@ -123,14 +122,6 @@ fn now_unix_seconds() -> i64 {
         .map_or(0, |duration| {
             i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
         })
-}
-
-fn pick_port() -> Result<u16> {
-    let listener = TcpListener::bind("127.0.0.1:0").context("Failed to bind a local port")?;
-    Ok(listener
-        .local_addr()
-        .context("Failed to read local port")?
-        .port())
 }
 
 fn claims_expectations() -> ClaimsExpectations {
