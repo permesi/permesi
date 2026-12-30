@@ -23,6 +23,12 @@ exception is PostgreSQL's ADMIN-only grant for safe login roles that belong
 solely to that owner's runtime group; a live OpenBao lease must not prevent reapplication.
 Unexpected inherited/settable or administrative memberships fail closed.
 
+`separate_owner.sql` optionally moves the Permesi objects to `<prefix>permesi_schema_owner`, a role
+without a login or memberships. The OpenBao login may administer and use that role, so it can mint a
+login for a schema upgrade that acts as the owner for minutes. That login cannot create roles, reach
+another database or become the OpenBao login, and runtime logins never get the role. A compromised
+upgrade Job can change every Permesi table during that time, so it runs under an identity of its own.
+
 The canonical runtime policy lives at the end of each service schema. Reapplication
 revokes every table and column privilege before granting actual service operations.
 Runtime roles have no table TRUNCATE, REFERENCES, TRIGGER or MAINTAIN privileges and

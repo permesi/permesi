@@ -13,6 +13,9 @@
   accept the revision before it, and moves `PREVIOUS_RELEASE` in the upgrade test.
 - `upgrade_genesis.sql` — the same for Genesis, whose revision is in `01_genesis.sql` (twice), in this
   file, in `verify_genesis.sql` and in `SCHEMA_REVISION` of that service.
+- `separate_owner.sql` — optional and once: gives the Permesi tables to a role without a login, so that
+  OpenBao can issue a short-lived login for an upgrade. `act_as_owner.sql` makes the bootstrap and the
+  upgrade act as that role where it exists.
 - `verify_genesis.sql` — read-only check of the Genesis schema; the upgrade and `check.sql` run it.
 - `after_restore.sql` — ends every sign-in that a restored backup brought back; see
   [backup and recovery](../../docs/backup-recovery.md).

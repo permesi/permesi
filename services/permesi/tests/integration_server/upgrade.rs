@@ -259,6 +259,178 @@ async fn upgrade_keeps_a_used_database_and_it_serves() -> Result<()> {
     Ok(())
 }
 
+/// The statements that OpenBao runs for a login that upgrades the schema, as in `upgrade.tf`.
+const UPGRADE_LOGIN: &str = "
+CREATE ROLE \"v-upgrade\" LOGIN PASSWORD 'upgrade' CONNECTION LIMIT 2;
+GRANT permesi_schema_owner TO \"v-upgrade\" WITH INHERIT TRUE, SET TRUE;
+ALTER ROLE \"v-upgrade\" SET role = 'permesi_schema_owner';";
+const END_UPGRADE_LOGIN: &str = "
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'v-upgrade';
+REVOKE permesi_schema_owner FROM \"v-upgrade\";
+DROP ROLE \"v-upgrade\";";
+/// The owners of everything in the schema that belongs to no extension.
+const OWNERS: &str = "
+SELECT string_agg(DISTINCT owner::regrole::text, ',') FROM (
+    SELECT relowner AS owner FROM pg_class AS c WHERE relnamespace = 'public'::regnamespace
+        AND NOT EXISTS (SELECT FROM pg_depend WHERE objid = c.oid AND deptype = 'e')
+    UNION ALL SELECT proowner FROM pg_proc AS p WHERE pronamespace = 'public'::regnamespace
+        AND NOT EXISTS (SELECT FROM pg_depend WHERE objid = p.oid AND deptype = 'e')
+    UNION ALL SELECT typowner FROM pg_type WHERE typnamespace = 'public'::regnamespace AND typtype = 'e'
+    UNION ALL SELECT nspowner FROM pg_namespace WHERE nspname = 'public'
+) AS owned";
+
+fn dsn_of(postgres: &PostgresContainer, database: &str, user: &str, password: &str) -> String {
+    let admin = format!("{}:{}@", postgres.user(), postgres.password());
+    postgres
+        .admin_dsn_for_db(database)
+        .replace(&admin, &format!("{user}:{password}@"))
+}
+
+/// Runs SQL as `user` and requires that `PostgreSQL` refuses it for this reason.
+async fn denied(
+    postgres: &PostgresContainer,
+    user: &str,
+    sql: &'static str,
+    reason: &str,
+) -> Result<()> {
+    let dsn = dsn_of(postgres, "permesi", user, "upgrade");
+    let mut connection = PgConnection::connect(&dsn).await?;
+    let error = sqlx::raw_sql(sql).execute(&mut connection).await;
+    ensure!(
+        error
+            .as_ref()
+            .is_err_and(|error| error.to_string().contains(reason)),
+        "{sql}: {error:?}"
+    );
+    Ok(())
+}
+
+/// Neither login may do more than its own work.
+async fn only_the_upgrade(postgres: &PostgresContainer) -> Result<()> {
+    denied(
+        postgres,
+        "v-upgrade",
+        "CREATE ROLE other",
+        "permission denied",
+    )
+    .await?;
+    denied(
+        postgres,
+        "v-upgrade",
+        "SET ROLE openbao_permesi",
+        "permission denied",
+    )
+    .await?;
+    denied(
+        postgres,
+        "v-upgrade",
+        "GRANT permesi_schema_owner TO \"v-service\"",
+        "permission denied",
+    )
+    .await?;
+    denied(
+        postgres,
+        "v-service",
+        "ALTER TABLE users ADD COLUMN other int",
+        "must be owner",
+    )
+    .await?;
+    denied(
+        postgres,
+        "v-service",
+        "SET ROLE permesi_schema_owner",
+        "permission denied",
+    )
+    .await?;
+    let genesis = dsn_of(postgres, "genesis", "v-upgrade", "upgrade");
+    ensure!(
+        PgConnection::connect(&genesis).await.is_err(),
+        "the login reaches Genesis"
+    );
+    Ok(())
+}
+
+/// After `separate_owner.sql` a short-lived login upgrades the schema, and can do nothing else.
+#[tokio::test]
+async fn a_short_lived_login_upgrades_a_database_with_a_separate_owner() -> Result<()> {
+    let network = TestNetwork::new("permesi-separate-owner");
+    let previous = PostgresConfig::new().with_files(scripts_of(PREVIOUS_RELEASE)?);
+    let postgres = started(network.name(), previous).await?;
+    postgres.bootstrap_from(PREVIOUS_SCRIPTS).await?;
+    let (owner_password, genesis_password) = postgres.bootstrap_owner_passwords();
+    let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
+    sqlx::raw_sql(USED).execute(&mut admin).await?;
+    let before: String = sqlx::query_scalar(CONTENT).fetch_one(&mut admin).await?;
+
+    let (status, messages) = postgres
+        .run_script(
+            "separate_owner.sql",
+            "genesis",
+            GENESIS_OWNER,
+            genesis_password,
+        )
+        .await?;
+    ensure!(
+        status == 3 && messages.contains("Run this in the database of Permesi"),
+        "{messages}"
+    );
+    // Once is enough, and twice is harmless. The role that OpenBao uses may do it.
+    for _ in 0..2 {
+        let (status, messages) = postgres
+            .run_script("separate_owner.sql", "permesi", OWNER, owner_password)
+            .await?;
+        ensure!(status == 0, "{messages}");
+    }
+    let owners: String = sqlx::query_scalar(OWNERS).fetch_one(&mut admin).await?;
+    assert_eq!(owners, "permesi_schema_owner");
+
+    let manager_dsn = dsn_of(&postgres, "permesi", OWNER, owner_password);
+    let mut manager = PgConnection::connect(&manager_dsn).await?;
+    sqlx::raw_sql(UPGRADE_LOGIN).execute(&mut manager).await?;
+    sqlx::raw_sql(
+        "CREATE ROLE \"v-service\" LOGIN PASSWORD 'upgrade'; GRANT permesi_runtime TO \"v-service\"",
+    )
+    .execute(&mut manager)
+    .await?;
+    let upgrade = || postgres.run_script("upgrade_permesi.sql", "permesi", "v-upgrade", "upgrade");
+
+    // A replica that still runs stops the upgrade. OpenBao's own connection does not.
+    let service =
+        PgConnection::connect(&dsn_of(&postgres, "permesi", "v-service", "upgrade")).await?;
+    let (status, messages) = upgrade().await?;
+    ensure!(
+        status == 3 && messages.contains("still connected"),
+        "{messages}"
+    );
+    service.close().await?;
+    // Two at once, and once more afterwards.
+    let (first, second) = tokio::try_join!(upgrade(), upgrade())?;
+    for (status, messages) in [first, second, upgrade().await?] {
+        ensure!(status == 0, "the upgrade failed: {messages}");
+    }
+    let after: String = sqlx::query_scalar(CONTENT).fetch_one(&mut admin).await?;
+    assert_eq!(after, before, "the upgrade changed stored data");
+    let owners: String = sqlx::query_scalar(OWNERS).fetch_one(&mut admin).await?;
+    assert_eq!(
+        owners, "permesi_schema_owner",
+        "a new table got another owner"
+    );
+
+    only_the_upgrade(&postgres).await?;
+
+    // The nightly cleanup runs as OpenBao's role, and the bootstrap can run again.
+    sqlx::raw_sql("SELECT cleanup_expired_tokens()")
+        .execute(&mut manager)
+        .await?;
+    sqlx::raw_sql(END_UPGRADE_LOGIN)
+        .execute(&mut manager)
+        .await?;
+    postgres.bootstrap().await?;
+    let owners: String = sqlx::query_scalar(OWNERS).fetch_one(&mut admin).await?;
+    assert_eq!(owners, "permesi_schema_owner");
+    Ok(())
+}
+
 const GENESIS_OWNER: &str = "openbao_genesis";
 const GENESIS_USED: &str = "
 WITH client AS (INSERT INTO clients (name, is_reserved) VALUES ('Example', false) RETURNING id)

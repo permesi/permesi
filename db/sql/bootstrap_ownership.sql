@@ -8,6 +8,9 @@ DECLARE
     runtime_role name;
     owner_id oid;
     runtime_id oid;
+    -- Owns the application objects: the service owner, or the role of separate_owner.sql.
+    object_owner name;
+    object_owner_id oid;
     config record;
     item record;
     -- Empty for the first instance. One run never judges or changes another instance.
@@ -22,14 +25,25 @@ BEGIN
         RAISE EXCEPTION 'Ownership bootstrap requires a dedicated service or maintenance database';
     END IF;
     FOR config IN SELECT * FROM (VALUES
-        (prefix||'genesis','openbao_'||prefix||'genesis',prefix||'genesis_runtime'),
-        (prefix||'permesi','openbao_'||prefix||'permesi',prefix||'permesi_runtime')) AS services(database_name,owner_name,runtime_name)
+        (prefix||'genesis','openbao_'||prefix||'genesis',prefix||'genesis_runtime',NULL),
+        (prefix||'permesi','openbao_'||prefix||'permesi',prefix||'permesi_runtime',prefix||'permesi_schema_owner'))
+            AS services(database_name,owner_name,runtime_name,schema_owner_name)
         WHERE pg_catalog.current_database() IN ('postgres',database_name)
     LOOP
         service_owner := config.owner_name;
         runtime_role := config.runtime_name;
         SELECT oid INTO STRICT owner_id FROM pg_catalog.pg_roles WHERE rolname=service_owner;
         SELECT oid INTO STRICT runtime_id FROM pg_catalog.pg_roles WHERE rolname=runtime_role;
+        SELECT rolname,oid INTO object_owner,object_owner_id FROM pg_catalog.pg_roles
+            WHERE rolname=config.schema_owner_name;
+        IF object_owner_id IS NULL THEN
+            object_owner := service_owner;
+            object_owner_id := owner_id;
+        ELSIF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE oid=object_owner_id
+            AND (rolcanlogin OR rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
+            OR EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member=object_owner_id) THEN
+            RAISE EXCEPTION 'Schema owner has unexpected attributes or role memberships';
+        END IF;
         IF pg_catalog.current_database()='postgres' AND EXISTS (
             SELECT 1 FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles r ON r.oid=d.datdba
             WHERE d.datname=config.database_name AND r.rolname NOT IN (service_owner,current_user,'postgres')) THEN
@@ -47,6 +61,7 @@ BEGIN
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m
             JOIN pg_catalog.pg_roles granted ON granted.oid=m.roleid
             WHERE m.member=owner_id AND m.roleid<>runtime_id
+            AND (object_owner_id=owner_id OR m.roleid<>object_owner_id)
             -- CREATEROLE gives OpenBao ADMIN-only membership in the safe runtime logins it creates.
             -- With createrole_self_grant it also inherits their rights, to end their sessions.
             AND NOT (NOT m.set_option
@@ -57,9 +72,10 @@ BEGIN
                 AND granted.rolcanlogin AND NOT granted.rolsuper AND NOT granted.rolcreaterole
                 AND NOT granted.rolcreatedb AND NOT granted.rolreplication AND NOT granted.rolbypassrls
                 AND EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members child
-                    WHERE child.member=m.roleid AND child.roleid=runtime_id)
-                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members child
-                    WHERE child.member=m.roleid AND child.roleid<>runtime_id))) THEN
+                    WHERE child.member=m.roleid AND child.roleid IN (runtime_id,object_owner_id))
+                -- Either a login of the service or one of an upgrade, never both.
+                AND (SELECT count(DISTINCT child.roleid) FROM pg_catalog.pg_auth_members child
+                    WHERE child.member=m.roleid)=1)) THEN
             RAISE EXCEPTION 'OpenBao database owner has unexpected role memberships';
         END IF;
     END LOOP;
@@ -69,7 +85,7 @@ BEGIN
         WHERE datname=pg_catalog.current_database() AND datdba=owner_id) THEN
         RAISE EXCEPTION 'Service database has an unexpected owner';
     END IF;
-    EXECUTE pg_catalog.format('ALTER SCHEMA public OWNER TO %I', service_owner);
+    EXECUTE pg_catalog.format('ALTER SCHEMA public OWNER TO %I', object_owner);
     REVOKE ALL ON SCHEMA public FROM PUBLIC;
     EXECUTE pg_catalog.format('REVOKE CREATE ON SCHEMA public FROM %I',runtime_role);
 
@@ -81,13 +97,13 @@ BEGIN
             WHERE d.classid='pg_catalog.pg_class'::regclass AND d.objid=c.oid AND d.deptype='e')
         ORDER BY c.relkind='S',c.oid
     LOOP
-        IF item.old_owner NOT IN (service_owner,current_user,'postgres') THEN
+        IF item.old_owner NOT IN (service_owner,object_owner,current_user,'postgres') THEN
             RAISE EXCEPTION 'Application relation has an unexpected owner';
         END IF;
-        IF item.relowner<>owner_id THEN
+        IF item.relowner<>object_owner_id THEN
             EXECUTE pg_catalog.format('ALTER %s public.%I OWNER TO %I',
                 CASE item.relkind WHEN 'S' THEN 'SEQUENCE' WHEN 'v' THEN 'VIEW'
-                    WHEN 'm' THEN 'MATERIALIZED VIEW' ELSE 'TABLE' END,item.relname,service_owner);
+                    WHEN 'm' THEN 'MATERIALIZED VIEW' ELSE 'TABLE' END,item.relname,object_owner);
         END IF;
     END LOOP;
     FOR item IN
@@ -97,11 +113,11 @@ BEGIN
         AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
             WHERE d.classid='pg_catalog.pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e')
     LOOP
-        IF item.old_owner NOT IN (service_owner,current_user,'postgres') THEN
+        IF item.old_owner NOT IN (service_owner,object_owner,current_user,'postgres') THEN
             RAISE EXCEPTION 'Application routine has an unexpected owner';
         END IF;
-        IF item.proowner<>owner_id THEN
-            EXECUTE pg_catalog.format('ALTER ROUTINE public.%I(%s) OWNER TO %I',item.proname,item.arguments,service_owner);
+        IF item.proowner<>object_owner_id THEN
+            EXECUTE pg_catalog.format('ALTER ROUTINE public.%I(%s) OWNER TO %I',item.proname,item.arguments,object_owner);
         END IF;
     END LOOP;
     FOR item IN
@@ -110,11 +126,11 @@ BEGIN
         AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
             WHERE d.classid='pg_catalog.pg_type'::regclass AND d.objid=t.oid AND d.deptype='e')
     LOOP
-        IF item.old_owner NOT IN (service_owner,current_user,'postgres') THEN
+        IF item.old_owner NOT IN (service_owner,object_owner,current_user,'postgres') THEN
             RAISE EXCEPTION 'Application type has an unexpected owner';
         END IF;
-        IF item.typowner<>owner_id THEN
-            EXECUTE pg_catalog.format('ALTER TYPE public.%I OWNER TO %I',item.typname,service_owner);
+        IF item.typowner<>object_owner_id THEN
+            EXECUTE pg_catalog.format('ALTER TYPE public.%I OWNER TO %I',item.typname,object_owner);
         END IF;
     END LOOP;
 END $$;

@@ -259,6 +259,38 @@ variable "genesis_kubernetes_agent" {
   }
 }
 
+variable "permesi_kubernetes_upgrade" {
+  description = "Exact pod identity of the Permesi schema upgrade Job. Null creates no login for it. Needs db/sql/separate_owner.sql first."
+  type = object({
+    namespace       = string
+    service_account = string
+  })
+  default = null
+  validation {
+    condition = var.permesi_kubernetes_upgrade == null || (
+      can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", var.permesi_kubernetes_upgrade.namespace)) &&
+      can(regex("^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$", var.permesi_kubernetes_upgrade.service_account))
+    )
+    error_message = "Name one exact namespace and ServiceAccount; wildcards and lists are not accepted."
+  }
+  validation {
+    condition = var.permesi_kubernetes_upgrade == null || (
+      var.permesi_kubernetes_upgrade != var.permesi_kubernetes_agent && var.permesi_kubernetes_upgrade != var.genesis_kubernetes_agent
+    )
+    error_message = "The upgrade needs a ServiceAccount of its own: a shared one would let the running service change tables."
+  }
+}
+
+variable "permesi_upgrade_seconds" {
+  description = "How long the database login of a schema upgrade lasts. OpenBao ends its session after that, which undoes an unfinished upgrade."
+  type        = number
+  default     = 900
+  validation {
+    condition     = var.permesi_upgrade_seconds >= 300 && var.permesi_upgrade_seconds <= 14400 && var.permesi_upgrade_seconds == floor(var.permesi_upgrade_seconds)
+    error_message = "Use 300 to 14400 seconds."
+  }
+}
+
 variable "genesis_login_connection_limit" {
   description = "Maximum simultaneous PostgreSQL connections per Genesis lease."
   type        = number

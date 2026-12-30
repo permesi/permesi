@@ -136,6 +136,16 @@ Each variable adds one role, `permesi-agent` or `genesis-agent`, with the polici
 
 A role accepts one ServiceAccount in one namespace, with one audience. The module refuses wildcards, lists and one ServiceAccount for both services. Give each service its own ServiceAccount, because every pod that runs under it can log in. The default audience `openbao` matches the Helm chart's `openbao.agent.auth.audience`; set the chart's `openbao.agent.auth.role` to the role name.
 
+### Login for the schema upgrade Job
+
+`permesi_kubernetes_upgrade` lets one Kubernetes Job upgrade the database of Permesi. Run [`separate_owner.sql`](../../../SETUP.md#upgrade-with-a-login-that-openbao-issues) first, then name the ServiceAccount of the Job:
+
+```bash
+export TF_VAR_permesi_kubernetes_upgrade='{namespace="permesi",service_account="permesi-upgrade"}'
+```
+
+This adds the Kubernetes auth role, the policy and the database role `permesi-upgrade`. The login acts as `permesi_schema_owner`, so it can change every Permesi table, and nothing else: no other database, no new roles, no secrets. It ends with the Job's token, after 15 minutes at the latest; OpenBao then closes its session, which undoes an unfinished upgrade. For a large database raise `permesi_upgrade_seconds`, up to four hours. The module refuses the ServiceAccount of a service here, and the policies of the services do not reach this login.
+
 ### A second instance
 
 `instance` applies the module for another Permesi and Genesis on the same OpenBao, in an OpenBao namespace of that name and with a state of its own. Without it nothing changes. Follow [A second instance on the same servers](../../../docs/second-instance.md).

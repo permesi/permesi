@@ -237,6 +237,7 @@ COMMIT;
 
 \connect :permesi_db :permesi_owner
 SET search_path = public, pg_temp;
+\ir act_as_owner.sql
 BEGIN;
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('permesi-schema-bootstrap')::bigint);
 \ir 02_permesi.sql

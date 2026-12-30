@@ -260,7 +260,7 @@ message says which:
 | `Permesi is still connected to this database`, or `Genesis is …` | stop the remaining replicas, or wait until their connections are gone |
 | `This database belongs to Permesi 0.6 or older` | start with an empty database |
 | `Schema revision … cannot be upgraded to …` | upgrade through the releases in between; a newer revision needs its own release |
-| `Run the upgrade as the role that owns the Permesi tables` | connect as `openbao_permesi` |
+| `Run the upgrade as the role that owns the Permesi tables` | connect as `openbao_permesi`, or with the login that OpenBao issues for the upgrade |
 | `Run the upgrade as the role that owns the Genesis tables` | connect as `openbao_genesis` |
 | `The schema of this database is unknown` | the Genesis tables are not those of 0.7.1; nothing was changed |
 | `canceling statement due to lock timeout` | something else uses the tables, such as a backup; repeat afterwards |
@@ -268,6 +268,27 @@ message says which:
 If the new version doesn't work, stop Permesi, restore the
 backup into an empty database and start the old version. Whatever was written after the upgrade is
 lost then. Installing an older version without restoring is not supported.
+
+#### Upgrade with a login that OpenBao issues
+
+If OpenBao rotated the password of `openbao_permesi`, nobody can log in as the owner of the tables.
+The tables can belong to a role of their own instead, for which OpenBao issues a login that lasts 15
+minutes. The Helm chart has a [Job](https://github.com/permesi/permesi-helm/blob/main/docs/install-guide.md#75-upgrade-the-database-with-a-job)
+that uses it. This covers the database of Permesi only; Genesis is upgraded as above.
+
+1. Take a backup and run `separate_owner.sql` once, as the database administrator. Permesi may keep
+   running. The tables then belong to `permesi_schema_owner`, a role without a login:
+
+   ```sh
+   psql -X -w "host=<host> dbname=permesi user=postgres sslmode=verify-full" -f db/sql/separate_owner.sql
+   ```
+
+2. Set [`permesi_kubernetes_upgrade`](openbao/contrib/opentofu/README.md#login-for-the-schema-upgrade-job)
+   and apply the OpenTofu module. Only the Job's own ServiceAccount can get the login; the running
+   service cannot.
+
+`openbao_permesi` can still run the upgrade, and running `00_init.sql` again keeps the new owner. Going
+back is not supported.
 
 Both services compare the revision when they start and refuse an older one. Upgrades with old and
 new replicas running together are not supported yet.

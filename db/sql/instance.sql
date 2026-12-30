@@ -28,7 +28,7 @@ BEGIN
     -- PostgreSQL cuts a longer name off, which could make it another object's name.
     FOREACH generated IN ARRAY ARRAY[prefix || 'permesi', prefix || 'genesis',
         'openbao_' || prefix || 'permesi', 'openbao_' || prefix || 'genesis',
-        prefix || 'permesi_runtime', prefix || 'genesis_runtime',
+        prefix || 'permesi_runtime', prefix || 'genesis_runtime', prefix || 'permesi_schema_owner',
         prefix || 'genesis_tokens_rollover', prefix || 'permesi_cleanup_expired_tokens'] LOOP
         IF pg_catalog.octet_length(generated) > 63 THEN
             RAISE EXCEPTION 'The name % is longer than PostgreSQL allows', generated;

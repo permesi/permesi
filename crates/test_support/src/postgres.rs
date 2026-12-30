@@ -96,6 +96,7 @@ fn bootstrap_failure_location(stderr: &[u8]) -> Option<String> {
         let (name, location) = location.split_once(':')?;
         if ![
             "00_init.sql",
+            "act_as_owner.sql",
             "01_genesis.sql",
             "02_permesi.sql",
             "bootstrap_ownership.sql",
@@ -575,6 +576,14 @@ pub(crate) fn fixture_request(
             include_str!("../../../db/sql/bootstrap_ownership.sql"),
         ),
         ("instance.sql", include_str!("../../../db/sql/instance.sql")),
+        (
+            "act_as_owner.sql",
+            include_str!("../../../db/sql/act_as_owner.sql"),
+        ),
+        (
+            "separate_owner.sql",
+            include_str!("../../../db/sql/separate_owner.sql"),
+        ),
         (
             "partitioning.sql",
             include_str!("../../../db/sql/partitioning.sql"),

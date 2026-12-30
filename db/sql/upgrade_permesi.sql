@@ -17,6 +17,7 @@
 \set ECHO none
 SET search_path = public, pg_temp;
 SET client_min_messages = warning;
+\ir act_as_owner.sql
 
 BEGIN;
 -- Something else that still uses the tables must not keep this waiting for ever.
@@ -41,8 +42,9 @@ BEGIN
     -- A restored copy may have another owner or name. Its name decides who gets access below, so
     -- the owner that 00_init.sql created for this instance has to confirm it. Only the database
     -- permesi may have an owner with a name of its own, because nothing else can be meant.
-    IF current_user <> 'openbao_'||prefix||'permesi' AND (current_database() <> 'permesi'
-        OR current_user ~ '^openbao_[a-z][a-z0-9]{0,15}_permesi$') THEN
+    IF current_user NOT IN ('openbao_'||prefix||'permesi', prefix||'permesi_schema_owner')
+        AND (current_database() <> 'permesi'
+            OR current_user ~ '^(openbao_[a-z][a-z0-9]{0,15}_permesi|[a-z][a-z0-9]{0,15}_permesi_schema_owner)$') THEN
         RAISE EXCEPTION 'The database % does not belong to the instance of %', current_database(), current_user;
     END IF;
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = runtime) THEN
@@ -50,7 +52,9 @@ BEGIN
     END IF;
     IF EXISTS (SELECT FROM pg_catalog.pg_stat_activity AS session
         JOIN pg_catalog.pg_roles AS login ON login.oid = session.usesysid
-        WHERE session.datname = current_database() AND login.rolname <> current_user AND NOT login.rolsuper
+        WHERE session.datname = current_database() AND NOT login.rolsuper
+            -- OpenBao keeps a connection of its own.
+            AND login.rolname NOT IN (current_user, 'openbao_'||prefix||'permesi')
             AND pg_catalog.pg_has_role(login.oid, runtime, 'MEMBER')) THEN
         RAISE EXCEPTION 'Permesi is still connected to this database: stop every replica first';
     END IF;

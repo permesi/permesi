@@ -345,6 +345,49 @@ def service_account_jwt(namespace, name, audience):
     return b".".join(e.rstrip(b"=") for e in encoded).decode()
 
 
+def upgrade_login(bao, tofu, env, login, jwts):
+    """Move the tables to their own owner, turn on the upgrade login and change the schema with it."""
+    def psql(user, password, *args):
+        return subprocess.run(["podman", "exec", "-e", "PGUSER", "-e", "PGPASSWORD", PG, "psql", "-w", "-X", "-h", "127.0.0.1",
+                               "-d", "permesi", "-v", "ON_ERROR_STOP=1", *args], text=True, capture_output=True,
+                              env=dict(os.environ, PGUSER=user, PGPASSWORD=password))
+    r = subprocess.run(["podman", "exec", PG, "sh", "-c", 'PGPASSWORD=$POSTGRES_PASSWORD exec psql -w -X -U postgres '
+                        "-d permesi -f /db/sql/separate_owner.sql"], text=True, capture_output=True)
+    check("the tables move to an owner of their own", r.returncode == 0, r.stderr[-200:])
+    env["TF_VAR_permesi_kubernetes_upgrade"] = json.dumps({"namespace": "identity", "service_account": "permesi-upgrade"})
+    r = tofu("apply", "-auto-approve", "-input=false")
+    check("the upgrade login adds three resources, updates one and replaces none",
+          r.returncode == 0 and "3 added, 1 changed, 0 destroyed" in r.stdout, f"rc={r.returncode} {r.stdout[-120:]}")
+    service = login("permesi-agent", jwts["service"])[1]["auth"]["client_token"]
+    check("the service cannot read the upgrade login or log in as the Job",
+          (bao.call("GET", "database/creds/permesi-upgrade", token=service)[0], login("permesi-upgrade", jwts["service"])[0]) == (403, 403))
+    st, granted = login("permesi-upgrade", jwts["upgrade"])
+    auth = granted.get("auth", {})
+    check("the Job logs in with its one policy for 15 minutes",
+          st == 200 and auth["policies"] == ["permesi-upgrade"] and auth["lease_duration"] == 900, str(st))
+    if st != 200:
+        return
+    job = auth["client_token"]
+    check("the Job reads nothing else", [bao.call("GET", path, token=job)[0] for path in (
+        "database/creds/permesi", "database/creds/genesis", "secret/permesi/data/config")] == [403] * 3)
+    st, creds = bao.call("GET", "database/creds/permesi-upgrade", token=job)
+    user, password = (creds["data"][k] for k in ("username", "password")) if st == 200 else ("", "")
+    check("the Job gets a database login for 15 minutes", st == 200 and creds["lease_duration"] == 900, str(st))
+    r = psql(user, password, "-tAc", "CREATE TABLE of_the_upgrade (); SELECT pg_get_userbyid(relowner) FROM pg_class "
+             "WHERE relname = 'of_the_upgrade'; DROP TABLE of_the_upgrade")
+    check("a new table belongs to the owner of the others", "permesi_schema_owner" in r.stdout.split(), r.stderr[-200:])
+    r = psql(user, password, "-f", "/db/sql/upgrade_permesi.sql")
+    check("the upgrade runs with this login", r.returncode == 0, r.stderr[-200:])
+    st, _ = bao.call("POST", "auth/token/revoke-self", token=job)
+    # OpenBao ends the leases of a revoked token in the background.
+    for _ in range(40):
+        ended = psql_login(user, password, "permesi")
+        if ended == "refused":
+            break
+        time.sleep(.25)
+    check("the database login ends with the token of the Job", st == 204 and ended == "refused", f"{st} {ended}")
+
+
 def kubernetes_and_dns(bao, image, tofu, env, certs, cert_login, work_root):
     """Turn on the optional roles and custom names; return a DNS name per service."""
     identities = {"permesi": ("identity", "permesi"), "genesis": ("edge", "permesi-genesis")}
@@ -358,6 +401,8 @@ def kubernetes_and_dns(bao, image, tofu, env, certs, cert_login, work_root):
                                 "another namespace": (namespace + "-x", name, "openbao"),
                                 "another audience": (namespace, name, "https://kubernetes.default.svc")}.items():
             known[svc, label] = service_account_jwt(*identity), identity
+    upgrade = ("identity", "permesi-upgrade", "openbao")
+    known["upgrade", "exact"] = service_account_jwt(*upgrade), upgrade
     review_env = dict(os.environ, REVIEWER=REVIEWER, KNOWN_TOKENS="\n".join(
         jwt + " " + json.dumps({"authenticated": True, "audiences": [audience], "user": {
             "username": f"system:serviceaccount:{namespace}:{name}", "uid": f"uid-{namespace}-{name}",
@@ -450,8 +495,10 @@ def kubernetes_and_dns(bao, image, tofu, env, certs, cert_login, work_root):
                 (certs[key] / "key.pem").write_text(cert["data"]["private_key"])
                 check(f"{svc} cert auth accepts {names[svc][index]} for its own role only",
                       cert_login(key, f"{svc}-agent")[0] == 200 and cert_login(key, f"{other}-agent")[0] != 200)
+    upgrade_login(bao, tofu, env, login, {label: known[owner, "exact"][0] for label, owner in
+                                          (("upgrade", "upgrade"), ("service", "permesi"))})
     r = tofu("plan", "-input=false", "-detailed-exitcode")
-    check("plan is empty with both options enabled", r.returncode == 0, f"rc={r.returncode}")
+    check("plan is empty with all options enabled", r.returncode == 0, f"rc={r.returncode}")
     return {svc: values[0] for svc, values in names.items()}
 
 

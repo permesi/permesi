@@ -8,8 +8,8 @@ DECLARE
     prefix text := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)permesi$'),'');
 BEGIN
     -- An instance's owner in a renamed database would hand it to another instance's runtime.
-    IF current_user ~ '^openbao_([a-z][a-z0-9]{0,15}_)?permesi$'
-        AND current_user <> 'openbao_'||prefix||'permesi' THEN
+    IF current_user ~ '^(openbao_([a-z][a-z0-9]{0,15}_)?permesi|([a-z][a-z0-9]{0,15}_)?permesi_schema_owner)$'
+        AND current_user NOT IN ('openbao_'||prefix||'permesi', prefix||'permesi_schema_owner') THEN
         RAISE EXCEPTION 'The database % does not belong to the instance of %', pg_catalog.current_database(), current_user;
     END IF;
 END $$;
@@ -2679,8 +2679,11 @@ BEGIN
         END LOOP;
         REVOKE CREATE ON SCHEMA public FROM permesi_runtime, PUBLIC;
         GRANT USAGE ON SCHEMA public TO permesi_runtime;
-        EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM permesi_runtime',current_database());
-        EXECUTE pg_catalog.format('GRANT CONNECT, TEMPORARY ON DATABASE %I TO permesi_runtime',current_database());
+        -- The role of an upgrade owns the tables, but not the database, which has these already.
+        IF EXISTS (SELECT 1 FROM pg_database WHERE datname=current_database() AND pg_has_role(datdba,'USAGE')) THEN
+            EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM permesi_runtime',current_database());
+            EXECUTE pg_catalog.format('GRANT CONNECT, TEMPORARY ON DATABASE %I TO permesi_runtime',current_database());
+        END IF;
         GRANT USAGE ON TYPE user_status,email_outbox_status TO permesi_runtime;
         GRANT UPDATE(holder) ON email_outbox_slot TO permesi_runtime;
         GRANT INSERT, UPDATE(consumed_at) ON password_reset_tokens TO permesi_runtime;
