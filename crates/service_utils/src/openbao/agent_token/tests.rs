@@ -1,4 +1,7 @@
-use super::{AgentToken, LOOKUP_TIMEOUT, RETRY_POLL, SPREAD_PERCENT, lookup, spread, watch};
+use super::{
+    AgentToken, LOOKUP_TIMEOUT, MAX_POLL, MIN_POLL, RETRY_POLL, SPREAD_PERCENT, lookup, spread,
+    watch,
+};
 use crate::{
     globals::GlobalArgs,
     openbao::{
@@ -426,4 +429,24 @@ fn spread_restarts_across_the_usable_time_only() {
     assert_eq!(spread(usable, SPREAD_PERCENT), Duration::from_secs(80));
     assert_eq!(spread(usable, 100), Duration::from_secs(80));
     assert_eq!(spread(Duration::ZERO, 80), Duration::ZERO);
+}
+
+/// The Agent replaces a token with 5 to 10% of its time left. Whoever looked just before must
+/// look again before the alert at 150 seconds.
+#[tokio::test(start_paused = true)]
+async fn poll_sees_a_late_replacement_before_the_alert() {
+    let token = |left: u64| AgentToken {
+        creation_time: 0,
+        issue_time: None,
+        expiry: Some(Instant::now() + Duration::from_secs(left)),
+        full: Duration::from_hours(2),
+    };
+    assert_eq!(token(7200).poll(), MAX_POLL);
+    for left in 361..=720 {
+        assert!(
+            token(left).poll() <= Duration::from_secs(left - 180),
+            "{left}"
+        );
+    }
+    assert_eq!(token(0).poll(), MIN_POLL);
 }

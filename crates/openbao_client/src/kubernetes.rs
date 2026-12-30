@@ -107,17 +107,16 @@ pub async fn kubernetes_login(
         .send()
         .await
         .map_err(|_| anyhow!("OpenBao Kubernetes login request failed"))?;
-    counted.answered(response.status());
-    if !response.status().is_success() {
-        return Err(anyhow!(
-            "OpenBao Kubernetes login rejected (HTTP {})",
-            response.status()
-        ));
+    let status = response.status();
+    if !status.is_success() {
+        counted.answered(status);
+        return Err(anyhow!("OpenBao Kubernetes login rejected (HTTP {status})"));
     }
     let body: Value = response
         .json()
         .await
         .map_err(|_| anyhow!("invalid OpenBao Kubernetes login response"))?;
+    counted.answered(status);
     let auth = body
         .get("auth")
         .ok_or_else(|| anyhow!("OpenBao Kubernetes login returned no auth data"))?;

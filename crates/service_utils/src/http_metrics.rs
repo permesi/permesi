@@ -78,6 +78,8 @@ impl HttpMetrics {
             routes.insert(route.to_owned(), Route::default());
         }
         if let Some(series) = routes.get_mut(route) {
+            // From zero, or Prometheus would not see the first errors as an increase.
+            series.requests.entry((method, 5)).or_default();
             *series.requests.entry((method, status / 100)).or_default() += 1;
             series.count += 1;
             series.sum = series.sum.saturating_add(elapsed);
@@ -194,6 +196,7 @@ mod tests {
         for line in [
             "test_http_requests_total{route=\"/things/{id}\",method=\"GET\",status=\"2xx\"} 2",
             "test_http_requests_total{route=\"/things/{id}\",method=\"GET\",status=\"4xx\"} 1",
+            "test_http_requests_total{route=\"/things/{id}\",method=\"GET\",status=\"5xx\"} 0",
             "test_http_request_seconds_bucket{route=\"/things/{id}\",le=\"+Inf\"} 3",
             "test_http_request_seconds_count{route=\"/things/{id}\"} 3",
         ] {

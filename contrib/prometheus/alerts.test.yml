@@ -31,7 +31,11 @@ tests:
       - {series: 'genesis_openbao_credential_expiry_timestamp_seconds{job="g",instance="a",credential="database_login"}', values: '7200x240'}
       - {series: 'permesi_task_last_success_timestamp_seconds{job="p",instance="a",task="admission_keys"}', values: '3000x240'}
       - {series: 'permesi_email_oldest_pending_seconds{job="p",instance="a"}', values: '0+60x240'}
+      - {series: 'permesi_email_oldest_pending_seconds{job="p",instance="b"}', values: '0+60x240'}
     promql_expr_test:
+      # Once for both replicas, 5 minutes after the oldest mail has waited for more than 5.
+      - {expr: 'count(ALERTS{alertname="PermesiMailWaits", alertstate="firing"})', eval_time: 10m, exp_samples: []}
+      - {expr: 'count(ALERTS{alertname="PermesiMailWaits", alertstate="firing"})', eval_time: 11m, exp_samples: [{labels: '{}', value: 1}]}
       - expr: count by (alertname, job) (ALERTS{alertstate="firing"})
         eval_time: 110m
         exp_samples:

@@ -120,9 +120,13 @@ impl AgentToken {
         DRAIN_MARGIN.min(self.full / 5)
     }
 
-    /// Wait between lookups, short enough to see a renewal before the margin begins.
+    /// Wait between lookups, short enough to see a renewal before the margin begins. It is at most
+    /// half of the time left, so a token the Agent replaced late is seen before the alert for it.
     fn poll(&self) -> Duration {
-        (self.full / 20).clamp(MIN_POLL, MAX_POLL)
+        let left = self.expiry.map_or(Duration::MAX, |expiry| {
+            expiry.saturating_duration_since(Instant::now())
+        });
+        (self.full / 20).min(left / 2).clamp(MIN_POLL, MAX_POLL)
     }
 
     /// Latest moment to request a restart, or `None` for a token that never expires.

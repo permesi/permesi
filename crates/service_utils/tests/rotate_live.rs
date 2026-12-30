@@ -368,6 +368,11 @@ async fn refused_login_ends_in_a_restart_while_the_old_one_works() -> Result<()>
         matches!(signal, ShutdownSignal::TokenRenewalFailed(Some(_))),
         "{signal}"
     );
+    let asked = kubernetes.server.received_requests().await;
+    ensure!(
+        asked.is_some_and(|requests| !requests.is_empty()),
+        "the service never tried to log in again"
+    );
     let user: String = sqlx::query_scalar("SELECT current_user::text")
         .fetch_one(&service.pool)
         .await?;

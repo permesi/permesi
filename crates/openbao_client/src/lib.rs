@@ -262,13 +262,14 @@ pub async fn unwrap(user_agent: &str, url: &str, token: &str) -> Result<String> 
         .instrument(span)
         .await?;
 
-    counted.answered(response.status());
-    if !response.status().is_success() {
-        let status = response.status();
+    let status = response.status();
+    if !status.is_success() {
+        counted.answered(status);
         return Err(anyhow!("OpenBao unwrap failed (HTTP {status})"));
     }
 
     let json_response: Value = response.json().await?;
+    counted.answered(status);
     let sid = json_response
         .get("data")
         .and_then(|v| v.get("secret_id"))
@@ -312,15 +313,16 @@ pub async fn approle_login(
         .await
         .map_err(reqwest::Error::without_url)?;
 
-    counted.answered(response.status());
-    if !response.status().is_success() {
-        let status = response.status();
+    let status = response.status();
+    if !status.is_success() {
+        counted.answered(status);
         return Err(anyhow!(
             "OpenBao /v1/auth/approle/login failed (HTTP {status})"
         ));
     }
 
     let json_response: Value = response.json().await.map_err(reqwest::Error::without_url)?;
+    counted.answered(status);
     let token = json_response
         .get("auth")
         .and_then(|v| v.get("client_token"))

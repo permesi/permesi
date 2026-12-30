@@ -459,7 +459,7 @@ new login or is down, the service keeps that login and tries it again, for ten m
 it asks for another one, and it stops trying when renewing works again.
 
 A replacement does not restart the service. The new database login has to connect before
-the pool uses it, connections of the old one are closed when they come back to the pool, and
+the pool uses it, connections of the old one are closed instead of being used again, and
 the old login stays valid until OpenBao ends it. That leaves work in progress an hour or more.
 Only after an outage of nearly an hour can it be less than a long request takes. If no replacement succeeds, the service
 drains and exits one minute before its credentials end, and its supervisor starts it again.
