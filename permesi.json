@@ -11,7 +11,7 @@
       "name": "BSD-3-Clause",
       "identifier": "BSD-3-Clause"
     },
-    "version": "0.7.2"
+    "version": "0.7.3"
   },
   "paths": {
     "/.well-known/jwks.json": {
@@ -7304,6 +7304,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
+            "description": "Genesis admission token. One request uses it up.",
             "required": true,
             "schema": {
               "type": "string"
@@ -7783,7 +7784,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Genesis admission token. One request uses it up.",
             "required": true,
             "schema": {
               "type": "string"
@@ -8458,7 +8459,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Genesis admission token. One request uses it up.",
             "required": true,
             "schema": {
               "type": "string"
@@ -15163,6 +15164,17 @@
             },
             "description": "How to register this server there, step by step."
           },
+          "signup": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SignupRule",
+                "description": "The signup setting of the server, which also decides about new people when anyone may come\nin. Missing when `entry` is."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "summary": {
             "type": "string",
             "description": "What the provider is and whom it is for."
@@ -15760,6 +15772,35 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "SignupMode": {
+        "type": "string",
+        "description": "Who may sign up here.",
+        "enum": [
+          "public",
+          "restricted",
+          "closed"
+        ]
+      },
+      "SignupRule": {
+        "type": "object",
+        "description": "The signup setting of this server, for operators only.",
+        "required": [
+          "mode",
+          "allowed_domains"
+        ],
+        "properties": {
+          "allowed_domains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The domains whose addresses may sign up while the mode is `restricted`."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/SignupMode"
           }
         }
       },
