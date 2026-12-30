@@ -145,7 +145,7 @@ fn message(encoded: &str) -> Result<Vec<u8>, StatusCode> {
 
 /// Accept a request opaquely; only a verified active account can produce mail, to its stored address.
 #[utoipa::path(post,path="/v1/auth/opaque/password-reset/request",request_body=PasswordResetRequest,
-    params(("X-Permesi-Zero-Token"=String,Header,description="Genesis admission token. One request uses it up.")),responses((status=204,description="Request accepted"),(status=400,description="Invalid request"),(status=403,description="Admission required, or `challenge_required` or `challenge_failed` from the human check",body=ChallengeEnvelope),(status=429,description="This network is blocked for a while; see Retry-After"),(status=503,description="Unavailable")),tag="auth")]
+    params(("X-Permesi-Zero-Token"=String,Header, description = "Admission token of Genesis, requested with `purpose=reset`. One request uses it up.")),responses((status=204,description="Request accepted"),(status=400,description="Invalid request"),(status=403,description="Admission required, or `challenge_required` or `challenge_failed` from the human check",body=ChallengeEnvelope),(status=429,description="This network is blocked for a while; see Retry-After"),(status=503,description="Unavailable")),tag="auth")]
 pub(crate) async fn request(
     headers: HeaderMap,
     State(auth): State<Arc<AuthState>>,
@@ -220,7 +220,7 @@ pub(crate) async fn settings(State(auth): State<Arc<AuthState>>) -> impl IntoRes
 
 /// Disclose the canonical registration identifier only to a current verifier with remaining OPRF budget.
 #[utoipa::path(post,path="/v1/auth/opaque/password-reset/start",request_body=PasswordResetStart,
-    params(("X-Permesi-Zero-Token"=String,Header)),responses((status=200,description="Registration started",body=PasswordResetRegistration),(status=400,description="Invalid request or authority"),(status=403,description="Admission required"),(status=404,description="Unavailable"),(status=429,description="Rate limited"),(status=503,description="Unavailable")),tag="auth")]
+    params(("X-Permesi-Zero-Token"=String,Header,description="Admission token of Genesis, requested with `purpose=reset`.")),responses((status=200,description="Registration started",body=PasswordResetRegistration),(status=400,description="Invalid request or authority"),(status=403,description="Admission required"),(status=404,description="Unavailable"),(status=429,description="Rate limited"),(status=503,description="Unavailable")),tag="auth")]
 pub(crate) async fn start(
     headers: HeaderMap,
     State(auth): State<Arc<AuthState>>,
@@ -285,7 +285,7 @@ pub(crate) async fn start(
 
 /// Consume mailbox proof to rotate the stored registration; clear, but never create, a browser session.
 #[utoipa::path(post,path="/v1/auth/opaque/password-reset/finish",request_body=PasswordResetFinish,
-    params(("X-Permesi-Zero-Token"=String,Header)),responses((status=204,description="Password reset"),(status=400,description="Invalid request or authority"),(status=403,description="Admission required"),(status=404,description="Unavailable"),(status=429,description="Rate limited"),(status=503,description="Unavailable")),tag="auth")]
+    params(("X-Permesi-Zero-Token"=String,Header,description="Admission token of Genesis, requested with `purpose=reset`.")),responses((status=204,description="Password reset"),(status=400,description="Invalid request or authority"),(status=403,description="Admission required"),(status=404,description="Unavailable"),(status=429,description="Rate limited"),(status=503,description="Unavailable")),tag="auth")]
 pub(crate) async fn finish(
     headers: HeaderMap,
     State(auth): State<Arc<AuthState>>,

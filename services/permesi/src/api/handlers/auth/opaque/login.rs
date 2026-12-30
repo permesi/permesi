@@ -56,7 +56,7 @@ use super::exchange::{ExchangeIdentity, ExchangePurpose, lock_identity};
     path = "/v1/auth/opaque/login/start",
     request_body = OpaqueLoginStartRequest,
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Admission token of Genesis, requested with `purpose=login`.")
     ),
     responses(
         (status = 200, description = "OPAQUE login started", body = OpaqueLoginStartResponse),
@@ -244,7 +244,7 @@ async fn build_login_start_response(
     path = "/v1/auth/opaque/login/finish",
     request_body = OpaqueLoginFinishRequest,
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Admission token of Genesis, requested with `purpose=login`.")
     ),
     responses(
         (status = 204, description = "Login success"),

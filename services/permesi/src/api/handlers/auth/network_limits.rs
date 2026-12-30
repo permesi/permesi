@@ -95,7 +95,7 @@ pub(super) fn one_line(text: &str) -> Option<String> {
     path = "/v1/auth/network-limit-requests",
     request_body = HigherLimitRequest,
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Admission token of Genesis, requested with `purpose=limit`.")
     ),
     responses(
         (status = 204, description = "Received. Kept only when the network is blocked now and has no request yet."),

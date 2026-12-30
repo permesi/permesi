@@ -7003,7 +7003,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Admission token of Genesis, requested with `purpose=limit`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -7083,7 +7083,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Admission token of Genesis, requested with `purpose=login`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -7148,7 +7148,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Admission token of Genesis, requested with `purpose=login`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -7220,6 +7220,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
+            "description": "Admission token of Genesis, requested with `purpose=reset`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -7304,7 +7305,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis admission token. One request uses it up.",
+            "description": "Admission token of Genesis, requested with `purpose=reset`. One request uses it up.",
             "required": true,
             "schema": {
               "type": "string"
@@ -7379,6 +7380,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
+            "description": "Admission token of Genesis, requested with `purpose=reset`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -7470,7 +7472,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Admission token of Genesis, requested with `purpose=account`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -7540,7 +7542,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Admission token of Genesis, requested with `purpose=account`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -7627,7 +7629,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Admission token of Genesis, requested with `purpose=account`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -7697,7 +7699,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Admission token of Genesis, requested with `purpose=account`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -7784,7 +7786,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis admission token. One request uses it up.",
+            "description": "Admission token of Genesis, requested with `purpose=signup`. One request uses it up.",
             "required": true,
             "schema": {
               "type": "string"
@@ -7866,7 +7868,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Admission token of Genesis, requested with `purpose=signup`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -7948,7 +7950,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Admission token of Genesis, requested with `purpose=login`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -8033,7 +8035,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Admission token of Genesis, requested with `purpose=login`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -8330,7 +8332,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Admission token of Genesis, requested with `purpose=login`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -8459,7 +8461,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis admission token. One request uses it up.",
+            "description": "Admission token of Genesis, requested with `purpose=signup`. One request uses it up.",
             "required": true,
             "schema": {
               "type": "string"
@@ -8486,6 +8488,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ChallengeEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -8568,7 +8580,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Admission token of Genesis, requested with `purpose=signup`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -10243,7 +10255,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Admission token of Genesis, requested with `purpose=account`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -10412,7 +10424,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Admission token of Genesis, requested with `purpose=account`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -10520,7 +10532,7 @@
           {
             "name": "X-Permesi-Zero-Token",
             "in": "header",
-            "description": "Genesis zero token",
+            "description": "Admission token of Genesis, requested with `purpose=account`.",
             "required": true,
             "schema": {
               "type": "string"

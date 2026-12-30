@@ -91,7 +91,7 @@ pub struct PasskeyCredentialListResponse {
     post,
     path = "/v1/me/webauthn/register/options",
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Admission token of Genesis, requested with `purpose=account`.")
     ),
     responses(
         (status = 503, description = "Authentication storage unavailable"),
@@ -210,7 +210,7 @@ pub async fn register_options(
     post,
     path = "/v1/me/webauthn/register/finish",
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Admission token of Genesis, requested with `purpose=account`.")
     ),
     request_body = PasskeyRegisterFinishRequest,
     responses(
@@ -454,7 +454,7 @@ pub async fn list_credentials(
     path = "/v1/me/webauthn/credentials/{credential_id}",
     params(("credential_id" = String, Path, description = "Base64url credential id")),
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Admission token of Genesis, requested with `purpose=account`.")
     ),
     responses(
         (status = 503, description = "Authentication storage unavailable"),

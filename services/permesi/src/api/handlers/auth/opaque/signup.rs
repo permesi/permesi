@@ -48,7 +48,7 @@ use tracing::error;
     path = "/v1/auth/opaque/signup/start",
     request_body = OpaqueSignupStartRequest,
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Admission token of Genesis, requested with `purpose=signup`.")
     ),
     responses(
         (status = 200, description = "OPAQUE signup started", body = OpaqueSignupStartResponse),
@@ -173,7 +173,7 @@ pub async fn opaque_signup_start(
     path = "/v1/auth/opaque/signup/finish",
     request_body = OpaqueSignupFinishRequest,
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis admission token. One request uses it up.")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Admission token of Genesis, requested with `purpose=signup`. One request uses it up.")
     ),
     responses(
         (status = 201, description = "Signup accepted", body = OpaqueSignupFinishResponse),

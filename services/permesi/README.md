@@ -391,7 +391,7 @@ The pool is shared by request handlers and background work. A request that canno
 ## Admission Token Verification
 
 - `permesi` verifies Admission Tokens locally using approved public keys cached from core OpenBao.
-- There is no online revocation check today; `jti` is not looked up in a database.
+- There is no online revocation check today. Only the steps that send a mail look up the ID of the token (`jti`), so each token pays for one mail; see [registration security](../../docs/registration-security.md).
 
 ## Missing / Planned
 

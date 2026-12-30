@@ -704,7 +704,10 @@ async fn signup_survives_the_deletion_of_the_account_in_its_way() -> Result<()> 
     let db = TestDb::new()
         .await?
         .context("signup race regression requires PostgreSQL")?;
-    let config = auth_config();
+    // This is about the order of the locks, so a slow machine gets more than the usual second.
+    let mut policy = super::super::registration::Policy::development();
+    policy.timeout_ms = 10_000;
+    let config = auth_config().with_registration(policy);
     let email = "again@example.com";
     insert_user_and_verification(&db.pool, email, b"old", &config, Admission::fresh()).await?;
     // Like the cleanup: lock first, delete later. The signup waits for the lock in between.
@@ -716,7 +719,18 @@ async fn signup_survives_the_deletion_of_the_account_in_its_way() -> Result<()> 
     let (outcome, committed) = tokio::join!(
         insert_user_and_verification(&db.pool, email, b"new", &config, Admission::fresh()),
         async {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE wait_event_type='Lock'
+                        AND datname=current_database())",
+                )
+                .fetch_one(&db.pool)
+                .await?;
+                if waiting {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             sqlx::query("DELETE FROM users WHERE email=$1")
                 .bind(email)
                 .execute(&mut *cleanup)

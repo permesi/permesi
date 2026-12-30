@@ -52,7 +52,7 @@ use super::exchange::{ExchangeIdentity, ExchangePurpose, lock_identity};
     path = "/v1/auth/opaque/reauth/start",
     request_body = OpaqueReauthStartRequest,
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Admission token of Genesis, requested with `purpose=account`.")
     ),
     responses(
         (status = 200, description = "OPAQUE re-auth started", body = OpaqueLoginStartResponse),
@@ -264,7 +264,7 @@ async fn build_reauth_start_response(
     path = "/v1/auth/opaque/reauth/finish",
     request_body = OpaqueReauthFinishRequest,
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Admission token of Genesis, requested with `purpose=account`.")
     ),
     responses(
         (status = 204, description = "Re-auth success"),

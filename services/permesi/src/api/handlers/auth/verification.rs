@@ -42,7 +42,7 @@ use super::zero_token::{
     path = "/v1/auth/verify-email",
     request_body = VerifyEmailRequest,
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Admission token of Genesis, requested with `purpose=signup`.")
     ),
     responses(
         (status = 204, description = "Email verified"),
@@ -159,11 +159,12 @@ pub async fn verify_email(
     path = "/v1/auth/resend-verification",
     request_body = ResendVerificationRequest,
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis admission token. One request uses it up.")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Admission token of Genesis, requested with `purpose=signup`. One request uses it up.")
     ),
     responses(
         (status = 204, description = "Resend accepted"),
         (status = 403, description = "`challenge_required` or `challenge_failed` from the human check", body = ChallengeEnvelope),
+        (status = 429, description = "Rate limited", body = String),
         (status = 503, description = "Verification storage or the human check unavailable", body = String)
     ),
     tag = "auth"

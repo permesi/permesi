@@ -106,7 +106,7 @@ pub(crate) struct ProviderLogin {
 /// Starts to sign in. The page then opens the returned address.
 #[utoipa::path(post, path = "/v1/auth/provider/{provider}/login",
     params(("provider" = String, Path, description = "The provider."),
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")),
+        ("X-Permesi-Zero-Token" = String, Header, description = "Admission token of Genesis, requested with `purpose=login`.")),
     request_body(content = Option<ProviderLogin>),
     responses((status = 200, description = "Address of the provider's sign-in page.", body = ProviderRedirect),
         (status = 400, description = "Invalid admission token."),

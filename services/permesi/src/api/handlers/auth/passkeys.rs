@@ -71,7 +71,7 @@ pub struct PasskeyLoginFinishRequest {
     path = "/v1/auth/passkey/login/start",
     request_body = PasskeyLoginStartRequest,
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Admission token of Genesis, requested with `purpose=login`.")
     ),
     responses(
         (status = 503, description = "Authentication storage unavailable"),
@@ -153,7 +153,7 @@ pub async fn passkey_login_start(
     path = "/v1/auth/passkey/login/finish",
     request_body = PasskeyLoginFinishRequest,
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Admission token of Genesis, requested with `purpose=login`.")
     ),
     responses(
         (status = 503, description = "Authentication storage unavailable"),

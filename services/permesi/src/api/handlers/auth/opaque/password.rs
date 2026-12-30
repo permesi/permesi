@@ -62,7 +62,7 @@ const PASSWORD_RECENT_AUTH_SECONDS: i64 = 10 * 60;
     path = "/v1/auth/opaque/password/start",
     request_body = OpaquePasswordStartRequest,
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Admission token of Genesis, requested with `purpose=account`.")
     ),
     responses(
         (status = 200, description = "OPAQUE password change started", body = OpaquePasswordStartResponse),
@@ -162,7 +162,7 @@ pub async fn opaque_password_start(
     path = "/v1/auth/opaque/password/finish",
     request_body = OpaquePasswordFinishRequest,
     params(
-        ("X-Permesi-Zero-Token" = String, Header, description = "Genesis zero token")
+        ("X-Permesi-Zero-Token" = String, Header, description = "Admission token of Genesis, requested with `purpose=account`.")
     ),
     responses(
         (status = 204, description = "Password updated"),

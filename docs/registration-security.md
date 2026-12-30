@@ -9,9 +9,8 @@ that a caller is human, owns an email address, passed KYC or owns another resour
 **One admission token pays for one mail.** Finishing a signup, asking for the verification mail again and asking
 for a password reset each use up the token they came with, whether or not a mail goes out. Permesi stores the ID of
 the token (`jti`) and when it expires, nothing else, in the transaction that queues the mail. Of two requests with
-the same token one succeeds, also on different replicas; the other one changes nothing, uses up no allowance of the
-mailbox and gets the answer for an invalid token: 400 for signup, 403 for a reset, and the usual silent 204 for
-another verification mail. If the transaction fails, the token can be used again. If the database cannot say whether
+the same token one succeeds, also on different replicas; the other one sends nothing and gets the answer for an invalid token: 400 for signup, 403 for a reset, and the usual silent 204 for
+another verification mail. It uses up no allowance of the mailbox, unless both arrive at the same moment. If the transaction fails, the token can be used again. If the database cannot say whether
 a token was used, the answer is 503. The IDs are deleted every hour and by the daily cleanup job, once the token
 expired. Every other step only verifies the token; signing in has a single-use exchange of its own.
 
