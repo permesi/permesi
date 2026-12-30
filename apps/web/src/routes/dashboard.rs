@@ -225,6 +225,8 @@ fn AdministrationList() -> impl IntoView {
                     title="Sign-in Providers" description="Google, Microsoft, GitHub and others" />
                 <Entry href=paths::ADMIN_ACTIVITY icon=IconName::Health colour=EntryColour::Grey
                     title="Sign-in Activity" description="Recent sign-ins and refused attempts" />
+                <Entry href=paths::ADMIN_TRAFFIC icon=IconName::Raise colour=EntryColour::Grey
+                    title="Traffic & Limits" description="How busy this server is, and how much it accepts" />
                 <Entry href=paths::ADMIN_NETWORK_LIMITS icon=IconName::Waiting colour=EntryColour::Grey
                     title="Network Limits" description="Blocked and banned networks" />
             </ul>

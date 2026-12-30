@@ -6,9 +6,10 @@
 //! A settings elevation never drives this timer. A refused status read clears the
 //! observations and replaces the entire dashboard with a confirmation prompt.
 
+use super::admin_cards::Verdicts;
 use crate::{
     app_lib::{AppError, config::AppConfig},
-    components::{Icon, IconName, icon_size},
+    components::DateTime,
     features::{
         auth::{
             client as auth_client,
@@ -89,13 +90,12 @@ impl InfraSnapshot {
             InfraDigestPhase::Loading
         } else if self.is_stale() {
             InfraDigestPhase::Stale
-        } else if let Some(data) = &self.last_good {
+        } else if self.last_good.is_some() {
+            let verdicts = Verdicts::of(self);
             InfraDigestPhase::Fresh {
-                database_ok: data.database.status == "ok"
-                    && data.database.permesi_size_bytes.is_some(),
-                openbao_ok: data.openbao.status == "ok" && data.openbao.sealed == Some(false),
-                platform_ok: data.platform.operator_count.is_some()
-                    && data.platform.recent_attempts_count.is_some(),
+                database: verdicts.database.state,
+                openbao: verdicts.openbao.state,
+                platform: verdicts.platform.state,
             }
         } else {
             InfraDigestPhase::FailedInitial
@@ -103,11 +103,27 @@ impl InfraSnapshot {
     }
 }
 
+/// A change this browser saw itself. It is kept only while the page is open.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Note {
+    pub(super) at_ms: f64,
+    pub(super) severity: &'static str,
+    pub(super) text: &'static str,
+}
+
+/// Notes that are kept, the newest ones.
+const MAX_NOTES: usize = 20;
+/// Measured checks of Genesis that are kept, an hour of them.
+const MAX_TIMES: usize = 120;
+
 /// Reactive handles exposed by the single dashboard monitor owner.
 #[derive(Clone, Copy)]
 pub(super) struct AdminMonitor {
     pub(super) genesis_health: RwSignal<HealthState>,
     pub(super) genesis_keyset: RwSignal<KeysetSnapshot>,
+    /// Milliseconds each check of Genesis took, newest last. Nothing for a check that failed.
+    pub(super) genesis_times: RwSignal<Vec<Option<u32>>>,
+    pub(super) notes: RwSignal<Vec<Note>>,
     pub(super) infra: RwSignal<InfraSnapshot>,
     pub(super) now_ms: RwSignal<f64>,
     pub(super) last_completed_at_ms: RwSignal<Option<f64>>,
@@ -116,6 +132,7 @@ pub(super) struct AdminMonitor {
     pub(super) is_user_paused: RwSignal<bool>,
     pub(super) has_failures: RwSignal<bool>,
     refused: RwSignal<bool>,
+    with_genesis: bool,
     alive: StoredValue<bool>,
     generation: StoredValue<u64>,
     token_base_url: StoredValue<String>,
@@ -159,7 +176,9 @@ impl CycleTracker {
 }
 
 /// Initializes the single live monitor for `/console/admin` and registers full cleanup.
-pub(super) fn create_admin_monitor(refused: RwSignal<bool>) -> AdminMonitor {
+///
+/// `with_genesis` says whether Genesis is asked too, or only Permesi.
+pub(super) fn create_admin_monitor(refused: RwSignal<bool>, with_genesis: bool) -> AdminMonitor {
     let initial_hidden = document().hidden();
     let (initial_rhythm, initial_cmd) = MonitorRhythm::new(initial_hidden);
     let initial_label = initial_rhythm.status_label();
@@ -167,6 +186,8 @@ pub(super) fn create_admin_monitor(refused: RwSignal<bool>) -> AdminMonitor {
     let monitor = AdminMonitor {
         genesis_health: RwSignal::new(HealthState::Checking),
         genesis_keyset: RwSignal::new(KeysetSnapshot::default()),
+        genesis_times: RwSignal::new(Vec::new()),
+        notes: RwSignal::new(Vec::new()),
         infra: RwSignal::new(InfraSnapshot::default()),
         now_ms: RwSignal::new(js_sys::Date::now()),
         last_completed_at_ms: RwSignal::new(None),
@@ -175,6 +196,7 @@ pub(super) fn create_admin_monitor(refused: RwSignal<bool>) -> AdminMonitor {
         is_user_paused: RwSignal::new(false),
         has_failures: RwSignal::new(false),
         refused,
+        with_genesis,
         alive: StoredValue::new(true),
         generation: StoredValue::new(1_u64),
         token_base_url: StoredValue::new(AppConfig::load().token_base_url),
@@ -203,6 +225,39 @@ impl AdminMonitor {
                 .try_with_value(|rhythm| rhythm.is_overdue(now))
                 .unwrap_or(true)
         })
+    }
+
+    /// Remembers a change for the list of events.
+    pub(super) fn note(self, severity: &'static str, text: &'static str) {
+        self.notes.try_update(|notes| {
+            if notes.len() >= MAX_NOTES {
+                notes.remove(0);
+            }
+            notes.push(Note {
+                at_ms: js_sys::Date::now(),
+                severity,
+                text,
+            });
+        });
+    }
+
+    /// Keeps how long a check of Genesis took, and notes when Genesis stops or starts to answer.
+    fn note_genesis(self, before: &HealthState, now: &HealthState, took_ms: f64) {
+        let time = now
+            .is_live()
+            .then(|| format!("{:.0}", took_ms.clamp(0.0, 600_000.0)).parse().ok())
+            .flatten();
+        self.genesis_times.try_update(|times| {
+            if times.len() >= MAX_TIMES {
+                times.remove(0);
+            }
+            times.push(time);
+        });
+        if now.is_bad() && !before.is_bad() {
+            self.note("error", "Genesis gives this browser no healthy answer");
+        } else if now.is_live() && before.is_bad() {
+            self.note("info", "Genesis answers this browser again");
+        }
     }
 
     /// Whether Genesis signs with a key that Permesi did not name last time. The key list on the page
@@ -307,6 +362,8 @@ impl AdminMonitor {
         self.clock_interval.try_update_value(Option::take);
         self.genesis_health.try_set(HealthState::Checking);
         self.genesis_keyset.try_set(KeysetSnapshot::default());
+        self.genesis_times.try_set(Vec::new());
+        self.notes.try_set(Vec::new());
         self.infra.try_set(InfraSnapshot {
             initial_loading: false,
             last_good: None,
@@ -371,6 +428,10 @@ impl AdminMonitor {
         let Some(expected_gen) = self.generation.try_get_value() else {
             return;
         };
+        if !self.with_genesis {
+            self.spawn_infra_probe(expected_gen, CycleTracker::new(1));
+            return;
+        }
         let now = js_sys::Date::now();
         let needs_keyset_retry = self
             .genesis_keyset
@@ -464,7 +525,9 @@ impl AdminMonitor {
     ) {
         let base_url = self.token_base_url.try_get_value().unwrap_or_default();
         spawn_local(async move {
+            let started = monotonic_ms();
             let (next_health, retry_after) = genesis_client::fetch_health(&base_url).await;
+            let took_ms = monotonic_ms() - started;
             if !self.is_active(expected_gen) {
                 return;
             }
@@ -472,6 +535,7 @@ impl AdminMonitor {
                 .genesis_health
                 .try_get_untracked()
                 .unwrap_or(HealthState::Checking);
+            self.note_genesis(&prev_health, &next_health, took_ms);
             if prev_health != next_health {
                 self.genesis_health.try_set(next_health.clone());
             }
@@ -561,6 +625,13 @@ fn failure(error: &AppError) -> String {
     }
 }
 
+/// A clock that nobody can set, for measuring. It falls back to the time of day.
+pub(super) fn monotonic_ms() -> f64 {
+    window()
+        .performance()
+        .map_or_else(js_sys::Date::now, |clock| clock.now())
+}
+
 fn random_jitter_ms() -> u32 {
     let mut bytes = [0_u8; 4];
     if getrandom::fill(&mut bytes).is_ok() {
@@ -570,20 +641,28 @@ fn random_jitter_ms() -> u32 {
     }
 }
 
-/// Calm monitor status bar showing live cadence, `"Last checked …"` (outside live regions),
-/// and the four-service sign-in flow legend.
+/// Calm monitor status bar showing live cadence, which replica answered, and `"Last checked …"`
+/// (outside live regions).
 #[component]
 pub(super) fn MonitorStatusBar(
     monitor: AdminMonitor,
+    infra: Signal<InfraSnapshot>,
     overdue: Signal<bool>,
     trouble: Signal<bool>,
 ) -> impl IntoView {
+    // The numbers belong to one replica. With several, another one may answer the next time.
+    let replica = Memo::new(move |_| {
+        infra.with(|infra| {
+            let history = infra.last_good.as_ref()?.history.as_ref()?;
+            Some((history.replica.clone(), history.started_at.clone()))
+        })
+    });
     let last_checked =
         move || format_last_checked(monitor.last_completed_at_ms.get(), monitor.now_ms.get());
     view! {
         <section
-            aria-label="Monitor status and sign-in flow"
-            class="min-w-0 space-y-2.5 rounded-lg border border-gray-200 bg-gray-50/80 px-3.5 py-3 sm:px-4 dark:border-gray-700 dark:bg-gray-800/60"
+            aria-label="Monitor status"
+            class="min-w-0 rounded-lg border border-gray-200 bg-gray-50/80 px-3.5 py-3 sm:px-4 dark:border-gray-700 dark:bg-gray-800/60"
         >
             <div class="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
                 <div class="flex min-w-0 items-center gap-2 text-xs font-medium text-gray-700 dark:text-gray-200">
@@ -614,6 +693,14 @@ pub(super) fn MonitorStatusBar(
                     }}
                     <span class="min-w-0 break-words">{move || monitor.status_label.get()}</span>
                 </div>
+                {move || replica.get().map(|(id, started_at)| view! {
+                    <span class="min-w-0 break-words text-xs text-gray-500 dark:text-gray-400">
+                        "Numbers of replica "
+                        <span class="font-mono text-gray-700 dark:text-gray-200">{id}</span>
+                        ", running since "
+                        <DateTime value=started_at />
+                    </span>
+                })}
                 <span
                     id="admin-last-checked"
                     class="min-w-0 break-words text-xs tabular-nums text-gray-500 dark:text-gray-400"
@@ -621,41 +708,7 @@ pub(super) fn MonitorStatusBar(
                     {last_checked}
                 </span>
             </div>
-
-            <div class="border-t border-gray-200/80 pt-2.5 dark:border-gray-700/80">
-                <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-                    <span class="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                        "Sign-in path"
-                    </span>
-                    <ol class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1.5 text-xs text-gray-700 dark:text-gray-200">
-                        <FlowStep name="Browser" detail=None first=true />
-                        <FlowStep name="Genesis" detail=Some("entry token") first=false />
-                        <FlowStep name="Permesi" detail=Some("Platform") first=false />
-                        <FlowStep name="Database & OpenBao" detail=None first=false />
-                    </ol>
-                </div>
-                <p class="mt-1.5 text-xs text-gray-600 dark:text-gray-300">
-                    "Genesis stands in front of Permesi and gives the browser a 2-minute signed token before sign-in, sign-up, or password reset. Without Genesis nobody can start those steps; people already signed in stay signed in."
-                </p>
-            </div>
         </section>
-    }
-}
-
-#[component]
-fn FlowStep(name: &'static str, detail: Option<&'static str>, first: bool) -> impl IntoView {
-    view! {
-        <li class="inline-flex flex-wrap items-center gap-1.5">
-            {(!first).then(|| view! {
-                <Icon name=IconName::ChevronRight size=icon_size::INLINE class="text-gray-400 dark:text-gray-500" />
-            })}
-            <span class="inline-flex flex-wrap items-baseline gap-1 rounded-md border border-gray-200 bg-white px-2 py-0.5 dark:border-gray-600 dark:bg-gray-800">
-                <span class="font-medium text-gray-900 dark:text-white">{name}</span>
-                {detail.map(|note| view! {
-                    <span class="text-gray-500 dark:text-gray-400">{format!("({note})")}</span>
-                })}
-            </span>
-        </li>
     }
 }
 

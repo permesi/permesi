@@ -16,6 +16,7 @@
 //!    mount starts checks again. Settings elevation and expiry do not affect checks.
 
 use super::HealthState;
+use crate::dashboard::State;
 
 /// Normal delay between completed healthy checks (30 seconds).
 pub const BASE_INTERVAL_SECS: u32 = 30;
@@ -398,9 +399,9 @@ pub enum InfraDigestPhase {
     Loading,
     /// Latest `/v1/auth/admin/infra` request succeeded.
     Fresh {
-        database_ok: bool,
-        openbao_ok: bool,
-        platform_ok: bool,
+        database: State,
+        openbao: State,
+        platform: State,
     },
     /// Latest `/v1/auth/admin/infra` request failed; displaying older retained values.
     Stale,
@@ -419,9 +420,9 @@ pub struct MonitorDigest {
 }
 
 const ALL_HEALTHY: InfraDigestPhase = InfraDigestPhase::Fresh {
-    database_ok: true,
-    openbao_ok: true,
-    platform_ok: true,
+    database: State::Healthy,
+    openbao: State::Healthy,
+    platform: State::Healthy,
 };
 
 /// Produces a single concise screen-reader announcement when [`MonitorDigest`] changes, or `None`
@@ -491,22 +492,15 @@ fn spoken_infra_phase(phase: InfraDigestPhase) -> String {
         InfraDigestPhase::Loading => String::new(),
         ALL_HEALTHY => "Database, OpenBao, and Platform are healthy.".to_owned(),
         InfraDigestPhase::Fresh {
-            database_ok,
-            openbao_ok,
-            platform_ok,
-        } => {
-            let word = |ok| if ok { "healthy" } else { "not fully available" };
-            format!(
-                "Database is {}, OpenBao is {}, Platform is {}.",
-                word(database_ok),
-                word(openbao_ok),
-                if platform_ok {
-                    "healthy"
-                } else {
-                    "partly unavailable"
-                },
-            )
-        }
+            database,
+            openbao,
+            platform,
+        } => format!(
+            "Database is {}, OpenBao is {}, Platform is {}.",
+            database.label().to_lowercase(),
+            openbao.label().to_lowercase(),
+            platform.label().to_lowercase(),
+        ),
         InfraDigestPhase::Stale => {
             "Database, OpenBao, and Platform values are out of date.".to_owned()
         }
@@ -536,9 +530,9 @@ fn remaining_delay_ms(planned_delay_ms: u32, elapsed_ms: f64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        CycleOutcome, InfraDigestPhase, KEYSET_REFRESH_MS, MonitorDigest, MonitorRhythm,
-        ScheduleCommand, announcement_on_change, backoff_seconds, format_elapsed_age,
-        format_last_checked, next_delay_ms, should_fetch_keyset_after_health,
+        ALL_HEALTHY, CycleOutcome, InfraDigestPhase, KEYSET_REFRESH_MS, MonitorDigest,
+        MonitorRhythm, ScheduleCommand, State, announcement_on_change, backoff_seconds,
+        format_elapsed_age, format_last_checked, next_delay_ms, should_fetch_keyset_after_health,
     };
     use crate::genesis::HealthState;
 
@@ -803,11 +797,7 @@ mod tests {
         let healthy = MonitorDigest {
             genesis_slug: "live",
             key_alignment_slug: "accepted",
-            infra_phase: InfraDigestPhase::Fresh {
-                database_ok: true,
-                openbao_ok: true,
-                platform_ok: true,
-            },
+            infra_phase: ALL_HEALTHY,
             paused: false,
         };
         assert_eq!(announcement_on_change(None, &healthy), None);
@@ -835,6 +825,18 @@ mod tests {
         assert!(
             announcement_on_change(Some(&loading), &broken)
                 .is_some_and(|msg| msg.contains("unavailable") && msg.contains("failed"))
+        );
+        let full = MonitorDigest {
+            infra_phase: InfraDigestPhase::Fresh {
+                database: State::Degraded,
+                openbao: State::Healthy,
+                platform: State::Unavailable,
+            },
+            ..healthy
+        };
+        assert_eq!(
+            announcement_on_change(Some(&healthy), &full).as_deref(),
+            Some("Database is degraded, OpenBao is healthy, Platform is unavailable.")
         );
         // Repeated stale check says nothing further.
         assert_eq!(announcement_on_change(Some(&stale), &stale), None);

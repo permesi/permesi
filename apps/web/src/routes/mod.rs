@@ -3,13 +3,18 @@
 
 mod activity;
 mod admin;
+mod admin_cards;
 mod admin_claim;
 mod admin_email_registration;
+mod admin_events;
+mod admin_flow;
 mod admin_genesis;
 mod admin_human_check;
 mod admin_monitor;
 mod admin_network_bans;
 mod admin_network_limits;
+mod admin_request_limits;
+mod admin_traffic;
 mod admin_user_images;
 mod applications;
 mod dashboard;
@@ -87,6 +92,7 @@ pub mod paths {
     pub const ADMIN: &str = "/console/admin";
     pub const ADMIN_CLAIM: &str = "/console/admin/claim";
     pub const ADMIN_ACTIVITY: &str = "/console/admin/activity";
+    pub const ADMIN_TRAFFIC: &str = "/console/admin/traffic";
     pub const ADMIN_NETWORK_LIMITS: &str = "/console/admin/network-limits";
     pub const APPLICATIONS: &str = crate::features::oauth::paths::APPLICATIONS;
     pub const APPLICATION_NEW: &str = "/console/applications/new";
@@ -145,6 +151,7 @@ pub fn AppRoutes() -> impl IntoView {
                     <Route path=path!("") view=AdminPage />
                     <Route path=path!("claim") view=AdminClaimPage />
                     <Route path=path!("activity") view=activity::AdminActivityPage />
+                    <Route path=path!("traffic") view=admin_traffic::AdminTrafficPage />
                     <Route path=path!("network-limits") view=admin_network_limits::AdminNetworkLimitsPage />
                 </ParentRoute>
 

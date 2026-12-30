@@ -322,6 +322,28 @@ pub async fn post_empty_with_credentials(path: &str) -> Result<(), AppError> {
     handle_empty_response(response).await
 }
 
+/// Posts an empty body with cookies and custom headers, and reads the answer.
+pub async fn post_empty_with_headers_with_credentials_response<T: DeserializeOwned>(
+    path: &str,
+    headers: &[(String, String)],
+) -> Result<T, AppError> {
+    let url = build_url(path);
+    let response = send_with_timeout(move |signal| {
+        let mut builder = Request::post(&url)
+            .credentials(RequestCredentials::Include)
+            .abort_signal(Some(signal));
+        for (name, value) in headers {
+            builder = builder.header(name, value);
+        }
+        builder
+            .body("")
+            .map_err(|err| AppError::Serialization(format!("Failed to build request: {err}")))
+    })
+    .await?;
+
+    handle_json_response(response).await
+}
+
 /// Deletes a resource with custom headers and cookies.
 pub async fn delete_json_with_headers_with_credentials(
     path: &str,

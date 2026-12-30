@@ -12,7 +12,8 @@ import {createBrowserWorkspace,devToolsListUrl,devToolsReady} from './browser_fi
 import {checkSecuritySettings} from './security_settings.mjs';
 import {checkProviderConnection, checkProviderSettings, checkProviderSignIn, checkApplicationRules, checkWithoutPassword, checkSignOutPerson, providerReply} from './providers.mjs';
 import {checkRegistrationCard, checkSignupSettings, emailRegistrationSetting, registrationReply} from './email_registration.mjs';
-import {checkMonitor, monitorInfra, monitorReply} from './monitor.mjs';
+import {checkMonitor, flowReply, monitorInfra, monitorReply} from './monitor.mjs';
+import {requestLimitsReply} from './traffic.mjs';
 import {checkPasskeyRegistration, checkPasskeySignIn, passkeyReply} from './passkeys.mjs';
 const webRoot = path.resolve(import.meta.dirname, '..');
 const root = process.env.PERMESI_WEB_TEST_DIST
@@ -131,6 +132,8 @@ const server=http.createServer(async(req,res)=>{
   const admission=req.headers['x-permesi-zero-token'];
   if(admission){admittedFor.add(purposeOf(p));if(admission!==`fixture-admission-${purposeOf(p)}`)fixtureFailures.push(`${p} came with ${admission}`);}
   if(mutationForbidden && req.method!=='GET')return send(404,'');
+  const limited=requestLimitsReply(p,req.method,input);if(limited)return send(...limited);
+  const flow=flowReply(p,req.method,admission,rawBody);if(flow)return send(...flow);
   const passkey=passkeyReply(p,input,()=>{sessionKind='full';});if(passkey)return send(...passkey);
   const registration=await registrationReply(req.method,p,input);if(registration)return send(...registration);
   const provider=providerReply(req.method,p,input);if(provider)return send(...provider);
@@ -1266,7 +1269,7 @@ try {
  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  sessionIsOperator=true;await goto('/console/admin/claim');await wait("document.querySelector('input[placeholder=\"s.xxxxx\"]')");
  const stepUp=async()=>{await wait("document.querySelector('input[placeholder=\"s.xxxxx\"]')");await evaluate("(()=>{const input=document.querySelector('input[placeholder=\"s.xxxxx\"]');input.value='fixture-step-up';input.dispatchEvent(new Event('input',{bubbles:true}));})()");await click('Elevate');await wait("location.pathname==='/console/admin'");};
- const overview=async()=>{await click('Admin Overview');await wait("document.body.innerText.includes('Pool Size')");};
+ const overview=async()=>{await click('Admin Overview');await wait("document.body.innerText.includes('Connections of this replica')");};
  const reelevate=async()=>{await click('Elevate Session');await stepUp();await overview();};
  await checkMonitor({goto,wait,click,evaluate,requests,reads:monitorReads,screenshots,reelevate,open:async()=>{await stepUp();await overview();}});
  await checkRegistrationCard({wait,click,evaluate,requests,screenshots,reelevate});

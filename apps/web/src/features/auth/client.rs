@@ -4,14 +4,15 @@
 
 use crate::{
     app_lib::{
-        AppError, api::put_json_with_credentials, get_json_with_credentials,
-        get_optional_json_with_credentials, get_public_json, post_empty_with_credentials,
-        post_json_with_headers, post_json_with_headers_response,
+        AppError,
+        api::{post_empty_with_headers_with_credentials_response, put_json_with_credentials},
+        get_json_with_credentials, get_optional_json_with_credentials, get_public_json,
+        post_empty_with_credentials, post_json_with_headers, post_json_with_headers_response,
         post_json_with_headers_with_credentials, post_json_with_headers_with_credentials_response,
     },
     features::auth::types::{
         AdminBootstrapRequest, AdminBootstrapResponse, AdminElevateRequest, AdminElevateResponse,
-        AdminInfraResponse, AdminStatusResponse, AuthSettings, EmailRegistration,
+        AdminInfraResponse, AdminStatusResponse, AuthSettings, EmailRegistration, FlowCheck,
         HigherLimitRequest, HumanCheckMode, HumanCheckStatus, MfaRecoveryRequest,
         MfaTotpEnrollFinishRequest, MfaTotpEnrollStartResponse, MfaTotpVerifyRequest,
         NetworkLimitChange, NetworkLimits, OpaqueLoginFinishRequest, OpaqueLoginStartRequest,
@@ -27,6 +28,7 @@ use crate::{
         WebauthnRegisterFinishRequest, WebauthnRegisterStartResponse,
     },
 };
+use permesi_web::dashboard::traffic::{RequestLimits, RequestLimitsChange};
 
 /// Starts OPAQUE signup and returns the server response.
 /// Requires a zero-token header and must never log the registration payload.
@@ -321,6 +323,27 @@ pub async fn admin_status() -> Result<AdminStatusResponse, AppError> {
 /// request. The overview needs no elevation and reads do not extend the session.
 pub(crate) async fn admin_infra() -> Result<AdminInfraResponse, (AppError, Option<u32>)> {
     crate::app_lib::api::get_json_with_credentials_and_retry_after("/v1/auth/admin/infra").await
+}
+
+/// Asks Permesi whether it would accept this entry token for a sign-in, and whether its database
+/// and `OpenBao` answer. Permesi does not use the token up and writes nothing. The server checks
+/// the operator's session first. The token must never be logged.
+pub(crate) async fn admin_flow_check(zero_token: &str) -> Result<FlowCheck, AppError> {
+    let headers = vec![("X-Permesi-Zero-Token".to_string(), zero_token.to_string())];
+    post_empty_with_headers_with_credentials_response("/v1/auth/admin/flow-check", &headers).await
+}
+
+/// Reads how many requests a replica accepts; the server requires an elevated operator.
+pub(crate) async fn admin_request_limits() -> Result<RequestLimits, AppError> {
+    get_json_with_credentials("/v1/auth/admin/request-limits").await
+}
+
+/// Changes how many requests every replica accepts; the server requires an elevated operator,
+/// checks the bounds and records who did it.
+pub(crate) async fn admin_set_request_limits(
+    change: RequestLimitsChange,
+) -> Result<RequestLimits, AppError> {
+    put_json_with_credentials("/v1/auth/admin/request-limits", &change).await
 }
 
 /// Reads the platform-wide user image switch; the server requires an elevated operator.

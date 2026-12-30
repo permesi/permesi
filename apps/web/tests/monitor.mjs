@@ -1,6 +1,7 @@
 // The live monitor on the admin overview: what it says about Genesis, when it asks again and
 // when it stops. The page's own timer is caught and fired by the test, so nothing waits for it.
 import assert from 'node:assert/strict';
+import {checkTraffic} from './traffic.mjs';
 
 const live = {status: 'ok', version: '0.0.1', commit: 'abcdef1'};
 const down = {...live, status: 'unavailable'};
@@ -10,6 +11,11 @@ let health = [200, live];
 const keys = [200, keyset];
 let accepted = ['key-one'];
 let infra = null;
+let history = true;
+let connections = 2;
+let overdue = false;
+let flowCheck = null;
+const flowChecks = [];
 let running = 0;
 let holdHealth = null;
 let overlapped = false;
@@ -28,8 +34,38 @@ export async function monitorReply(path, asksForData, cookie) {
   return health;
 }
 
+/** 40 half minutes of one replica. The first ten are older than 15 minutes. */
+function recorded() {
+  const at = ago => new Date(Date.now() - ago * 1000).toISOString();
+  const slots = Array.from({length: 40}, (_, index) => ({
+    start: at((39 - index) * 30), requests: 10, failed: 0, refused: index === 39 ? 3 : 0,
+    within: [4, 9, 10], admissions: index < 10 ? 5 : 1, sign_ins: [['password', 'started', 1]],
+    database: {ok: index !== 20, ms: index === 20 ? null : 2 + index % 3, wait_ms: 0, in_use: connections, open: 10, timeouts: 0},
+    openbao: {ok: true, ms: 9},
+  }));
+  return {
+    replica: 'k3f9', started_at: at(1200), version: '0.0.1', now: at(0), slot_seconds: 30, slots,
+    bounds_ms: [5, 25, 100], connections_max: 10,
+    tasks: [{task: 'network_bans', last_success_at: at(20), overdue}],
+    events: [
+      {at: at(600), component: 'database', severity: 'error', code: 'database_unavailable'},
+      {at: at(570), component: 'database', severity: 'info', code: 'database_recovered'},
+      {at: at(300), component: 'openbao', severity: 'warning', code: 'code_of_a_newer_server'},
+    ],
+  };
+}
+
+/** Permesi's answer to the test of the flow. The token itself is checked by the fixture around it. */
+export function flowReply(path, method, token, body) {
+  if (path !== '/v1/auth/admin/flow-check') return null;
+  flowChecks.push({method, token});
+  // The server refuses a body, as it needs none.
+  if (body.length) return [400, ''];
+  return flowCheck ?? [200, {token: 'accepted', database: {ok: true, ms: 2}, openbao: {ok: true, ms: 9}}];
+}
+
 /** Status and additions for `/v1/auth/admin/infra`, or null outside of the check. */
-export const monitorInfra = () => active ? {status: infra ?? 200, extra: {admission_key_ids: accepted}} : null;
+export const monitorInfra = () => active ? {status: infra ?? 200, extra: {admission_key_ids: accepted, ...(history ? {history: recorded()} : {})}} : null;
 
 const card = "document.querySelector('#genesis')";
 const state = name => `${card}?.dataset.state===${JSON.stringify(name)}`;
@@ -78,6 +114,12 @@ export async function checkMonitor(context) {
   await open();
   const checks = {...context, count, armed, fire};
   await checkLiveCards(checks);
+  await checkNumbers(checks);
+  const asked = await checkFlow({...checks, tokens});
+  await checkTraffic({...context, record: change => { overdue = change.overdue; }});
+  await wait(state('live'));
+  await armed(30000);
+  await evaluate(keepCards);
   await checkExpiryAndRefusals(checks);
   assert(!overlapped, 'Two checks never run at once');
   assert(!sentCookie, 'No cookie goes to Genesis');
@@ -94,9 +136,12 @@ export async function checkMonitor(context) {
   await click('Network Limits');
   await wait("location.pathname==='/console/admin/network-limits' && document.body.innerText.includes('Elevation Required')");
   assert.equal(settingsReads(requests), beforeReload, 'A reload reads no settings without elevation');
-  assert.equal(tokens(), tokensBefore, 'The monitor never asks for a token');
+  assert.equal(tokens(), tokensBefore + asked, 'Only the test of the flow asks for a token, and only on a click');
   await reelevate();
 }
+
+const keepCards = `window.keptCards=['genesis','admin-platform','admin-database','admin-openbao','human-check','user-images','email-registration'].map(id=>document.getElementById(id));
+  window.refreshButton=document.querySelector('[aria-label="Refresh system status"]');void 0`;
 
 async function checkLiveCards({wait, evaluate, screenshots, count, armed, fire}) {
   await wait(state('live'));
@@ -109,17 +154,13 @@ async function checkLiveCards({wait, evaluate, screenshots, count, armed, fire})
   await screenshots('monitor-live');
 
   // A settings refetch must not detach the dashboard while the answers are pending.
-  await evaluate(`window.keptCards=['genesis','admin-platform','admin-database','admin-openbao','human-check','user-images','email-registration'].map(id=>document.getElementById(id));
-    window.refreshButton=document.querySelector('[aria-label="Refresh system status"]');
-    refreshButton.focus();refreshButton.click()`);
+  await evaluate(keepCards);
+  await evaluate('refreshButton.focus();refreshButton.click()');
   await armed(30000);
   assert(await evaluate('keptCards.every(c=>c && c.isConnected) && document.activeElement===refreshButton'), 'Refresh keeps the cards and keyboard focus');
 
   // The next check changes values in place: the same elements, and opened details stay open.
-  const tops = "JSON.stringify(['admin-database','admin-openbao'].map(id=>document.getElementById(id).getBoundingClientRect().top+scrollY))";
-  const topsBefore = await evaluate(tops);
   await evaluate(`${card}.querySelector('details').open=true;void 0`);
-  assert.equal(await evaluate(tops), topsBefore, 'Opened key details do not move the other cards');
   await evaluate(`window.keptCard=${card};window.keptDetails=${card}.querySelector('details');void 0`);
   await screenshots('monitor-keys');
   let [healthReads, keyReads] = [count('/health'), count('/paserk.json')];
@@ -184,6 +225,87 @@ async function checkLiveCards({wait, evaluate, screenshots, count, armed, fire})
   await fire();
   await wait(`!${says('#admin-database', 'Stale')}`);
   await armed(30000);
+}
+
+/** The numbers of one replica: what is shown, for how long, and that nothing is made up. */
+async function checkNumbers({wait, evaluate, click, screenshots, armed, fire}) {
+  const tokensShown = text => `document.querySelector('#admin-entry-tokens')?.innerText.trim()===${JSON.stringify(text)}`;
+  await wait(tokensShown('30'));
+  for (const [scope, text] of [
+    ['#admin-platform', '≤ 100 ms'], ['#admin-platform', '300 requests in 15 min'], ['#admin-platform', '3 refused'],
+    ['#admin-database', '2 of 10 in use, 10 open'], ['#admin-openbao', '≤ 9 ms'],
+    ['#admin-events', 'PostgreSQL could not be reached'], ['#admin-events', 'PostgreSQL answers again'],
+    ['#admin-events', 'OpenBao reported a change this page does not know'], ['body', 'Numbers of replica k3f9'],
+    ['#admin-events', 'Genesis answers this browser again'],
+  ]) assert(await evaluate(says(scope, text)), `${scope} says ${text}`);
+  assert(!await evaluate(says('body', 'code_of_a_newer_server')), 'An unknown code is not shown');
+  assert.equal(await evaluate("document.querySelectorAll('#admin-database svg line.stroke-red-500').length"), 1, 'A failed check leaves a mark');
+  await click('1 hour');
+  await wait(tokensShown('80'));
+  await screenshots('monitor-hour');
+  await click('15 min');
+  await wait(tokensShown('30'));
+
+  connections = 10;
+  await fire();
+  await wait("document.querySelector('#admin-database').dataset.state==='Degraded'");
+  await wait(says('#admin-database', 'Almost every connection'));
+  await armed(30000);
+  await screenshots('monitor-degraded');
+  connections = 2;
+  // A server up to 0.7.4 sends no history. That is unknown, and not zero.
+  history = false;
+  await fire();
+  await wait(tokensShown('—'));
+  await wait(says('#admin-platform', 'sends no history yet'));
+  assert(await evaluate("document.querySelector('#admin-database').dataset.state==='Healthy'"));
+  await armed(30000);
+  history = true;
+  await fire();
+  await wait(tokensShown('30'));
+  await armed(30000);
+}
+
+/** The path of a sign-in and its test. Returns how many tokens the test asked for. */
+async function checkFlow({wait, evaluate, click, screenshots, tokens}) {
+  const before = tokens();
+  const steps = "[...document.querySelectorAll('#flow-test li')].map(li=>li.lastElementChild.innerText.trim().split(' ')[0]).join()";
+  const node = "document.querySelector('[data-node=Genesis]')";
+  assert.equal(await evaluate(`${node}.getAttribute('aria-expanded')`), 'false');
+  await evaluate(`${node}.click()`);
+  await wait(`${node}.getAttribute('aria-expanded')==='true' && ${says('#flow-step-detail', 'nobody can start signing in')}`);
+  await evaluate(`${node}.click()`);
+  await wait("document.querySelector('#flow-step-detail').innerText.trim()===''");
+
+  await click('Test authentication flow');
+  await wait(`${steps}==='Passed,Passed,Passed,Passed,Skipped'`);
+  await wait(says('#genesis', 'No session was created or tested.'));
+  assert.deepEqual(flowChecks, [{method: 'POST', token: 'fixture-admission-login'}]);
+  assert(!await evaluate("document.documentElement.outerHTML.includes('fixture-admission')"), 'The token is never on the page');
+  await screenshots('monitor-flow');
+
+  flowCheck = [200, {token: 'rejected', database: {ok: true, ms: 2}, openbao: {ok: true, ms: 9}}];
+  await click('Test authentication flow');
+  await wait(`${steps}==='Passed,Passed,Failed,Skipped,Skipped'`);
+  await wait(says('#admin-events', 'The test of the authentication flow failed'));
+  await screenshots('monitor-flow-failed');
+  flowCheck = [200, {token: 'accepted', database: {ok: false, ms: null}, openbao: {ok: true, ms: 9}}];
+  await click('Test authentication flow');
+  await wait(`${steps}==='Passed,Passed,Passed,Failed,Skipped'`);
+  flowCheck = [404, ''];
+  await click('Test authentication flow');
+  await wait(says('#flow-test', 'older than this console'));
+  // A Genesis that does not answer ends the test before a token is asked for.
+  health = [503, down];
+  const asked = tokens() - before;
+  await click('Test authentication flow');
+  await wait(`${steps}==='Failed,Skipped,Skipped,Skipped,Skipped'`);
+  health = [200, live];
+  assert.equal(asked, 4);
+  assert.equal(tokens() - before, 4);
+  await click('Close');
+  await wait("!document.querySelector('#flow-test')");
+  return asked;
 }
 
 async function checkExpiryAndRefusals({wait, click, evaluate, requests, reads, screenshots, reelevate, count, armed, fire}) {

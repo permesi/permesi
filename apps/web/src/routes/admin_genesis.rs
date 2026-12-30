@@ -6,8 +6,9 @@
 //! closing `<details>`, or re-announcing unchanged alerts.
 
 use super::{
-    admin::{CARD_DANGER, CARD_NORMAL, CARD_WARNING},
-    admin_monitor::KeysetSnapshot,
+    admin_cards::{ProbeChart, Verdicts, card_class, tone},
+    admin_flow::AuthenticationFlow,
+    admin_monitor::{AdminMonitor, InfraSnapshot, KeysetSnapshot},
 };
 use crate::{
     app_lib::config::AppConfig,
@@ -18,37 +19,76 @@ use crate::{
     },
 };
 use leptos::prelude::*;
+use permesi_web::dashboard::{Span, State, Totals, Verdict, bars};
 
-/// Renders Genesis health, active key alignment with Permesi, and expandable token details
-/// as one of the four equal system cards on `/console/admin`.
+/// State of Genesis from the last answers this browser got.
+pub(super) fn verdict(
+    health: &HealthState,
+    alignment: &KeyAlignment,
+    keys_stale: bool,
+    overdue: bool,
+) -> Verdict {
+    let mismatch = matches!(alignment, KeyAlignment::Mismatch { .. });
+    let (state, reason) = match health {
+        HealthState::Checking => (State::Checking, None),
+        _ if overdue => (State::Stale, None),
+        HealthState::Unavailable { .. } => (
+            State::Unavailable,
+            Some(
+                "Genesis says that it can't issue tokens now. Look at its log, its database and its OpenBao.",
+            ),
+        ),
+        HealthState::Unreachable { .. } => (
+            State::Unavailable,
+            Some(
+                "This browser gets no answer from Genesis. Check that it runs and that the token address of this console is right.",
+            ),
+        ),
+        HealthState::Unrecognized { .. } => (
+            State::Unavailable,
+            Some("Something else than Genesis answers at the token address of this console."),
+        ),
+        HealthState::LiveWithoutVersion { .. } => (
+            State::Degraded,
+            Some(
+                "Genesis is older than 0.7.3, and this Permesi refuses its tokens. Update Genesis.",
+            ),
+        ),
+        HealthState::Live { .. } if mismatch => (
+            State::Degraded,
+            Some(
+                "Permesi does not accept the key that Genesis signs with. Compare the keys in the details below.",
+            ),
+        ),
+        HealthState::Live { .. } if keys_stale => (
+            State::Degraded,
+            Some("The public keys of Genesis could not be read again."),
+        ),
+        HealthState::Live { .. } => (State::Healthy, None),
+    };
+    Verdict { state, reason }
+}
+
+/// Renders Genesis across the whole width: its state and numbers, the path of a sign-in with its
+/// test, and expandable token details. Genesis is asked by this browser. The tokens are counted
+/// by Permesi, because the request numbers of Genesis stay on its private metrics address.
 #[component]
 pub(super) fn GenesisCard(
-    health: Signal<HealthState>,
-    keyset: Signal<KeysetSnapshot>,
+    monitor: AdminMonitor,
+    infra: Signal<InfraSnapshot>,
+    genesis: Signal<Verdict>,
+    verdicts: Memo<Verdicts>,
     alignment: Signal<KeyAlignment>,
     accepted_key_ids: Signal<Option<Vec<String>>>,
-    now_ms: Signal<f64>,
     overdue: Signal<bool>,
-    paused: Signal<bool>,
+    span: RwSignal<Span>,
 ) -> impl IntoView {
     let raw_base = AppConfig::load().token_base_url;
-    let origin = StoredValue::new(safe_origin(&raw_base));
-    let paserk_href = StoredValue::new(paserk_url(&raw_base));
-
-    let card_class = move || {
-        let state = health.get();
-        if state.is_bad() {
-            CARD_DANGER
-        } else if matches!(alignment.get(), KeyAlignment::Mismatch { .. })
-            || matches!(state, HealthState::LiveWithoutVersion { .. })
-            || overdue.get()
-            || keyset.with(KeysetSnapshot::is_stale)
-        {
-            CARD_WARNING
-        } else {
-            CARD_NORMAL
-        }
-    };
+    let origin = safe_origin(&raw_base);
+    let paserk_href = paserk_url(&raw_base);
+    let health: Signal<HealthState> = monitor.genesis_health.into();
+    let keyset: Signal<KeysetSnapshot> = monitor.genesis_keyset.into();
+    let version = Memo::new(move |_| health.get().version_label().to_owned());
 
     view! {
         <section
@@ -56,185 +96,140 @@ pub(super) fn GenesisCard(
             aria-labelledby="genesis-heading"
             data-state=move || health.get().slug()
             data-key-alignment=move || alignment.get().slug()
-            class=card_class
+            class=move || card_class(genesis.get().state)
         >
-            <div class="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-2">
-                <div class="flex min-w-0 items-center gap-2">
-                    <Icon name=IconName::KeyRound size=icon_size::CONTROL class="text-gray-400 dark:text-gray-500" />
-                    <h2 id="genesis-heading" class="text-sm font-semibold text-gray-900 dark:text-white">
-                        "Genesis"
-                    </h2>
+            <div class="mb-4 flex min-w-0 flex-wrap items-start justify-between gap-2">
+                <div class="flex min-w-0 items-start gap-3">
+                    <Icon name=IconName::KeyRound size=icon_size::CONTROL class="mt-0.5 shrink-0 text-gray-500 dark:text-gray-400" />
+                    <div class="min-w-0">
+                        <h2 id="genesis-heading" class="text-base font-semibold text-gray-900 dark:text-white">
+                            "Genesis"
+                        </h2>
+                        <p class="break-words text-xs text-gray-500 dark:text-gray-400">
+                            "Version "
+                            {move || version.get()}
+                            ". Stands in front of Permesi and gives browsers a token for 2 minutes before they sign in, sign up or reset a password."
+                        </p>
+                    </div>
                 </div>
-                <GenesisBadges health alignment overdue paused />
+                <GenesisBadges genesis health alignment />
             </div>
 
-            <GenesisSummaryRows health keyset overdue origin=origin.get_value() />
-
             <GenesisHealthNotice health />
-
             <KeyMismatchBanner alignment />
+
+            <div class="mt-4 grid min-w-0 grid-cols-1 gap-x-6 gap-y-5 xl:grid-cols-[minmax(0,1fr)_16rem]">
+                <AuthenticationFlow monitor infra genesis verdicts />
+                <GenesisNumbers monitor infra genesis alignment span />
+            </div>
 
             <GenesisTokenDetails
                 health
                 keyset
                 overdue
                 accepted_key_ids
-                now_ms
-                paserk_href=paserk_href.get_value()
+                now_ms=monitor.now_ms.into()
+                paserk_href
+                origin
             />
         </section>
     }
 }
 
-/// Renders the live indicator dot (respecting `prefers-reduced-motion`) and status badges
-/// in the top-right corner, aligned with `Platform`, `Database`, and `OpenBao`.
+/// The state, and what exactly is wrong when Genesis answers but can't be used.
 #[component]
 fn GenesisBadges(
+    genesis: Signal<Verdict>,
     health: Signal<HealthState>,
     alignment: Signal<KeyAlignment>,
-    overdue: Signal<bool>,
-    paused: Signal<bool>,
 ) -> impl IntoView {
-    let badge_state = Memo::new(move |_| {
-        let state = health.get();
-        let live = matches!(state, HealthState::Live { .. });
-        let old = overdue.get() && state.is_live();
-        let legacy = matches!(state, HealthState::LiveWithoutVersion { .. });
-        let mismatch = matches!(alignment.get(), KeyAlignment::Mismatch { .. });
-        let (tone, label) = if old {
-            (StatusTone::Warning, "Stale")
-        } else if legacy {
-            (StatusTone::Warning, "Update needed")
-        } else if mismatch && live {
-            (StatusTone::Warning, "Key not accepted")
-        } else {
-            (badge_tone(&state), state.badge_label())
-        };
-        let extra_mismatch_badge = mismatch && (old || legacy || state.is_bad());
-        let pulse = live && !old && !mismatch && !paused.get();
-        (tone, label, pulse, extra_mismatch_badge)
+    let badges = Memo::new(move |_| {
+        (
+            genesis.get().state,
+            matches!(health.get(), HealthState::LiveWithoutVersion { .. }),
+            matches!(alignment.get(), KeyAlignment::Mismatch { .. }),
+        )
     });
-
     view! {
-        {move || {
-            let (tone, label, pulse, extra_mismatch_badge) = badge_state.get();
-            view! {
-                <div class="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-                    {pulse.then(|| view! {
-                        <span class="relative flex size-2.5 shrink-0" aria-hidden="true">
-                            <span class="absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75 motion-safe:animate-ping motion-reduce:hidden"></span>
-                            <span class="relative inline-flex size-2.5 rounded-full bg-emerald-500"></span>
-                        </span>
-                    })}
-                    <StatusBadge tone label />
-                    {extra_mismatch_badge.then(|| view! {
-                        <StatusBadge tone=StatusTone::Warning label="Key not accepted" />
-                    })}
-                </div>
-            }
-        }}
-    }
-}
-
-const fn badge_tone(state: &HealthState) -> StatusTone {
-    match state {
-        HealthState::Checking => StatusTone::Neutral,
-        HealthState::Live { .. } | HealthState::LiveWithoutVersion { .. } => StatusTone::Positive,
-        HealthState::Unavailable { .. }
-        | HealthState::Unreachable { .. }
-        | HealthState::Unrecognized { .. } => StatusTone::Danger,
-    }
-}
-
-/// Key-value rows matching `Platform`, `Database`, and `OpenBao`, without repeating the
-/// sign-in flow explanation from the monitor bar.
-#[component]
-fn GenesisSummaryRows(
-    health: Signal<HealthState>,
-    keyset: Signal<KeysetSnapshot>,
-    overdue: Signal<bool>,
-    origin: Option<String>,
-) -> impl IntoView {
-    let status_text = Memo::new(move |_| {
-        let state = health.get();
-        if overdue.get() && state.is_live() {
-            "Live at the last check".to_owned()
-        } else {
-            status_summary(&state)
-        }
-    });
-    let version_text = Memo::new(move |_| health.get().version_label().to_owned());
-    let key_text = Memo::new(move |_| keyset.with(active_key_summary));
-
-    view! {
-        <div class="space-y-2">
-            <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
-                <span class="text-gray-500 dark:text-gray-400">"Status"</span>
-                <span class="min-w-0 break-words font-medium text-gray-900 dark:text-white">
-                    {move || status_text.get()}
-                </span>
-            </div>
-            <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
-                <span class="text-gray-500 dark:text-gray-400">"Version"</span>
-                <span class="min-w-0 break-words font-medium text-gray-900 dark:text-white">
-                    {move || version_text.get()}
-                </span>
-            </div>
-            <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
-                <span class="text-gray-500 dark:text-gray-400">"Provides"</span>
-                <span class="min-w-0 break-words font-medium text-gray-900 dark:text-white">
-                    "2-minute entry tokens"
-                </span>
-            </div>
-            <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
-                <span class="text-gray-500 dark:text-gray-400">"Signing key"</span>
-                <span class="min-w-0 break-all font-mono text-xs text-gray-900 dark:text-white">
-                    {move || key_text.get()}
-                </span>
-            </div>
-            <p class="pt-1 text-xs text-gray-500 dark:text-gray-400">
-                {match origin {
-                    Some(url) => view! {
-                        <span>
-                            "Checked from your browser at "
-                            <code class="break-all font-mono text-gray-700 dark:text-gray-300">{url}</code>
-                            "."
-                        </span>
-                    }.into_any(),
-                    None => view! {
-                        <span>"Checked directly from your browser."</span>
-                    }.into_any(),
-                }}
-            </p>
+        <div class="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+            {move || {
+                let (state, old, mismatch) = badges.get();
+                view! {
+                    {old.then(|| view! { <StatusBadge tone=StatusTone::Warning label="Update needed" /> })}
+                    {mismatch.then(|| view! { <StatusBadge tone=StatusTone::Warning label="Key not accepted" /> })}
+                    <StatusBadge tone=tone(state) label=state.label() />
+                }
+            }}
         </div>
     }
 }
 
-fn status_summary(state: &HealthState) -> String {
-    match state {
-        HealthState::Checking => "Checking…".to_owned(),
-        HealthState::Live { .. } | HealthState::LiveWithoutVersion { .. } => "Live".to_owned(),
-        HealthState::Unavailable { .. } => "Unavailable (HTTP 503)".to_owned(),
-        HealthState::Unreachable { timed_out: true } => "Timed out from this browser".to_owned(),
-        HealthState::Unreachable { timed_out: false } => {
-            "Not reachable from this browser".to_owned()
-        }
-        HealthState::Unrecognized { status: Some(code) } => {
-            format!("Unexpected answer (HTTP {code})")
-        }
-        HealthState::Unrecognized { status: None } => "Invalid Genesis address".to_owned(),
-    }
-}
-
-fn active_key_summary(snapshot: &KeysetSnapshot) -> String {
-    match (&snapshot.latest, &snapshot.loaded) {
-        (KeysetState::Loaded(loaded), _) => loaded.active_kid.clone(),
-        (_, Some(retained)) => format!("{} (not refreshed)", retained.active_kid),
-        (KeysetState::Checking, None) => "Checking…".to_owned(),
-        (KeysetState::RateLimited { .. }, None) => "Busy (HTTP 429)".to_owned(),
-        (KeysetState::Unreachable { .. }, None) => "Not reachable".to_owned(),
-        (KeysetState::HttpError { status }, None) => format!("Unavailable (HTTP {status})"),
-        (KeysetState::Unrecognized, None) => "Unreadable key list".to_owned(),
+/// Accepted tokens over time, how fast Genesis answers this browser, and its signing key.
+#[component]
+fn GenesisNumbers(
+    monitor: AdminMonitor,
+    infra: Signal<InfraSnapshot>,
+    genesis: Signal<Verdict>,
+    alignment: Signal<KeyAlignment>,
+    span: RwSignal<Span>,
+) -> impl IntoView {
+    // Nothing for a Permesi that sends no history yet, which is not zero.
+    let admissions = Memo::new(move |_| {
+        infra.with(|infra| {
+            let history = infra.last_good.as_ref()?.history.as_ref()?;
+            let slots = span.get().of(history);
+            Some((
+                Totals::of(slots).admissions,
+                slots.iter().map(|slot| slot.admissions).collect::<Vec<_>>(),
+            ))
+        })
+    });
+    let heights = Memo::new(move |_| {
+        admissions.with(|admissions| {
+            let values = admissions.as_ref().map(|(_, values)| values.as_slice());
+            bars(values.unwrap_or_default(), span.get().slots(), 30)
+        })
+    });
+    let times = Signal::derive(move || {
+        monitor.genesis_times.with(|times| {
+            times
+                .get(times.len().saturating_sub(span.get().slots())..)
+                .unwrap_or_default()
+                .to_vec()
+        })
+    });
+    let key = move || match alignment.get() {
+        KeyAlignment::Accepted => "Accepted by Permesi",
+        KeyAlignment::Mismatch { .. } => "Not accepted by Permesi",
+        KeyAlignment::Unknown => "Unknown",
+    };
+    view! {
+        <div class="min-w-0 space-y-4">
+            <div>
+                <p class="text-xs text-gray-500 dark:text-gray-400">
+                    {move || format!("Entry tokens Permesi accepted, {}", span.get().label())}
+                </p>
+                <p id="admin-entry-tokens" class="text-2xl font-semibold tabular-nums text-gray-900 dark:text-white">
+                    {move || admissions.with(|admissions| admissions.as_ref().map_or_else(
+                        || "—".to_owned(),
+                        |(total, _)| total.to_string(),
+                    ))}
+                </p>
+                <div class="mt-1 flex h-10 items-end gap-px border-b border-gray-200 dark:border-gray-700" aria-hidden="true">
+                    {move || heights.get().into_iter().map(|height| view! {
+                        <span class="min-w-0 flex-1 rounded-t-sm bg-blue-500 dark:bg-blue-400" style:height=format!("{height}%")></span>
+                    }).collect_view()}
+                </div>
+            </div>
+            <div>
+                <p class="mb-1 text-xs text-gray-500 dark:text-gray-400">"Genesis asked by this browser"</p>
+                <ProbeChart name="Genesis check" times verdict=genesis span />
+            </div>
+            <p class="flex flex-wrap items-baseline justify-between gap-x-3 text-xs text-gray-500 dark:text-gray-400">
+                "Signing key"
+                <span class="font-medium text-gray-900 dark:text-white">{key}</span>
+            </p>
+        </div>
     }
 }
 
@@ -384,6 +379,7 @@ fn GenesisTokenDetails(
     accepted_key_ids: Signal<Option<Vec<String>>>,
     now_ms: Signal<f64>,
     paserk_href: Option<String>,
+    origin: Option<String>,
 ) -> impl IntoView {
     let commit_memo = Memo::new(move |_| health.get().commit().map(str::to_owned));
 
@@ -393,6 +389,13 @@ fn GenesisTokenDetails(
                 "Entry token details and public signing keys"
             </summary>
             <div class="mt-2.5 space-y-3 text-xs text-gray-600 dark:text-gray-300">
+                {origin.map(|url| view! {
+                    <p>
+                        "Checked from your browser at "
+                        <code class="break-all font-mono text-gray-900 dark:text-gray-100">{url}</code>
+                        "."
+                    </p>
+                })}
                 <ul class="list-disc space-y-1 pl-4">
                     <li>
                         "Signed PASETO "

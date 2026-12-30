@@ -143,6 +143,11 @@ fn PlatformAdminSection() -> impl IntoView {
                     label="Sign-in Activity"
                 />
                 <SidebarLink
+                    href=paths::ADMIN_TRAFFIC
+                    icon=IconName::Raise
+                    label="Traffic & Limits"
+                />
+                <SidebarLink
                     href=paths::ADMIN_NETWORK_LIMITS
                     icon=IconName::Waiting
                     label="Network Limits"

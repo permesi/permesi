@@ -325,9 +325,14 @@ sequenceDiagram
     cycle finishes, with up to five seconds of jitter. Failures increase the wait to 60 then
     120 seconds. A longer `Retry-After` can extend it to five minutes before jitter.
   - The browser reads Genesis `/health` and `/paserk.json` without credentials, caching or redirects.
-    It never requests a token for monitoring. It checks the keys every five minutes, on health
+    It never requests a token for monitoring. Only a click on **Test authentication flow** does: that token goes to
+    `/v1/auth/admin/flow-check`, which verifies it and signs nobody in. The browser checks the keys every five minutes, on health
     changes and when keys disagree. A missing `admission_key_ids` skips comparison. A null or
     empty list means Permesi accepts no key. A Genesis without a version needs an update.
+  - Request counts, response times and events come from the `history` of one replica, named in the
+    status bar. A replica remembers up to one hour, so another one, or a restart, shows other numbers.
+    **Traffic & Limits** (`/console/admin/traffic`) uses the same checks without asking Genesis. Its
+    request limits need elevation, and a lower limit asks for confirmation.
   - Checks pause in a hidden tab or on **Pause**. On return or **Resume**, overdue checks run
     immediately. Failed reads and values more than 30 seconds past the planned check show as
     **Stale**. A 401 or 403 from the infrastructure endpoint clears the dashboard and stops checks

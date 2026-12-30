@@ -165,6 +165,9 @@ pub fn header_breadcrumbs(path: &str) -> Vec<String> {
         "/console/admin/activity" => {
             return vec!["Admin".to_owned(), "Sign-in activity".to_owned()];
         }
+        "/console/admin/traffic" => {
+            return vec!["Admin".to_owned(), "Traffic & limits".to_owned()];
+        }
         "/console/admin/claim" => return vec!["Admin".to_owned(), "Claim".to_owned()],
         "/login" => return vec!["Sign In".to_owned()],
         "/signup" => return vec!["Create Account".to_owned()],

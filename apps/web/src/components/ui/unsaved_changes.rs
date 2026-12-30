@@ -25,7 +25,7 @@ pub fn UnsavedChangesBanner(
         <div role="status" aria-live="polite">
             <Show when=move || visible.get()>
                 <div class="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-100">
-                    <div class="flex min-w-0 flex-1 items-start gap-2.5">
+                    <div class="flex min-w-0 flex-[1_1_14rem] items-start gap-2.5">
                         <Icon name=IconName::Warning size=icon_size::CONTROL class="mt-0.5 text-amber-700 dark:text-amber-300" />
                         <div class="min-w-0 space-y-1">
                             <p class="font-medium">

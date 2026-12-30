@@ -428,6 +428,15 @@ pub struct UserImagesSwitch {
     pub enabled: bool,
 }
 
+/// What Permesi says about the steps of the flow test it can judge.
+#[derive(Clone, Debug, Deserialize)]
+pub struct FlowCheck {
+    /// `accepted`, `rejected`, or `unavailable` when Permesi has no keys to check with.
+    pub token: String,
+    pub database: permesi_web::dashboard::Probe,
+    pub openbao: permesi_web::dashboard::Probe,
+}
+
 /// A present null reports zero accepted keys. Only omission skips comparison.
 fn null_is_none_accepted<'de, D: serde::Deserializer<'de>>(
     value: D,
@@ -447,6 +456,9 @@ pub struct AdminInfraResponse {
     /// right now, so it reads as an empty list.
     #[serde(default, deserialize_with = "null_is_none_accepted")]
     pub admission_key_ids: Option<Vec<String>>,
+    /// Numbers of the replica that answered. Absent on servers up to 0.7.4.
+    #[serde(default)]
+    pub history: Option<permesi_web::dashboard::History>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -464,12 +476,24 @@ pub struct OpenBaoStatus {
     pub version: String,
     /// `None` when the server could not ask OpenBao.
     pub sealed: Option<bool>,
+    /// Whether another node does the work. `None` when unknown, as below.
+    #[serde(default)]
+    pub standby: Option<bool>,
+    /// When the token that Permesi uses itself ends unless it is renewed.
+    #[serde(default)]
+    pub token_expires_at: Option<String>,
+    /// Whether that is so soon that a renewal must have failed.
+    #[serde(default)]
+    pub token_ending: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformStats {
     pub operator_count: Option<i64>,
     pub recent_attempts_count: Option<i64>,
+    /// How many of them did not succeed. Absent on servers up to 0.7.4.
+    #[serde(default, rename = "failed_attempts_count")]
+    pub failed_attempts: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
