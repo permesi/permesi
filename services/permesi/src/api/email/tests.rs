@@ -1,5 +1,6 @@
 //! Real database leases, authority checks, and authenticated delivery. No test assumes SMTP acceptance from a row alone.
 use super::*;
+use anyhow::Context as _;
 use sqlx::Row as _;
 use uuid::Uuid;
 mod metadata;
@@ -445,10 +446,10 @@ async fn outbox_runtime_login_and_schema_reapplication_preserve_claims() -> Resu
     Ok(())
 }
 
-/// The first failure is a warning and the next one an error; both say why, and neither repeats what
+/// The first failure is a warning and the next one an error. Each says why, and none repeats what
 /// the error text holds.
-#[test]
-fn storage_failure_is_logged_with_its_kind_and_without_its_text() -> Result<()> {
+#[tokio::test]
+async fn storage_failure_is_logged_with_its_kind_and_without_its_text() -> Result<()> {
     #[derive(Clone, Default)]
     struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
     impl std::io::Write for Log {
@@ -467,16 +468,26 @@ fn storage_failure_is_logged_with_its_kind_and_without_its_text() -> Result<()> 
         .with_ansi(false)
         .with_writer(move || writer.clone())
         .finish();
+    let mut config = fixtures::delivery(1)?;
+    config.database_timeout_ms = 7;
+    let Err(late) = bounded(&config, std::future::pending::<Result<()>>()).await else {
+        anyhow::bail!("expected the deadline");
+    };
     tracing::subscriber::with_default(subscriber, || {
         let timed_out = anyhow::Error::new(sqlx::Error::PoolTimedOut).context("alice@example.com");
         report_storage_failure(Purpose::PasswordReset, 1, &timed_out);
         let other = anyhow::anyhow!("no key for alice@example.com");
         report_storage_failure(Purpose::Verification, 2, &other);
+        report_storage_failure(
+            Purpose::SecurityNotice,
+            1,
+            &late.context("alice@example.com"),
+        );
     });
     let written = String::from_utf8(log.0.lock().map_err(|_| anyhow::anyhow!("log"))?.clone())?;
     let lines: Vec<&str> = written.lines().collect();
-    let [first, second] = lines[..] else {
-        anyhow::bail!("expected two lines: {written}");
+    let [first, second, third] = lines[..] else {
+        anyhow::bail!("expected three lines: {written}");
     };
     assert!(
         first.contains("WARN") && first.contains("password_reset"),
@@ -491,6 +502,10 @@ fn storage_failure_is_logged_with_its_kind_and_without_its_text() -> Result<()> 
         "{second}"
     );
     assert!(second.contains("not a database error"), "{second}");
+    assert!(
+        third.contains("WARN") && third.contains("deadline exceeded after 7 ms"),
+        "{third}"
+    );
     assert!(!written.contains("alice"), "{written}");
     Ok(())
 }

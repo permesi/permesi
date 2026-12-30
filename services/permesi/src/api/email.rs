@@ -20,7 +20,7 @@ mod storage;
 #[cfg(test)]
 mod tests;
 mod transport;
-use anyhow::{Context, Result};
+use anyhow::Result;
 pub use config::DeliveryConfig;
 use metrics::{EmailMetrics, Event};
 use payload::Purpose;
@@ -179,13 +179,17 @@ pub(crate) fn spawn_outbox_worker(
 /// hold an address. One failure that the next poll recovers from is only a warning.
 fn report_storage_failure(purpose: Purpose, failures: u32, error: &anyhow::Error) {
     let purpose = purpose.name();
-    let reason = error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<sqlx::Error>())
-        .map_or_else(
-            || "not a database error".to_owned(),
-            service_utils::database::safe_error_summary,
-        );
+    let reason = if let Some(deadline) = error.downcast_ref::<DeadlineExceeded>() {
+        deadline.to_string()
+    } else {
+        error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<sqlx::Error>())
+            .map_or_else(
+                || "not a database error".to_owned(),
+                service_utils::database::safe_error_summary,
+            )
+    };
     if failures > 1 {
         tracing::error!(
             purpose,
@@ -365,17 +369,22 @@ impl Batch<'_> {
     }
 }
 
+/// A SQL phase took longer than its limit. The text goes to the log and holds nothing else.
+#[derive(Debug, thiserror::Error)]
+#[error("email database deadline exceeded after {limit_ms} ms")]
+struct DeadlineExceeded {
+    limit_ms: u64,
+}
+
 /// Bounds each complete SQL phase including acquisition, lock waits and commit.
 async fn bounded<T>(
     config: &DeliveryConfig,
     operation: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
-    tokio::time::timeout(
-        Duration::from_millis(u64::try_from(config.database_timeout_ms)?),
-        operation,
-    )
-    .await
-    .context("email database deadline exceeded")?
+    let limit_ms = u64::try_from(config.database_timeout_ms)?;
+    tokio::time::timeout(Duration::from_millis(limit_ms), operation)
+        .await
+        .map_err(|_| DeadlineExceeded { limit_ms })?
 }
 
 fn backoff_delay(attempt: u32, base: Duration, max: Duration) -> Duration {
