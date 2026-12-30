@@ -77,13 +77,11 @@ impl Admission {
 }
 
 /// Deletes the IDs of tokens that expired and returns how many. Several replicas may run it together.
+/// The rows are not locked first: that takes the right to change them, which the service lacks.
 pub(super) async fn forget_expired(pool: &PgPool) -> Result<u64, sqlx::Error> {
-    let deleted = sqlx::query(
-        "DELETE FROM spent_admissions WHERE id IN (SELECT id FROM spent_admissions
-             WHERE expires_at <= clock_timestamp() FOR UPDATE SKIP LOCKED)",
-    )
-    .execute(pool)
-    .await?;
+    let deleted = sqlx::query("DELETE FROM spent_admissions WHERE expires_at <= clock_timestamp()")
+        .execute(pool)
+        .await?;
     Ok(deleted.rows_affected())
 }
 

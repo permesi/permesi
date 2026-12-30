@@ -135,6 +135,38 @@ async fn used_tokens_are_forgotten_only_after_they_expired() -> Result<()> {
     Ok(())
 }
 
+/// The service holds only the rights of `permesi_runtime`, which may delete these rows but not
+/// change or lock them. The other tests connect as the owner of the database.
+#[tokio::test]
+async fn used_tokens_are_forgotten_with_the_rights_of_the_service() -> Result<()> {
+    runtime::ensure_container_runtime()?;
+    let postgres = PostgresContainer::start("bridge").await?;
+    postgres.wait_until_ready().await?;
+    postgres.bootstrap().await?;
+    let service = PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE permesi_runtime")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(&postgres.admin_dsn_for_db("permesi"))
+        .await?;
+    sqlx::query(
+        "INSERT INTO spent_admissions (id,expires_at) VALUES
+         (uuidv4(),clock_timestamp()-interval '1 minute'),
+         (uuidv4(),clock_timestamp()+interval '1 minute')",
+    )
+    .execute(&service)
+    .await?;
+    assert_eq!(forget_expired(&service).await?, 1);
+    assert_eq!(forget_expired(&service).await?, 0, "one is still valid");
+    Ok(())
+}
+
 /// Signing in has a single-use exchange of its own, so its token may come again.
 #[tokio::test]
 async fn signing_in_does_not_use_the_token_up() -> Result<()> {
