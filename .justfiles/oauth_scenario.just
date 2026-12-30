@@ -28,4 +28,4 @@ oauth-scenario-harness-test *args:
 [doc("Measure sign-ins and token exchanges of one replica on a disposable local Podman stack")]
 load-test *args: (web-build "dist")
   cargo build --locked --release -p permesi -p genesis -p permesi-oauth-scenario
-  "{{root}}/target/release/permesi-oauth-scenario" --case load.steady --permesi-bin "{{root}}/target/release/permesi" --genesis-bin "{{root}}/target/release/genesis" --auth-rate-limit-ip-attempts 100000 --auth-rate-limit-account-attempts 100000 --oauth-token-rate-ip-attempts 100000 --oauth-token-rate-client-ip-attempts 100000 {{args}}
+  "${CARGO_TARGET_DIR:-{{root}}/target}/release/permesi-oauth-scenario" --case load.steady --permesi-bin "${CARGO_TARGET_DIR:-{{root}}/target}/release/permesi" --genesis-bin "${CARGO_TARGET_DIR:-{{root}}/target}/release/genesis" --auth-rate-limit-ip-attempts 100000 --auth-rate-limit-account-attempts 100000 --oauth-token-rate-ip-attempts 100000 --oauth-token-rate-client-ip-attempts 100000 {{args}}

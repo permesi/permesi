@@ -285,7 +285,7 @@ impl Api {
             .send()
             .await
             .safe("Admission token request failed.")?;
-        check(!refused(response.status()), REFUSED)?;
+        not_refused(response.status())?;
         let token: Value = response
             .error_for_status()
             .safe("Genesis rejected admission token issuance.")?
@@ -324,7 +324,7 @@ impl Api {
     /// Uses a fresh real admission token for every OPAQUE/email mutation.
     async fn auth_post(&self, path: &str, body: Value, expected: StatusCode) -> Result<Value> {
         let response = self.auth_response(path, body).await?;
-        check(!refused(response.status()), REFUSED)?;
+        not_refused(response.status())?;
         if response.status() != expected {
             let body = response
                 .text()
@@ -626,15 +626,15 @@ impl PasswordFlow {
     }
 }
 
-/// Tells an answer of a limit from every other failure.
-pub(crate) const REFUSED: &str = "A limit refused the request.";
+/// The answer 429 of a limit.
+pub(crate) const LIMITED: &str = "A limit refused the request (429).";
+/// The answer 503: a full limit inside the service, or something the service needs has failed.
+pub(crate) const UNAVAILABLE: &str = "The service was not available for the request (503).";
 
-/// Whether a limit of the service answered instead of the step itself.
-pub(crate) fn refused(status: StatusCode) -> bool {
-    matches!(
-        status,
-        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-    )
+/// Keeps the two answers of an overloaded service apart from every other failure.
+fn not_refused(status: StatusCode) -> Result<()> {
+    check(status != StatusCode::TOO_MANY_REQUESTS, LIMITED)?;
+    check(status != StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE)
 }
 
 /// Real client finalization retained only in memory; no Debug or Serialize implementation.

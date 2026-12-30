@@ -4,13 +4,14 @@
 //! at a time with a fixed number of people who each start again as soon as they are done. All
 //! requests use one replica, so the result is what one process does with its limits.
 //!
-//! The case fails when a step ends in anything but its expected answer or a refusal by a limit.
+//! The case fails when a step ends in anything but its expected answer, 429 or 503, and when no
+//! step of a kind works. A 503 can be a full limit or a failure, so it has a column of its own.
 //! How fast is fast enough depends on the computer, so times are printed and never asserted.
 //! The browser's share of a sign-in, a password hash, is part of its time.
 
 use super::{Context, Request, issue};
 use crate::{
-    client::{Actor, Api, Fixture, PasswordFlow, REFUSED, refused},
+    client::{Actor, Api, Fixture, LIMITED, PasswordFlow, UNAVAILABLE},
     error::{Failure, Result, Safe, check},
 };
 use reqwest::{Method, StatusCode};
@@ -31,13 +32,22 @@ const PEOPLE: [usize; 3] = [8, 16, 32];
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     Done,
-    /// A limit answered 429 or 503.
-    Refused,
+    /// A limit answered 429.
+    Limited,
+    /// The answer was 503: a full limit inside the service, or a failure.
+    Unavailable,
     Failed,
 }
 
-/// Steps of one workload: how each ended and how long it took.
+/// Steps of one kind: how each ended and how long it took.
 type Steps = Vec<(Outcome, Duration)>;
+
+/// What one person does over and over.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    SignIn,
+    Token,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Workload {
@@ -49,11 +59,20 @@ enum Workload {
 }
 
 impl Workload {
-    const fn name(self) -> &'static str {
+    const fn kind(self, person: usize) -> Kind {
         match self {
-            Self::SignIn => "sign-in",
-            Self::Token => "token",
-            Self::Both => "both",
+            Self::Token => Kind::Token,
+            Self::Both if person % 2 == 1 => Kind::Token,
+            Self::SignIn | Self::Both => Kind::SignIn,
+        }
+    }
+
+    const fn name(self, kind: Kind) -> &'static str {
+        match (self, kind) {
+            (Self::Both, Kind::SignIn) => "both: sign-in",
+            (Self::Both, Kind::Token) => "both: token",
+            (_, Kind::SignIn) => "sign-in",
+            (_, Kind::Token) => "token",
         }
     }
 }
@@ -65,7 +84,7 @@ struct Phase {
     seconds: u32,
 }
 
-/// Runs every workload with every number of people and prints one line for each.
+/// Runs every workload with every number of people and prints a line for each kind of step.
 pub async fn steady(context: &mut Context<'_>, fixture: &Fixture) -> Result<()> {
     context.gateway.replica_a();
     let anonymous = Api::anonymous(context.api.origin.clone(), context.api.client.clone());
@@ -86,9 +105,9 @@ pub async fn steady(context: &mut Context<'_>, fixture: &Fixture) -> Result<()> 
     });
 
     println!(
-        "workload  people  done/s  refused  failed  p50 ms  p95 ms  max ms  connections in use (average, most)"
+        "workload       people  done/s     429     503  failed  p50 ms  p95 ms  max ms  busy database sessions (average, most seen)"
     );
-    let mut failed = 0;
+    let mut sound = true;
     for people in PEOPLE {
         for workload in [Workload::SignIn, Workload::Token, Workload::Both] {
             let phase = Phase {
@@ -96,13 +115,17 @@ pub async fn steady(context: &mut Context<'_>, fixture: &Fixture) -> Result<()> 
                 people,
                 seconds: context.load_seconds,
             };
+            // Refused sign-ins leave their start behind, and one network may hold only so many: the
+            // phase before would decide this one.
+            sqlx::query("DELETE FROM opaque_exchanges")
+                .execute(context.pool)
+                .await
+                .safe("Cannot forget the unfinished sign-ins.")?;
             let (accounts, api, exchange) = (accounts.clone(), anonymous.clone(), exchange.clone());
-            failed += measure(&phase, context.pool, move |person| {
+            sound &= measure(&phase, context.pool, move |person| {
                 let (accounts, api, exchange) = (accounts.clone(), api.clone(), exchange.clone());
                 async move {
-                    if workload == Workload::Token
-                        || (workload == Workload::Both && person % 2 == 1)
-                    {
+                    if workload.kind(person) == Kind::Token {
                         return exchange.run().await;
                     }
                     match accounts.get(person % ACCOUNTS) {
@@ -115,8 +138,8 @@ pub async fn steady(context: &mut Context<'_>, fixture: &Fixture) -> Result<()> 
         }
     }
     check(
-        failed == 0,
-        "Steps under load ended in unexpected answers; see the printed table.",
+        sound,
+        "Steps under load ended in unexpected answers, or none worked; see the printed table.",
     )
 }
 
@@ -176,22 +199,28 @@ fn code(answer: &reqwest::Response) -> Option<String> {
 fn outcome(answer: &Result<reqwest::Response>, expected: StatusCode) -> Outcome {
     match answer {
         Ok(answer) if answer.status() == expected => Outcome::Done,
-        Ok(answer) if refused(answer.status()) => Outcome::Refused,
-        Err(failure) if failure.message == REFUSED => Outcome::Refused,
+        Ok(answer) if answer.status() == StatusCode::TOO_MANY_REQUESTS => Outcome::Limited,
+        Ok(answer) if answer.status() == StatusCode::SERVICE_UNAVAILABLE => Outcome::Unavailable,
+        Err(failure) if failure.message == LIMITED => Outcome::Limited,
+        Err(failure) if failure.message == UNAVAILABLE => Outcome::Unavailable,
         _ => Outcome::Failed,
     }
 }
 
-/// Repeats one step until the time is over, prints the result and returns how many steps failed.
-async fn measure<F, Fut>(phase: &Phase, pool: &PgPool, step: F) -> Result<usize>
+/// Repeats one step until the time is over and prints a line for each kind of step. A step that
+/// has begun is finished and counted, and so is the time it takes. False when a step failed or
+/// none of a kind worked.
+async fn measure<F, Fut>(phase: &Phase, pool: &PgPool, step: F) -> Result<bool>
 where
     F: Fn(usize) -> Fut + Clone + Send + 'static,
     Fut: Future<Output = Outcome> + Send,
 {
-    let until = Instant::now() + Duration::from_secs(u64::from(phase.seconds));
+    let began = Instant::now();
+    let until = began + Duration::from_secs(u64::from(phase.seconds));
     let mut people = JoinSet::new();
     for person in 0..phase.people {
         let step = step.clone();
+        let kind = phase.workload.kind(person);
         people.spawn(async move {
             let mut steps = Steps::new();
             while Instant::now() < until {
@@ -203,34 +232,77 @@ where
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             }
-            steps
+            (kind, steps)
         });
     }
-    let (average, most) = connections(pool, until).await?;
-    let mut steps = Steps::new();
+    let busy = connections(pool, until).await?;
+    let (mut sign_ins, mut tokens) = (Steps::new(), Steps::new());
     while let Some(one) = people.join_next().await {
-        steps.extend(one.safe("A load worker stopped.")?);
+        let (kind, steps) = one.safe("A load worker stopped.")?;
+        match kind {
+            Kind::SignIn => sign_ins.extend(steps),
+            Kind::Token => tokens.extend(steps),
+        }
     }
-    let count = |outcome| steps.iter().filter(|(one, _)| *one == outcome).count();
-    let (done, failed) = (count(Outcome::Done), count(Outcome::Failed));
-    let mut times: Vec<_> = steps
-        .iter()
-        .filter(|(outcome, _)| *outcome == Outcome::Done)
-        .map(|(_, time)| time.as_millis())
-        .collect();
-    times.sort_unstable();
-    let rate =
-        f64::from(u32::try_from(done).safe("Too many steps.")?) / f64::from(phase.seconds.max(1));
-    println!(
-        "{:<8}  {:>6}  {rate:>6.1}  {:>7}  {failed:>6}  {:>6}  {:>6}  {:>6}  {average:.1}, {most}",
-        phase.workload.name(),
-        phase.people,
-        count(Outcome::Refused),
-        share(&times, 50),
-        share(&times, 95),
-        share(&times, 100),
-    );
-    Ok(failed)
+    let took = began.elapsed();
+    let mut sound = true;
+    for (kind, steps) in [(Kind::SignIn, sign_ins), (Kind::Token, tokens)] {
+        if !steps.is_empty() {
+            let summary = Summary::new(&steps);
+            summary.print(phase, kind, took, busy)?;
+            sound &= summary.sound();
+        }
+    }
+    Ok(sound)
+}
+
+/// How the steps of one kind ended. The times are those of the steps that worked.
+struct Summary {
+    times: Vec<u128>,
+    limited: usize,
+    unavailable: usize,
+    failed: usize,
+}
+
+impl Summary {
+    fn new(steps: &Steps) -> Self {
+        let count = |outcome| steps.iter().filter(|(one, _)| *one == outcome).count();
+        let mut times: Vec<_> = steps
+            .iter()
+            .filter(|(outcome, _)| *outcome == Outcome::Done)
+            .map(|(_, time)| time.as_millis())
+            .collect();
+        times.sort_unstable();
+        Self {
+            times,
+            limited: count(Outcome::Limited),
+            unavailable: count(Outcome::Unavailable),
+            failed: count(Outcome::Failed),
+        }
+    }
+
+    const fn sound(&self) -> bool {
+        self.failed == 0 && !self.times.is_empty()
+    }
+
+    fn print(&self, phase: &Phase, kind: Kind, took: Duration, busy: (f64, i32)) -> Result<()> {
+        let done = u32::try_from(self.times.len()).safe("Too many steps.")?;
+        println!(
+            "{:<13}  {:>6}  {:>6.1}  {:>6}  {:>6}  {:>6}  {:>6}  {:>6}  {:>6}  {:.1}, {}",
+            phase.workload.name(kind),
+            phase.people,
+            f64::from(done) / took.as_secs_f64(),
+            self.limited,
+            self.unavailable,
+            self.failed,
+            share(&self.times, 50),
+            share(&self.times, 95),
+            share(&self.times, 100),
+            busy.0,
+            busy.1,
+        );
+        Ok(())
+    }
 }
 
 /// The time that `percent` of the sorted steps did not exceed.
@@ -242,8 +314,9 @@ fn share(sorted: &[u128], percent: usize) -> u128 {
         .unwrap_or_default()
 }
 
-/// Average and highest number of the services' connections that worked or held a transaction.
-/// The other replicas are idle, so these belong to the one under load.
+/// Average and highest number of database sessions of all replicas that worked or held a
+/// transaction, seen by looking every few milliseconds. The replicas without load add a few with
+/// their background work, so this can be above the maximum of one pool.
 async fn connections(pool: &PgPool, until: Instant) -> Result<(f64, i32)> {
     let (mut sum, mut samples, mut most) = (0.0, 0.0, 0);
     while Instant::now() < until {
@@ -266,7 +339,8 @@ async fn connections(pool: &PgPool, until: Instant) -> Result<(f64, i32)> {
 
 #[cfg(test)]
 mod tests {
-    use super::share;
+    use super::{Kind, Outcome, Summary, Workload, share};
+    use std::time::Duration;
 
     #[test]
     fn share_is_the_time_that_most_steps_did_not_exceed() {
@@ -276,5 +350,30 @@ mod tests {
         assert_eq!(share(&times, 100), 20);
         assert_eq!(share(&[7], 50), 7);
         assert_eq!(share(&[], 95), 0);
+    }
+
+    #[test]
+    fn summary_counts_refusals_apart_and_needs_a_step_that_worked() {
+        let time = Duration::from_millis(3);
+        let steps = vec![
+            (Outcome::Done, time),
+            (Outcome::Limited, time),
+            (Outcome::Limited, time),
+            (Outcome::Unavailable, time),
+        ];
+        let summary = Summary::new(&steps);
+        assert_eq!((summary.limited, summary.unavailable), (2, 1));
+        assert_eq!(summary.times, [3]);
+        assert!(summary.sound());
+        assert!(!Summary::new(&vec![(Outcome::Unavailable, time)]).sound());
+        assert!(!Summary::new(&vec![(Outcome::Done, time), (Outcome::Failed, time)]).sound());
+    }
+
+    #[test]
+    fn both_gives_half_of_the_people_each_kind() {
+        let tokens = (0..16)
+            .filter(|person| Workload::Both.kind(*person) == Kind::Token)
+            .count();
+        assert_eq!(tokens, 8);
     }
 }
