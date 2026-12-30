@@ -398,6 +398,22 @@ async fn token_endpoint_mints_and_persists() -> Result<()> {
         "an unknown purpose is refused"
     );
 
+    // A client that may not have tokens gets none, and leaves no receipt.
+    let receipts = "SELECT count(*) FROM tokens";
+    let before: i64 = sqlx::query_scalar(receipts).fetch_one(&pool).await?;
+    let reserved: Uuid = sqlx::query_scalar(
+        "INSERT INTO clients (name, is_reserved) VALUES ('reserved', true) RETURNING uuid",
+    )
+    .fetch_one(&pool)
+    .await?;
+    for refused in [reserved, Uuid::new_v4()] {
+        let url = format!("{base}/token?client_id={refused}&purpose=login");
+        let answer = client.get(url).send().await?;
+        ensure!(answer.status().is_client_error(), "{}", answer.status());
+    }
+    let after: i64 = sqlx::query_scalar(receipts).fetch_one(&pool).await?;
+    ensure!(before == after, "a refused client left a receipt");
+
     let address = format!("http://127.0.0.1:{}/metrics", config.metrics_port);
     test_support::metrics::expect(
         &address,

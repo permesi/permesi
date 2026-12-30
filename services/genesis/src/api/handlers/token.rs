@@ -13,7 +13,7 @@ use axum::{
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use service_utils::database::safe_error_summary;
-use sqlx::{PgPool, Row, postgres::PgDatabaseError};
+use sqlx::PgPool;
 use std::{
     future::Future,
     net::IpAddr,
@@ -128,15 +128,11 @@ pub async fn token(
 
     let metadata = extract_metadata(&policy, peer, &headers);
 
-    // get client id from the payload
-    let client_id = fetch_client_id(&pool, &shutdown, client_uuid).await?;
-    let client_id = client_id.ok_or_else(|| {
-        refuse_unknown_client(&UNKNOWN_CLIENT_WARNINGS, client_uuid, metadata.ip_address)
-    })?;
-
-    debug!("Client ID: {}", client_id);
-
-    let token_id = insert_token_and_metadata(&pool, client_id, &metadata).await?;
+    let token_id = record_request(&pool, &shutdown, client_uuid, &metadata)
+        .await?
+        .ok_or_else(|| {
+            refuse_unknown_client(&UNKNOWN_CLIENT_WARNINGS, client_uuid, metadata.ip_address)
+        })?;
     let token = issue_admission_token(&*admission, token_id, client_uuid, purpose).await?;
     let mut response_headers = HeaderMap::new();
     response_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -268,113 +264,51 @@ fn extract_metadata(
     }
 }
 
-async fn fetch_client_id(
+/// Stores the receipt of a request and returns its ID, in one statement with the check of the
+/// client. `None` means the client is unknown or reserved, and nothing was stored.
+async fn record_request(
     pool: &PgPool,
     shutdown: &mpsc::UnboundedSender<ShutdownSignal>,
     client_uuid: Uuid,
-) -> Result<Option<i16>, (StatusCode, String)> {
-    let query = "SELECT id, is_reserved FROM clients WHERE uuid = $1";
-    let span = info_span!(
-        "db.query",
-        db.system = "postgresql",
-        db.operation = "SELECT",
-        db.statement = query
-    );
-    let row = match sqlx::query(query)
-        .bind(client_uuid)
-        .fetch_optional(pool)
-        .instrument(span)
-        .await
-    {
-        Ok(row) => row,
-        Err(err) => match err {
-            sqlx::Error::Database(db_err)
-                if db_err
-                    .as_error()
-                    .downcast_ref::<PgDatabaseError>()
-                    .map(PgDatabaseError::code)
-                    == Some("42501") =>
-            {
-                // The leased role lost its grants (revoked or dropped lease). Ask
-                // for the normal fail-closed shutdown so in-flight requests drain
-                // and the pool closes, instead of killing the process mid-request.
-                error!(
-                    sqlstate = "42501",
-                    "Database grants refused the client lookup"
-                );
-                let _ = shutdown.send(ShutdownSignal::DatabaseHealthcheckFailed);
-                return Err((
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Service unavailable".to_string(),
-                ));
-            }
-            _ => {
-                error!(reason = %safe_error_summary(&err), "Failed to retrieve client ID");
-                return Err((
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed to retrieve client ID".to_string(),
-                ));
-            }
-        },
-    };
-
-    let Some(row) = row else {
-        return Ok(None);
-    };
-
-    let client_id: i16 = row.try_get("id").map_err(|err| {
-        error!(reason = %safe_error_summary(&err), "Failed to read client ID");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to retrieve client ID".to_string(),
-        )
-    })?;
-
-    let is_reserved: bool = row.try_get("is_reserved").map_err(|err| {
-        error!(reason = %safe_error_summary(&err), "Failed to read client reservation flag");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to retrieve client ID".to_string(),
-        )
-    })?;
-
-    if is_reserved {
-        debug!("Reserved client UUID refused: {}", client_uuid);
-        return Ok(None);
-    }
-
-    Ok(Some(client_id))
-}
-
-async fn insert_token_and_metadata(
-    pool: &PgPool,
-    client_id: i16,
     metadata: &RequestMetadata,
-) -> Result<Uuid, (StatusCode, String)> {
-    let query = "INSERT INTO tokens (client_id, ip_address, country, user_agent) VALUES ($1, $2, $3, $4) RETURNING id";
+) -> Result<Option<Uuid>, (StatusCode, String)> {
+    let query = "INSERT INTO tokens (client_id, ip_address, country, user_agent)
+        SELECT id, $2::inet, $3, $4 FROM clients WHERE uuid = $1 AND NOT is_reserved
+        RETURNING id";
     let span = info_span!(
         "db.query",
         db.system = "postgresql",
         db.operation = "INSERT",
         db.statement = query
     );
-    let row = sqlx::query(query)
-        .bind(client_id)
+    sqlx::query_scalar(query)
+        .bind(client_uuid)
         .bind(metadata.ip_address)
         .bind(metadata.country.as_deref())
         .bind(metadata.user_agent.as_deref())
-        .fetch_one(pool)
+        .fetch_optional(pool)
         .instrument(span)
         .await
         .map_err(|err| {
-            error!(reason = %safe_error_summary(&err), "Failed to insert token");
+            let refused = matches!(&err, sqlx::Error::Database(db_err)
+                if db_err.code().as_deref() == Some("42501"));
+            if refused {
+                // The leased role lost its grants (revoked or dropped lease). Ask
+                // for the normal fail-closed shutdown so in-flight requests drain
+                // and the pool closes, instead of killing the process mid-request.
+                error!(sqlstate = "42501", "Database grants refused the receipt");
+                let _ = shutdown.send(ShutdownSignal::DatabaseHealthcheckFailed);
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Service unavailable".to_string(),
+                );
+            }
+            error!(reason = %safe_error_summary(&err), "Failed to store the receipt of a token");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to persist token".to_string(),
             )
-        })?;
-    let token_id: Uuid = row.get("id");
-    Ok(token_id)
+        })
 }
 
 async fn issue_admission_token<S: AdmissionSignerLike>(
@@ -668,7 +602,7 @@ mod tests {
     /// A leased role that lost its grants answers 42501. The handler must ask for
     /// the draining shutdown and report 503 instead of exiting the process.
     #[tokio::test]
-    async fn fetch_client_id_requests_shutdown_when_privileges_are_gone() -> anyhow::Result<()> {
+    async fn record_request_requests_shutdown_when_privileges_are_gone() -> anyhow::Result<()> {
         if let Err(err) = test_support::runtime::ensure_container_runtime() {
             eprintln!("Skipping integration test: {err}");
             return Ok(());
@@ -678,6 +612,7 @@ mod tests {
         let admin = PgPool::connect(&postgres.admin_dsn()).await?;
         sqlx::raw_sql(
             "CREATE TABLE clients (id SMALLINT PRIMARY KEY, uuid UUID NOT NULL, is_reserved BOOLEAN NOT NULL);
+             CREATE TABLE tokens (id UUID DEFAULT uuidv7(), client_id SMALLINT, ip_address INET, country CHAR(2), user_agent TEXT);
              CREATE ROLE revoked_runtime LOGIN PASSWORD 'revoked-runtime';",
         )
         .execute(&admin)
@@ -692,7 +627,7 @@ mod tests {
         let pool = PgPoolOptions::new().connect_with(options).await?;
         let (shutdown, mut shutdown_rx) = tokio::sync::mpsc::unbounded_channel();
 
-        let result = fetch_client_id(&pool, &shutdown, Uuid::new_v4()).await;
+        let result = record_request(&pool, &shutdown, Uuid::new_v4(), &metadata()).await;
 
         assert!(matches!(result, Err((StatusCode::SERVICE_UNAVAILABLE, _))));
         assert_eq!(
@@ -702,31 +637,27 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn fetch_client_id_returns_error_on_db_failure() {
-        let pool = unreachable_pool();
-        let (shutdown, _shutdown_rx) = tokio::sync::mpsc::unbounded_channel();
-        let result = fetch_client_id(&pool, &shutdown, Uuid::new_v4()).await;
-        assert!(matches!(
-            result,
-            Err((StatusCode::INTERNAL_SERVER_ERROR, _))
-        ));
-    }
-
-    #[tokio::test]
-    async fn insert_token_and_metadata_fails_without_db() {
-        let pool = unreachable_pool();
-        let metadata = RequestMetadata {
+    fn metadata() -> RequestMetadata {
+        RequestMetadata {
             ip_address: Some(IpAddr::from([203, 0, 113, 10])),
             country: Some("US".to_string()),
             user_agent: Some("agent".to_string()),
-        };
+        }
+    }
 
-        let result = insert_token_and_metadata(&pool, 1, &metadata).await;
+    #[tokio::test]
+    async fn record_request_fails_without_db() {
+        let pool = unreachable_pool();
+        let (shutdown, mut shutdown_rx) = tokio::sync::mpsc::unbounded_channel();
+        let result = record_request(&pool, &shutdown, Uuid::new_v4(), &metadata()).await;
         assert!(matches!(
             result,
             Err((StatusCode::INTERNAL_SERVER_ERROR, _))
         ));
+        assert!(
+            shutdown_rx.try_recv().is_err(),
+            "an outage is no reason to stop"
+        );
     }
 
     #[derive(Debug)]
