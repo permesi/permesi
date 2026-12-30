@@ -156,7 +156,8 @@ To make providers the only way to register, turn off
 At least one enabled provider must admit new people through **Anyone** under the server's signup
 mode, a list of addresses or companies, or a rule of an active application. A provider that only
 lets people sign in to accounts they already connected is insufficient. If you later close the last
-way in, email registration stays off until you turn it back on.
+way in, email registration stays off until you turn it back on. The sign-up page then offers only the
+providers that let new people in; the sign-in page offers every enabled one.
 
 ### What counts
 
@@ -195,8 +196,8 @@ A shorter time applies at once to everybody who is signed in; a longer one from 
 
 ### Accounts without a password
 
-- Sensitive changes need a passkey instead of a password. The first one can be created within ten minutes after signing in
-  with the provider the account came from, in that same session. Another provider that was connected later can't do it. The owner gets a mail about it.
+- Sensitive changes need a passkey instead of a password, also right after signing in with the provider. The first
+  passkey can be created within ten minutes after signing in with the provider the account came from, in that same session. Another provider that was connected later can't do it. The owner gets a mail about it.
 - **Forgot password** sets a first password for a personal account, if password reset is on.
 - Trying a password on such an account gets the same answer as an unknown address.
 - The last way to sign in can't be removed: the answer is `409`. A provider that operators turned off doesn't count as one.

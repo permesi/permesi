@@ -356,6 +356,9 @@ export async function checkWithoutPassword({goto, wait, click, evaluate, request
   await click('Connect');
   await wait(`${dialog}.open&&${dialog}.innerText.includes('Your browser asks for your passkey next.')`);
   assert.equal(await evaluate(`${dialog}.querySelector('input')`), null, 'Nothing asks for a password');
+  // It also appears right after signing in with the provider, which is no proof here.
+  assert(!await evaluate(`${dialog}.innerText.includes('was a while ago')`));
+  assert(await evaluate(`${dialog}.innerText.includes('No passkey yet?')`));
   await screenshots('confirm-with-passkey');
   passkey = false;
   await confirm();

@@ -72,13 +72,14 @@ pub(in crate::routes) fn ReauthenticateDialog(
         (
             "Verify your password",
             "Verify Password",
-            "Verify the password for ",
+            "Your last sign-in was a while ago. Verify the password for ",
         )
     } else {
         (
             "Confirm that it is you",
             "Use your passkey",
-            "Use a passkey of ",
+            // Only a passkey counts here, so this also appears right after signing in.
+            "Signing in with a provider is not enough for this change. Use a passkey of ",
         )
     };
     view! {
@@ -91,12 +92,15 @@ pub(in crate::routes) fn ReauthenticateDialog(
                 password.set(String::new());
                 verify.dispatch(value);
             }>
-                <p class="text-sm">"Your last sign-in was a while ago. "{asks}<strong>{move || auth.session.get().map_or_default(|session| session.email)}</strong>", then submit the change again."</p>
+                <p class="text-sm">{asks}<strong>{move || auth.session.get().map_or_default(|session| session.email)}</strong>", then submit the change again."</p>
                 <PasswordOnly><div>
                     <label for=input_id.get_value() class=LABEL>"Password"</label>
                     <input id=input_id.get_value() type="password" class=INPUT autofocus autocomplete="current-password" aria-describedby=error_id prop:value=move || password.get()
                         disabled=move || verify.pending().get() on:input=move |ev| password.set(event_target_value(&ev)) />
                 </div></PasswordOnly>
+                <Show when=move || auth.account.get() != AccountKind::Password>
+                    <p class="text-sm text-gray-600 dark:text-gray-300">"No passkey yet? Sign out, sign in again, and create one under Security within ten minutes."</p>
+                </Show>
                 <FormError id=error_id error=error />
                 <div class="flex flex-wrap justify-end gap-3">
                     <button type="button" class=SECONDARY disabled=move || verify.pending().get() on:click=move |_| open.set(false)>"Cancel"</button>
