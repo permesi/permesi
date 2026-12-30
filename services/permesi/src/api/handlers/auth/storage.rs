@@ -194,6 +194,9 @@ pub(super) async fn insert_user_and_verification(
         if !admission.spend(&mut tx).await? {
             return Ok(SignupOutcome::AdmissionUsed);
         }
+        if !super::email_registration::enabled_until_commit(&mut tx).await? {
+            return Ok(SignupOutcome::Rejected);
+        }
 
         let slots = crate::api::email::producer::Slots::reserve(
             &mut tx,
@@ -1100,7 +1103,9 @@ pub(super) async fn enqueue_resend_verification(
             return Ok(ResendOutcome::AdmissionUsed);
         }
         // A pending account is a registration that has not finished, so the signup policy applies.
-        if !config.registration().permits(email) {
+        if !config.registration().permits(email)
+            || !super::email_registration::enabled_until_commit(&mut tx).await?
+        {
             return Ok(ResendOutcome::Noop);
         }
         let slots = crate::api::email::producer::Slots::reserve(

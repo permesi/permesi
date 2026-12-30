@@ -92,6 +92,10 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
             auth::admin_user_images::set_user_images
         ))
         .routes(routes!(
+            auth::admin_email_registration::get_email_registration,
+            auth::admin_email_registration::set_email_registration
+        ))
+        .routes(routes!(
             auth::admin_human_check::get_human_check,
             auth::admin_human_check::set_human_check
         ))

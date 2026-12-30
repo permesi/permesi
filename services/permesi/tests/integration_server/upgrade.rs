@@ -15,7 +15,7 @@ use test_support::{
 };
 
 /// The release that this version upgrades. CI fetches the tags of all releases named here.
-const PREVIOUS_RELEASE: &str = "0.7.2";
+const PREVIOUS_RELEASE: &str = "0.7.3";
 /// The last release whose Genesis database this version still changes. Later ones have its schema.
 const GENESIS_RELEASE: &str = "0.7.1";
 /// The last release with organizations, whose databases are refused.
@@ -102,33 +102,34 @@ WITH own AS (
 )
 SELECT fact FROM facts ORDER BY fact COLLATE \"C\"";
 
+/// What git prints for these arguments about the tag of a release.
+fn from_tag(release: &str, arguments: &[&str]) -> Result<String> {
+    let shown = Command::new("git")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(arguments)
+        .output()?;
+    ensure!(
+        shown.status.success(),
+        "the tag {release} is missing: git fetch --depth 1 origin tag {release}"
+    );
+    Ok(String::from_utf8(shown.stdout)?)
+}
+
 /// Reads the scripts of a release from its tag.
 fn scripts_of(release: &str) -> Result<Vec<(String, String)>> {
-    [
-        "00_init.sql",
-        "01_genesis.sql",
-        "02_permesi.sql",
-        "bootstrap_ownership.sql",
-        "instance.sql",
-        "partitioning.sql",
-        "verify_permesi.sql",
-    ]
-    .into_iter()
-    .map(|name| {
-        let shown = Command::new("git")
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .args(["show", &format!("{release}:db/sql/{name}")])
-            .output()?;
-        ensure!(
-            shown.status.success(),
-            "the tag {release} is missing: git fetch --depth 1 origin tag {release}"
-        );
-        Ok((
-            format!("{PREVIOUS_SCRIPTS}/{name}"),
-            String::from_utf8(shown.stdout)?,
-        ))
-    })
-    .collect()
+    let folder = format!("{release}:db/sql");
+    from_tag(release, &["ls-tree", "--full-tree", "--name-only", &folder])?
+        .lines()
+        .filter(|name| {
+            std::path::Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext == "sql")
+        })
+        .map(|name| {
+            let script = from_tag(release, &["show", &format!("{folder}/{name}")])?;
+            Ok((format!("{PREVIOUS_SCRIPTS}/{name}"), script))
+        })
+        .collect()
 }
 
 async fn started(network: &str, config: PostgresConfig) -> Result<PostgresContainer> {

@@ -201,5 +201,18 @@ async fn queued_confirmation_follows_the_registration_policy_of_the_worker() -> 
             .execute(&pool)
             .await?;
     }
+    // Turned off by an operator, the same confirmation is cancelled without a restart.
+    enqueue(&pool).await?;
+    let worker = worker(&[])?;
+    let claim = storage::claim(&pool, &worker, payload::Purpose::Verification)
+        .await?
+        .context("claim")?;
+    sqlx::query("INSERT INTO email_registration_events(actor_id,enabled) VALUES(uuidv4(),FALSE)")
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        storage::preflight(&pool, &worker, &claim).await?,
+        storage::Preflight::RetiredCancelled
+    );
     Ok(())
 }

@@ -51,6 +51,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+use sqlx::PgConnection;
 use std::time::Duration;
 use utoipa::ToSchema;
 
@@ -319,6 +320,38 @@ impl Providers {
         )?;
         providers.wire = Wire::for_tests(stand_in)?;
         Ok(providers)
+    }
+
+    /// Whether a provider that is on can let in somebody who has no account here: anyone, somebody in
+    /// the list of the instance, or somebody whom an application names. `strangers` says whether the
+    /// signup options of this server let in people whom no operator named. It authorizes nobody.
+    pub(super) async fn accept_new_people(
+        &self,
+        connection: &mut PgConnection,
+        strangers: bool,
+    ) -> Result<bool, sqlx::Error> {
+        let responsible: Vec<&str> = Provider::all()
+            .filter(|provider| provider.confirms_addresses())
+            .map(Provider::id)
+            .collect();
+        let servers: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT p.address FROM identity_providers p
+             WHERE p.enabled AND p.provider=ANY($1) AND ((p.new_people='anyone' AND $2)
+                 OR EXISTS(SELECT FROM entry_rules r LEFT JOIN applications a ON a.id=r.application_id
+                     WHERE r.provider=p.provider AND CASE WHEN r.application_id IS NULL
+                         THEN p.new_people<>'nobody'
+                         ELSE a.disabled_at IS NULL AND a.deleted_at IS NULL END))",
+        )
+        .bind(responsible)
+        .bind(strangers)
+        .fetch_all(connection)
+        .await?;
+        // Such a server is refused at every sign-in once the options of this one exclude it.
+        Ok(servers.iter().any(|address| {
+            address
+                .as_deref()
+                .is_none_or(|address| self.accepts_address(address))
+        }))
     }
 
     /// The return address that has to be registered at the provider, character by character.

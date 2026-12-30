@@ -427,7 +427,7 @@ fn initialize_mfa(required: bool, pepper: Vec<u8>) -> Result<auth::mfa::MfaConfi
 
 /// The revision `db/sql/02_permesi.sql` records. Raise both with the first schema change after
 /// a release.
-const SCHEMA_REVISION: i32 = 6;
+const SCHEMA_REVISION: i32 = 7;
 
 /// Refuses a database that lacks what this version writes to. Otherwise the service would
 /// report ready and then fail every application change, user deletion and avatar upload.
@@ -461,6 +461,7 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
             AND COALESCE(has_table_privilege(to_regclass('public.schema_revisions'),'SELECT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.user_public_keys'),'INSERT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.human_check_events'),'INSERT'),false)
+            AND COALESCE(has_table_privilege(to_regclass('public.email_registration_events'),'INSERT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.network_bans'),'SELECT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.network_limits'),'SELECT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.network_blocks'),'INSERT'),false)

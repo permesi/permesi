@@ -1,7 +1,8 @@
 //! Signup-only admission policy; existing account identities and login remain unchanged.
 //!
 //! Flow Overview: dispatch validates registration mode and exact domain lists. Both
-//! OPAQUE endpoints and transactional insertion apply this policy independently.
+//! OPAQUE endpoints and transactional insertion apply this policy independently. It is the outer
+//! limit: an operator can only narrow it further, with the switch in `email_registration`.
 //! Domain eligibility is not mailbox verification, application access or user consent.
 
 use anyhow::{Context, Result, ensure};
@@ -149,6 +150,12 @@ impl Policy {
                 (self.mode == Mode::Public || self.allowed.contains(&domain))
                     && !within(&domain, &self.refused)
             })
+    }
+
+    /// Whether the server's options let anybody at all register with an email address. An operator can
+    /// still have turned it off, see [`super::email_registration`].
+    pub(crate) fn takes_signups(&self) -> bool {
+        self.mode != Mode::Closed
     }
 
     /// Whether an address that a sign-in provider confirmed can be used here at all: refused domains

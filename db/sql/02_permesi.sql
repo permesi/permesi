@@ -30,14 +30,14 @@ END $$;
 
 -- Which schema a database has. The first schema change after a release raises the revision here,
 -- in upgrade_permesi.sql and in the service (SCHEMA_REVISION). 0.7.0 is revision 3, 0.7.1 is 4,
--- 0.7.2 is 5, the version after it is 6.
+-- 0.7.2 is 5, 0.7.3 is 6, the version after it is 7.
 CREATE TABLE IF NOT EXISTS schema_revisions (
     revision INTEGER PRIMARY KEY CHECK (revision > 0),
     applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 6) THEN
+    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 7) THEN
         RAISE EXCEPTION 'The database schema is newer than this file: use the SQL of the installed release';
     END IF;
 END $$;
@@ -1552,12 +1552,32 @@ END $$;
 
 -- Identity/token rows can legitimately disappear. The outbox does not cascade
 -- away with them: a missing match is revoked authority, never permission to send.
+-- Append-only history of the switch for registration with an email address. The newest event is
+-- the current state, so state and audit are one write; no event means on.
+CREATE TABLE IF NOT EXISTS email_registration_events (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    actor_id UUID NOT NULL,
+    enabled BOOLEAN NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE OR REPLACE FUNCTION email_registration_enabled()
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT COALESCE((SELECT enabled FROM email_registration_events ORDER BY id DESC LIMIT 1), TRUE);
+$$;
+
+-- A confirmation that waits while registration with an email address is turned off is cancelled.
 CREATE OR REPLACE VIEW email_live_capability AS
 SELECT e.id FROM email_outbox e
 JOIN users u ON u.id=e.user_id AND u.email=e.to_email AND u.authorization_revision=e.user_revision
 JOIN email_verification_tokens t ON t.id=e.verification_id AND t.user_id=u.id
 WHERE e.purpose='verify_email' AND e.status='pending' AND u.status='pending_verification'
 AND t.consumed_at IS NULL AND LEAST(t.expires_at,e.deliver_by)>clock_timestamp()
+AND email_registration_enabled()
 UNION ALL
 SELECT e.id FROM email_outbox e
 JOIN users u ON u.id=e.user_id AND u.email=e.to_email AND u.authorization_revision=e.user_revision
@@ -2705,7 +2725,7 @@ BEGIN
             applications,application_users,oauth_clients,oauth_grants,
             oauth_client_secrets,oauth_token_issuances,oauth_access_revocations,oauth_refresh_families,oauth_refresh_tokens,
             opaque_exchanges,webauthn_exchanges,admin_attempts,totp_audit_log,
-            security_key_audit_log,passkey_audit_log,user_image_switch_events,human_check_events,sign_out_events,
+            security_key_audit_log,passkey_audit_log,user_image_switch_events,human_check_events,email_registration_events,sign_out_events,
             avatar_moderation_events,username_withdrawal_events,sign_in_activity,
             network_blocks,network_limit_requests,network_limits,network_bans,network_limit_events,
             user_public_keys,public_key_audit_log,
@@ -2742,9 +2762,9 @@ BEGIN
         GRANT UPDATE (scope_id) ON TABLE oauth_grant_scopes TO permesi_runtime;
         GRANT UPDATE (revoked_at,revocation_reason) ON TABLE oauth_refresh_families TO permesi_runtime;
         GRANT UPDATE (consumed_at) ON TABLE oauth_refresh_tokens TO permesi_runtime;
-        REVOKE ALL ON FUNCTION user_images_enabled(),avatar_uploads_allowed(UUID),
+        REVOKE ALL ON FUNCTION email_registration_enabled(),user_images_enabled(),avatar_uploads_allowed(UUID),
             avatar_image_blocked(TEXT) FROM PUBLIC;
-        GRANT EXECUTE ON FUNCTION user_images_enabled(),avatar_uploads_allowed(UUID),
+        GRANT EXECUTE ON FUNCTION email_registration_enabled(),user_images_enabled(),avatar_uploads_allowed(UUID),
             avatar_image_blocked(TEXT) TO permesi_runtime;
         -- Counting an attempt changes only the counter, never what or whom a record is about.
         GRANT UPDATE (attempts,last_at,ip_address,country) ON TABLE sign_in_activity TO permesi_runtime;
@@ -2782,4 +2802,4 @@ $policy$, 'permesi_runtime', prefix||'permesi_runtime');
 END $$;
 
 -- Last, so that it is recorded only when everything above succeeded.
-INSERT INTO schema_revisions (revision) VALUES (6) ON CONFLICT DO NOTHING;
+INSERT INTO schema_revisions (revision) VALUES (7) ON CONFLICT DO NOTHING;

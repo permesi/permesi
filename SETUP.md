@@ -202,6 +202,10 @@ Use the web application and the server of the same release; only this pair is te
 server comes first and the web application right after it. In between, a web application that is one
 release behind usually keeps working, but nothing guarantees it, so keep that time short.
 
+When coming from before 0.7.3, first upgrade through 0.7.3 in this order. Update Genesis,
+then the web application, then Permesi. Reload any open pages. This release requires every
+[admission token to name its purpose](docs/registration-security.md#registration-and-verification-security).
+
 The web application compares both versions when a page is loaded. If the server is older, or is 0.7.1 or
 older and reports no version, every page says so. **System status**, at `/health` of the web application,
 shows both versions and both commits. Builds between two releases have the same version, so compare their
@@ -216,9 +220,9 @@ about to install.
 
 | Permesi schema found | Result |
 | --- | --- |
-| revision 5, which 0.7.2 creates | upgraded to revision 6; nothing is lost |
-| revision 6, which this version creates | applied again; nothing is lost |
-| revision 3 or 4, which 0.7.0 and 0.7.1 create | refused, unchanged: upgrade through the releases in between |
+| revision 6, which 0.7.3 creates | upgraded to revision 7 without data loss |
+| revision 7, which this version creates | applied again without data loss |
+| revisions 3 to 5, from 0.7.0 through 0.7.2 | refused, unchanged: upgrade through the releases in between |
 | 0.6 or older, newer, or not Permesi | refused, unchanged |
 
 0.7.0 starts on an empty database. A database of 0.6 cannot be upgraded.

@@ -408,6 +408,8 @@ exercises and independent exchange-key rotation are tracked in
 
 ## Registration and delivery
 
+An elevated operator can turn off [registration with email](registration-security.md#registration-with-email)
+while a sign-in provider accepts new people. This leaves sign-in and password reset available.
 [Registration security](registration-security.md) documents public/restricted/closed
 signup, reserved-domain rejection, pending-account activation, bounded user-row
 coordination and the sealed durable outbox with verified-TLS SMTP delivery

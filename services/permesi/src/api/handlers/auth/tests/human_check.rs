@@ -563,7 +563,10 @@ async fn human_check_without_a_key_pair_does_not_exist() -> Result<()> {
         .body(Body::empty())?;
     assert_eq!(
         send(&router, settings).await?,
-        (StatusCode::OK, json!({"password_reset_enabled": false}))
+        (
+            StatusCode::OK,
+            json!({"password_reset_enabled": false, "email_registration_enabled": true})
+        )
     );
     let (_, cookie) = operator(&f.db.pool).await?;
     assert_eq!(elevate(&router, &cookie).await?.0, StatusCode::OK);

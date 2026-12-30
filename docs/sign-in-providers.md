@@ -151,6 +151,13 @@ application" is one entry there. Somebody blocked in an application stays blocke
 People who registered here themselves don't depend on any of this. An address that already has an account can't be listed;
 allow that person on the page of the application instead.
 
+To make providers the only way to register, turn off
+[registration with email](registration-security.md#registration-with-email) on **Admin Dashboard**.
+At least one enabled provider must admit new people through **Anyone** under the server's signup
+mode, a list of addresses or companies, or a rule of an active application. A provider that only
+lets people sign in to accounts they already connected is insufficient. If you later close the last
+way in, email registration stays off until you turn it back on.
+
 ### What counts
 
 1. **The permanent identifier decides who somebody is.** The address only decides whether they may come in.

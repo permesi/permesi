@@ -123,6 +123,30 @@ An account whose address was never confirmed is deleted 30 days after signup, on
 link has been expired for a week. It never had a session, and the address can sign up again.
 The daily `cleanup_expired_tokens()` job does this; without that job nothing is deleted.
 
+### Registration with email
+
+**Registration with email** is on by default. To accept new accounts only through
+[sign-in providers](sign-in-providers.md#let-people-in-without-registering), follow these steps.
+
+1. Enable a provider and let new people in through it. Check that the people you want to admit
+   can use it.
+2. Elevate your session and open **Admin Dashboard**. Choose **Turn off registration with email**
+   and confirm. Permesi checks the provider settings again and refuses the change with HTTP 409
+   (`no_provider_for_new_people`) if no provider qualifies.
+3. To reopen email registration, turn it on in the same place. Removing the last provider never
+   reopens it. While it is off and no provider lets new people in, nobody new can join.
+
+All replicas share the switch. While it is off, nobody can start or finish an email signup,
+activate a pending account or request another confirmation mail. The worker cancels waiting
+confirmations when it checks them. It cannot recall mail already handed to the relay. Existing
+accounts can still sign in and reset passwords. Turning the switch on leaves
+`PERMESI_SIGNUP_MODE` and domain restrictions in force.
+
+Elevated operators read and change the switch with `GET` and `PUT` on
+`/v1/auth/admin/email-registration`. The public `GET /v1/auth/settings` reports whether email
+registration is available under both the switch and the server mode. Each signup request still
+has to pass the server's checks.
+
 ### When fake signups arrive
 
 Scripts that register `name1`, `name2` and so on are the most common abuse of a public signup.
@@ -141,7 +165,9 @@ Then act in this order, on every replica:
 2. If they come from few networks, find them under Network Limits in the console, block those at the
    proxy and lower `--signup-mails-per-network-day`.
 3. If they come from many networks, set the [human check](human-check.md) to Always in the console.
-4. If that is not enough and they use many domains, set `--signup-mode closed` until the wave
+4. If a sign-in provider lets new people in, turn off [registration with email](#registration-with-email)
+   to stop email signups and confirmation mail while keeping provider signups available.
+5. If that is not enough and they use many domains, set `--signup-mode closed` until the wave
    ends. Existing accounts keep working, and queued confirmation mail is cancelled. Permesi never
    closes registration by itself, because an attacker could then trigger that on purpose.
 

@@ -4953,6 +4953,157 @@
         ]
       }
     },
+    "/v1/auth/admin/email-registration": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Reads whether people can register with an email address. Requires a live operator elevation.",
+        "operationId": "get_email_registration",
+        "responses": {
+          "200": {
+            "description": "Current state of the switch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailRegistrationStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Turns registration with an email address on or off. Requires a live operator elevation.",
+        "description": "Off refuses new registrations and the confirmation of waiting ones on every replica from the\nnext request, and cancels confirmation mails that were not sent yet.",
+        "operationId": "set_email_registration",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailRegistrationChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The switch is in the requested state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailRegistrationStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session holds no current elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`no_provider_for_new_people`: no sign-in provider lets anybody new in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable. The change was not made unless only the commit's acknowledgement was lost.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/auth/admin/human-check": {
       "get": {
         "tags": [
@@ -8553,7 +8704,7 @@
         "tags": [
           "auth"
         ],
-        "summary": "Public deployment settings. They never depend on an account, a session or the request.",
+        "summary": "Public settings of this server. They never depend on an account, a session or the request.",
         "operationId": "auth_settings",
         "responses": {
           "200": {
@@ -8562,6 +8713,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AuthSettings"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -12353,9 +12514,14 @@
         "type": "object",
         "description": "Sign-in features of this deployment that the console adapts to.",
         "required": [
-          "password_reset_enabled"
+          "password_reset_enabled",
+          "email_registration_enabled"
         ],
         "properties": {
+          "email_registration_enabled": {
+            "type": "boolean",
+            "description": "Whether anybody can register with an email address. Sign-in providers are apart from it."
+          },
           "password_reset_enabled": {
             "type": "boolean"
           }
@@ -13068,6 +13234,41 @@
           }
         ],
         "description": "Metadata advertises only implemented code/token behavior and public key location.\nOne document serves OIDC Discovery and RFC 8414: it carries both specifications'\nrequired members, and RFC 8414 registers the OIDC members it shares."
+      },
+      "EmailRegistrationChange": {
+        "type": "object",
+        "description": "The state an operator asks for.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "EmailRegistrationStatus": {
+        "type": "object",
+        "description": "Registration with an email address as operators see it.",
+        "required": [
+          "enabled",
+          "provider_accepts_new_people",
+          "signup"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "provider_accepts_new_people": {
+            "type": "boolean",
+            "description": "Whether a sign-in provider lets anybody new in. Only then can the switch be turned off."
+          },
+          "signup": {
+            "$ref": "#/components/schemas/SignupRule",
+            "description": "The signup options of the server. While they are closed, the switch has no effect."
+          }
+        }
       },
       "EntryRule": {
         "type": "object",

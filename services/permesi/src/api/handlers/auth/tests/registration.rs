@@ -841,6 +841,79 @@ async fn closed_registration_activates_and_mails_nobody() -> Result<()> {
     Ok(())
 }
 
+/// The operators' switch stops the same things as closing registration, on every replica from the next
+/// request, and an account being stored either commits before the switch or not at all.
+#[tokio::test]
+async fn email_registration_turned_off_stores_activates_and_mails_nobody() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let turn = |enabled: bool| {
+        sqlx::query("INSERT INTO email_registration_events(actor_id,enabled) VALUES(uuidv4(),$1)")
+            .bind(enabled)
+            .execute(&db.pool)
+    };
+    let email = "waiting@example.com";
+    let (app, zero) = limited_router(&db.pool, false)?;
+    let signup = finish_signup(&app, &zero()?, email, "192.0.2.1").await?;
+    let cookie = binding_cookie(&signup)?;
+    let token = crate::api::email::fixtures::captured_token(&db.pool, email).await?;
+    turn(false).await?;
+
+    let start = Request::post("/v1/auth/opaque/signup/start")
+        .header(CONTENT_TYPE, "application/json")
+        .header("X-Permesi-Zero-Token", &zero()?)
+        .body(Body::from(
+            json!({"email":"new@example.com","registration_request":"AA=="}).to_string(),
+        ))?;
+    assert_eq!(
+        app.clone().oneshot(start).await?.status(),
+        StatusCode::FORBIDDEN
+    );
+    let finish = finish_signup(&app, &zero()?, "new@example.com", "192.0.2.1").await?;
+    assert_eq!(finish.status(), StatusCode::FORBIDDEN);
+    let link = open_verification_link(&app, &token, &zero()?, Some(&cookie)).await?;
+    assert_eq!(link.status(), StatusCode::FORBIDDEN);
+    sqlx::query("UPDATE email_verification_tokens SET created_at=created_at-INTERVAL '1 hour'")
+        .execute(&db.pool)
+        .await?;
+    let config = auth_config().with_registration(super::super::registration::Policy::development());
+    let resent = enqueue_resend_verification(&db.pool, email, &config, Admission::fresh()).await?;
+    assert!(matches!(resent, ResendOutcome::Noop));
+    let state: (i64, String, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM users),(SELECT status::text FROM users),
+                (SELECT count(*) FROM email_outbox)",
+    )
+    .fetch_one(&db.pool)
+    .await?;
+    assert_eq!(state, (1, "pending_verification".to_owned(), 1));
+
+    // A signup that already read "on" holds the switch until it is stored.
+    turn(true).await?;
+    let mut storing = db.pool.begin().await?;
+    assert!(super::super::email_registration::enabled_until_commit(&mut storing).await?);
+    let mut operator = db.pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout='200ms'")
+        .execute(&mut *operator)
+        .await?;
+    assert!(
+        super::super::email_registration::lock(&mut operator)
+            .await
+            .is_err()
+    );
+    drop((storing, operator));
+
+    // Turned on again, the same link still works.
+    let accepted = open_verification_link(&app, &token, &zero()?, Some(&cookie)).await?;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+
+    // A state that cannot be read is never "on".
+    sqlx::query("ALTER FUNCTION email_registration_enabled() RENAME TO away")
+        .execute(&db.pool)
+        .await?;
+    let unread = finish_signup(&app, &zero()?, "new@example.com", "192.0.2.1").await?;
+    assert!(unread.status().is_server_error(), "{}", unread.status());
+    Ok(())
+}
+
 /// A domain the operator refuses gets no account and no mail, and asking for it costs the
 /// network nothing. Accounts that are already active there are not affected.
 #[tokio::test]

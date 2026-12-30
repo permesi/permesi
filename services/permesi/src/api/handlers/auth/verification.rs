@@ -121,7 +121,9 @@ pub async fn verify_email(
             // Closing or restricting registration also covers accounts still waiting for
             // confirmation. Only the holder of a live link in the right browser learns it, and
             // without the commit the link works again after reopening.
-            if !email.is_some_and(|email| auth_state.config().registration().permits(&email)) {
+            if !email.is_some_and(|email| auth_state.config().registration().permits(&email))
+                || !super::email_registration::enabled_until_commit(&mut tx).await?
+            {
                 return Ok(StatusCode::FORBIDDEN);
             }
             tx.commit().await?;

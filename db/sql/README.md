@@ -121,6 +121,11 @@ Sign-in providers add `identity_providers` with the encrypted client secret, the
 `provider_exchanges`. The runtime role can neither delete a registration nor move a connection to
 another account. See [sign-in providers](../../docs/sign-in-providers.md).
 
+Revision 7 adds the append-only `email_registration_events` table. Each change records the operator
+and the new setting. `email_registration_enabled()` reads the latest event by ID and defaults to
+on before the first event. The `email_live_capability` view applies it to pending verification mail
+only. See [registration with email](../../docs/registration-security.md#registration-with-email).
+
 Public identity and universal avatars add `user_public_profiles`, `username_reservations`,
 `user_avatars`, `avatar_storage_deletions`, and the append-only operator histories
 `user_image_switch_events`, `avatar_moderation_events` and `username_withdrawal_events`, along with triggers for display-name revision

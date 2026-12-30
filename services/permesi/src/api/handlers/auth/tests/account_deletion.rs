@@ -21,6 +21,7 @@ const TRACES: &str = r"
     INSERT INTO network_limits(asn,factor,reason,created_by,expires_at) VALUES(64500,2,'conference',$USER,NOW()+INTERVAL '1 day');
     INSERT INTO network_bans(asn,reason,created_by,expires_at) VALUES(64501,'abuse',$USER,NOW()+INTERVAL '1 day');
     INSERT INTO human_check_events(actor_id,mode) VALUES($USER,'always');
+    INSERT INTO email_registration_events(actor_id,enabled) VALUES($USER,TRUE);
     INSERT INTO user_image_switch_events(actor_id,enabled) VALUES($USER,TRUE);
     INSERT INTO passkeys(credential_id,user_id,label,passkey_data) VALUES('\x01',$USER,'alice phone','{}');
     INSERT INTO identity_providers(provider,client_id,client_secret,enabled) VALUES('google','id','vault:v1:x',TRUE);
@@ -102,6 +103,7 @@ async fn account_deletion_leaves_nothing_that_names_the_person() -> Result<()> {
         places(pool, &f.user.to_string()).await?,
         [
             "applications.created_by",
+            "email_registration_events.actor_id",
             "human_check_events.actor_id",
             "platform_operator_audit_log.actor_id",
             "platform_operator_audit_log.target_id",

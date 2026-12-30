@@ -5,7 +5,7 @@
 //! Finish rechecks the capability under the user lock, independently of start.
 mod storage;
 use super::super::{
-    AuthState,
+    AuthState, email_registration,
     human_check::{ChallengeEnvelope, Purpose},
     rate_limit::RateLimitAction,
     registration::bounded,
@@ -204,18 +204,29 @@ pub(crate) async fn request(
 #[derive(Serialize, ToSchema)]
 pub(crate) struct AuthSettings {
     password_reset_enabled: bool,
+    /// Whether anybody can register with an email address. Sign-in providers are apart from it.
+    email_registration_enabled: bool,
 }
 
-/// Public deployment settings. They never depend on an account, a session or the request.
+/// Public settings of this server. They never depend on an account, a session or the request.
 #[utoipa::path(get,path="/v1/auth/settings",operation_id="auth_settings",
-    responses((status=200,description="Sign-in features enabled on this server",body=AuthSettings)),tag="auth")]
-pub(crate) async fn settings(State(auth): State<Arc<AuthState>>) -> impl IntoResponse {
-    (
+    responses((status=200,description="Sign-in features enabled on this server",body=AuthSettings),(status=503,description="Database unavailable")),tag="auth")]
+pub(crate) async fn settings(
+    State(pool): State<PgPool>,
+    State(auth): State<Arc<AuthState>>,
+) -> axum::response::Result<Response> {
+    let registration = auth.config().registration();
+    let email_registration_enabled = email_registration::open(&pool, registration)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok((
         [(CACHE_CONTROL, "no-store")],
         Json(AuthSettings {
             password_reset_enabled: auth.config().password_reset.is_some(),
+            email_registration_enabled,
         }),
     )
+        .into_response())
 }
 
 /// Disclose the canonical registration identifier only to a current verifier with remaining OPRF budget.

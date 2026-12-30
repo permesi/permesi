@@ -14,6 +14,7 @@ use super::super::known_browser::budgets;
 use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
+        email_registration,
         human_check::{ChallengeEnvelope, Purpose},
         rate_limit::RateLimitAction,
         signup_binding,
@@ -94,6 +95,14 @@ pub async fn opaque_signup_start(
     if let Err(err) = require_zero_token(&headers, &admission, AdmissionPurpose::Signup).await {
         let (status, message) = zero_token_error_response(&err);
         return (status, message).into_response();
+    }
+    match email_registration::open(&pool, auth_state.config().registration()).await {
+        Ok(true) => {}
+        Ok(false) => return not_available(),
+        Err(err) => {
+            error!("Failed to read the email registration switch: {err}");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
     }
     if let Err(refused) = auth_state
         .require_human(&client, Purpose::Signup, request.challenge_token.as_deref())
