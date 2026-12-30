@@ -2,7 +2,7 @@
 
 Releases before 0.7.0 are described on the [releases page](https://github.com/permesi/permesi/releases).
 
-## Unreleased
+## [0.7.3] - 2026-12-30
 
 **This version needs an SQL upgrade of the Permesi database.** Stop Permesi, apply `db/sql/upgrade_permesi.sql` as
 `openbao_permesi`, and only then start the new version. It refuses to start before that. Genesis needs no SQL. See
