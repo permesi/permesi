@@ -40,6 +40,7 @@ mod admission;
 mod handlers;
 mod openapi;
 pub mod peer;
+mod signing;
 mod state;
 
 pub use openapi::openapi;
@@ -131,7 +132,7 @@ pub async fn new(
     let observation =
         service_utils::health::Observation::monitor(pool.clone(), shutdown_tx.clone(), move || {
             let signer = Arc::clone(&signer);
-            async move { signer.probe().await.is_ok() }
+            async move { signer.can_sign().await }
         });
     let metadata = Arc::new(metadata);
     let proxies = Arc::clone(&metadata);

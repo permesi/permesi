@@ -25,6 +25,7 @@ use std::{
 use tokio::sync::{Mutex, RwLock};
 use tracing::{info, warn};
 
+use super::signing::SigningHealth;
 use crate::{cli::globals::GlobalArgs, openbao};
 
 const PASERK_CACHE_TTL_SECONDS: u64 = 300;
@@ -53,6 +54,7 @@ pub struct AdmissionSigner {
     cache: Arc<RwLock<Option<CachedKeySet>>>,
     /// Held by the one refresh in progress; keeps when the last one failed.
     refresh: Arc<Mutex<Option<Instant>>>,
+    signing: Arc<SigningHealth>,
 }
 
 #[derive(Debug, Clone)]
@@ -116,6 +118,7 @@ impl AdmissionSigner {
             openbao_transport,
             cache: Arc::new(RwLock::new(None)),
             refresh: Arc::new(Mutex::new(None)),
+            signing: Arc::default(),
         };
 
         signer.refresh_paserk().await?;
@@ -123,9 +126,14 @@ impl AdmissionSigner {
         Ok(signer)
     }
 
-    /// Verify signing availability with a fixed non-token message. The probe never
-    /// creates a receipt or a usable admission token.
-    pub(crate) async fn probe(&self) -> Result<()> {
+    /// Whether this replica can sign, for the health check. Recent signatures answer it; without
+    /// one, OpenBao signs a fixed message that is no token and leaves no receipt.
+    pub(crate) async fn can_sign(&self) -> bool {
+        self.signing.proven(Instant::now()) || self.probe().await.is_ok()
+    }
+
+    async fn probe(&self) -> Result<()> {
+        let attempt = self.signing.attempt(Instant::now());
         let snapshot = self.paserk_snapshot().await?;
         let sig = openbao::transit::sign_ed25519(
             &self.openbao_transport,
@@ -144,6 +152,7 @@ impl AdmissionSigner {
                 && BASE64_STANDARD.decode(sig.signature_base64)?.len() == 64,
             "unexpected readiness signature"
         );
+        attempt.worked();
         Ok(())
     }
 
@@ -190,6 +199,7 @@ impl AdmissionSigner {
     /// # Errors
     /// Returns an error if the PASERK cache cannot be refreshed or OpenBao signing fails.
     pub async fn sign(&self, claims: &AdmissionTokenClaims) -> Result<String> {
+        let attempt = self.signing.attempt(Instant::now());
         let snapshot = self.paserk_snapshot().await?;
         let key_version = snapshot.latest_version;
         let footer = AdmissionTokenFooter {
@@ -232,6 +242,7 @@ impl AdmissionSigner {
             .as_slice()
             .try_into()
             .map_err(|_| anyhow!("invalid transit signature length"))?;
+        attempt.worked();
         Ok(build_token(
             signing_input.payload.as_slice(),
             signing_input.footer.as_slice(),
@@ -381,6 +392,7 @@ pub(super) mod tests {
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
     use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     pub(crate) fn test_signer() -> Result<AdmissionSigner> {
         let target = crate::openbao::OpenBaoTarget::parse("http://openbao.test")?;
@@ -397,6 +409,7 @@ pub(super) mod tests {
             openbao_transport,
             cache: Arc::new(RwLock::new(None)),
             refresh: Arc::new(Mutex::new(None)),
+            signing: Arc::default(),
         })
     }
 
@@ -458,7 +471,7 @@ pub(super) mod tests {
     /// With expired keys and `OpenBao` failing, a crowd of callers causes one request to it.
     #[tokio::test]
     async fn paserk_snapshot_asks_a_failing_openbao_once() -> Result<()> {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::AtomicUsize;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let asked = Arc::new(AtomicUsize::new(0));
@@ -504,6 +517,78 @@ pub(super) mod tests {
         assert_eq!(signer.paserk_snapshot().await?.latest_version, 1);
         assert_eq!(asked.load(Ordering::SeqCst), once);
         server.abort();
+        Ok(())
+    }
+
+    /// A signer whose `OpenBao` signs, or refuses to, as the returned flag says, and counts requests.
+    async fn signer_with_openbao()
+    -> Result<(AdmissionSigner, wiremock::MockServer, Arc<AtomicBool>)> {
+        let server = wiremock::MockServer::start().await;
+        let works = Arc::new(AtomicBool::new(true));
+        let answer = Arc::clone(&works);
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(move |_: &wiremock::Request| {
+                if answer.load(Ordering::SeqCst) {
+                    let signature = BASE64_STANDARD.encode([7u8; 64]);
+                    wiremock::ResponseTemplate::new(200).set_body_json(
+                        serde_json::json!({"data":{"signature":format!("vault:v1:{signature}")}}),
+                    )
+                } else {
+                    wiremock::ResponseTemplate::new(400)
+                }
+            })
+            .mount(&server)
+            .await;
+        let target = crate::openbao::OpenBaoTarget::parse(&server.uri())?;
+        let mut signer = test_signer()?;
+        signer.openbao_transport =
+            crate::openbao::OpenBaoTransport::from_target("test-agent", target)?;
+        let key = PaserkKey::from_ed25519_public_key_base64(&BASE64_STANDARD.encode([42u8; 32]))?;
+        *signer.cache.write().await = Some(CachedKeySet {
+            keyset: PaserkKeySet {
+                version: "v4".to_string(),
+                purpose: "public".to_string(),
+                active_kid: key.kid.clone(),
+                keys: vec![key],
+            },
+            fetched_at: Instant::now(),
+            latest_version: 1,
+            previous_version: None,
+        });
+        Ok((signer, server, works))
+    }
+
+    #[tokio::test]
+    async fn can_sign_asks_openbao_only_without_a_recent_signature() -> Result<()> {
+        let (signer, server, works) = signer_with_openbao().await?;
+        let asked = async || server.received_requests().await.map_or(0, |all| all.len());
+        for _ in 0..12 {
+            assert!(signer.can_sign().await);
+        }
+        assert_eq!(asked().await, 1, "an idle replica asks once a minute");
+
+        // A refused token ends the trust, and every check asks until signing works again.
+        let claims = signer.make_claims(
+            1_000,
+            1_000 + MIN_TOKEN_TTL_SECONDS,
+            "jti".to_string(),
+            None,
+            AdmissionPurpose::Login,
+        )?;
+        works.store(false, Ordering::SeqCst);
+        assert!(signer.can_sign().await, "nothing failed yet");
+        assert!(signer.sign(&claims).await.is_err());
+        let before = asked().await;
+        assert!(!signer.can_sign().await);
+        assert!(!signer.can_sign().await);
+        assert!(asked().await >= before + 2);
+
+        // The next real token is proof enough.
+        works.store(true, Ordering::SeqCst);
+        signer.sign(&claims).await?;
+        let before = asked().await;
+        assert!(signer.can_sign().await);
+        assert_eq!(asked().await, before);
         Ok(())
     }
 
