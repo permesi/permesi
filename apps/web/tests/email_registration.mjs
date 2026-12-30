@@ -7,12 +7,18 @@ const status = {enabled: true, provider_accepts_new_people: false, signup};
 let refused = false;
 let providers;
 let omitSetting = false;
+let providersDown = false;
+// Answers that the test holds back: a read keeps the state it had when it arrived.
+let holdRead = null;
+let holdWrite = null;
+let loseWrite = false;
 
 export function emailRegistrationSetting() {
   return omitSetting ? undefined : status.enabled && signup.mode !== 'closed';
 }
 
-export function registrationReply(method, path, input) {
+export async function registrationReply(method, path, input) {
+  if (path === '/v1/auth/providers' && providersDown) return [503, ''];
   if (path === '/v1/auth/providers' && providers) return [200, {providers}];
   if (path !== endpoint) return null;
   if (refused) return [403];
@@ -20,9 +26,13 @@ export function registrationReply(method, path, input) {
     if (!input.enabled && status.enabled && !status.provider_accepts_new_people) {
       return [409, {error: {code: 'no_provider_for_new_people', message: 'No provider.'}}];
     }
+    await holdWrite;
     status.enabled = input.enabled;
+    return loseWrite ? [502, '<html>secret upstream page</html>'] : [200, status];
   }
-  return [200, status];
+  const seen = structuredClone(status);
+  await holdRead;
+  return [200, seen];
 }
 
 export async function checkRegistrationCard({wait, click, evaluate, requests, screenshots, reelevate}) {
@@ -65,6 +75,49 @@ export async function checkRegistrationCard({wait, click, evaluate, requests, sc
   await wait(`${disable}?.disabled`);
   assert.deepEqual(writes(), [{enabled: false}, {enabled: true}]);
 
+  // A read that began before a change must not bring the old state back.
+  status.provider_accepts_new_people = true;
+  await refresh();
+  await wait(`${disable}?.disabled===false`);
+  const reads = () => requests.filter(r => r.path === endpoint && r.method === 'GET').length;
+  let releaseRead, releaseWrite;
+  holdWrite = new Promise(resolve => { releaseWrite = resolve; });
+  await click(heading);
+  await wait(open);
+  await click('Turn off registration');
+  await wait(`document.body.innerText.includes('Turning off')`);
+  holdRead = new Promise(resolve => { releaseRead = resolve; });
+  const before = reads();
+  await evaluate(`document.querySelector('[aria-label="Refresh system status"]').click()`);
+  for (let i = 0; i < 100 && reads() === before; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(reads(), before + 1, 'The read begins before the change ends');
+  releaseWrite();
+  await wait('!' + open);
+  await wait(says(enable));
+  releaseRead();
+  holdRead = null;
+  holdWrite = null;
+  await evaluate('new Promise(resolve=>setTimeout(resolve,300))');
+  assert(await evaluate(says(enable)), 'An older read does not undo the change on the page');
+  await wait(`document.activeElement?.textContent.trim()===${JSON.stringify(enable)}`);
+
+  // The answer to a change got lost: what the server wrote stays out, and the state is read again.
+  loseWrite = true;
+  await click(enable);
+  await wait(says('could not be confirmed'));
+  loseWrite = false;
+  await wait(`${disable}?.disabled===false`);
+  assert(!await evaluate(says('upstream')));
+
+  // The last provider closed while the dialog was open.
+  await click(heading);
+  await wait(open);
+  status.provider_accepts_new_people = false;
+  await click('Turn off registration');
+  await wait(says('no sign-in provider lets new people in any more'));
+  assert(!await evaluate(says('No provider.')));
+  await wait(`${disable}?.disabled`);
+
   signup.mode = 'closed';
   await refresh();
   await wait(says('Closed by the server'));
@@ -104,9 +157,25 @@ export async function checkSignupSettings({goto, wait, evaluate, screenshots, se
   providers = [];
   await page('closed', `${only}?.innerText.includes('Registration is closed')`);
   assert(!await evaluate("document.querySelector('main form, #signup-provider-only button')"));
-  providers = undefined;
+  assert(!await evaluate(`${only}.innerText.includes('creates your account')`));
+  // An outage is not the same as a closed registration.
+  providersDown = true;
+  await page('outage', `${only}?.innerText.includes('could not be loaded')`);
+  assert(!await evaluate(`${only}.innerText.includes('Registration is closed')`));
+  providersDown = false;
+  providers = [{provider: 'google', name: 'Google', icon: '', accepts_new_people: true}];
+  const again = "[...document.querySelectorAll('main button')].find(b=>b.textContent.trim()==='Try again')";
+  await evaluate(`${again}.click()`);
+  await wait(`${only}?.innerText.includes('Continue with Google')`);
   settingsStatus(503);
-  await page('unreadable', form);
+  await page('unreadable', "document.querySelector('#signup-unreadable')?.innerText.includes('Continue with Google')");
+  assert(!await evaluate(`Boolean(${form})`), 'No form that may lead nowhere');
+  settingsStatus(true);
+  await evaluate(`${again}.click()`);
+  await wait(only);
+  settingsStatus(null);
+  await page('older-server', form);
+  providers = undefined;
   settingsStatus(true);
   omitSetting = true;
   await page('missing', form);

@@ -77,6 +77,7 @@ pub(super) fn GenesisCard(
             <GenesisTokenDetails
                 health
                 keyset
+                overdue
                 accepted_key_ids
                 now_ms
                 paserk_href=paserk_href.get_value()
@@ -379,6 +380,7 @@ fn mismatch_copy(active_kid: &str, accepted_key_ids: &[String]) -> (&'static str
 fn GenesisTokenDetails(
     health: Signal<HealthState>,
     keyset: Signal<KeysetSnapshot>,
+    overdue: Signal<bool>,
     accepted_key_ids: Signal<Option<Vec<String>>>,
     now_ms: Signal<f64>,
     paserk_href: Option<String>,
@@ -433,7 +435,7 @@ fn GenesisTokenDetails(
                     <p class="text-xs text-gray-500 dark:text-gray-400">
                         "These keys are public: anyone can read them to check a signature, and they cannot create tokens."
                     </p>
-                    <GenesisKeysetBody keyset accepted_key_ids now_ms />
+                    <GenesisKeysetBody keyset overdue accepted_key_ids now_ms />
                 </div>
 
                 {move || commit_memo.get().map(|commit| view! {
@@ -450,6 +452,7 @@ fn GenesisTokenDetails(
 #[component]
 fn GenesisKeysetBody(
     keyset: Signal<KeysetSnapshot>,
+    overdue: Signal<bool>,
     accepted_key_ids: Signal<Option<Vec<String>>>,
     now_ms: Signal<f64>,
 ) -> impl IntoView {
@@ -492,7 +495,8 @@ fn GenesisKeysetBody(
                 }
             }}
             {move || loaded_memo.get().map(|loaded| {
-                let fresh = latest_memo.with(|latest| matches!(latest, KeysetState::Loaded(_)));
+                let fresh = !overdue.get()
+                    && latest_memo.with(|latest| matches!(latest, KeysetState::Loaded(_)));
                 render_loaded_keys(loaded, fresh, accepted_key_ids.get().as_deref())
             })}
         </div>

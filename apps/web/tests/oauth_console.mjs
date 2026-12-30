@@ -132,7 +132,7 @@ const server=http.createServer(async(req,res)=>{
   if(admission){admittedFor.add(purposeOf(p));if(admission!==`fixture-admission-${purposeOf(p)}`)fixtureFailures.push(`${p} came with ${admission}`);}
   if(mutationForbidden && req.method!=='GET')return send(404,'');
   const passkey=passkeyReply(p,input,()=>{sessionKind='full';});if(passkey)return send(...passkey);
-  const registration=registrationReply(req.method,p,input);if(registration)return send(...registration);
+  const registration=await registrationReply(req.method,p,input);if(registration)return send(...registration);
   const provider=providerReply(req.method,p,input);if(provider)return send(...provider);
   if(p==='/v1/auth/mfa/totp/verify'&&req.method==='POST'){if(lockTotpCodes){res.setHeader('Retry-After','86400');return send(429,'Rate limited');}if(exhaustMfaChallenge)return send(429,{error:{code:'mfa_challenge_exhausted',message:'MFA challenge exhausted. Sign in again.'}});assert.equal(input.code,'123456');sessionKind='full';return send(200,null);}
   if(p==='/v1/auth/mfa/recovery'&&req.method==='POST'){assert.equal(input.code,'TEST-RECOVERY');sessionKind='mfa_bootstrap';return send(200,null);}

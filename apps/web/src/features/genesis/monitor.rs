@@ -418,8 +418,14 @@ pub struct MonitorDigest {
     pub paused: bool,
 }
 
-/// Produces a single concise screen-reader announcement when [`MonitorDigest`] changes
-/// after initial loading, or `None` when the state is unchanged.
+const ALL_HEALTHY: InfraDigestPhase = InfraDigestPhase::Fresh {
+    database_ok: true,
+    openbao_ok: true,
+    platform_ok: true,
+};
+
+/// Produces a single concise screen-reader announcement when [`MonitorDigest`] changes, or `None`
+/// when the state is unchanged. The first answers are announced only when something is wrong.
 #[must_use]
 pub fn announcement_on_change(
     previous: Option<&MonitorDigest>,
@@ -439,7 +445,9 @@ pub fn announcement_on_change(
         });
     }
 
-    if prev.genesis_slug != current.genesis_slug && prev.genesis_slug != "checking" {
+    if prev.genesis_slug != current.genesis_slug
+        && (prev.genesis_slug != "checking" || current.genesis_slug != "live")
+    {
         parts.push(format!(
             "Genesis status changed to {}.",
             spoken_genesis_slug(current.genesis_slug)
@@ -455,7 +463,7 @@ pub fn announcement_on_change(
     }
 
     if prev.infra_phase != current.infra_phase
-        && !matches!(prev.infra_phase, InfraDigestPhase::Loading)
+        && !(prev.infra_phase == InfraDigestPhase::Loading && current.infra_phase == ALL_HEALTHY)
     {
         parts.push(spoken_infra_phase(current.infra_phase));
     }
@@ -481,17 +489,13 @@ fn spoken_genesis_slug(slug: &str) -> &'static str {
 fn spoken_infra_phase(phase: InfraDigestPhase) -> String {
     match phase {
         InfraDigestPhase::Loading => String::new(),
-        InfraDigestPhase::Fresh {
-            database_ok: true,
-            openbao_ok: true,
-            platform_ok: true,
-        } => "Database, OpenBao, and Platform are healthy.".to_owned(),
+        ALL_HEALTHY => "Database, OpenBao, and Platform are healthy.".to_owned(),
         InfraDigestPhase::Fresh {
             database_ok,
             openbao_ok,
             platform_ok,
         } => {
-            let word = |ok| if ok { "healthy" } else { "not healthy" };
+            let word = |ok| if ok { "healthy" } else { "not fully available" };
             format!(
                 "Database is {}, OpenBao is {}, Platform is {}.",
                 word(database_ok),
@@ -816,6 +820,21 @@ mod tests {
         assert!(
             announcement_on_change(Some(&healthy), &stale)
                 .is_some_and(|msg| msg.contains("out of date"))
+        );
+        let loading = MonitorDigest {
+            genesis_slug: "checking",
+            infra_phase: InfraDigestPhase::Loading,
+            ..healthy
+        };
+        assert_eq!(announcement_on_change(Some(&loading), &healthy), None);
+        let broken = MonitorDigest {
+            genesis_slug: "unavailable",
+            infra_phase: InfraDigestPhase::FailedInitial,
+            ..healthy
+        };
+        assert!(
+            announcement_on_change(Some(&loading), &broken)
+                .is_some_and(|msg| msg.contains("unavailable") && msg.contains("failed"))
         );
         // Repeated stale check says nothing further.
         assert_eq!(announcement_on_change(Some(&stale), &stale), None);

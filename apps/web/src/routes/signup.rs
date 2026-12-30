@@ -65,8 +65,13 @@ pub fn SignUpPage() -> impl IntoView {
                         Some(Ok(settings)) if !settings.email_registration_enabled => {
                             view! { <WithProviderOnly /> }.into_any()
                         }
-                        // The server decides, so a setting that can't be read hides nothing.
-                        Some(_) => view! { <SignupForm /> }.into_any(),
+                        // A server from before this setting takes registrations with email.
+                        Some(Ok(_) | Err(AppError::Http { status: 404, .. })) => {
+                            view! { <SignupForm /> }.into_any()
+                        }
+                        Some(Err(_)) => view! {
+                            <SettingsUnreadable retry=move |()| { settings.refetch(); } />
+                        }.into_any(),
                     }
                 }
             }}
@@ -88,7 +93,7 @@ fn WithProviderOnly() -> impl IntoView {
                         "Create account"
                     </h1>
                     <p class="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                        "New accounts here use a sign-in provider instead of an email address and password. If you are new, continuing with a provider also creates your account."
+                        "New accounts here use a sign-in provider instead of an email address and password."
                     </p>
                 </div>
                 <ProviderSignIn
@@ -105,6 +110,28 @@ fn WithProviderOnly() -> impl IntoView {
                         "Sign in"
                     </A>
                 </p>
+            </section>
+        </div>
+    }
+}
+
+/// Without the setting the page can't know whether an email address is taken, so it asks again
+/// instead of offering a form that may lead nowhere. Providers work without the setting.
+#[component]
+fn SettingsUnreadable(#[prop(into)] retry: Callback<()>) -> impl IntoView {
+    view! {
+        <div class="flex min-h-[70vh] items-center justify-center px-1 py-8 sm:px-6 sm:py-10">
+            <section
+                id="signup-unreadable"
+                class="min-w-0 w-full max-w-md space-y-5 rounded-2xl border border-slate-200 bg-white/95 p-5 shadow-[0_20px_60px_-40px_rgba(15,23,42,0.35)] backdrop-blur sm:p-8 dark:border-slate-700 dark:bg-slate-900 dark:shadow-none"
+            >
+                <h1 class="text-2xl font-semibold text-slate-900 dark:text-white">"Create account"</h1>
+                <Alert
+                    kind=AlertKind::Info
+                    message="We could not check how to create an account here. Please try again.".to_owned()
+                />
+                <Button on_click=move |_| retry.run(())>"Try again"</Button>
+                <ProviderSignIn new_people=true />
             </section>
         </div>
     }
@@ -235,7 +262,7 @@ fn SignupFields(
     pending: Signal<bool>,
 ) -> impl IntoView {
     const LABEL_CLASS: &str = "mb-2 block text-sm font-medium text-slate-700 dark:text-slate-200";
-    const INPUT_CLASS: &str = "w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:ring-2 focus:ring-slate-200 focus:outline-none dark:border-slate-600 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400 dark:focus:border-blue-400 dark:focus:ring-blue-500/30";
+    const INPUT_CLASS: &str = "w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-500 focus:border-slate-400 focus:ring-2 focus:ring-slate-200 focus:outline-none dark:border-slate-500 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400 dark:focus:border-blue-400 dark:focus:ring-blue-500/30";
 
     view! {
         <div class="mt-6 space-y-4">

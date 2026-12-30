@@ -479,13 +479,9 @@ impl AdminMonitor {
                 tracker.note_failure(retry_after);
             }
 
-            let refresh_keys = !self.is_paused.try_get_untracked().unwrap_or(true)
-                && should_fetch_keyset_after_health(
-                    fetched_keys_upfront,
-                    &prev_health,
-                    &next_health,
-                );
-            if refresh_keys {
+            // Also when the operator paused meanwhile: otherwise the new version would be known and
+            // the old key would look accepted until the next check of the keys.
+            if should_fetch_keyset_after_health(fetched_keys_upfront, &prev_health, &next_health) {
                 let _ = self
                     .rhythm
                     .try_update_value(|r| r.record_keyset_checked(js_sys::Date::now()));

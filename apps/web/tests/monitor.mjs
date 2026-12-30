@@ -11,6 +11,7 @@ const keys = [200, keyset];
 let accepted = ['key-one'];
 let infra = null;
 let running = 0;
+let holdHealth = null;
 let overlapped = false;
 let sentCookie = false;
 
@@ -22,6 +23,7 @@ export async function monitorReply(path, asksForData, cookie) {
   running += 1;
   overlapped ||= running > 1;
   await new Promise(resolve => setTimeout(resolve, 60));
+  await holdHealth;
   running -= 1;
   return health;
 }
@@ -227,6 +229,22 @@ async function checkExpiryAndRefusals({wait, click, evaluate, requests, reads, s
   await click('Resume');
   await armed(30000);
   assert.equal(count('/health'), healthReads + 1, 'Resume runs an overdue check by itself');
+
+  // A pause in the middle of a check must not lose that Genesis changed.
+  let release;
+  holdHealth = new Promise(resolve => { release = resolve; });
+  health = [200, {...live, version: '0.0.4'}];
+  const keyReads = count('/paserk.json');
+  await fire();
+  await click('Pause');
+  holdHealth = null;
+  release();
+  await wait(says('#genesis', '0.0.4'));
+  await wait('window.nextCheck===null');
+  for (let i = 0; i < 100 && count('/paserk.json') === keyReads; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(count('/paserk.json'), keyReads + 1, 'The keys of a changed Genesis are read');
+  await click('Resume');
+  await armed(30000);
   await wait(`!${says('#admin-database', 'Stale')}`);
 
   // Let any in-flight response finish, then simulate a long absence and a tab return.

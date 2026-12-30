@@ -3,6 +3,7 @@
 //! and when it can be turned off; this card shows the current policy and requests changes.
 
 use crate::{
+    app_lib::AppError,
     components::{
         Alert, AlertKind, Icon, IconName, StatusBadge, StatusTone, icon_size, ui::Dialog,
     },
@@ -18,21 +19,33 @@ use crate::{
 use leptos::prelude::*;
 
 /// Shows whether new people can register with an email address and lets an elevated operator
-/// change it. An unreadable state is reported and never shown as on. Retains the last loaded
-/// view in place while `refresh` re-reads the setting so nothing flashes or collapses.
+/// change it. An unreadable state is reported and never shown as on. Only one state is shown:
+/// a read that began before the last change ended is ignored, because it can be older. After a
+/// change without a clear answer nothing can be changed until the state was read again.
 #[component]
 pub(super) fn EmailRegistrationCard(refresh: RwSignal<u32>) -> impl IntoView {
     let auth = use_auth();
     let confirm_open = RwSignal::new(false);
     let error = RwSignal::new(String::new());
-    let retained = RwSignal::new(None::<Result<EmailRegistration, ()>>);
+    let shown = RwSignal::new(None::<Result<EmailRegistration, ()>>);
+    let unconfirmed = RwSignal::new(false);
+    let changes = StoredValue::new(0_u32);
+    let toggle = NodeRef::<leptos::html::Button>::new();
     let state = LocalResource::new(move || {
         refresh.track();
-        super::admin::setting_request(auth, client::admin_email_registration())
+        let began = changes.get_value();
+        async move {
+            let answer =
+                super::admin::setting_request(auth, client::admin_email_registration()).await;
+            (began, answer.map_err(|_| ()))
+        }
     });
     Effect::new(move |_| {
-        if let Some(answer) = state.get() {
-            retained.set(Some(answer.map_err(|_| ())));
+        if let Some((began, answer)) = state.get()
+            && began == changes.get_value()
+        {
+            shown.set(Some(answer));
+            unconfirmed.set(false);
         }
     });
     let change = Action::new_local(move |enabled: &bool| {
@@ -43,14 +56,13 @@ pub(super) fn EmailRegistrationCard(refresh: RwSignal<u32>) -> impl IntoView {
     });
     Effect::new(move |_| {
         if let Some(result) = change.value().get() {
+            changes.update_value(|count| *count = count.wrapping_add(1));
             confirm_open.set(false);
             match result {
-                Ok(updated) => retained.set(Some(Ok(updated))),
+                Ok(updated) => shown.set(Some(Ok(updated))),
                 Err(err) => {
-                    let msg = err.friendly_message(
-                        "The change could not be confirmed. Check the state shown here.",
-                    );
-                    error.set(msg);
+                    unconfirmed.set(true);
+                    error.set(change_failure(&err));
                 }
             }
             state.refetch();
@@ -62,13 +74,9 @@ pub(super) fn EmailRegistrationCard(refresh: RwSignal<u32>) -> impl IntoView {
             change.dispatch(enabled);
         }
     });
-    let current = Signal::derive(move || {
-        state
-            .get()
-            .map(|answer| answer.map_err(|_| ()))
-            .or_else(|| retained.get())
-    });
     let pending = change.pending();
+    let busy = Signal::derive(move || pending.get() || unconfirmed.get());
+    focus_after(busy, toggle);
 
     view! {
         <section
@@ -84,7 +92,7 @@ pub(super) fn EmailRegistrationCard(refresh: RwSignal<u32>) -> impl IntoView {
                     <Icon name=IconName::SignUp size=icon_size::CONTROL class="shrink-0 text-gray-400 dark:text-gray-500" />
                     <span class="min-w-0 break-words">"Registration with email"</span>
                 </h2>
-                {move || current.get().map(|answer| {
+                {move || shown.get().map(|answer| {
                     let (tone, label) = badge(answer.as_ref().ok());
                     view! { <StatusBadge tone label /> }
                 })}
@@ -95,13 +103,11 @@ pub(super) fn EmailRegistrationCard(refresh: RwSignal<u32>) -> impl IntoView {
             <div aria-live="polite">
                 {move || {
                     let message = error.get();
-                    (!message.is_empty()).then(|| view! { <Alert kind=AlertKind::Error message=message /> })
+                    (!message.is_empty()).then(|| view! { <Alert kind=AlertKind::Error message=message quiet=true /> })
                 }}
             </div>
-            {move || match current.get() {
-                Some(Ok(status)) => view! {
-                    <Controls status pending request confirm_open />
-                }.into_any(),
+            {move || match shown.get() {
+                Some(Ok(status)) => view! { <Policy status /> }.into_any(),
                 Some(Err(())) => view! {
                     <p class="text-sm text-gray-700 dark:text-gray-200">
                         "The current registration setting could not be read. Click Refresh to try again."
@@ -109,8 +115,69 @@ pub(super) fn EmailRegistrationCard(refresh: RwSignal<u32>) -> impl IntoView {
                 }.into_any(),
                 None => ().into_any(),
             }}
+            <Toggle shown busy confirm_open request toggle />
             <TurnOffConfirmDialog confirm_open pending request />
         </section>
+    }
+}
+
+/// A button that is switched off loses the keyboard focus, so it gets it back after a change.
+fn focus_after(busy: Signal<bool>, toggle: NodeRef<leptos::html::Button>) {
+    Effect::new(move |was_busy: Option<bool>| {
+        let busy = busy.get();
+        if was_busy == Some(true) && !busy {
+            request_animation_frame(move || {
+                if let Some(button) = toggle.try_get_untracked().flatten() {
+                    let _ = button.focus();
+                }
+            });
+        }
+        busy
+    });
+}
+
+/// The button for a known state. It is absent where the server's own settings decide.
+#[component]
+fn Toggle(
+    shown: RwSignal<Option<Result<EmailRegistration, ()>>>,
+    busy: Signal<bool>,
+    confirm_open: RwSignal<bool>,
+    request: Callback<bool>,
+    toggle: NodeRef<leptos::html::Button>,
+) -> impl IntoView {
+    let switched = move || {
+        shown
+            .get()
+            .and_then(Result::ok)
+            .filter(|status| status.signup.mode != SignupMode::Closed)
+    };
+    // The button stays the same element while its state changes, so it can keep the focus.
+    let switch = Memo::new(move |_| switched().map(|_| ()));
+    let is_on = Memo::new(move |_| switched().is_some_and(|status| status.enabled));
+    let can_change = Memo::new(move |_| {
+        switched().is_some_and(|status| !status.enabled || status.provider_accepts_new_people)
+    });
+    view! {
+        {move || switch.get().map(|()| view! {
+                <button
+                    node_ref=toggle
+                    type="button"
+                    class=SECONDARY
+                    disabled=move || busy.get() || !can_change.get()
+                    aria-describedby=move || (!can_change.get()).then_some("email-registration-needs-provider")
+                    on:click=move |_| if is_on.get_untracked() {
+                        confirm_open.set(true);
+                    } else {
+                        request.run(true);
+                    }
+                >
+                    {move || if is_on.get() {
+                        "Turn off registration with email"
+                    } else {
+                        "Turn on registration with email"
+                    }}
+                </button>
+            })}
     }
 }
 
@@ -134,7 +201,7 @@ fn TurnOffConfirmDialog(
                         "The sign-up page will only show sign-in providers that let new people in."
                     </li>
                     <li>
-                        "Anyone who started signing up by email and has not verified their address yet cannot finish, and no more verification emails will be sent."
+                        "Anyone who started signing up by email and has not verified their address yet cannot finish. Verification emails that still wait are not sent."
                     </li>
                     <li>
                         "Everyone who already has an account signs in as before. This setting stays off until an operator turns it back on."
@@ -161,6 +228,19 @@ fn TurnOffConfirmDialog(
             </div>
         </Dialog>
     }
+}
+
+/// Says in own words why a change failed. The state is read again in any case.
+fn change_failure(error: &AppError) -> String {
+    match error {
+        AppError::Http {
+            code: Some(code), ..
+        } if code == "no_provider_for_new_people" => {
+            "Registration with email stays on: no sign-in provider lets new people in any more."
+        }
+        _ => "The change could not be confirmed. The state shown here is being read again.",
+    }
+    .to_owned()
 }
 
 fn badge(status: Option<&EmailRegistration>) -> (StatusTone, &'static str) {
@@ -197,9 +277,9 @@ fn ClosedByServerNotice(provider: bool) -> impl IntoView {
                 {if provider {
                     view! {
                         <span>
-                            "New people can still join through "
+                            "People whom one of the "
                             {providers_link()}
-                            "."
+                            " lets in can still join."
                         </span>
                     }
                     .into_any()
@@ -218,14 +298,9 @@ fn ClosedByServerNotice(provider: bool) -> impl IntoView {
     }
 }
 
-/// Renders the current policy summary, any prerequisite or warning notice, and the toggle button.
+/// Says what the current state means for somebody new, and what is needed to change it.
 #[component]
-fn Controls(
-    status: EmailRegistration,
-    pending: Memo<bool>,
-    request: Callback<bool>,
-    confirm_open: RwSignal<bool>,
-) -> impl IntoView {
+fn Policy(status: EmailRegistration) -> impl IntoView {
     const NOTE: &str = "min-w-0 break-words text-sm text-gray-700 dark:text-gray-200";
     let EmailRegistration {
         enabled,
@@ -264,9 +339,9 @@ fn Controls(
         })}
         {(!enabled && provider).then(|| view! {
             <p class=NOTE>
-                "Email sign-up is off. New people create an account through "
+                "Email sign-up is off. People whom one of the "
                 {providers_link()}
-                ", and existing accounts sign in as usual."
+                " lets in can create an account there. Existing accounts sign in as usual."
             </p>
         })}
         {(!enabled && !provider).then(|| view! {
@@ -279,32 +354,6 @@ fn Controls(
                 </p>
             </div>
         })}
-        {if enabled {
-            view! {
-                <button
-                    type="button"
-                    class=SECONDARY
-                    disabled=move || !provider || pending.get()
-                    aria-describedby=(!provider).then_some("email-registration-needs-provider")
-                    on:click=move |_| confirm_open.set(true)
-                >
-                    "Turn off registration with email"
-                </button>
-            }
-            .into_any()
-        } else {
-            view! {
-                <button
-                    type="button"
-                    class=SECONDARY
-                    disabled=move || pending.get()
-                    on:click=move |_| request.run(true)
-                >
-                    "Turn on registration with email"
-                </button>
-            }
-            .into_any()
-        }}
     }
     .into_any()
 }

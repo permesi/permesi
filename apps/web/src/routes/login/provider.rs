@@ -11,7 +11,7 @@
 
 use crate::{
     app_lib::AppError,
-    components::{Alert, AlertKind, ErrorNotice, HumanCheck, Spinner, ui::ProviderIcon},
+    components::{Alert, AlertKind, Button, ErrorNotice, HumanCheck, Spinner, ui::ProviderIcon},
     features::{
         auth::{client, state::use_auth, token},
         providers::{self, Failure, Login, Outcome, Provider},
@@ -37,8 +37,9 @@ impl Newcomer {
     }
 }
 
-/// Offers the providers the operators enabled. Without any, or when the list can't be read,
-/// only `when_none` is shown, on the sign-in page nothing: the other ways to sign in work without it.
+/// Offers the providers the operators enabled. Without any, only `when_none` is shown, and a list
+/// that can't be read is said and can be asked for again. The sign-in page passes no `when_none`
+/// and shows nothing in both cases: the other ways to sign in work without providers.
 /// With `new_people` it leaves out the providers that let in nobody without an account.
 #[component]
 pub(crate) fn ProviderSignIn(
@@ -47,10 +48,11 @@ pub(crate) fn ProviderSignIn(
 ) -> impl IntoView {
     let error = RwSignal::new(None::<AppError>);
     let list = LocalResource::new(move || async move {
-        let mut list = providers::available().await.unwrap_or_default();
+        let mut list = providers::available().await.map_err(|_| ())?;
         list.retain(|provider| !new_people || provider.accepts_new_people);
-        list
+        Ok::<_, ()>(list)
     });
+    let list_again = Callback::new(move |()| list.refetch());
     let new_account = use_context::<Newcomer>().is_some_and(|newcomer| newcomer.0);
     let chosen = RwSignal::new(None::<Provider>);
     let start = Action::new_local(move |(provider, token): &(Provider, Option<String>)| {
@@ -82,8 +84,13 @@ pub(crate) fn ProviderSignIn(
                 <Spinner />
             </div>
         })}
-        {move || list.get().filter(|list| !list.is_empty()).map(|list| view! {
+        {move || list.get().and_then(Result::ok).filter(|list| !list.is_empty()).map(|list| view! {
             <div class="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-700/80">
+                {new_people.then(|| view! {
+                    <p class="text-sm text-slate-600 dark:text-slate-300">
+                        "If you are new, continuing also creates your account. Whoever runs this service decides who may join."
+                    </p>
+                })}
                 {list.into_iter().map(|provider| {
                     let label = format!("Continue with {}", provider.name);
                     let icon = provider.icon();
@@ -103,8 +110,20 @@ pub(crate) fn ProviderSignIn(
                 }).collect_view()}
             </div>
         })}
-        {move || (!when_none.is_empty() && list.get().is_some_and(|list| list.is_empty()))
-            .then(|| view! { <Alert kind=AlertKind::Info message=when_none.to_owned() /> })}
+        {move || (!when_none.is_empty()).then(|| list.get().map(|list| match list {
+            Ok(list) => list.is_empty()
+                .then(|| view! { <Alert kind=AlertKind::Info message=when_none.to_owned() /> })
+                .into_any(),
+            Err(()) => view! {
+                <div class="space-y-3">
+                    <Alert
+                        kind=AlertKind::Info
+                        message="The sign-in providers could not be loaded.".to_owned()
+                    />
+                    <Button on_click=move |_| list_again.run(())>"Try again"</Button>
+                </div>
+            }.into_any(),
+        }))}
         {move || error.get().map(|value| match value.challenge().cloned() {
             Some(challenge) => view! {
                 <HumanCheck action="provider" challenge on_token=move |token| {
@@ -113,7 +132,7 @@ pub(crate) fn ProviderSignIn(
                     }
                 } />
             }.into_any(),
-            None => view! { <ErrorNotice error=value on_end=move |()| error.set(None) /> }.into_any(),
+            None => view! { <ErrorNotice message=value.friendly_message("The sign-in could not be started. Please try again in a moment.") error=value on_end=move |()| error.set(None) /> }.into_any(),
         })}
     }
 }

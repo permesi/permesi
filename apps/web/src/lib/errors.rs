@@ -121,7 +121,9 @@ impl AppError {
                 "Too many signups for this address or from your network. Please try again later, or from another network."
                     .to_owned()
             }
-            Self::Http { status: 503, .. } => {
+            Self::Http {
+                status: 500..=599, ..
+            } => {
                 "Signup is not available right now. Please try again later.".to_owned()
             }
             _ => self.to_string(),
@@ -249,6 +251,7 @@ mod tests {
         for (status, expected) in [
             (403, "not open for this email address"),
             (429, "another network"),
+            (502, "not available right now"),
             (503, "not available right now"),
         ] {
             for code in [None, Some("rate_limited".to_owned())] {
