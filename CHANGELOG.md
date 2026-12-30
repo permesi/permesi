@@ -2,6 +2,41 @@
 
 Releases before 0.7.0 are described on the [releases page](https://github.com/permesi/permesi/releases).
 
+## Unreleased
+
+**This version needs an SQL upgrade of the Permesi database.** Stop Permesi, apply `db/sql/upgrade_permesi.sql` as
+`openbao_permesi`, and only then start the new version. It refuses to start before that. Genesis needs no SQL. See
+[Upgrading the database](SETUP.md#upgrading-the-database).
+
+**Before you upgrade:**
+
+- Rename `PERMESI_EMAIL_METRICS_ADDR` to `PERMESI_METRICS_ADDR` if you use it. Permesi does not start with the old name.
+- Apply the OpenTofu module, so that credentials last as long as described below.
+- With an OpenBao Agent, set the `token_ttl` of its login to at least one hour.
+- Allow one more database connection per replica, which it uses for a moment about once a day.
+- Update Genesis, Permesi and the web app soon after each other, in any order. The next version will refuse the
+  admission tokens of an older web app or Genesis.
+
+What changed:
+
+- Genesis and Permesi no longer restart every four hours. Tokens and database logins from OpenBao now last 2 hours, are
+  renewed after about half of that, and are replaced after at most 24 hours while the service runs. OpenBao can be away
+  for about an hour without harm, and gets fewer requests. See the [OpenBao guide](openbao/README.md), which also says
+  how to revoke the credentials of one service at once.
+- An admission token pays for one mail only. Before, it could be repeated until it expired.
+- An admission token is good for one step only: one for signing in cannot send a mail, for example.
+- Prometheus can read how both services are doing: requests, response times, sign-ins, provider failures, database
+  connections, OpenBao, background tasks and mail. It is off by default and has a port of its own. A Grafana dashboard
+  and tested alerts come with it. See [Metrics](docs/metrics.md).
+- The Permesi database can be upgraded with a login that lasts 15 minutes instead of the password of the owner. This is
+  optional and lets the Helm chart run the upgrade as a Job. See
+  [Upgrading the database](SETUP.md#upgrading-the-database).
+- An upgrade no longer prints warnings about tables that belong to somebody else, such as those of `pg_stat_statements`.
+- `/health` of Genesis reports its version, in the same fields as Permesi.
+- The log says why a sign-in with a provider was refused, and why no mail can be queued.
+- The page of a provider names the signup mode where "Anyone" lets in fewer people than it says, and the limits of
+  "Ask the company again after".
+
 ## [0.7.2] - 2026-12-29
 
 **This version needs an SQL upgrade of both databases.** Stop Permesi and Genesis, apply
