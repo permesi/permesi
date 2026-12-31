@@ -408,6 +408,40 @@ jobs:
             ${{ runner.temp }}/mail-browser/*.json
           if-no-files-found: ignore
 
+  # A real OpenID Connect server. Its image comes from quay.io, pinned by digest, so its trouble stays
+  # out of the other suites.
+  keycloak:
+    name: Keycloak
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    needs:
+      - format
+      - lint
+      - check
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pre-clean-workspace
+      - uses: ./.github/actions/rust-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: inputs.cache || github.event_name == 'pull_request'
+        with:
+          shared-key: native-tests
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      - uses: ./.github/actions/ensure-container-runtime
+        env:
+          PERMESI_TEST_REQUIRE_PODMAN: '1'
+
+      - name: Install Just
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        with:
+          tool: just@1.60.0
+
+      - name: Sign in through Keycloak
+        run: just test-keycloak
+
   integration:
     name: Integration Tests
     env:

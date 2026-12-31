@@ -82,6 +82,17 @@ remains when no new login succeeds.
 cargo test --locked -p service_utils --test rotate_live
 ```
 
+## Keycloak Test
+
+`just test-keycloak` starts Keycloak over HTTPS with an authority made for this run, and signs people in
+through it as an added [server](sign-in-providers.md). It covers the check and the first rules, an unverified and
+a foreign address, a new signing key, a person who was disabled there and a wrong secret. It takes about
+two minutes, because an unknown key is asked for once a minute. The recipe and the `Keycloak` job of the `Test`
+workflow fail unless exactly this one test ran. The name of the server leads to loopback without the
+address check here; that check has tests of its own in `outbound.rs`.
+
+The image is pinned by version and digest in `crates/test_support/src/keycloak.rs`.
+
 ## Fixture Runtime Profiling
 
 Integration tests spin up disposable PostgreSQL 19 and OpenBao 2.7.4 containers using `crates/test_support`. To profile fixture startup and teardown phases before tuning concurrency or container setup:

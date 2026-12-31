@@ -79,6 +79,13 @@ impl Lab {
     }
 
     async fn without_provider() -> Result<Self> {
+        Self::with(Providers::for_tests).await
+    }
+
+    /// `connect` gets the address of the stand-in and may ignore it.
+    async fn with(
+        connect: impl FnOnce(crate::cli::globals::GlobalArgs, String) -> Result<Providers>,
+    ) -> Result<Self> {
         let mut f = Fixture::new().await?.context("PostgreSQL")?;
         let openbao = OpenBaoContainer::start("bridge").await?;
         openbao
@@ -94,7 +101,7 @@ impl Lab {
         globals.set_token(SecretString::from("root-token"));
         globals.openbao_transit_mount = "transit/permesi".into();
         let google = MockServer::start().await;
-        let providers = Providers::for_tests(globals, google.uri())?;
+        let providers = connect(globals, google.uri())?;
         f.router = Router::new();
         let auth = Arc::into_inner(std::mem::replace(&mut f.state.auth, auth_state()))
             .context("the state is shared")?;

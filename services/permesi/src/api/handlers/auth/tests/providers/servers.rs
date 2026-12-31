@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod keycloak;
 mod people;
 
 const LIST: &str = "/v1/admin/providers";

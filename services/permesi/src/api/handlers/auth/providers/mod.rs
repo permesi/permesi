@@ -520,6 +520,32 @@ impl Providers {
         Ok(providers)
     }
 
+    /// Talks to one real server on this machine, `name:port`, as if it were a listed host of the own
+    /// network. Only where its name leads is not asked and not checked: loopback is refused otherwise.
+    #[cfg(test)]
+    pub(crate) fn for_tests_at(
+        globals: GlobalArgs,
+        host: &str,
+        address: std::net::SocketAddr,
+        authority: &[u8],
+    ) -> Result<Self> {
+        let timeout = 10;
+        let authorities = vec![reqwest::Certificate::from_der(authority)?];
+        let listed = vec![host.parse().map_err(anyhow::Error::msg)?];
+        let settings = Settings::new(timeout, 600, Reach::Public(listed), authorities)?;
+        let mut providers = Self::new(
+            "https://issuer.test".to_owned(),
+            settings,
+            globals,
+            super::SubjectKey::derive(&[9; 32])?,
+        )?;
+        let (name, _) = host.split_once(':').context("name:port")?;
+        providers
+            .wire
+            .lead_listed_to(name, address, &providers.settings)?;
+        Ok(providers)
+    }
+
     /// Exercise the real exchange against the test stand-in without a database or `OpenBao`.
     /// Only the test identity and the accepted address leave the provider module.
     #[cfg(test)]

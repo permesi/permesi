@@ -134,6 +134,22 @@ impl Wire {
         })
     }
 
+    /// See [`super::Providers::for_tests_at`].
+    #[cfg(test)]
+    pub(super) fn lead_listed_to(
+        &mut self,
+        name: &str,
+        address: std::net::SocketAddr,
+        settings: &super::Settings,
+    ) -> Result<()> {
+        self.listed = outbound::client(settings.timeout)
+            .no_proxy()
+            .resolve(name, address)
+            .tls_certs_merge(settings.authorities.iter().cloned())
+            .build()?;
+        Ok(())
+    }
+
     /// The client that may connect to this address, or a refusal.
     fn client(
         &self,

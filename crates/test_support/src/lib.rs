@@ -1,6 +1,7 @@
 pub mod agent;
 mod container;
 pub mod genesis;
+pub mod keycloak;
 pub mod logs;
 pub mod mailpit;
 pub mod metrics;

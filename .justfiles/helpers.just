@@ -96,6 +96,21 @@ signup-verify-url recipient:
 genesis-it:
   cargo test -p genesis --test integration_token
 
+[doc("Sign in through a real Keycloak that this test starts (about two minutes)")]
+test-keycloak:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  name=api::handlers::auth::tests::providers::servers::keycloak::keycloak_signs_people_in_until_it_does_not
+  if ! result=$(cargo test --locked -p permesi --lib -- --ignored --exact "$name" --format terse); then
+    printf '%s\n' "$result" >&2
+    exit 1
+  fi
+  if [[ $result != *'test result: ok. 1 passed; 0 failed; 0 ignored;'* ]]; then
+    echo 'Expected exactly one executed Keycloak test.' >&2
+    exit 1
+  fi
+  echo 'Keycloak: 1 passed.'
+
 [doc("Submit one synthetic message to an operator-authorized mailbox (never run in CI)")]
 test-smtp-external:
   #!/usr/bin/env bash
