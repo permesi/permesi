@@ -474,7 +474,9 @@ export async function checkSignOutPerson({wait, click, requests, screenshots, pe
   active = true;
   const path = `/v1/users/${person}/sessions`;
   const sent = () => requests.filter(request => request.method === 'DELETE' && request.path === path).length;
-  await wait(`${says('company.example')} && document.body.innerText.toLowerCase().includes('came in with')`);
+  await wait(`${says('company.example')} && document.body.innerText.toLowerCase().includes('sign-in provider')`);
+  // The provider and the last login are told apart by their icons.
+  await wait("(()=>{const icons=[...document.querySelectorAll('dl > *')].filter(item=>/last login|sign-in provider/i.test(item.innerText)).map(item=>item.querySelector('svg')?.innerHTML);return icons.length===2&&icons.every(Boolean)&&icons[0]!==icons[1];})()");
   // A name that looks like HTML stays text.
   await wait(`document.querySelector('ul[aria-label="Connected applications"]')?.innerText.includes('<b>Shop</b>')`);
   await screenshots('person');

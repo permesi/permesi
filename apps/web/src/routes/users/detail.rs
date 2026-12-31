@@ -179,7 +179,7 @@ fn render_user_detail(
                             )}
                         </MetaItem>
                         {detail.came_with.map(|provider| view! {
-                            <MetaItem icon=IconName::SignIn label="Came In With">{provider}</MetaItem>
+                            <MetaItem icon=IconName::KeyRound label="Sign-in Provider">{provider}</MetaItem>
                         })}
                         {detail.company.map(|company| view! {
                             <MetaItem icon=IconName::Users label="Let In By">{company}</MetaItem>

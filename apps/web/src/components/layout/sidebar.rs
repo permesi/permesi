@@ -134,7 +134,7 @@ fn PlatformAdminSection() -> impl IntoView {
                 />
                 <SidebarLink
                     href=paths::SIGN_IN_PROVIDERS
-                    icon=IconName::SignIn
+                    icon=IconName::KeyRound
                     label="Sign-in Providers"
                 />
                 <SidebarLink
