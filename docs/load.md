@@ -21,7 +21,7 @@ and the sign-ins to 16 accounts.
 | `429` | Steps that a limit refused |
 | `503` | Steps that ended because the service was not available: no place for another token exchange, or something Permesi needs has failed |
 | `failed` | Steps with any other end |
-| `p50`, `p95`, `max` | Time that half, 95% and all of the steps that worked stay under |
+| `p50`, `p95`, `p99`, `max` | Time that half, 95%, 99% and all of the steps that worked stay under |
 | busy database sessions | What PostgreSQL shows for all replicas of Permesi, looked at every few milliseconds. The two replicas without load do a little work too, so it can be above the maximum of one replica |
 
 A step that fails, or a kind of step that never works, fails the run. In a real installation the same questions are
@@ -40,6 +40,13 @@ computer, puts the load on one replica, prints a table and removes everything. I
 minutes plus the build. The whole run may take 15 minutes; for more than about 60 seconds a row raise
 `--timeout-seconds` as well. Never aim load at an installation that others use: it sends mail and fills the limits of
 other people. The command cannot be pointed at one.
+
+`just load-test-machines` asks whether people notice machines. 16 people, a third each with a password, a passkey and
+as in `token`, do their steps alone, while 1,000 [machines](machine-identities.md) renew their tokens in the same second,
+and during three floods: 200 wrong machine secrets a second, 32 connections that send wrong secrets as fast as they are
+answered, and the same for a page that doesn't exist. The last one shows what any flood costs on the computer. Every
+machine and connection has an address of its own. Three rounds and one more renewal behind a single address take about
+15 minutes.
 
 These settings differ from the defaults, because all requests come from one address: 100,000 attempts for sign-ins and
 tokens per address, account and application, and 1,024 requests a second for each kind of request. The limits on
@@ -73,5 +80,31 @@ What follows from that:
   measured, so add a replica before the refusals become normal.
 - **Many sign-ins to one account that are never finished block it for that network for a while.** Permesi keeps 16 of them
   for an account and network (`PERMESI_AUTH_PENDING_SUBJECT_LIMIT`). The measurement forgets them between two rows.
+
+### With machines
+
+The version with client credentials on 2027-01-01, 20 seconds for each row, 10 connections. Steps that worked per second
+in three rounds. Other work ran on the computer, so compare only the numbers of the same round:
+
+| 16 people and | Password | Passkey | `token` |
+| --- | --- | --- | --- |
+| nobody else | 99, 66, 80 | 116, 70, 86 | 102, 62, 78 |
+| 1,000 machines that renew at once | 93, 66, 75 | 108, 69, 81 | 95, 62, 74 |
+| 200 wrong machine secrets a second | 87, 75, 78 | 95, 79, 83 | 93, 81, 83 |
+| wrong machine secrets without a pause, about 12,000 a second | 70, 59, 68 | 77, 63, 73 | 61, 53, 60 |
+| a missing page without a pause, about 14,000 a second | 79, 65, 80 | 88, 69, 89 | 72, 58, 73 |
+
+No step was refused and none failed. The slowest 1% of password sign-ins took 100 to 174 ms alone, 114 to 164 ms beside the
+1,000 machines and 120 to 160 ms in the flood of secrets.
+
+- **1,000 machines at once are hardly noticed.** Half had a token after 8 to 17 seconds and all after 34 to 69, because
+  one replica answers 128 of their requests a second. Behind one address, where that is 16 a second, half had one after
+  2 minutes and all after 5 and a half.
+- **The budget holds.** A replica compares about 130 machine secrets a second, however many arrive. At 200 a second that
+  cost nothing that stands out from the noise.
+- **Refusing thousands of requests a second still takes processor time**, here up to a third of the sign-ins and up to
+  two fifths of the token exchanges. About half of that is the price of any flood on this computer, which also sends it.
+  A limit in front of Permesi helps. Fewer places for machines would not, because the same checks cost nothing visible
+  at 200 a second.
 
 These numbers say nothing about several computers, a slow network, or a database far away.

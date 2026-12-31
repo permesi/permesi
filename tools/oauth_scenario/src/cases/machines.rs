@@ -31,6 +31,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
+    net::Ipv4Addr,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -84,7 +85,7 @@ pub async fn gateway(context: &mut Context<'_>, fixture: &Fixture) -> Result<()>
 }
 
 /// One machine with its present secret.
-struct Machine {
+pub(super) struct Machine {
     id: Uuid,
     secret_id: Uuid,
     secret: String,
@@ -92,7 +93,7 @@ struct Machine {
 
 impl Machine {
     /// Creates a machine through the API with one scope of the application, which people can get too.
-    async fn create(api: &Api, app: &Application, scope: usize) -> Result<Self> {
+    pub(super) async fn create(api: &Api, app: &Application, scope: usize) -> Result<Self> {
         let scope = app
             .scopes
             .get(scope)
@@ -130,9 +131,21 @@ impl Machine {
     }
 
     /// Asks for a token with the client credentials grant.
-    async fn ask(&self, api: &Api, scope: &str) -> Result<reqwest::Response> {
-        let basic = STANDARD.encode(format!("{}:{}", self.id, self.secret));
-        api.token(
+    pub(super) async fn ask(&self, api: &Api, scope: &str) -> Result<reqwest::Response> {
+        self.ask_with(self, None, api, scope).await
+    }
+
+    /// The same with the secret of another machine, or from another address.
+    pub(super) async fn ask_with(
+        &self,
+        other: &Self,
+        address: Option<Ipv4Addr>,
+        api: &Api,
+        scope: &str,
+    ) -> Result<reqwest::Response> {
+        let basic = STANDARD.encode(format!("{}:{}", self.id, other.secret));
+        api.token_from(
+            address,
             &[("grant_type", "client_credentials"), ("scope", scope)],
             Some(&format!("Basic {basic}")),
         )

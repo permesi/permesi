@@ -26,6 +26,7 @@ use reqwest::{Method, StatusCode};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use std::net::Ipv4Addr;
 use test_support::mailpit::{CapturedMessage, MailpitCapture};
 use url::Url;
 use uuid::Uuid;
@@ -59,6 +60,16 @@ impl Api {
         fields: &[(&str, &str)],
         basic: Option<&str>,
     ) -> Result<reqwest::Response> {
+        self.token_from(None, fields, basic).await
+    }
+
+    /// The same as a proxy sends it for a client at this address.
+    pub async fn token_from(
+        &self,
+        address: Option<Ipv4Addr>,
+        fields: &[(&str, &str)],
+        basic: Option<&str>,
+    ) -> Result<reqwest::Response> {
         let form = url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs(fields.iter().copied())
             .finish();
@@ -72,6 +83,9 @@ impl Api {
             .body(form);
         if let Some(basic) = basic {
             request = request.header(reqwest::header::AUTHORIZATION, basic);
+        }
+        if let Some(address) = address {
+            request = request.header("X-Real-IP", address.to_string());
         }
         request.send().await.safe("Token HTTP request failed.")
     }
@@ -267,6 +281,7 @@ impl Api {
             step if step.starts_with("opaque/reauth/") || step.starts_with("opaque/password/") => {
                 "account"
             }
+            step if step.starts_with("/v1/me/") => "account",
             _ => "login",
         };
         let url = self.admission.as_ref().map_or_else(
@@ -319,6 +334,8 @@ impl Api {
             .client
             .post(format!("{}{path}", self.origin))
             .header("X-Permesi-Zero-Token", token.expose_secret())
+            // Passkeys belong to a site, so Permesi wants to know which page asks.
+            .header(reqwest::header::ORIGIN, &self.origin)
             .json(&body);
         if !cookie.is_empty() {
             request = request.header(reqwest::header::COOKIE, cookie);
@@ -637,7 +654,7 @@ pub(crate) const LIMITED: &str = "A limit refused the request (429).";
 pub(crate) const UNAVAILABLE: &str = "The service was not available for the request (503).";
 
 /// Keeps the two answers of an overloaded service apart from every other failure.
-fn not_refused(status: StatusCode) -> Result<()> {
+pub(crate) fn not_refused(status: StatusCode) -> Result<()> {
     check(status != StatusCode::TOO_MANY_REQUESTS, LIMITED)?;
     check(status != StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE)
 }

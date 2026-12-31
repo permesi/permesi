@@ -80,7 +80,7 @@ This is multi-process state coverage on one host; see [High-availability topolog
 for rolling replacements, abrupt backend loss, and journaled process recovery.
 `machines.gateway` runs the programs of others and is part of no suite either:
 `just oauth-scenario-machines` starts Envoy, vmagent and VictoriaMetrics from their published images. It takes about seven
-minutes, and `--outage-seconds 600 --timeout-seconds 1800` keeps Permesi away for ten. Multi-host transport remains separate. `load.steady` measures one replica under load. It is part of no suite; see [Load](load.md).
+minutes, and `--outage-seconds 600 --timeout-seconds 1800` keeps Permesi away for ten. Multi-host transport remains separate. `load.steady` and `load.machines` measure one replica under load. They are part of no suite; see [Load](load.md).
 
 Service children receive explicit existing CLI inputs and fresh private credential
 environments, with inherited deployment/proxy/OpenBao settings cleared. The runner

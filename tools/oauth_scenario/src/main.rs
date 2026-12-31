@@ -22,6 +22,7 @@ mod mailpit_reset;
 mod mailpit_signup;
 mod manifest;
 mod package_signup;
+mod passkey;
 mod podman;
 mod process;
 mod registry;

@@ -236,6 +236,11 @@ pub const CASES: &[Case] = &[
         description: "Opt-in measurement: sign-ins and token exchanges per second, times and connections of one replica",
         group: "load",
     },
+    Case {
+        id: "load.machines",
+        description: "Opt-in measurement: people alone, while a thousand machines renew their tokens, and during floods",
+        group: "load",
+    },
 ];
 
 /// Validates explicit IDs before startup; unsupported IDs cannot silently reduce coverage.
@@ -286,11 +291,9 @@ mod tests {
     use super::*;
     #[test]
     fn registry_selection_is_explicit_and_stable() -> Result<()> {
-        let measured = select(
-            Suite::Full,
-            &["load.steady".into(), "machines.gateway".into()],
-        )?;
-        assert_eq!(measured.len(), 2);
+        let opt_in = ["load.steady", "load.machines", "machines.gateway"].map(String::from);
+        let measured = select(Suite::Full, &opt_in)?;
+        assert_eq!(measured.len(), 3);
         assert_eq!(
             select(Suite::Full, &[])?.len(),
             CASES.len() - measured.len()

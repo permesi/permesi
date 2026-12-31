@@ -34,3 +34,9 @@ oauth-scenario-harness-test *args:
 load-test *args: (web-build "dist")
   cargo build --locked --release -p permesi -p genesis -p permesi-oauth-scenario
   "${CARGO_TARGET_DIR:-{{root}}/target}/release/permesi-oauth-scenario" --case load.steady --permesi-bin "${CARGO_TARGET_DIR:-{{root}}/target}/release/permesi" --genesis-bin "${CARGO_TARGET_DIR:-{{root}}/target}/release/genesis" --auth-rate-limit-ip-attempts 100000 --auth-rate-limit-account-attempts 100000 --oauth-token-rate-ip-attempts 100000 --oauth-token-rate-client-ip-attempts 100000 {{args}}
+
+# The same settings; the machines keep the default budgets, and every program has an address of its own.
+[doc("Measure whether people notice a thousand machines, or a flood of wrong secrets, on a disposable local Podman stack")]
+load-test-machines *args: (web-build "dist")
+  cargo build --locked --release -p permesi -p genesis -p permesi-oauth-scenario
+  "${CARGO_TARGET_DIR:-{{root}}/target}/release/permesi-oauth-scenario" --case load.machines --timeout-seconds 3600 --permesi-bin "${CARGO_TARGET_DIR:-{{root}}/target}/release/permesi" --genesis-bin "${CARGO_TARGET_DIR:-{{root}}/target}/release/genesis" --auth-rate-limit-ip-attempts 100000 --auth-rate-limit-account-attempts 100000 --oauth-token-rate-ip-attempts 100000 --oauth-token-rate-client-ip-attempts 100000 {{args}}

@@ -231,6 +231,8 @@ impl Services {
                     origin.into(),
                     "--opaque-server-id".into(),
                     "auth.permesi.dev".into(),
+                    // The gateway is the only one that reaches the socket, and passes this header on.
+                    "--auth-trust-unix-proxy".into(),
                     "--admission-issuer".into(),
                     ADMISSION_ISSUER.into(),
                     "--public-requests-per-second".into(),

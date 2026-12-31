@@ -211,6 +211,7 @@ pub async fn execute(id: &str, context: &mut Context<'_>, fixture: &Fixture) -> 
             lifecycle::restore_code(context, fixture, lifecycle::Mutation::Redirects).await
         }
         "machines.gateway" => machines::gateway(context, fixture).await,
+        "load.machines" => load::machines(context, fixture).await,
         "load.steady" => load::steady(context, fixture).await,
         _ => Err(Failure::harness("Case has no implementation.")),
     }
