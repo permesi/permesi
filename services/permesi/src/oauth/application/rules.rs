@@ -6,7 +6,10 @@ use super::{
     ApplicationContext, Error, end_lost_access, finish, finish_and_sign_out, get, hold, transition,
 };
 use crate::api::{
-    handlers::auth::providers::rules::{self, EntryRule, Refused, Wanted},
+    handlers::auth::providers::{
+        Provider,
+        rules::{self, EntryRule, Refused, Wanted},
+    },
     mutation::MutationPolicy,
 };
 use sqlx::PgPool;
@@ -16,6 +19,15 @@ use uuid::Uuid;
 pub(crate) async fn list(pool: &PgPool, application: Uuid) -> Result<Vec<EntryRule>, Error> {
     get(pool, application).await?;
     Ok(rules::list(pool, Some(application), None).await?)
+}
+
+/// Checks the wanted address or company against what the provider answers for. Stores nothing.
+pub(crate) async fn read(
+    pool: &PgPool,
+    provider: Provider,
+    text: &str,
+) -> Result<Result<Wanted, Refused>, Error> {
+    Ok(Wanted::read(pool, provider, text).await?)
 }
 
 /// Adds a rule. The caller resolved an operator with a recent sign-in, which is checked again here

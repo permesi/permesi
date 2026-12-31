@@ -10,10 +10,7 @@ use super::{
 };
 use crate::{
     api::{
-        handlers::auth::providers::{
-            Provider,
-            rules::{EntryRule, Wanted},
-        },
+        handlers::auth::providers::{Provider, rules::EntryRule},
         mutation::MutationPolicy,
     },
     oauth::application::rules,
@@ -74,7 +71,7 @@ pub(crate) async fn list_application_rules(
     params(("app_id" = String, Path, description = "UUID")),
     responses(
         (status = 200, description = "The stored rule, also if it existed.", body = EntryRule),
-        (status = 400, description = "Invalid ID, not an address or domain, a domain where everybody can get an address, or a provider that does not support lists."),
+        (status = 400, description = "Invalid ID, not an address or domain, a domain where everybody can get an address, a provider that does not support lists, or `domain_not_confirmed`: the added server isn't set up for this domain."),
         (status = 401, description = "Missing or invalid full session, or `reauthentication_required`: the sign-in is too old."),
         (status = 403, description = "Enabled platform operator required."),
         (status = 404, description = "Application not found."),
@@ -100,9 +97,10 @@ pub(crate) async fn add_application_rule(
                 Ok(context) => context,
                 Err(refused) => return refused,
             };
-            let wanted = match Wanted::parse(payload.provider, &payload.value) {
-                Ok(wanted) => wanted,
-                Err(refused) => return refused.into_response(),
+            let wanted = match rules::read(&pool, payload.provider, &payload.value).await {
+                Ok(Ok(wanted)) => wanted,
+                Ok(Err(refused)) => return refused.into_response(),
+                Err(error) => return error.into_response(),
             };
             match rules::add(&pool, policy, &context, &wanted).await {
                 Ok(Ok(rule)) => Json(rule).into_response(),

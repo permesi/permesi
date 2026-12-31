@@ -18,7 +18,7 @@ use super::{
         registration::parse_domain,
         utils::{normalize_email, valid_email},
     },
-    Managed, Provider,
+    Provider,
     admin::{lock_operator, reauthenticate, storage},
     catalog::AnswersFor,
     settings::Stored,
@@ -170,15 +170,29 @@ pub(crate) struct Wanted {
 }
 
 impl Wanted {
-    /// Only a built-in host can authorize a rule here, for either an instance or an application.
-    /// Reads `alice@example.com` or `@example.com`. A domain can be written without the `@`.
-    pub(crate) fn parse(provider: Provider, text: &str) -> Result<Self, Refused> {
-        let known = provider.known().ok_or(Refused::Provider)?;
-        Self::of(provider, &known.answers_for, text)
+    /// Reads a rule of an instance or an application, with what the provider answers for now. Only a
+    /// built-in host or an added server can authorize one. Whether a built-in provider is set up is
+    /// checked when the rule is stored.
+    pub(crate) async fn read(
+        executor: impl PgExecutor<'_>,
+        provider: Provider,
+        text: &str,
+    ) -> Result<Result<Self, Refused>, sqlx::Error> {
+        if let Some(known) = provider.known() {
+            return Ok(Self::of(provider, &known.answers_for, text));
+        }
+        let Some(stored) = Stored::read(executor, provider).await? else {
+            return Ok(Err(Refused::NotSetUp));
+        };
+        Ok(stored
+            .description()
+            .map_or(Err(Refused::Provider), |description| {
+                Self::of(provider, &description.answers_for, text)
+            }))
     }
 
-    /// As [`Self::parse`], with what the provider answers for. A rule for an added server has to be
-    /// inside of the domains that operators entered for it.
+    /// Reads `alice@example.com` or `@example.com`. A domain can be written without the `@`. A rule for
+    /// an added server has to be inside of the domains that operators entered for it.
     pub(super) fn of(
         provider: Provider,
         answers: &AnswersFor<'_>,
@@ -446,7 +460,7 @@ pub(crate) struct NewEntryRule {
 
 #[derive(Deserialize)]
 pub(crate) struct RulePath {
-    provider: Managed,
+    provider: Provider,
     rule_id: Uuid,
 }
 
@@ -459,7 +473,7 @@ pub(crate) struct RulePath {
         (status = 503, description = "Database unavailable.")),
     tag = "admin")]
 pub(crate) async fn list_provider_rules(
-    Path(Managed(provider)): Path<Managed>,
+    Path(provider): Path<Provider>,
     headers: HeaderMap,
     State(pool): State<PgPool>,
 ) -> Response {
@@ -488,7 +502,7 @@ pub(crate) async fn list_provider_rules(
         (status = 503, description = "Database unavailable.")),
     tag = "admin")]
 pub(crate) async fn add_provider_rule(
-    Path(Managed(provider)): Path<Managed>,
+    Path(provider): Path<Provider>,
     headers: HeaderMap,
     State(pool): State<PgPool>,
     State(auth): State<Arc<AuthState>>,
@@ -498,22 +512,12 @@ pub(crate) async fn add_provider_rule(
         Ok(begun) => begun,
         Err(response) => return response,
     };
-    let wanted = if provider.known().is_some() {
-        Wanted::parse(provider, &rule.value)
-    } else {
-        match Stored::read(guard.connection(), provider).await {
-            Ok(Some(stored)) => stored
-                .description()
-                .map_or(Err(Refused::Provider), |description| {
-                    Wanted::of(provider, &description.answers_for, &rule.value)
-                }),
-            Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-            Err(error) => return storage("read", &error),
-        }
-    };
-    let wanted = match wanted {
-        Ok(wanted) => wanted,
-        Err(refused) => return refused.into_response(),
+    let wanted = match Wanted::read(guard.connection(), provider, &rule.value).await {
+        Ok(Ok(wanted)) => wanted,
+        // Of an added server this means that there is none. A built-in one is looked up below.
+        Ok(Err(Refused::NotSetUp)) => return StatusCode::NOT_FOUND.into_response(),
+        Ok(Err(refused)) => return refused.into_response(),
+        Err(error) => return storage("read", &error),
     };
     let rule = match add(guard.connection(), None, actor, &wanted).await {
         Ok(Ok(rule)) => rule,
@@ -553,7 +557,7 @@ pub(crate) async fn delete_provider_rule(
             "SELECT EXISTS(SELECT FROM entry_rules WHERE id=$1 AND provider=$2)",
         )
         .bind(path.rule_id)
-        .bind(path.provider.0.id())
+        .bind(path.provider.id())
         .fetch_one(&mut *connection)
         .await?;
         Ok::<_, sqlx::Error>(known && remove(connection, None, actor, path.rule_id).await?)
@@ -616,10 +620,15 @@ async fn finish(mut guard: AuthorityGuard) -> Result<(), Response> {
 mod tests {
     use super::*;
 
+    fn wanted(provider: Provider, text: &str) -> Result<Wanted, Refused> {
+        let known = provider.known().ok_or(Refused::Provider)?;
+        Wanted::of(provider, &known.answers_for, text)
+    }
+
     #[test]
     fn rule_is_one_address_or_one_company() {
         let google = Provider::find("google").map(|google| {
-            move |text: &str| Wanted::parse(google, text).map(|wanted| (wanted.kind, wanted.value))
+            move |text: &str| wanted(google, text).map(|wanted| (wanted.kind, wanted.value))
         });
         let Some(parse) = google else {
             unreachable!("Google is in the catalog");
@@ -653,7 +662,7 @@ mod tests {
         }
         assert_eq!(parse("@gmail.com"), Err(Refused::PublicDomain));
         for provider in Provider::all().filter(|provider| provider.id() != "google") {
-            let refused = Wanted::parse(provider, "alice@example.com").err();
+            let refused = wanted(provider, "alice@example.com").err();
             assert_eq!(refused, Some(Refused::Provider), "{provider:?}");
         }
     }

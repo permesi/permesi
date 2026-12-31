@@ -4188,7 +4188,7 @@
             }
           },
           "400": {
-            "description": "Invalid ID, not an address or domain, a domain where everybody can get an address, or a provider that does not support lists.",
+            "description": "Invalid ID, not an address or domain, a domain where everybody can get an address, a provider that does not support lists, or `domain_not_confirmed`: the added server isn't set up for this domain.",
             "content": {
               "application/json": {
                 "schema": {

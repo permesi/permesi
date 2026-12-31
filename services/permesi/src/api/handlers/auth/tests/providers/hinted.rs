@@ -104,7 +104,11 @@ impl App<'_> {
     }
 
     async fn hinted(&self, session: Option<&str>) -> Result<Browser> {
-        let response = self.authorize(&[("provider", "google")], session).await?;
+        self.hinted_to("google", session).await
+    }
+
+    async fn hinted_to(&self, provider: &str, session: Option<&str>) -> Result<Browser> {
+        let response = self.authorize(&[("provider", provider)], session).await?;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         let mut pairs = url::Url::parse(location(&response)?)?
             .query_pairs()
@@ -568,6 +572,42 @@ async fn provider_hint_cancel_refusal_and_disablement_retire_the_wish() -> Resul
         json!({"state":"normal"})
     );
     assert!(!location(&browser.resume(&app.router, None).await?)?.contains("oauth_provider="));
+    Ok(())
+}
+
+/// An application can ask for a server that operators added. One that doesn't exist, or is off, is
+/// ignored like any other text.
+#[tokio::test]
+async fn provider_hint_can_name_an_added_server() -> Result<()> {
+    let lab = Lab::new().await?;
+    let app = App::new(&lab).await?;
+    let wish = [("provider", "oidc_acme")];
+    let ignored = async || -> Result<()> {
+        let answer = app.authorize(&wish, None).await?;
+        assert!(!location(&answer)?.contains("oauth_provider="));
+        Ok(())
+    };
+    ignored().await?;
+    lab.run(
+        "INSERT INTO identity_providers (provider,client_id,client_secret,enabled,address,name,domains,
+             authorization_endpoint,token_endpoint,jwks_uri,client_auth,names_issuer,pairwise,discovered_at)
+         VALUES ('oidc_acme','client','vault:v1:x',FALSE,'https://a.example','Example','{}',
+             'https://a.example/auth','https://a.example/token','https://a.example/keys','basic',FALSE,FALSE,NOW())",
+    )
+    .await?;
+    ignored().await?;
+    lab.run("UPDATE identity_providers SET enabled=TRUE WHERE provider='oidc_acme'")
+        .await?;
+    let browser = app.hinted_to("oidc_acme", None).await?;
+    let choice = browser.get(&app.router, None).await?;
+    assert_eq!(choice.get("state"), Some(&json!("start")));
+    assert_eq!(choice.get("provider"), Some(&json!("oidc_acme")));
+    let (csrf, admission) = (proof(&choice)?, fitting_token(LOGIN)?);
+    let start = |path| browser.start(&app.router, path, csrf, None, Some(&admission));
+    assert_eq!(start(LOGIN).await?.status(), StatusCode::CONFLICT);
+    let trip = trip(start("/v1/auth/provider/oidc_acme/login").await?).await?;
+    assert_eq!(trip.address, "https://a.example/auth");
+    assert_eq!(trip.sent("scope")?, "openid");
     Ok(())
 }
 

@@ -24,18 +24,17 @@
 //! outside account is not enough to change a password, a factor or an application. The browser
 //! learns nothing but one of a few fixed results.
 
+#[cfg(test)]
+mod added;
 pub(crate) mod admin;
 mod catalog;
 pub(crate) mod connect;
 mod custom;
-// Nothing calls it yet: the routes for operators do.
-#[cfg(test)]
-mod added;
 mod discovery;
 pub(crate) mod entry;
 mod exchange;
 #[cfg(test)]
-mod fake;
+pub(in crate::api::handlers::auth) mod fake;
 mod keys;
 pub(crate) mod login;
 mod oidc;
@@ -45,6 +44,7 @@ mod settings;
 mod user_endpoint;
 mod wire;
 
+pub(crate) use self::keys::KEY_REFRESHES;
 use self::{
     catalog::{AnswersFor, Description, Identity, Server},
     custom::CustomId,
@@ -77,6 +77,9 @@ use utoipa::ToSchema;
 #[derive(Clone, Copy)]
 pub(crate) struct Provider(Kind);
 
+/// Stands for all added servers in the metrics.
+pub(crate) const ADDED_LABEL: &str = "custom";
+
 #[derive(Clone, Copy)]
 enum Kind {
     /// The catalog has everything about it but the registration.
@@ -105,30 +108,12 @@ impl Serialize for Provider {
     }
 }
 
-/// Reads what a request names, so it accepts what [`Provider::find`] does. An unknown one is refused
-/// before anything else happens.
+/// Reads what a request names, so it accepts what [`Provider::find`] does. Text that can't be one is
+/// refused before anything else happens. The handler has to look whether an added server exists.
 impl<'de> Deserialize<'de> for Provider {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let id = String::deserialize(deserializer)?;
         Self::find(&id).ok_or_else(|| D::Error::custom("unknown provider"))
-    }
-}
-
-/// The provider in the address of an operator's request. It reads added servers too, whether they
-/// exist or not: the handler has to look.
-pub(crate) struct Managed(Provider);
-
-impl<'de> Deserialize<'de> for Managed {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let id = String::deserialize(deserializer)?;
-        let provider = if Provider::added_ready() {
-            Provider::stored(&id)
-        } else {
-            Provider::find(&id)
-        };
-        provider
-            .map(Self)
-            .ok_or_else(|| D::Error::custom("unknown provider"))
     }
 }
 
@@ -144,15 +129,17 @@ impl Provider {
         Description::all().iter().map(Self::from)
     }
 
-    /// The provider that a request names. Only built-in ones can be used so far.
+    /// The provider that a request names, if this version lets people use its kind. A built-in one, or
+    /// any well-formed identifier of an added server: its row says whether there is one.
     pub(crate) fn find(id: &str) -> Option<Self> {
-        Self::all().find(|provider| provider.id() == id)
+        Self::stored(id).filter(|provider| provider.open_to_people())
     }
 
-    /// The provider of a stored row. Never use it for text from a request: it accepts every
-    /// well-formed identifier of an added server.
+    /// The provider of a stored row. Never use it for text from a request: it also reads added
+    /// servers while this version doesn't let people use them.
     pub(crate) fn stored(id: &str) -> Option<Self> {
-        Self::find(id).or_else(|| CustomId::parse(id).map(|id| Self(Kind::Custom(id))))
+        let built_in = Self::all().find(|provider| provider.id() == id);
+        built_in.or_else(|| CustomId::parse(id).map(|id| Self(Kind::Custom(id))))
     }
 
     /// Stable value in addresses and the database.
@@ -178,7 +165,7 @@ impl Provider {
     pub(crate) const fn label(self) -> &'static str {
         match self.0 {
             Kind::Known(description) => description.id,
-            Kind::Custom(_) => "custom",
+            Kind::Custom(_) => ADDED_LABEL,
         }
     }
 
@@ -190,15 +177,14 @@ impl Provider {
         }
     }
 
-    /// Whether this version lets people sign in with this kind of provider. Added servers are not
-    /// ready for them yet: they appear nowhere outside the operators' pages, whatever is stored.
+    /// Whether this version lets people sign in with this kind of provider.
     const fn open_to_people(self) -> bool {
-        self.known().is_some()
+        self.known().is_some() || Self::added_ready()
     }
 
-    /// Whether operators can add servers and change them. Not in a release yet, because nobody could
-    /// sign in with one: until then the routes answer as if there were none. Tests use them.
-    const fn added_ready() -> bool {
+    /// Whether operators can add servers, and people sign in with them. Not in a release yet: every
+    /// route, list and stored preference treats them as unknown, whatever is stored. Tests use them.
+    pub(crate) const fn added_ready() -> bool {
         cfg!(test)
     }
 

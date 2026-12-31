@@ -17,6 +17,7 @@ use aws_lc_rs::signature::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use serde_json::Value;
+use service_utils::counters::Series;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, PoisonError},
@@ -291,6 +292,10 @@ fn p256(x: &str, y: &str) -> Option<Public> {
         .map(Public::P256)
 }
 
+/// Requests for the signing keys of added servers, by result.
+pub(crate) static KEY_REFRESHES: Series<1> =
+    Series::counter("provider_key_refreshes_total", ["result"]);
+
 /// The keys of one registration.
 #[derive(Default)]
 struct Known {
@@ -328,14 +333,18 @@ impl Known {
         };
         match read {
             Ok((keys, max_age)) => {
+                KEY_REFRESHES.count(["ok"]);
                 self.keys = Some(keys);
                 self.read_at = Some(now);
                 self.fresh_for = max_age.unwrap_or(FRESH).clamp(SHORTEST_FRESH, FRESH);
             }
-            Err(reason) => tracing::warn!(
-                provider = server.id,
-                "Sign-in provider: could not read the signing keys, {reason}"
-            ),
+            Err(reason) => {
+                KEY_REFRESHES.count(["failed"]);
+                tracing::warn!(
+                    provider = server.id,
+                    "Sign-in provider: could not read the signing keys, {reason}"
+                );
+            }
         }
         if !self.younger(KEPT, now) {
             self.keys = None;

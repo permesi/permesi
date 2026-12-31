@@ -101,7 +101,9 @@ impl LinkedProvider {
     /// The only place that names a stored provider for this list. `entered` is the name that
     /// operators gave a server of their own.
     fn stored((id, entered): (String, Option<String>)) -> Self {
-        let known = Provider::find(&id).map(|provider| provider.name().to_owned());
+        let known = Provider::find(&id)
+            .and_then(Provider::catalog_name)
+            .map(str::to_owned);
         Self {
             name: known.or(entered).unwrap_or_else(|| id.clone()),
             provider: id,

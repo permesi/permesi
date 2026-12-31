@@ -26,7 +26,7 @@ use super::{
         principal::Principal,
         rate_limit::RateLimitAction,
     },
-    Managed, Provider, Providers,
+    Provider, Providers,
     admin::{
         self, DEFAULT_COMPANY_HOURS, EntrySettings, ProviderChange, ProviderSettings,
         lock_operator, storage,
@@ -1100,7 +1100,7 @@ async fn store_change(
         (status = 503, description = "Database unavailable.")),
     tag = "admin")]
 pub(crate) async fn delete_provider(
-    Path(Managed(provider)): Path<Managed>,
+    Path(provider): Path<Provider>,
     headers: HeaderMap,
     State(pool): State<PgPool>,
     State(auth): State<Arc<AuthState>>,

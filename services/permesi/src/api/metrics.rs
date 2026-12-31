@@ -14,7 +14,7 @@ use super::{
     handlers::auth::{
         activity::SIGN_INS,
         network_bans::BANNED_REQUESTS,
-        providers::{Provider, login::PROVIDER_FAILURES},
+        providers::{ADDED_LABEL, KEY_REFRESHES, Provider, login::PROVIDER_FAILURES},
     },
 };
 use service_utils::{
@@ -102,6 +102,12 @@ impl<'a> Listener<'a> {
         for provider in Provider::all() {
             PROVIDER_FAILURES.expect([provider.label()]);
         }
+        if Provider::added_ready() {
+            PROVIDER_FAILURES.expect([ADDED_LABEL]);
+            for result in ["ok", "failed"] {
+                KEY_REFRESHES.expect([result]);
+            }
+        }
         let sampling = stop.child_token();
         tokio::join!(
             async {
@@ -123,6 +129,7 @@ impl<'a> Listener<'a> {
             counters::TASKS.render(out, "permesi")?;
             SIGN_INS.render(out, "permesi")?;
             PROVIDER_FAILURES.render(out, "permesi")?;
+            KEY_REFRESHES.render(out, "permesi")?;
             BANNED_REQUESTS.render(out, "permesi")?;
             email.render(out)
         })

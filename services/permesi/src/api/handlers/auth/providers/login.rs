@@ -16,7 +16,7 @@ use super::{
         zero_token::{require_zero_token, zero_token_error_response},
     },
     Failure, Provider, ProviderRedirect, Providers, back_to,
-    catalog::{AnswersFor, Description, Proof},
+    catalog::{AnswersFor, Claim, Description, Proof},
     connect,
     entry::{self, Address, Created, Person},
     exchange::{self, Pending, Purpose, Registration, StartError, Starter},
@@ -595,6 +595,16 @@ impl Visit<'_> {
                 (Failure::NoNewPeople, _) => "nobody connected this account and new entry is off",
                 (_, AnswersFor::Verified(Proof::DomainOwner)) => {
                     "a usable email with xms_edov=true is required"
+                }
+                (
+                    _,
+                    AnswersFor::Domains {
+                        proof: Claim::DomainOwner,
+                        ..
+                    },
+                ) => "an email in the entered domains with xms_edov=true is required",
+                (_, AnswersFor::Domains { .. }) => {
+                    "an email in the entered domains with email_verified=true is required"
                 }
                 _ => "the provider confirmed no usable email address",
             };

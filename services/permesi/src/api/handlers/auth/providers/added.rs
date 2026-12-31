@@ -1,5 +1,5 @@
-//! What a sign-in makes of the answers of an added server: hostile ones first. The routes that lead
-//! here are still closed, so these tests start behind them.
+//! What a sign-in makes of the answers of an added server: hostile ones first. These tests start behind
+//! the routes of the browser; `auth/tests/providers/servers/people.rs` goes through them.
 
 use super::{
     catalog::{Claim, ClientAuthentication},
@@ -457,6 +457,5 @@ async fn added_tenant_needs_the_proof_of_the_domain_owner() -> Result<()> {
     let description = stored.description().context("facts")?;
     assert!(!description.confirms_addresses() && !description.supports_rules());
     assert_eq!(description.entry_modes().len(), 0);
-    assert!(!stored.usable(), "the routes are still closed");
     Ok(())
 }

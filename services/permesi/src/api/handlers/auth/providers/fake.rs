@@ -20,24 +20,24 @@ use wiremock::{
 pub(super) const HOST: &str = "sign-in.example.test";
 pub(super) const ISSUER: &str = "https://sign-in.example.test/realms/staff";
 
-pub(super) enum Signer {
+pub(in crate::api::handlers::auth) enum Signer {
     Rsa(KeyPair),
     P256(EcdsaKeyPair),
 }
 
 impl Signer {
-    pub(super) fn rsa() -> Result<Self> {
+    pub(in crate::api::handlers::auth) fn rsa() -> Result<Self> {
         Ok(Self::Rsa(KeyPair::generate(KeySize::Rsa2048)?))
     }
 
-    pub(super) fn p256() -> Result<Self> {
+    pub(in crate::api::handlers::auth) fn p256() -> Result<Self> {
         Ok(Self::P256(EcdsaKeyPair::generate(
             &ECDSA_P256_SHA256_FIXED_SIGNING,
         )?))
     }
 
     /// The public key as the server publishes it.
-    pub(super) fn jwk(&self, kid: &str) -> Result<Value> {
+    pub(in crate::api::handlers::auth) fn jwk(&self, kid: &str) -> Result<Value> {
         let encoded = |bytes: &[u8]| URL_SAFE_NO_PAD.encode(bytes);
         Ok(match self {
             Self::Rsa(pair) => {
@@ -57,7 +57,12 @@ impl Signer {
     }
 
     /// A compact token with any header. `algorithm` says how it is really signed.
-    pub(super) fn sign(&self, algorithm: &str, header: &Value, claims: &Value) -> Result<String> {
+    pub(in crate::api::handlers::auth) fn sign(
+        &self,
+        algorithm: &str,
+        header: &Value,
+        claims: &Value,
+    ) -> Result<String> {
         let part = |value: &Value| URL_SAFE_NO_PAD.encode(value.to_string());
         let signed = format!("{}.{}", part(header), part(claims));
         let signature = match self {

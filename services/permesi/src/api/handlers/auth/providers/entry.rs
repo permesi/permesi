@@ -476,7 +476,8 @@ pub(in crate::api::handlers::auth) async fn exercise(
     sqlx::query("SET LOCAL ROLE permesi_runtime")
         .execute(&mut *tx)
         .await?;
-    let wanted = Wanted::parse(google, &address.email).map_err(|refused| anyhow!("{refused:?}"))?;
+    let wanted = Wanted::of(google, &description.answers_for, &address.email)
+        .map_err(|refused| anyhow!("{refused:?}"))?;
     let rule = rules::add(&mut tx, Some(application), operator, &wanted)
         .await?
         .map_err(|refused| anyhow!("{refused:?}"))?;

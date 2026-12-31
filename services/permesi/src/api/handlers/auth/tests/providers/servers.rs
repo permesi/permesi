@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod people;
+
 const LIST: &str = "/v1/admin/providers";
 const CHECK: &str = "/v1/admin/providers/check";
 const ACME: &str = "/v1/admin/providers/oidc_acme";

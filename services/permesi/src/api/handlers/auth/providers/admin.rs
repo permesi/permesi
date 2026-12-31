@@ -14,7 +14,7 @@ use super::{
         principal::{Permission, Principal, require_auth},
         registration::{self, SignupRule},
     },
-    Managed, Provider, Providers,
+    Provider, Providers,
     catalog::Description,
     rules,
     servers::{self, AddedServer, Use},
@@ -259,7 +259,7 @@ pub(crate) async fn list_provider_settings(
         (status = 503, description = "OpenBao or the database is unavailable.")),
     tag = "admin")]
 pub(crate) async fn put_provider_settings(
-    Path(Managed(provider)): Path<Managed>,
+    Path(provider): Path<Provider>,
     headers: HeaderMap,
     State(pool): State<PgPool>,
     State(auth): State<Arc<AuthState>>,
