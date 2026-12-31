@@ -1566,7 +1566,7 @@
             }
           },
           "409": {
-            "description": "The secret is missing, the name is taken, the added server or its settings changed meanwhile, or people are connected and would get other identifiers.",
+            "description": "The secret is missing, the name or the address belongs to another provider, the added server or its settings changed meanwhile, or people are connected and would get other identifiers.",
             "content": {
               "application/json": {
                 "schema": {

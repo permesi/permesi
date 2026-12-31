@@ -382,7 +382,7 @@ fn check_text(code: &str) -> Option<&'static str> {
             "This provider is built in already. Go back to Sign-in providers and set it up under Built-in providers."
         }
         "issuer_taken" => {
-            "This server is set up here already. Open it under Sign-in providers instead of adding it twice."
+            "This server is set up here already. Use its entry under Sign-in providers: each server can have only one."
         }
         "no_code_flow" => {
             "This server does not offer the authorization code flow. Turn it on there (response_types_supported must include \"code\") and check again."

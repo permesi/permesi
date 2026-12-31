@@ -256,7 +256,7 @@ pub(crate) async fn list_provider_settings(
         (status = 401, description = "No session, or no recent password or passkey."),
         (status = 403, description = "Not an enabled platform operator."),
         (status = 404, description = "No such added server."),
-        (status = 409, description = "The secret is missing, the name is taken, the added server or its settings changed meanwhile, or people are connected and would get other identifiers."),
+        (status = 409, description = "The secret is missing, the name or the address belongs to another provider, the added server or its settings changed meanwhile, or people are connected and would get other identifiers."),
         (status = 422, description = "Invalid request, or an added server that can't be used anymore."),
         (status = 429, description = "Too many checks of added servers."),
         (status = 503, description = "OpenBao or the database is unavailable.")),
@@ -420,9 +420,13 @@ fn invalid_address() -> Response {
 
 /// Refuses another server while people are connected to the stored one. Their identifiers were
 /// given out by that server, and another one could give the same identifier to somebody else.
+/// Refuses a server that another entry has, too. Entries that shared one before this check existed
+/// keep it, and can be changed and turned off.
 ///
-/// The lock comes first, in a statement of its own: a connection that is being stored holds the row,
-/// and the count has to see it. The first registration has no row yet, so operators take turns.
+/// The locks come first, in statements of their own: a connection that is being stored holds the row,
+/// and the count has to see it. The first registration has no row yet, so operators take turns. The
+/// turns with added servers come before all others, as there, and let nobody enter the same server
+/// at the same time.
 ///
 /// An address that is not `accepted` any more, because the server's options changed, can only stay
 /// where it is: that is how such a provider is turned off.
@@ -431,6 +435,9 @@ async fn keep_connected_server(
     provider: Provider,
     (change, accepted): (&ProviderChange, bool),
 ) -> Result<Option<Response>, sqlx::Error> {
+    if change.address.is_some() {
+        servers::take_turns(guard.connection()).await?;
+    }
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('permesi:provider/'||$1,0))")
         .bind(provider.id())
         .execute(guard.connection())
@@ -444,7 +451,16 @@ async fn keep_connected_server(
     if !same && !accepted {
         return Ok(Some(invalid_address()));
     }
-    if same || stored.is_none() {
+    if same {
+        return Ok(None);
+    }
+    if let Some(address) = &change.address {
+        let all = Stored::all(guard.connection()).await?;
+        if servers::taken(&all, Some(provider), address) {
+            return Ok(Some(servers::issuer_taken()));
+        }
+    }
+    if stored.is_none() {
         return Ok(None);
     }
     let connected: bool =

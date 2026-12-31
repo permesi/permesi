@@ -15,7 +15,8 @@ pub(super) struct Fixture {
     pub(super) state: AppState,
     pub(super) router: Router,
     pub(super) token: String,
-    other_token: String,
+    /// Another operator, signed in a moment ago.
+    pub(super) other_token: String,
     password: String,
     pub(super) user: Uuid,
     application: Uuid,

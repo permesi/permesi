@@ -136,7 +136,10 @@ exchange supplies the access token. The `sub` in the response must exactly match
 
 Any server that speaks OpenID Connect can be added, such as Keycloak or a Microsoft Entra tenant, up to 16 of them.
 It needs a discovery document, the authorization code flow with a client secret, PKCE with `S256`, and ID tokens signed
-with `RS256`, `PS256` or `ES256`.
+with `RS256`, `PS256` or `ES256`. A server that names other PKCE methods but not `S256` is refused. One whose document says
+nothing about PKCE is accepted **without a notice**: Permesi sends the challenge anyway but can't know whether the server checks it.
+The one-time `state` with its cookie and the nonce in the signed ID token protect the sign-in there. Ask the makers of
+the server, and prefer one that says so.
 
 1. Under **Sign-in Providers** choose **Add a server**. Enter the name that people see on the button, an identifier such as
    `oidc_acme`, and the issuer: the address before `/.well-known/openid-configuration`, with its path. The identifier is part
@@ -227,6 +230,12 @@ Google or another provider with a fixed address, OpenBao or mail. Permesi reads 
 doesn't start if it has no usable certificate. Restart it after changing the file.
 
 The address of GitLab or Permesi can't change while people are connected, because another server could give the same identifier to somebody else.
+
+Each server has only one entry, also when that entry is turned off: with two, one person could get two accounts, and the
+rules for new people of one wouldn't apply at the other. Entering an address that GitLab, Permesi or an added server
+has already is refused (`409 issuer_taken`). Entries that shared an address before 0.7.7 stay as they are:
+Permesi starts, people keep signing in with both, and you can still change them or turn one off. Only their address can't be
+entered anywhere else. Keep the one that people are connected to and turn the other off.
 
 ### Change or turn it off
 

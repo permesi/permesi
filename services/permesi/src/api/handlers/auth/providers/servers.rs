@@ -420,8 +420,11 @@ fn refusal(refused: Refused) -> Response {
     answer_with(StatusCode::UNPROCESSABLE_ENTITY, code, text)
 }
 
-fn issuer_taken() -> Response {
-    conflict("issuer_taken", "This server is set up already.")
+pub(super) fn issuer_taken() -> Response {
+    conflict(
+        "issuer_taken",
+        "Another sign-in provider has this server already. Each server can have only one entry.",
+    )
 }
 
 fn document_changed() -> Response {
@@ -547,7 +550,7 @@ pub(crate) async fn check_provider(
             Some(own) if own.address.as_deref() != Some(&found.issuer) => {
                 return Err(refusal(Refused::IssuerDiffers));
             }
-            None if taken(&all, &found.issuer) => return Err(issuer_taken()),
+            None if taken(&all, None, &found.issuer) => return Err(issuer_taken()),
             _ => {}
         }
         let digest = found.digest().map_err(|error| storage("check", &error))?;
@@ -563,12 +566,14 @@ pub(crate) async fn check_provider(
     }
 }
 
-/// Whether another entry has this issuer, with or without a slash at the end: an added server, or a
-/// built-in provider whose server operators entered. One person would be two otherwise.
-fn taken(all: &[Stored], issuer: &str) -> bool {
+/// Whether an entry other than `own` has this issuer, with or without a slash at the end: an added
+/// server, or a built-in provider whose server operators entered, turned on or not. One person would
+/// be two otherwise. Take turns before asking, and store in the same transaction.
+pub(super) fn taken(all: &[Stored], own: Option<Provider>, issuer: &str) -> bool {
     all.iter().any(|stored| {
-        let own = stored.address.as_deref();
-        own.is_some_and(|own| discovery::same_but_slash(own, issuer))
+        let address = stored.address.as_deref();
+        Some(stored.provider) != own
+            && address.is_some_and(|address| discovery::same_but_slash(address, issuer))
     })
 }
 
@@ -616,9 +621,9 @@ fn checked_entry(domains: &[String], entry: Option<EntrySettings>) -> Result<(),
     admin::invalid_entry(modes, entry).map_or(Ok(()), Err)
 }
 
-/// Makes operators who add, name or remove servers take turns, so that names, issuers and their
-/// number can be compared.
-async fn take_turns(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
+/// Makes operators who add, name or remove servers, or enter the server of a built-in provider, take
+/// turns, so that names, issuers and their number can be compared.
+pub(super) async fn take_turns(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('permesi:added-providers',0))")
         .execute(connection)
         .await
@@ -856,7 +861,7 @@ async fn store_new(
             "There is a server with this ID.",
         )));
     }
-    if taken(&all, &found.issuer) {
+    if taken(&all, None, &found.issuer) {
         return Ok(Err(issuer_taken()));
     }
     if name_taken(&all, wanted.provider, &wanted.new.name) {

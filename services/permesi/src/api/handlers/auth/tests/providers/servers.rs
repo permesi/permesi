@@ -434,6 +434,105 @@ async fn added_server_is_no_second_entry_for_a_built_in_one() -> Result<()> {
     Ok(())
 }
 
+/// One server has one entry, whichever is entered first, also with or without the slash. An entry that
+/// shared its server before this rule still works and can be turned off.
+#[tokio::test]
+async fn built_in_provider_is_no_second_entry_for_a_server() -> Result<()> {
+    const SERVER: &str = "https://sso.example.test";
+    let lab = Lab::recent().await?;
+    let save = |provider: &str, address: &str, enabled: bool| {
+        let path = format!("{LIST}/{provider}");
+        let body = json!({"enabled":enabled,"client_id":CLIENT_ID,"client_secret":SECRET,"address":address});
+        let lab = &lab;
+        async move { lab.send("PUT", &path, Some(body)).await }
+    };
+    let entries = "SELECT COALESCE(string_agg(concat_ws(' ',provider,address,enabled),', ' ORDER BY provider),'')
+         FROM identity_providers";
+
+    assert_eq!(save("gitlab", SERVER, false).await?.0, StatusCode::OK);
+    let answer = save("permesi", SERVER, true).await?;
+    assert_eq!(
+        code(&answer),
+        (409, "issuer_taken"),
+        "turned off counts, too"
+    );
+    let other = "https://other.example.test";
+    assert_eq!(save("permesi", other, true).await?.0, StatusCode::OK);
+    let answer = save("permesi", SERVER, true).await?;
+    assert_eq!(code(&answer), (409, "issuer_taken"), "nor by a change");
+    assert_eq!(
+        lab.text(entries).await?,
+        format!("gitlab {SERVER} f, permesi {other} t")
+    );
+
+    // A server that somebody added, with the slash that GitLab's address can't have.
+    lab.run("TRUNCATE identity_providers CASCADE").await?;
+    let slash = format!("{SERVER}/");
+    let published = document(json!({"issuer":slash,"jwks_uri":format!("{SERVER}/keys")}));
+    lab.publishes(SERVER, &published).await;
+    let check = json!({ "address": SERVER });
+    let (status, checked) = lab.send("POST", CHECK, Some(check)).await?;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    let new = json!({"provider":"oidc_acme","name":"Acme","address":slash,"digest":checked.get("digest"),
+        "client_id":CLIENT_ID,"client_secret":SECRET,"enabled":true});
+    let answer = lab.send("POST", LIST, Some(new)).await?;
+    assert_eq!(answer.0, StatusCode::CREATED, "{answer:?}");
+    for provider in ["gitlab", "permesi"] {
+        let answer = save(provider, SERVER, true).await?;
+        assert_eq!(code(&answer), (409, "issuer_taken"), "{provider}");
+    }
+    assert_eq!(lab.text(entries).await?, format!("oidc_acme {slash} t"));
+
+    lab.run(
+        "INSERT INTO identity_providers (provider,client_id,client_secret,enabled,address)
+             VALUES ('gitlab','x','vault:v1:x',TRUE,'https://sso.example.test')",
+    )
+    .await?;
+    let (status, list) = lab.send("GET", LIST, None).await?;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    for enabled in [true, false] {
+        assert_eq!(save("gitlab", SERVER, enabled).await?.0, StatusCode::OK);
+    }
+    Ok(())
+}
+
+/// Two operators who enter the same server at the same moment for two providers.
+#[tokio::test]
+async fn built_in_providers_take_turns_with_the_same_server() -> Result<()> {
+    let lab = Lab::recent().await?;
+    let body = json!({"enabled":true,"client_id":CLIENT_ID,"client_secret":SECRET,
+        "address":"https://sso.example.test"});
+    // One operator alone would wait for their own session.
+    let save = async |token, path| {
+        let admission = fitting_token(path)?;
+        let body = Some(body.clone());
+        call(&lab.f.router, token, &admission, "PUT", path, body).await
+    };
+    // Both have passed every check and wait to store when the lock goes.
+    let mut holder = lab.pool().begin().await?;
+    sqlx::query("LOCK TABLE identity_providers IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *holder)
+        .await?;
+    let (one, two, released) = tokio::join!(
+        save(&lab.f.token, "/v1/admin/providers/gitlab"),
+        save(&lab.f.other_token, "/v1/admin/providers/permesi"),
+        async {
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+            holder.commit().await
+        }
+    );
+    released?;
+    let answers = [one?, two?];
+    let with = |expected| answers.iter().filter(|one| code(one) == expected).count();
+    assert_eq!(with((200, "")), 1, "{answers:?}");
+    assert_eq!(with((409, "issuer_taken")), 1, "{answers:?}");
+    assert_eq!(
+        lab.count("SELECT count(*) FROM identity_providers").await?,
+        1
+    );
+    Ok(())
+}
+
 /// Nothing is stored unless all of it can be, and a wrong value costs no request.
 #[tokio::test]
 async fn added_server_refuses_what_people_could_mistake() -> Result<()> {
