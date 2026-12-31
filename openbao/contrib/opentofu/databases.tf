@@ -10,7 +10,7 @@ resource "vault_mount" "db" {
 resource "vault_database_secret_backend_connection" "permesi" {
   backend       = vault_mount.db.path
   name          = "permesi"
-  allowed_roles = concat(["permesi"], var.permesi_kubernetes_upgrade == null ? [] : ["permesi-upgrade"])
+  allowed_roles = concat(["permesi"], var.permesi_kubernetes_upgrade == null ? [] : ["permesi-upgrade"], var.permesi_kubernetes_cleanup == null ? [] : ["permesi-cleanup"])
 
   # OpenBao has no scheduled root rotation (a Vault Enterprise feature it ignores);
   # these statements run on `bao write -f database/rotate-root/permesi`.
@@ -58,7 +58,7 @@ resource "vault_database_secret_backend_role" "permesi" {
 resource "vault_database_secret_backend_connection" "genesis" {
   backend       = vault_mount.db.path
   name          = "genesis"
-  allowed_roles = ["genesis"]
+  allowed_roles = concat(["genesis"], var.genesis_kubernetes_cleanup == null ? [] : ["genesis-cleanup"])
 
   # Rotated on demand with `bao write -f database/rotate-root/genesis`.
   root_rotation_statements = [

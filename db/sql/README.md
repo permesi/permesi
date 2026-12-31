@@ -16,6 +16,8 @@
 - `separate_owner.sql` — optional and once: gives the Permesi tables to a role without a login, so that
   OpenBao can issue a short-lived login for an upgrade. `act_as_owner.sql` makes the bootstrap and the
   upgrade act as that role where it exists.
+- `cleanup_role.sql` — optional and once per database: a role that may only run the daily cleanup, for a
+  scheduler other than `pg_cron`; see [SETUP.md](../../SETUP.md#daily-cleanup-without-pg_cron).
 - `verify_genesis.sql` — read-only check of the Genesis schema; the upgrade and `check.sql` run it.
 - `after_restore.sql` — ends every sign-in that a restored backup brought back; see
   [backup and recovery](../../docs/backup-recovery.md).

@@ -184,6 +184,258 @@ async fn bootstrap_keeps_the_owner_of_the_tables() -> Result<()> {
     Ok(())
 }
 
+/// The code `PostgreSQL` refuses a statement with.
+async fn refusal(session: &mut PgConnection, statement: &'static str) -> Result<String> {
+    sqlx::raw_sql(statement)
+        .execute(session)
+        .await
+        .err()
+        .with_context(|| format!("{statement} was allowed"))?
+        .as_database_error()
+        .and_then(|error| error.code().map(std::borrow::Cow::into_owned))
+        .context("the server gave no code")
+}
+
+/// Give both services of both instances the cleanup role and one login each, as OpenBao does.
+async fn add_cleanup_logins(
+    postgres: &PostgresContainer,
+    permesi: &str,
+    genesis: &str,
+) -> Result<()> {
+    for prefix in ["", "shop_"] {
+        for (service, password) in [("permesi", permesi), ("genesis", genesis)] {
+            let database = format!("{prefix}{service}");
+            let owner = format!("openbao_{database}");
+            for _ in 0..2 {
+                let (status, messages) = postgres
+                    .run_script("cleanup_role.sql", &database, &owner, password)
+                    .await?;
+                ensure!(status == 0, "{messages}");
+            }
+            // The statements of openbao/contrib/opentofu/cleanup.tf, run where OpenBao runs them.
+            let connection = if service == "genesis" {
+                "postgres"
+            } else {
+                &database
+            };
+            let mut manager = login(postgres, &owner, password, connection).await?;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "CREATE ROLE {database}_job WITH LOGIN PASSWORD 'fixture' VALID UNTIL 'infinity' CONNECTION LIMIT 1;
+                 GRANT {database}_cleanup TO {database}_job WITH INHERIT TRUE, SET FALSE;"
+            )))
+            .execute(&mut manager)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Without `pg_cron` a scheduler gets a login with the role of `cleanup_role.sql`. It runs the one
+/// function of its service, in its own instance, and nothing else.
+#[tokio::test]
+async fn cleanup_login_calls_its_function_and_nothing_else() -> Result<()> {
+    let (postgres, _admin) = cluster().await?;
+    postgres.bootstrap_instance("shop").await?;
+    let (permesi, genesis) = postgres.bootstrap_owner_passwords();
+    add_cleanup_logins(&postgres, permesi, genesis).await?;
+    // The bootstrap accepts the roles and their logins, and keeps what they may do.
+    postgres.bootstrap().await?;
+    postgres.bootstrap_instance("shop").await?;
+
+    for prefix in ["", "shop_"] {
+        let mut owner = login(
+            &postgres,
+            &format!("openbao_{prefix}genesis"),
+            genesis,
+            &format!("{prefix}genesis"),
+        )
+        .await?;
+        let mut job = login(
+            &postgres,
+            &format!("{prefix}genesis_job"),
+            "fixture",
+            &format!("{prefix}genesis"),
+        )
+        .await?;
+        let days = "SELECT count(*) FROM pg_inherits WHERE inhparent = 'public.tokens'::regclass";
+        let before: i64 = sqlx::query_scalar(days).fetch_one(&mut owner).await?;
+        sqlx::raw_sql("SELECT public.daily_cleanup()")
+            .execute(&mut job)
+            .await?;
+        let after: i64 = sqlx::query_scalar(days).fetch_one(&mut owner).await?;
+        ensure!(after >= 3 && after >= before, "{before} then {after} days");
+        for statement in [
+            "SELECT public.genesis_tokens_rollover(7, 2)",
+            "SELECT id FROM public.tokens",
+            "INSERT INTO public.clients (name) VALUES ('x')",
+            "SELECT revision FROM public.schema_revisions",
+            "DROP TABLE public.tokens_default",
+            "CREATE TABLE public.mine ()",
+            "SET ROLE genesis_runtime",
+        ] {
+            assert_eq!(refusal(&mut job, statement).await?, "42501", "{statement}");
+        }
+
+        let mut owner = login(
+            &postgres,
+            &format!("openbao_{prefix}permesi"),
+            permesi,
+            &format!("{prefix}permesi"),
+        )
+        .await?;
+        sqlx::raw_sql(
+            "INSERT INTO users (email, opaque_registration_record, created_at)
+                VALUES ('abandoned@example.com', '\\x00', now() - interval '40 days')",
+        )
+        .execute(&mut owner)
+        .await?;
+        let mut job = login(
+            &postgres,
+            &format!("{prefix}permesi_job"),
+            "fixture",
+            &format!("{prefix}permesi"),
+        )
+        .await?;
+        sqlx::raw_sql("SELECT public.daily_cleanup()")
+            .execute(&mut job)
+            .await?;
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+            .fetch_one(&mut owner)
+            .await?;
+        assert_eq!(left, 0, "the abandoned account is still there");
+        for statement in [
+            "SELECT public.cleanup_expired_tokens()",
+            "SELECT id FROM public.users",
+            "DELETE FROM public.user_sessions",
+            "SELECT public.sign_everybody_out(NULL)",
+            "SELECT public.create_operator_link(NULL, NULL, NULL)",
+            "SELECT public.maintain_email_outbox()",
+            "CREATE TEMPORARY TABLE mine ()",
+            "SET ROLE permesi_runtime",
+        ] {
+            assert_eq!(refusal(&mut job, statement).await?, "42501", "{statement}");
+        }
+        for other in ["postgres", "genesis", "shop_genesis"] {
+            ensure!(
+                login(&postgres, &format!("{prefix}permesi_job"), "fixture", other)
+                    .await
+                    .is_err(),
+                "a cleanup login reached {other}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The cleanup role belongs to one service of one instance. A role of that name that somebody else
+/// holds, or that may do something else already, is not taken over.
+#[tokio::test]
+async fn cleanup_role_refuses_what_somebody_else_holds() -> Result<()> {
+    let (postgres, mut admin) = cluster().await?;
+    postgres.bootstrap_instance("shop").await?;
+    let (permesi, genesis) = postgres.bootstrap_owner_passwords();
+    let mut other = login(&postgres, "openbao_genesis", genesis, "postgres").await?;
+    sqlx::raw_sql("CREATE ROLE shop_permesi_cleanup NOLOGIN")
+        .execute(&mut other)
+        .await?;
+    let owner = "openbao_shop_permesi";
+    for (user, password) in [(postgres.user(), postgres.password()), (owner, permesi)] {
+        let (status, messages) = postgres
+            .run_script("cleanup_role.sql", "shop_permesi", user, password)
+            .await?;
+        ensure!(
+            status != 0 && messages.contains("Somebody else holds"),
+            "{user}: {messages}"
+        );
+    }
+    // The bootstrap refuses it too, if an administrator passed the role on.
+    sqlx::raw_sql("GRANT shop_permesi_cleanup TO openbao_shop_permesi WITH ADMIN TRUE")
+        .execute(&mut admin)
+        .await?;
+    ensure!(postgres.bootstrap_instance("shop").await.is_err());
+    sqlx::raw_sql("DROP ROLE shop_permesi_cleanup")
+        .execute(&mut admin)
+        .await?;
+
+    // Rights elsewhere, on another object, or more than needed on the right one.
+    for (database, right) in [
+        ("permesi", "SELECT ON public.users"),
+        ("shop_permesi", "INSERT ON public.users"),
+        ("shop_permesi", "CREATE ON DATABASE shop_permesi"),
+        ("shop_permesi", "CREATE ON SCHEMA public"),
+        ("postgres", "CONNECT ON DATABASE shop_genesis"),
+    ] {
+        let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db(database)).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE shop_permesi_cleanup NOLOGIN; GRANT {right} TO shop_permesi_cleanup"
+        )))
+        .execute(&mut admin)
+        .await?;
+        let (status, messages) = postgres
+            .run_script("cleanup_role.sql", "shop_permesi", owner, permesi)
+            .await?;
+        ensure!(
+            status != 0 && messages.contains("already has other rights"),
+            "{right}: {messages}"
+        );
+        sqlx::raw_sql("DROP OWNED BY shop_permesi_cleanup; DROP ROLE shop_permesi_cleanup")
+            .execute(&mut admin)
+            .await?;
+    }
+    let (status, messages) = postgres
+        .run_script("cleanup_role.sql", "shop_permesi", owner, permesi)
+        .await?;
+    ensure!(status == 0, "{messages}");
+    postgres.bootstrap_instance("shop").await
+}
+
+/// Before `cleanup_role.sql` existed, OpenBao could make an ordinary login with this name.
+#[tokio::test]
+async fn bootstrap_accepts_a_service_login_named_cleanup() -> Result<()> {
+    let (postgres, _admin) = cluster().await?;
+    let (permesi, _) = postgres.bootstrap_owner_passwords();
+    let mut manager = login(&postgres, "openbao_permesi", permesi, "permesi").await?;
+    sqlx::raw_sql(
+        "CREATE ROLE permesi_cleanup LOGIN PASSWORD 'fixture'; GRANT permesi_runtime TO permesi_cleanup",
+    )
+    .execute(&mut manager)
+    .await?;
+    postgres.bootstrap().await
+}
+
+/// A run that finds another one at work is a failed run, also after the tables changed their owner.
+#[tokio::test]
+async fn daily_cleanup_fails_while_another_one_runs() -> Result<()> {
+    let (postgres, _admin) = cluster().await?;
+    postgres.bootstrap_instance("shop").await?;
+    let (permesi, genesis) = postgres.bootstrap_owner_passwords();
+    let (status, messages) = postgres
+        .run_script("separate_owner.sql", "permesi", "openbao_permesi", permesi)
+        .await?;
+    ensure!(status == 0, "{messages}");
+    add_cleanup_logins(&postgres, permesi, genesis).await?;
+    let mut job = login(&postgres, "permesi_job", "fixture", "permesi").await?;
+    let daily = "SELECT public.daily_cleanup()";
+    sqlx::raw_sql(daily).execute(&mut job).await?;
+
+    let mut owner = login(&postgres, "openbao_genesis", genesis, "genesis").await?;
+    let mut job = login(&postgres, "genesis_job", "fixture", "genesis").await?;
+    let lock = "SELECT pg_advisory_lock(hashtext('genesis_tokens_rollover'))";
+    sqlx::raw_sql(lock).execute(&mut owner).await?;
+    assert_eq!(refusal(&mut job, daily).await?, "55P03");
+    sqlx::raw_sql("SELECT pg_advisory_unlock_all()")
+        .execute(&mut owner)
+        .await?;
+    sqlx::raw_sql(daily).execute(&mut job).await?;
+    let runtime: bool = sqlx::query_scalar(
+        "SELECT has_function_privilege('genesis_runtime', 'public.daily_cleanup()', 'EXECUTE')",
+    )
+    .fetch_one(&mut owner)
+    .await?;
+    ensure!(!runtime, "the running service may start the cleanup");
+    Ok(())
+}
+
 /// How an owner's attempt to end every session of `user` ends.
 async fn terminate(owner: &mut PgConnection, user: &str) -> Result<bool> {
     let ended = sqlx::query_scalar::<_, bool>(

@@ -5,8 +5,9 @@
 --
 -- This script validates:
 --   - Databases and roles exist
---   - pg_cron is installed and preloaded in postgres
---   - Scheduled jobs are registered
+--   - pg_cron is installed and preloaded in postgres, and the scheduled jobs are registered; or,
+--     with `-v external_cleanup=1`, that no such job exists because something else runs the cleanup.
+--     0 is the same as leaving it out
 --   - Genesis/Permesi schemas and key functions exist
 --
 -- `-v instance=<name>` checks a further instance; see instance.sql.
@@ -61,6 +62,34 @@ BEGIN
 END;
 $$;
 
+\if :{?external_cleanup}
+\else
+\set external_cleanup 0
+\endif
+\if :external_cleanup
+\echo 'Checking that no pg_cron job does the external cleanup a second time...'
+
+DO $$
+DECLARE
+    prefix text := CASE WHEN current_setting('permesi_bootstrap.instance') = '' THEN ''
+        ELSE current_setting('permesi_bootstrap.instance') || '_' END;
+    found text;
+BEGIN
+    IF to_regclass('cron.job') IS NOT NULL THEN
+        -- By name, or a job of another name that does the same work in one of the two databases.
+        EXECUTE $jobs$SELECT string_agg(format('%s (%s)', jobid, coalesce(jobname, 'no name')), ', ' ORDER BY jobid)
+            FROM cron.job WHERE jobname IN ($1 || 'genesis_tokens_rollover', $1 || 'permesi_cleanup_expired_tokens')
+                OR ("database" = $1 || 'genesis' AND command ~* '(genesis_tokens_rollover|daily_cleanup)"?\s*\(')
+                OR ("database" = $1 || 'permesi' AND command ~* '(cleanup_expired_tokens|daily_cleanup)"?\s*\(')$jobs$
+            INTO found USING prefix;
+    END IF;
+    IF found IS NOT NULL THEN
+        RAISE EXCEPTION 'pg_cron still runs the cleanup: job %', found
+            USING HINT = 'Remove it with SELECT cron.unschedule(<jobid>), or check without external_cleanup.';
+    END IF;
+END;
+$$;
+\else
 \echo 'Checking pg_cron in postgres...'
 
 DO $$
@@ -112,6 +141,7 @@ BEGIN
     END IF;
 END;
 $$;
+\endif
 
 \echo 'Checking genesis schema...'
 \if :{?owner_login}

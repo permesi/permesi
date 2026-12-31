@@ -8,6 +8,8 @@ DECLARE
     runtime_role name;
     owner_id oid;
     runtime_id oid;
+    -- The role of cleanup_role.sql, if there is one.
+    cleanup_id oid;
     -- Owns the application objects: the service owner, or the role of separate_owner.sql.
     object_owner name;
     object_owner_id oid;
@@ -46,6 +48,21 @@ BEGIN
             OR EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member=object_owner_id) THEN
             RAISE EXCEPTION 'Schema owner has unexpected attributes or role memberships';
         END IF;
+        SELECT oid INTO cleanup_id FROM pg_catalog.pg_roles WHERE rolname=config.database_name||'_cleanup'
+            -- A login of that name is an ordinary login of the service.
+            AND NOT rolcanlogin
+            AND EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE roleid=pg_roles.oid AND member=owner_id);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE oid=cleanup_id
+            AND (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
+            OR EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member=cleanup_id) THEN
+            RAISE EXCEPTION 'Cleanup role has unexpected attributes or role memberships';
+        END IF;
+        -- Only OpenBao's role and the logins it made hold it, and only OpenBao's role passes it on.
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members held JOIN pg_catalog.pg_roles holder ON holder.oid=held.member
+            WHERE held.roleid=cleanup_id AND held.member<>owner_id
+            AND (held.admin_option OR held.set_option OR NOT holder.rolcanlogin OR held.grantor<>owner_id)) THEN
+            RAISE EXCEPTION 'Somebody else holds the cleanup role';
+        END IF;
         IF pg_catalog.current_database()='postgres' AND EXISTS (
             SELECT 1 FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles r ON r.oid=d.datdba
             WHERE d.datname=config.database_name AND r.rolname NOT IN (service_owner,current_user,'postgres')) THEN
@@ -62,7 +79,7 @@ BEGIN
         END IF;
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m
             JOIN pg_catalog.pg_roles granted ON granted.oid=m.roleid
-            WHERE m.member=owner_id AND m.roleid<>runtime_id
+            WHERE m.member=owner_id AND m.roleid<>runtime_id AND m.roleid IS DISTINCT FROM cleanup_id
             AND (object_owner_id=owner_id OR m.roleid<>object_owner_id)
             -- CREATEROLE gives OpenBao ADMIN-only membership in the safe runtime logins it creates.
             -- With createrole_self_grant it also inherits their rights, to end their sessions.
@@ -74,8 +91,8 @@ BEGIN
                 AND granted.rolcanlogin AND NOT granted.rolsuper AND NOT granted.rolcreaterole
                 AND NOT granted.rolcreatedb AND NOT granted.rolreplication AND NOT granted.rolbypassrls
                 AND EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members child
-                    WHERE child.member=m.roleid AND child.roleid IN (runtime_id,object_owner_id))
-                -- Either a login of the service or one of an upgrade, never both.
+                    WHERE child.member=m.roleid AND child.roleid IN (runtime_id,object_owner_id,cleanup_id))
+                -- A login of the service, of an upgrade or of the cleanup, never of two of them.
                 AND (SELECT count(DISTINCT child.roleid) FROM pg_catalog.pg_auth_members child
                     WHERE child.member=m.roleid)=1)) THEN
             RAISE EXCEPTION 'OpenBao database owner has unexpected role memberships';

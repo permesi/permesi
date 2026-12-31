@@ -155,7 +155,8 @@ PostgreSQL 19 warns at login when a role's password expires within `password_exp
     `statement-cache-capacity`. The services reject `connect_timeout`, `user`
     and `password` in the query.
 
-3.  **Load pg_cron jobs** (see the pg_cron setup section below):
+3.  **Load pg_cron jobs** (see the pg_cron setup section below, or
+    [Daily cleanup without pg_cron](#daily-cleanup-without-pg_cron)):
 
     ```sh
     psql "postgres://<admin>@<host>:5432/postgres" -v ON_ERROR_STOP=1 -f db/sql/cron_jobs.sql
@@ -367,7 +368,43 @@ SELECT jobname, status, return_message, start_time
 FROM cron.job_run_details JOIN cron.job USING (jobid) ORDER BY start_time DESC LIMIT 10;
 ```
 
-If `pg_cron` is not enabled, you can run the maintenance functions from system cron or manually.
+### Daily cleanup without pg_cron
+
+A PostgreSQL without `pg_cron`, for example a managed one, needs another scheduler. Use either
+`pg_cron` or the other scheduler, never both.
+
+Run `cleanup_role.sql` once in each database, as the administrator:
+
+```sh
+psql "postgres://<admin>@<host>:5432/permesi" -f db/sql/cleanup_role.sql
+psql "postgres://<admin>@<host>:5432/genesis" -f db/sql/cleanup_role.sql
+```
+
+It creates the function `daily_cleanup()`, which does the same as the job of `pg_cron`, and the roles
+`permesi_cleanup` and `genesis_cleanup`, which may call it and do nothing else. Give your job a login with
+that role. Once a day, soon after midnight UTC, it runs this in both databases:
+
+```sql
+SELECT public.daily_cleanup();
+```
+
+It fails if another cleanup of Genesis is still running. Genesis creates the tables of the next two days with its call. If the job stops, old data stays, but
+sign-ins go on as long as the table `tokens_default` exists. Make sure that you notice a failed run.
+
+From then on use the SQL files of this version or a later one. An older `00_init.sql` does not know the
+roles and stops with `OpenBao database owner has unexpected role memberships`. If `cleanup_role.sql` says
+that somebody else holds a role or that it has other rights, the name was already in use: look at that role
+with `\du+`, drop it if nothing needs it, and run the script again.
+
+On Kubernetes the Helm charts have a CronJob for each service. It fetches a login that lasts minutes from
+OpenBao; see [Logins for the cleanup CronJobs](openbao/contrib/opentofu/README.md#logins-for-the-cleanup-cronjobs).
+
+`check.sql` expects the jobs of `pg_cron`. Tell it when something else runs the cleanup:
+
+```sh
+psql "postgres://<admin>@<host>:5432/postgres" -v ON_ERROR_STOP=1 -v external_cleanup=1 -f db/sql/check.sql
+```
+
 For a one-off cleanup in Permesi, run `db/sql/maintenance.sql` against the `permesi` database.
 
 ### Reset / Uninstall (dev/test only)

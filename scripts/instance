@@ -23,7 +23,8 @@ class Inspection:
     schema_ready: bool
     caps: dict
     client_ready: bool
-    jobs_ready: bool
+    # None when something outside PostgreSQL runs the cleanup.
+    jobs_ready: bool | None
     transit_mount: bool
     transit_key: bool
     tofu_ready: bool
@@ -35,7 +36,7 @@ class Inspection:
 
     def steps(self):
         """The ordered stages shared by plan and apply."""
-        return (
+        steps = (
             ("Claim the OpenBao namespace", self.metadata is not None),
             ("Bootstrap the PostgreSQL databases", self.schema_ready),
             ("Set database connection limits", self.schema_ready and not self.caps),
@@ -48,6 +49,7 @@ class Inspection:
             ("Rotate the database owner passwords", all(self.rotated.values())),
             ("Initialize the email outbox", self.outbox_ready),
         )
+        return tuple(step for step in steps if step[1] is not None)
 
 
 def record_exists(backend, path):
@@ -65,12 +67,20 @@ def record_exists(backend, path):
 def inspect(backend):
     """Derive the plan from real state and refuse ambiguous ownership before any write."""
     catalog = backend.catalog()
-    if not catalog["first"] or catalog["shared_connect"] or not catalog["cron"]:
-        raise InstanceError("prepare the first pair and install pg_cron before provisioning another instance")
+    if not catalog["first"] or catalog["shared_connect"]:
+        raise InstanceError("prepare the first pair before provisioning another instance")
+    external = backend.database["cleanup"] == "external"
+    if not (catalog["cron"] or external):
+        raise InstanceError('install pg_cron before provisioning another instance, or set cleanup = "external"'
+                            " under [database] and schedule the cleanup elsewhere")
     identity = backend.identity(catalog["cluster"])
     metadata = backend.namespace(identity)
     marks = metadata or {}
     jobs = backend.jobs()
+    if jobs and external:
+        raise InstanceError(f"pg_cron already has a cleanup job of {backend.name}: remove it with cron.unschedule,"
+                            ' or set cleanup = "pg_cron" under [database]')
+    scheduled = None if external else jobs == 2
     dbs, roles = catalog["dbs"], catalog["roles"]
     local_state = private_dir(backend.state_root) and private_dir(backend.workspace)
     if metadata is None and (dbs or roles or jobs or local_state):
@@ -95,12 +105,12 @@ def inspect(backend):
         raise InstanceError("restore the named databases before continuing")
     if jobs and not schema:
         raise InstanceError("named cron jobs exist before their databases are ready")
-    if jobs and not client:
-        raise InstanceError(f"the namespace lost its record of the web client: check the client in"
-                            f" {backend.db('genesis')}, then set the metadata {CLIENT_MARK}=done again")
     mount, key = backend.transit() if metadata else (False, False)
     resources = backend.state(key)
-    if resources and not (schema and client and jobs == 2):
+    if schema and (jobs or resources) and not client:
+        raise InstanceError(f"the namespace lost its record of the web client: check the client in"
+                            f" {backend.db('genesis')}, then set the metadata {CLIENT_MARK}=done again")
+    if resources and not (schema and client and scheduled is not False):
         raise InstanceError("restore the named databases and jobs before using their OpenTofu workspace")
     complete = backend.tofu_complete(resources)
     if any(rotated.values()) and not resources:
@@ -137,7 +147,7 @@ def inspect(backend):
                 raise InstanceError("restore the admission authority before continuing")
             if not outbox and OUTBOX_MARK in done:
                 raise InstanceError("restore the email outbox key ring before continuing")
-    return Inspection(identity, metadata, schema, caps, client, jobs == 2, mount, key, complete,
+    return Inspection(identity, metadata, schema, caps, client, scheduled, mount, key, complete,
                       connections, version, authority, rotated, outbox and OUTBOX_MARK in done)
 
 
@@ -195,7 +205,7 @@ def apply(backend, state):
         backend.require_first_passwords(passwords)
     if not state.client_ready:
         backend.add_client(passwords["genesis"])
-    if not state.jobs_ready:
+    if state.jobs_ready is False:
         backend.canonical_sql("cron_jobs.sql")
     if not state.transit_mount:
         backend.bao("POST", "sys/mounts/transit/opentofu", {"type": "transit"})
@@ -218,13 +228,19 @@ def manual(config):
     name = config["name"]
     print("\nManual steps")
     print("  DNS and TLS for " + ", ".join("https://" + config[s]["host"] for s in (*SERVICES, "web")))
-    print("  postgresql.conf needs cron.host set to the directory of the Unix socket")
-    print("  pg_ident.conf")
-    for service in SERVICES:
-        print(f"    cronmap postgres openbao_{name}_{service}")
-    print("  pg_hba.conf (place before generic local rules, then reload PostgreSQL)")
-    for service in SERVICES:
-        print(f"    local {name}_{service} openbao_{name}_{service} peer map=cronmap")
+    if config["database"]["cleanup"] == "external":
+        print("  Run db/sql/cleanup_role.sql in both databases. Then schedule the daily cleanup yourself, soon after"
+              " midnight UTC, for example with the CronJobs of the charts.")
+        for service in reversed(SERVICES):
+            print(f"    In the database {name}_{service}: SELECT public.daily_cleanup();")
+    else:
+        print("  postgresql.conf needs cron.host set to the directory of the Unix socket")
+        print("  pg_ident.conf")
+        for service in SERVICES:
+            print(f"    cronmap postgres openbao_{name}_{service}")
+        print("  pg_hba.conf (place before generic local rules, then reload PostgreSQL)")
+        for service in SERVICES:
+            print(f"    local {name}_{service} openbao_{name}_{service} peer map=cronmap")
     smtp = config["smtp"]
     print(f"  SMTP {smtp['host']}:{smtp['port']} using {smtp['tls']} from {smtp['from']}")
     if smtp["credential_source"] == "openbao":

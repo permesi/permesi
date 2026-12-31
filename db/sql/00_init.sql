@@ -84,12 +84,12 @@ BEGIN
             OR EXISTS (SELECT 1 FROM pg_auth_members AS held JOIN pg_roles AS runtime ON runtime.oid = held.member
                 WHERE runtime.rolname = instance || '_' || service || '_runtime')
             -- The logins that OpenBao creates later are the only other roles an owner may hold,
-            -- and the owner of the tables after separate_owner.sql.
+            -- and the roles of separate_owner.sql and cleanup_role.sql.
             OR EXISTS (SELECT 1 FROM pg_auth_members AS held JOIN pg_roles AS granted ON granted.oid = held.roleid
                 JOIN pg_roles AS holder ON holder.oid = held.member
                 WHERE holder.rolname = 'openbao_' || instance || '_' || service AND NOT granted.rolcanlogin
                     AND granted.rolname NOT IN (instance || '_' || service || '_runtime',
-                        instance || '_permesi_schema_owner', 'pg_signal_backend')) THEN
+                        instance || '_' || service || '_cleanup', instance || '_permesi_schema_owner', 'pg_signal_backend')) THEN
             RAISE EXCEPTION 'A role of %_% exists with other rights than this instance needs', instance, service;
         END IF;
     END LOOP;

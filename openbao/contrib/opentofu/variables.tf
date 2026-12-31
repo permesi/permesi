@@ -291,6 +291,60 @@ variable "permesi_upgrade_seconds" {
   }
 }
 
+variable "permesi_kubernetes_cleanup" {
+  description = "Exact pod identity of the Permesi cleanup CronJob. Null creates no login for it. Needs db/sql/cleanup_role.sql first."
+  type = object({
+    namespace       = string
+    service_account = string
+  })
+  default = null
+  validation {
+    condition = var.permesi_kubernetes_cleanup == null || (
+      can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", var.permesi_kubernetes_cleanup.namespace)) &&
+      can(regex("^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$", var.permesi_kubernetes_cleanup.service_account))
+    )
+    error_message = "Name one exact namespace and ServiceAccount; wildcards and lists are not accepted."
+  }
+  validation {
+    condition = var.permesi_kubernetes_cleanup == null || !contains([
+      var.permesi_kubernetes_agent, var.genesis_kubernetes_agent, var.permesi_kubernetes_upgrade
+    ], var.permesi_kubernetes_cleanup)
+    error_message = "The cleanup needs a ServiceAccount of its own, not one of a service or of another Job."
+  }
+}
+
+variable "genesis_kubernetes_cleanup" {
+  description = "Exact pod identity of the Genesis cleanup CronJob. Null creates no login for it. Needs db/sql/cleanup_role.sql first."
+  type = object({
+    namespace       = string
+    service_account = string
+  })
+  default = null
+  validation {
+    condition = var.genesis_kubernetes_cleanup == null || (
+      can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", var.genesis_kubernetes_cleanup.namespace)) &&
+      can(regex("^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$", var.genesis_kubernetes_cleanup.service_account))
+    )
+    error_message = "Name one exact namespace and ServiceAccount; wildcards and lists are not accepted."
+  }
+  validation {
+    condition = var.genesis_kubernetes_cleanup == null || !contains([
+      var.permesi_kubernetes_agent, var.genesis_kubernetes_agent, var.permesi_kubernetes_upgrade, var.permesi_kubernetes_cleanup
+    ], var.genesis_kubernetes_cleanup)
+    error_message = "The cleanup needs a ServiceAccount of its own, not one of a service or of another Job."
+  }
+}
+
+variable "cleanup_seconds" {
+  description = "How long the database login of a cleanup lasts. OpenBao ends its session after that, which undoes an unfinished cleanup."
+  type        = number
+  default     = 900
+  validation {
+    condition     = var.cleanup_seconds >= 300 && var.cleanup_seconds <= 14400 && var.cleanup_seconds == floor(var.cleanup_seconds)
+    error_message = "Use 300 to 14400 seconds."
+  }
+}
+
 variable "genesis_login_connection_limit" {
   description = "Maximum simultaneous PostgreSQL connections per Genesis lease."
   type        = number

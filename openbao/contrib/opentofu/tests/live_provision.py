@@ -388,6 +388,55 @@ def upgrade_login(bao, tofu, env, login, jwts):
     check("the database login ends with the token of the Job", st == 204 and ended == "refused", f"{st} {ended}")
 
 
+def cleanup_logins(bao, tofu, env, login, jwts):
+    """Give each cleanup Job its login, run both cleanups with it and try what it may not do."""
+    def psql(user, password, database, sql):
+        return subprocess.run(["podman", "exec", "-e", "PGUSER", "-e", "PGPASSWORD", PG, "psql", "-w", "-X", "-h", "127.0.0.1",
+                               "-d", database, "-v", "ON_ERROR_STOP=1", "-tAc", sql], text=True, capture_output=True,
+                              env=dict(os.environ, PGUSER=user, PGPASSWORD=password))
+    refused = {"permesi": "SELECT public.cleanup_expired_tokens()", "genesis": "SELECT public.genesis_tokens_rollover(7, 2)"}
+    tables = {"permesi": "users", "genesis": "tokens"}
+    for svc in refused:
+        r = subprocess.run(["podman", "exec", PG, "sh", "-c", 'PGPASSWORD=$POSTGRES_PASSWORD exec psql -w -X -U postgres '
+                            f"-d {svc} -f /db/sql/cleanup_role.sql"], text=True, capture_output=True)
+        check(f"{svc} gets a role for its cleanup", r.returncode == 0, r.stderr[-200:])
+        env[f"TF_VAR_{svc}_kubernetes_cleanup"] = json.dumps({"namespace": "identity", "service_account": f"{svc}-cleanup"})
+    r = tofu("apply", "-auto-approve", "-input=false")
+    check("the cleanup logins add six resources, update two and replace none",
+          r.returncode == 0 and "6 added, 2 changed, 0 destroyed" in r.stdout, f"rc={r.returncode} {r.stdout[-120:]}")
+    for svc, other in (("permesi", "genesis"), ("genesis", "permesi")):
+        service = login(f"{svc}-agent", jwts[svc])[1]["auth"]["client_token"]
+        check(f"{svc} cannot read the cleanup login or log in as the Job",
+              (bao.call("GET", f"database/creds/{svc}-cleanup", token=service)[0], login(f"{svc}-cleanup", jwts[svc])[0]) == (403, 403))
+        check(f"the {other} cleanup Job cannot log in as the {svc} one", login(f"{svc}-cleanup", jwts[other + "-cleanup"])[0] == 403)
+        st, granted = login(f"{svc}-cleanup", jwts[svc + "-cleanup"])
+        auth = granted.get("auth", {})
+        check(f"the {svc} cleanup Job logs in with its one policy for 15 minutes",
+              st == 200 and auth["policies"] == [f"{svc}-cleanup"] and auth["lease_duration"] == 900, str(st))
+        if st != 200:
+            continue
+        job = auth["client_token"]
+        check(f"the {svc} cleanup Job reads nothing else", [bao.call("GET", path, token=job)[0] for path in (
+            f"database/creds/{svc}", f"database/creds/{other}-cleanup", "secret/permesi/data/config")] == [403] * 3)
+        st, creds = bao.call("GET", f"database/creds/{svc}-cleanup", token=job)
+        user, password = (creds["data"][k] for k in ("username", "password")) if st == 200 else ("", "")
+        r = psql(user, password, svc, "SELECT public.daily_cleanup()")
+        check(f"the {svc} cleanup runs with this login", r.returncode == 0, r.stderr[-200:])
+        r = psql(user, password, svc, refused[svc])
+        check(f"the {svc} cleanup login calls nothing else", r.returncode != 0 and "permission denied" in r.stderr, r.stderr[-200:])
+        r = psql(user, password, svc, f"SELECT * FROM public.{tables[svc]}")
+        check(f"the {svc} cleanup login reads no table", r.returncode != 0 and "permission denied" in r.stderr, r.stderr[-200:])
+        check(f"the {svc} cleanup login reaches no other database",
+              [psql(user, password, database, "SELECT 1").returncode for database in (other, "postgres")] == [2, 2])
+        st, _ = bao.call("POST", "auth/token/revoke-self", token=job)
+        for _ in range(40):
+            ended = psql_login(user, password, svc)
+            if ended == "refused":
+                break
+            time.sleep(.25)
+        check(f"the {svc} cleanup login ends with the token of the Job", st == 204 and ended == "refused", f"{st} {ended}")
+
+
 def kubernetes_and_dns(bao, image, tofu, env, certs, cert_login, work_root):
     """Turn on the optional roles and custom names; return a DNS name per service."""
     identities = {"permesi": ("identity", "permesi"), "genesis": ("edge", "permesi-genesis")}
@@ -403,6 +452,9 @@ def kubernetes_and_dns(bao, image, tofu, env, certs, cert_login, work_root):
             known[svc, label] = service_account_jwt(*identity), identity
     upgrade = ("identity", "permesi-upgrade", "openbao")
     known["upgrade", "exact"] = service_account_jwt(*upgrade), upgrade
+    for svc in identities:
+        cleanup = ("identity", f"{svc}-cleanup", "openbao")
+        known[f"{svc}-cleanup", "exact"] = service_account_jwt(*cleanup), cleanup
     review_env = dict(os.environ, REVIEWER=REVIEWER, KNOWN_TOKENS="\n".join(
         jwt + " " + json.dumps({"authenticated": True, "audiences": [audience], "user": {
             "username": f"system:serviceaccount:{namespace}:{name}", "uid": f"uid-{namespace}-{name}",
@@ -497,6 +549,8 @@ def kubernetes_and_dns(bao, image, tofu, env, certs, cert_login, work_root):
                       cert_login(key, f"{svc}-agent")[0] == 200 and cert_login(key, f"{other}-agent")[0] != 200)
     upgrade_login(bao, tofu, env, login, {label: known[owner, "exact"][0] for label, owner in
                                           (("upgrade", "upgrade"), ("service", "permesi"))})
+    cleanup_logins(bao, tofu, env, login, {owner: known[owner, "exact"][0] for owner in
+                                           ("permesi", "genesis", "permesi-cleanup", "genesis-cleanup")})
     r = tofu("plan", "-input=false", "-detailed-exitcode")
     check("plan is empty with all options enabled", r.returncode == 0, f"rc={r.returncode}")
     return {svc: values[0] for svc, values in names.items()}

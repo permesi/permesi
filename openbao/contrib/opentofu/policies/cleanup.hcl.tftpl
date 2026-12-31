@@ -1,0 +1,5 @@
+# The cleanup Job reads its database login and nothing else.
+path "database/creds/${service}-cleanup" { capabilities = ["read"] }
+
+# Ends its token, and the database login with it, as soon as the cleanup is done.
+path "auth/token/revoke-self" { capabilities = ["update"] }

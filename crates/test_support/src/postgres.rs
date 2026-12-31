@@ -585,6 +585,10 @@ pub(crate) fn fixture_request(
             include_str!("../../../db/sql/separate_owner.sql"),
         ),
         (
+            "cleanup_role.sql",
+            include_str!("../../../db/sql/cleanup_role.sql"),
+        ),
+        (
             "partitioning.sql",
             include_str!("../../../db/sql/partitioning.sql"),
         ),

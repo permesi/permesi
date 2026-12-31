@@ -7,6 +7,8 @@ avatar_s3 = false
 host = "postgres.example.net"
 port = 5432
 admin = "postgres"
+# Who runs the daily cleanup: "pg_cron", or "external" for a scheduler of your own such as a Kubernetes CronJob.
+# cleanup = "external"
 
 [openbao]
 origin = "https://openbao.example.net"

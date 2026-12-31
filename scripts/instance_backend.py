@@ -33,6 +33,7 @@ JOBS = {
     "genesis": ("tokens_rollover", "5 0 * * *", "SELECT genesis_tokens_rollover(7, 2);"),
     "permesi": ("cleanup_expired_tokens", "15 0 * * *", "SELECT cleanup_expired_tokens();"),
 }
+FUNCTIONS = {"genesis": "genesis_tokens_rollover", "permesi": "cleanup_expired_tokens"}
 # The keys of quotas.tf when the script uses the AppRole Agents.
 QUOTAS = {"signing", "credentials", "pki", "bootstrap", "cert", "approle", "approle-agent"}
 # These resources are conditional and are absent when the script uses the AppRole Agents.
@@ -42,6 +43,9 @@ OPTIONAL_RESOURCES = {
     ("vault_kubernetes_auth_backend_role", "permesi_upgrade"),
     ("vault_policy", "permesi_upgrade"),
     ("vault_database_secret_backend_role", "permesi_upgrade"),
+    ("vault_kubernetes_auth_backend_role", "cleanup"),
+    ("vault_policy", "cleanup"),
+    ("vault_database_secret_backend_role", "cleanup"),
 }
 # Where a create of each type would write. Most providers overwrite what is already there.
 # The root and intermediate certificates add to a PKI mount, which must be empty for them.
@@ -282,6 +286,8 @@ class Backend:
         if passwords:
             args.extend(["-v", "owner_login=1"])
             logins |= {self.owner(svc): passwords[svc] for svc in SERVICES}
+        if filename == "check.sql" and self.database["cleanup"] == "external":
+            args.extend(["-v", "external_cleanup=1"])
         if filename == "00_init.sql":
             for svc in SERVICES:
                 env[svc.upper() + "_DB_OWNER_PASSWORD"] = passwords[svc]
@@ -315,6 +321,7 @@ class Backend:
                   FROM pg_roles WHERE rolname IN (
                   '{self.owner("permesi")}', '{self.owner("genesis")}',
                   '{self.db("permesi")}_runtime', '{self.db("genesis")}_runtime',
+                  '{self.db("permesi")}_cleanup', '{self.db("genesis")}_cleanup',
                   '{self.db("permesi")}_schema_owner')), '{{}}'::json));
         """)
 
@@ -351,11 +358,19 @@ class Backend:
         self.mark(CLIENT_MARK)
 
     def jobs(self):
+        """Count the cleanup jobs in pg_cron, which is not installed everywhere."""
+        if self.query("SELECT to_json(to_regclass('cron.job') IS NULL);"):
+            return 0
         names = ", ".join(f"'{self.db(s)}_{JOBS[s][0]}'" for s in SERVICES)
+        same = ""
+        if self.database["cleanup"] == "external":
+            # A job of another name would do the work a second time.
+            same = "".join(rf""" OR (database = '{self.db(s)}' AND command ~* '({FUNCTIONS[s]}|daily_cleanup)"?\s*\(')"""
+                           for s in SERVICES)
         rows = self.query(f"""
-            SELECT coalesce(json_object_agg(jobname, json_build_array(
+            SELECT coalesce(json_object_agg(coalesce(jobname, jobid::text), json_build_array(
               schedule, command, database, username, active)), '{{}}'::json)
-              FROM cron.job WHERE jobname IN ({names});
+              FROM cron.job WHERE jobname IN ({names}){same};
         """)
         for service, (suffix, schedule, command) in JOBS.items():
             name = self.db(service) + "_" + suffix

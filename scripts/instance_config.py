@@ -85,11 +85,14 @@ def load(path):
     name = string(config, "name", r"[a-z][a-z0-9]{0,15}")
     if name in RESERVED:
         raise InstanceError("instance name is reserved")
-    db = table(config["database"], "database", ("host", "admin"), ("port",))
+    db = table(config["database"], "database", ("host", "admin"), ("port", "cleanup"))
     string(db, "host", rf"(?:{DNS}|localhost|127\.0\.0\.1)")
     string(db, "admin", IDENTIFIER)
     db.setdefault("port", 5432)
     integer(db, "port", 1, 65535)
+    # Who runs the daily cleanup: pg_cron, or something outside PostgreSQL that the operator sets up.
+    db.setdefault("cleanup", "pg_cron")
+    string(db, "cleanup", "pg_cron|external")
     bao = table(config["openbao"], "openbao", ("origin",), ("ca_config_map",))
     origin(bao["origin"], "openbao.origin")
     if "ca_config_map" in bao:

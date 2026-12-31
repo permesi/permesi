@@ -20,7 +20,7 @@ This guide uses `shop`.
 
 Run from a checkout with Python 3.11 or later, PostgreSQL 19's `psql`, OpenBao's `bao` and
 OpenTofu 1.11 or later. Prepare the first pair using [SETUP.md](../SETUP.md), including the
-database mounts, PKI and `pg_cron`. The PostgreSQL host in the file must resolve from both this
+database mounts, PKI and `pg_cron`, or see [cleanup without pg_cron](#cleanup-without-pg_cron). The PostgreSQL host in the file must resolve from both this
 shell and OpenBao, and both must trust its TLS certificate. OpenBao must be reachable over HTTPS
 from this shell and from the Agents. PostgreSQL must ask the two new owner roles for their password
 with `scram-sha-256`; the script stops when a rule in `pg_hba.conf` lets them in without one. It can
@@ -83,6 +83,22 @@ prepared as in the manual steps below, and read its plan first.
 The scheduled jobs start at 00:05 and 00:15 in the time zone of `pg_cron`. They need the `cron.host`
 setting and the login rules from [SETUP.md](../SETUP.md#3-database-configuration-postgres-19), which
 also has the query that shows whether they ran.
+
+### Cleanup without pg_cron
+
+Set `cleanup = "external"` under `[database]` if this PostgreSQL has no `pg_cron`, or if something else shall
+run the cleanup of this pair. The script then registers no jobs, and prints the call you have to
+schedule in both databases. Until you do, old data stays. It stops if `pg_cron` already has a cleanup job
+of this pair, because both would run.
+
+For the CronJobs of the Helm charts, run `cleanup_role.sql` in `shop_permesi` and `shop_genesis` as described in
+[SETUP.md](../SETUP.md#daily-cleanup-without-pg_cron), enable the Kubernetes auth mount in the namespace `shop`,
+and apply the module in the workspace of the pair with
+[both cleanup identities](../openbao/contrib/opentofu/README.md#logins-for-the-cleanup-cronjobs). `drift` does not
+know these additions and lists them; that is expected.
+
+To change a finished pair from `pg_cron` to `external`, remove its two jobs with `cron.unschedule` first. For
+the way back, run `cron_jobs.sql` with `-v instance=shop`.
 
 ### When apply stops
 
@@ -156,7 +172,8 @@ fixed after provisioning. Generate fresh values when you change service or web t
 Run `python3 scripts/test-instance.py` for the script checks. Run `just test-second-instance`
 with Podman, the PostgreSQL 19 and OpenBao images, and the checkout's Rust toolchain to exercise
 both pairs in a disposable stack. The fixture installs `pg_cron` in its own PostgreSQL image.
-You can also pass `--postgres-image` with a local PostgreSQL 19 image that already includes it.
+You can also pass `--postgres-image` with a local PostgreSQL 19 image that already includes it, or
+`--external-cleanup` to use a PostgreSQL without `pg_cron`.
 
 ## What the two pairs share
 

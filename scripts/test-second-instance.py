@@ -75,7 +75,7 @@ def podman(cleanup, args):
     return cid
 
 
-def postgres(cleanup, work, image, pg_port, admin):
+def postgres(cleanup, work, image, pg_port, admin, pg_cron):
     (work / "admin").write_text(admin)
     return podman(cleanup, [
         "--network=host", "--mount", f"type=bind,src={work},target=/fixture,ro",
@@ -87,7 +87,7 @@ def postgres(cleanup, work, image, pg_port, admin):
         "install -o postgres -g postgres -m 0644 /fixture/server.pem /pg-tls/server.pem; "
         "exec docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1 "
         "-c ssl=on -c ssl_cert_file=/pg-tls/server.pem -c ssl_key_file=/pg-tls/server.key "
-        f"-c port={pg_port} -c shared_preload_libraries=pg_cron -c cron.database_name=postgres",
+        f"-c port={pg_port}" + (" -c shared_preload_libraries=pg_cron -c cron.database_name=postgres" if pg_cron else ""),
     ])
 
 
@@ -112,9 +112,11 @@ def first_pair(backend, work):
     env = dict(backend.pg_env)
     env.update({svc.upper() + "_DB_OWNER_PASSWORD": password for svc, password in owners.items()})
     logins = backend.admin_login() | {f"openbao_{svc}": password for svc, password in owners.items()}
-    for script in ("00_init.sql", "cron_jobs.sql", "check.sql"):
+    external = backend.database["cleanup"] == "external"
+    options = ["-v", "owner_login=1", *(["-v", "external_cleanup=1"] if external else [])]
+    for script in ("00_init.sql", *([] if external else ["cron_jobs.sql"]), "check.sql"):
         with backend.passfile(logins) as (passfile, fds):
-            process([*backend.pg_command("postgres"), "-v", "owner_login=1", "-f", ROOT / "db/sql" / script], env=env | passfile,
+            process([*backend.pg_command("postgres"), *options, "-f", ROOT / "db/sql" / script], env=env | passfile,
                     pass_fds=fds)
     uuid = str(uuid4())
     backend.sql(f"""SET ROLE openbao_genesis;
@@ -139,7 +141,11 @@ def first_pair(backend, work):
 
 
 def snapshot(backend, first_state):
-    pg = backend.query("""
+    jobs = """(SELECT json_agg(row ORDER BY row.jobname) FROM cron.job row
+                WHERE row.jobname IN ('genesis_tokens_rollover','permesi_cleanup_expired_tokens'))"""
+    if backend.database["cleanup"] == "external":
+        jobs = "NULL"
+    pg = backend.query(f"""
         SELECT json_build_array(
             (SELECT json_agg(row ORDER BY row.datname) FROM (
                 SELECT datname, datacl, datconnlimit, datdba FROM pg_database
@@ -147,8 +153,7 @@ def snapshot(backend, first_state):
             (SELECT json_agg(row ORDER BY row.rolname) FROM (
                 SELECT rolname, xmin::text FROM pg_authid
                 WHERE rolname IN ('openbao_permesi', 'openbao_genesis', 'permesi_runtime', 'genesis_runtime')) row),
-            (SELECT json_agg(row ORDER BY row.jobname) FROM cron.job row
-                WHERE row.jobname IN ('genesis_tokens_rollover','permesi_cleanup_expired_tokens')));
+            {jobs});
         """)
     bao = [backend.bao("GET", path, scoped=False)["data"] for path in
            ("database/config/permesi", "database/config/genesis", "transit/genesis/keys/genesis-signing",
@@ -337,7 +342,8 @@ def refuse_login_without_password(backend, run, postgres_id):
     for database, user in (("shop_permesi", "openbao_shop_permesi"), ("postgres", "openbao_shop_genesis")):
         with login_rule(backend, postgres_id, database, user):
             run.refused(f"must ask {user} for its password with scram-sha-256 in {database}")
-    assert "Pending  Schedule database jobs" in run("plan"), "the run went on with an unproven password"
+    pending = "Provision the named OpenTofu workspace" if backend.database["cleanup"] == "external" else "Schedule database jobs"
+    assert f"Pending  {pending}" in run("plan"), "the run went on with an unproven password"
 
 
 def refuse_open_login_after_rotation(backend, run, postgres_id):
@@ -404,7 +410,8 @@ def check_without_owner_login(backend, postgres_id):
         ALTER DATABASE genesis SET search_path = evil, pg_catalog, public;""", "genesis", read=False)
     with backend.passfile(backend.admin_login()) as (passfile, fds):
         env = {key: value for key, value in backend.pg_env.items() if key != "PGOPTIONS"} | passfile
-        output = process([*backend.pg_command("postgres"), "-f", ROOT / "db/sql/check.sql"], env=env, pass_fds=fds)
+        options = ["-v", "external_cleanup=1"] if backend.database["cleanup"] == "external" else []
+        output = process([*backend.pg_command("postgres"), *options, "-f", ROOT / "db/sql/check.sql"], env=env, pass_fds=fds)
     backend.sql("SET ROLE openbao_genesis; ALTER DATABASE genesis RESET search_path; DROP SCHEMA evil CASCADE;",
                 "genesis", read=False)
     assert not trap_ran(postgres_id), "check.sql ran code of a table owner as the administrator"
@@ -420,6 +427,34 @@ def rotation_needs_its_own_proof(backend, run):
     assert "Pending  Rotate the database owner passwords" in planned, "an outbox record counted as rotation"
 
 
+def external_cleanup(backend, run):
+    """Nothing is scheduled, and roles for a scheduler of the operator leave the pair complete."""
+    for service in SERVICES:
+        with backend.passfile(backend.admin_login()) as (passfile, fds):
+            process([*backend.pg_command(backend.db(service)), "-f", ROOT / "db/sql/cleanup_role.sql"],
+                    env=backend.pg_env | passfile, pass_fds=fds)
+    finished = run.apply()
+    assert "No provisioning changes needed." in finished and "Schedule database jobs" not in finished
+    assert "shop_genesis: SELECT public.daily_cleanup();" in finished, "the calls to schedule are missing"
+    backend.canonical_sql("check.sql")
+    # A job of pg_cron counts whatever its name is. This table stands in for the one of pg_cron.
+    backend.sql("""CREATE SCHEMA cron; CREATE TABLE cron.job (jobid bigint, jobname text, schedule text, command text,
+        database text, username text, active boolean);
+        INSERT INTO cron.job VALUES (7, 'my own', '5 0 * * *', 'SELECT genesis_tokens_rollover(7, 2)', 'shop_genesis', 'postgres', true);""", read=False)
+    run("plan", expected=1, saying="pg_cron already has a cleanup job")
+    check_sql(backend, "1", "still runs the cleanup: job 7 (my own)")
+    backend.sql("DROP SCHEMA cron CASCADE;", read=False)
+    check_sql(backend, "0", "pg_cron extension is not installed")
+
+
+def check_sql(backend, external, refusal):
+    """check.sql stops with this message."""
+    with backend.passfile(backend.admin_login()) as (passfile, fds):
+        process([*backend.pg_command("postgres"), "-v", "ON_ERROR_STOP=1", "-v", f"instance={backend.name}",
+                 "-v", f"external_cleanup={external}", "-f", ROOT / "db/sql/check.sql"],
+                env=backend.pg_env | passfile, pass_fds=fds, expected=(3,), saying=refusal)
+
+
 def provision(cli, backend, env, work, first_state, postgres_id):
     run = Runner(cli, env, work)
     owners = {"genesis": "openbao_genesis", "permesi": "openbao_permesi",
@@ -431,7 +466,9 @@ def provision(cli, backend, env, work, first_state, postgres_id):
     refuse_foreign_quota(backend, run)
     assert "Pending  Claim the OpenBao namespace" in run("plan"), "fresh plan did not show the pending namespace"
     assert backend.bao("GET", "sys/namespaces/shop", scoped=False, missing=True) is None, "plan claimed a namespace"
-    run.apply(expected=1, psql='case "$*" in *cron_jobs.sql*) exit 42;; esac\nexec REAL "$@"\n')
+    external = backend.database["cleanup"] == "external"
+    stop_at = "check.sql" if external else "cron_jobs.sql"
+    run.apply(expected=1, psql=f'case "$*" in *{stop_at}*) exit 42;; esac\nexec REAL "$@"\n')
     refuse_login_without_password(backend, run, postgres_id)
     stopped = run.apply(expected=1, tofu='[ "$1" != apply ] || exit 79\nexec REAL "$@"\n')
     assert "Pending  Provision the named OpenTofu workspace" in stopped, "did not reach the selected interruption"
@@ -469,6 +506,8 @@ def provision(cli, backend, env, work, first_state, postgres_id):
     assert previous_state == second_state.read_bytes()
     assert previous_outbox == backend.bao("GET", OUTBOX)["data"]
     restore_lost_mark(backend, run)
+    if external:
+        external_cleanup(backend, run)
     assert before == snapshot(backend, first_state), "provisioning changed the first pair"
     assert not trap_ran(postgres_id), "code of a table owner ran as the administrator"
     for database in ("genesis", "shop_permesi"):
@@ -488,6 +527,7 @@ def main():
     parser.add_argument("--postgres-image", default=os.environ.get("INSTANCE_TEST_POSTGRES_IMAGE"))
     parser.add_argument("--bin-dir", type=Path, required=True)
     parser.add_argument("--openbao-image", default="docker.io/openbao/openbao:2.7.4")
+    parser.add_argument("--external-cleanup", action="store_true", help="use a PostgreSQL without pg_cron")
     args = parser.parse_args()
     os.umask(0o077)
     with TemporaryDirectory(prefix="permesi-second-test-") as tmp, ExitStack() as cleanup:
@@ -496,7 +536,7 @@ def main():
         token, admin = secrets.token_hex(32), secrets.token_hex(32)
         ca = certificate(work)
         (work / "bao-token").write_text(token + "\n")
-        image = args.postgres_image
+        image = args.postgres_image or ("docker.io/library/postgres:19.0" if args.external_cleanup else None)
         if not image:
             image = "localhost/permesi-second-test:" + uuid4().hex
             build = work / "build"
@@ -508,12 +548,14 @@ def main():
             )
             process(["podman", "build", "--pull=never", "-t", image, build])
             cleanup.callback(process, ["podman", "rmi", image])
-        postgres_id = postgres(cleanup, work, image, pg_port, admin)
+        postgres_id = postgres(cleanup, work, image, pg_port, admin, not args.external_cleanup)
         bao_ca = openbao(cleanup, work, args.openbao_image, bao_port)
         cli = work / "shop.toml"
         cli.write_text((ROOT / "docs/second-instance.example.toml").read_text()
                        .replace("postgres.example.net", "localhost").replace("port = 5432", f"port = {pg_port}")
                        .replace("https://openbao.example.net", f"https://localhost:{bao_port}"))
+        if args.external_cleanup:
+            cli.write_text(cli.read_text().replace('# cleanup = "external"', 'cleanup = "external"'))
         for key in list(os.environ):
             if key.startswith(("PERMESI_", "GENESIS_", "OTEL_")):
                 os.environ.pop(key)

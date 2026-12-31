@@ -4,6 +4,8 @@
 from dataclasses import dataclass, field
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -78,6 +80,7 @@ class Offline(unittest.TestCase):
             text.replace('"shop"', '"genesis"', 1),
             text.replace('"shop"', '"--shop"', 1),
             text.replace("port = 5432", "port = true"),
+            text.replace('admin = "postgres"', 'admin = "postgres"\ncleanup = "none"'),
             text.replace("replicas = 2", "replicas = 999", 1),
             text.replace("postgres.example.net", "postgres.example.net:5432"),
             text.replace("https://openbao.example.net", f"https://user:{SECRET}@openbao.example.net"),
@@ -117,11 +120,15 @@ class Fake:
     proved: bool = False
     clear: set = field(default_factory=set)
     name: str = "shop"
+    pg_cron: bool = True
+    external: bool = False
 
     def __post_init__(self):
         self.config = instance.load(EXAMPLE)
         self.state_root = self.workspace.parent
         self.database = self.config["database"]
+        if self.external:
+            self.database["cleanup"] = "external"
         self.origin = self.config["openbao"]["origin"]
 
     def persist(self, step):
@@ -138,7 +145,7 @@ class Fake:
             dbs["shop_permesi"] = {"owner": "another_role", "cap": 11}
         roles = {"openbao_shop_permesi": True} if self.foreign == "role" else {}
         return {"cluster": "1", "first": self.foreign != "first", "shared_connect": self.foreign == "acl",
-                "cron": True, "dbs": dbs, "roles": roles}
+                "cron": self.pg_cron, "dbs": dbs, "roles": roles}
 
     def identity(self, cluster):
         return cluster
@@ -278,6 +285,33 @@ class Online(unittest.TestCase):
                     instance.apply(restarted, instance.inspect(restarted))
                     self.assertEqual(restarted.completed, list(STAGES))
 
+    def test_external_cleanup_needs_no_pg_cron_and_registers_no_job(self):
+        stages = [stage for stage in STAGES if stage != "cron"]
+        with tempfile.TemporaryDirectory() as work:
+            with self.assertRaisesRegex(InstanceError, "install pg_cron"):
+                instance.inspect(Fake(Path(work) / "shop", pg_cron=False))
+            for pg_cron in (False, True):
+                fake = Fake(Path(work) / "shop", pg_cron=pg_cron, external=True)
+                plan = instance.inspect(fake)
+                self.assertNotIn("Schedule database jobs", dict(plan.steps()))
+                instance.apply(fake, plan)
+                self.assertEqual(fake.completed, stages)
+                self.assertTrue(all(done for _, done in instance.inspect(fake).steps()))
+            output = io.StringIO()
+            with redirect_stdout(output):
+                instance.manual(fake.config)
+            self.assertNotIn("cron.host", output.getvalue())
+            self.assertIn("shop_permesi: SELECT public.daily_cleanup();", output.getvalue())
+            self.assertIn("shop_genesis: SELECT public.daily_cleanup();", output.getvalue())
+            del fake.marks[CLIENT_MARK]
+            with self.assertRaisesRegex(InstanceError, "lost its record of the web client"):
+                instance.inspect(fake)
+            fake.mark(CLIENT_MARK)
+            # Both would clean up.
+            fake.completed.append("cron")
+            with self.assertRaisesRegex(InstanceError, "cron.unschedule"):
+                instance.inspect(fake)
+
     def test_rotation_is_not_inferred_from_the_outbox(self):
         with tempfile.TemporaryDirectory() as work:
             fake = Fake(Path(work) / "shop", stop="admission")
@@ -380,6 +414,12 @@ class Online(unittest.TestCase):
                 self.assertIn("owner_login=1", check[0])
                 self.assertEqual(bootstrap[1]["PERMESI_DB_OWNER_PASSWORD"], "first-permesi")
         self.assertEqual(list(backend.scratch.glob("pgpass*")), [])
+        with patch("instance_backend.run", record):
+            calls.clear()
+            backend.canonical_sql("check.sql")
+            backend.database["cleanup"] = "external"
+            backend.canonical_sql("check.sql")
+            self.assertEqual(["external_cleanup=1" in call[0] for call in calls], [False, True])
 
     def test_password_answers_must_be_readable_before_anything_depends_on_them(self):
         backend = self.backend()

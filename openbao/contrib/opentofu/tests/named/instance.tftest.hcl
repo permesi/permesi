@@ -28,6 +28,22 @@ run "every_shared_name_carries_the_instance" {
   }
 }
 
+run "a_cleanup_login_belongs_to_the_instance" {
+  command = plan
+
+  variables {
+    permesi_kubernetes_cleanup = { namespace = "shop", service_account = "shop-permesi-cleanup" }
+    genesis_kubernetes_cleanup = { namespace = "shop", service_account = "shop-genesis-cleanup" }
+  }
+
+  assert {
+    condition = alltrue([for service in ["permesi", "genesis"] :
+      strcontains(vault_database_secret_backend_role.cleanup[service].creation_statements[1], "GRANT shop_${service}_cleanup ")
+    ])
+    error_message = "The cleanup of a second instance must use its own role."
+  }
+}
+
 run "genesis_owner_of_another_instance_is_refused" {
   command = plan
   variables {

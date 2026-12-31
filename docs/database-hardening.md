@@ -29,6 +29,12 @@ login for a schema upgrade that acts as the owner for minutes. That login cannot
 another database or become the OpenBao login, and runtime logins never get the role. A compromised
 upgrade Job can change every Permesi table during that time, so it runs under an identity of its own.
 
+`cleanup_role.sql` optionally creates `<prefix>permesi_cleanup` and `<prefix>genesis_cleanup` for a cleanup
+that `pg_cron` does not run. Each may connect to its database and execute `daily_cleanup()`, which takes no arguments, and reads no
+table. The script and the bootstrap refuse the role if anybody but the OpenBao login and the logins it made holds it.
+OpenBao mints a login with that role for minutes. The Genesis runtime role still cannot execute the
+partition maintenance.
+
 The canonical runtime policy lives at the end of each service schema. Reapplication
 revokes every table and column privilege before granting actual service operations.
 Runtime roles have no table TRUNCATE, REFERENCES, TRIGGER or MAINTAIN privileges and

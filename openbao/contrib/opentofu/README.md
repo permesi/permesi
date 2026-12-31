@@ -146,6 +146,19 @@ export TF_VAR_permesi_kubernetes_upgrade='{namespace="permesi",service_account="
 
 This adds the Kubernetes auth role, the policy and the database role `permesi-upgrade`. The login acts as `permesi_schema_owner`, so it can change every Permesi table, and nothing else: no other database, no new roles, no secrets. It ends with the Job's token, after 15 minutes at the latest; OpenBao then closes its session, which undoes an unfinished upgrade. For a large database raise `permesi_upgrade_seconds`, up to four hours. The module refuses the ServiceAccount of a service here, and the policies of the services do not reach this login.
 
+### Logins for the cleanup CronJobs
+
+Only for a PostgreSQL [without pg_cron](../../../SETUP.md#daily-cleanup-without-pg_cron). `permesi_kubernetes_cleanup` and `genesis_kubernetes_cleanup` let one Kubernetes CronJob each run the daily cleanup. Run `cleanup_role.sql` in both databases first, then name the ServiceAccounts of the Jobs:
+
+```bash
+export TF_VAR_permesi_kubernetes_cleanup='{namespace="permesi",service_account="permesi-cleanup"}'
+export TF_VAR_genesis_kubernetes_cleanup='{namespace="permesi",service_account="permesi-genesis-cleanup"}'
+```
+
+The charts call the ServiceAccount `<fullname>-cleanup`. The names above are those of the `permesi-stack` chart installed as `permesi`; a `genesis` chart of its own, installed as `genesis`, has `genesis-cleanup`. `kubectl get serviceaccounts` shows them once the CronJobs are on.
+
+Each adds a Kubernetes auth role, a policy and a database role, called `permesi-cleanup` or `genesis-cleanup`. The login can call `daily_cleanup()` in the database of its service and nothing else. It ends with the Job's token, after `cleanup_seconds` (15 minutes) at the latest; an unfinished cleanup is then undone.
+
 ### A second instance
 
 `instance` applies the module for another Permesi and Genesis on the same OpenBao, in an OpenBao namespace of that name and with a state of its own. Without it nothing changes. Follow [A second instance on the same servers](../../../docs/second-instance.md).
