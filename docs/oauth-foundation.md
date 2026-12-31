@@ -408,6 +408,8 @@ trim/retire previous versions until, counted from the first use of the new one, 
 downstream cache windows expired, including rollback requirements. A [leaked key](ending-access.md#if-the-signing-key-leaks) is the exception:
 withdraw it at once. Runtime cannot perform these operations. Each exchange resolves a fresh shared signing
 version and derives its matching published kid, then verifies OpenBao's signature locally.
+Versions below `min_encryption_version` are skipped, because OpenBao refuses to sign with them. The log of each
+server says once which version it uses, and warns when no version may sign yet.
 Unknown-kid clients can force a rate-limited fresh JWKS read using `Cache-Control: no-cache`.
 See [token exchange](oauth-token-exchange.md) for cache/rotation policy and bounded lifetimes.
 Admission-token PASERK keys and internal admin signing keys remain separate trust domains.

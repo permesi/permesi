@@ -4,7 +4,7 @@
 //! exchange, ask OpenBao to sign each compact JWT, and verify the returned signature against
 //! that version before exposure. Private keys and active-version authority never live here.
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -15,17 +15,35 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+use std::sync::PoisonError;
 
 use super::{OAuthState, parse_jwks, rsa_kid};
 
 /// Public verification material for one exchange; it confers no signing authority.
 pub(crate) struct SigningKey {
-    version: u64,
+    pub(super) version: u64,
     key: PublicKey,
     kid: String,
 }
 
+/// Which version signs, as this replica saw it last. Only for the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Signer {
+    Version(u64),
+    /// No version may sign yet.
+    Waiting,
+}
+
 impl OAuthState {
+    /// Whether the log doesn't say this yet. Every token request asks, so it says each change once.
+    fn signer_changed(&self, signer: Signer) -> bool {
+        self.signer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(signer)
+            != Some(signer)
+    }
+
     /// Resolves the current OpenBao version afresh so different replicas share signing authority.
     /// Never reads or writes the public cache: delayed reads cannot overwrite newer JWKS.
     pub(crate) async fn signing_key(&self) -> Result<SigningKey> {
@@ -64,12 +82,29 @@ impl OAuthState {
                 .is_some_and(|(version, _)| *version == latest),
             "inconsistent active key"
         );
-        let (version, record) = published_signing_version(
+        // OpenBao signs with no version below this one, although it still publishes them.
+        let usable = data
+            .get("min_encryption_version")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        ordered.retain(|(version, _)| *version >= usable);
+        let Some((version, record)) = published_signing_version(
             ordered,
             self.config.signing_key_delay,
             self.config.jwks_cache_ttl,
             jiff::Timestamp::now(),
-        )?;
+        )?
+        else {
+            if self.signer_changed(Signer::Waiting) {
+                tracing::warn!(
+                    key = %self.config.signing_key,
+                    newest_version = latest,
+                    wait_seconds = self.config.jwks_cache_ttl,
+                    "No version of the signing key may sign yet, because not every replica publishes it: no tokens until then"
+                );
+            }
+            bail!("no signing version is published everywhere yet");
+        };
         let pem = record
             .get("public_key")
             .and_then(Value::as_str)
@@ -79,6 +114,14 @@ impl OAuthState {
             &URL_SAFE_NO_PAD.encode(key.n_bytes()),
             &URL_SAFE_NO_PAD.encode(key.e_bytes()),
         );
+        if self.signer_changed(Signer::Version(version)) {
+            tracing::info!(
+                key = %self.config.signing_key,
+                version,
+                kid,
+                "Tokens are signed with this version of the signing key"
+            );
+        }
         Ok(SigningKey { version, key, kid })
     }
 
@@ -147,7 +190,7 @@ fn published_signing_version(
     delay: i64,
     cache: i64,
     now: jiff::Timestamp,
-) -> Result<(u64, &Value)> {
+) -> Result<Option<(u64, &Value)>> {
     let mut ages = Vec::new();
     for (version, record) in versions {
         let age = if version == 1 {
@@ -163,10 +206,9 @@ fn published_signing_version(
         ages.push((age, version, record));
     }
     let settled = ages.iter().rev().find(|(age, ..)| *age >= delay);
-    settled
+    Ok(settled
         .or_else(|| ages.iter().find(|(age, ..)| *age >= cache))
-        .map(|(_, version, record)| (*version, *record))
-        .context("no signing version is published everywhere yet")
+        .map(|(_, version, record)| (*version, *record)))
 }
 
 #[cfg(test)]
@@ -184,9 +226,10 @@ mod tests {
             })
             .collect::<Result<Vec<_>>>()?;
         let versions = records.iter().map(|(version, record)| (*version, record));
-        Ok(published_signing_version(versions.collect(), 900, 30, now)
-            .ok()
-            .map(|(version, _)| version))
+        Ok(
+            published_signing_version(versions.collect(), 900, 30, now)?
+                .map(|(version, _)| version),
+        )
     }
 
     #[test]

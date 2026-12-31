@@ -47,6 +47,8 @@ pub struct OAuthState {
     transit_mount: String,
     cache: Arc<Mutex<Option<CachedJwks>>>,
     exchange_slots: Arc<OnceLock<Semaphore>>,
+    /// What the log said last about the version that signs.
+    signer: Arc<std::sync::Mutex<Option<signing::Signer>>>,
     #[cfg(test)]
     pub(crate) machine_stops: Arc<super::machines::grant::Stops>,
 }
@@ -68,6 +70,7 @@ impl OAuthState {
             transit_mount: globals.openbao_transit_mount.clone(),
             cache: Arc::new(Mutex::new(None)),
             exchange_slots: Arc::new(OnceLock::new()),
+            signer: Arc::default(),
             #[cfg(test)]
             machine_stops: Arc::default(),
         }

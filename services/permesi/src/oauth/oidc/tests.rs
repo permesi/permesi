@@ -75,6 +75,63 @@ async fn oidc_review_regression_signing_read_cannot_downgrade_refreshed_jwks() -
     Ok(())
 }
 
+/// `OpenBao` refuses to sign with a version below `min_encryption_version`, but still lists it. The log
+/// says each change of the version once, and why there is none.
+#[tokio::test]
+async fn oidc_signer_skips_versions_that_openbao_refuses_and_logs_each_change_once() -> Result<()> {
+    use test_support::logs::Recording;
+    use tracing::instrument::WithSubscriber as _;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+    let server = MockServer::start().await;
+    let pem = PrivateKey::new(&mut rand::rngs::SysRng, 2048)?
+        .to_public_key()
+        .to_public_key_pem(LineEnding::LF)?;
+    let transport = OpenBaoTransport::from_target(
+        "test",
+        openbao_client::OpenBaoTarget::parse(&server.uri())?,
+    )?;
+    let mut globals = crate::cli::globals::GlobalArgs::new(server.uri(), transport);
+    globals.openbao_transit_mount = "transit/permesi".into();
+    let state = OAuthState::new(OAuthConfig::for_tests(), &globals);
+    let recording = Recording::new(|sink| {
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish()
+    });
+    let now = jiff::Timestamp::now();
+    // Version 2 is old, and version 3 as many seconds old as the first number says.
+    for (age, usable, expected) in [
+        (100, 0, Some(2)),
+        (100, 2, Some(2)),
+        (100, 3, Some(3)),
+        (0, 3, None),
+        (0, 3, None),
+        (0, 2, Some(2)),
+    ] {
+        server.reset().await;
+        let created = |age| now.checked_sub(jiff::SignedDuration::from_secs(age));
+        let body = json!({"data":{"type":"rsa-2048","latest_version":3,"min_decryption_version":2,
+            "min_encryption_version":usable,"keys":{
+                "2":{"public_key":pem,"creation_time":created(90_000)?.to_string()},
+                "3":{"public_key":pem,"creation_time":created(age)?.to_string()}}}});
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+        let key = state
+            .signing_key()
+            .with_subscriber(recording.subscriber())
+            .await;
+        let version = key.ok().map(|key| key.version);
+        assert_eq!(version, expected, "{age} s, {usable} and above");
+    }
+    let log = recording.text("Tokens are signed with")?;
+    assert_eq!(log.matches("Tokens are signed with").count(), 3, "{log}");
+    assert_eq!(log.matches("may sign yet").count(), 1, "{log}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn oidc_signer_rejects_wrong_version_missing_and_invalid_signatures() -> Result<()> {
     use wiremock::{
