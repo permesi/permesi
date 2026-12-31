@@ -85,8 +85,8 @@ impl ProviderWish {
     /// Asks the server if the address or this tab says that a provider is wanted.
     pub(super) fn from_page() -> Self {
         let query = use_query_map().get_untracked();
-        let done = Outcome::from_lookup(|name| query.get(name)) == Some(Outcome::Done);
-        let waits = !done && authorization::choice_waits();
+        let outcome = Outcome::from_lookup(|name| query.get(name));
+        let waits = outcome != Some(Outcome::Done) && authorization::choice_waits();
         let wish = Self {
             auth: use_auth(),
             view: RwSignal::new(if waits {
@@ -101,7 +101,8 @@ impl ProviderWish {
             notice: RwSignal::new(None),
             run: StoredValue::new(0),
             reads: StoredValue::new(0),
-            opened: StoredValue::new(false),
+            // Whoever comes back from a provider without signing in decides what is next.
+            opened: StoredValue::new(outcome.is_some()),
         };
         if waits {
             spawn_local(async move {
@@ -111,10 +112,17 @@ impl ProviderWish {
             });
             wish.read();
             // The browser can show this page again as it was when it left for the provider.
+            let request = StoredValue::new(authorization::pending_request());
             let shown = window_event_listener(leptos::ev::pageshow, move |event| {
-                if event.persisted() && wish.is_open() {
+                if !event.persisted() || !wish.is_open() {
+                    return;
+                }
+                // If another application asked in this tab since then, nothing here fits any more.
+                if request.get_value() == authorization::pending_request() {
                     wish.reads.set_value(0);
                     wish.read();
+                } else {
+                    let _ = window().location().reload();
                 }
             });
             on_cleanup(move || shown.remove());
@@ -268,18 +276,30 @@ impl ProviderWish {
         spawn_local(async move {
             let address = async {
                 let zero_token = token::fetch_zero_token(token::Purpose::Login).await?;
+                // A start that was given up must not take the place of one by hand.
+                if !self.is_current(run) {
+                    return Ok(None);
+                }
                 let login = Login {
                     wish: Some(wish),
                     ..Login::default()
                 };
-                providers::start_login(&provider, &login, &zero_token).await
+                providers::start_login(&provider, &login, &zero_token)
+                    .await
+                    .map(Some)
             }
             .await;
             if !self.is_current(run) {
                 return;
             }
-            if let Err(error) = address.and_then(|address| providers::leave(&address)) {
-                self.failed(error);
+            match address {
+                Ok(None) => {}
+                Ok(Some(address)) => {
+                    if let Err(error) = providers::leave(&address) {
+                        self.failed(error);
+                    }
+                }
+                Err(error) => self.failed(error),
             }
         });
     }

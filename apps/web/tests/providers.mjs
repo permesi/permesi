@@ -240,6 +240,32 @@ export async function checkProviderChoice({goto, wait, click, evaluate, requests
   await wait("document.querySelector('main input[type=email]')");
   assert.equal(resumed(), before + 1);
 
+  // The wish could not be read, so a provider was chosen by hand and cancelled: the wanted one
+  // does not open by itself after all.
+  session('none');
+  reset(503);
+  await marked();
+  await wait("document.querySelector('main').textContent.includes('Sign in another way')");
+  await click('Sign in another way');
+  await wait(says('Continue with Google'));
+  await click('Continue with Google');
+  await wait(left);
+  reset({state: 'start', ...wanted});
+  await goto('/login?provider_error=cancelled');
+  await wait(says('You cancelled.'));
+  await wait(says('Continue with Google'));
+  for (let tries = 0; tries < 50 && !decisions.length; tries++) await new Promise(resolve => setTimeout(resolve, 100));
+  assert.deepEqual([starts.length, decisions.length], [0, 1]);
+
+  // Back to this page after another application asked in the same tab: it starts over.
+  await signedIn();
+  reset(choose);
+  await marked();
+  await wait(says('Use Google'));
+  await evaluate(`window.old=true;sessionStorage.setItem('permesi_oauth_request','${handle.replaceAll('5', '6')}');dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))`);
+  await wait(`window.old===undefined && ${says('Use Google')}`);
+  assert.equal(await evaluate("sessionStorage.getItem('permesi_oauth_request')"), handle, 'The address says which one');
+
   // Another way: the same form, and the server hears of it.
   reset(choose);
   await marked();
