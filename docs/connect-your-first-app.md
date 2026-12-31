@@ -72,6 +72,20 @@ People must first connect their provider account in Permesi when that provider
 allows no new people. A person already signed in to Permesi sees which account
 would be used and can choose to continue with it or sign in through the provider.
 
+### Build it safely
+
+Software that you didn't write yourself usually does this already. If you write the client:
+
+- **Make `state`, the PKCE verifier and the nonce new for every sign-in,** and keep them in the browser session that started it.
+- **Check `iss` if your app offers several sign-in servers.** Permesi names itself in every answer to the return address.
+  Remember which server you sent the person to, and stop before using the code if `iss` is missing or another one. Use a separate
+  return address for each server, too.
+- **Never forward to an address from a parameter** such as `?next=https://…` anywhere on the host of the return address.
+  Accept only paths of your own app.
+- **Remove the code from the address after the return.** Redirect to a clean page, load nothing from other sites before that and
+  send `Referrer-Policy: no-referrer`.
+- **Never put an access token into an address.** Send it in the `Authorization` header. Addresses end up in logs and in the history.
+
 ## 5. Decide how fast access must end
 
 If your app has an API that accepts access tokens, checking the signature is enough for ordinary requests.

@@ -598,6 +598,25 @@ See the [controlled beta tracker](https://github.com/permesi/permesi/issues/22) 
 - **Broader governance & UX:** Administrator grant/family management views and consent history without widening consent.
 - **Operations & conformance:** Formal OIDC certification/conformance testing, Firefox/Safari browser coverage, multi-host load/fault testing (including PostgreSQL MultiXact churn under shared application locks and fair writer coordination).
 
+## Deliberate deviations from RFC 9700
+
+[Permesi and RFC 9700](rfc9700.md) goes through every requirement. These differ on purpose:
+
+- **Loopback ports match exactly.** Section 4.1.3 wants any port to be accepted for programs on a person's own device. Permesi
+  compares the whole address, which is stricter: such a program has to use the port that was registered.
+- **Some errors go back to the application before anybody signed in,** for example for an unknown scope. Section 4.11.2 wants
+  the sign-in first. Permesi redirects only to the exact address that an operator registered, and never sends a code without a
+  sign-in and consent. Applications can show or log their mistake this way. If strangers can ever register
+  clients themselves, this has to change first.
+- **The sign-in page can load the human check of Cloudflare.** Section 4.2.4 advises against content of third parties. It happens only
+  where an operator [turned it on](human-check.md) and somebody is asked. The pages of `/authorize` load nothing.
+- **Nobody may put the consent page into a frame.** Section 4.16 suggests a list of allowed sites for each client. Permesi has none
+  and forbids it for all.
+
+Two more points are planned: access tokens bound to a key of the client
+([#108](https://github.com/permesi/permesi/issues/108)) and client authentication with a key instead of a secret
+([#109](https://github.com/permesi/permesi/issues/109)).
+
 ## Operational & Security Trade-Offs
 
 - **Nonce:** [OpenID Connect](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest) leaves `nonce` optional in the code flow. Permesi requires it with `openid` from public clients. Confidential clients may omit it, because some programs send none and have no setting for it. For them the client secret and the mandatory S256 PKCE protect the code. What they lose is the second link between the ID token and the browser session that started the sign-in, and Permesi doesn't notice if a program forgot it. Send a fresh random nonce for every sign-in if your program can. A fixed one protects nothing.
