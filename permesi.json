@@ -11,7 +11,7 @@
       "name": "BSD-3-Clause",
       "identifier": "BSD-3-Clause"
     },
-    "version": "0.7.4"
+    "version": "0.7.5"
   },
   "paths": {
     "/.well-known/jwks.json": {
@@ -362,6 +362,15 @@
           {
             "name": "prompt",
             "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "provider",
+            "in": "query",
+            "description": "Optional sign-in provider from the instance catalog. Ignored for prompt=none.",
             "required": false,
             "schema": {
               "type": "string"
@@ -3626,6 +3635,93 @@
         ]
       }
     },
+    "/v1/applications/{app_id}/connections": {
+      "get": {
+        "tags": [
+          "applications"
+        ],
+        "summary": "Lists the people who are connected to the application now: their consent for at least one of\nits clients is valid. People who may sign in but never did are missing.",
+        "operationId": "list_application_connections",
+        "parameters": [
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to 50 people, in a fixed order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_ConnectedPersonResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid ID or cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enabled platform operator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Application not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/applications/{app_id}/rules": {
       "get": {
         "tags": [
@@ -5104,6 +5200,103 @@
         ]
       }
     },
+    "/v1/auth/admin/flow-check": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Checks a login admission and the two dependencies for a live enabled operator.\nThe admission is validated offline, without charging login limits, counting a\nsign-in or writing to storage. This endpoint does not require elevation.",
+        "operationId": "flow_check",
+        "parameters": [
+          {
+            "name": "x-permesi-zero-token",
+            "in": "header",
+            "description": "Login admission token",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Diagnostic results. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlowCheck"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body must be empty.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired or limited session, or inactive account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No enabled operator designation or cross-site request refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Diagnostic limit reached.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authorization storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/auth/admin/human-check": {
       "get": {
         "tags": [
@@ -5217,7 +5410,7 @@
             }
           },
           "409": {
-            "description": "This deployment has no key pair.",
+            "description": "This deployment has not set up a check.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5970,6 +6163,176 @@
         ]
       }
     },
+    "/v1/auth/admin/request-limits": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Read both rates. Requires a live full session and current elevation. The replica applies the\nnewest stored change first, so a form never starts from numbers that are already outdated.",
+        "operationId": "get_request_limits",
+        "responses": {
+          "200": {
+            "description": "Limits applied on this replica. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestLimitsStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired or limited session, or inactive account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No current operator elevation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The stored limits or the authorization could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Store a new policy. The authenticated actor is recorded server-side and is never in the\nresponse. The full session and current operator elevation are rechecked on the transaction.",
+        "operationId": "set_request_limits",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestLimitsChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Limits applied on this replica. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestLimitsStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired or limited session, or inactive account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No current operator elevation or cross-site request refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Somebody changed the limits since `revision`. Nothing changed; read them again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the size limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request fields or rate outside the override bounds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Could not confirm the change. Read the settings before retrying.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/auth/admin/status": {
       "get": {
         "tags": [
@@ -6546,6 +6909,160 @@
         "security": [
           {
             "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/authorization-provider": {
+      "get": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Read a pending preference and a proof scoped to the current session state.",
+        "operationId": "get_choice",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current provider choice; no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderChoice"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid, expired, finished or foreign authorization.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The session changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Shared authorization rate limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authorization storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "authorization_browser_cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Retire the preference without substituting for consent or creating a code.",
+        "operationId": "post_choice",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderDecisionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Choice committed; no-store."
+          },
+          "400": {
+            "description": "Invalid request or malformed proof.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale proof, changed session or choice already used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Shared authorization rate limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authorization storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "authorization_browser_cookie": []
           }
         ]
       }
@@ -8540,6 +9057,16 @@
           },
           "404": {
             "description": "This provider is not enabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The authorization provider choice is stale or already used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11134,6 +11661,93 @@
         ]
       }
     },
+    "/v1/users/{id}/applications": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Lists the applications a person is connected to now. Global user roles are not enough: what\nsomebody uses is shown to platform operators only.",
+        "operationId": "list_user_applications",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to 50 applications, by name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_ConnectedApplicationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid ID or cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enabled platform operator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "User not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/users/{id}/operator": {
       "get": {
         "tags": [
@@ -12388,6 +13002,7 @@
       },
       "AdminInfraResponse": {
         "type": "object",
+        "description": "Aggregate infrastructure status for the replica serving the request.",
         "required": [
           "database",
           "openbao",
@@ -12406,6 +13021,17 @@
           },
           "database": {
             "$ref": "#/components/schemas/DatabaseStats"
+          },
+          "history": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TrafficHistory",
+                "description": "Short, process-local traffic history."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "openbao": {
             "$ref": "#/components/schemas/OpenBaoStatus"
@@ -12852,6 +13478,14 @@
           }
         }
       },
+      "ChoiceDecision": {
+        "type": "string",
+        "description": "A browser can continue with the shown full session or abandon the hint.",
+        "enum": [
+          "continue",
+          "dismiss"
+        ]
+      },
       "ClientResponse": {
         "type": "object",
         "required": [
@@ -12922,6 +13556,48 @@
           "public",
           "confidential"
         ]
+      },
+      "ConnectedApplicationResponse": {
+        "type": "object",
+        "description": "An application that a person's consent is valid for.",
+        "required": [
+          "application_id",
+          "name",
+          "connected_at"
+        ],
+        "properties": {
+          "application_id": {
+            "type": "string"
+          },
+          "connected_at": {
+            "type": "string",
+            "description": "When the oldest valid consent was given. Not when they last used the application."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ConnectedPersonResponse": {
+        "type": "object",
+        "description": "Somebody whose consent for the application is valid.",
+        "required": [
+          "user_id",
+          "email",
+          "connected_at"
+        ],
+        "properties": {
+          "connected_at": {
+            "type": "string",
+            "description": "When the oldest valid consent was given. Not when they last used the application."
+          },
+          "email": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        }
       },
       "ConnectedProvider": {
         "type": "object",
@@ -13089,6 +13765,49 @@
           }
         }
       },
+      "DatabaseProbe": {
+        "type": "object",
+        "required": [
+          "ok",
+          "wait_ms",
+          "in_use",
+          "open",
+          "timeouts"
+        ],
+        "properties": {
+          "in_use": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "open": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "timeouts": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "wait_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "DatabaseStats": {
         "type": "object",
         "required": [
@@ -13122,6 +13841,26 @@
           },
           "status": {
             "type": "string"
+          }
+        }
+      },
+      "DependencyProbe": {
+        "type": "object",
+        "description": "One timed, read-only dependency check. A missing duration means no query ran.",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "ok": {
+            "type": "boolean"
           }
         }
       },
@@ -13408,6 +14147,31 @@
         },
         "additionalProperties": false
       },
+      "FlowCheck": {
+        "type": "object",
+        "description": "The login token and dependency check outcomes, free of credential or account data.",
+        "required": [
+          "replica",
+          "token",
+          "database",
+          "openbao"
+        ],
+        "properties": {
+          "database": {
+            "$ref": "#/components/schemas/DependencyProbe"
+          },
+          "openbao": {
+            "$ref": "#/components/schemas/DependencyProbe"
+          },
+          "replica": {
+            "type": "string",
+            "description": "The replica that ran the check, which may be another one than the dashboard shows."
+          },
+          "token": {
+            "$ref": "#/components/schemas/LoginAdmission"
+          }
+        }
+      },
       "Health": {
         "type": "object",
         "required": [
@@ -13481,10 +14245,21 @@
           },
           "configured": {
             "type": "boolean",
-            "description": "Whether this deployment has a key pair. Without one the mode has no effect."
+            "description": "Whether this deployment set up a check. Without one the mode has no effect."
           },
           "mode": {
             "$ref": "#/components/schemas/Mode"
+          },
+          "provider": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProviderName",
+                "description": "Who checks, if anybody does."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -13712,6 +14487,15 @@
             "description": "Written by an unknown visitor: show it as text and don't trust what it says."
           }
         }
+      },
+      "LoginAdmission": {
+        "type": "string",
+        "description": "Outcome of a diagnostic check with the sign-in verifier. Keeps token details private.",
+        "enum": [
+          "accepted",
+          "rejected",
+          "unavailable"
+        ]
       },
       "LogoutMetadata": {
         "type": "object",
@@ -14117,7 +14901,7 @@
       },
       "Mode": {
         "type": "string",
-        "description": "When the check is needed. A deployment that sets the key pair starts in automatic mode.",
+        "description": "When the check is needed. A deployment that sets one up starts in automatic mode.",
         "enum": [
           "off",
           "automatic",
@@ -14550,6 +15334,7 @@
       },
       "OpenBaoStatus": {
         "type": "object",
+        "description": "Latest OpenBao health and known service token expiry.",
         "required": [
           "status",
           "version"
@@ -14562,11 +15347,33 @@
             ],
             "description": "Missing when OpenBao could not be asked, so that nobody unseals one that only the network\nhides."
           },
+          "standby": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether this node is on standby when reported by OpenBao."
+          },
           "status": {
             "type": "string"
           },
+          "token_ending": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the token is within the expiry alert threshold, when its deadline is known."
+          },
+          "token_expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Expiry of the service token in RFC 3339, when known."
+          },
           "version": {
-            "type": "string"
+            "type": "string",
+            "description": "Numeric release from the health response, or `unknown`."
           }
         }
       },
@@ -14862,6 +15669,86 @@
                   "type": "string"
                 },
                 "updated_at": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send back as `after` for the next page; absent on the last one."
+          }
+        }
+      },
+      "Page_ConnectedApplicationResponse": {
+        "type": "object",
+        "description": "One page of a collection, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "An application that a person's consent is valid for.",
+              "required": [
+                "application_id",
+                "name",
+                "connected_at"
+              ],
+              "properties": {
+                "application_id": {
+                  "type": "string"
+                },
+                "connected_at": {
+                  "type": "string",
+                  "description": "When the oldest valid consent was given. Not when they last used the application."
+                },
+                "name": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send back as `after` for the next page; absent on the last one."
+          }
+        }
+      },
+      "Page_ConnectedPersonResponse": {
+        "type": "object",
+        "description": "One page of a collection, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "Somebody whose consent for the application is valid.",
+              "required": [
+                "user_id",
+                "email",
+                "connected_at"
+              ],
+              "properties": {
+                "connected_at": {
+                  "type": "string",
+                  "description": "When the oldest valid consent was given. Not when they last used the application."
+                },
+                "email": {
+                  "type": "string"
+                },
+                "user_id": {
                   "type": "string"
                 }
               }
@@ -15207,6 +16094,14 @@
           "recent_attempts_count"
         ],
         "properties": {
+          "failed_attempts_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Attempts still flagged as failures, including in-progress attempts."
+          },
           "operator_count": {
             "type": [
               "integer",
@@ -15268,6 +16163,109 @@
         },
         "additionalProperties": false
       },
+      "ProviderChoice": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "normal"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "sign_in"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "provider",
+              "csrf",
+              "state"
+            ],
+            "properties": {
+              "csrf": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "start"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "provider",
+              "account",
+              "csrf",
+              "state"
+            ],
+            "properties": {
+              "account": {
+                "type": "string"
+              },
+              "csrf": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "choose"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Presentation states returned only after the request and browser binding are\nverified. Provider names and account display data come from server records."
+      },
+      "ProviderDecisionInput": {
+        "type": "object",
+        "description": "A choice uses only the browser-bound locator and the current proof.",
+        "required": [
+          "request_id",
+          "csrf",
+          "decision"
+        ],
+        "properties": {
+          "csrf": {
+            "type": "string"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/ChoiceDecision"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
       "ProviderList": {
         "type": "object",
         "description": "Providers that people can use here.",
@@ -15299,8 +16297,33 @@
             "type": "boolean",
             "description": "The visitor came back with `check_needed`: ask for the human check now, if it is needed.",
             "default": false
+          },
+          "oauth_csrf": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Current authorization provider-choice proof; required when the locator is supplied.",
+            "default": null
+          },
+          "oauth_request": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Browser-bound authorization locator for an automatic or explicitly chosen provider.",
+            "default": null
           }
         }
+      },
+      "ProviderName": {
+        "type": "string",
+        "description": "Which provider this deployment uses.",
+        "enum": [
+          "turnstile",
+          "proof_of_work"
+        ]
       },
       "ProviderRedirect": {
         "type": "object",
@@ -15646,21 +16669,59 @@
         "additionalProperties": false
       },
       "PublicSettings": {
-        "type": "object",
-        "description": "What a page needs to show the check.",
-        "required": [
-          "provider",
-          "site_key"
-        ],
-        "properties": {
-          "provider": {
-            "type": "string",
-            "description": "The provider whose widget the page shows."
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The page shows the widget of Cloudflare.",
+            "required": [
+              "site_key",
+              "provider"
+            ],
+            "properties": {
+              "provider": {
+                "type": "string",
+                "enum": [
+                  "turnstile"
+                ]
+              },
+              "site_key": {
+                "type": "string"
+              }
+            }
           },
-          "site_key": {
-            "type": "string"
+          {
+            "type": "object",
+            "description": "The page solves the puzzle: for each part, from zero on, an unsigned 64-bit number such that\nSHA-256 over the text of the puzzle, the part as one byte and the number as eight bytes, the\nhighest first, starts with `bits` zero bits. The token is the puzzle, a dot, and the\nnumbers in order as unpadded base64url.",
+            "required": [
+              "puzzle",
+              "parts",
+              "bits",
+              "provider"
+            ],
+            "properties": {
+              "bits": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "parts": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "provider": {
+                "type": "string",
+                "enum": [
+                  "proof_of_work"
+                ]
+              },
+              "puzzle": {
+                "type": "string"
+              }
+            }
           }
-        }
+        ],
+        "description": "What a page needs to show the check."
       },
       "PublishKeysRequest": {
         "type": "object",
@@ -15768,6 +16829,104 @@
           "copyright",
           "other"
         ]
+      },
+      "RequestLimitsChange": {
+        "type": "object",
+        "description": "Both requested rates in requests per second. Each field must be supplied.\nNull restores that replica's deployment setting, which may be outside the override range.\n`revision` is the one the operator saw. When it is no longer the newest, nothing changes.",
+        "required": [
+          "revision",
+          "public",
+          "protocol"
+        ],
+        "properties": {
+          "protocol": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "public": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RequestLimitsStatus": {
+        "type": "object",
+        "description": "Effective limits and time of the most recent applied operator change.",
+        "required": [
+          "revision",
+          "public",
+          "protocol",
+          "changed_at"
+        ],
+        "properties": {
+          "changed_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/RequestRate"
+          },
+          "public": {
+            "$ref": "#/components/schemas/RequestRate"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Names the stored change these limits come from, zero before the first one."
+          }
+        }
+      },
+      "RequestRate": {
+        "type": "object",
+        "description": "A surface's configured, requested and applied rate, with its allowed override range.",
+        "required": [
+          "default",
+          "requested",
+          "effective",
+          "min",
+          "max"
+        ],
+        "properties": {
+          "default": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "effective": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "min": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "requested": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        }
       },
       "ResendVerificationRequest": {
         "type": "object",
@@ -16120,6 +17279,199 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "TrafficEvent": {
+        "type": "object",
+        "required": [
+          "at",
+          "component",
+          "severity",
+          "code"
+        ],
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "component": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          }
+        }
+      },
+      "TrafficHistory": {
+        "type": "object",
+        "description": "The replica's current and recently closed slots, in chronological order.",
+        "required": [
+          "replica",
+          "started_at",
+          "version",
+          "now",
+          "slot_seconds",
+          "slots",
+          "bounds_ms",
+          "connections_max",
+          "tasks",
+          "events"
+        ],
+        "properties": {
+          "bounds_ms": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          "connections_max": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrafficEvent"
+            }
+          },
+          "now": {
+            "type": "string"
+          },
+          "replica": {
+            "type": "string"
+          },
+          "slot_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrafficSlot"
+            }
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrafficTask"
+            }
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "TrafficSlot": {
+        "type": "object",
+        "required": [
+          "start",
+          "requests",
+          "failed",
+          "refused",
+          "within",
+          "admissions",
+          "sign_ins"
+        ],
+        "properties": {
+          "admissions": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "database": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DatabaseProbe"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "openbao": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DependencyProbe"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "refused": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "requests": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sign_ins": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": false,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                }
+              ]
+            }
+          },
+          "start": {
+            "type": "string"
+          },
+          "within": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        }
+      },
+      "TrafficTask": {
+        "type": "object",
+        "required": [
+          "task",
+          "last_success_at",
+          "overdue"
+        ],
+        "properties": {
+          "last_success_at": {
+            "type": "string"
+          },
+          "overdue": {
+            "type": "boolean"
+          },
+          "task": {
+            "type": "string"
           }
         }
       },
