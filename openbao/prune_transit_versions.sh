@@ -6,6 +6,8 @@ set -euo pipefail
 : "${OPENBAO_TRANSIT_MOUNT:=transit/genesis}"
 : "${OPENBAO_TRANSIT_KEY:=genesis-signing}"
 : "${OPENBAO_TRANSIT_KEEP_VERSIONS:=2}"
+# The version that signs now, if a setting chooses it. It and all newer ones stay.
+: "${OPENBAO_TRANSIT_VERSION_IN_USE:=}"
 
 export BAO_ADDR BAO_TOKEN
 
@@ -23,37 +25,80 @@ case "$OPENBAO_TRANSIT_KEEP_VERSIONS" in
 '' | *[!0-9]*)
     keep=2
     ;;
+0* | ??????????*)
+    echo "OPENBAO_TRANSIT_KEEP_VERSIONS must be a number from 1 on." >&2
+    exit 1
+    ;;
 *)
     keep="$OPENBAO_TRANSIT_KEEP_VERSIONS"
     ;;
 esac
 
-if [ "$keep" -lt 1 ]; then
-    keep=1
-fi
+case "$OPENBAO_TRANSIT_VERSION_IN_USE" in
+'')
+    # Genesis signs with a fixed version, however many newer ones there are.
+    if [ "$OPENBAO_TRANSIT_KEY" = genesis-signing ]; then
+        echo "Set OPENBAO_TRANSIT_VERSION_IN_USE to GENESIS_ADMISSION_SIGNING_VERSION, so that the version Genesis signs with stays." >&2
+        exit 1
+    fi
+    ;;
+0* | *[!0-9]* | ??????????*)
+    echo "OPENBAO_TRANSIT_VERSION_IN_USE must be the number of a version." >&2
+    exit 1
+    ;;
+esac
 
 key_path="${OPENBAO_TRANSIT_MOUNT}/keys/${OPENBAO_TRANSIT_KEY}"
-latest="$(
-    bao read -format=json "$key_path" |
-        jq -r '.data.latest_version'
-)"
+read -r type latest decryption encryption available < <(
+    bao read -format=json "$key_path" | jq -r '.data
+        | [.type, .latest_version, .min_decryption_version, .min_encryption_version, .min_available_version // 0]
+        | map(tostring) | join(" ")'
+) || true
 
-case "$latest" in
-'' | *[!0-9]*)
-    echo "Failed to read latest_version for ${key_path}." >&2
+for version in "$latest" "$decryption" "$encryption" "$available"; do
+    case "$version" in
+    '' | *[!0-9]*)
+        echo "Failed to read the versions of ${key_path}." >&2
+        exit 1
+        ;;
+    esac
+done
+
+case "$type" in
+rsa-* | ed25519 | ecdsa-*) ;;
+*)
+    echo "${key_path} encrypts stored data, which needs its old versions. Only signing keys can be trimmed." >&2
     exit 1
     ;;
 esac
 
 floor=$((latest - keep + 1))
+if [ -n "$OPENBAO_TRANSIT_VERSION_IN_USE" ]; then
+    if [ "$OPENBAO_TRANSIT_VERSION_IN_USE" -gt "$latest" ] || [ "$OPENBAO_TRANSIT_VERSION_IN_USE" -lt "$decryption" ]; then
+        echo "Version ${OPENBAO_TRANSIT_VERSION_IN_USE} of ${key_path} is not in use." >&2
+        exit 1
+    fi
+    if [ "$floor" -gt "$OPENBAO_TRANSIT_VERSION_IN_USE" ]; then
+        floor="$OPENBAO_TRANSIT_VERSION_IN_USE"
+    fi
+fi
 
-if [ "$floor" -gt 1 ]; then
+# Somebody withdrew the versions below the current minimum, perhaps after a leak. Lowering it would
+# publish and accept them again.
+if [ "$floor" -lt "$decryption" ]; then
+    floor="$decryption"
+fi
+if [ "$encryption" -lt "$floor" ]; then
+    encryption="$floor"
+fi
+
+if [ "$floor" -gt 1 ] && [ "$floor" -gt "$available" ]; then
     echo "Trimming to version ${floor} and above for ${key_path}..."
     bao write "${key_path}/config" \
         deletion_allowed=true \
-        min_encryption_version="$floor" \
+        min_encryption_version="$encryption" \
         min_decryption_version="$floor" >/dev/null
     bao write "${key_path}/trim" min_available_version="$floor" >/dev/null
 else
-    echo "Nothing to trim yet for ${key_path}."
+    echo "Nothing to trim for ${key_path}."
 fi

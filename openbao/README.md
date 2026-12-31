@@ -117,7 +117,7 @@ tofu plan
 
 ## Transit key retention (optional)
 
-To keep only the latest two versions for a transit key (for example, the genesis signing key),
+To keep only the latest two versions of a signing key (for example, the genesis signing key),
 run the pruning script on a schedule (cron/systemd timer):
 
 > see current versions: `bao read -format=json transit/genesis/keys/genesis-signing | jq -r '.data.keys | keys[]' | sort -n`
@@ -129,8 +129,20 @@ BAO_TOKEN=dev-root \
 OPENBAO_TRANSIT_MOUNT=transit/genesis \
 OPENBAO_TRANSIT_KEY=genesis-signing \
 OPENBAO_TRANSIT_KEEP_VERSIONS=2 \
+OPENBAO_TRANSIT_VERSION_IN_USE=1 \
 ./openbao/prune_transit_versions.sh
 ```
+
+`OPENBAO_TRANSIT_VERSION_IN_USE` is the version that signs now, `GENESIS_ADMISSION_SIGNING_VERSION` for Genesis. It and
+all newer versions stay. The script stops without it for `genesis-signing`, because Genesis keeps signing with the version
+you set, however many newer ones there are. During a rollout, or while you may have to go back, use the oldest version that
+any Genesis server still signs with. Leave it out for `oidc-signing`: Permesi changes to a new version by itself. Keep two
+versions or more there, because the previous one still signs for a moment after a rotation.
+
+The keys `totp` and `identity-providers` encrypt stored secrets, which need the old versions. The script refuses them.
+
+The script never lowers a minimum version, so versions that somebody [withdrew](../docs/ending-access.md#if-the-signing-key-leaks) stay withdrawn.
+Stop its schedule while you withdraw versions: a run at the same moment could write the minimum it read before.
 
 Note: OpenBao requires `deletion_allowed=true` on the key config for version deletes:
 
