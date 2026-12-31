@@ -141,10 +141,14 @@ open the network themselves:
 
 - `--provider-private-host=login.corp.example:8443` allows exactly this name with exactly this port, or 443 without one. Repeat
   it for more, or separate them with commas in `PERMESI_PROVIDER_PRIVATE_HOSTS`. The name may then lead to the private ranges
-  `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` and `fc00::/7`. It can never lead to the machine itself or to
-  link-local addresses, where clouds offer their metadata. Patterns and IP addresses are refused.
+  `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` and `fc00::/7`. Loopback and link-local addresses stay
+  refused, and so do the metadata services that clouds put into these ranges. A private address of the machine that runs Permesi
+  is like any other: if the name leads there, Permesi connects to it. Patterns and IP addresses are refused.
 - `--provider-private-addresses` is the older option. It opens every address, port and IP address, also on the machine
   itself, for every server that operators enter. Prefer the list. Permesi doesn't start with both.
+
+Requests to entered addresses always go directly: `HTTPS_PROXY` in the environment of Permesi doesn't count for them, because a proxy
+would look up the name itself.
 
 TLS is always verified, and nothing turns that off. If the certificate comes from your own authority, put the certificate of that
 authority into a PEM file and set `--provider-ca-file`. It is trusted beside the usual authorities, for entered addresses only: not for

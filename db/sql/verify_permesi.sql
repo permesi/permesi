@@ -488,6 +488,7 @@ DO $$
 DECLARE
     added TEXT := 'oidc_' || substr(replace(uuidv4()::text,'-',''),1,20);
     issuer TEXT := 'https://' || uuidv4()::text || '.example/realms/a';
+    built_in TEXT := 'verify_' || left(replace(uuidv4()::text,'-',''),8);
     person UUID;
     broken TEXT;
 BEGIN
@@ -505,7 +506,7 @@ BEGIN
         'domains=ARRAY[ARRAY[''a.example'',''b.example'']]','domains=array_fill(''a.example''::text,ARRAY[51])',
         'client_auth=''none''','address=''http://sign-in.example''','authorization_endpoint=''http://sign-in.example''',
         'token_endpoint=''http://sign-in.example''','jwks_uri=''https://''','userinfo_endpoint=''https://a b''',
-        'token_endpoint=''https://''||repeat(''a'',1024)'
+        'token_endpoint=''https://''||repeat(''a'',1024)','authorization_endpoint=''https://''||repeat(''a'',1024)'
     ] LOOP
         BEGIN
             EXECUTE format('UPDATE identity_providers SET %s WHERE provider=%L',broken,added);
@@ -517,7 +518,17 @@ BEGIN
         RAISE EXCEPTION 'expected the facts of an added server';
     EXCEPTION WHEN check_violation THEN NULL; END;
     BEGIN
-        UPDATE identity_providers SET provider='verify_built_in' WHERE provider=added;
+        UPDATE identity_providers SET provider='oidc_a' WHERE provider=added;
+        RAISE EXCEPTION 'expected at least two characters behind oidc_';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    -- Off and without rules, so nothing but its kind keeps it.
+    INSERT INTO identity_providers (provider,client_id,client_secret,enabled) VALUES (built_in,'verify','vault:v1:x',FALSE);
+    BEGIN
+        UPDATE identity_providers SET userinfo_endpoint='https://a.example/userinfo' WHERE provider=built_in;
+        RAISE EXCEPTION 'expected no address of an added server for a built-in provider';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    BEGIN
+        UPDATE identity_providers SET provider='verify_other' WHERE provider=added;
         RAISE EXCEPTION 'expected no facts of an added server for a built-in provider';
     EXCEPTION WHEN check_violation THEN NULL; END;
     BEGIN
@@ -527,7 +538,7 @@ BEGIN
     EXCEPTION WHEN unique_violation THEN NULL; END;
 
     BEGIN
-        DELETE FROM identity_providers WHERE provider='google';
+        DELETE FROM identity_providers WHERE provider=built_in;
         RAISE EXCEPTION 'expected a built-in provider to stay';
     EXCEPTION WHEN check_violation THEN NULL; END;
     BEGIN

@@ -108,7 +108,11 @@ impl Wire {
             known: outbound::client(timeout)
                 .build()
                 .context("provider client")?,
-            entered: entered(outbound::client_for_entered(timeout, reach.is_anywhere()))?,
+            // Never through a proxy of the environment, whatever the options: the ID token and the
+            // secret of an entered server go to its address directly.
+            entered: entered(
+                outbound::client_for_entered(timeout, reach.is_anywhere()).no_proxy(),
+            )?,
             listed: entered(outbound::client_for_listed(timeout))?,
             reach,
             #[cfg(test)]
@@ -440,14 +444,18 @@ mod tests {
 
     /// An HTTPS server for `localhost` with an authority of its own, and that authority.
     async fn private_server() -> Result<(u16, Vec<u8>)> {
+        private_server_at("localhost", std::net::Ipv4Addr::LOCALHOST.into()).await
+    }
+
+    async fn private_server_at(name: &str, address: std::net::IpAddr) -> Result<(u16, Vec<u8>)> {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let authority_key = rcgen::KeyPair::generate()?;
         let mut authority = rcgen::CertificateParams::new(Vec::new())?;
         authority.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         let authority = rcgen::CertifiedIssuer::self_signed(authority, authority_key)?;
         let key = rcgen::KeyPair::generate()?;
-        let certificate = rcgen::CertificateParams::new(vec!["localhost".to_owned()])?
-            .signed_by(&key, &authority)?;
+        let certificate =
+            rcgen::CertificateParams::new(vec![name.to_owned()])?.signed_by(&key, &authority)?;
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()?
@@ -458,7 +466,7 @@ mod tests {
                     .map_err(anyhow::Error::msg)?,
             )?;
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let listener = tokio::net::TcpListener::bind((address, 0)).await?;
         let port = listener.local_addr()?.port();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
@@ -495,6 +503,38 @@ mod tests {
         assert!(!ask(&trusting, Destination::Entered, &other).await);
         // The listed client has it too, but its own check comes first here.
         assert!(send(trusting.listed.get(&address)).await.is_err());
+        Ok(())
+    }
+
+    /// The whole way to a server in the own network: its listed name and port, a private address of a
+    /// real interface, and the authority of the organization.
+    #[tokio::test]
+    async fn listed_host_in_the_own_network_answers_over_tls() -> Result<()> {
+        const NAME: &str = "login.corp.test";
+        // Sends nothing: it only tells which address of this machine leads outside.
+        let outside = std::net::UdpSocket::bind("0.0.0.0:0")?;
+        outside.connect("192.0.2.1:9").context("no network")?;
+        let own = outside.local_addr()?.ip();
+        let (port, authority) = private_server_at(NAME, own).await?;
+        let authority = [reqwest::Certificate::from_der(&authority)?];
+        let host = format!("{NAME}:{port}");
+        let host = host.parse().map_err(anyhow::Error::msg)?;
+        let timeout = Duration::from_secs(2);
+        let mut wire = Wire::new(timeout, Reach::Public(vec![host]), &authority)?;
+        let listed = |authority: &[reqwest::Certificate]| {
+            outbound::client_for_listed_at(timeout, own)
+                .tls_certs_merge(authority.iter().cloned())
+                .build()
+        };
+        let address = format!("https://{NAME}:{port}/");
+        wire.listed = listed(&authority)?;
+        assert_eq!(wire.document(&address, 10).await?.body, b"{}");
+        let other = format!("https://other.corp.test:{port}/");
+        let refused = wire.document(&other, 10).await.err();
+        assert_eq!(refused, Some(FetchError::PrivateAddress), "not listed");
+        wire.listed = listed(&[])?;
+        let refused = wire.document(&address, 10).await.err();
+        assert_eq!(refused, Some(FetchError::Certificate));
         Ok(())
     }
 

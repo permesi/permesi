@@ -147,21 +147,46 @@ pub(crate) fn named_origin(url: &url::Url) -> bool {
 /// Resolves a name only if every address it has is allowed.
 struct Checked {
     allowed: fn(IpAddr) -> bool,
+    /// Where every name leads in a test, instead of asking for it.
+    #[cfg(test)]
+    leads_to: Option<IpAddr>,
 }
 
 impl Checked {
-    const PUBLIC: Self = Self { allowed: is_public };
-    const LISTED: Self = Self {
-        allowed: |address| is_public(address) || is_own_network(address),
+    const PUBLIC: Self = Self::new(is_public);
+    const LISTED: Self = Self::new(|address| is_public(address) || is_own_network(address));
+
+    const fn new(allowed: fn(IpAddr) -> bool) -> Self {
+        Self {
+            allowed,
+            #[cfg(test)]
+            leads_to: None,
+        }
+    }
+}
+
+/// The client of [`client_for_listed`] with a name service that knows one address only.
+#[cfg(test)]
+pub(crate) fn client_for_listed_at(timeout: Duration, address: IpAddr) -> reqwest::ClientBuilder {
+    let resolver = Checked {
+        leads_to: Some(address),
+        ..Checked::LISTED
     };
+    checked_client(timeout, resolver)
 }
 
 impl Resolve for Checked {
     fn resolve(&self, name: Name) -> Resolving {
         let allowed = self.allowed;
+        #[cfg(test)]
+        let leads_to = self.leads_to;
+        #[cfg(not(test))]
+        let leads_to = None;
         Box::pin(async move {
-            let found: Vec<SocketAddr> =
-                tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            let found: Vec<SocketAddr> = match leads_to {
+                Some(address) => vec![SocketAddr::new(address, 0)],
+                None => tokio::net::lookup_host((name.as_str(), 0)).await?.collect(),
+            };
             require_all(found.iter().map(SocketAddr::ip), allowed)?;
             Ok::<Addrs, _>(Box::new(found.into_iter()))
         })
@@ -213,18 +238,31 @@ pub(crate) fn cause<'a, T: std::error::Error + 'static>(
 
 /// Whether an address belongs to a network that organizations number themselves: RFC 1918, the
 /// shared range of RFC 6598 and the unique local addresses of IPv6. Everything else that is not
-/// public, such as this machine and its link with the metadata services of clouds, is not in it.
+/// public, such as loopback and link-local addresses, is not in it. Neither are the services that
+/// clouds put into these ranges: they give credentials to whoever asks from the machine.
 fn is_own_network(address: IpAddr) -> bool {
     let v4 = |address: Ipv4Addr| {
         let [a, b, ..] = address.octets();
-        address.is_private() || (a == 100 && (64..128).contains(&b))
+        (address.is_private() || (a == 100 && (64..128).contains(&b)))
+            // Alibaba Cloud.
+            && address != Ipv4Addr::new(100, 100, 100, 200)
     };
     match address {
         IpAddr::V4(address) => v4(address),
-        IpAddr::V6(address) => address
-            .to_ipv4_mapped()
-            .map_or_else(|| address.is_unique_local(), v4),
+        IpAddr::V6(address) => address.to_ipv4_mapped().map_or_else(
+            || address.is_unique_local() && !is_cloud_service_v6(address),
+            v4,
+        ),
     }
+}
+
+/// Where AWS (`fd00:ec2::/32`, with the metadata at `::254` and the credentials of pods at `::23`),
+/// Oracle Cloud (`fd00:c1::/32`) and Google Cloud (`fd20:ce::/64`) answer inside of a machine.
+fn is_cloud_service_v6(address: Ipv6Addr) -> bool {
+    matches!(
+        address.segments(),
+        [0xfd00, 0x0ec2 | 0x00c1, ..] | [0xfd20, 0x00ce, 0, 0, ..]
+    )
 }
 
 /// Whether an address belongs to the public internet. Special ranges of the IANA registries
@@ -338,8 +376,11 @@ mod tests {
             "192.168.1.1",
             "100.64.0.1",
             "100.127.255.255",
+            "100.100.100.201",
             "fc00::1",
             "fdff::1",
+            "fd00:ec3::254",
+            "fd20:ce:1::254",
             "::ffff:10.0.0.1",
             "8.8.8.8",
             "2606:4700::1111",
@@ -360,6 +401,12 @@ mod tests {
             "::1",
             "::127.0.0.1",
             "::ffff:127.0.0.1",
+            "100.100.100.200",
+            "::ffff:100.100.100.200",
+            "fd00:ec2::254",
+            "fd00:ec2::23",
+            "fd00:c1::a9fe:a9fe",
+            "fd20:ce::254",
             "::ffff:169.254.169.254",
             "64:ff9b::a00:1",
             "fe80::1",
