@@ -1483,6 +1483,66 @@ async fn authorize_consent_display_cannot_inject_markup_or_navigation() -> Resul
 
 /// Missing or expired browser locators show a restart instruction without redirecting
 /// to an untrusted callback or reconstructing authority from browser parameters.
+/// No site may put these pages into a frame, where a click could be meant for something else.
+#[tokio::test]
+async fn authorize_answers_can_never_be_framed() -> Result<()> {
+    let f = Fixture::new().await?;
+    let get = async |uri: &str, token| {
+        f.call(&f.router, "GET", uri, token, Some(&f.browser), None)
+            .await
+    };
+    let consent = f.start(&[]).await?;
+    let unknown = f.url(&[("client_id", Some(Uuid::new_v4().to_string()))]);
+    let resume = format!("/authorize/resume?request_id={}", Uuid::new_v4());
+    let replies = [
+        (
+            "sign-in",
+            StatusCode::SEE_OTHER,
+            get(&f.url(&[]), None).await?,
+        ),
+        (
+            "unknown client",
+            StatusCode::BAD_REQUEST,
+            get(&unknown, Some(&f.token)).await?,
+        ),
+        (
+            "restart",
+            StatusCode::BAD_REQUEST,
+            get(&resume, Some(&f.token)).await?,
+        ),
+        (
+            "error for the client",
+            StatusCode::SEE_OTHER,
+            f.start(&[("scope", Some("unknown".into()))]).await?,
+        ),
+        (
+            "code",
+            StatusCode::SEE_OTHER,
+            f.decide(&consent, "allow", "").await?,
+        ),
+        (
+            "used consent",
+            StatusCode::BAD_REQUEST,
+            f.decide(&consent, "allow", "").await?,
+        ),
+        ("consent", StatusCode::OK, consent),
+    ];
+    for (name, status, reply) in replies {
+        assert_eq!(reply.status, status, "{name}");
+        let header = |header: &str| {
+            let value = reply.headers.get(header).and_then(|v| v.to_str().ok());
+            value.unwrap_or_default().to_owned()
+        };
+        let policy = header("content-security-policy");
+        assert!(
+            policy.contains("frame-ancestors 'none'"),
+            "{name}: {policy}"
+        );
+        assert_eq!(header("x-frame-options"), "DENY", "{name}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn authorize_resume_unavailable_request_requires_restart_without_redirect() -> Result<()> {
     let f = Fixture::new().await?;

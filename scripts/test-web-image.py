@@ -26,7 +26,7 @@ CONFIG = "window.PERMESI_CONFIG = " + json.dumps({
     "client_id": ID, "opaque_server_id": "auth.example.test"}) + ";\n"
 PATHS = [f"/{who}{what}" for who in (ID, "alice") for what in (".keys", ".gpg", "/profile.json", "/vcard")]
 # Addresses that look similar and still belong to the application.
-APP = ["/", "/alice", "/a/b.keys", "/a/vcard", "/a/profile.json", "/alice/vcard/x", "/alice.keysx", "/console/clients"]
+APP = ["/", "/login", "/alice", "/a/b.keys", "/a/vcard", "/a/profile.json", "/alice/vcard/x", "/alice.keysx", "/console/clients"]
 API = """
 server {
     listen 8443 ssl;
@@ -136,6 +136,21 @@ def check_application(source, target, paths):
         status, headers, body = request(source, target, path)
         assert (status, body) == (200, index), (path, status)
         assert values(headers, "X-Content-Type-Options") == ["nosniff"], path
+        # Nobody can put the sign-in page into a frame. The rest of the policy is in the page itself.
+        assert values(headers, "X-Frame-Options") == ["DENY"], (path, headers)
+        assert values(headers, "Content-Security-Policy") == ["frame-ancestors 'none'"], (path, headers)
+
+
+def check_static_hosts():
+    """Hosts that read `_headers` send the same security headers as the image."""
+    image = re.findall(r'^add_header (\S+) "(.*)" always;$', Path("apps/web/security-headers.conf").read_text(), re.M)
+    every_page, *lines = Path("apps/web/public/_headers").read_text().rstrip().split("\n")
+    hosts = []
+    for line in lines:
+        if not line.startswith(" "):
+            break
+        hosts.append(tuple(line.strip().split(": ", 1)))
+    assert every_page == "/*" and image and sorted(hosts) == sorted(image), (hosts, image)
 
 
 def check_asset_caching(source, target):
@@ -243,6 +258,7 @@ def check_refused_settings(image, config):
 def main():
     """Run every check and remove what was started."""
     image = sys.argv[1]
+    check_static_hosts()
     base = next(line.split()[1] for line in Path("apps/web/Dockerfile").read_text().splitlines()
                 if line.startswith("FROM "))
     with tempfile.TemporaryDirectory() as scratch:
