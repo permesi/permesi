@@ -149,37 +149,16 @@ fn final_event(err: &anyhow::Error) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
+    use test_support::logs::Recording;
     use tracing_subscriber::layer::SubscriberExt;
 
-    #[derive(Clone, Default)]
-    struct Captured(Arc<Mutex<Vec<u8>>>);
-
-    impl io::Write for Captured {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0
-                .lock()
-                .map_err(|_| io::Error::other("log buffer poisoned"))?
-                .extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
     fn logged(format: LogFormat, run: impl FnOnce()) -> anyhow::Result<String> {
-        let captured = Captured::default();
-        let writer = captured.clone();
-        let subscriber =
-            tracing_subscriber::Registry::default().with(fmt_layer(format, move || writer.clone()));
-        tracing::subscriber::with_default(subscriber, run);
-        let bytes = captured
-            .0
-            .lock()
-            .map_err(|_| anyhow::anyhow!("log buffer poisoned"))?;
-        Ok(String::from_utf8(bytes.clone())?)
+        let recording = Recording::new(|sink| {
+            tracing_subscriber::Registry::default().with(fmt_layer(format, move || sink.clone()))
+        });
+        tracing::dispatcher::with_default(&recording.subscriber(), run);
+        // The callers look for what they wrote.
+        recording.text("")
     }
 
     fn event() {

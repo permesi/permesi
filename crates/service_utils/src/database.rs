@@ -917,10 +917,10 @@ mod tests {
     use super::{ConnectionTarget, Logins, PoolConfig, Replaced, loggable_dsn};
     use sqlx::ConnectOptions;
     use std::{
-        io,
-        sync::{Arc, Mutex, RwLock},
+        sync::{Arc, RwLock},
         time::{Duration, Instant},
     };
+    use test_support::logs::Recording;
 
     /// A pooler that connects with a user of its own must not be cut off by a new login.
     #[test]
@@ -1248,14 +1248,8 @@ mod tests {
         let file = std::env::temp_dir().join(format!("pgpass-{}", uuid::Uuid::new_v4()));
         std::fs::write(&file, format!("localhost:5432:*:app\\:{MARKER}\n"))?;
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
-        let captured = Captured::default();
-        let writer = captured.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(move || writer.clone())
-            .finish();
         let path = file.to_string_lossy().into_owned();
-        tracing::subscriber::with_default(subscriber, || {
+        let logged = logged(|| {
             temp_env::with_vars(
                 [
                     ("PGPASSFILE", Some(path.as_str())),
@@ -1276,13 +1270,8 @@ mod tests {
                     }
                 },
             );
-        });
+        })?;
         std::fs::remove_file(&file)?;
-        let logged = captured
-            .0
-            .lock()
-            .map_or_else(|_| Vec::new(), |buffer| buffer.clone());
-        let logged = String::from_utf8_lossy(&logged);
         assert!(!logged.contains(MARKER), "logged: {logged}");
         Ok(())
     }
@@ -1396,21 +1385,19 @@ mod tests {
         }
     }
 
-    /// Collects what is logged while a closure runs.
-    #[derive(Clone, Default)]
-    struct Captured(Arc<Mutex<Vec<u8>>>);
-
-    impl io::Write for Captured {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            if let Ok(mut buffer) = self.0.lock() {
-                buffer.extend_from_slice(bytes);
-            }
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
+    /// Records what is logged at any level while a closure runs, and proves that it did.
+    fn logged(run: impl FnOnce()) -> anyhow::Result<String> {
+        let recording = Recording::new(|sink| {
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .with_writer(move || sink.clone())
+                .finish()
+        });
+        tracing::dispatcher::with_default(&recording.subscriber(), || {
+            run();
+            tracing::info!("the recording works");
+        });
+        recording.text("the recording works")
     }
 
     /// Driver records carrying raw PostgreSQL text stay suppressed at TRACE.
@@ -1422,22 +1409,17 @@ mod tests {
             crate::logging::LogFormat::Pretty,
             crate::logging::LogFormat::Json,
         ] {
-            let output = Captured::default();
-            let writer = output.clone();
-            let subscriber = tracing_subscriber::Registry::default()
-                .with(filter_fn(super::safe_driver_event))
-                .with(crate::logging::fmt_layer(format, move || writer.clone()));
-            tracing::subscriber::with_default(subscriber, || {
+            let recording = Recording::new(|sink| {
+                tracing_subscriber::Registry::default()
+                    .with(filter_fn(super::safe_driver_event))
+                    .with(crate::logging::fmt_layer(format, move || sink.clone()))
+            });
+            tracing::dispatcher::with_default(&recording.subscriber(), || {
                 tracing::debug!(target: "sqlx_core::pool::inner", "private pool text");
                 tracing::warn!(target: "sqlx::postgres::notice", "private notice text");
                 tracing::info!("safe service diagnostic");
             });
-            let bytes = output
-                .0
-                .lock()
-                .map_err(|_| anyhow::anyhow!("log buffer poisoned"))?;
-            let logged = String::from_utf8_lossy(&bytes);
-            assert!(logged.contains("safe service diagnostic"), "{logged}");
+            let logged = recording.text("safe service diagnostic")?;
             assert!(!logged.contains("private pool text"), "{logged}");
             assert!(!logged.contains("private notice text"), "{logged}");
         }
@@ -1449,15 +1431,9 @@ mod tests {
     /// into the log. Such a DSN is now refused before the driver sees it, and neither the
     /// error nor anything logged repeats a name or a value from it.
     #[test]
-    fn unsupported_dsn_is_refused_without_repeating_any_of_it() {
+    fn unsupported_dsn_is_refused_without_repeating_any_of_it() -> anyhow::Result<()> {
         const MARKER: &str = "s3cr3tmarker";
-        let captured = Captured::default();
-        let writer = captured.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(move || writer.clone())
-            .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        let logged = logged(|| {
             temp_env::with_vars_unset(PG_ENV, || {
                 for dsn in [
                     format!("postgres://app@localhost/permesi?sslpassword={MARKER}"),
@@ -1515,17 +1491,13 @@ mod tests {
                     assert_eq!(refusal(dsn, false), None, "{dsn}");
                 }
             });
-        });
-        let logged = captured
-            .0
-            .lock()
-            .map_or_else(|_| Vec::new(), |buffer| buffer.clone());
-        let logged = String::from_utf8_lossy(&logged);
+        })?;
         assert!(!logged.contains(MARKER), "logged: {logged}");
         assert!(
             !logged.contains("unrecognized"),
             "the driver saw a parameter it ignores: {logged}"
         );
+        Ok(())
     }
 
     /// The pool connects as the user OpenBao issued. A user or password in the DSN's
