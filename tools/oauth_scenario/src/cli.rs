@@ -28,6 +28,9 @@ pub struct Package {
     /// Runs signup and original-link redemption, driven by commands on standard input.
     #[arg(long = "package-signup", requires_all = ["api_origin", "genesis_origin", "link_origin", "client_id", "ca"], conflicts_with_all = ["list", "cases", "signup", "resend", "reset"])]
     pub gate: bool,
+    /// Check two disposable instances using the same native protocol client.
+    #[arg(long = "package-second-instance", requires = "gate")]
+    pub second_instance: bool,
     #[arg(long = "package-api-origin")]
     pub api_origin: Option<String>,
     #[arg(long = "package-genesis-origin")]

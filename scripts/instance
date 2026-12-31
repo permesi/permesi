@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""Check, preview or provision one further Permesi and Genesis pair."""
+
+import argparse
+from contextlib import ExitStack
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+from tempfile import TemporaryDirectory
+
+from instance_backend import AUTHORITY, OUTBOX, Backend, private_dir
+from instance_config import INITIAL_SIGNING_VERSION, InstanceError, SERVICES, load, values, web_config
+
+
+@dataclass(frozen=True)
+class Inspection:
+    """Observations from PostgreSQL, the namespace and the encrypted workspace."""
+
+    identity: str
+    metadata: dict | None
+    schema_ready: bool
+    caps: dict
+    client_ready: bool
+    jobs_ready: bool
+    transit_mount: bool
+    transit_key: bool
+    tofu_ready: bool
+    connections: dict
+    admission_version: int | None
+    admission_ready: bool
+    outbox_ready: bool
+
+    def steps(self):
+        """The ordered stages shared by plan and apply."""
+        return (
+            ("Claim the OpenBao namespace", self.metadata is not None),
+            ("Bootstrap the PostgreSQL databases", self.schema_ready),
+            ("Set database connection limits", self.schema_ready and not self.caps),
+            ("Register the web client in Genesis", self.client_ready),
+            ("Schedule database jobs", self.jobs_ready),
+            ("Enable the OpenTofu Transit mount", self.transit_mount),
+            ("Create the OpenTofu state key", self.transit_key),
+            ("Provision the named OpenTofu workspace", self.tofu_ready),
+            ("Publish the admission authority", self.admission_ready),
+            ("Finish database owner password rotation and initialize the email outbox", self.outbox_ready),
+        )
+
+
+def record_exists(backend, path):
+    """Consider only a readable current version complete. Preserve retired records."""
+    record = backend.bao("GET", path, missing=True)
+    if record is None:
+        return False
+    data = record["data"]
+    version = data.get("versions", {}).get(str(data.get("current_version")), {})
+    if not version or version.get("deletion_time") or version.get("destroyed"):
+        raise InstanceError(f"restore the current version of {path} before continuing")
+    return True
+
+
+def inspect(backend):
+    """Derive the plan from real state and refuse ambiguous ownership before any write."""
+    catalog = backend.catalog()
+    if not catalog["first"] or catalog["shared_connect"] or not catalog["cron"]:
+        raise InstanceError("prepare the first pair and install pg_cron before provisioning another instance")
+    backend.client_present("genesis")
+    identity = backend.identity(catalog["cluster"])
+    metadata = backend.namespace(identity)
+    jobs = backend.jobs()
+    dbs, roles = catalog["dbs"], catalog["roles"]
+    local_state = private_dir(backend.state_root) and private_dir(backend.workspace)
+    if metadata is None and (dbs or roles or jobs or local_state):
+        raise InstanceError("instance name is already used by PostgreSQL or an existing OpenTofu workspace")
+    if not all(roles.values()):
+        raise InstanceError("a named database role has unexpected privileges")
+    ready = {}
+    caps = {}
+    for service in SERVICES:
+        db = backend.db(service)
+        existing = dbs.get(db)
+        if existing and existing["owner"] != backend.owner(service):
+            raise InstanceError(f"{db} belongs to another owner")
+        ready[service] = bool(existing and backend.schema(service))
+        if existing and existing["cap"] != backend.config[service]["database_connections"]:
+            caps[db] = backend.config[service]["database_connections"]
+    schema = all(ready.values())
+    client = ready["genesis"] and backend.client_present(backend.db("genesis"))
+    if jobs and not (schema and client):
+        raise InstanceError("named cron jobs exist before the databases and web registration are ready")
+    mount, key = backend.transit() if metadata else (False, False)
+    resources = backend.state(key)
+    if resources and not (schema and client and jobs == 2):
+        raise InstanceError("restore the named databases and jobs before using their OpenTofu workspace")
+    complete = backend.tofu_complete(resources)
+    connections = {service: False for service in SERVICES}
+    authority = outbox = False
+    version = None
+    if metadata:
+        for service in SERVICES:
+            connections[service] = backend.database_connection(service)
+            role = backend.database_role(service)
+            if complete and not (connections[service] and role):
+                raise InstanceError(f"restore the {service} database connection and credential role in OpenBao")
+        if any(connections.values()) and not key:
+            raise InstanceError("database connections exist without the original OpenTofu state key")
+        if any(connections.values()) and not resources:
+            raise InstanceError("restore the missing encrypted OpenTofu state before continuing")
+        if not complete and key and backend.bao("GET", "secret/permesi/metadata/config", missing=True):
+            if ("vault_kv_secret_v2", "config") not in resources:
+                raise InstanceError("restore the encrypted state for the existing Permesi configuration")
+        if complete:
+            signing = backend.bao("GET", "transit/genesis/keys/genesis-signing")["data"]
+            if signing.get("type") != "ed25519":
+                raise InstanceError("Genesis does not have a usable admission signing key")
+            authority = record_exists(backend, AUTHORITY)
+            if not authority:
+                version = INITIAL_SIGNING_VERSION
+                if str(version) not in signing.get("keys", {}):
+                    raise InstanceError("Genesis has no initial admission signing key version")
+            outbox = record_exists(backend, OUTBOX)
+            if outbox and not authority:
+                raise InstanceError("restore the admission authority before continuing")
+            if not outbox and backend.has_mail_history():
+                raise InstanceError("restore the email outbox key ring before continuing")
+    return Inspection(identity, metadata, schema, caps, client, jobs == 2, mount, key, complete,
+                      connections, version, authority, outbox)
+
+
+def print_plan(backend, state):
+    print(f"Instance {backend.name}")
+    for title, done in state.steps():
+        print(f"  {'Done' if done else 'Pending'}  {title}")
+    if all(done for _, done in state.steps()):
+        print("No provisioning changes needed.")
+    sys.stdout.flush()
+
+
+def finish(backend, state):
+    """Rotate still-live bootstrap credentials only after matching the real connection."""
+    _, passwords = backend.credentials(state.identity, state.metadata)
+    backend.prepare_passfile(passwords)
+    for service in SERVICES:
+        if not (backend.database_connection(service) and backend.database_role(service)):
+            raise InstanceError(f"verify the {service} OpenBao database connection and role")
+        if backend.verify_bootstrap_login(service):
+            backend.bao("POST", "database/rotate-root/" + service, {})
+            if backend.verify_bootstrap_login(service):
+                raise InstanceError(f"{service} still accepts the bootstrap password after rotation")
+        else:
+            # An interrupted rotate may have reached PostgreSQL but failed before OpenBao
+            # saved the new password. Reset the cached connection and verify its stored login.
+            backend.bao("POST", "database/reset/" + service, {})
+            lease = backend.bao("GET", "database/creds/" + service)["lease_id"]
+            backend.bao("PUT", "sys/leases/revoke", {"lease_id": lease})
+    backend.initialize_outbox()
+
+
+def apply(backend, state):
+    """Run only the pending stages. An exception prevents all subsequent work."""
+    if all(done for _, done in state.steps()):
+        return
+    passwords = None
+    if not state.outbox_ready:
+        proof, passwords = backend.credentials(state.identity, state.metadata)
+        if not state.metadata:
+            backend.claim(state.identity, proof)
+        backend.prepare_passfile(passwords)
+    if not state.schema_ready:
+        backend.canonical_sql("00_init.sql", passwords)
+    elif state.caps:
+        for db, cap in state.caps.items():
+            backend.sql(f"ALTER DATABASE {db} CONNECTION LIMIT {cap};", read=False)
+    if not state.client_ready:
+        backend.add_client(passwords)
+    if not state.jobs_ready:
+        backend.canonical_sql("cron_jobs.sql")
+    if not state.tofu_ready or not state.admission_ready or not state.outbox_ready:
+        backend.canonical_sql("check.sql")
+    if not state.transit_mount:
+        backend.bao("POST", "sys/mounts/transit/opentofu", {"type": "transit"})
+    if not state.transit_key:
+        backend.bao("POST", "transit/opentofu/keys/permesi-state", {"type": "aes256-gcm96"})
+    if not state.tofu_ready:
+        # Existing database configurations are read-only in the reviewed plan. Never send
+        # an original password for one, even if the deployment stopped before rotation.
+        new = {svc: pw for svc, pw in passwords.items() if not state.connections[svc]}
+        backend.provision_tofu(new, state.connections)
+        state = inspect(backend)
+        if not state.tofu_ready:
+            raise InstanceError("OpenTofu did not finish provisioning the named workspace")
+    if not state.admission_ready:
+        backend.initialize_admission(state.admission_version)
+    if not state.outbox_ready:
+        if state.metadata is None:
+            state = inspect(backend)
+        finish(backend, state)
+
+
+def manual(config):
+    name = config["name"]
+    print("\nManual steps")
+    print("  DNS and TLS for " + ", ".join("https://" + config[s]["host"] for s in (*SERVICES, "web")))
+    print("  pg_ident.conf")
+    for service in SERVICES:
+        print(f"    cronmap postgres openbao_{name}_{service}")
+    print("  pg_hba.conf (place before generic local rules, then reload PostgreSQL)")
+    for service in SERVICES:
+        print(f"    local {name}_{service} openbao_{name}_{service} peer map=cronmap")
+    smtp = config["smtp"]
+    print(f"  SMTP {smtp['host']}:{smtp['port']} using {smtp['tls']} from {smtp['from']}")
+    if smtp["credential_source"] == "openbao":
+        print(f"    Set {name}/secret/permesi/smtp (username and password).")
+    if config["avatar_s3"]:
+        print(f"  Set {name}/secret/permesi/avatar-s3 (access_key_id and secret_access_key). Configure the avatar bucket.")
+    if config["turnstile"]:
+        print(f"  Set {name}/secret/permesi/turnstile (secret_key) and configure the public site key.")
+    namespace = config["kubernetes"]["namespace"]
+    print(f"  In Kubernetes namespace {namespace}, install the service and web charts.")
+    for service in SERVICES:
+        release = f"{name}-{service}"
+        print(f"    Prepare AppRole Agent delivery in {name}/auth/approle with the {service}-agent")
+        print(f"    and {service}-agent-secret-id-issuer roles. RoleID Secret references are")
+        print(f"    {release}-agent-role and {release}-issuer-role (key role_id).")
+    for chart in (*SERVICES, "web"):
+        print(f"    helm upgrade --install {name}-{chart} oci://ghcr.io/permesi/charts/{chart}"
+              f" -n {namespace} -f {chart}.values.json")
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command_or_file", metavar="[check|plan|apply|values] FILE")
+    parser.add_argument("file", nargs="?", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--yes", action="store_true", help="apply without the instance-name prompt")
+    parser.add_argument("--output-dir", type=Path, help="write three Helm values files instead of JSON on stdout")
+    args = parser.parse_args()
+    if args.file is None:
+        args.command, args.file = "plan", Path(args.command_or_file)
+    elif args.command_or_file in ("check", "plan", "apply", "values"):
+        args.command = args.command_or_file
+    else:
+        parser.error("choose check, plan, apply or values")
+    if args.yes and args.command != "apply":
+        parser.error("--yes is only for apply")
+    if args.output_dir and args.command != "values":
+        parser.error("--output-dir is only for values")
+    return args
+
+
+def main():
+    args = arguments()
+    os.umask(0o077)
+    config = load(args.file)
+    if args.command == "check":
+        print(f"Configuration for {config['name']} is valid.")
+        return
+    if args.command == "values":
+        output = values(config)
+        if args.output_dir:
+            args.output_dir.mkdir(parents=True, exist_ok=True)
+            files = {f"{service}.values.json": json.dumps(document, indent=2) + "\n"
+                     for service, document in output.items()}
+            files["config.js"] = web_config(output["web"])
+            if any(os.path.lexists(args.output_dir / filename) for filename in files):
+                raise InstanceError("output directory already contains an instance configuration file")
+            for filename, document in files.items():
+                with (args.output_dir / filename).open("x", encoding="utf-8") as handle:
+                    handle.write(document)
+        else:
+            print(json.dumps(output, indent=2))
+        return
+    with TemporaryDirectory(prefix="permesi-instance-") as directory, ExitStack() as cleanup:
+        backend = Backend(config, Path(directory))
+        cleanup.callback(backend.close)
+        backend.prepare_passfile()
+        state = inspect(backend)
+        print_plan(backend, state)
+        if args.command == "plan" or all(done for _, done in state.steps()):
+            manual(config)
+            return
+        if not args.yes and input("Type the instance name to apply: ") != backend.name:
+            raise InstanceError("instance name did not match")
+        with backend.lock():
+            current = inspect(backend)
+            if state != current:
+                raise InstanceError("the provisioning plan changed. Run the command again")
+            apply(backend, current)
+            backend.prepare_passfile()
+            if not all(done for _, done in inspect(backend).steps()):
+                raise InstanceError("some stages are still pending. Review the plan and resume")
+        manual(config)
+
+
+def interrupted(_signal, _frame):
+    raise KeyboardInterrupt
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGHUP, interrupted)
+    try:
+        main()
+    except InstanceError as error:
+        print(f"instance: {error}", file=sys.stderr)
+        sys.exit(1)
+    except (KeyboardInterrupt, EOFError):
+        print("instance: stopped. Rerun plan before resuming", file=sys.stderr)
+        sys.exit(1)
+    except (OSError, KeyError, TypeError, ValueError):
+        print("instance: could not read a dependency or an on-disk value. Diagnostics were withheld",
+              file=sys.stderr)
+        sys.exit(1)

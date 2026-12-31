@@ -622,3 +622,8 @@ openbao-reset: openbao-stop (_dev-owner-guard "volume" "permesi-openbao-data")
          {{root}}/openbao/contrib/terraform/{.terraform,.terraform.lock.hcl,terraform.tfstate,terraform.tfstate.backup}
   rmdir {{root}}/openbao/contrib/terraform 2>/dev/null || true
   echo "OpenBao keys and OpenTofu state removed."
+
+# Start disposable PostgreSQL 19 and OpenBao containers and exercise named provisioning.
+test-second-instance *args:
+    cargo build --locked -p permesi -p genesis -p permesi-oauth-scenario
+    python3 "{{root}}/scripts/test-second-instance.py" --bin-dir "${CARGO_TARGET_DIR:-{{root}}/target}/debug" {{args}}
