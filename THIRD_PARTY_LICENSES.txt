@@ -7961,7 +7961,7 @@ Used by:
   base64 0.21.7  https://github.com/marshallpierce/rust-base64
   base64 0.22.1  https://github.com/marshallpierce/rust-base64
   base64 0.23.1  https://github.com/marshallpierce/rust-base64
-  bitflags 2.13.2  https://github.com/bitflags/bitflags
+  bitflags 2.13.3  https://github.com/bitflags/bitflags
   bumpalo 3.20.4  https://github.com/fitzgen/bumpalo
   camino 1.2.6  https://github.com/camino-rs/camino
   cap-fs-ext 4.0.3  https://github.com/bytecodealliance/cap-std
@@ -10789,7 +10789,7 @@ Used by:
   serde 1.0.230  https://github.com/serde-rs/serde
   serde_core 1.0.230  https://github.com/serde-rs/serde
   serde_derive 1.0.230  https://github.com/serde-rs/serde
-  serde_json 1.0.157  https://github.com/serde-rs/json
+  serde_json 1.0.158  https://github.com/serde-rs/json
   serde_path_to_error 0.1.20  https://github.com/dtolnay/path-to-error
   serde_qs 0.15.0  https://github.com/samscott89/serde_qs
   serde_repr 0.1.21  https://github.com/dtolnay/serde-repr
@@ -10799,7 +10799,7 @@ Used by:
   structmeta-derive 0.3.0  https://github.com/frozenlib/structmeta
   structmeta 0.3.0  https://github.com/frozenlib/structmeta
   syn 2.0.119  https://github.com/dtolnay/syn
-  syn 3.0.12  https://github.com/dtolnay/syn
+  syn 3.0.14  https://github.com/dtolnay/syn
   sync_wrapper 1.0.3  https://github.com/Actyx/sync_wrapper
   testcontainers 0.29.2  https://github.com/testcontainers/testcontainers-rs
   thiserror-impl 1.0.69  https://github.com/dtolnay/thiserror
