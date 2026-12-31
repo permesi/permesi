@@ -49,6 +49,12 @@ BEGIN
             OR rolcreatedb OR rolreplication OR rolbypassrls))
         OR EXISTS (SELECT FROM pg_auth_members WHERE member = owner::regrole) THEN
         RAISE EXCEPTION 'The role % has unexpected attributes or memberships', owner;
+    ELSIF EXISTS (SELECT FROM pg_auth_members AS held JOIN pg_roles AS holder ON holder.oid = held.member
+        -- Only OpenBao's role and the logins it made for an upgrade hold the role, and only OpenBao's role passes it on.
+        WHERE held.roleid = owner::regrole AND holder.rolname <> manager
+            AND (held.admin_option OR NOT holder.rolcanlogin OR pg_get_userbyid(held.grantor) <> manager)) THEN
+        RAISE EXCEPTION 'Somebody else holds the role %', owner
+            USING HINT = 'Drop the role if nothing needs it, then run this again.';
     END IF;
     -- ADMIN lets OpenBao pass the role on to the login of an upgrade. A role that openbao_permesi
     -- creates itself has that already.

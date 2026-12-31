@@ -95,6 +95,63 @@ async fn second_instance_shares_the_cluster_and_nothing_else() -> Result<()> {
     Ok(())
 }
 
+/// The tables never go to a role that somebody else holds. The login of an upgrade may hold it.
+#[tokio::test]
+async fn separate_owner_refuses_a_role_that_somebody_else_holds() -> Result<()> {
+    let (postgres, mut admin) = cluster().await?;
+    postgres.bootstrap_instance("shop").await?;
+    let (permesi, genesis) = postgres.bootstrap_owner_passwords();
+    let mut other = login(&postgres, "openbao_genesis", genesis, "postgres").await?;
+    sqlx::raw_sql("CREATE ROLE shop_permesi_schema_owner NOLOGIN")
+        .execute(&mut other)
+        .await?;
+    let owner = "openbao_shop_permesi";
+    for (user, password) in [(postgres.user(), postgres.password()), (owner, permesi)] {
+        let (status, messages) = postgres
+            .run_script("separate_owner.sql", "shop_permesi", user, password)
+            .await?;
+        ensure!(
+            status != 0 && messages.contains("Somebody else holds"),
+            "{user}: {messages}"
+        );
+    }
+    let mut manager = login(&postgres, owner, permesi, "shop_permesi").await?;
+    let kept: String = sqlx::query_scalar(
+        "SELECT relowner::regrole::text FROM pg_class WHERE oid = 'public.users'::regclass",
+    )
+    .fetch_one(&mut manager)
+    .await?;
+    assert_eq!(kept, owner);
+
+    sqlx::raw_sql("DROP ROLE shop_permesi_schema_owner")
+        .execute(&mut admin)
+        .await?;
+    for _ in 0..2 {
+        let (status, messages) = postgres
+            .run_script("separate_owner.sql", "shop_permesi", owner, permesi)
+            .await?;
+        ensure!(status == 0, "{messages}");
+        // The statements of openbao/contrib/opentofu/upgrade.tf. Such a login may still be there.
+        sqlx::raw_sql(
+            "DROP ROLE IF EXISTS shop_upgrade;
+             CREATE ROLE shop_upgrade LOGIN PASSWORD 'fixture' CONNECTION LIMIT 2;
+             GRANT shop_permesi_schema_owner TO shop_upgrade WITH INHERIT TRUE, SET TRUE;",
+        )
+        .execute(&mut manager)
+        .await?;
+    }
+    let (status, messages) = postgres
+        .run_script(
+            "separate_owner.sql",
+            "shop_permesi",
+            postgres.user(),
+            postgres.password(),
+        )
+        .await?;
+    ensure!(status == 0, "{messages}");
+    postgres.bootstrap_instance("shop").await
+}
+
 /// Only `separate_owner.sql` gives the tables to another role, and then the bootstrap keeps it.
 #[tokio::test]
 async fn bootstrap_keeps_the_owner_of_the_tables() -> Result<()> {
