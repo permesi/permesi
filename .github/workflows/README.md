@@ -312,7 +312,8 @@ API process, and deletes its directories from the job's user namespace. Podman
 keeps a `conmon` process for five minutes after every exec session of the API, which
 then runs `podman container cleanup` and would create the store again. The hook ends
 those that wait and lets a cleanup that has begun finish before it deletes anything.
-A process that does not end, or a directory that cannot be deleted, fails the job. Deleting
+A process that is still there after about 15 seconds is stopped, with a warning. One that does not
+end even then, or a directory that cannot be deleted, fails the job. Deleting
 in that namespace also removes files of subordinate UIDs, which ordinary runner cleanup cannot.
 Setup never migrates shared Podman state or removes another job's service or
 socket, and cleanup never runs `podman system reset`. Runner maintenance handles
