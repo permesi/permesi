@@ -297,8 +297,9 @@ providers that let new people in; the sign-in page offers every enabled one.
    in advance and share the account later.
 
 The rules are checked at every sign-in, in any way, and at every request of a session. So removing an entry ends at once
-what it gave. Signing the people out and telling the applications follows right after, and with many people takes a few seconds. With
-tens of thousands, applications may hear about it only after the nightly cleanup.
+what it gave. Signing the people out and telling the applications follows right after, for up to 1,000 accounts at a time.
+With tens of thousands of people that can take a minute. What is done stays done: if the database fails with the same accounts
+three times in a row, only they and the ones after them wait for the nightly cleanup.
 Changes are recorded in `entry_rule_audit_log`, and those of an application in its history too.
 
 ### Personal and company accounts

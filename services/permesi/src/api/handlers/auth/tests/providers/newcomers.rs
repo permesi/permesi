@@ -706,15 +706,7 @@ async fn removing_a_rule_waits_for_a_sign_in_that_is_under_way() -> Result<()> {
     let id = at(&rule, "/id");
     let path = format!("{RULES}/{}", id.as_str().context("id")?);
     let finish = async {
-        let waiting = "SELECT count(*) FROM pg_stat_activity
-            WHERE wait_event_type='Lock' AND query LIKE '%end_lost_entry%' AND pid<>pg_backend_pid()";
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while lab.count(waiting).await? == 0 {
-                tokio::task::yield_now().await;
-            }
-            anyhow::Ok(())
-        })
-        .await??;
+        super::super::opaque_exchange::wait_for_lock(lab.pool(), super::lost::HELD).await?;
         sqlx::query("SELECT FROM identity_providers WHERE provider='google' FOR SHARE NOWAIT")
             .execute(&mut *sign_in)
             .await?;

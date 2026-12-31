@@ -37,6 +37,7 @@ mod exchange;
 pub(in crate::api::handlers::auth) mod fake;
 mod keys;
 pub(crate) mod login;
+pub(in crate::api::handlers::auth) mod lost;
 mod oidc;
 pub(crate) mod rules;
 pub(crate) mod servers;

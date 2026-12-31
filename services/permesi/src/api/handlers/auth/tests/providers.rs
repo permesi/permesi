@@ -31,6 +31,7 @@ const COOKIE_NAME: &str = "__Host-permesi_provider";
 mod email_registration;
 mod every;
 mod hinted;
+mod lost;
 mod newcomers;
 mod servers;
 mod strangers;

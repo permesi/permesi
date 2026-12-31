@@ -498,10 +498,14 @@ pub(in crate::api::handlers::auth) async fn exercise(
         .execute(&mut *tx)
         .await?;
     ensure!(rules::remove(&mut tx, Some(application), operator, rule.id).await?);
+    let mut attempt = sqlx::Connection::begin(&mut *tx).await?;
     let ended: i64 = sqlx::query_scalar("SELECT end_lost_entry()")
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *attempt)
         .await?;
     ensure!(ended == 1);
+    attempt.rollback().await?;
+    let portion = super::lost::end_next(&mut tx, Uuid::nil()).await?;
+    ensure!(portion.is_some_and(|portion| portion.people == 1));
     sqlx::query("SELECT cleanup_expired_tokens()")
         .execute(&mut *tx)
         .await?;

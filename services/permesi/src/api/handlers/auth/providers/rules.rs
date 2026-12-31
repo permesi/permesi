@@ -21,6 +21,7 @@ use super::{
     Provider,
     admin::{lock_operator, reauthenticate, storage},
     catalog::AnswersFor,
+    lost,
     settings::Stored,
 };
 use axum::{
@@ -403,13 +404,15 @@ pub(super) async fn remove_outside(
     .map(|_| ())
 }
 
-/// Tens of thousands of people can lose their access with one change.
+/// For one portion of the accounts.
 const CLEANUP_DEADLINE_MS: i64 = 10_000;
+/// How often the same portion may fail before the nightly cleanup has to do the rest.
+const CLEANUP_TRIES: u32 = 3;
 /// Shorter than the deadline of any request, so that its answer still says the change was stored.
 const CLEANUP_WAIT: Duration = Duration::from_secs(1);
 
-/// Ends the sessions and the application access of everybody whom nothing lets in any more. See the
-/// function in the schema.
+/// Ends the sessions and the application access of everybody whom nothing lets in any more, in
+/// portions that each commit. See [`lost`].
 ///
 /// Call it after committing the change that took it away, holding no lock. It locks accounts, and
 /// every sign-in locks its account first and the settings or application after it, so doing both in
@@ -417,36 +420,48 @@ const CLEANUP_WAIT: Duration = Duration::from_secs(1);
 ///
 /// Access is over before this runs: every session and every application asks the rules again. This
 /// removes what is left, tells applications, and records it. The caller waits for it only briefly, and
-/// it goes on without them: a change that is stored must not look like a failure. If it fails three times, the nightly cleanup of the database does the same.
+/// it goes on without them: a change that is stored must not look like a failure. A portion that fails is
+/// tried again, and what earlier ones ended stays ended. If one fails three times in a row, the nightly
+/// cleanup of the database does the rest.
 pub(crate) async fn end_lost_entry(pool: &PgPool) {
     let pool = pool.clone();
     let ending = tokio::spawn(async move {
-        for _ in 0..3 {
-            match sign_out_lost(&pool).await {
-                Ok(0) => return,
-                Ok(people) => {
-                    tracing::info!(people, "Signed out people whom no rule lets in any more");
-                    return;
-                }
-                Err(error) => tracing::warn!("Could not end what people lost: {error}"),
-            }
+        let people = sign_out_lost(&pool).await;
+        if people > 0 {
+            tracing::info!(people, "Signed out people whom no rule lets in any more");
         }
-        tracing::error!(
-            "Sessions that no rule allows any more stay stored until the nightly cleanup"
-        );
     });
     if tokio::time::timeout(CLEANUP_WAIT, ending).await.is_err() {
         tracing::info!("Signing out people whom no rule lets in any more goes on");
     }
 }
 
-async fn sign_out_lost(pool: &PgPool) -> anyhow::Result<i64> {
+/// Goes through all accounts once and returns how many people it signed out.
+pub(in crate::api::handlers::auth) async fn sign_out_lost(pool: &PgPool) -> u64 {
+    let (mut after, mut people, mut failures) = (Uuid::nil(), 0, 0);
+    while failures < CLEANUP_TRIES {
+        match sign_out_next(pool, after).await {
+            Ok(None) => return people,
+            Ok(Some(portion)) => {
+                after = portion.last;
+                people += portion.people;
+                failures = 0;
+            }
+            Err(error) => {
+                failures += 1;
+                tracing::warn!("Could not end what people lost: {error}");
+            }
+        }
+    }
+    tracing::error!("Sessions that no rule allows any more stay stored until the nightly cleanup");
+    people
+}
+
+async fn sign_out_next(pool: &PgPool, after: Uuid) -> anyhow::Result<Option<lost::Portion>> {
     let mut tx = operations::begin(pool, CLEANUP_DEADLINE_MS).await?;
-    let people = sqlx::query_scalar("SELECT end_lost_entry()")
-        .fetch_one(&mut *tx)
-        .await?;
+    let portion = lost::end_next(&mut tx, after).await?;
     tx.commit().await?;
-    Ok(people)
+    Ok(portion)
 }
 
 /// The wanted address or domain.
