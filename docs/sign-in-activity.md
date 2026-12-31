@@ -59,6 +59,29 @@ URLs end up in logs. In the console, select a name in the list to filter by it.
 Hourly counters that dropped to 0 are not shown. A password login in progress appears as
 `incomplete` until it finishes.
 
+## Finding people
+
+**Users** in the console lists all accounts with the providers linked to them now and their last successful sign-in.
+It uses `POST /v1/users/search`; without a body field it returns the first page:
+
+```json
+{"search": "example.com", "order": "last_login", "after": "<next_cursor of the page before>"}
+```
+
+- `search` finds a part of the email address or display name, in any case; `%` and `_` have no special meaning. It is in
+  the body and not in the address, because addresses end up in proxy logs. Permesi doesn't log it either.
+- `order` is `last_login`, with accounts without a recorded one at the end, or `newest`. A cursor is valid only for the
+  order it came from.
+- `total` counts all matches. A search reads every account; the database ends it after three seconds, and the answer is `503`.
+- Anyone who may read users can use it. Providers, last login and the order by it are only for platform operators.
+  Others get neither, and `last_login` answers `403`, because the order alone would tell who signed in last.
+- `last_login_at` is missing for somebody who never signed in, and for accounts from before Permesi recorded it. Then
+  `login_tracking_complete` is false and the console says "Not recorded" instead of "Never".
+
+Somebody who signs in while an operator goes through the pages moves to the top. They are then on the first page
+again, and the later pages don't show them if they had not come up yet. Nobody appears twice, and the order `newest` skips nobody.
+The older `GET /v1/users` still lists accounts by age, without search.
+
 ## Limits on growth
 
 Unsuccessful attempts are counted per hour instead of stored one by one. For a known account there

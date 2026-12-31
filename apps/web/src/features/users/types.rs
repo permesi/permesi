@@ -2,19 +2,55 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-/// Summary representation returned by the users list endpoint.
-pub struct UserSummary {
+/// Order of the users list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserOrder {
+    #[default]
+    LastLogin,
+    Newest,
+}
+
+/// What `POST /v1/users/search` is asked for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct UserSearch {
+    pub search: String,
+    pub order: UserOrder,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+}
+
+/// One page of matching accounts.
+#[derive(Clone, Debug, Deserialize)]
+pub struct UserPage {
+    pub users: Vec<FoundUser>,
+    /// Matches on all pages.
+    pub total: u64,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct FoundUser {
     pub id: String,
     pub email: String,
     pub display_name: Option<String>,
+    /// Only sent to those who may see it.
+    pub sign_in: Option<SignInSummary>,
 }
 
-/// One page of the platform user list (`GET /v1/users`).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct UserPage {
-    pub users: Vec<UserSummary>,
-    pub next_cursor: Option<String>,
+#[derive(Clone, Debug, Deserialize)]
+pub struct SignInSummary {
+    pub providers: Vec<LinkedProvider>,
+    pub last_login_at: Option<String>,
+    pub login_tracking_complete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct LinkedProvider {
+    /// Its part of addresses.
+    #[serde(rename = "provider")]
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

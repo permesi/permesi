@@ -7,6 +7,7 @@ pub(crate) mod deletion;
 pub(crate) mod everybody;
 pub mod lifecycle;
 pub mod operator;
+pub mod search;
 
 use crate::api::handlers::auth::providers::Provider;
 use axum::{

@@ -10,10 +10,11 @@ import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {createBrowserWorkspace,devToolsListUrl,devToolsReady} from './browser_files.mjs';
 import {checkSecuritySettings} from './security_settings.mjs';
-import {checkProviderConnection, checkProviderChoice, checkProviderSettings, checkProviderSignIn, checkApplicationRules, checkWithoutPassword, checkSignOutPerson, providerReply} from './providers.mjs';
+import {checkProviderConnection, checkProviderChoice, checkProviderSettings, checkProviderSignIn, checkApplicationRules, checkWithoutPassword, checkSignOutPerson, knownProviders, providerReply} from './providers.mjs';
 import {checkRegistrationCard, checkSignupSettings, emailRegistrationSetting, registrationReply} from './email_registration.mjs';
 import {checkMonitor, flowReply, monitorInfra, monitorReply} from './monitor.mjs';
 import {requestLimitsReply} from './traffic.mjs';
+import {checkUsers, findUsers} from './users.mjs';
 import {checkPasskeyRegistration, checkPasskeySignIn, passkeyReply} from './passkeys.mjs';
 const webRoot = path.resolve(import.meta.dirname, '..');
 const root = process.env.PERMESI_WEB_TEST_DIST
@@ -221,11 +222,8 @@ const server=http.createServer(async(req,res)=>{
    return send(200,picture);
   }
   if(p==='/v1/auth/admin/elevate'&&req.method==='POST'){assert(sessionIsOperator);return send(200,{expires_at:new Date(Date.now()+600000).toISOString()});}
-  if(p==='/v1/users'){
-   const after=url.searchParams.get('after');if(after!==null&&after!==profileId)return send(400);
-   const user=(id,name)=>({id,email:`${name}@example.test`,display_name:`Fixture ${name}`});
-   return send(200,after?{users:[user(publicId,'older')],next_cursor:null}:{users:[user(profileId,'profile')],next_cursor:profileId});
-  }
+  if(p==='/v1/admin/providers'&&req.method==='GET')return send(200,knownProviders());
+  if(p==='/v1/users/search')return send(...findUsers(req.method,input));
   if(p===`/v1/users/${profileId}`)return send(200,{id:profileId,email:'profile@example.test',display_name:null,locale:'en-US',role:null,created_at:time,updated_at:time,last_login_at:lastLogin,login_tracking_complete:loginTrackingComplete});
   if(p===`/v1/users/${profileId}/operator`)return send(200,{designation:'disabled',pending_enable:false,requested_by_me:false,requested_by_email:null,requested_reason:null,requested_at:null,can_approve:false});
   if(p==='/v1/me/mfa/security-keys')return send(200,[{credential_id:'fixture-security-key',label:'Fixture hardware key',created_at:time,last_used_at:null}]);
@@ -503,7 +501,7 @@ try {
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  };
  const screenshots=async(name)=>{
-  const detailed=/^(monitor|registration|signup)-/.test(name);
+  const detailed=/^((monitor|registration|signup)-|users)/.test(name);
   const sizes=detailed ? [1280,390,320].flatMap(width=>[[width,'light'],[width,'dark']]) : [[1280,'light'],[390,'light'],[390,'dark']];
   for(const [width,scheme] of sizes) {
    await call('Emulation.setDeviceMetricsOverride',{width,height:950,deviceScaleFactor:1,mobile:false});
@@ -1383,6 +1381,7 @@ try {
  }
  infraStatus=200;sessionKind='full';await goto('/console/admin/claim');await stepUp();
  await click('Users');await wait("document.body.innerText.includes('profile@example.test')");
+ await checkUsers({wait,click,evaluate,fill,requests,screenshots});
  await click('Next');await wait("document.body.innerText.includes('older@example.test')&&!document.body.innerText.includes('profile@example.test')");
  assert(await evaluate("[...document.querySelectorAll('nav[aria-label=\"User pages\"] button')].find(e=>e.textContent==='Next').disabled"),'The last page offers no next one');
  await click('Previous');await wait("document.body.innerText.includes('profile@example.test')");await click('profile@example.test');

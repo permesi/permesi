@@ -29,6 +29,9 @@ let settings = {...google, entry_modes: ['nobody', 'listed', 'anyone'], summary:
 // This app has never heard of it, and it runs on a server of its own.
 let another = {...settings, entry_modes: ['nobody', 'anyone'], provider: 'example_id', name: 'Example ID', summary: 'An account that nobody knows.', console: null, asks_address: true, address: 'https://id.example.test', redirect_uri: 'https://issuer.example.test/v1/auth/provider/example_id/callback'};
 
+/** What operators read about a built-in provider, for the pages that only show its icon. */
+export const knownProviders = () => [settings];
+
 /** Answers the provider endpoints while one of the checks below runs. */
 export function providerReply(method, path, input) {
   if (!active) return null;

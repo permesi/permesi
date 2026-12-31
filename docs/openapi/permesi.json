@@ -11413,6 +11413,82 @@
         ]
       }
     },
+    "/v1/users/search": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Finds accounts for requests with a valid full-session cookie and global user read access. It\nchanges nothing; it is a `POST` only to keep the search out of addresses.",
+        "operationId": "search_users",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Up to 50 matching users and how many there are in all. Linked providers and last login are for platform operators only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserSearchPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed body, search too long, or a cursor that is malformed or of another order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid session cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden, also for ordering by a last login that the caller may not see.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database did not answer in time.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/users/{id}": {
       "get": {
         "tags": [
@@ -14172,6 +14248,38 @@
           }
         }
       },
+      "FoundUser": {
+        "type": "object",
+        "required": [
+          "id",
+          "email"
+        ],
+        "properties": {
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "sign_in": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SignInSummary",
+                "description": "Absent for principals that may not inspect activity."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "Health": {
         "type": "object",
         "required": [
@@ -14485,6 +14593,22 @@
               "null"
             ],
             "description": "Written by an unknown visitor: show it as text and don't trust what it says."
+          }
+        }
+      },
+      "LinkedProvider": {
+        "type": "object",
+        "required": [
+          "provider",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name people know."
+          },
+          "provider": {
+            "type": "string"
           }
         }
       },
@@ -17171,6 +17295,33 @@
           }
         }
       },
+      "SignInSummary": {
+        "type": "object",
+        "description": "How somebody can come in and when they last did. Never what identifies them at a provider.",
+        "required": [
+          "providers",
+          "login_tracking_complete"
+        ],
+        "properties": {
+          "last_login_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "login_tracking_complete": {
+            "type": "boolean",
+            "description": "False when the account is older than the recording, so a missing login proves nothing."
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedProvider"
+            },
+            "description": "Providers linked now, in the order they were linked."
+          }
+        }
+      },
       "SignupMode": {
         "type": "string",
         "description": "Who may sign up here.",
@@ -17613,6 +17764,14 @@
           }
         }
       },
+      "UserOrder": {
+        "type": "string",
+        "description": "Order of the list. Accounts with the same time follow each other by ID.",
+        "enum": [
+          "last_login",
+          "newest"
+        ]
+      },
       "UserPage": {
         "type": "object",
         "description": "One page of accounts, newest first. No `next_cursor` means there are no older ones.",
@@ -17664,6 +17823,68 @@
             "type": "string"
           }
         }
+      },
+      "UserSearchPage": {
+        "type": "object",
+        "description": "One page of matching accounts. No `next_cursor` means there are no more.",
+        "required": [
+          "users",
+          "total",
+          "order"
+        ],
+        "properties": {
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "order": {
+            "$ref": "#/components/schemas/UserOrder"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Matches on all pages."
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FoundUser"
+            }
+          }
+        }
+      },
+      "UserSearchRequest": {
+        "type": "object",
+        "properties": {
+          "after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`next_cursor` of the previous page, with the same search and order."
+          },
+          "order": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UserOrder",
+                "description": "Without it, `last_login` for principals that may see it and `newest` for others."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "search": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Part of an email address or display name, in any case; at most 255 characters."
+          }
+        },
+        "additionalProperties": false
       },
       "UserSummary": {
         "type": "object",

@@ -5,20 +5,18 @@ use crate::{
     app_lib::{AppError, Page, get_json_with_credentials},
     features::users::types::{
         AvatarModeration, AvatarModerationRequest, ConnectedApplication, OperatorStatus,
-        UserDetail, UserPage, UsernameModeration, WithdrawUsernameRequest,
+        UserDetail, UserPage, UserSearch, UsernameModeration, WithdrawUsernameRequest,
     },
 };
 
-/// Fetches one page of users, newest first; `after` is the previous page's `next_cursor`.
-pub async fn list_users(after: Option<&str>) -> Result<UserPage, AppError> {
-    let path = after.map_or_else(
-        || "/v1/users".to_owned(),
-        |after| {
-            let after = crate::features::oauth::paths::segment(after);
-            format!("/v1/users?after={after}")
-        },
-    );
-    get_json_with_credentials(&path).await
+/// Finds one page of users. The search is part of the body, so it is in no address or proxy log.
+pub async fn search_users(search: &UserSearch) -> Result<UserPage, AppError> {
+    crate::app_lib::post_json_with_headers_with_credentials_response(
+        "/v1/users/search",
+        search,
+        &[],
+    )
+    .await
 }
 
 /// Ends every session of everybody and what applications may do. Needs a proof of two minutes.

@@ -104,6 +104,7 @@ pub(crate) fn main_router() -> OpenApiRouter<AppState> {
         .routes(routes!(me_webauthn::delete_credential))
         .routes(routes!(me::regenerate_recovery_codes))
         .routes(routes!(users::list_users))
+        .routes(routes!(users::search::search_users))
         .routes(routes!(users::get_user))
         .routes(routes!(users::patch_user))
         .routes(routes!(users::delete_user))
