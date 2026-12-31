@@ -60,7 +60,7 @@ pub(super) fn PasskeySignIn(
     view! {
                                     <button
                                         type="button"
-                                        class="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 cursor-pointer disabled:cursor-not-allowed"
+                                        class="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 cursor-pointer disabled:cursor-not-allowed dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200"
                                         class:opacity-70=move || {
                                             busy()
                                         }
@@ -87,7 +87,7 @@ pub(super) fn PasskeySignIn(
                                     <div class="pt-2">
                                         <button
                                             type="button"
-                                            class="text-sm font-medium text-slate-600 underline decoration-slate-300 underline-offset-4 transition hover:text-slate-900 cursor-pointer"
+                                            class="text-sm font-medium text-slate-600 underline decoration-slate-300 underline-offset-4 transition hover:text-slate-900 cursor-pointer dark:text-slate-300 dark:decoration-slate-600 dark:hover:text-white"
                                             on:click=move |_| {
                                                 set_show_password_fields.update(|value| *value = !*value);
                                             }

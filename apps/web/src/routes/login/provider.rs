@@ -56,11 +56,20 @@ fn ContinueWith(
     provider: Provider,
     disabled: Signal<bool>,
     #[prop(into)] on_choose: Callback<Provider>,
+    /// Takes the focus when it appears.
+    focus: bool,
 ) -> impl IntoView {
+    let button = NodeRef::<leptos::html::Button>::new();
+    Effect::new(move |_| {
+        if let Some(button) = button.get().filter(|_| focus) {
+            let _ = button.focus();
+        }
+    });
     let label = format!("Continue with {}", provider.name);
     let icon = provider.icon();
     view! {
         <button
+            node_ref=button
             type="button"
             class="flex min-w-0 w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-800 shadow-xs transition hover:border-slate-400 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-70 sm:px-4 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:hover:border-slate-500 dark:hover:bg-slate-700"
             disabled=disabled
@@ -71,6 +80,35 @@ fn ContinueWith(
             })}
             <span class="min-w-0 [overflow-wrap:anywhere]">{label}</span>
         </button>
+    }
+}
+
+/// How many providers a page shows at first. More would push everything else off a phone.
+pub(crate) const FIRST: usize = 6;
+
+/// The buttons of all providers. Those after the first ones wait behind a button that says how many
+/// there are; the first new one then gets the focus, where the button was.
+#[component]
+fn Buttons(
+    list: Vec<Provider>,
+    #[prop(into)] disabled: Signal<bool>,
+    #[prop(into)] on_choose: Callback<Provider>,
+) -> impl IntoView {
+    let all = list.len();
+    let mut first = list;
+    let rest = StoredValue::new(first.split_off(all.min(FIRST)));
+    let open = RwSignal::new(false);
+    view! {
+        {first.into_iter().map(|provider| view! { <ContinueWith provider disabled on_choose focus=false /> }).collect_view()}
+        <Show when=move || open.get()>
+            {rest.get_value().into_iter().enumerate().map(|(index, provider)| view! {
+                <ContinueWith provider disabled on_choose focus={index == 0} />
+            }).collect_view()}
+        </Show>
+        <Show when=move || rest.with_value(|rest| !rest.is_empty()) && !open.get()>
+            <button type="button" class="w-full cursor-pointer rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-700 underline decoration-slate-300 underline-offset-4 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none dark:text-slate-200 dark:decoration-slate-600 dark:hover:bg-slate-800 dark:hover:text-white"
+                on:click=move |_| open.set(true)>{format!("Show all {all} providers")}</button>
+        </Show>
     }
 }
 
@@ -144,9 +182,7 @@ pub(crate) fn ProviderSignIn(
                         "If you are new and may join, continuing also creates your account. Whoever runs this service decides who may join."
                     </p>
                 })}
-                {list.into_iter().map(|provider| view! {
-                    <ContinueWith provider disabled=Signal::derive(blocked) on_choose=move |provider| go(provider, None) />
-                }).collect_view()}
+                <Buttons list disabled=Signal::derive(blocked) on_choose=move |provider| go(provider, None) />
             </div>
         })}
         {move || (!when_none.is_empty()).then(|| list.get().map(|list| match list {

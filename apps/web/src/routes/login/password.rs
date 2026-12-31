@@ -66,9 +66,9 @@ pub(super) fn LoginForm(expired_authorization: bool) -> impl IntoView {
         move |event: SubmitEvent| submit_login(&event, email, password, set_error, login_action);
 
     view! {
-        <div class="min-h-[70vh] flex items-center justify-center px-6 py-10">
+        <div class="flex min-h-[70vh] items-center justify-center px-1 py-8 sm:px-6 sm:py-10">
                             <form
-                                class="w-full max-w-md rounded-2xl border border-slate-200 bg-white/90 p-6 shadow-[0_20px_60px_-40px_rgba(15,23,42,0.35)] backdrop-blur sm:p-8"
+                                class="min-w-0 w-full max-w-md rounded-2xl border border-slate-200 bg-white/90 p-5 shadow-[0_20px_60px_-40px_rgba(15,23,42,0.35)] backdrop-blur sm:p-8 dark:border-slate-700 dark:bg-slate-900 dark:shadow-none"
                                 on:submit=on_submit
                             >
                                 {expired_authorization.then(|| view! { <Alert kind=AlertKind::Info message="The authorization request expired. Start sign-in again from the application; this login cannot resume it.".to_owned() /> })}
@@ -77,7 +77,7 @@ pub(super) fn LoginForm(expired_authorization: bool) -> impl IntoView {
                                 <div class="mt-6 space-y-4">
                                     <div>
                                         <label
-                                            class="block mb-2 text-sm font-medium text-slate-700"
+                                            class="block mb-2 text-sm font-medium text-slate-700 dark:text-slate-200"
                                             for="email"
                                         >
                                             "Email"
@@ -86,7 +86,7 @@ pub(super) fn LoginForm(expired_authorization: bool) -> impl IntoView {
                                             id="email"
                                             type="email"
                                             autofocus
-                                            class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+                                            class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-400 focus:ring-2 focus:ring-slate-200 dark:border-slate-600 dark:bg-slate-800 dark:text-white dark:focus:border-slate-400 dark:focus:ring-slate-600"
                                             autocomplete="email"
                                             inputmode="email"
                                             required
@@ -105,7 +105,7 @@ pub(super) fn LoginForm(expired_authorization: bool) -> impl IntoView {
                                             .into_any()
                                     } else {
                                         view! {
-                                            <p class="mt-4 text-xs text-slate-400">
+                                            <p class="mt-4 text-xs text-slate-500 dark:text-slate-400">
                                                 "Prefer passkeys. Passwords are available if needed."
                                             </p>
                                         }
@@ -211,13 +211,13 @@ fn format_error(err: &AppError) -> String {
 #[component]
 fn PasswordFields(set_password: WriteSignal<String>, disabled: Signal<bool>) -> impl IntoView {
     let (reset_offer, _) = use_reset_offer();
-    view! { <div class="mt-6 space-y-4 border-t border-slate-100 pt-5">
-        <div class="text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-400">
+    view! { <div class="mt-6 space-y-4 border-t border-slate-100 pt-5 dark:border-slate-700/80">
+        <div class="text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">
             "Continue with password"
         </div>
         <div>
             <label
-                class="block mb-2 text-sm font-medium text-slate-700"
+                class="block mb-2 text-sm font-medium text-slate-700 dark:text-slate-200"
                 for="password"
             >
                 "Password"
@@ -225,7 +225,7 @@ fn PasswordFields(set_password: WriteSignal<String>, disabled: Signal<bool>) -> 
             <input
                 id="password"
                 type="password"
-                class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+                class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-400 focus:ring-2 focus:ring-slate-200 dark:border-slate-600 dark:bg-slate-800 dark:text-white dark:focus:border-slate-400 dark:focus:ring-slate-600"
                 autocomplete="current-password"
                 required
                 on:input=move |event| set_password.set(event_target_value(&event))
@@ -242,7 +242,7 @@ fn PasswordFields(set_password: WriteSignal<String>, disabled: Signal<bool>) -> 
             <A
                 href={paths::FORGOT_PASSWORD}
                 {..}
-                class="inline-block py-3 text-sm font-medium text-slate-600 underline decoration-slate-300 underline-offset-4 transition hover:text-slate-900 cursor-pointer"
+                class="inline-block py-3 text-sm font-medium text-slate-600 underline decoration-slate-300 underline-offset-4 transition hover:text-slate-900 cursor-pointer dark:text-slate-300 dark:decoration-slate-600 dark:hover:text-white"
             >
                 "Forgot password?"
             </A>
@@ -254,10 +254,10 @@ fn PasswordFields(set_password: WriteSignal<String>, disabled: Signal<bool>) -> 
 /// Presents the shared sign-in heading without repeating the navbar brand mark.
 fn sign_in_heading() -> impl IntoView {
     view! { <div class="space-y-1.5">
-        <h1 class="text-2xl font-semibold text-slate-900">
+        <h1 class="text-2xl font-semibold text-slate-900 dark:text-white">
             "Sign in"
         </h1>
-        <p class="text-sm text-slate-500">
+        <p class="text-sm text-slate-500 dark:text-slate-300">
             "Use a passkey for a faster, passwordless sign-in."
         </p>
     </div> }

@@ -23,7 +23,7 @@ use crate::{
 use choice::{ProviderChoice, ProviderWish};
 use leptos::prelude::*;
 use password::LoginForm;
-pub(super) use provider::ProviderSignIn;
+pub(super) use provider::{FIRST, ProviderSignIn};
 use provider::{Newcomer, ProviderReturn, Solving};
 
 /// Session returned after the server has established its authentication cookie.

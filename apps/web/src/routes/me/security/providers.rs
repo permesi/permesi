@@ -17,6 +17,7 @@ use crate::{
         providers::{self, Connection, Outcome, Provider},
     },
     routes::{
+        login::FIRST,
         oauth::{
             common::{DESTRUCTIVE, FormError, SECONDARY},
             reauth::{ReauthenticateDialog, needs_reauthentication},
@@ -31,6 +32,18 @@ use leptos_router::{
 };
 
 const FALLBACK: &str = "That didn't work. Please try again in a moment.";
+
+/// The connected providers and the first of the others, and what is left. The order stays.
+fn split(list: Vec<Connection>) -> (Vec<Connection>, Vec<Connection>) {
+    let mut free = FIRST.saturating_sub(list.iter().filter(|one| one.connected).count());
+    list.into_iter().partition(|one| {
+        let first = one.connected || free > 0;
+        if !one.connected {
+            free = free.saturating_sub(1);
+        }
+        first
+    })
+}
 
 /// One row for each provider that is enabled or still connected.
 #[component]
@@ -60,6 +73,8 @@ pub(super) fn ProvidersSection() -> impl IntoView {
         auth.reconcile_if_unauthorized(&result);
         result
     });
+    // It stays open when the list is loaded again after a change.
+    let all = RwSignal::new(false);
     let changed = Callback::new(move |message| {
         notice.set(Some((AlertKind::Success, message)));
         list.refetch();
@@ -73,9 +88,7 @@ pub(super) fn ProvidersSection() -> impl IntoView {
             </div>
             <Suspense>
             {move || list.get().map(|result| match result {
-                Ok(list) => list.into_iter()
-                    .map(|connection| view! { <ProviderRow connection reauth changed /> })
-                    .collect_view().into_any(),
+                Ok(list) => view! { <Rows list all reauth changed /> }.into_any(),
                 Err(_) => view! {
                     <p class="px-6 py-4 text-sm text-gray-500 dark:text-gray-400">"Other ways to sign in can't be shown right now."</p>
                 }.into_any(),
@@ -85,6 +98,35 @@ pub(super) fn ProvidersSection() -> impl IntoView {
                 notice.set(Some((AlertKind::Success, "Confirmed. Try again now.")));
             } />
         </div>
+    }
+}
+
+/// Every connected provider, a few others, and the rest on demand.
+#[component]
+fn Rows(
+    list: Vec<Connection>,
+    all: RwSignal<bool>,
+    reauth: RwSignal<bool>,
+    changed: Callback<&'static str>,
+) -> impl IntoView {
+    let count = list.len();
+    let (first, rest) = split(list);
+    let more = !rest.is_empty();
+    let rest = StoredValue::new(rest);
+    let row = move |connection| view! { <ProviderRow connection reauth changed /> };
+    view! {
+        {first.into_iter().map(row).collect_view()}
+        <div id="more-sign-in-providers" class="divide-y divide-gray-200 empty:hidden dark:divide-gray-700">
+            {move || all.get().then(|| rest.get_value().into_iter().map(row).collect_view())}
+        </div>
+        {more.then(|| view! {
+            <div class="px-6 py-4">
+                <button type="button" class=SECONDARY aria-controls="more-sign-in-providers" aria-expanded=move || all.get().to_string()
+                    on:click=move |_| all.update(|all| *all = !*all)>
+                    {move || if all.get() { "Show fewer".to_owned() } else { format!("Show all {count} providers") }}
+                </button>
+            </div>
+        })}
     }
 }
 
@@ -153,7 +195,7 @@ fn ProviderRow(
                     <ProviderIcon icon />
                     <div class="min-w-0">
                         <p class="flex flex-wrap items-center gap-2 text-sm font-medium text-gray-900 dark:text-white">
-                            {label.get_value()}
+                            <span class="min-w-0 [overflow-wrap:anywhere]">{label.get_value()}</span>
                             {connected.then(|| view! { <StatusBadge tone=StatusTone::Positive label="Connected" /> })}
                         </p>
                         <p class="text-xs text-gray-500 dark:text-gray-400">{summary}</p>
@@ -195,5 +237,27 @@ fn ProviderRow(
                 </form>
             </Dialog>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_hides_no_connected_provider() -> Result<(), serde_json::Error> {
+        let list = (0..10)
+            .map(|index| {
+                serde_json::from_value(serde_json::json!({
+                    "provider": index.to_string(), "name": "X", "icon": "", "enabled": true,
+                    "connected": index >= 8, "connected_at": null, "last_used_at": null,
+                }))
+            })
+            .collect::<Result<Vec<Connection>, _>>()?;
+        let (first, rest) = split(list);
+        let ids: Vec<_> = first.iter().map(|one| one.provider.id.as_str()).collect();
+        assert_eq!(ids, ["0", "1", "2", "3", "8", "9"]);
+        assert_eq!(rest.len(), 4);
+        Ok(())
     }
 }
