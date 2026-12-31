@@ -11,6 +11,9 @@
 //! needs the digest of a new check, and another token address also the client secret again, because the
 //! stored one is bound to where it goes.
 //!
+//! Removing a domain takes effect at once: the functions of the schema ask for it with every session and
+//! every application. Its rules go in the same transaction, and whoever has no other way in is signed out.
+//!
 //! Security boundary: every route needs an enabled operator with a recent password or passkey, also the
 //! check, because it makes this server send requests. Whoever changes something is checked again on the
 //! transaction that writes. Requests and encryption happen before any lock. Until
@@ -57,6 +60,8 @@ use uuid::Uuid;
 
 /// Bounds the sign-in page and the keys that every replica holds.
 const MAX_SERVERS: usize = 16;
+/// More can be added once the server is stored.
+const MAX_FIRST_RULES: usize = 50;
 /// Another check ends within this time.
 const BUSY_SECONDS: u16 = 5;
 
@@ -105,7 +110,7 @@ pub(crate) struct DomainUse {
     domain: String,
     /// Accounts that came from the server with an address in it.
     accounts: i64,
-    /// Rules for it or for addresses in it, of the instance and of applications.
+    /// Rules for it or for addresses in it, of the instance and of applications. They go with it.
     rules: i64,
 }
 
@@ -788,6 +793,9 @@ impl<'a> Checked<'a> {
                 userinfo: None,
             }
         };
+        if new.initial_rules.len() > MAX_FIRST_RULES {
+            return Err(rules::Refused::TooMany.into_response());
+        }
         let rules = new
             .initial_rules
             .iter()
@@ -895,11 +903,14 @@ pub(super) async fn change(
             "The address of an added server can't change. Remove the server and add it again.",
         ));
     }
+    // What is stored stays usable when a later version refuses it: the server can still be turned off.
     let name = change.name.as_deref().unwrap_or(&added.name);
-    checked_name(name)?;
+    if name != added.name {
+        checked_name(name)?;
+    }
     let domains = match &change.domains {
-        Some(entered) => checked_domains(entered)?,
-        None => added.domains.clone(),
+        Some(entered) if entered != &added.domains => checked_domains(entered)?,
+        _ => added.domains.clone(),
     };
     checked_entry(&domains, change.entry)?;
     let found = match &change.digest {
@@ -993,7 +1004,11 @@ async fn store_change(
     if current.revision != before.revision {
         return Ok(Err(document_changed()));
     }
-    if name_taken(&all, provider, next.name) {
+    let renamed = before
+        .added
+        .as_ref()
+        .is_none_or(|added| added.name != next.name);
+    if renamed && name_taken(&all, provider, next.name) {
         return Ok(Err(name_in_use()));
     }
     let pairwise = found.subjects == Subjects::Pairwise;
@@ -1058,6 +1073,10 @@ async fn store_change(
     .bind(change.digest.is_some())
     .execute(&mut *connection)
     .await?;
+    if domains_changed {
+        // They would let nobody in any more, and look as if they did.
+        rules::remove_outside(&mut *connection, provider, operator, next.domains).await?;
+    }
     note(
         connection,
         provider,

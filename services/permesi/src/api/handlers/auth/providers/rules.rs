@@ -367,6 +367,28 @@ pub(crate) async fn remove(
     .map(|removed| removed.rows_affected() == 1)
 }
 
+/// Removes every rule for a domain that an added server doesn't answer for any more, also those of
+/// applications. The caller holds the settings of the provider, and then ends what people lose.
+pub(super) async fn remove_outside(
+    connection: &mut PgConnection,
+    provider: Provider,
+    actor: Uuid,
+    domains: &[String],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "WITH removed AS (DELETE FROM entry_rules
+             WHERE provider=$1 AND split_part(value,'@',-1)<>ALL($2) RETURNING *)
+         INSERT INTO entry_rule_audit_log (provider,application_id,kind,value,action,actor_id)
+         SELECT provider,application_id,kind,value,'remove',$3 FROM removed",
+    )
+    .bind(provider.id())
+    .bind(domains)
+    .bind(actor)
+    .execute(connection)
+    .await
+    .map(|_| ())
+}
+
 /// Tens of thousands of people can lose their access with one change.
 const CLEANUP_DEADLINE_MS: i64 = 10_000;
 /// Shorter than the deadline of any request, so that its answer still says the change was stored.

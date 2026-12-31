@@ -428,6 +428,10 @@ async fn added_server_refuses_what_people_could_mistake() -> Result<()> {
                 "initial_rules":["@acme.example","other@deletion-browser.test"]}),
             "account_exists",
         ),
+        (
+            json!({"initial_rules":vec!["@acme.example"; 51]}),
+            "too_many_entry_rules",
+        ),
         (json!({"digest":"0"}), "provider_document_changed"),
     ] {
         let mut body = wanted.clone();
@@ -500,6 +504,15 @@ async fn added_server_changes_without_moving_the_secret() -> Result<()> {
         let answer = lab.change(changes.clone()).await?;
         assert_eq!(code(&answer), expected, "{changes}");
     }
+    // A later version may refuse what is stored. The server can be turned off all the same.
+    lab.run("UPDATE identity_providers SET name='Google',domains='{gmail.com,acme.example}'")
+        .await?;
+    let kept = json!({"enabled":false,"name":"Google","domains":["gmail.com","acme.example"]});
+    let (status, body) = lab.change(kept).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let repaired = json!({"name":"Acme 2","domains":["b.example","acme.example"]});
+    assert_eq!(lab.change(repaired).await?.0, StatusCode::OK);
+
     let builtin = json!({"enabled":false,"client_id":"x","client_secret":"x","name":"Mine"});
     let answer = lab.send("PUT", SETTINGS, Some(builtin)).await?;
     assert_eq!(code(&answer), (400, "invalid_provider_settings"));
@@ -541,7 +554,7 @@ async fn added_server_changes_without_moving_the_secret() -> Result<()> {
     let replaced = "SELECT string_agg(action||secret_replaced::text,' ' ORDER BY created_at) FROM identity_provider_audit_log";
     assert_eq!(
         lab.text(replaced).await?,
-        "addtrue changefalse changefalse changetrue changefalse"
+        "addtrue changefalse changefalse changefalse changefalse changetrue changefalse"
     );
     Ok(())
 }
@@ -632,6 +645,80 @@ async fn added_server_rules_stay_inside_of_its_domains() -> Result<()> {
     let id = rule.get("id").and_then(Value::as_str).context("an ID")?;
     let (status, _) = lab.send("DELETE", &format!("{rules}/{id}"), None).await?;
     assert_eq!(status, StatusCode::NO_CONTENT);
+    Ok(())
+}
+
+/// Somebody at each domain with an open session, and an address rule that is in use.
+const PEOPLE: [&str; 4] = [
+    "INSERT INTO users (email,status) VALUES ('ann@acme.example','active'),('bob@b.example','active'),('cleo@b.example','active')",
+    "INSERT INTO user_origins (user_id,provider,subject,address,organization,company)
+     SELECT id,'oidc_acme',email,email,split_part(email::text,'@',2),email<>'cleo@b.example' FROM users WHERE email LIKE '%.example'",
+    "UPDATE entry_rules SET subject=value WHERE kind='address'",
+    "INSERT INTO user_sessions (user_id,session_hash,expires_at)
+     SELECT id,sha256(email::text::bytea),NOW()+INTERVAL '1 hour' FROM users WHERE email LIKE '%.example'",
+];
+
+#[tokio::test]
+async fn removed_domain_ends_sessions_and_rules_at_once() -> Result<()> {
+    let lab = Lab::recent().await?;
+    let server = json!({"domains":["acme.example","b.example"],
+        "initial_rules":["@acme.example","@b.example","cleo@b.example"]});
+    let (status, body) = lab.add(server).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    lab.run("INSERT INTO entry_rules (provider,application_id,kind,value) SELECT 'oidc_acme',id,'domain','b.example' FROM applications")
+        .await?;
+    for statement in PEOPLE {
+        lab.run(statement).await?;
+    }
+    let (_, list) = lab.send("GET", LIST, None).await?;
+    let domains = list
+        .as_array()
+        .and_then(|list| list.last())
+        .and_then(|last| last.pointer("/custom/domains"));
+    let expected = json!([{"domain":"acme.example","accounts":1,"rules":1},{"domain":"b.example","accounts":2,"rules":3}]);
+    assert_eq!(domains, Some(&expected));
+    let allowed = "SELECT string_agg(split_part(email::text,'@',1),' ' ORDER BY email) FROM users
+        WHERE email LIKE '%.example' AND session_allowed(id)";
+    let sessions = "SELECT string_agg(split_part(email::text,'@',1),' ' ORDER BY email) FROM users
+        JOIN user_sessions s ON s.user_id=users.id WHERE email LIKE '%.example'";
+    assert_eq!(lab.text(allowed).await?, "ann bob cleo");
+
+    // Another change leaves them alone.
+    let renamed = json!({"name":"Acme","domains":["b.example","acme.example"]});
+    assert_eq!(lab.change(renamed).await?.0, StatusCode::OK);
+    assert_eq!(lab.text(sessions).await?, "ann bob cleo");
+
+    let (status, body) = lab.change(json!({"domains":["acme.example"]})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(lab.text(allowed).await?, "ann");
+    assert_eq!(lab.text(sessions).await?, "ann");
+    let rules = "SELECT string_agg(value,' ') FROM entry_rules";
+    assert_eq!(lab.text(rules).await?, "acme.example");
+    let history = "SELECT string_agg(value||' '||(application_id IS NOT NULL)::text,', ' ORDER BY value,application_id IS NOT NULL)
+        FROM entry_rule_audit_log WHERE action='remove'";
+    assert_eq!(
+        lab.text(history).await?,
+        "b.example false, b.example true, cleo@b.example false"
+    );
+    // Neither an old rule nor letting anyone in brings somebody of another domain back.
+    lab.run(
+        "INSERT INTO entry_rules (provider,kind,value) VALUES ('oidc_acme','domain','b.example')",
+    )
+    .await?;
+    assert_eq!(lab.text(allowed).await?, "ann");
+    lab.run("UPDATE identity_providers SET new_people='anyone'")
+        .await?;
+    assert_eq!(lab.text(allowed).await?, "ann");
+
+    // Without any domain nobody of the server stays.
+    let (status, body) = lab.change(json!({"domains":[]})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for table in [
+        "SELECT count(*) FROM entry_rules",
+        "SELECT count(*) FROM users JOIN user_sessions s ON s.user_id=users.id WHERE email LIKE '%.example'",
+    ] {
+        assert_eq!(lab.count(table).await?, 0, "{table}");
+    }
     Ok(())
 }
 

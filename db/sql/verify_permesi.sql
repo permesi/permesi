@@ -672,6 +672,54 @@ BEGIN
     END IF;
 END $$;
 
+-- An added server lets nobody in outside of its domains, whatever the setting and the rules say.
+DO $$
+DECLARE
+    added TEXT := 'oidc_' || substr(replace(uuidv4()::text,'-',''),1,20);
+    issuer TEXT := 'https://' || uuidv4()::text || '.example';
+    worker UUID;
+    guest UUID;
+    app UUID;
+    operator UUID;
+    setting TEXT;
+BEGIN
+    INSERT INTO identity_providers (provider,client_id,client_secret,enabled,address,name,domains,authorization_endpoint,
+        token_endpoint,jwks_uri,client_auth,names_issuer,pairwise,discovered_at)
+    VALUES (added,'verify','vault:v1:x',TRUE,issuer,'Added',ARRAY['other.example','company.example'],issuer,issuer,issuer,'basic',
+        FALSE,FALSE,NOW());
+    INSERT INTO users (email,opaque_registration_record,status) VALUES (added||'-o@example.test',decode(repeat('01',32),'hex'),'active')
+    RETURNING id INTO operator;
+    INSERT INTO platform_operators (user_id) VALUES (operator);
+    INSERT INTO users (email,status) VALUES (added||'@company.example','active') RETURNING id INTO worker;
+    INSERT INTO users (email,status) VALUES (added||'-g@company.example','active') RETURNING id INTO guest;
+    INSERT INTO user_origins (user_id,provider,subject,address,organization,company) VALUES
+        (worker,added,'1',added||'@company.example','company.example',TRUE),
+        (guest,added,'2',added||'-g@company.example','company.example',FALSE);
+    INSERT INTO applications (name,access,issuer,created_by) VALUES (added,'assigned','https://verify.test',operator) RETURNING id INTO app;
+    INSERT INTO entry_rules (provider,application_id,kind,value,subject) VALUES
+        (added,NULL,'domain','company.example',NULL),(added,app,'domain','company.example',NULL),
+        (added,app,'address',added||'-g@company.example','2');
+    IF NOT entry_allowed(worker) OR NOT entry_allowed(guest) OR NOT application_permits(app,worker) OR instance_admits(worker) THEN
+        RAISE EXCEPTION 'expected the rules of an added server to count inside of its domains';
+    END IF;
+    UPDATE identity_providers SET new_people='anyone' WHERE provider=added;
+    IF NOT instance_admits(worker) OR NOT instance_admits(guest) THEN
+        RAISE EXCEPTION 'expected an open added server to admit addresses in its domains';
+    END IF;
+    UPDATE identity_providers SET domains=ARRAY['other.example','sub.company.example'] WHERE provider=added;
+    FOREACH setting IN ARRAY ARRAY['nobody','listed','anyone'] LOOP
+        UPDATE identity_providers SET new_people=setting WHERE provider=added;
+        IF entry_allowed(worker) OR entry_allowed(guest) OR instance_admits(worker) OR application_permits(app,guest)
+            OR entry_rule_matches(worker,NULL) OR session_allowed(worker) THEN
+            RAISE EXCEPTION 'a removed domain must let nobody in: %', setting;
+        END IF;
+    END LOOP;
+    UPDATE identity_providers SET domains='{}' WHERE provider=added;
+    IF entry_allowed(worker) OR instance_admits(guest) THEN
+        RAISE EXCEPTION 'an added server without domains must let nobody in';
+    END IF;
+END $$;
+
 -- Exchange rows are transient and bounded; application crypto authenticates their contents.
 DO $$
 DECLARE

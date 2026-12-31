@@ -497,7 +497,8 @@ CREATE INDEX IF NOT EXISTS entry_rule_audit_log_created_idx ON entry_rule_audit_
 
 -- Whether a rule of this application, or of the whole instance with NULL, lets this person in.
 -- A domain counts only for accounts of a company. Others can have a passkey or password of their
--- own, and would keep what the domain gave them after they left it.
+-- own, and would keep what the domain gave them after they left it. An added server also has to
+-- answer for the domain of the address still: whoever removes a domain ends this at once.
 CREATE OR REPLACE FUNCTION entry_rule_matches(person UUID, application UUID)
 RETURNS BOOLEAN
 LANGUAGE sql STABLE
@@ -509,11 +510,14 @@ AS $$
         WHERE o.user_id = person
             AND ((r.kind = 'address' AND r.value = o.address AND r.subject = o.subject)
                 OR (r.kind = 'domain' AND r.value = o.organization AND o.company))
+            AND (NOT starts_with(o.provider,'oidc_') OR EXISTS (SELECT 1 FROM identity_providers p
+                WHERE p.provider = o.provider AND split_part(o.address,'@',-1) = ANY (p.domains)))
     );
 $$;
 
 -- Whether this person belongs to the instance as a whole: they registered here, or their provider
--- may bring them in. Somebody whom only one application lets in does not.
+-- may bring them in. Somebody whom only one application lets in does not. An added server brings in
+-- only people with an address in one of its domains, which a built-in provider doesn't have.
 CREATE OR REPLACE FUNCTION instance_admits(person UUID)
 RETURNS BOOLEAN
 LANGUAGE sql STABLE
@@ -521,8 +525,10 @@ SET search_path = public, pg_temp
 AS $$
     SELECT NOT EXISTS (
         SELECT 1 FROM user_origins o JOIN identity_providers p ON p.provider = o.provider
-        WHERE o.user_id = person AND p.new_people <> 'anyone'
-            AND NOT (p.new_people = 'listed' AND entry_rule_matches(person, NULL))
+        WHERE o.user_id = person
+            AND ((p.domains IS NOT NULL AND split_part(o.address,'@',-1) <> ALL (p.domains))
+                OR (p.new_people <> 'anyone'
+                    AND NOT (p.new_people = 'listed' AND entry_rule_matches(person, NULL))))
     );
 $$;
 
@@ -567,6 +573,8 @@ AS $$
         WHERE u.id = person AND u.status = 'active' AND a.disabled_at IS NULL AND a.deleted_at IS NULL
             AND NOT EXISTS (SELECT 1 FROM application_users x
                 WHERE x.application_id = a.id AND x.user_id = u.id AND x.status = 'blocked')
+            AND (NOT starts_with(o.provider,'oidc_') OR EXISTS (SELECT 1 FROM identity_providers p
+                WHERE p.provider = o.provider AND split_part(o.address,'@',-1) = ANY (p.domains)))
     );
 $$;
 

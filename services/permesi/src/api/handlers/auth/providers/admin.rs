@@ -105,7 +105,8 @@ pub(crate) struct ProviderChange {
     /// Another name for an added server.
     #[schema(max_length = 40)]
     pub(super) name: Option<String>,
-    /// All domains whose addresses an added server may confirm.
+    /// All domains whose addresses an added server may confirm. One that is missing here ends at once,
+    /// with its rules and the sessions of everybody whom nothing else lets in.
     #[schema(max_items = 50)]
     pub(super) domains: Option<Vec<String>>,
     /// Takes over the addresses of an added server from the check that returned this.

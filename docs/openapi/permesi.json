@@ -14503,7 +14503,7 @@
           "rules": {
             "type": "integer",
             "format": "int64",
-            "description": "Rules for it or for addresses in it, of the instance and of applications."
+            "description": "Rules for it or for addresses in it, of the instance and of applications. They go with it."
           }
         }
       },
@@ -16808,7 +16808,7 @@
             "items": {
               "type": "string"
             },
-            "description": "All domains whose addresses an added server may confirm.",
+            "description": "All domains whose addresses an added server may confirm. One that is missing here ends at once,\nwith its rules and the sessions of everybody whom nothing else lets in.",
             "maxItems": 50
           },
           "enabled": {
