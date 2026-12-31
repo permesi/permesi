@@ -332,7 +332,9 @@ sequenceDiagram
   - Request counts, response times and events come from the `history` of one replica, named in the
     status bar. A replica remembers up to one hour, so another one, or a restart, shows other numbers.
     **Traffic & Limits** (`/console/admin/traffic`) uses the same checks without asking Genesis. Its
-    request limits need elevation, and a lower limit asks for confirmation.
+    numbers open like the dashboard; its request limits need elevation, and a lower limit asks for
+    confirmation. A save names the limits the operator saw, so a change of somebody else in between
+    is shown first.
   - Checks pause in a hidden tab or on **Pause**. On return or **Resume**, overdue checks run
     immediately. Failed reads and values more than 30 seconds past the planned check show as
     **Stale**. A 401 or 403 from the infrastructure endpoint clears the dashboard and stops checks

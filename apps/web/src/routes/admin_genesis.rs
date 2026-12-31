@@ -19,13 +19,13 @@ use crate::{
     },
 };
 use leptos::prelude::*;
-use permesi_web::dashboard::{Span, State, Totals, Verdict, bars};
+use permesi_web::dashboard::{Check, Span, State, Totals, Verdict, bars};
 
 /// State of Genesis from the last answers this browser got.
 pub(super) fn verdict(
     health: &HealthState,
     alignment: &KeyAlignment,
-    keys_stale: bool,
+    keys_unreadable: bool,
     overdue: bool,
 ) -> Verdict {
     let mismatch = matches!(alignment, KeyAlignment::Mismatch { .. });
@@ -60,9 +60,11 @@ pub(super) fn verdict(
                 "Permesi does not accept the key that Genesis signs with. Compare the keys in the details below.",
             ),
         ),
-        HealthState::Live { .. } if keys_stale => (
+        HealthState::Live { .. } if keys_unreadable => (
             State::Degraded,
-            Some("The public keys of Genesis could not be read again."),
+            Some(
+                "The public keys of Genesis could not be read, so nobody knows whether Permesi accepts its tokens.",
+            ),
         ),
         HealthState::Live { .. } => (State::Healthy, None),
     };
@@ -164,6 +166,23 @@ fn GenesisBadges(
     }
 }
 
+/// The checks of the chosen time. A pause longer than the rhythm explains leaves one gap.
+fn checks_of(times: &[(f64, Option<u32>)], now: f64, span: Span) -> Vec<Check> {
+    const PAUSED_MS: f64 = 90_000.0;
+    let slots = span.slots();
+    let long_ago = f64::from(u32::try_from(slots).unwrap_or(u32::MAX)) * 30_000.0;
+    let mut checks = Vec::new();
+    let mut before = None;
+    for (at, took) in times.iter().filter(|(at, _)| now - at <= long_ago) {
+        if before.is_some_and(|before| at - before > PAUSED_MS) {
+            checks.push(Check::Missing);
+        }
+        checks.push(took.map_or(Check::Failed, Check::Took));
+        before = Some(*at);
+    }
+    checks.split_off(checks.len().saturating_sub(slots))
+}
+
 /// Accepted tokens over time, how fast Genesis answers this browser, and its signing key.
 #[component]
 fn GenesisNumbers(
@@ -191,12 +210,10 @@ fn GenesisNumbers(
         })
     });
     let times = Signal::derive(move || {
-        monitor.genesis_times.with(|times| {
-            times
-                .get(times.len().saturating_sub(span.get().slots())..)
-                .unwrap_or_default()
-                .to_vec()
-        })
+        let now = js_sys::Date::now();
+        monitor
+            .genesis_times
+            .with(|times| checks_of(times, now, span.get()))
     });
     let key = move || match alignment.get() {
         KeyAlignment::Accepted => "Accepted by Permesi",

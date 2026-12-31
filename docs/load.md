@@ -64,7 +64,8 @@ What follows from that:
   than it has connections. From 9 connections on, that is no longer tighter than the 8 simultaneous requests of
   `PERMESI_PROTOCOL_MAX_IN_FLIGHT`. The results with 10 and 20 overlap, so these runs show no gain from 20.
 - **Fewer connections refuse applications first.** With 4, a replica exchanges 3 codes at a time and answers 503 to the
-  others. That can be enough for a small installation. Watch the `5xx` answers of `/token`.
+  others. The 503 answers in the table fit that, but the measurement does not record their cause. That can be enough
+  for a small installation. Watch the `5xx` answers of `/token`.
 - **A replica that gets far too much finishes less.** Requests above the limit are refused at once and do not wait. A
   sign-in needs several requests, and one refusal ends it: 8 people signed in 70 to 137 times a second, 32 people
   only 47 to 63 times. Add a replica before the refusals become normal.

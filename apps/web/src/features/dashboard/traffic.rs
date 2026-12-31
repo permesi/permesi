@@ -10,13 +10,14 @@ use serde::{Deserialize, Serialize};
 /// Sign-ins of some slots together.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SignIns {
-    /// Passwords somebody typed in.
+    /// Sign-ins with a password that began here.
     pub entered: u64,
-    /// Of those, the ones that were right. A second step may still have followed.
+    /// Sign-ins that ended here with the right password. A second step may still have followed.
+    /// With several replicas they can have begun at another one.
     pub completed: u64,
     /// Passkeys and providers that worked.
     pub others: u64,
-    /// Attempts with anything but a password that were refused.
+    /// Refused attempts with anything but a password, second steps included.
     pub refused: u64,
 }
 
@@ -41,14 +42,14 @@ impl SignIns {
         sum
     }
 
-    /// Passwords without a result. The browser finds out that a password is wrong and stops, so
-    /// these are mostly wrong passwords.
+    /// More beginnings than ends. The browser finds out that a password is wrong and stops, so on
+    /// a single replica these are mostly wrong passwords.
     #[must_use]
     pub const fn unfinished(&self) -> u64 {
         self.entered.saturating_sub(self.completed)
     }
 
-    /// Whether most passwords were wrong, by the numbers of the alert in the metrics guide.
+    /// Whether most sign-ins with a password had no result, by the numbers of the alert in the metrics guide.
     #[must_use]
     pub const fn guessing(&self) -> bool {
         self.entered > 20 && self.completed * 4 <= self.entered
@@ -61,6 +62,10 @@ pub enum Coping {
     Failing,
     Limiting,
     Guessing,
+    /// Some server errors, too few for an alarm.
+    Errors,
+    /// No request at all, which proves nothing.
+    Quiet,
     Calm,
 }
 
@@ -73,6 +78,10 @@ impl Coping {
             Self::Limiting
         } else if sign_ins.guessing() {
             Self::Guessing
+        } else if totals.failed > 0 {
+            Self::Errors
+        } else if totals.requests == 0 {
+            Self::Quiet
         } else {
             Self::Calm
         }
@@ -84,6 +93,8 @@ impl Coping {
             Self::Failing => "failing",
             Self::Limiting => "limiting",
             Self::Guessing => "guessing",
+            Self::Errors => "errors",
+            Self::Quiet => "quiet",
             Self::Calm => "calm",
         }
     }
@@ -173,6 +184,9 @@ pub struct OutOfBounds;
 /// Both limits as the server sends them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestLimits {
+    /// Names the change these limits come from. A new change has to name it too, so that nobody
+    /// decides about numbers that are no longer in force.
+    pub revision: i64,
     /// Requests of people.
     pub public: Limit,
     /// Requests of applications.
@@ -183,6 +197,7 @@ pub struct RequestLimits {
 /// Both limits as the server takes them. Nothing means the setting of the server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct RequestLimitsChange {
+    pub revision: i64,
     pub public: Option<u32>,
     pub protocol: Option<u32>,
 }
@@ -192,6 +207,7 @@ impl RequestLimits {
     #[must_use]
     pub const fn current(&self) -> RequestLimitsChange {
         RequestLimitsChange {
+            revision: self.revision,
             public: self.public.requested,
             protocol: self.protocol.requested,
         }
@@ -250,7 +266,12 @@ mod tests {
             ..SignIns::default()
         };
         let mut totals = Totals::default();
+        assert_eq!(Coping::of(&totals, &SignIns::default()), Coping::Quiet);
+        totals.requests = 19;
         assert_eq!(Coping::of(&totals, &SignIns::default()), Coping::Calm);
+        totals.failed = 19;
+        assert_eq!(Coping::of(&totals, &SignIns::default()), Coping::Errors);
+        totals = Totals::default();
         assert_eq!(Coping::of(&totals, &guessing), Coping::Guessing);
         totals.refused = 1;
         assert_eq!(Coping::of(&totals, &guessing), Coping::Limiting);

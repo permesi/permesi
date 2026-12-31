@@ -84,6 +84,8 @@ impl FlowChecks {
 /// The login token and dependency check outcomes, free of credential or account data.
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct FlowCheck {
+    /// The replica that ran the check, which may be another one than the dashboard shows.
+    replica: String,
     token: LoginAdmission,
     database: DependencyProbe,
     openbao: DependencyProbe,
@@ -140,6 +142,7 @@ pub(crate) async fn flow_check(
         |(probe, _)| probe,
     );
     Json(FlowCheck {
+        replica: traffic.replica().to_owned(),
         token,
         database,
         openbao,

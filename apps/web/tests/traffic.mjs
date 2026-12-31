@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 
 const fresh = () => ({
+  revision: 0,
   public: {default: 128, requested: null, effective: 128, min: 64, max: 1024},
   protocol: {default: 128, requested: null, effective: 128, min: 64, max: 1024},
   changed_at: null,
@@ -16,12 +17,14 @@ const changes = [];
 export function requestLimitsReply(path, method, input) {
   if (path !== '/v1/auth/admin/request-limits') return null;
   if (method === 'PUT') {
-    changes.push(input);
+    const {revision, ...wanted} = input;
+    if (revision !== limits.revision) return [409, ''];
+    changes.push(wanted);
     if (next === 'refused') return [422, ''];
     for (const kind of ['public', 'protocol']) {
       limits[kind] = {...limits[kind], requested: input[kind], effective: input[kind] ?? limits[kind].default};
     }
-    limits = {...limits, changed_at: '2026-01-01T00:00:00Z'};
+    limits = {...limits, revision: limits.revision + 1, changed_at: '2026-01-01T00:00:00Z'};
     if (next === 'lost') return [502, ''];
   }
   return reading === 200 ? [200, limits] : [reading, ''];
@@ -38,7 +41,7 @@ export async function checkTraffic({wait, evaluate, click, screenshots, record})
   await wait("location.pathname==='/console/admin/traffic' && document.querySelector('#admin-traffic')?.dataset.state==='limiting'");
   for (const [scope, text] of [
     ['#traffic-requests', '300 (0.3 a second)'], ['#traffic-requests', 'Turned away by a limit\n3'],
-    ['#traffic-sign-ins', 'Passwords entered\n30'], ['#traffic-speed', '2 of 10 (10 open)'],
+    ['#traffic-sign-ins', 'Begun with a password\n30'], ['#traffic-speed', '2 of 10 (10 open)'],
     ['#traffic-tasks', 'All on time'], ['#admin-traffic', 'A limit turned 3 requests away in 15 min'],
     ['#admin-traffic', 'the numbers of one replica'],
   ]) await wait(says(scope, text));
@@ -64,8 +67,9 @@ export async function checkTraffic({wait, evaluate, click, screenshots, record})
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.equal(await evaluate(`${field('limit-public')}.value`), '300');
   await click('Save limits');
-  await wait(says('#request-limits', 'Every replica uses the new limits'));
+  await wait(says('#request-limits', 'the others follow within seconds'));
   await wait(says('#request-limits', 'Last changed'));
+  await wait("document.activeElement.id==='request-limits-heading'");
   assert.deepEqual(changes, [{public: 300, protocol: null}], 'A higher limit needs no question');
 
   // Lower: only after a yes, and Cancel sends nothing.
@@ -89,7 +93,7 @@ export async function checkTraffic({wait, evaluate, click, screenshots, record})
   assert.deepEqual(changes[2], {public: null, protocol: 64});
   await evaluate(type('limit-protocol', '128'));
   await click('Save limits');
-  await wait(says('#request-limits', 'Every replica uses the new limits'));
+  await wait(says('#request-limits', 'the others follow within seconds'));
   assert.deepEqual(changes[3], {public: null, protocol: null});
 
   // Refused, and lost on the way: the page never claims a state it did not read.
@@ -108,9 +112,27 @@ export async function checkTraffic({wait, evaluate, click, screenshots, record})
   await click('Lower');
   await wait(`!${says('#request-limits', 'Changed')}`);
 
+  // Somebody else raises a limit after this page read it. What would raise the old number lowers
+  // the new one, so nothing changes before the operator saw it. The other field follows by itself.
+  const sent = changes.length;
+  limits = {...limits, revision: limits.revision + 1,
+    public: {...limits.public, requested: 900, effective: 900}, protocol: {...limits.protocol, requested: 700, effective: 700}};
+  await evaluate(type('limit-public', '300'));
+  await click('Save limits');
+  await wait(says('#request-limits', 'somebody else changed the limits meanwhile'));
+  await wait(says('#request-limits', 'Requests of people: 900 → 300 per second'));
+  assert.equal(await evaluate(`${field('limit-protocol')}.value`), '700');
+  assert.equal(changes.length, sent);
+  await click('Save limits');
+  await wait("document.querySelector('#lower-request-limits').open");
+  await click('Lower');
+  await wait(says('#request-limits', 'the others follow within seconds'));
+  assert.deepEqual(changes[sent], {public: 300, protocol: 700});
+
   reading = 503;
   await click('Refresh system status');
   await wait(says('#request-limits', 'could not be read'));
+  assert(await evaluate(`${field('limit-public')}.disabled`), 'Unknown limits can not be changed');
   reading = 200;
   await click('Refresh system status');
   await wait(`!${says('#request-limits', 'could not be read')}`);

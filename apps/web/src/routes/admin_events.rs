@@ -16,6 +16,8 @@ use permesi_web::dashboard::{component_name, event_text};
 /// Newest first, no more than fit without scrolling far.
 const SHOWN: usize = 12;
 
+const HOUR_MS: f64 = 3_600_000.0;
+
 #[derive(Clone, Debug, PartialEq)]
 struct Row {
     at_ms: f64,
@@ -34,9 +36,14 @@ pub(super) fn RecentEvents(monitor: AdminMonitor, infra: Signal<InfraSnapshot>) 
                 .as_ref()
                 .and_then(|data| data.history.as_ref())
                 .map_or_else(Vec::new, |history| {
+                    // A quiet replica keeps older ones, and a dead clock drops none.
+                    let now = js_sys::Date::parse(&history.now);
                     history
                         .events
                         .iter()
+                        .filter(|event| {
+                            now.is_nan() || now - js_sys::Date::parse(&event.at) <= HOUR_MS
+                        })
                         .map(|event| Row {
                             at_ms: js_sys::Date::parse(&event.at),
                             severity: event.severity.clone(),
@@ -91,7 +98,9 @@ pub(super) fn RecentEvents(monitor: AdminMonitor, infra: Signal<InfraSnapshot>) 
                 let rows = rows.get();
                 if rows.is_empty() {
                     view! {
-                        <p class="text-sm text-gray-600 dark:text-gray-300">"No operational incidents detected."</p>
+                        <p class="text-sm text-gray-600 dark:text-gray-300">
+                            {if known.get() { "Nothing went wrong in this time." } else { "Permesi has not said yet what happened." }}
+                        </p>
                     }.into_any()
                 } else {
                     view! {

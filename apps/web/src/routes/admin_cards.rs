@@ -18,7 +18,7 @@ use crate::{
 use leptos::prelude::*;
 use leptos_router::components::A;
 use permesi_web::dashboard::{
-    self, Quantile, Slot, Span, State, Totals, Verdict, chart, probe_time, response_time,
+    self, Check, Quantile, Slot, Span, State, Totals, Verdict, chart, probe_time, response_time,
 };
 
 /// The colour and icon that a state has everywhere on the page.
@@ -116,18 +116,18 @@ struct Numbers {
     replica: String,
     version: String,
     size: String,
-    in_use: u32,
-    open: u32,
+    /// Connections in use and open ones.
+    pool: Option<(u32, u32)>,
     max: u32,
     wait: String,
     timeouts: String,
-    database: Vec<Option<u32>>,
-    openbao: Vec<Option<u32>>,
+    database: Vec<Check>,
+    openbao: Vec<Check>,
     openbao_version: String,
     sealed: &'static str,
     role: &'static str,
     token_expires_at: Option<String>,
-    requests: Vec<Option<u32>>,
+    requests: Vec<Check>,
     totals: Totals,
     p95: Option<Quantile>,
     operators: String,
@@ -162,8 +162,10 @@ impl Numbers {
             replica: history.map_or_else(dash, |history| history.replica.clone()),
             version: history.map_or_else(dash, |history| history.version.clone()),
             size: super::admin::format_bytes(data.database.permesi_size_bytes),
-            in_use: probe.map_or(data.database.active_connections, |probe| probe.in_use),
-            open: probe.map_or(data.database.pool_size, |probe| probe.open),
+            pool: Some(probe.map_or(
+                (data.database.active_connections, data.database.pool_size),
+                |probe| (probe.in_use, probe.open),
+            )),
             max: history.map_or(0, |history| history.connections_max),
             wait: probe
                 .and_then(|probe| probe.wait_ms)
@@ -171,13 +173,11 @@ impl Numbers {
             timeouts: history.map_or_else(dash, |_| totals.timeouts.to_string()),
             database: slots
                 .iter()
-                .filter_map(|slot| slot.database)
-                .map(|probe| probe.ms.filter(|_| probe.ok))
+                .map(|slot| Check::of(slot.database.map(|probe| (probe.ok, probe.ms))))
                 .collect(),
             openbao: slots
                 .iter()
-                .filter_map(|slot| slot.openbao)
-                .map(|probe| probe.ms.filter(|_| probe.ok))
+                .map(|slot| Check::of(slot.openbao.map(|probe| (probe.ok, probe.ms))))
                 .collect(),
             openbao_version: data.openbao.version.clone(),
             sealed: match data.openbao.sealed {
@@ -191,7 +191,10 @@ impl Numbers {
                 None => "Unknown",
             },
             token_expires_at: data.openbao.token_expires_at.clone(),
-            requests: slots.iter().map(|slot| Some(slot.requests)).collect(),
+            requests: slots
+                .iter()
+                .map(|slot| Check::Took(slot.requests))
+                .collect(),
             totals,
             p95: history.map(|history| response_time(&history.bounds_ms, slots, 95)),
             operators: super::admin::format_count(data.platform.operator_count),
@@ -208,14 +211,14 @@ impl Numbers {
     }
 }
 
-/// Attempts of the last hour to confirm an elevation, and how many of them failed.
+/// Attempts of the last hour to become an elevated operator, and how many have not succeeded.
 fn attempts(data: &AdminInfraResponse) -> String {
     let all = super::admin::format_count(data.platform.recent_attempts_count);
     match (
         data.platform.recent_attempts_count,
         data.platform.failed_attempts,
     ) {
-        (Some(_), Some(failed)) => format!("{all} · {failed} failed"),
+        (Some(_), Some(failed)) => format!("{all} · {failed} without success"),
         _ => all,
     }
 }
@@ -261,10 +264,10 @@ fn DatabaseCard(
                 <div class="flex flex-wrap items-baseline justify-between gap-x-3 text-xs text-gray-500 dark:text-gray-400">
                     <span>"Connections of this replica"</span>
                     <span class="font-medium tabular-nums text-gray-900 dark:text-white">
-                        {move || numbers.with(|n| if n.max == 0 {
-                            format!("{} in use, {} open", n.in_use, n.open)
-                        } else {
-                            format!("{} of {} in use, {} open", n.in_use, n.max, n.open)
+                        {move || numbers.with(|n| match (n.pool, n.max) {
+                            (None, _) => "—".to_owned(),
+                            (Some((in_use, open)), 0) => format!("{in_use} in use, {open} open"),
+                            (Some((in_use, open)), max) => format!("{in_use} of {max} in use, {open} open"),
                         })}
                     </span>
                 </div>
@@ -276,15 +279,16 @@ fn DatabaseCard(
                             _ => "h-full rounded-full bg-amber-500 transition-[width]",
                         }
                         style:width=move || numbers.with(|n| {
-                            let top = if n.max == 0 { n.open } else { n.max };
-                            format!("{}%", (n.in_use * 100).checked_div(top).unwrap_or(0).min(100))
+                            let (in_use, open) = n.pool.unwrap_or_default();
+                            let top = if n.max == 0 { open } else { n.max };
+                            format!("{}%", (in_use * 100).checked_div(top).unwrap_or(0).min(100))
                         })
                     ></div>
                 </div>
             </div>
             <Facts>
                 <Fact label="Wait for one" value=Signal::derive(move || numbers.with(|n| n.wait.clone())) />
-                <Fact label="Timeouts" value=Signal::derive(move || numbers.with(|n| n.timeouts.clone())) />
+                <Fact label="Checks without one" value=Signal::derive(move || numbers.with(|n| n.timeouts.clone())) />
                 <Fact label="Size" value=Signal::derive(move || numbers.with(|n| n.size.clone())) />
             </Facts>
         </ServiceCard>
@@ -403,7 +407,7 @@ fn PlatformCard(
             </p>
             <Facts>
                 <Fact label="Operators" value=Signal::derive(move || numbers.with(|n| n.operators.clone())) />
-                <Fact label="Elevations (1 h)" value=Signal::derive(move || numbers.with(|n| n.attempts.clone())) />
+                <Fact label="Elevation tries (1 h)" value=Signal::derive(move || numbers.with(|n| n.attempts.clone())) />
                 <Fact label="Background tasks" value=Signal::derive(move || numbers.with(|n| n.tasks.clone())) />
             </Facts>
         </ServiceCard>
@@ -494,7 +498,7 @@ fn Fact(label: &'static str, value: Signal<String>) -> impl IntoView {
 #[component]
 pub(super) fn ProbeChart(
     name: &'static str,
-    times: Signal<Vec<Option<u32>>>,
+    times: Signal<Vec<Check>>,
     verdict: Signal<Verdict>,
     span: RwSignal<Span>,
 ) -> impl IntoView {
@@ -502,23 +506,28 @@ pub(super) fn ProbeChart(
         times.with(|times| {
             probe_time(times, 95).map_or_else(
                 || {
-                    let last = times.last().copied().flatten();
+                    let last = times
+                        .iter()
+                        .rfind(|check| **check != Check::Missing)
+                        .and_then(|check| check.ms());
                     (
                         "Last check",
                         last.map_or_else(|| "—".to_owned(), |ms| format!("{ms} ms")),
                     )
                 },
-                |ms| ("95% of checks", format!("≤ {ms} ms")),
+                |ms| ("95% of answers", format!("≤ {ms} ms")),
             )
         })
     });
     let spoken = move || {
         times.with(|times| {
-            let failed = times.iter().filter(|time| time.is_none()).count();
+            let count =
+                |wanted: fn(&Check) -> bool| times.iter().filter(|&check| wanted(check)).count();
             format!(
-                "{name}: {} checks in {}, {failed} failed.",
-                times.len(),
-                span.get().label()
+                "{name}: {} checks in {}, {} failed.",
+                count(|check| *check != Check::Missing),
+                span.get().label(),
+                count(|check| *check == Check::Failed),
             )
         })
     };
@@ -537,7 +546,7 @@ pub(super) fn ProbeChart(
 /// A line of values. Red marks at the bottom are checks that failed.
 #[component]
 fn Line(
-    values: Signal<Vec<Option<u32>>>,
+    values: Signal<Vec<Check>>,
     verdict: Signal<Verdict>,
     span: RwSignal<Span>,
 ) -> impl IntoView {
@@ -566,7 +575,7 @@ fn Line(
                 stroke-linejoin="round"
                 vector-effect="non-scaling-stroke"
             />
-            {move || drawn.with(|drawn| drawn.gaps.iter().map(|x| view! {
+            {move || drawn.with(|drawn| drawn.failures.iter().map(|x| view! {
                 <line x1=x.clone() y1="32" x2=x.clone() y2="42" class="stroke-red-500" stroke-width="2" vector-effect="non-scaling-stroke" />
             }).collect_view())}
         </svg>

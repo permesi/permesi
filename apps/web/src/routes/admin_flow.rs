@@ -150,7 +150,7 @@ impl Path {
             Node::Genesis => self
                 .monitor
                 .genesis_times
-                .with(|times| times.last().copied().flatten()),
+                .with(|times| times.last().and_then(|(_, took)| *took)),
             Node::Database => newest(|slot| slot.database.and_then(|probe| probe.ms)),
             Node::OpenBao => newest(|slot| slot.openbao.and_then(|probe| probe.ms)),
             Node::Browser | Node::Permesi | Node::Session => None,
@@ -434,6 +434,11 @@ async fn walk(test: RwSignal<Option<FlowTest>>) -> Result<(), Failure> {
     let answer = admin_flow_check(&token)
         .await
         .map_err(|error| (since, check_problem(&error)))?;
+    test.try_update(|test| {
+        if let Some(test) = test {
+            test.replica.clone_from(&answer.replica);
+        }
+    });
     match answer.token.as_str() {
         "accepted" => {}
         "rejected" => {
@@ -455,8 +460,8 @@ async fn walk(test: RwSignal<Option<FlowTest>>) -> Result<(), Failure> {
         .filter_map(|probe| probe.ms)
         .max()
         .unwrap_or(0);
-    pass(elapsed(since).saturating_sub(slowest));
-    // The answer brought the last step along, so its time is counted back from now.
+    pass(elapsed(since));
+    // The answer brought the last step along: these checks were a part of the same request.
     let since = monotonic_ms() - f64::from(slowest);
     if !answer.database.ok {
         return Err((

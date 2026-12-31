@@ -54,6 +54,11 @@ impl KeysetSnapshot {
     pub(super) const fn is_stale(&self) -> bool {
         self.loaded.is_some() && !matches!(self.latest, KeysetState::Loaded(_))
     }
+
+    /// True when the last answer brought no keys, whether older ones are kept or not.
+    pub(super) const fn is_unreadable(&self) -> bool {
+        !matches!(self.latest, KeysetState::Loaded(_) | KeysetState::Checking)
+    }
 }
 
 /// Flicker-free Permesi `/v1/auth/admin/infra` snapshot preserving last known values.
@@ -121,8 +126,9 @@ const MAX_TIMES: usize = 120;
 pub(super) struct AdminMonitor {
     pub(super) genesis_health: RwSignal<HealthState>,
     pub(super) genesis_keyset: RwSignal<KeysetSnapshot>,
-    /// Milliseconds each check of Genesis took, newest last. Nothing for a check that failed.
-    pub(super) genesis_times: RwSignal<Vec<Option<u32>>>,
+    /// When each check of Genesis ended and how many milliseconds it took, newest last. No time for
+    /// a check that failed.
+    pub(super) genesis_times: RwSignal<Vec<(f64, Option<u32>)>>,
     pub(super) notes: RwSignal<Vec<Note>>,
     pub(super) infra: RwSignal<InfraSnapshot>,
     pub(super) now_ms: RwSignal<f64>,
@@ -251,7 +257,7 @@ impl AdminMonitor {
             if times.len() >= MAX_TIMES {
                 times.remove(0);
             }
-            times.push(time);
+            times.push((js_sys::Date::now(), time));
         });
         if now.is_bad() && !before.is_bad() {
             self.note("error", "Genesis gives this browser no healthy answer");

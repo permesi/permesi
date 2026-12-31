@@ -17,7 +17,7 @@ use service_utils::{
     counters::TASKS,
     work_limit::{Budget, Limits},
 };
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use std::{
     num::NonZeroU32,
     sync::{Arc, Mutex, PoisonError},
@@ -34,13 +34,21 @@ const MAX: i32 = 1024;
 const REFRESH: Duration = Duration::from_secs(3);
 const SIGN_IN_RESERVE: u32 = 8;
 const TASK: &str = "request_limits";
+/// Rows that this service can apply. A row outside the bounds is no policy, so it neither hides the
+/// one before it nor keeps an operator from changing the limits.
+const LATEST: &str = "SELECT id, public_rate, protocol_rate, created_at FROM request_limit_events
+     WHERE COALESCE(public_rate, $1) BETWEEN $1 AND $2
+         AND COALESCE(protocol_rate, $1) BETWEEN $1 AND $2
+     ORDER BY id DESC LIMIT 1";
 type StoredEvent = (i64, Option<i32>, Option<i32>, Timestamp);
 
 /// Both requested rates in requests per second. Each field must be supplied.
 /// Null restores that replica's deployment setting, which may be outside the override range.
+/// `revision` is the one the operator saw. When it is no longer the newest, nothing changes.
 #[derive(Debug, Clone, Copy, Default, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RequestLimitsChange {
+    revision: i64,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     #[schema(required = true)]
     public: Option<i32>,
@@ -87,6 +95,8 @@ impl RequestRate {
 /// Effective limits and time of the most recent applied operator change.
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct RequestLimitsStatus {
+    /// Names the stored change these limits come from, zero before the first one.
+    revision: i64,
     public: RequestRate,
     protocol: RequestRate,
     #[schema(required = true)]
@@ -105,7 +115,11 @@ pub(crate) struct LimitsEvent {
 impl LimitsEvent {
     /// Recheck both stored values before allowing this revision onto a replica.
     fn from_row((id, public, protocol, changed_at): StoredEvent) -> Option<Self> {
-        let change = RequestLimitsChange { public, protocol };
+        let change = RequestLimitsChange {
+            revision: id,
+            public,
+            protocol,
+        };
         change.in_range().then(|| Self {
             id,
             public: public
@@ -128,13 +142,29 @@ impl LimitsEvent {
         Ok(())
     }
 
-    /// Append the change under the writer lock and the caller's verified elevation.
+    /// The newest change that can be applied, or none.
+    async fn latest(db: impl PgExecutor<'_>) -> Result<Option<Self>, sqlx::Error> {
+        let row = sqlx::query_as(LATEST)
+            .bind(MIN)
+            .bind(MAX)
+            .fetch_optional(db)
+            .await?;
+        Ok(row.and_then(Self::from_row))
+    }
+
+    /// Append the change under the writer lock and the caller's verified elevation. Nothing is
+    /// stored when somebody else changed the limits since the caller read them: the operator
+    /// decided about other numbers, and might lower a limit without knowing.
     /// This method grants nothing on its own, and the event is effective only after commit.
     pub(crate) async fn store(
         tx: &mut PgConnection,
         actor: Uuid,
         change: RequestLimitsChange,
-    ) -> Result<Self> {
+    ) -> Result<Option<Self>> {
+        let newest = Self::latest(&mut *tx).await?.unwrap_or_default();
+        if newest.id != change.revision {
+            return Ok(None);
+        }
         let row = sqlx::query_as(
             "INSERT INTO request_limit_events (actor_id, public_rate, protocol_rate)
              VALUES ($1, $2, $3) RETURNING id, public_rate, protocol_rate, created_at",
@@ -144,7 +174,8 @@ impl LimitsEvent {
         .bind(change.protocol)
         .fetch_one(tx)
         .await?;
-        Self::from_row(row).context("invalid stored request limit event")
+        let event = Self::from_row(row).context("invalid stored request limit event")?;
+        Ok(Some(event))
     }
 }
 
@@ -190,26 +221,17 @@ impl RequestLimits {
     pub(crate) fn status(&self) -> RequestLimitsStatus {
         let applied = *self.applied.lock().unwrap_or_else(PoisonError::into_inner);
         RequestLimitsStatus {
+            revision: applied.id,
             public: RequestRate::new(self.defaults.0.rate(), applied.public),
             protocol: RequestRate::new(self.defaults.1.rate(), applied.protocol),
             changed_at: applied.changed_at.map(super::timestamp::rfc3339),
         }
     }
 
-    /// Read the newest stored revision. Outages and invalid values leave the known limit in effect.
-    pub(super) async fn refresh(&self, pool: &PgPool) -> Result<()> {
-        let row = sqlx::query_as(
-            "SELECT id, public_rate, protocol_rate, created_at FROM request_limit_events
-             ORDER BY id DESC LIMIT 1",
-        )
-        .fetch_optional(pool)
-        .await?;
-        if let Some(row) = row {
-            if let Some(event) = LimitsEvent::from_row(row) {
-                self.publish(event);
-            } else {
-                warn!("Stored request limits are out of range; the known limits stay");
-            }
+    /// Read and apply the newest stored revision. Outages leave the known limit in effect.
+    pub(crate) async fn refresh(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
+        if let Some(event) = LimitsEvent::latest(pool).await? {
+            self.publish(event);
         }
         Ok(())
     }

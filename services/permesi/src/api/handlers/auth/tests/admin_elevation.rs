@@ -1266,7 +1266,7 @@ async fn runtime_role_can_record_and_replace_a_grant_but_not_move_or_delete_one(
     let limits = Request::put("/v1/auth/admin/request-limits")
         .header(COOKIE, format!("__Host-permesi_session={cookie}"))
         .header(CONTENT_TYPE, "application/json")
-        .body(Body::from(r#"{"public":64,"protocol":null}"#))?;
+        .body(Body::from(r#"{"revision":0,"public":64,"protocol":null}"#))?;
     assert_eq!(send(&router, limits).await?.0, StatusCode::OK);
     assert_eq!(
         sqlx::query_scalar::<_, i32>("SELECT public_rate FROM request_limit_events")

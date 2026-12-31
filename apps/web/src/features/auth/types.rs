@@ -431,6 +431,9 @@ pub struct UserImagesSwitch {
 /// What Permesi says about the steps of the flow test it can judge.
 #[derive(Clone, Debug, Deserialize)]
 pub struct FlowCheck {
+    /// The replica that did the check, which may not be the one the dashboard shows.
+    #[serde(default)]
+    pub replica: Option<String>,
     /// `accepted`, `rejected`, or `unavailable` when Permesi has no keys to check with.
     pub token: String,
     pub database: permesi_web::dashboard::Probe,

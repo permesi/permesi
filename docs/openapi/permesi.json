@@ -6072,7 +6072,7 @@
         "tags": [
           "auth"
         ],
-        "summary": "Read both replica-local effective rates. Requires a live full session and current elevation.",
+        "summary": "Read both rates. Requires a live full session and current elevation. The replica applies the\nnewest stored change first, so a form never starts from numbers that are already outdated.",
         "operationId": "get_request_limits",
         "responses": {
           "200": {
@@ -6106,7 +6106,7 @@
             }
           },
           "503": {
-            "description": "Authorization storage unavailable.",
+            "description": "The stored limits or the authorization could not be read.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6171,6 +6171,16 @@
           },
           "403": {
             "description": "No current operator elevation or cross-site request refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Somebody changed the limits since `revision`. Nothing changed; read them again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13744,6 +13754,7 @@
         "type": "object",
         "description": "The login token and dependency check outcomes, free of credential or account data.",
         "required": [
+          "replica",
           "token",
           "database",
           "openbao"
@@ -13754,6 +13765,10 @@
           },
           "openbao": {
             "$ref": "#/components/schemas/DependencyProbe"
+          },
+          "replica": {
+            "type": "string",
+            "description": "The replica that ran the check, which may be another one than the dashboard shows."
           },
           "token": {
             "$ref": "#/components/schemas/LoginAdmission"
@@ -16163,8 +16178,9 @@
       },
       "RequestLimitsChange": {
         "type": "object",
-        "description": "Both requested rates in requests per second. Each field must be supplied.\nNull restores that replica's deployment setting, which may be outside the override range.",
+        "description": "Both requested rates in requests per second. Each field must be supplied.\nNull restores that replica's deployment setting, which may be outside the override range.\n`revision` is the one the operator saw. When it is no longer the newest, nothing changes.",
         "required": [
+          "revision",
           "public",
           "protocol"
         ],
@@ -16182,6 +16198,10 @@
               "null"
             ],
             "format": "int32"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
           }
         },
         "additionalProperties": false
@@ -16190,6 +16210,7 @@
         "type": "object",
         "description": "Effective limits and time of the most recent applied operator change.",
         "required": [
+          "revision",
           "public",
           "protocol",
           "changed_at"
@@ -16206,6 +16227,11 @@
           },
           "public": {
             "$ref": "#/components/schemas/RequestRate"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Names the stored change these limits come from, zero before the first one."
           }
         }
       },

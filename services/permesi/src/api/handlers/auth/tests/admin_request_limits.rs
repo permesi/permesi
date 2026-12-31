@@ -31,9 +31,23 @@ fn request(method: Method, cookie: Option<&str>, body: Option<Value>) -> Result<
 }
 
 /// Send a policy write through the served route and verify the shared response cache policy.
+/// It decides about the limits that are stored now, as an operator with a fresh page does.
 async fn put(
     app: &Router,
     cookie: &str,
+    public: Option<i32>,
+    protocol: Option<i32>,
+) -> Result<(StatusCode, Value)> {
+    let revision = get_limits(app, cookie).await?.1;
+    let revision = revision.get("revision").cloned().unwrap_or_default();
+    put_after(app, cookie, &revision, public, protocol).await
+}
+
+/// Send a policy write that was decided about the given revision.
+async fn put_after(
+    app: &Router,
+    cookie: &str,
+    revision: &Value,
     public: Option<i32>,
     protocol: Option<i32>,
 ) -> Result<(StatusCode, Value)> {
@@ -42,7 +56,7 @@ async fn put(
         request(
             Method::PUT,
             Some(cookie),
-            Some(json!({"public":public,"protocol":protocol})),
+            Some(json!({"revision":revision,"public":public,"protocol":protocol})),
         )?,
     )
     .await
@@ -87,7 +101,7 @@ async fn request_limits_refuses_non_elevated_and_invalid_requests_without_writin
                 request(
                     Method::PUT,
                     cookie,
-                    Some(json!({"public":64,"protocol":null}))
+                    Some(json!({"revision":0,"public":64,"protocol":null}))
                 )?
             )
             .await?
@@ -97,11 +111,12 @@ async fn request_limits_refuses_non_elevated_and_invalid_requests_without_writin
     }
     assert_eq!(elevate(&app, &plain).await?.0, StatusCode::OK);
     for body in [
-        json!({"public":63,"protocol":null}),
-        json!({"public":64,"protocol":1025}),
-        json!({"public":null,"protocol":-1}),
-        json!({"public":64,"protocol":null,"private-token@example.test":"s.secret"}),
-        json!({"public":64}),
+        json!({"revision":0,"public":63,"protocol":null}),
+        json!({"revision":0,"public":64,"protocol":1025}),
+        json!({"revision":0,"public":null,"protocol":-1}),
+        json!({"public":64,"protocol":null}),
+        json!({"revision":0,"public":64,"protocol":null,"private-token@example.test":"s.secret"}),
+        json!({"revision":0,"public":64}),
     ] {
         let (status, answer) = send(&app, request(Method::PUT, Some(&plain), Some(body))?).await?;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -111,7 +126,7 @@ async fn request_limits_refuses_non_elevated_and_invalid_requests_without_writin
     let mut cross_site = request(
         Method::PUT,
         Some(&plain),
-        Some(json!({"public":64,"protocol":null})),
+        Some(json!({"revision":0,"public":64,"protocol":null})),
     )?;
     cross_site
         .headers_mut()
@@ -183,13 +198,29 @@ async fn request_limits_follows_concurrent_changes_and_applies_them_on_restart()
     assert_eq!(elevate(&app_a, &cookie_a).await?.0, StatusCode::OK);
     assert_eq!(elevate(&app_b, &cookie_b).await?.0, StatusCode::OK);
 
+    // Both decided about the same numbers. Only one of them can be right about what is in force.
+    let unchanged = json!(0);
     let (a, b) = tokio::try_join!(
-        put(&app_a, &cookie_a, Some(64), None),
-        put(&app_b, &cookie_b, None, Some(1024)),
+        put_after(&app_a, &cookie_a, &unchanged, Some(64), None),
+        put_after(&app_b, &cookie_b, &unchanged, None, Some(1024)),
     )?;
-    assert_eq!(a.0, StatusCode::OK);
-    assert_eq!(b.0, StatusCode::OK);
-    for reply in [a.1, b.1] {
+    let mut answers = [a.0, b.0];
+    answers.sort_unstable();
+    assert_eq!(answers, [StatusCode::OK, StatusCode::CONFLICT]);
+    assert_eq!(changes(pool).await?, 1);
+    let (late, a_late) = if a.0 == StatusCode::OK {
+        (&b, false)
+    } else {
+        (&a, true)
+    };
+    assert_eq!(late.1.pointer("/error/code"), Some(&json!("conflict")));
+    let retried = if a_late {
+        put(&app_a, &cookie_a, Some(64), None).await?
+    } else {
+        put(&app_b, &cookie_b, None, Some(1024)).await?
+    };
+    assert_eq!(retried.0, StatusCode::OK);
+    for reply in [if a_late { b.1 } else { a.1 }, retried.1] {
         assert_eq!(reply.get("changed_by"), None);
         assert!(reply.get("changed_at").is_some_and(Value::is_string));
         let text = reply.to_string();
@@ -273,11 +304,14 @@ async fn request_limits_keeps_valid_rates_on_faults() -> Result<()> {
         .await?;
     assert!(first.request_limits.refresh(pool).await.is_err());
     assert_eq!(
-        get_limits(&app_a, &cookie_a)
-            .await?
-            .1
-            .pointer("/public/requested"),
-        Some(&json!(public))
+        get_limits(&app_a, &cookie_a).await?.0,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Numbers that could not be read are not shown as current"
+    );
+    assert_eq!(
+        serde_json::to_value(first.request_limits.status())?.pointer("/public/requested"),
+        Some(&json!(public)),
+        "The replica keeps what it knows"
     );
     sqlx::query("ALTER TABLE missing_request_limit_events RENAME TO request_limit_events")
         .execute(pool)

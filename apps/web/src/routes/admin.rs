@@ -23,6 +23,7 @@ use crate::{
 use leptos::prelude::*;
 use leptos_router::{components::A, hooks::use_query_map};
 use permesi_web::dashboard::{Span, State};
+use std::collections::HashSet;
 
 pub(super) const CARD_NORMAL: &str = "min-w-0 rounded-lg border border-gray-200 bg-white p-4 sm:p-5 dark:border-gray-700 dark:bg-gray-800";
 pub(super) const CARD_WARNING: &str = "min-w-0 rounded-lg border border-amber-300 border-l-4 border-l-amber-500 bg-white p-4 sm:p-5 dark:border-amber-700 dark:border-l-amber-400 dark:bg-gray-800";
@@ -87,7 +88,7 @@ fn Dashboard(refused: RwSignal<bool>) -> impl IntoView {
         genesis_verdict(
             &monitor.genesis_health.get(),
             &alignment.get(),
-            monitor.genesis_keyset.with(KeysetSnapshot::is_stale),
+            monitor.genesis_keyset.with(KeysetSnapshot::is_unreadable),
             overdue.get(),
         )
     });
@@ -95,7 +96,7 @@ fn Dashboard(refused: RwSignal<bool>) -> impl IntoView {
     let trouble = Signal::derive(move || {
         verdicts.get().trouble() || !matches!(genesis.get().state, State::Healthy | State::Checking)
     });
-    note_key_changes(monitor, alignment);
+    note_key_changes(monitor, infra, alignment);
     let span = RwSignal::new(Span::default());
 
     view! {
@@ -126,9 +127,7 @@ fn Dashboard(refused: RwSignal<bool>) -> impl IntoView {
             <ServiceCards infra verdicts span />
             <RecentEvents monitor infra />
 
-            <Show when=move || auth.admin_elevation.get().is_some_and(|grant|
-                js_sys::Date::parse(&grant.expires_at) > js_sys::Date::now()
-            ) fallback=SettingsNotice>
+            <Show when=move || is_elevated(auth) fallback=SettingsNotice>
                 <PlatformSettingsSection settings_refresh />
             </Show>
             <AdminNavCards />
@@ -209,31 +208,48 @@ pub(super) fn SpanChoice(span: RwSignal<Span>) -> impl IntoView {
     }
 }
 
-/// Puts into the events when Permesi stops or starts to accept the key Genesis signs with. An
-/// unknown answer changes nothing.
-fn note_key_changes(monitor: AdminMonitor, alignment: Signal<KeyAlignment>) {
-    Effect::new(move |refused: Option<bool>| {
-        let refused = refused.unwrap_or(false);
+/// Puts into the events when a replica of Permesi stops or starts to accept the key Genesis signs
+/// with. Each replica has its own keys, so one that accepts the key says nothing about another
+/// that did not. An unknown answer changes nothing.
+fn note_key_changes(
+    monitor: AdminMonitor,
+    infra: Signal<InfraSnapshot>,
+    alignment: Signal<KeyAlignment>,
+) {
+    Effect::new(move |refusing: Option<HashSet<String>>| {
+        let mut refusing = refusing.unwrap_or_default();
+        let replica = infra.with(|infra| {
+            infra
+                .last_good
+                .as_ref()
+                .and_then(|data| data.history.as_ref())
+                .map_or_else(String::new, |history| history.replica.clone())
+        });
         match alignment.get() {
-            KeyAlignment::Mismatch { .. } if !refused => {
-                monitor.note(
-                    "error",
-                    "Permesi does not accept the signing key of Genesis",
-                );
-                true
-            }
-            KeyAlignment::Accepted if refused => {
+            KeyAlignment::Mismatch { .. } if refusing.insert(replica.clone()) => monitor.note(
+                "error",
+                "Permesi does not accept the signing key of Genesis",
+            ),
+            KeyAlignment::Accepted if refusing.remove(&replica) => {
                 monitor.note("info", "Permesi accepts the signing key of Genesis again");
-                false
             }
-            _ => refused,
+            _ => {}
         }
+        refusing
     });
+}
+
+/// Whether the browser remembers an elevation that still runs. The server decides about each
+/// setting again.
+pub(super) fn is_elevated(auth: AuthContext) -> bool {
+    auth.admin_elevation
+        .get()
+        .is_some_and(|grant| js_sys::Date::parse(&grant.expires_at) > js_sys::Date::now())
 }
 
 /// Offer the existing step-up flow without mounting any settings resources.
 #[component]
-fn SettingsNotice() -> impl IntoView {
+pub(super) fn SettingsNotice() -> impl IntoView {
     view! {
         <div id="admin-settings-notice" class="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-slate-50/90 p-4 text-sm text-gray-700 sm:p-6 dark:border-gray-700/80 dark:bg-gray-900/60 dark:text-gray-300">
             <p>"Confirm that it's you to see and change settings."</p>

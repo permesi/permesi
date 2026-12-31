@@ -266,7 +266,8 @@ still in progress. See [metrics](metrics.md#traffic-in-the-admin-console).
 `X-Permesi-Zero-Token` header of an empty `POST /v1/auth/admin/flow-check`. The
 same offline verifier used by real sign-in returns accepted, rejected, or
 unavailable when the verifier has no usable keys. A missing header is rejected.
-The endpoint also runs a bounded PostgreSQL query and an OpenBao health probe.
+The endpoint also runs a bounded PostgreSQL query and an OpenBao health probe, and names the
+replica that answered.
 It leaves the token usable, creates no sign-in, and makes no database changes.
 Each replica accepts up to three checks per operator per minute and runs one at a
 time. A refused check returns HTTP 429 with `Retry-After`.
@@ -278,7 +279,9 @@ time. A refused check returns HTTP 429 with `Retry-After`.
 2. Enter a public or protocol rate between 64 and 1024 requests per second or
    choose the deployment default. A save applies both fields together and
    appends the actor and change time to the database audit. The API reports the
-   timestamp and keeps the actor's identity in the audit table.
+   timestamp and keeps the actor's identity in the audit table. When another operator changed
+   the limits after the page read them, the save is refused with `409` and the page shows the
+   new numbers.
 3. Allow a few seconds for the other replicas to pick up the change. A restart
    restores the stored policy. To undo the change, save the deployment defaults.
 

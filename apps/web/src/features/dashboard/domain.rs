@@ -23,6 +23,9 @@ pub struct History {
     pub replica: String,
     pub started_at: String,
     pub version: String,
+    /// The clock of the server when it answered.
+    #[serde(default)]
+    pub now: String,
     /// Upper bounds of the response times that [`Slot::within`] counts.
     pub bounds_ms: Vec<u32>,
     pub connections_max: u32,
@@ -209,10 +212,40 @@ pub fn response_time(bounds_ms: &[u32], slots: &[Slot], percent: u64) -> Quantil
         })
 }
 
-/// The time that `percent` of the measured checks did not exceed, or nothing for too few of them.
+/// One regular check of a service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check {
+    /// Nobody looked, which says nothing about the service.
+    Missing,
+    Failed,
+    /// It answered after this many milliseconds.
+    Took(u32),
+}
+
+impl Check {
+    /// What a probe says, or a missing one.
+    #[must_use]
+    pub fn of(probe: Option<(bool, Option<u32>)>) -> Self {
+        match probe {
+            None => Self::Missing,
+            Some((true, Some(ms))) => Self::Took(ms),
+            Some(_) => Self::Failed,
+        }
+    }
+
+    #[must_use]
+    pub const fn ms(self) -> Option<u32> {
+        match self {
+            Self::Took(ms) => Some(ms),
+            Self::Missing | Self::Failed => None,
+        }
+    }
+}
+
+/// The time that `percent` of the checks with an answer did not exceed, or nothing for too few.
 #[must_use]
-pub fn probe_time(times: &[Option<u32>], percent: usize) -> Option<u32> {
-    let mut known: Vec<_> = times.iter().flatten().copied().collect();
+pub fn probe_time(checks: &[Check], percent: usize) -> Option<u32> {
+    let mut known: Vec<_> = checks.iter().filter_map(|check| check.ms()).collect();
     if u64::try_from(known.len()).unwrap_or(u64::MAX) < ENOUGH {
         return None;
     }
@@ -372,18 +405,26 @@ pub struct Chart {
     pub line: String,
     /// The same line closed at the bottom, one area for each part.
     pub area: String,
-    /// Where values are missing.
-    pub gaps: Vec<String>,
+    /// Where a check failed.
+    pub failures: Vec<String>,
 }
 
-/// Draws `values` into a chart with room for `places`. Values that are missing leave a gap.
+/// Draws `values` into a chart with room for `places`. A failed or missing check leaves a gap in
+/// the line, and only the failed one a mark.
 #[must_use]
-pub fn chart(values: &[Option<u32>], places: usize) -> Chart {
+pub fn chart(values: &[Check], places: usize) -> Chart {
     const WIDTH: f64 = 240.0;
     const BOTTOM: f64 = 42.0;
     const HEIGHT: f64 = 36.0;
     let number = |value: usize| u32::try_from(value).map_or(0.0, f64::from);
-    let top = f64::from(values.iter().flatten().copied().max().unwrap_or(0).max(1));
+    let top = f64::from(
+        values
+            .iter()
+            .filter_map(|check| check.ms())
+            .max()
+            .unwrap_or(0)
+            .max(1),
+    );
     let step = WIDTH / number(places.saturating_sub(1).max(1));
     let first = places.saturating_sub(values.len());
     let mut chart = Chart::default();
@@ -409,11 +450,13 @@ pub fn chart(values: &[Option<u32>], places: usize) -> Chart {
     };
     for (index, value) in values.iter().enumerate() {
         let x = number(first + index) * step;
-        if let Some(value) = value {
-            part.push((x, BOTTOM - f64::from(*value) / top * HEIGHT));
+        if let Some(value) = value.ms() {
+            part.push((x, BOTTOM - f64::from(value) / top * HEIGHT));
         } else {
             close(&mut chart, &mut part);
-            chart.gaps.push(format!("{x:.1}"));
+            if *value == Check::Failed {
+                chart.failures.push(format!("{x:.1}"));
+            }
         }
     }
     close(&mut chart, &mut part);
@@ -513,6 +556,8 @@ pub struct FlowTest {
     pub steps: [Step; 5],
     /// Why it failed and what that means.
     pub problem: Option<&'static str>,
+    /// The replica of Permesi that checked the token.
+    pub replica: Option<String>,
 }
 
 impl Default for FlowTest {
@@ -534,6 +579,7 @@ impl FlowTest {
                 Step::Skipped,
             ],
             problem: None,
+            replica: None,
         }
     }
 
@@ -573,10 +619,10 @@ impl FlowTest {
             .position(|step| matches!(step, Step::Failed(_)))
     }
 
-    /// Time of all steps that were measured.
+    /// Time of the three requests. The checks of the last measured step are a part of the third.
     #[must_use]
     pub fn total_ms(&self) -> u32 {
-        self.steps.iter().fold(0, |sum, step| match step {
+        self.steps.iter().take(3).fold(0, |sum, step| match step {
             Step::Passed(ms) | Step::Failed(ms) => sum.saturating_add(*ms),
             _ => sum,
         })
@@ -588,16 +634,19 @@ impl FlowTest {
         if self.running().is_some() {
             return None;
         }
+        let replica = self.replica.as_ref().map_or_else(String::new, |replica| {
+            format!(" Replica {replica} answered.")
+        });
         Some(self.failed().map_or_else(
             || {
                 format!(
-                    "The path to a sign-in works ({} ms). No session was created or tested.",
+                    "The path to a sign-in works ({} ms).{replica} No session was created or tested.",
                     self.total_ms()
                 )
             },
             |index| {
                 format!(
-                    "Failed at: {}.",
+                    "Failed at: {}.{replica}",
                     FLOW_STEPS.get(index).copied().unwrap_or_default()
                 )
             },
@@ -664,11 +713,10 @@ mod tests {
 
     #[test]
     fn probe_time_leaves_out_failed_checks() {
-        let mut times: Vec<_> = (1..=20).map(Some).collect();
-        times.push(None);
+        let mut times: Vec<_> = (1..=20).map(Check::Took).collect();
+        times.extend([Check::Failed, Check::Missing]);
         assert_eq!(probe_time(&times, 95), Some(19));
-        times.pop();
-        times.pop();
+        times.remove(0);
         assert_eq!(probe_time(&times, 95), None);
     }
 
@@ -740,9 +788,22 @@ mod tests {
 
     #[test]
     fn chart_ends_at_the_right_edge_and_leaves_gaps() {
-        let drawn = chart(&[Some(0), Some(10), None, Some(5)], 5);
-        assert_eq!(drawn.line, "M60.0 42.0L120.0 6.0M240.0 24.0L240.1 24.0");
-        assert_eq!(drawn.gaps, ["180.0"]);
+        let drawn = chart(
+            &[
+                Check::Took(0),
+                Check::Took(10),
+                Check::Failed,
+                Check::Missing,
+                Check::Took(5),
+            ],
+            5,
+        );
+        assert_eq!(drawn.line, "M0.0 42.0L60.0 6.0M240.0 24.0L240.1 24.0");
+        assert_eq!(
+            drawn.failures,
+            ["120.0"],
+            "A check that nobody made is no failure"
+        );
         assert!(drawn.area.ends_with('Z'));
         assert_eq!(chart(&[], 30), Chart::default());
     }
@@ -761,7 +822,8 @@ mod tests {
             test.pass(ms);
         }
         assert_eq!(test.steps.last(), Some(&Step::Skipped));
-        assert_eq!(test.total_ms(), 100);
+        // The last checks ran inside of the third request.
+        assert_eq!(test.total_ms(), 60);
         assert!(
             test.result()
                 .is_some_and(|text| text.contains("No session"))

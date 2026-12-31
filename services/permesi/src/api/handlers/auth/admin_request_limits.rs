@@ -3,7 +3,7 @@
 //! ## Flow Overview
 //! The full session and elevation authorize a read or the start of a change. A
 //! writer takes the session and settings locks, verifies the elevation again,
-//! appends one event, then publishes the committed revision to the local replica.
+//! refuses a decision about older numbers, appends one event, then publishes the committed revision to the local replica.
 //! Errors carry no caller values or database details.
 
 use super::{
@@ -23,7 +23,8 @@ use axum::{
 use sqlx::PgPool;
 use std::sync::Arc;
 
-/// Read both replica-local effective rates. Requires a live full session and current elevation.
+/// Read both rates. Requires a live full session and current elevation. The replica applies the
+/// newest stored change first, so a form never starts from numbers that are already outdated.
 #[utoipa::path(
     get,
     path = "/v1/auth/admin/request-limits",
@@ -31,7 +32,7 @@ use std::sync::Arc;
         (status = 200, description = "Limits applied on this replica. Cache-Control: no-store.", body = RequestLimitsStatus),
         (status = 401, description = "Missing, expired or limited session, or inactive account."),
         (status = 403, description = "No current operator elevation."),
-        (status = 503, description = "Authorization storage unavailable."),
+        (status = 503, description = "The stored limits or the authorization could not be read."),
     ),
     tag = "auth"
 )]
@@ -41,6 +42,10 @@ pub(crate) async fn get_request_limits(
     State(limits): State<Arc<RequestLimits>>,
 ) -> Result<Json<RequestLimitsStatus>, StatusCode> {
     require_elevation(&headers, &pool).await?;
+    limits
+        .refresh(&pool)
+        .await
+        .map_err(|err| unavailable("read request limits", &err))?;
     Ok(Json(limits.status()))
 }
 
@@ -55,6 +60,7 @@ pub(crate) async fn get_request_limits(
         (status = 400, description = "Malformed JSON."),
         (status = 401, description = "Missing, expired or limited session, or inactive account."),
         (status = 403, description = "No current operator elevation or cross-site request refused."),
+        (status = 409, description = "Somebody changed the limits since `revision`. Nothing changed; read them again."),
         (status = 413, description = "Request body exceeds the size limit."),
         (status = 415, description = "Expected application/json."),
         (status = 422, description = "Invalid request fields or rate outside the override bounds."),
@@ -89,7 +95,8 @@ pub(crate) async fn set_request_limits(
     confirm_elevation(guard.connection(), &headers).await?;
     let event = LimitsEvent::store(guard.connection(), actor, change)
         .await
-        .map_err(|err| unavailable("append request limits", &err))?;
+        .map_err(|err| unavailable("append request limits", &err))?
+        .ok_or(StatusCode::CONFLICT)?;
     guard
         .commit()
         .await

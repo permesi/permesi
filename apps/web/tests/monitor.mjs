@@ -61,7 +61,7 @@ export function flowReply(path, method, token, body) {
   flowChecks.push({method, token});
   // The server refuses a body, as it needs none.
   if (body.length) return [400, ''];
-  return flowCheck ?? [200, {token: 'accepted', database: {ok: true, ms: 2}, openbao: {ok: true, ms: 9}}];
+  return flowCheck ?? [200, {replica: 'k3f9', token: 'accepted', database: {ok: true, ms: 2}, openbao: {ok: true, ms: 9}}];
 }
 
 /** Status and additions for `/v1/auth/admin/infra`, or null outside of the check. */
@@ -289,7 +289,7 @@ async function checkFlow({wait, evaluate, click, screenshots, tokens}) {
   await wait(`${steps}==='Passed,Passed,Failed,Skipped,Skipped'`);
   await wait(says('#admin-events', 'The test of the authentication flow failed'));
   await screenshots('monitor-flow-failed');
-  flowCheck = [200, {token: 'accepted', database: {ok: false, ms: null}, openbao: {ok: true, ms: 9}}];
+  flowCheck = [200, {replica: 'k3f9', token: 'accepted', database: {ok: false, ms: null}, openbao: {ok: true, ms: 9}}];
   await click('Test authentication flow');
   await wait(`${steps}==='Passed,Passed,Passed,Failed,Skipped'`);
   flowCheck = [404, ''];

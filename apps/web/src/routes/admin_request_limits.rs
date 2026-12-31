@@ -4,7 +4,9 @@
 //! 1. The server says the limits in force, its own settings and the bounds.
 //! 2. A changed number is a draft. New numbers from the server never overwrite it.
 //! 3. A lower limit turns people away, so it is confirmed first.
-//! 4. After a change without a clear answer the form waits until the limits were read again.
+//! 4. A change names the limits it was decided about. When somebody else changed them meanwhile,
+//!    the server refuses, and the operator decides again about the new numbers.
+//! 5. After a change without a clear answer the form waits until the limits were read again.
 //!
 //! Security boundary: the server checks elevation and bounds and records who changed what. The
 //! limits here never hold back the management requests that undo them.
@@ -22,7 +24,7 @@ use crate::{
     features::auth::{client, state::use_auth},
     routes::paths,
 };
-use leptos::prelude::*;
+use leptos::{prelude::*, wasm_bindgen::JsCast, web_sys::HtmlElement};
 use leptos_router::components::A;
 use permesi_web::dashboard::traffic::{Limit, OutOfBounds, RequestLimits, RequestLimitsChange};
 
@@ -51,7 +53,11 @@ impl Form {
             let saved = saved.as_ref()?;
             Some(saved.public.parse(&public).and_then(|public| {
                 let protocol = saved.protocol.parse(&protocol)?;
-                Ok(RequestLimitsChange { public, protocol })
+                Ok(RequestLimitsChange {
+                    revision: saved.revision,
+                    public,
+                    protocol,
+                })
             }))
         })
     }
@@ -64,6 +70,37 @@ impl Form {
                     || protocol.trim() != saved.protocol.effective.to_string()
             })
         })
+    }
+
+    /// Takes limits that were read again. A number nobody changed here follows them, so that it
+    /// never looks like a wish of this operator. An answer older than the known limits is ignored.
+    fn take(self, limits: RequestLimits) {
+        let before = self.saved.get_untracked();
+        if before
+            .as_ref()
+            .is_some_and(|before| before.revision > limits.revision)
+        {
+            return;
+        }
+        let fields = [
+            (
+                self.public,
+                before.as_ref().map(|b| b.public),
+                limits.public,
+            ),
+            (
+                self.protocol,
+                before.as_ref().map(|b| b.protocol),
+                limits.protocol,
+            ),
+        ];
+        self.saved.set(Some(limits));
+        for (draft, before, now) in fields {
+            let text = draft.get_untracked();
+            if before.is_none_or(|before| text.trim() == before.effective.to_string()) {
+                draft.set(now.effective.to_string());
+            }
+        }
     }
 
     /// Puts the limits in force into the form.
@@ -114,7 +151,7 @@ pub(super) fn RequestLimitsSection(refresh: RwSignal<u32>) -> impl IntoView {
         saved,
         public: RwSignal::new(String::new()),
         protocol: RwSignal::new(String::new()),
-        busy: Signal::derive(move || pending.get() || unconfirmed.get()),
+        busy: Signal::derive(move || pending.get() || unconfirmed.get() || unreadable.get()),
         pending,
         staged: RwSignal::new(None),
         confirm: RwSignal::new(false),
@@ -130,14 +167,10 @@ pub(super) fn RequestLimitsSection(refresh: RwSignal<u32>) -> impl IntoView {
         if let Some((began, answer)) = state.get()
             && began == changes.get_value()
         {
-            let untouched = !untrack(move || form.dirty());
             unreadable.set(answer.is_err());
             if let Ok(limits) = answer {
-                saved.set(Some(limits));
                 unconfirmed.set(false);
-                if untouched {
-                    form.discard();
-                }
+                form.take(limits);
             }
         }
     });
@@ -151,8 +184,9 @@ pub(super) fn RequestLimitsSection(refresh: RwSignal<u32>) -> impl IntoView {
                     form.discard();
                     message.set(Some((
                         AlertKind::Success,
-                        "Saved. Every replica uses the new limits within a few seconds.",
+                        "Saved. This replica uses the new limits, and the others follow within seconds.",
                     )));
+                    keep_focus();
                 }
                 Err(error) => {
                     unconfirmed.set(!is_refusal(&error));
@@ -194,15 +228,31 @@ pub(super) fn RequestLimitsSection(refresh: RwSignal<u32>) -> impl IntoView {
 fn Heading() -> impl IntoView {
     view! {
             <div class="min-w-0 space-y-1">
-                <h2 id="request-limits-heading" class="flex items-center gap-2 text-base font-semibold text-gray-900 dark:text-white">
+                <h2 id="request-limits-heading" tabindex="-1" class="flex items-center gap-2 text-base font-semibold text-gray-900 dark:text-white">
                     <Icon name=IconName::Settings size=icon_size::CONTROL class="text-gray-400 dark:text-gray-500" />
                     "Request limits"
                 </h2>
                 <p class="text-xs text-gray-500 dark:text-gray-400">
-                    "How many requests per second each replica accepts before it turns more away. A change reaches every replica within seconds and stays after a restart. These pages have their own limit, so a low number never locks you out."
+                    "How many requests per second each replica accepts before it turns more away. A change reaches every replica within seconds and stays after a restart. Accounts, images and these pages have limits of their own, so a low number never locks you out."
                 </p>
             </div>
     }
+}
+
+/// A saved change switches off or removes the button that sent it. The keyboard then continues at
+/// the heading, unless the operator went on to something else meanwhile.
+fn keep_focus() {
+    request_animation_frame(|| {
+        let lost = document()
+            .active_element()
+            .is_none_or(|element| element.tag_name() == "BODY");
+        let heading = document()
+            .get_element_by_id("request-limits-heading")
+            .and_then(|heading| heading.dyn_into::<HtmlElement>().ok());
+        if lost && let Some(heading) = heading {
+            let _ = heading.focus();
+        }
+    });
 }
 
 /// Whether the server answered that it changed nothing. Any other failure leaves that open.
@@ -224,6 +274,9 @@ fn change_failed(error: &AppError) -> &'static str {
         AppError::Http {
             status: 401 | 403, ..
         } => "Not changed: confirm that it's you and try again.",
+        AppError::Http { status: 409, .. } => {
+            "Not changed: somebody else changed the limits meanwhile. Look at the numbers and save again."
+        }
         _ => "The change could not be confirmed. The limits are being read again.",
     }
 }
@@ -266,7 +319,7 @@ fn LimitsForm(form: Form, dirty: Signal<bool>) -> impl IntoView {
                 <LimitCard
                     id="limit-public"
                     title="Requests of people"
-                    scope="Signing in and up, resetting a password, and pages of the own account."
+                    scope="Signing in and up, and resetting a password."
                     limit=public
                     draft=form.public
                     busy=form.busy

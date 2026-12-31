@@ -4,10 +4,14 @@
 //! never compares two replicas. A failed or old reading keeps its values and says that they are
 //! old. Prometheus stays the place for all replicas together, the past, and alerts.
 //!
-//! The route asks for an elevation, because the limits below need one.
+//! An operator reads the numbers without an elevation, as on the dashboard. Only the limits below
+//! need one.
 
 use super::{
-    admin::{CARD_DANGER, CARD_NORMAL, CARD_WARNING, InfraErrorNotice, MonitorButtons, SpanChoice},
+    admin::{
+        CARD_DANGER, CARD_NORMAL, CARD_WARNING, InfraErrorNotice, MonitorButtons, SettingsNotice,
+        SpanChoice, is_elevated,
+    },
     admin_monitor::{AdminMonitor, InfraSnapshot, MonitorStatusBar, create_admin_monitor},
     admin_request_limits::RequestLimitsSection,
 };
@@ -16,26 +20,23 @@ use crate::{
         Alert, AlertKind, DateTime, Icon, IconName, Spinner, StatusBadge, StatusTone, icon_size,
         ui::ElevationPrompt,
     },
-    features::auth::RequireAdmin,
+    features::auth::state::use_auth,
 };
 use leptos::prelude::*;
 use permesi_web::dashboard::{
-    Slot, Span, Task, Totals, response_time,
+    DatabaseProbe, History, Slot, Span, Task, Totals, response_time,
     traffic::{Coping, SignIns, task_text},
 };
 
-/// Traffic of one replica and the request limits, for elevated operators.
+/// Traffic of one replica for operators, and the request limits while they are elevated.
 #[component]
 pub(crate) fn AdminTrafficPage() -> impl IntoView {
-    view! { <RequireAdmin children=move || view! { <Gate /> } /> }
-}
-
-/// Permesi can refuse the numbers although the browser still remembers an elevation.
-#[component]
-fn Gate() -> impl IntoView {
+    let auth = use_auth();
+    // The server can refuse the numbers although the browser still remembers an operator.
     let refused = RwSignal::new(false);
+    let open = move || auth.is_operator.get() && auth.is_full_session.get() && !refused.get();
     view! {
-        <Show when=move || !refused.get() fallback=ElevationPrompt>
+        <Show when=open fallback=ElevationPrompt>
             <TrafficPage refused />
         </Show>
     }
@@ -48,8 +49,8 @@ struct Traffic {
     sign_ins: SignIns,
     typical: String,
     slowest: String,
-    in_use: u32,
-    open: u32,
+    /// The check of the database in the last minute, if there was one.
+    probe: Option<DatabaseProbe>,
     max: u32,
     seconds: u64,
     tasks: Vec<Task>,
@@ -59,21 +60,19 @@ impl Traffic {
     fn of(infra: &InfraSnapshot, span: Span) -> Option<Self> {
         let history = infra.last_good.as_ref()?.history.as_ref()?;
         let slots: &[Slot] = span.of(history);
-        let probe = slots.iter().rev().find_map(|slot| slot.database);
         Some(Self {
             totals: Totals::of(slots),
             sign_ins: SignIns::of(slots),
             typical: response_time(&history.bounds_ms, slots, 50).text(),
             slowest: response_time(&history.bounds_ms, slots, 95).text(),
-            in_use: probe.map_or(0, |probe| probe.in_use),
-            open: probe.map_or(0, |probe| probe.open),
+            probe: slots.iter().rev().take(2).find_map(|slot| slot.database),
             max: history.connections_max,
-            seconds: u64::try_from(slots.len()).unwrap_or_default() * 30,
+            seconds: covered(history, slots),
             tasks: history.tasks.clone(),
         })
     }
 
-    /// Requests per second, with one decimal. The open half minute makes it a little too low.
+    /// Requests per second, with one decimal.
     fn rate(&self) -> String {
         let tenths = (self.totals.requests * 10)
             .checked_div(self.seconds)
@@ -82,8 +81,22 @@ impl Traffic {
     }
 }
 
+/// How many seconds the slots really cover. The newest one is still open.
+fn covered(history: &History, slots: &[Slot]) -> u64 {
+    let start = slots
+        .first()
+        .map_or(f64::NAN, |slot| js_sys::Date::parse(&slot.start));
+    let seconds = ((js_sys::Date::parse(&history.now) - start) / 1_000.0).ceil();
+    if (1.0..=7_200.0).contains(&seconds) {
+        format!("{seconds:.0}").parse().unwrap_or(1)
+    } else {
+        u64::try_from(slots.len()).unwrap_or_default() * 30
+    }
+}
+
 #[component]
 fn TrafficPage(refused: RwSignal<bool>) -> impl IntoView {
+    let auth = use_auth();
     let monitor = create_admin_monitor(refused, false);
     let limits_refresh = RwSignal::new(0_u32);
     let span = RwSignal::new(Span::default());
@@ -101,7 +114,11 @@ fn TrafficPage(refused: RwSignal<bool>) -> impl IntoView {
                 .map(|traffic| Coping::of(&traffic.totals, &traffic.sign_ins))
         })
     });
-    let trouble = Signal::derive(move || coping.get().is_some_and(|state| state != Coping::Calm));
+    let trouble = Signal::derive(move || {
+        coping
+            .get()
+            .is_some_and(|state| !matches!(state, Coping::Calm | Coping::Quiet))
+    });
 
     view! {
         <div
@@ -138,7 +155,9 @@ fn TrafficPage(refused: RwSignal<bool>) -> impl IntoView {
                     </div>
                 </div>
             </Show>
-            <RequestLimitsSection refresh=limits_refresh />
+            <Show when=move || is_elevated(auth) fallback=SettingsNotice>
+                <RequestLimitsSection refresh=limits_refresh />
+            </Show>
         </div>
     }
 }
@@ -154,24 +173,35 @@ fn Verdict(
     span: RwSignal<Span>,
 ) -> impl IntoView {
     let known = Memo::new(move |_| infra.with(|infra| infra.last_good.is_some()));
+    let unreadable = Memo::new(move |_| {
+        infra.with(|infra| infra.last_good.is_none() && infra.latest_error.is_some())
+    });
     let loading = Memo::new(move |_| infra.with(|infra| infra.initial_loading));
     let spoken = Memo::new(move |_| {
         if stale.get() {
             return "The traffic numbers are out of date.";
         }
+        if unreadable.get() {
+            return "The status of Permesi could not be loaded.";
+        }
         match coping.get() {
             Some(Coping::Failing) => "Requests fail with server errors.",
             Some(Coping::Limiting) => "A limit turns requests away.",
-            Some(Coping::Guessing) => "Most entered passwords are wrong.",
+            Some(Coping::Guessing) => "Most sign-ins with a password have no result.",
+            Some(Coping::Errors) => "A few requests failed with a server error.",
+            Some(Coping::Quiet) => "No requests in this time.",
             Some(Coping::Calm) => "No limit turned requests away, and Permesi works.",
             None => "",
         }
     });
-    // Opening the page is no change.
+    // Opening the page is no change, unless there is something to act on.
+    let calm = move || matches!(coping.get_untracked(), Some(Coping::Calm | Coping::Quiet));
     let announced = RwSignal::new("");
     Effect::new(move |before: Option<&'static str>| {
         let now = spoken.get();
-        if before.is_some_and(|before| !before.is_empty() && before != now) {
+        let changed = before.is_some_and(|before| !before.is_empty() && before != now);
+        let trouble_first = before.is_none_or(str::is_empty) && !now.is_empty() && !calm();
+        if changed || trouble_first {
             announced.set(now);
         }
         now
@@ -232,10 +262,21 @@ fn sentence(state: Coping, traffic: &Traffic, span: Span) -> (AlertKind, String)
         Coping::Guessing => (
             AlertKind::Warning,
             format!(
-                "{} of {} entered passwords led to no sign-in in {time}. Somebody may be guessing passwords. Network Limits can ban a network.",
+                "{} of {} sign-ins with a password had no result in {time}. Somebody may be guessing passwords; Network Limits can ban a network. With several replicas, some may have ended at another one.",
                 traffic.sign_ins.unfinished(),
                 traffic.sign_ins.entered
             ),
+        ),
+        Coping::Errors => (
+            AlertKind::Warning,
+            format!(
+                "{} of {} requests failed with a server error in {time}. That is too few to say that Permesi has a problem: look at the log if it goes on.",
+                traffic.totals.failed, traffic.totals.requests
+            ),
+        ),
+        Coping::Quiet => (
+            AlertKind::Info,
+            format!("This replica answered no request in {time}, so the numbers say nothing."),
         ),
         Coping::Calm => (
             AlertKind::Success,
@@ -318,11 +359,13 @@ fn RequestsCard(
     let badge = Signal::derive(move || match coping.get() {
         Some(Coping::Failing) => (StatusTone::Danger, "Errors".to_owned()),
         Some(Coping::Limiting) => (StatusTone::Warning, "Limiting".to_owned()),
-        _ => (StatusTone::Positive, "Accepted".to_owned()),
+        Some(Coping::Errors) => (StatusTone::Warning, "Some errors".to_owned()),
+        Some(Coping::Quiet) | None => (StatusTone::Neutral, "No requests".to_owned()),
+        Some(Coping::Guessing | Coping::Calm) => (StatusTone::Positive, "Accepted".to_owned()),
     });
     view! {
         <Card id="traffic-requests" title="Requests" icon=IconName::Raise badge stale>
-            <Row label="All" traffic value=|t| format!("{} ({})", t.totals.requests, t.rate()) />
+            <Row label="Answered" traffic value=|t| format!("{} ({})", t.totals.requests, t.rate()) />
             <Row label="Turned away by a limit" traffic value=|t| t.totals.refused.to_string() />
             <Row label="Failed with a server error" traffic value=|t| t.totals.failed.to_string() />
         </Card>
@@ -341,20 +384,20 @@ fn SignInsCard(
     });
     let badge = Signal::derive(move || {
         if guessing.get() {
-            (StatusTone::Warning, "Many wrong passwords".to_owned())
+            (StatusTone::Warning, "Many without a result".to_owned())
         } else {
             (StatusTone::Neutral, "As usual".to_owned())
         }
     });
     view! {
         <Card id="traffic-sign-ins" title="Sign-ins" icon=IconName::SignIn badge stale>
-            <Row label="Passwords entered" traffic value=|t| t.sign_ins.entered.to_string() />
-            <Row label="Of those, right" traffic value=|t| t.sign_ins.completed.to_string() />
-            <Row label="Started without a result" traffic value=|t| t.sign_ins.unfinished().to_string() />
+            <Row label="Begun with a password" traffic value=|t| t.sign_ins.entered.to_string() />
+            <Row label="Ended with the right password" traffic value=|t| t.sign_ins.completed.to_string() />
+            <Row label="Without a result" traffic value=|t| t.sign_ins.unfinished().to_string() />
             <Row label="Passkeys and providers" traffic value=|t| t.sign_ins.others.to_string() />
-            <Row label="Refused without a password" traffic value=|t| t.sign_ins.refused.to_string() />
+            <Row label="Refused passkeys, providers and second steps" traffic value=|t| t.sign_ins.refused.to_string() />
             <p class=NOTE>
-                "The browser finds out that a password is wrong and stops, so those without a result are mostly wrong passwords."
+                "The browser finds out that a password is wrong and stops, so those without a result are mostly wrong passwords. With several replicas, a sign-in can begin at one and end at another."
             </p>
         </Card>
     }
@@ -362,24 +405,26 @@ fn SignInsCard(
 
 #[component]
 fn SpeedCard(traffic: Memo<Option<Traffic>>, stale: Memo<bool>) -> impl IntoView {
-    let full = move || {
-        traffic.with(|t| {
-            t.as_ref()
-                .is_some_and(|t| t.max > 0 && t.in_use * 10 > t.max * 9)
-        })
-    };
     let badge = Signal::derive(move || {
-        if full() {
-            (StatusTone::Warning, "Almost full".to_owned())
-        } else {
-            (StatusTone::Positive, "Room left".to_owned())
-        }
+        let probe = traffic.with(|t| t.as_ref().and_then(|t| Some((t.probe?, t.max))));
+        let (tone, label) = match probe {
+            None => (StatusTone::Neutral, "Not checked"),
+            Some((probe, _)) if !probe.ok => (StatusTone::Danger, "Database fails"),
+            Some((probe, max)) if max > 0 && probe.in_use * 10 > max * 9 => {
+                (StatusTone::Warning, "Almost full")
+            }
+            Some(_) => (StatusTone::Positive, "Room left"),
+        };
+        (tone, label.to_owned())
     });
     view! {
         <Card id="traffic-speed" title="Speed and database" icon=IconName::Clock badge stale>
             <Row label="Half of the requests" traffic value=|t| t.typical.clone() />
             <Row label="95% of the requests" traffic value=|t| t.slowest.clone() />
-            <Row label="Database connections in use" traffic value=|t| format!("{} of {} ({} open)", t.in_use, t.max, t.open) />
+            <Row label="Database connections in use" traffic value=|t| t.probe.map_or_else(
+                || "—".to_owned(),
+                |probe| format!("{} of {} ({} open)", probe.in_use, t.max, probe.open),
+            ) />
             <p class=NOTE>"Times need at least 20 requests. Connections are from the last check."</p>
         </Card>
     }
@@ -420,7 +465,7 @@ fn TasksCard(traffic: Memo<Option<Traffic>>, stale: Memo<bool>) -> impl IntoView
                             <span class="min-w-0 break-words">{task_text(&task.task).0}</span>
                             {task.last_success_at.map_or_else(
                                 || view! { <span>"Not yet"</span> }.into_any(),
-                                |at| view! { <span>"Worked " <DateTime value=at /></span> }.into_any(),
+                                |at| view! { <span>"Worked or started " <DateTime value=at /></span> }.into_any(),
                             )}
                         </li>
                     }).collect_view()}

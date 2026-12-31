@@ -31,6 +31,8 @@ use tokio_util::sync::CancellationToken;
 use utoipa::ToSchema;
 
 const SLOT_SECONDS: u64 = 30;
+/// Two missed samples of `OpenBao` make its last answer too old.
+const OPENBAO_FRESH: Duration = Duration::from_secs(3 * SLOT_SECONDS);
 const MAX_SLOTS: usize = 120;
 const MAX_EVENTS: usize = 100;
 const POLL: Duration = Duration::from_secs(5);
@@ -175,6 +177,8 @@ struct Window {
     conditions: BTreeMap<Condition, bool>,
     slot_openbao: Option<DependencyProbe>,
     latest_openbao: OpenBaoStatus,
+    /// When `latest_openbao` was read.
+    openbao_at: Option<Instant>,
 }
 
 /// Shared by the replica's worker, admin reads and explicit flow checks.
@@ -218,6 +222,7 @@ impl Traffic {
                 conditions: BTreeMap::new(),
                 slot_openbao: None,
                 latest_openbao: unknown_openbao("unknown"),
+                openbao_at: None,
             }),
         })
     }
@@ -252,7 +257,15 @@ impl Traffic {
         let mut window = self.lock();
         let now = Timestamp::now();
         let (current, tasks, credentials) = self.refresh(&mut window, now);
-        let mut openbao = window.latest_openbao.clone();
+        // An old answer says nothing about now, and must not look healthy.
+        let mut openbao = if window
+            .openbao_at
+            .is_some_and(|at| at.elapsed() < OPENBAO_FRESH)
+        {
+            window.latest_openbao.clone()
+        } else {
+            unknown_openbao("unknown")
+        };
         if let Some((token, ends)) = credentials
             .get(&["token"])
             .map(|ends| ("token", *ends))
@@ -278,6 +291,11 @@ impl Traffic {
             events: window.events.iter().cloned().collect(),
         };
         (history, openbao)
+    }
+
+    /// The name of this replica in the console.
+    pub(crate) fn replica(&self) -> &str {
+        &self.replica
     }
 
     /// Last database readiness measurement, with no acquisition or query.
@@ -309,7 +327,7 @@ impl Traffic {
             Ok(Err(_)) | Err(_) => unknown_openbao("error"),
         };
         let check = DependencyProbe {
-            ok: status.status == "ok" && status.sealed != Some(true),
+            ok: status.status == "ok" && status.sealed == Some(false),
             ms: Some(u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)),
         };
         Some((check, status))
@@ -335,6 +353,7 @@ impl Traffic {
             }
             window.slot_openbao = Some(probe);
             window.latest_openbao = status;
+            window.openbao_at = Some(Instant::now());
         }
     }
 
@@ -382,7 +401,8 @@ impl Traffic {
 
 impl Window {
     /// Close each interval in order, keeping at most 119 closed intervals plus the live one.
-    /// If the process was paused, the first observed delta covers the sampling gap.
+    /// If the process was paused, the newest of them holds everything since the pause began, and
+    /// the others have no readings, because nobody looked.
     fn roll(&mut self, now: Instant, current: &Totals, database: Option<DatabaseSample>) {
         let Some(past_deadline) = now.checked_duration_since(self.deadline) else {
             return;
@@ -404,35 +424,43 @@ impl Window {
                 .unwrap_or(Timestamp::MAX);
             self.slot_openbao = None;
         }
-        for _ in 0..retained {
-            let slot = current.since(
-                self.start,
-                &self.baseline,
-                database,
-                self.slot_openbao.take(),
-            );
+        for left in (0..retained).rev() {
+            let slot = if left == 0 {
+                current.since(
+                    self.start,
+                    &self.baseline,
+                    database,
+                    self.slot_openbao.take(),
+                )
+            } else {
+                self.baseline
+                    .since(self.start, &self.baseline, None, self.slot_openbao.take())
+            };
             self.start = self.start.saturating_add(secs).unwrap_or(Timestamp::MAX);
             self.deadline += interval;
             let failing = slot.requests >= FAILED_SAMPLE_MIN
                 && u128::from(slot.failed) * 100
                     > u128::from(slot.requests) * u128::from(FAILED_PERCENT);
-            self.transition(Condition::Requests, failing, self.start);
+            // Half a minute without a request proves no recovery.
+            if slot.requests > 0 {
+                self.transition(Condition::Requests, failing, self.start);
+            }
             if self.closed.len() == MAX_SLOTS - 1 {
                 self.closed.pop_front();
             }
             self.closed.push_back(slot);
-            self.baseline = Totals {
-                http: HttpSnapshot {
-                    requests: current.http.requests,
-                    failed: current.http.failed,
-                    refused: current.http.refused,
-                    within: current.http.within,
-                },
-                admissions: current.admissions,
-                sign_ins: current.sign_ins.clone(),
-                timeouts: current.timeouts,
-            };
         }
+        self.baseline = Totals {
+            http: HttpSnapshot {
+                requests: current.http.requests,
+                failed: current.http.failed,
+                refused: current.http.refused,
+                within: current.http.within,
+            },
+            admissions: current.admissions,
+            sign_ins: current.sign_ins.clone(),
+            timeouts: current.timeouts,
+        };
     }
 
     /// Record a problem or recovery only when the replica observes a state transition.
@@ -608,6 +636,7 @@ mod tests {
             conditions: BTreeMap::new(),
             slot_openbao: None,
             latest_openbao: unknown_openbao("unknown"),
+            openbao_at: None,
         };
         window.transition(Condition::Database, false, start);
         assert!(window.events.is_empty());
@@ -654,7 +683,23 @@ mod tests {
             "requests_recovered"
         );
 
-        for index in 3..=150 {
+        // Nobody looked for three intervals: the newest one has everything, and the gap is empty.
+        current.http.requests += 30;
+        current.http.failed += 30;
+        window.roll(clock + interval * 5, &current, None);
+        let requests: Vec<_> = window.closed.iter().map(|slot| slot.requests).collect();
+        assert_eq!(requests, [20, 20, 0, 0, 30]);
+        assert_eq!(
+            window.events.back().context("failing")?.code,
+            "requests_failing"
+        );
+        window.roll(clock + interval * 6, &current, None);
+        assert_eq!(
+            window.events.back().context("still failing")?.code,
+            "requests_failing"
+        );
+
+        for index in 7..=150 {
             window.roll(clock + interval * index, &current, None);
             window.transition(Condition::Database, index % 2 == 1, start);
         }
