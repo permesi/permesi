@@ -56,6 +56,9 @@ const LEASE_MAX_TTL: u64 = 600;
 /// its margin of a fifth of the TTL and several lookups.
 const NOTICEABLE: u64 = TOKEN_TTL / 5 + 6;
 
+/// What the service logs once it uses new credentials.
+const REPLACED: &str = "OpenBao credentials replaced while running";
+
 /// The service binary under test and the arguments specific to it.
 pub struct Service {
     pub name: &'static str,
@@ -273,13 +276,15 @@ impl LeaseFixture {
                 break replacement.insert(next).user.clone();
             }
             self.still_runs(&mut running)?;
-            let next = self
-                .users()
-                .await?
-                .into_iter()
-                .find(|user| !running.known.contains(user));
-            if let Some(next) = next {
-                break next;
+            // A new database user alone is not enough: the service may still have to stop before
+            // it uses that login.
+            if self.log()?.contains(REPLACED) {
+                break self
+                    .users()
+                    .await?
+                    .into_iter()
+                    .find(|user| !running.known.contains(user))
+                    .context("the service replaced its credentials without a new database user")?;
             }
             ensure!(
                 Instant::now() < deadline,
@@ -298,21 +303,21 @@ impl LeaseFixture {
             new.len()
         );
         let old_user = running.user.clone();
-        let mut serving = if let Some(next) = replacement {
-            next
-        } else {
-            let text = "OpenBao credentials replaced while running";
-            self.wait_for_log(&mut running, text).await?;
-            running
-        };
+        let known = running.known.clone();
+        let restarted = replacement.is_some();
+        let mut serving = replacement.unwrap_or(running);
         for token in old {
             self.revoke_or_expired(token).await?;
         }
         self.wait_until_dropped("old", &old_user).await?;
         let users = self.users().await?;
+        // A process that stopped while it replaced its credentials may have received a database
+        // login it never used. That one belongs to the new token too, and ends with it below.
         ensure!(
-            users == [next.clone()],
-            "expected only the new database user {next} after {old_user}, got {users:?}: {}",
+            users.contains(&next)
+                && users.iter().all(|user| !known.contains(user))
+                && (restarted || users.len() == 1),
+            "expected the new database user {next} after {old_user}, got {users:?}: {}",
             self.log()?
         );
         // Longer than the service trusts one health observation, so this is a fresh one.
@@ -328,7 +333,10 @@ impl LeaseFixture {
         for token in new {
             self.revoke(token).await?;
         }
-        self.wait_until_dropped("new", &next).await
+        for user in &users {
+            self.wait_until_dropped("new", user).await?;
+        }
+        Ok(())
     }
 
     fn still_runs(&self, running: &mut Running) -> Result<()> {
@@ -336,17 +344,6 @@ impl LeaseFixture {
             anyhow::bail!("the service stopped with {status}: {}", self.log()?);
         }
         Ok(())
-    }
-
-    async fn wait_for_log(&self, running: &mut Running, text: &str) -> Result<()> {
-        for _ in 0..40 {
-            if self.log()?.contains(text) {
-                return Ok(());
-            }
-            self.still_runs(running)?;
-            sleep(Duration::from_millis(250)).await;
-        }
-        anyhow::bail!("the service never logged: {text}")
     }
 
     async fn start_agent(&mut self) -> Result<()> {
