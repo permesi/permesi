@@ -27,6 +27,8 @@ JOBS = {
     "genesis": ("tokens_rollover", "5 0 * * *", "SELECT genesis_tokens_rollover(7, 2);"),
     "permesi": ("cleanup_expired_tokens", "15 0 * * *", "SELECT cleanup_expired_tokens();"),
 }
+# The keys of quotas.tf when the script uses the AppRole Agents.
+QUOTAS = {"signing", "credentials", "pki", "bootstrap", "cert", "approle", "approle-agent"}
 # These resources are conditional and are absent when the script uses the AppRole Agents.
 OPTIONAL_RESOURCES = {
     ("vault_kubernetes_auth_backend_role", "permesi_agent"),
@@ -191,6 +193,31 @@ class Backend:
     def query(self, sql, database="postgres"):
         return json.loads(self.sql(sql, database).stdout)
 
+    def read_tables(self, database, tables, sql):
+        """Read application tables as the administrator without running anything of their owner.
+
+        A view, a foreign or inherited table, or a column of a user-defined type could run code
+        with the administrator's rights. The lock keeps each table what it was when checked."""
+        checks = []
+        for table, columns in tables.items():
+            types = " AND ".join(
+                [f"(SELECT count(*) = {len(columns)} FROM pg_attribute WHERE attrelid=c.oid AND NOT attisdropped"
+                 f" AND (attname::text, atttypid) IN ({', '.join(f'({chr(39)}{name}{chr(39)}, {chr(39)}{kind}{chr(39)}::regtype::oid)' for name, kind in columns.items())}))"]
+                if columns else ["true"])
+            checks.append(f"""EXISTS (SELECT FROM pg_class c WHERE c.oid='public.{table}'::regclass
+                AND c.relkind='r' AND NOT c.relrowsecurity AND NOT c.relhassubclass AND NOT c.relispartition
+                AND {types})""")
+        locks = ", ".join(f"public.{table}" for table in tables)
+        return json.loads(self.sql(f"""
+            BEGIN;
+            LOCK TABLE ONLY {locks} IN ACCESS SHARE MODE;
+            DO $check$ BEGIN
+                IF NOT ({' AND '.join(checks)}) THEN RAISE EXCEPTION 'unexpected table'; END IF;
+            END $check$;
+            {sql}
+            COMMIT;
+        """, database).stdout)
+
     @contextmanager
     def lock(self):
         """Serialize apply across checkouts on this cluster, including the final reprobe."""
@@ -259,14 +286,14 @@ class Backend:
             if info["other"]:
                 raise InstanceError(f"{db} contains an unexpected schema")
             return False
-        ready = self.query(f"""
+        ready = self.read_tables(db, {"schema_revisions": {"revision": "integer"}}, f"""
             SELECT json_build_object(
                 'version', (SELECT max(revision) FROM public.schema_revisions),
                 'acl', pg_has_role('{self.owner(service)}', '{db}_runtime', 'MEMBER')
                     AND has_database_privilege('{db}_runtime', '{db}', 'CONNECT'),
                 'tables', to_regclass('public.{"users" if service == "permesi" else "clients"}') IS NOT NULL
                     AND to_regclass('public.{"user_sessions" if service == "permesi" else "tokens"}') IS NOT NULL);
-        """, db)
+        """)
         if (type(ready["version"]) is not int or ready["version"] < 1
                 or not (ready["acl"] and ready["tables"])):
             raise InstanceError(f"{db} has an incomplete or unexpected schema")
@@ -274,10 +301,11 @@ class Backend:
 
     def client_present(self, database):
         client = self.config["web"]["client_id"]
-        match = self.query(f"""
+        columns = {"uuid": "uuid", "name": "text", "is_reserved": "boolean"}
+        match = self.read_tables(database, {"clients": columns}, f"""
           SELECT coalesce((SELECT json_build_object('name', name, 'reserved', is_reserved)
                  FROM public.clients WHERE uuid='{client}'::uuid), 'null'::json);
-        """, database)
+        """)
         if database == "genesis" and match is not None:
             raise InstanceError("the web client UUID is already used by the first pair")
         if match is not None and match != {"name": "Permesi web", "reserved": False}:
@@ -292,10 +320,10 @@ class Backend:
 
     def has_mail_history(self):
         """Require restoration of an old outbox key ring if the pair has already been used."""
-        return self.query("""
+        return self.read_tables(self.db("permesi"), {"users": {}, "email_outbox": {}}, """
             SELECT to_json(EXISTS (SELECT FROM public.users)
                 OR EXISTS (SELECT FROM public.email_outbox));
-        """, self.db("permesi"))
+        """)
 
     def jobs(self):
         names = ", ".join(f"'{self.db(s)}_{JOBS[s][0]}'" for s in SERVICES)
@@ -326,7 +354,8 @@ class Backend:
         proof = derive("bootstrap key check")
         if metadata is not None and not hmac.compare_digest(proof, metadata.get("key_check", "")):
             raise InstanceError("INSTANCE_BOOTSTRAP_KEY does not match the namespace")
-        return proof, {service: derive(service) for service in SERVICES}
+        self.bootstrap = {service: derive(service) for service in SERVICES}
+        return proof, dict(self.bootstrap)
 
     def namespace(self, identity):
         if self.bao("GET", "sys/mounts/database", scoped=False, missing=True) is None:
@@ -456,9 +485,7 @@ class Backend:
         if not (required - OPTIONAL_RESOURCES).issubset(resources):
             return False
         quotas = resources["vault_quota_rate_limit", "genesis"]["instances"]
-        return {entry["index_key"] for entry in quotas} == {
-            "signing", "credentials", "pki", "bootstrap", "cert", "approle", "approle-agent",
-        }
+        return {entry["index_key"] for entry in quotas} == QUOTAS
 
     def database_connection(self, service):
         result = self.bao("GET", f"database/config/{service}", missing=True)
@@ -508,15 +535,40 @@ class Backend:
             return False
         raise InstanceError(f"could not check the {service} bootstrap login")
 
+    def refuse_foreign_quotas(self, resources):
+        """Quotas live in the root namespace, and writing one replaces another of the same name."""
+        recorded = resources.get(("vault_quota_rate_limit", "genesis"), {}).get("instances", [])
+        ours = {entry["attributes"]["name"] for entry in recorded}
+        for key in QUOTAS:
+            name = f"{self.name}-genesis-{key}"
+            if name not in ours and self.bao("GET", "sys/quotas/rate-limit/" + name, scoped=False, missing=True):
+                raise InstanceError(f"the rate limit quota {name} exists in OpenBao but not in this instance's state")
+
     def provision_tofu(self, passwords, connections):
         if not private_dir(self.state_root):
             self.state_root.mkdir(mode=0o700)
         if not private_dir(self.workspace):
             self.workspace.mkdir(mode=0o700)
         self.tofu(["init", "-no-color", "-lockfile=readonly"])
+        resources = self.state(True)
+        if not resources:
+            # The state says whose it is before anything else can be in it.
+            self.tofu(["apply", "-no-color", "-auto-approve", "-target=terraform_data.instance"], passwords)
+            resources = self.state(True)
+        recorded = resources.get(("vault_database_secret_backend_connection", "permesi")), \
+            resources.get(("vault_database_secret_backend_connection", "genesis"))
+        connections = dict(connections)
+        for service, record in zip(("permesi", "genesis"), recorded):
+            if connections[service] and record is None:
+                # OpenBao took the connection, but the run ended before the state had it. Writing
+                # it again is safe only while the owner still has the first password.
+                if not self.verify_bootstrap_login(service):
+                    raise InstanceError(f"restore the encrypted state that holds the {service} database connection")
+                connections[service] = False
+                passwords[service] = self.bootstrap[service]
         plan = self.scratch / "provision.tfplan"
         self.tofu(["plan", "-no-color", "-parallelism=1", "-out=" + str(plan)], passwords)
-        changes = json.loads(self.tofu(["show", "-json", str(plan)], passwords).stdout)
+        changes = json.loads(self.tofu(["show", "-json", str(plan)]).stdout)
         for item in changes.get("resource_changes", []):
             change = item["change"]
             if item["mode"] == "data" or change["actions"] == ["no-op"]:
@@ -530,10 +582,12 @@ class Backend:
                 if not (after["name"].startswith(self.name + "-genesis-")
                         and after["path"].startswith(self.name + "/")):
                     raise InstanceError("OpenTofu proposed a quota outside the named instance")
+        self.refuse_foreign_quotas(resources)
         self.tofu(["apply", "-no-color", "-parallelism=1", str(plan)], passwords)
 
     def initialize_admission(self, version):
         env = self.env | {"BAO_ADDR": self.origin, "BAO_TOKEN": self.token, "BAO_NAMESPACE": self.name}
+        env["BAO_DISABLE_REDIRECTS"] = "true"
         if self.bao_ca:
             env["BAO_CACERT"] = self.bao_ca
         run("admission-authority initialize", [ROOT / "scripts/admission-authority", "initialize",

@@ -103,6 +103,8 @@ class Fake:
     def __post_init__(self):
         self.config = instance.load(EXAMPLE)
         self.state_root = self.workspace.parent
+        self.database = self.config["database"]
+        self.origin = self.config["openbao"]["origin"]
 
     def persist(self, step):
         if step in self.completed:
@@ -153,6 +155,10 @@ class Fake:
         if self.foreign == "workspace":
             raise InstanceError("another workspace")
         return {("vault_kv_secret_v2", "config"): True} if "tofu" in self.completed else {}
+
+    def refuse_foreign_quotas(self, _resources):
+        if self.foreign == "quota":
+            raise InstanceError("the quota belongs to something else")
 
     def tofu_complete(self, resources):
         return bool(resources)
@@ -246,7 +252,7 @@ class Online(unittest.TestCase):
 
     def test_refuses_unclaimed_names_and_foreign_owners(self):
         with tempfile.TemporaryDirectory() as work:
-            for reason in ("db", "role", "first", "acl", "namespace", "workspace", "foreign owner"):
+            for reason in ("db", "role", "first", "acl", "namespace", "workspace", "foreign owner", "quota"):
                 with self.subTest(reason=reason):
                     fake = Fake(Path(work) / "shop", foreign=reason)
                     if reason == "foreign owner":

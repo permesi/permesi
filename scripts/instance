@@ -95,6 +95,8 @@ def inspect(backend):
     if resources and not (schema and client and jobs == 2):
         raise InstanceError("restore the named databases and jobs before using their OpenTofu workspace")
     complete = backend.tofu_complete(resources)
+    if not complete:
+        backend.refuse_foreign_quotas(resources)
     connections = {service: False for service in SERVICES}
     authority = outbox = False
     version = None
@@ -131,6 +133,7 @@ def inspect(backend):
 
 def print_plan(backend, state):
     print(f"Instance {backend.name}")
+    print(f"  PostgreSQL {backend.database['host']}:{backend.database['port']}, OpenBao {backend.origin}")
     for title, done in state.steps():
         print(f"  {'Done' if done else 'Pending'}  {title}")
     if all(done for _, done in state.steps()):

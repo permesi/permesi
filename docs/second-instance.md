@@ -55,12 +55,20 @@ PostgreSQL mappings, mail records and Agent setup before installing the services
 includes both service Helm files, the web chart values, and a standalone `config.js` when you
 give an output directory. The web file and Helm values contain public settings and Secret references.
 
+The script compares the names of the services with the first pair only. Check yourself that no other
+pair uses a DNS name, and that the Kubernetes namespace and the Helm release names are free before you
+run the printed commands. If PostgreSQL has a certificate of a private CA, mount the CA into both
+services and add `&sslrootcert=<path>` to the two generated addresses of the database.
+
 Keep the named encrypted workspace alongside your infrastructure backups. The default location is
 `openbao/contrib/opentofu/.instance-state/<name>`. Before the first apply you can set
 `INSTANCE_STATE_DIR` to a private absolute directory and keep using that directory for later runs.
 Keep its state and the corresponding namespace's Transit key together. If apply stops, run
 `plan` and then repeat `apply` from the same checkout with the same bootstrap key. The script
 checks the database owner logins and the named OpenBao connections before finishing rotation.
+A database connection that OpenBao took just before the run ended is written again while its owner
+still has the first password. If OpenTofu reports another resource that exists already, compare it
+with the module and remove or import it by hand; the script never replaces one.
 If the connection can no longer issue credentials or its last encrypted state is lost, restore
 the affected named resource before retrying. For a root password change interrupted inside
 OpenBao, follow [the database password recovery procedure](../openbao/contrib/opentofu/README.md#state-encryption)

@@ -158,6 +158,18 @@ def snapshot(backend, first_state):
 
 def provision(cli, backend, env, work, first_state):
     command = [ROOT / "scripts/instance"]
+    # A view in place of a table would run its owner's code as the administrator.
+    backend.sql("""SET ROLE openbao_genesis; ALTER TABLE public.clients RENAME TO clients_away;
+        CREATE VIEW public.clients AS SELECT * FROM public.clients_away;""", "genesis", read=False)
+    process([*command, "plan", cli], env=env, expected=(1,))
+    backend.sql("""DROP VIEW public.clients; ALTER TABLE public.clients_away RENAME TO clients;""", "genesis", read=False)
+    # A quota of the same name protects something else, and creating ours would replace it.
+    foreign = "sys/quotas/rate-limit/shop-genesis-signing"
+    backend.bao("POST", foreign, {"path": "transit/genesis/", "rate": 7}, scoped=False)
+    process([*command, "apply", "--yes", cli], env=env, expected=(1,))
+    assert backend.bao("GET", foreign, scoped=False)["data"]["rate"] == 7, "another quota was replaced"
+    assert backend.namespace(backend.identity(backend.catalog()["cluster"])) is None, "a refused run changed something"
+    backend.bao("DELETE", foreign, scoped=False)
     before = snapshot(backend, first_state)
     planned = process([*command, "plan", cli], env=env)
     assert "Pending  Claim the OpenBao namespace" in planned, "fresh plan did not show the pending namespace"
@@ -171,6 +183,18 @@ def provision(cli, backend, env, work, first_state):
     assert "Pending  Provision the named OpenTofu workspace" in stopped, "did not reach the selected interruption"
     resumed = process([*command, "plan", cli], env=env)
     assert "Done  Register the web client" in resumed and "Done  Create the OpenTofu state key" in resumed, "real state did not survive a stopped run"
+    # OpenBao has the first resources, but the run ends before the state has the last of them.
+    (stop_bin / "tofu").write_text(f'''#!/bin/sh
+case "$1 $*" in "apply "*target*) exec "{tofu}" "$@";; "apply "*) ;; *) exec "{tofu}" "$@";; esac
+state=terraform.tfstate.d/shop/terraform.tfstate
+"{tofu}" apply -auto-approve -target=vault_mount.db >/dev/null 2>&1 || exit 80
+cp "$state" kept || exit 81
+"{tofu}" apply -auto-approve -target=vault_database_secret_backend_connection.permesi >/dev/null 2>&1 || exit 82
+cat kept > "$state"
+exit 79
+''')
+    process([*command, "apply", "--yes", cli], env=env | {"PATH": str(stop_bin) + ":" + env["PATH"]}, expected=(1,))
+    assert backend.database_connection("permesi"), "did not stop after a real write"
     stop_sql = work / "stop-sql"
     stop_sql.mkdir()
     real_psql = shutil.which("psql")
