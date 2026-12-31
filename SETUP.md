@@ -298,6 +298,9 @@ that uses it. This covers the database of Permesi only; Genesis is upgraded as a
    psql -X -w "host=<host> dbname=permesi user=postgres sslmode=verify-full" -f db/sql/separate_owner.sql
    ```
 
+   If you used this script from 0.7.5 or older, run the one of 0.7.6 once more. It also checks that
+   nobody else holds the role, and says how to take it away from them.
+
 2. Set [`permesi_kubernetes_upgrade`](openbao/contrib/opentofu/README.md#login-for-the-schema-upgrade-job)
    and apply the OpenTofu module. Only the Job's own ServiceAccount can get the login; the running
    service cannot.

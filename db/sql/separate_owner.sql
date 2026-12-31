@@ -54,7 +54,8 @@ BEGIN
         WHERE held.roleid = owner::regrole AND holder.rolname <> manager
             AND (held.admin_option OR NOT holder.rolcanlogin OR pg_get_userbyid(held.grantor) <> manager)) THEN
         RAISE EXCEPTION 'Somebody else holds the role %', owner
-            USING HINT = 'Drop the role if nothing needs it, then run this again.';
+            USING HINT = pg_catalog.format('Find the holders with \du or in pg_auth_members. Take the role away with'
+                ' REVOKE %I FROM <holder> CASCADE, or drop it if it owns nothing, then run this again.', owner);
     END IF;
     -- ADMIN lets OpenBao pass the role on to the login of an upgrade. A role that openbao_permesi
     -- creates itself has that already.

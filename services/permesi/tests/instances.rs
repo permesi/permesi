@@ -111,7 +111,9 @@ async fn separate_owner_refuses_a_role_that_somebody_else_holds() -> Result<()> 
             .run_script("separate_owner.sql", "shop_permesi", user, password)
             .await?;
         ensure!(
-            status != 0 && messages.contains("Somebody else holds"),
+            status != 0
+                && messages.contains("Somebody else holds")
+                && messages.contains("REVOKE shop_permesi_schema_owner FROM <holder> CASCADE"),
             "{user}: {messages}"
         );
     }
