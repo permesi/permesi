@@ -1481,8 +1481,6 @@ async fn authorize_consent_display_cannot_inject_markup_or_navigation() -> Resul
     Ok(())
 }
 
-/// Missing or expired browser locators show a restart instruction without redirecting
-/// to an untrusted callback or reconstructing authority from browser parameters.
 /// No site may put these pages into a frame, where a click could be meant for something else.
 #[tokio::test]
 async fn authorize_answers_can_never_be_framed() -> Result<()> {
@@ -1543,6 +1541,8 @@ async fn authorize_answers_can_never_be_framed() -> Result<()> {
     Ok(())
 }
 
+/// Missing or expired browser locators show a restart instruction without redirecting
+/// to an untrusted callback or reconstructing authority from browser parameters.
 #[tokio::test]
 async fn authorize_resume_unavailable_request_requires_restart_without_redirect() -> Result<()> {
     let f = Fixture::new().await?;

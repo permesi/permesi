@@ -615,7 +615,8 @@ See the [controlled beta tracker](https://github.com/permesi/permesi/issues/22) 
 
 Two more points are planned: access tokens bound to a key of the client
 ([#108](https://github.com/permesi/permesi/issues/108)) and client authentication with a key instead of a secret
-([#109](https://github.com/permesi/permesi/issues/109)).
+([#109](https://github.com/permesi/permesi/issues/109)). As a client of other sign-in providers, Permesi
+itself still authenticates with a secret, too.
 
 ## Operational & Security Trade-Offs
 
