@@ -17,12 +17,14 @@ use super::TokenError;
 use crate::oauth::client::AuthMethod;
 
 /// Disjoint supported grants; bearer values deliberately cannot be formatted or serialized.
+#[derive(Clone)]
 pub(crate) enum TokenRequest {
     Code(CodeRequest),
     Refresh(RefreshRequest),
 }
 
 /// Exact code/redirect/S256 inputs, independent of refresh-family authority.
+#[derive(Clone)]
 pub(crate) struct CodeRequest {
     pub code: SecretString,
     pub redirect_uri: String,
@@ -30,6 +32,7 @@ pub(crate) struct CodeRequest {
 }
 
 /// Refresh scope may only narrow the server-stored family; no application input is accepted.
+#[derive(Clone)]
 pub(crate) struct RefreshRequest {
     pub token: SecretString,
     pub scopes: Option<Vec<crate::oauth::scope::OAuthScope>>,
@@ -41,6 +44,7 @@ pub(crate) struct RevocationRequest {
 }
 
 /// Exclusive authentication choice, independent of internal authenticated sessions.
+#[derive(Clone)]
 pub(crate) enum ClientAuthentication {
     Basic { client: Uuid, secret: SecretString },
     Public(Uuid),

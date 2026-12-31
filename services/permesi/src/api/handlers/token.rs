@@ -1,7 +1,8 @@
 //! Bounded OAuth token adapter; session cookies never authenticate delegated clients.
 //!
-//! Flow Overview: enforce a complete-request deadline and body limit, parse strict form /
-//! Basic inputs, apply distinct shared PostgreSQL budgets, and call the transaction-owned
+//! Flow Overview: the router reads a `/token` form once, before it charges any budget, and hands
+//! over the [`TokenForm`]. Enforce a complete-request deadline and body limit, parse the strict form /
+//! Basic inputs of the other endpoints, apply distinct shared PostgreSQL budgets, and call the transaction-owned
 //! exchange, revocation or introspection. Only committed issuance reaches JSON.
 //! Every response prevents caching and contains no
 //! redirects, SQL/OpenBao diagnostics, submitted secrets or internal authorization details.
@@ -17,7 +18,7 @@ use crate::oauth::{
     tokens::{
         self, TokenError, TokenResponse,
         introspection::{Introspection, introspect as introspect_token},
-        request::{self, ClientAuthentication},
+        request::{self, ClientAuthentication, TokenRequest},
     },
 };
 use axum::{
@@ -35,6 +36,23 @@ use serde::Serialize;
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
 use utoipa::ToSchema;
+
+/// What a `/token` request asks for, or why it is refused. It is read exactly once: two readers could
+/// take a repeated or encoded `grant_type` for different grants, and charge one and serve the
+/// other. Reading it authorizes nothing.
+#[derive(Clone)]
+pub(crate) struct TokenForm(Result<(TokenRequest, ClientAuthentication), TokenError>);
+
+impl TokenForm {
+    /// Reads a complete body of at most `limit` bytes.
+    pub(crate) fn read(headers: &HeaderMap, body: &[u8], limit: usize) -> Self {
+        Self(if body.len() > limit {
+            Err(TokenError::InvalidRequest)
+        } else {
+            request::parse(headers, body)
+        })
+    }
+}
 
 /// OAuth error envelope deliberately excludes submitted values and diagnostic text.
 #[derive(Serialize, ToSchema)]
@@ -259,14 +277,15 @@ async fn handle_revocation(
     tokens::revoke_token(pool, oauth, request, authentication).await
 }
 
-/// Bounds memory and throttles before Argon2 or signing; uses no browser authority.
+/// Throttles before Argon2 or signing; uses no browser authority. A request that could not be read
+/// is charged to its network like every other one.
 async fn handle<'a>(
     pool: &'a PgPool,
     oauth: &'a OAuthState,
     auth: &AuthState,
     request: Request,
 ) -> Result<tokens::PendingIssuance<'a>, TokenError> {
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let ip = extract_client_ip(&parts.headers);
     let policy = &oauth.config.tokens;
     let limiter = auth.rate_limiter().configured(RateLimitConfig::new(
@@ -285,10 +304,16 @@ async fn handle<'a>(
             TokenError::Limited
         });
     }
-    let body = axum::body::to_bytes(body, oauth.config.tokens.max_body_bytes)
-        .await
-        .map_err(|_| TokenError::InvalidRequest)?;
-    let (request, authentication) = request::parse(&parts.headers, &body)?;
+    let form = if let Some(form) = parts.extensions.remove::<TokenForm>() {
+        form
+    } else {
+        // The router passes a request without a body on as it is.
+        let body = axum::body::to_bytes(body, policy.max_body_bytes)
+            .await
+            .map_err(|_| TokenError::InvalidRequest)?;
+        TokenForm::read(&parts.headers, &body, policy.max_body_bytes)
+    };
+    let (request, authentication) = form.0?;
     if let Some(status) = limiter
         .check_email(
             &format!(

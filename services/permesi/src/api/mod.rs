@@ -624,6 +624,7 @@ fn serve_routes(
     // Bodies are complete before a work slot is taken; the later route layer runs first.
     let readers = std::sync::Arc::new(ingress::BodyReaders::new(
         openapi::MAX_JSON_BODY_BYTES,
+        state.oauth.config.tokens.max_body_bytes,
         http.header_read_timeout(),
     ));
     let routes = routes

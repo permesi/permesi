@@ -2,7 +2,8 @@
 //!
 //! Flow Overview: once a route matched, refuse a body that announces too many bytes, admit
 //! the client to a separate reading budget, read within a short deadline, and only then pass
-//! the complete request on to the work budgets.
+//! the complete request on to the work budgets. The form of `/token` is also parsed here, so that
+//! the budgets and the handler work with the same reading of it.
 //!
 //! A work slot stands for database or signing work. If a handler read the body itself, a
 //! client sending one byte at a time would hold such a slot for the whole request deadline,
@@ -14,6 +15,7 @@
 //! transport. When there is none, as on a Unix socket without a trusted proxy header, only
 //! the total applies.
 
+use super::handlers::token::TokenForm;
 use axum::{
     body::{Body, to_bytes},
     extract::{MatchedPath, Request, State},
@@ -38,6 +40,7 @@ const READERS_PER_CLIENT: usize = 16;
 
 /// Reads its own, larger body after checking the session.
 const AVATAR_UPLOAD: &str = "/v1/me/avatar";
+const TOKEN: &str = "/token";
 
 /// Whether the request is for the OAuth endpoints, and whose it is. The two surfaces have
 /// separate places, so a flood on one leaves the other working.
@@ -46,6 +49,8 @@ type Place = (bool, Option<IpAddr>);
 #[derive(Debug)]
 pub(super) struct BodyReaders {
     limit: usize,
+    /// Most bytes of a `/token` form, which is parsed as soon as it is complete.
+    token_form: usize,
     deadline: Duration,
     /// Readers by surface and client; entries disappear with their last reader, so this holds
     /// at most [`READERS`] addresses per surface.
@@ -67,9 +72,10 @@ pub(super) fn client_address(headers: &HeaderMap) -> Option<IpAddr> {
 }
 
 impl BodyReaders {
-    pub(super) fn new(limit: usize, deadline: Duration) -> Self {
+    pub(super) fn new(limit: usize, token_form: usize, deadline: Duration) -> Self {
         Self {
             limit,
+            token_form,
             deadline,
             active: Mutex::new(HashMap::new()),
         }
@@ -130,6 +136,7 @@ pub(super) async fn read_body_first(
         .get::<MatchedPath>()
         .map_or("", |path| path.as_str());
     let protocol = super::is_protocol_route(route);
+    let token = route == TOKEN;
     if route == AVATAR_UPLOAD || request.body().is_end_stream() {
         return next.run(request).await;
     }
@@ -141,7 +148,7 @@ pub(super) async fn read_body_first(
     if announced.is_some_and(|bytes| bytes > readers.limit) {
         return refused(oauth, StatusCode::PAYLOAD_TOO_LARGE);
     }
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let Some(reader) = readers.admit(protocol, &parts.headers) else {
         tracing::debug!("request body reader rejected");
         return refused(oauth, StatusCode::TOO_MANY_REQUESTS);
@@ -149,6 +156,12 @@ pub(super) async fn read_body_first(
     let read = tokio::time::timeout(readers.deadline, to_bytes(body, readers.limit)).await;
     drop(reader);
     match read {
+        Ok(Ok(bytes)) if token => {
+            let form = TokenForm::read(&parts.headers, &bytes, readers.token_form);
+            parts.extensions.insert(form);
+            // Nobody can read it a second time and differently.
+            next.run(Request::from_parts(parts, Body::empty())).await
+        }
         Ok(Ok(bytes)) => {
             next.run(Request::from_parts(parts, Body::from(bytes)))
                 .await

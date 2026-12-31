@@ -47,7 +47,7 @@ fn send(client: &str, body: Body) -> Result<Request<Body>> {
 
 #[tokio::test]
 async fn body_reader_passes_complete_bodies_and_refuses_large_or_stalled_ones() -> Result<()> {
-    let readers = Arc::new(BodyReaders::new(8, Duration::from_millis(50)));
+    let readers = Arc::new(BodyReaders::new(8, 8, Duration::from_millis(50)));
     let app = echo(&readers);
     let response = app
         .clone()
@@ -76,7 +76,7 @@ async fn body_reader_passes_complete_bodies_and_refuses_large_or_stalled_ones() 
 
 #[tokio::test]
 async fn body_reader_gives_one_client_only_its_share() -> Result<()> {
-    let readers = Arc::new(BodyReaders::new(8, Duration::from_mins(1)));
+    let readers = Arc::new(BodyReaders::new(8, 8, Duration::from_mins(1)));
     let app = echo(&readers);
     let mut stalled = tokio::task::JoinSet::new();
     for _ in 0..READERS_PER_CLIENT {
@@ -105,7 +105,7 @@ async fn body_reader_gives_one_client_only_its_share() -> Result<()> {
 /// Many client networks can take every place of one surface, but not those of the other.
 #[tokio::test]
 async fn body_readers_of_one_surface_leave_the_other_working() -> Result<()> {
-    let readers = BodyReaders::new(8, Duration::from_mins(1));
+    let readers = BodyReaders::new(8, 8, Duration::from_mins(1));
     let mut held = Vec::new();
     for client in 0..super::READERS {
         let mut headers = axum::http::HeaderMap::new();

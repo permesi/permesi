@@ -126,7 +126,8 @@ All token responses are `no-store` with `Pragma: no-cache` and no Location. Erro
 use value-free OAuth JSON. Invalid grants/requests return 400; failed Basic authentication
 returns 401 with a Basic challenge; shared budget exhaustion returns 429; unavailable
 exchange dependencies return 503. PostgreSQL/HMAC IP and client/IP-pair budgets
-apply to the independent `token_exchange` action before hashing/signing. Token budgets
+apply to the independent `token_exchange` action before hashing/signing. The form is read once,
+before the budgets, and a request that cannot be read is charged to its network as well. Token budgets
 are independently configured, preserving login policy. A known client ID cannot exhaust
 all users' allowance across other IPs. Missing IPs share a sentinel; the existing trusted
 proxy boundary must sanitize forwarding headers. Storage failures fail closed. No automatic exchange

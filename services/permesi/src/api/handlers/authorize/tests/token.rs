@@ -16,6 +16,7 @@ use test_support::openbao::OpenBaoContainer;
 mod access;
 /// Combines a production-router fixture with real nonexportable transit signing.
 mod containment;
+mod form;
 mod introspection;
 mod logout;
 mod methods;
@@ -914,9 +915,29 @@ async fn token_exchange_independent_replicas_have_one_committed_winner() -> Resu
     Ok(())
 }
 
+/// The state for a replica whose budgets are really counted in the shared database.
+fn counting(f: &Fixture, pool: &PgPool) -> Result<Arc<AuthState>> {
+    use crate::api::handlers::auth::{OpaqueState, RateLimitConfig, RateLimiter, SubjectKey};
+    let limiter = RateLimiter::postgres(
+        pool.clone(),
+        RateLimitConfig::new(600, 100, 1),
+        SubjectKey::derive(&[9; 32])?,
+    );
+    Ok(Arc::new(AuthState::new(
+        f.state.auth.config().clone(),
+        OpaqueState::from_seed(
+            [1; 32],
+            "auth.permesi.dev".into(),
+            Duration::from_secs(30),
+            100,
+        ),
+        Arc::new(limiter),
+        f.state.auth.mfa().clone(),
+    )))
+}
+
 #[tokio::test]
 async fn token_exchange_shared_budget_and_body_limits_preserve_code() -> Result<()> {
-    use crate::api::handlers::auth::{RateLimitConfig, RateLimiter, SubjectKey};
     let t = TokenFixture::new().await?;
     let f = &t.f;
     let code = f.issue().await?;
@@ -925,22 +946,7 @@ async fn token_exchange_shared_budget_and_body_limits_preserve_code() -> Result<
     let mut oauth = (*f.state.oauth).clone();
     oauth.config.tokens.client_ip_attempts = 1;
     budgeted.oauth = Arc::new(oauth);
-    let limiter = RateLimiter::postgres(
-        f.pool.clone(),
-        RateLimitConfig::new(600, 100, 1),
-        SubjectKey::derive(&[9; 32])?,
-    );
-    budgeted.auth = Arc::new(AuthState::new(
-        f.state.auth.config().clone(),
-        crate::api::handlers::auth::OpaqueState::from_seed(
-            [1; 32],
-            "auth.permesi.dev".into(),
-            Duration::from_secs(30),
-            100,
-        ),
-        Arc::new(limiter),
-        f.state.auth.mfa().clone(),
-    ));
+    budgeted.auth = counting(f, &f.pool)?;
     let first = router(&budgeted);
     let (status, _) = exchange(&first, &fields(&code, &client, REDIRECT, "wrong"), None).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -948,22 +954,7 @@ async fn token_exchange_shared_budget_and_body_limits_preserve_code() -> Result<
         .max_connections(2)
         .connect(&f.postgres.admin_dsn())
         .await?;
-    let limiter = RateLimiter::postgres(
-        pool.clone(),
-        RateLimitConfig::new(600, 100, 1),
-        SubjectKey::derive(&[9; 32])?,
-    );
-    budgeted.auth = Arc::new(AuthState::new(
-        f.state.auth.config().clone(),
-        crate::api::handlers::auth::OpaqueState::from_seed(
-            [1; 32],
-            "auth.permesi.dev".into(),
-            Duration::from_secs(30),
-            100,
-        ),
-        Arc::new(limiter),
-        f.state.auth.mfa().clone(),
-    ));
+    budgeted.auth = counting(f, &pool)?;
     let (status, error) = exchange(
         &router(&budgeted),
         &fields(&code, &client, REDIRECT, VERIFIER),
