@@ -20,6 +20,10 @@ use web_sys::MessageChannel;
 const SLICE_MS: f64 = 10.0;
 /// Tries between two looks at the clock.
 const TRIES: u32 = 256;
+/// Looks at the clock before the page gets its turn anyway, whatever the clock says.
+const LOOKS: u32 = 256;
+/// The server accepts a puzzle for ten minutes. An older one is not worth more work.
+const TOO_OLD_MS: f64 = 9.0 * 60.0 * 1000.0;
 /// Most puzzles are solved before this, and then no box appears.
 const QUIET: Duration = Duration::from_millis(400);
 const SLOW: Duration = Duration::from_secs(8);
@@ -32,6 +36,8 @@ enum Stage {
     Stopped,
     /// The server refused the last solution and sent another puzzle.
     Refused,
+    /// The search took too long or the page slept meanwhile.
+    Expired,
 }
 
 impl Stage {
@@ -50,6 +56,8 @@ struct Work {
     run: StoredValue<u32>,
     working: RwSignal<bool>,
     on_token: Callback<String>,
+    /// When the puzzle arrived, by the clock that also counts while a computer sleeps.
+    since: f64,
 }
 
 impl Work {
@@ -63,8 +71,17 @@ impl Work {
         self.run.try_get_value() == Some(run)
     }
 
-    /// Goes on where the search stopped.
+    fn is_too_old(self) -> bool {
+        js_sys::Date::now() - self.since > TOO_OLD_MS
+    }
+
+    /// Goes on where the search stopped. For an old puzzle the form is sent without a solution, and
+    /// the server answers with a new one.
     fn start(self, first: Stage) {
+        if self.is_too_old() {
+            self.on_token.run(String::new());
+            return;
+        }
         let run = self.next();
         self.stage.set(first);
         self.working.set(true);
@@ -84,9 +101,14 @@ impl Work {
 
     async fn search(self, run: u32) {
         let Ok(channel) = MessageChannel::new() else {
+            self.stop(Stage::Stopped);
             return;
         };
         while self.is_current(run) {
+            if self.is_too_old() {
+                self.stop(Stage::Expired);
+                return;
+            }
             let token = self.solver.try_update_value(slice).flatten();
             let done = self
                 .solver
@@ -104,10 +126,10 @@ impl Work {
         }
     }
 
-    fn stop(self) {
+    fn stop(self, stage: Stage) {
         self.next();
         self.working.set(false);
-        self.stage.set(Stage::Stopped);
+        self.stage.set(stage);
     }
 }
 
@@ -133,6 +155,7 @@ pub(super) fn Puzzle(
         run: StoredValue::new(0),
         working,
         on_token,
+        since: js_sys::Date::now(),
     };
     if work.solver.with_value(Option::is_none) {
         return view! {
@@ -182,7 +205,7 @@ fn Control(work: Work, working: bool) -> impl IntoView {
     });
     if working {
         return view! {
-            <button node_ref=button type="button" class=BUTTON on:click=move |_| work.stop()>"Cancel"</button>
+            <button node_ref=button type="button" class=BUTTON on:click=move |_| work.stop(Stage::Stopped)>"Cancel"</button>
         }
         .into_any();
     }
@@ -234,6 +257,7 @@ const fn title(stage: Stage) -> &'static str {
         Stage::Quiet | Stage::Working | Stage::Slow => "Solving a short puzzle in your browser",
         Stage::Stopped => "Stopped. Nothing was sent.",
         Stage::Refused => "The solution was not accepted.",
+        Stage::Expired => "The puzzle is too old.",
     }
 }
 
@@ -247,6 +271,7 @@ const fn explain(stage: Stage) -> &'static str {
         }
         Stage::Stopped => "Start again when you are ready. You can change what you entered first.",
         Stage::Refused => "It may have been too old. Your browser can solve another puzzle.",
+        Stage::Expired => "Nothing was sent. Start again to get a new one.",
     }
 }
 
@@ -254,12 +279,13 @@ const fn explain(stage: Stage) -> &'static str {
 fn slice(solver: &mut Option<Solver>) -> Option<String> {
     let solver = solver.as_mut()?;
     let until = js_sys::Date::now() + SLICE_MS;
-    loop {
+    for _ in 0..LOOKS {
         let token = solver.work(TRIES);
         if token.is_some() || js_sys::Date::now() >= until {
             return token;
         }
     }
+    None
 }
 
 /// Lets the browser handle clicks and draw. Unlike a timer, a message is not held back in a tab

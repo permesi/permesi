@@ -192,9 +192,9 @@ mod tests {
 
         // An easier puzzle than the server asked for needs a tag that only the server can make.
         let mut changed = URL_SAFE_NO_PAD.decode(&puzzle)?;
-        for (index, value) in [(SIGNED - 1, 0), (0, 0xff), (10, 0)] {
+        for index in [SIGNED - 1, 0, 10] {
             let before = changed.get(index).copied().context("a byte")?;
-            *changed.get_mut(index).context("a byte")? = value;
+            *changed.get_mut(index).context("a byte")? = before ^ 4;
             let easier = solve(&URL_SAFE_NO_PAD.encode(&changed), PARTS, 4).context("solved")?;
             assert_eq!(check(&ours, &easier, "signup", 999), None);
             *changed.get_mut(index).context("a byte")? = before;

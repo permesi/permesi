@@ -123,7 +123,7 @@ const api = await listen(async (req, res) => {
     for await (const chunk of req) body += chunk;
     const token = JSON.parse(body).challenge_token ?? null;
     fixture.checks.push(token);
-    const code = token === null ? 'challenge_required' : 'challenge_failed';
+    const code = token ? 'challenge_failed' : 'challenge_required';
     const accepted = fixture.puzzle ? solves(token) : token === 'good';
     res.writeHead(accepted ? checked[pathname] : 403, {...cors, 'Content-Type': 'application/json'});
     if (!accepted) return res.end(JSON.stringify({error: {code, message: 'Fixture refusal.'}, human_check: fixture.puzzle ? {provider: 'proof_of_work', ...fixture.puzzle} : {provider: fixture.check === 'unknown' ? 'other' : 'turnstile', site_key: siteKey}}));
@@ -508,6 +508,17 @@ try {
     await page.pressWithPointer((await page.buttons('Cancel'))[0]);
     await page.reach('the stop', boxSays('Stopped. Nothing was sent.'));
     assert.deepEqual(fixture.checks, [null]);
+
+    // Coming back to a puzzle that is too old asks for another one instead of solving it.
+    fixture.puzzle = {puzzle: 'fresh-puzzle', parts: 16, bits: 22};
+    await page.evaluate("(()=>{const now=Date.now;window.unshift=()=>{Date.now=now;};Date.now=()=>now()+600000;})()");
+    await page.pressWithPointer((await page.buttons('Start again'))[0]);
+    await page.reach('a new puzzle', `document.getElementById('forgot_email').disabled&&${boxSays('Solving a short puzzle')}`);
+    assert.deepEqual(fixture.checks, [null, '']);
+    await page.pressWithPointer((await page.buttons('Cancel'))[0]);
+    await page.reach('the stop', boxSays('Stopped. Nothing was sent.'));
+    fixture.checks = [null];
+    await page.evaluate('window.unshift()');
 
     // The form's own button asks anew. A refused solution then waits for a click.
     fixture.puzzle = {puzzle: 'short-puzzle', parts: 2, bits: 4};

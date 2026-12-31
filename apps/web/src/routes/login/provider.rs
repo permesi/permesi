@@ -29,6 +29,11 @@ use leptos_router::{
 #[derive(Clone, Copy)]
 pub(super) struct Newcomer(bool);
 
+/// Whether the browser solves a puzzle and will then leave for a provider by itself. The other
+/// ways to sign in on the page wait meanwhile.
+#[derive(Clone, Copy)]
+pub(super) struct Solving(pub(super) RwSignal<bool>);
+
 impl Newcomer {
     pub(super) fn from_address() -> Self {
         let query = use_query_map().get_untracked();
@@ -86,7 +91,7 @@ pub(crate) fn ProviderSignIn(
     };
     let new_account = use_context::<Newcomer>().is_some_and(|newcomer| newcomer.0);
     let chosen = RwSignal::new(None::<Provider>);
-    let solving = RwSignal::new(false);
+    let solving = use_context::<Solving>().map_or_else(|| RwSignal::new(false), |shared| shared.0);
     let start = Action::new_local(move |(provider, token): &(Provider, Option<String>)| {
         let provider = provider.clone();
         let login = Login {

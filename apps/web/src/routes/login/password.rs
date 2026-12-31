@@ -4,7 +4,11 @@
 //! Flow Overview: Submit OPAQUE proof, fetch the cookie-backed session, then route
 //! according to the server-issued full or limited session kind.
 
-use super::{LoginResult, passkey::PasskeySignIn, provider::ProviderSignIn};
+use super::{
+    LoginResult,
+    passkey::PasskeySignIn,
+    provider::{ProviderSignIn, Solving},
+};
 use crate::{
     app_lib::{AppError, config::AppConfig},
     components::{Alert, AlertKind, Button, ErrorNotice, Spinner},
@@ -42,6 +46,7 @@ pub(super) fn LoginForm(expired_authorization: bool) -> impl IntoView {
     let (error, set_error) = signal::<Option<AppError>>(None);
     let (show_password_fields, set_show_password_fields) = signal(false);
 
+    let solving = use_context::<Solving>();
     let login_action =
         Action::new_local(move |input: &LoginInput| perform_password_login(input.clone()));
 
@@ -96,7 +101,7 @@ pub(super) fn LoginForm(expired_authorization: bool) -> impl IntoView {
                                 {move || {
                                     if show_password_fields.get() {
                                         view! {
-                                            <PasswordFields set_password disabled=Signal::derive(move || login_action.pending().get() || error.get().is_some_and(|err| err.wait().is_some())) />
+                                            <PasswordFields set_password disabled=Signal::derive(move || login_action.pending().get() || solving.is_some_and(|solving| solving.0.get()) || error.get().is_some_and(|err| err.wait().is_some())) />
                                         }
                                             .into_any()
                                     } else {

@@ -92,14 +92,17 @@ site key together.
 PERMESI_PROOF_OF_WORK_DIFFICULTY=20
 ```
 
-With the Helm chart, put it under `extraEnv` as above. There is no secret, no host to allow and no
-record to store. Replicas may restart one after the other: each puzzle carries its own difficulty, and
-every replica of the installation accepts it.
+With the Helm chart, put it under `extraEnv` as above. There is no further secret, no host to allow and
+no record to store. To change only the number, replicas may restart one after the other: each puzzle
+carries its own difficulty, and every replica of the installation accepts it. **To change from
+Turnstile to the puzzle or back, stop the old replicas before the new ones start.** Otherwise a request
+can reach a replica with the other check, which refuses it; one with Turnstile sends the solved puzzle
+to Cloudflare first.
 
-The number is the binary logarithm of the hashes a browser needs on average, so one more doubles the
-time. It can be 16 to 24. These are measured with the code of the web build in Chromium on a fast
-laptop (AMD Ryzen 9 8945HX), whose processor was then slowed down to stand for weaker devices. They are
-not from real phones, so try yours before you go above 20.
+The number is the binary logarithm of the hashes a browser tries on average, so one more doubles that
+work. It can be 16 to 24. The table shows the solver of the web build alone in Chromium on a fast laptop
+(AMD Ryzen 9 8945HX), whose processor was then slowed down to stand for weaker devices. No real phone
+was measured, so try yours before you go above 20.
 
 | Difficulty | Laptop | 4 times slower | 6 times slower | 20 times slower | One core of the same laptop, without a browser |
 | --- | --- | --- | --- | --- | --- |

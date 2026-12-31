@@ -4,7 +4,7 @@
 //! the proof and navigates according to the server session kind. Options are never kept
 //! for a later click: the server accepts each challenge once, also when it refuses it.
 
-use super::LoginResult;
+use super::{LoginResult, provider::Solving};
 use crate::{
     app_lib::AppError,
     components::{Alert, AlertKind, ErrorNotice, Spinner},
@@ -50,8 +50,10 @@ pub(super) fn PasskeySignIn(
     let (passkey_feedback, set_passkey_feedback) = signal::<Option<Feedback>>(None);
     let (passkey_pending, set_passkey_pending) = signal(false);
     let (passkey_prepare_pending, set_passkey_prepare_pending) = signal(false);
+    let solving = use_context::<Solving>();
     let busy = move || {
         passkey_pending.get()
+            || solving.is_some_and(|solving| solving.0.get())
             || passkey_prepare_pending.get()
             || matches!(passkey_feedback.get(), Some(Feedback::Failed(error)) if error.wait().is_some())
     };

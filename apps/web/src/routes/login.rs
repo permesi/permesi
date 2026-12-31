@@ -24,7 +24,7 @@ use choice::{ProviderChoice, ProviderWish};
 use leptos::prelude::*;
 use password::LoginForm;
 pub(super) use provider::ProviderSignIn;
-use provider::{Newcomer, ProviderReturn};
+use provider::{Newcomer, ProviderReturn, Solving};
 
 /// Session returned after the server has established its authentication cookie.
 #[derive(Clone)]
@@ -39,6 +39,7 @@ pub fn LoginPage() -> impl IntoView {
     let auth = use_auth();
     // Read before anything clears the address, and kept while the form comes and goes.
     provide_context(Newcomer::from_address());
+    provide_context(Solving(RwSignal::new(false)));
     let expired_authorization = crate::features::auth::authorization::expired_request_hint();
     let wish = ProviderWish::from_page();
     view! {
