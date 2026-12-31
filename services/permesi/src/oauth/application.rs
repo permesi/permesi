@@ -249,7 +249,7 @@ async fn hold(
 }
 
 /// Commits unless the required session ended or grew too old while this change waited for locks.
-async fn finish(
+pub(super) async fn finish(
     mut tx: Transaction<'_, Postgres>,
     context: &ApplicationContext,
 ) -> Result<(), Error> {
@@ -381,7 +381,7 @@ pub(crate) async fn update(
     Ok(after)
 }
 
-/// Deletes an application with its clients, secrets and everybody's access. The rows stay, so
+/// Deletes an application with its clients, machines, secrets and everybody's access. The rows stay, so
 /// that its ID, audience and client IDs are never used again; its name becomes free.
 pub(crate) async fn delete(
     pool: &PgPool,
@@ -401,6 +401,15 @@ pub(crate) async fn delete(
              JOIN oauth_clients c ON c.id = s.client_id
              WHERE c.application_id = $1 AND s.revoked_at IS NULL ORDER BY s.id FOR UPDATE OF s)
          UPDATE oauth_client_secrets SET revoked_at = NOW() WHERE id IN (SELECT id FROM live)",
+        "WITH live AS MATERIALIZED (SELECT id FROM application_machines
+             WHERE application_id = $1 AND deleted_at IS NULL ORDER BY id FOR UPDATE)
+         UPDATE application_machines SET disabled_at = COALESCE(disabled_at, clock_timestamp()),
+             deleted_at = clock_timestamp() WHERE id IN (SELECT id FROM live)",
+        "WITH live AS MATERIALIZED (SELECT s.id FROM application_machine_secrets s
+             JOIN application_machines m ON m.id = s.machine_id
+             WHERE m.application_id = $1 AND s.revoked_at IS NULL ORDER BY s.id FOR UPDATE OF s)
+         UPDATE application_machine_secrets SET revoked_at = clock_timestamp()
+         WHERE id IN (SELECT id FROM live)",
     ] {
         sqlx::query(statement)
             .bind(context.application_id)

@@ -136,6 +136,7 @@ fn openapi_tags() -> Vec<Tag> {
         tagged("users", "Global user management"),
         tagged("applications", "Applications and who may sign in to them"),
         Tag::new("oauth-clients"),
+        tagged("machines", "Programs that get tokens for themselves"),
         Tag::new("oauth-scopes"),
     ]
 }
@@ -515,6 +516,20 @@ fn application_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(applications::scopes::list_scopes))
         .routes(routes!(applications::scopes::patch_scope))
         .routes(routes!(applications::scopes::delete_scope))
+        .merge(
+            OpenApiRouter::new()
+                .routes(routes!(applications::machines::list_machines))
+                .routes(routes!(applications::machines::create_machine))
+                .routes(routes!(applications::machines::get_machine))
+                .routes(routes!(applications::machines::patch_machine))
+                .routes(routes!(applications::machines::delete_machine))
+                .routes(routes!(applications::machines::replace_machine_scopes))
+                .routes(routes!(applications::machines::create_machine_secret))
+                .routes(routes!(applications::machines::end_machine_secret))
+                .layer(axum::middleware::map_response(
+                    applications::machines::prevent_cache,
+                )),
+        )
 }
 
 #[cfg(test)]
@@ -725,6 +740,75 @@ mod tests {
         Ok(())
     }
 
+    /// Secrets are only in the answers that make one, and only there.
+    fn assert_secret_exposure(json: &serde_json::Value, base: &str) -> Result<()> {
+        let schemas = json
+            .get("components")
+            .and_then(|v| v.get("schemas"))
+            .context("missing components")?
+            .as_object()
+            .context("missing schemas")?;
+        for (name, schema) in schemas {
+            let secret = schema.pointer("/properties/client_secret");
+            // Operators send the secret of a sign-in provider; no answer contains it.
+            let only_sent = ["ProviderChange", "NewProvider"].contains(&name.as_str())
+                && secret.and_then(|v| v.get("writeOnly")) == Some(&serde_json::json!(true));
+            assert_eq!(
+                secret.is_some(),
+                ["IssuedSecretResponse", "IssuedMachineSecretResponse"].contains(&name.as_str())
+                    || only_sent,
+                "{name}"
+            );
+        }
+        // A new machine comes with its first secret, inside CreatedMachineResponse.
+        for (schemas, expected) in [
+            (
+                vec!["IssuedSecretResponse"],
+                vec![
+                    "/clients/{client_id}/secrets",
+                    "/clients/{client_id}/secrets/rotate",
+                ],
+            ),
+            (
+                vec!["IssuedMachineSecretResponse", "CreatedMachineResponse"],
+                vec!["/machines", "/machines/{machine_id}/secrets"],
+            ),
+        ] {
+            let mut exposed = Vec::new();
+            for (path, operations) in json
+                .get("paths")
+                .and_then(|paths| paths.as_object())
+                .context("missing paths")?
+            {
+                for (method, operation) in operations.as_object().context("operations")? {
+                    let text = operation.to_string();
+                    if schemas
+                        .iter()
+                        .any(|name| text.contains(&format!("#/components/schemas/{name}\"")))
+                    {
+                        exposed.push(format!("{method} {path}"));
+                    }
+                }
+            }
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|path| format!("post {base}{path}"))
+                .collect();
+            assert_eq!(exposed, expected, "{schemas:?}");
+        }
+        let holders: Vec<_> = schemas
+            .iter()
+            .filter(|(_, schema)| {
+                schema
+                    .to_string()
+                    .contains("#/components/schemas/IssuedMachineSecretResponse\"")
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(holders, ["CreatedMachineResponse"]);
+        Ok(())
+    }
+
     #[test]
     fn oauth_openapi_registers_only_implemented_protocol_endpoints() -> Result<()> {
         let spec = openapi();
@@ -763,40 +847,7 @@ mod tests {
         assert!(!document.contains("secret_hash"));
         let json = serde_json::to_value(&spec)?;
         assert_userinfo_contract(&json)?;
-        let schemas = json
-            .get("components")
-            .and_then(|v| v.get("schemas"))
-            .context("missing components")?
-            .as_object()
-            .context("missing schemas")?;
-        for (name, schema) in schemas {
-            let secret = schema.pointer("/properties/client_secret");
-            // Operators send the secret of a sign-in provider; no answer contains it.
-            let only_sent = ["ProviderChange", "NewProvider"].contains(&name.as_str())
-                && secret.and_then(|v| v.get("writeOnly")) == Some(&serde_json::json!(true));
-            assert_eq!(
-                secret.is_some(),
-                name == "IssuedSecretResponse" || only_sent,
-                "{name}"
-            );
-        }
-        let issuance = "#/components/schemas/IssuedSecretResponse";
-        let exposed: Vec<_> = json
-            .get("paths")
-            .context("missing paths")?
-            .as_object()
-            .context("missing paths")?
-            .iter()
-            .filter(|(_, value)| value.to_string().contains(issuance))
-            .map(|(path, _)| path.as_str())
-            .collect();
-        assert_eq!(
-            exposed,
-            vec![
-                format!("{base}/clients/{{client_id}}/secrets"),
-                format!("{base}/clients/{{client_id}}/secrets/rotate")
-            ]
-        );
+        assert_secret_exposure(&json, base)?;
         let json = serde_json::to_value(&spec)?;
         let paths = json
             .get("paths")

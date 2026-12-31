@@ -51,7 +51,7 @@ fn failure(error: CredentialError) -> Response {
 }
 
 /// Prevents credential/metadata caching on success and failure, including malformed JSON.
-fn secured(mut response: Response) -> Response {
+pub(super) fn secured(mut response: Response) -> Response {
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-store"),

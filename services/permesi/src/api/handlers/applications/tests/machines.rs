@@ -1,0 +1,615 @@
+//! Machines through the management API: what they may get, how secrets change, and what ends them.
+
+use super::*;
+use sha2::{Digest, Sha256};
+
+const AGED: &str = "UPDATE user_sessions SET auth_time=now()-interval '11 minutes',
+    local_auth_at=now()-interval '11 minutes', created_at=now()-interval '11 minutes'";
+
+/// A machine as the API created it.
+struct Made {
+    id: Uuid,
+    secret: Uuid,
+    text: String,
+    path: String,
+}
+
+impl Fixture {
+    async fn scope(&self, name: &str) -> Result<Uuid> {
+        let body = json!({"name": name});
+        let (status, scope) = self
+            .call("POST", "/scopes", &self.token, Some(body))
+            .await?;
+        assert_eq!(status, StatusCode::CREATED, "{scope}");
+        id(&scope, "id")
+    }
+
+    async fn machine(&self, name: &str, scopes: &[&str]) -> Result<Made> {
+        let body = json!({"name": name, "scopes": scopes});
+        let (status, made) = self
+            .call("POST", "/machines", &self.token, Some(body))
+            .await?;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        let id = id(made.get("machine").context("machine")?, "id")?;
+        let (secret, text) = issued(made.get("credential").context("credential")?)?;
+        Ok(Made {
+            id,
+            secret,
+            text,
+            path: format!("/machines/{id}"),
+        })
+    }
+
+    /// Calls as the operator and returns the status with the error code, if there is one.
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(StatusCode, String)> {
+        let (status, answer) = self.call(method, path, &self.token, body).await?;
+        let code = answer.pointer("/error/code").and_then(Value::as_str);
+        Ok((status, code.unwrap_or_default().to_owned()))
+    }
+
+    /// Audit actions about one target, in order.
+    async fn history(&self, target: Uuid) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT action FROM application_audit_log WHERE target_id=$1 AND actor_id=$2
+             AND application_id=$3 ORDER BY created_at",
+        )
+        .bind(target)
+        .bind(self.owner)
+        .bind(self.application)
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
+    async fn valid_secrets(&self, machine: Uuid) -> Result<Vec<Uuid>> {
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM application_machine_secrets WHERE machine_id=$1 AND revoked_at IS NULL
+             AND (expires_at IS NULL OR expires_at>now()) ORDER BY created_at",
+        )
+        .bind(machine)
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
+    /// Lets the time of a secret run out, which the service itself can't do.
+    async fn run_out(&self, secret: Uuid) -> Result<()> {
+        sqlx::query(
+            "UPDATE application_machine_secrets SET expires_at=clock_timestamp() WHERE id=$1",
+        )
+        .bind(secret)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+/// Saves a machine without a secret.
+pub(super) async fn insert(f: &Fixture, name: &str) -> Result<Uuid> {
+    Ok(sqlx::query_scalar(
+        "INSERT INTO application_machines (application_id,name) VALUES ($1,$2) RETURNING id",
+    )
+    .bind(f.application)
+    .bind(name)
+    .fetch_one(&f.db.pool)
+    .await?)
+}
+
+/// ID and text of a secret from the one answer that shows it.
+fn issued(value: &Value) -> Result<(Uuid, String)> {
+    Ok((
+        id(value.get("credential").context("record")?, "id")?,
+        credentials::raw(value)?.to_owned(),
+    ))
+}
+
+#[tokio::test]
+async fn machine_creation_shows_the_secret_once_and_stores_its_digest() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    f.scope("metrics:write").await?;
+    let made = f.machine("collector", &["metrics:write"]).await?;
+    assert!(made.text.starts_with(&format!("pms.{}.", made.secret)));
+    let stored: Vec<u8> = sqlx::query_scalar(
+        "SELECT secret_hash FROM application_machine_secrets WHERE id=$1 AND machine_id=$2",
+    )
+    .bind(made.secret)
+    .bind(made.id)
+    .fetch_one(&f.db.pool)
+    .await?;
+    assert_eq!(stored, Sha256::digest(made.text.as_bytes()).to_vec());
+    for path in ["/machines", &made.path] {
+        let response = f
+            .router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("{}{path}", f.base))
+                    .header(COOKIE, format!("__Host-permesi_session={}", f.token))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("cache-control"),
+            Some(&"no-store".parse()?)
+        );
+        let body = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
+        assert!(body.contains("metrics:write"));
+        assert!(!body.contains("pms.") && !body.contains("hash"), "{body}");
+    }
+    assert_eq!(f.history(made.id).await?, ["machine_create"]);
+    assert_eq!(f.history(made.secret).await?, ["machine_secret_create"]);
+    // It is no client and no person for the lists of either.
+    let (_, clients) = f.call("GET", "/clients", &f.token, None).await?;
+    assert_eq!(clients.pointer("/items"), Some(&json!([])));
+    let (_, users) = request(&f.router, "GET", "/v1/users", &f.token, None).await?;
+    assert!(!users.to_string().contains(&made.id.to_string()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn machine_creation_refuses_what_a_machine_cannot_have_and_leaves_nothing() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    f.scope("metrics:write").await?;
+    f.machine("taken", &[]).await?;
+    let foreign = insert_application(&f.db.pool, f.owner, "Foreign").await?;
+    sqlx::query("INSERT INTO oauth_scopes (application_id,name,kind) VALUES ($1,'foreign:read','application')")
+        .bind(foreign)
+        .execute(&f.db.pool)
+        .await?;
+    let before = authority::configuration(&f.db.pool).await?;
+    for (body, expected) in [
+        (json!({"name":"x","scopes":["openid"]}), 400),
+        (json!({"name":"x","scopes":["offline_access"]}), 400),
+        (json!({"name":"x","scopes":["foreign:read"]}), 400),
+        (json!({"name":"x","scopes":["missing:read"]}), 400),
+        (
+            json!({"name":"x","scopes":["metrics:write","metrics:write"]}),
+            400,
+        ),
+        (json!({"name":"  ","scopes":[]}), 400),
+        (json!({"name":"taken","scopes":[]}), 409),
+        (json!({"name":"x"}), 422),
+        (json!({"name":"x","scopes":[],"id":Uuid::new_v4()}), 422),
+        (json!({"name":"x","scopes":[],"auth_method":"none"}), 422),
+    ] {
+        let label = body.to_string();
+        let (status, _) = f.send("POST", "/machines", Some(body)).await?;
+        assert_eq!(status.as_u16(), expected, "{label}");
+    }
+    assert_eq!(authority::configuration(&f.db.pool).await?, before);
+    Ok(())
+}
+
+/// An API that looks only at the scope takes a machine for a person, so the operator has to say
+/// that this is meant. It is asked for added scopes only.
+#[tokio::test]
+async fn machine_scope_that_people_can_get_needs_the_confirmation() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    f.scope("shared:read").await?;
+    f.scope("own:write").await?;
+    let client = id(&f.client("website").await?, "client_id")?;
+    let allow = json!({"scopes":["openid","shared:read"]});
+    let path = format!("/clients/{client}/scopes");
+    assert_eq!(f.send("PUT", &path, Some(allow)).await?.0, StatusCode::OK);
+
+    let conflict = (StatusCode::CONFLICT, "scope_shared_with_people".to_owned());
+    let body = json!({"name":"mixed","scopes":["shared:read","own:write"]});
+    assert_eq!(f.send("POST", "/machines", Some(body)).await?, conflict);
+    let made = f.machine("mixed", &["own:write"]).await?;
+    let scopes = format!("{}/scopes", made.path);
+    let both = json!({"scopes":["shared:read","own:write"]});
+    assert_eq!(f.send("PUT", &scopes, Some(both)).await?, conflict);
+    let confirmed = json!({"scopes":["shared:read","own:write"],"shared_with_people":true});
+    assert_eq!(
+        f.send("PUT", &scopes, Some(confirmed)).await?.0,
+        StatusCode::OK
+    );
+    // Taking the other one away asks nothing, although the shared one stays.
+    let fewer = json!({"scopes":["shared:read"]});
+    let (status, answer) = f.call("PUT", &scopes, &f.token, Some(fewer)).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer.get("scopes"), Some(&json!(["shared:read"])));
+    // And adding it again beside the shared one, which it already has, neither.
+    let again = json!({"scopes":["shared:read","own:write"]});
+    assert_eq!(f.send("PUT", &scopes, Some(again)).await?.0, StatusCode::OK);
+    // A deleted client can't give the scope to anybody any more.
+    let removed = f
+        .send("DELETE", &format!("/clients/{client}"), None)
+        .await?;
+    assert_eq!(removed.0, StatusCode::NO_CONTENT);
+    f.machine("later", &["shared:read"]).await?;
+    Ok(())
+}
+
+/// An old sign-in can't give a machine anything, but can take everything away.
+#[tokio::test]
+async fn machine_changes_that_give_access_need_a_recent_sign_in() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    f.scope("metrics:read").await?;
+    f.scope("metrics:write").await?;
+    let made = f
+        .machine("collector", &["metrics:read", "metrics:write"])
+        .await?;
+    let stopped = f.machine("stopped", &[]).await?;
+    let stop = json!({"disabled":true});
+    let (status, _) = f.send("PATCH", &stopped.path, Some(stop.clone())).await?;
+    assert_eq!(status, StatusCode::OK);
+    sqlx::query(AGED).execute(&f.db.pool).await?;
+    let before = authority::configuration(&f.db.pool).await?;
+    let (scopes, secrets) = (
+        format!("{}/scopes", made.path),
+        format!("{}/secrets", made.path),
+    );
+    for (method, path, body) in [
+        ("POST", "/machines", json!({"name":"new","scopes":[]})),
+        ("PATCH", &stopped.path, json!({"disabled":false})),
+        ("POST", &secrets, json!({"expected_current":made.secret})),
+        (
+            "PUT",
+            &format!("{}/scopes", stopped.path),
+            json!({"scopes":["metrics:read"]}),
+        ),
+    ] {
+        assert_eq!(
+            f.send(method, path, Some(body)).await?,
+            (
+                StatusCode::UNAUTHORIZED,
+                "reauthentication_required".to_owned()
+            ),
+            "{method} {path}"
+        );
+    }
+    assert_eq!(authority::configuration(&f.db.pool).await?, before);
+    let secret = format!("{secrets}/{}", made.secret);
+    for (method, path, body, expected) in [
+        (
+            "PUT",
+            &scopes,
+            Some(json!({"scopes":["metrics:read"]})),
+            StatusCode::OK,
+        ),
+        (
+            "PATCH",
+            &made.path,
+            Some(json!({"name":"renamed"})),
+            StatusCode::OK,
+        ),
+        ("DELETE", &secret, None, StatusCode::NO_CONTENT),
+        ("PATCH", &made.path, Some(stop), StatusCode::OK),
+        ("DELETE", &made.path, None, StatusCode::NO_CONTENT),
+    ] {
+        let (status, code) = f.send(method, path, body).await?;
+        assert_eq!(status, expected, "{method} {path} {code}");
+    }
+    assert_eq!(
+        f.history(made.id).await?,
+        [
+            "machine_create",
+            "machine_scopes",
+            "machine_rename",
+            "machine_stop",
+            "machine_delete"
+        ]
+    );
+    Ok(())
+}
+
+/// A sign-in that grows too old while the change waits for its locks gives nothing either.
+#[tokio::test]
+async fn machine_changes_recheck_the_sign_in_after_their_locks() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    f.scope("metrics:read").await?;
+    let made = f.machine("collector", &[]).await?;
+    let stopped = f.machine("stopped", &[]).await?;
+    let stop = Some(json!({"disabled":true}));
+    f.send("PATCH", &stopped.path, stop).await?;
+    let before = authority::configuration(&f.db.pool).await?;
+    for (method, path, body) in [
+        (
+            "POST",
+            "/machines".to_owned(),
+            json!({"name":"new","scopes":[]}),
+        ),
+        ("PATCH", stopped.path, json!({"disabled":false})),
+        (
+            "POST",
+            format!("{}/secrets", made.path),
+            json!({"expected_current":made.secret}),
+        ),
+        (
+            "PUT",
+            format!("{}/scopes", made.path),
+            json!({"scopes":["metrics:read"]}),
+        ),
+    ] {
+        let mut barrier = f.db.pool.begin().await?;
+        sqlx::query("SELECT id FROM applications WHERE id=$1 FOR UPDATE")
+            .bind(f.application)
+            .execute(&mut *barrier)
+            .await?;
+        let change = async {
+            lifecycle::wait_for_waiters(&f.db.pool, 1).await?;
+            sqlx::query(AGED).execute(&f.db.pool).await?;
+            barrier.commit().await?;
+            anyhow::Ok(())
+        };
+        let (answer, aged) = tokio::join!(f.send(method, &path, Some(body)), change);
+        aged?;
+        assert_eq!(answer?.1, "reauthentication_required", "{method} {path}");
+        sqlx::query("UPDATE user_sessions SET auth_time=now(), local_auth_at=now()")
+            .execute(&f.db.pool)
+            .await?;
+    }
+    assert_eq!(authority::configuration(&f.db.pool).await?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn machine_secret_rotation_keeps_the_old_one_for_the_asked_time() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    let made = f.machine("collector", &[]).await?;
+    let secrets = format!("{}/secrets", made.path);
+    let changed = (StatusCode::CONFLICT, "secret_changed".to_owned());
+    let range = (StatusCode::BAD_REQUEST, String::new());
+    for (body, expected) in [
+        (json!({}), &changed),
+        (json!({"expected_current":Uuid::new_v4()}), &changed),
+        (
+            json!({"expected_current":made.secret,"keep_old_seconds":899}),
+            &range,
+        ),
+        (
+            json!({"expected_current":made.secret,"keep_old_seconds":604_801}),
+            &range,
+        ),
+    ] {
+        let label = body.to_string();
+        let answer = f.send("POST", &secrets, Some(body)).await?;
+        assert_eq!(&answer, expected, "{label}");
+        // These count as changes of the secrets too.
+        sqlx::query("DELETE FROM auth_rate_limits")
+            .execute(&f.db.pool)
+            .await?;
+    }
+    assert_eq!(f.valid_secrets(made.id).await?, [made.secret]);
+    let body = json!({"expected_current":made.secret});
+    let (status, answer) = f.call("POST", &secrets, &f.token, Some(body)).await?;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let (second, text) = issued(&answer)?;
+    assert_ne!(text, made.text);
+    assert_eq!(
+        answer.pointer("/previous/id"),
+        Some(&json!(made.secret.to_string()))
+    );
+    assert_eq!(f.valid_secrets(made.id).await?, [made.secret, second]);
+    let day: bool = sqlx::query_scalar(
+        "SELECT expires_at-now() BETWEEN interval '23:59' AND interval '24:00'
+         FROM application_machine_secrets WHERE id=$1",
+    )
+    .bind(made.secret)
+    .fetch_one(&f.db.pool)
+    .await?;
+    assert!(day);
+    // Never three.
+    let body = json!({"expected_current":second,"keep_old_seconds":900});
+    assert_eq!(
+        f.send("POST", &secrets, Some(body.clone())).await?,
+        (StatusCode::CONFLICT, "two_valid_secrets".to_owned())
+    );
+    f.run_out(made.secret).await?;
+    let (status, _) = f.send("POST", &secrets, Some(body)).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    // The run-out one can still be ended by hand, once.
+    let old = format!("{secrets}/{}", made.secret);
+    for _ in 0..2 {
+        let (status, _) = f.send("DELETE", &old, None).await?;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(
+        f.history(made.secret).await?,
+        ["machine_secret_create", "machine_secret_revoke"]
+    );
+    Ok(())
+}
+
+/// Both saw the same current secret. Only one of them may replace it.
+#[tokio::test]
+async fn machine_secret_rotation_twice_at_once_makes_one_secret() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    let made = f.machine("collector", &[]).await?;
+    let secrets = format!("{}/secrets", made.path);
+    let body = || Some(json!({"expected_current":made.secret}));
+    let (first, second) = tokio::join!(
+        f.send("POST", &secrets, body()),
+        f.send("POST", &secrets, body())
+    );
+    let mut codes = [first?.0.as_u16(), second?.0.as_u16()];
+    codes.sort_unstable();
+    assert_eq!(codes, [201, 409]);
+    assert_eq!(f.valid_secrets(made.id).await?.len(), 2);
+    Ok(())
+}
+
+/// Starting again must not bring an old secret back, and also not the tokens of one that had
+/// only run out. Each change is kept in the history, a repeated one is not.
+#[tokio::test]
+async fn machine_stop_ends_every_secret_and_start_needs_a_new_one() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    let made = f.machine("collector", &[]).await?;
+    let secrets = format!("{}/secrets", made.path);
+    let body = json!({"expected_current":made.secret});
+    let (_, answer) = f.call("POST", &secrets, &f.token, Some(body)).await?;
+    issued(&answer)?;
+    f.run_out(made.secret).await?;
+    let (stop, start) = (json!({"disabled":true}), json!({"disabled":false}));
+    for change in [&stop, &stop, &start, &start, &stop] {
+        let (status, _) = f.send("PATCH", &made.path, Some(change.clone())).await?;
+        assert_eq!(status, StatusCode::OK);
+        let open: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM application_machine_secrets WHERE revoked_at IS NULL",
+        )
+        .fetch_one(&f.db.pool)
+        .await?;
+        assert_eq!(open, 0, "{change}");
+    }
+    assert_eq!(
+        f.history(made.id).await?,
+        [
+            "machine_create",
+            "machine_stop",
+            "machine_start",
+            "machine_stop"
+        ]
+    );
+    assert_eq!(
+        f.send("POST", &secrets, Some(json!({}))).await?,
+        (StatusCode::CONFLICT, "machine_stopped".to_owned())
+    );
+    f.send("PATCH", &made.path, Some(start)).await?;
+    let (status, _) = f.send("POST", &secrets, Some(json!({}))).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    Ok(())
+}
+
+/// A request for the present state is no change.
+#[tokio::test]
+async fn machine_requests_without_a_change_write_nothing() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    f.scope("metrics:read").await?;
+    let made = f.machine("collector", &["metrics:read"]).await?;
+    let before = authority::configuration(&f.db.pool).await?;
+    let scopes = format!("{}/scopes", made.path);
+    for (method, path, body, expected) in [
+        (
+            "PATCH",
+            &made.path,
+            json!({"name":"collector","disabled":false}),
+            200,
+        ),
+        ("PATCH", &made.path, json!({}), 400),
+        ("PUT", &scopes, json!({"scopes":["metrics:read"]}), 200),
+    ] {
+        let (status, _) = f.send(method, path, Some(body)).await?;
+        assert_eq!(status.as_u16(), expected);
+    }
+    assert_eq!(authority::configuration(&f.db.pool).await?, before);
+    Ok(())
+}
+
+/// Every ID counts only inside its own application, and a secret only for its own machine.
+#[tokio::test]
+async fn machine_ids_of_another_application_or_machine_are_not_found() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    let made = f.machine("collector", &[]).await?;
+    let neighbour = f.machine("neighbour", &[]).await?;
+    let other = insert_application(&f.db.pool, f.owner, "Other").await?;
+    let before = authority::configuration(&f.db.pool).await?;
+    let base = format!("/v1/applications/{other}{}", made.path);
+    let current = json!({"expected_current":made.secret});
+    for (method, path, body) in [
+        ("GET", base.clone(), None),
+        ("PATCH", base.clone(), Some(json!({"disabled":true}))),
+        ("PUT", format!("{base}/scopes"), Some(json!({"scopes":[]}))),
+        ("POST", format!("{base}/secrets"), Some(current)),
+        ("DELETE", format!("{base}/secrets/{}", made.secret), None),
+        ("DELETE", base.clone(), None),
+        (
+            "DELETE",
+            format!("{}{}/secrets/{}", f.base, neighbour.path, made.secret),
+            None,
+        ),
+    ] {
+        let (status, _) = request(&f.router, method, &path, &f.token, body).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+    }
+    assert_eq!(authority::configuration(&f.db.pool).await?, before);
+    let quota: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auth_rate_limits WHERE action='client_credentials_management'",
+    )
+    .fetch_one(&f.db.pool)
+    .await?;
+    assert_eq!(quota, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn application_deletion_ends_its_machines_and_their_secrets_only() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    let made = f.machine("collector", &[]).await?;
+    let other = insert_application(&f.db.pool, f.owner, "Other").await?;
+    let kept = format!("/v1/applications/{other}/machines");
+    let body = json!({"name":"kept","scopes":[]});
+    let (status, _) = request(&f.router, "POST", &kept, &f.token, Some(body)).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(f.send("DELETE", "", None).await?.0, StatusCode::NO_CONTENT);
+    let state: Vec<(bool, bool, bool)> = sqlx::query_as(
+        "SELECT m.id=$1, m.deleted_at IS NOT NULL AND m.disabled_at IS NOT NULL, s.revoked_at IS NOT NULL
+         FROM application_machines m JOIN application_machine_secrets s ON s.machine_id=m.id ORDER BY 1",
+    )
+    .bind(made.id)
+    .fetch_all(&f.db.pool)
+    .await?;
+    assert_eq!(state, [(false, false, false), (true, true, true)]);
+    Ok(())
+}
+
+/// A leaked secret names its ID, and that is all somebody should paste into a search.
+#[tokio::test]
+async fn machine_search_finds_ids_and_refuses_a_whole_secret() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    let made = f.machine("Edge collector 100%", &[]).await?;
+    f.machine("monitor", &[]).await?;
+    let gone = f.machine("collector gone", &[]).await?;
+    f.send("DELETE", &gone.path, None).await?;
+    for (query, found) in [
+        ("COLLECTOR".to_owned(), 1),
+        ("100%25".to_owned(), 1),
+        ("%25".to_owned(), 1),
+        ("_".to_owned(), 0),
+        (made.id.to_string(), 1),
+        (made.secret.to_string(), 1),
+        (gone.secret.to_string(), 0),
+        (Uuid::new_v4().to_string(), 0),
+        (String::new(), 2),
+    ] {
+        let path = format!("/machines?q={query}");
+        let (status, page) = f.call("GET", &path, &f.token, None).await?;
+        assert_eq!(status, StatusCode::OK, "{query}");
+        let items = page.get("items").and_then(Value::as_array);
+        assert_eq!(items.map(Vec::len), Some(found), "{query}");
+    }
+    for query in [made.text.as_str(), "a%00b"] {
+        let path = format!("/machines?q={query}");
+        let (status, answer) = f.call("GET", &path, &f.token, None).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(!answer.to_string().contains("pms."));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn machine_list_continues_after_fifty() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    sqlx::query(
+        "INSERT INTO application_machines (application_id,name,created_at)
+         SELECT $1,'agent-'||n,now()-n*interval '1 second' FROM generate_series(1,51) n",
+    )
+    .bind(f.application)
+    .execute(&f.db.pool)
+    .await?;
+    let (_, first) = f.call("GET", "/machines?q=agent", &f.token, None).await?;
+    let items = first.get("items").and_then(Value::as_array);
+    assert_eq!(items.map(Vec::len), Some(50));
+    let cursor = id(&first, "next_cursor")?;
+    let path = format!("/machines?q=agent&after={cursor}");
+    let (_, last) = f.call("GET", &path, &f.token, None).await?;
+    assert_eq!(last.pointer("/items/0/name"), Some(&json!("agent-51")));
+    assert_eq!(last.get("next_cursor"), Some(&Value::Null));
+    let path = format!("/machines?after={}", Uuid::new_v4());
+    assert_eq!(f.send("GET", &path, None).await?.0, StatusCode::BAD_REQUEST);
+    Ok(())
+}

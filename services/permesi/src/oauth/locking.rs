@@ -4,8 +4,8 @@
 //! row locks; writers check application ownership before acquiring the exclusive lock. Unlike overlapping
 //! row-share holders, queued advisory writers prevent later readers from bypassing
 //! revocation. Row locks still protect application and client state. The stable
-//! domain-separated public-client key works across replicas; collisions only serialize
-//! unrelated clients and confer no authority.
+//! domain-separated key of a client or machine works across replicas; collisions only serialize
+//! unrelated ones and confer no authority.
 
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
@@ -41,6 +41,20 @@ pub(crate) async fn lock_owned_client(
     Ok(owned)
 }
 
+/// As [`lock_owned_client`], for a machine. It has a key domain of its own.
+pub(crate) async fn lock_owned_machine(
+    tx: &mut Transaction<'_, Postgres>,
+    application: Uuid,
+    id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM application_machines WHERE application_id=$1 AND id=$2 AND deleted_at IS NULL)")
+        .bind(application).bind(id).fetch_one(&mut **tx).await?;
+    if owned {
+        advisory(tx, b"permesi/oauth/machine-authority/v1\0", id, true).await?;
+    }
+    Ok(owned)
+}
+
 /// Coordinates current-client authority until the caller's transaction finishes.
 /// This lock grants no permission; all client and application predicates must still be checked.
 pub(crate) async fn client(
@@ -48,9 +62,25 @@ pub(crate) async fn client(
     public_id: Uuid,
     exclusive: bool,
 ) -> Result<(), sqlx::Error> {
+    advisory(
+        tx,
+        b"permesi/oauth/client-authority/v1\0",
+        public_id,
+        exclusive,
+    )
+    .await
+}
+
+/// Derives the key from the domain and the ID, so a client and a machine never share one.
+async fn advisory(
+    tx: &mut Transaction<'_, Postgres>,
+    domain: &[u8],
+    id: Uuid,
+    exclusive: bool,
+) -> Result<(), sqlx::Error> {
     let mut hash = Sha256::new();
-    hash.update(b"permesi/oauth/client-authority/v1\0");
-    hash.update(public_id.as_bytes());
+    hash.update(domain);
+    hash.update(id.as_bytes());
     let digest = hash.finalize();
     let mut bytes = [0; 8];
     for (target, source) in bytes.iter_mut().zip(digest.iter()) {

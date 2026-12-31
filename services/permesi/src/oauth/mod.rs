@@ -30,6 +30,7 @@ pub mod credentials;
 pub mod grant;
 pub(crate) mod locking;
 pub(crate) mod logout;
+pub(crate) mod machines;
 pub mod oidc;
 pub mod redirect_uri;
 pub mod scope;

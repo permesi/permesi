@@ -340,6 +340,32 @@ async fn applications_are_managed_by_enabled_operators_only() -> Result<()> {
         ("PATCH", String::new(), Some(json!({"access":"everyone"}))),
         ("DELETE", String::new(), None),
         (
+            "POST",
+            "/machines".to_owned(),
+            Some(json!({"name":"forbidden","scopes":[]})),
+        ),
+        (
+            "PATCH",
+            format!("/machines/{}", Uuid::new_v4()),
+            Some(json!({"disabled":true})),
+        ),
+        (
+            "PUT",
+            format!("/machines/{}/scopes", Uuid::new_v4()),
+            Some(json!({"scopes":[]})),
+        ),
+        (
+            "POST",
+            format!("/machines/{}/secrets", Uuid::new_v4()),
+            Some(json!({})),
+        ),
+        (
+            "DELETE",
+            format!("/machines/{0}/secrets/{0}", Uuid::new_v4()),
+            None,
+        ),
+        ("DELETE", format!("/machines/{}", Uuid::new_v4()), None),
+        (
             "PUT",
             format!("/users/{}", f.owner),
             Some(json!({"status":"allowed"})),
@@ -356,6 +382,8 @@ async fn applications_are_managed_by_enabled_operators_only() -> Result<()> {
         format!("/clients/{client_id}/scopes"),
         format!("/clients/{client_id}/secrets"),
         "/scopes".to_owned(),
+        "/machines".to_owned(),
+        format!("/machines/{}", machines::insert(&f, "collector").await?),
     ];
     let before = authority::configuration(&f.db.pool).await?;
     // Global roles do not count, and neither does an operator who was disabled.
@@ -1173,6 +1201,7 @@ mod connections;
 mod credentials;
 pub(in crate::api) mod database;
 mod lifecycle;
+mod machines;
 mod mutation_deadlines;
 
 /// Disabling a client that many people use still finishes, and records each of them.

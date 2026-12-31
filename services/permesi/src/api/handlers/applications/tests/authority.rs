@@ -64,6 +64,8 @@ struct Targets {
     scope: Uuid,
     secret: Uuid,
     person: Uuid,
+    machine: Uuid,
+    machine_secret: Uuid,
 }
 
 impl Targets {
@@ -88,7 +90,23 @@ impl Targets {
             )
             .await?;
         assert_eq!(status, StatusCode::CREATED);
+        let (status, machine) = f
+            .call(
+                "POST",
+                "/machines",
+                &f.token,
+                Some(json!({"name":"Target","scopes":["jobs:read"]})),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::CREATED);
         Ok(Self {
+            machine: id(machine.get("machine").context("machine")?, "id")?,
+            machine_secret: id(
+                machine
+                    .pointer("/credential/credential")
+                    .context("credential")?,
+                "id",
+            )?,
             client,
             spare,
             scope: id(&scope, "id")?,
@@ -102,7 +120,45 @@ impl Targets {
         let client = format!("{}/clients/{}", f.base, self.client);
         let scope = format!("{}/scopes/{}", f.base, self.scope);
         let person = format!("{}/users/{}", f.base, self.person);
+        let machine = format!("{}/machines/{}", f.base, self.machine);
         vec![
+            operation(
+                "POST",
+                format!("{}/machines", f.base),
+                Some(json!({"name":"Added","scopes":["jobs:read"]})),
+                StatusCode::CREATED,
+            ),
+            operation(
+                "PUT",
+                format!("{machine}/scopes"),
+                Some(json!({"scopes":[]})),
+                StatusCode::OK,
+            ),
+            operation(
+                "POST",
+                format!("{machine}/secrets"),
+                Some(json!({"expected_current":self.machine_secret})),
+                StatusCode::CREATED,
+            ),
+            operation(
+                "DELETE",
+                format!("{machine}/secrets/{}", self.machine_secret),
+                None,
+                StatusCode::NO_CONTENT,
+            ),
+            operation(
+                "PATCH",
+                machine.clone(),
+                Some(json!({"disabled":true})),
+                StatusCode::OK,
+            ),
+            operation(
+                "PATCH",
+                machine.clone(),
+                Some(json!({"disabled":false,"name":"Renamed"})),
+                StatusCode::OK,
+            ),
+            operation("DELETE", machine, None, StatusCode::NO_CONTENT),
             operation(
                 "POST",
                 "/v1/applications".into(),
@@ -214,6 +270,9 @@ pub(super) async fn configuration(pool: &PgPool) -> Result<String> {
             (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM oauth_scopes t),
             (SELECT jsonb_agg(to_jsonb(t) ORDER BY client_id,redirect_uri) FROM oauth_client_redirect_uris t),
             (SELECT jsonb_agg(to_jsonb(t) ORDER BY client_id,scope_id) FROM oauth_client_scopes t),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM application_machines t),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY machine_id,scope_id) FROM application_machine_scopes t),
+            (SELECT jsonb_agg(jsonb_build_array(id,machine_id,expires_at,revoked_at) ORDER BY id) FROM application_machine_secrets),
             (SELECT jsonb_agg(jsonb_build_array(id,client_id,expires_at,revoked_at) ORDER BY id) FROM oauth_client_secrets))::text",
     )
     .fetch_one(pool)

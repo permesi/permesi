@@ -486,6 +486,7 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
             AND COALESCE(has_table_privilege(to_regclass('public.entry_rules'),'INSERT'),false)
             AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.oauth_clients')
                 AND attname='auth_method' AND attnotnull AND NOT attisdropped)
+            AND COALESCE(has_table_privilege(to_regclass('public.application_machine_secrets'),'INSERT'),false)
             AND COALESCE(has_function_privilege(to_regprocedure('public.end_lost_entry(uuid,bigint)'),'EXECUTE'),false)",
     )
     .fetch_one(pool)

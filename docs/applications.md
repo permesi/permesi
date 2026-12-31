@@ -61,13 +61,37 @@ of their oldest valid consent. That date does not mean that they used the applic
 Withdrawing consent, losing access, suspending the account, and pausing or deleting the application or the
 client all end the connection. When access comes back, the person appears again after giving new consent.
 
+## Machines
+
+A machine is a program that acts for itself and never for a person, for example an agent that sends
+metrics. It belongs to one application and has its own ID, permissions and secret. It is no client and
+no account, so it is never in the lists of clients, people or connected apps.
+
+This version stores machines but does not give them tokens yet.
+
+- **Permissions** are scopes that the application defines itself. `openid` and the other protocol
+  scopes are about people and are refused. When a client of the application has a scope too, people can
+  get it. The machine gets it only if the request says `"shared_with_people": true`, because an API that
+  checks nothing but the scope would take the machine for a person.
+- **Secrets** start with `pms.`, followed by the ID of the secret and 256 random bits. Permesi shows a
+  secret once and stores its SHA-256. A new one leaves the old one valid for a day, or for
+  `keep_old_seconds` between 15 minutes and 7 days. Two are valid at most. Secrets do not expire on
+  their own.
+- **Stopping** a machine ends all its secrets. After starting again it needs a new one. Deleting is
+  final, and its ID is never used again.
+- **A leaked secret** names its own ID after `pms.`. Search the machines for that ID with `?q=`. Never
+  send the secret itself, because addresses end up in the logs of proxies; Permesi refuses one it
+  recognizes.
+
+Give each program its own machine. A shared one can't be stopped for one of them alone.
+
 ## Pausing and deleting
 
 Pausing (`disabled: true`) refuses every sign-in and ends open requests, refresh families and saved
-consent. Clients, scopes, people and client secrets stay, and secrets work again after resuming.
+consent. Clients, machines, scopes, people and secrets stay, and secrets work again after resuming.
 
-Deleting is final. It takes along the clients, their secrets and everybody's access in one transaction.
-The rows remain, so the application's ID, audience and client IDs are never used again. The name becomes
+Deleting is final. It takes along the clients, the machines, their secrets and everybody's access in one
+transaction. The rows remain, so the application's ID, audience, client and machine IDs are never used again. The name becomes
 free. A paused application can be deleted too, and nothing has to be removed first.
 
 ## API
@@ -88,6 +112,22 @@ minutes; without it the answer is `401 reauthentication_required` and nothing ch
 | `POST /v1/applications/{app_id}/users` | Allows or blocks the account with this email address | yes |
 | `PUT /v1/applications/{app_id}/users/{user_id}` | Allows or blocks one account | yes |
 | `DELETE /v1/applications/{app_id}/users/{user_id}` | Removes an entry | yes |
+
+Machines are below `/v1/applications/{app_id}/machines`:
+
+| Request | What it does | Recent |
+| --- | --- | --- |
+| `GET …/machines` | Lists them; `q` is part of a name, or the whole ID of a machine or secret | |
+| `POST …/machines` | Adds one with `name` and `scopes`; returns its secret once | yes |
+| `GET …/machines/{id}` | Reads one with its secrets and the networks that used them | |
+| `PATCH …/machines/{id}` | Changes `name` or `disabled` | for starting |
+| `PUT …/machines/{id}/scopes` | Replaces its scopes | if one is added |
+| `DELETE …/machines/{id}` | Deletes it | |
+| `POST …/machines/{id}/secrets` | Makes a new secret; `expected_current` names the present one | yes |
+| `DELETE …/machines/{id}/secrets/{secret_id}` | Ends a secret at once | |
+
+`409` has a code that says why: `scope_shared_with_people`, `secret_changed`, `two_valid_secrets` or
+`machine_stopped`.
 
 Clients, secrets and scopes are below the same address; see
 [OAuth foundation](oauth-foundation.md#management-api). Pausing and revoking only take access away and must
@@ -126,7 +166,7 @@ grow. Each listing, and `GET /v1/me/sessions`, returns at most 50 rows, newest f
 ```
 
 Send `next_cursor` back as `?after=` for the next page; it is `null` on the last one. The cursor is the ID of
-the last row (the public `client_id` for clients, the account ID for people) and counts only inside the
+the last row (the public `client_id` for clients, the account ID for people, the machine ID for machines) and counts only inside the
 same list. An ID that is unknown, deleted or from another list answers `400`. When a row disappears while
 someone is paging, start again without `after`. The session listing puts the requesting session first.
 
@@ -134,8 +174,8 @@ Lists that must be read whole have a fixed size instead:
 
 | Limit | Value |
 | --- | --- |
-| Name of an application, OAuth client or security key | 255 characters without control characters |
-| Redirect URIs of one client, scopes of one client, scopes an application defines | 100 each |
+| Name of an application, OAuth client, machine or security key | 255 characters without control characters |
+| Redirect URIs of one client, scopes of one client or machine, scopes an application defines | 100 each |
 | Passkeys and security keys of one account | 20 each |
 | Email address | 255 characters |
 | Request body, unless a route sets its own limit | 256 KiB |
@@ -158,9 +198,9 @@ secrets and passwords are cleared when the page is left and are never in address
 ## Who changed what
 
 Creating, changing and deleting applications, people's entries, OAuth clients, redirect addresses,
-scopes and client secrets writes a row to `application_audit_log` in the same transaction: application,
+scopes, client secrets, machines and their secrets writes a row to `application_audit_log` in the same transaction: application,
 actor, action, target and time. It holds IDs only, never names, addresses or secrets. Every change to who
-may sign in is recorded. Repeating another change to the same target within a minute adds no second row.
+may sign in and every change of a machine is recorded. Repeating another change to the same target within a minute adds no second row.
 The daily cleanup removes rows after a year. The runtime role can add and read rows but not change or
 delete them. There is no page or API for it yet; read it in the database.
 

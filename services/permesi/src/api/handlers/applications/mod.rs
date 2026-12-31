@@ -1,4 +1,4 @@
-//! Applications, their clients and who may sign in to them, for platform operators.
+//! Applications, their clients and machines and who may sign in to them, for platform operators.
 //!
 //! Flow Overview:
 //! 1) Require a full session of an enabled platform operator; everybody else gets `403`, so
@@ -10,11 +10,12 @@
 //! issuing or rotating secrets also need a recent sign-in, so a stolen or unattended session is
 //! not enough. Disabling and revoking only take access away and must work at once.
 //! Global user roles never manage applications, and nothing here becomes a delegated scope.
-//! Answers show a client secret once, when it is created.
+//! Answers show the secret of a client or machine once, when it is created.
 
 pub(crate) mod clients;
 pub(crate) mod connections;
 pub(crate) mod credentials;
+pub(crate) mod machines;
 pub(crate) mod people;
 pub(crate) mod registry;
 pub(crate) mod rules;
