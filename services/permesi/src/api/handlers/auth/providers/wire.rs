@@ -28,6 +28,29 @@ pub(super) enum RedeemError {
     Unavailable(String),
 }
 
+#[cfg(test)]
+/// Why a public document of a server could not be read. None of them holds a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(super) enum FetchError {
+    #[error("the server gave no answer")]
+    Unreachable,
+    /// Its name leads into a private network, or its port or plain IP address was not allowed.
+    #[error("the address is not allowed")]
+    PrivateAddress,
+    #[error("the certificate of the server is not trusted")]
+    Certificate,
+    #[error("the answer is too long")]
+    TooLong,
+    #[error("the server answered HTTP {0}")]
+    Status(u16),
+}
+
+#[cfg(test)]
+/// A public document of a server.
+pub(super) struct Document {
+    pub(super) body: Vec<u8>,
+}
+
 /// One code and what has to match it.
 pub(super) struct Redemption<'a> {
     /// Evidence allowed for this login. Connections always use identity alone.
@@ -128,6 +151,13 @@ impl Wire {
         }
     }
 
+    #[cfg(test)]
+    /// Whether this server may connect to an address that an operator entered or that such a server
+    /// named. Where its name leads to is checked with every connection.
+    pub(super) fn allows(&self, url: &url::Url) -> bool {
+        self.reach.route(url).is_some()
+    }
+
     #[cfg(not(test))]
     fn address(&self, address: &str) -> String {
         let _ = self;
@@ -186,6 +216,30 @@ impl Wire {
             return Err(http(status));
         }
         tokens.ok_or_else(|| RedeemError::Unavailable("the answer is not usable".to_owned()))
+    }
+
+    #[cfg(test)]
+    /// Reads a public document at an address that an operator entered or that such a server named. It
+    /// sends nothing that identifies anybody.
+    pub(super) async fn document(
+        &self,
+        address: &str,
+        limit: usize,
+    ) -> Result<Document, FetchError> {
+        let request = self
+            .client(Destination::Entered, address)
+            .map_err(|_| FetchError::PrivateAddress)?
+            .get(self.address(address));
+        let answer = read(request, limit)
+            .await
+            .map_err(|error| failure(&error))?;
+        let answer = answer.ok_or(FetchError::TooLong)?;
+        if answer.status != reqwest::StatusCode::OK {
+            return Err(FetchError::Status(answer.status.as_u16()));
+        }
+        Ok(Document {
+            body: answer.body.to_vec(),
+        })
     }
 
     /// Read a fixed account endpoint or the `UserInfo` path of the validated issuer.
@@ -257,23 +311,36 @@ fn refusal(error: &str, status: reqwest::StatusCode) -> RedeemError {
     }
 }
 
+/// One complete answer.
+struct Answer {
+    status: reqwest::StatusCode,
+    body: Zeroizing<Vec<u8>>,
+}
+
+/// Sends a request and reads its answer, or nothing if that is longer than `limit`.
+async fn read(
+    request: reqwest::RequestBuilder,
+    limit: usize,
+) -> Result<Option<Answer>, reqwest::Error> {
+    let mut response = request.header("accept", "application/json").send().await?;
+    let mut body = Zeroizing::new(Vec::new());
+    while let Some(chunk) = response.chunk().await? {
+        if body.len() + chunk.len() > limit {
+            return Ok(None);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Some(Answer {
+        status: response.status(),
+        body,
+    }))
+}
+
 async fn send(
     request: reqwest::RequestBuilder,
 ) -> Result<(reqwest::StatusCode, Zeroizing<Vec<u8>>), RedeemError> {
-    let answer = async {
-        let mut response = request.header("accept", "application/json").send().await?;
-        let status = response.status();
-        let mut answer = Zeroizing::new(Vec::new());
-        while let Some(chunk) = response.chunk().await? {
-            if answer.len() + chunk.len() > MAX_ANSWER_BYTES {
-                return Ok(None);
-            }
-            answer.extend_from_slice(&chunk);
-        }
-        Ok::<_, reqwest::Error>(Some((status, answer)))
-    };
-    match answer.await {
-        Ok(Some(answer)) => Ok(answer),
+    match read(request, MAX_ANSWER_BYTES).await {
+        Ok(Some(answer)) => Ok((answer.status, answer.body)),
         Ok(None) => Err(RedeemError::Unavailable(
             "the answer is too long".to_owned(),
         )),
@@ -281,6 +348,18 @@ async fn send(
             let error = anyhow::Error::from(error.without_url());
             Err(RedeemError::Unavailable(format!("{error:#}")))
         }
+    }
+}
+
+#[cfg(test)]
+/// Sorts a failed request without keeping anything of it.
+fn failure(error: &reqwest::Error) -> FetchError {
+    if outbound::cause(error) == Some(&outbound::NameRefused::Private) {
+        return FetchError::PrivateAddress;
+    }
+    match outbound::cause(error) {
+        Some(rustls::Error::InvalidCertificate(_)) => FetchError::Certificate,
+        _ => FetchError::Unreachable,
     }
 }
 
@@ -400,6 +479,39 @@ mod tests {
         assert!(!ask(&trusting, Destination::Entered, &other).await);
         // The listed client has it too, but its own check comes first here.
         assert!(send(trusting.listed.get(&address)).await.is_err());
+        Ok(())
+    }
+
+    /// The operator learns which of the two it was, and nothing about the address.
+    #[tokio::test]
+    async fn document_tells_a_bad_certificate_from_a_private_address() -> Result<()> {
+        let (port, authority) = private_server().await?;
+        let authority = [reqwest::Certificate::from_der(&authority)?];
+        let address = format!("https://localhost:{port}/");
+        let usual = Wire::new(Duration::from_secs(2), Reach::Anywhere, &[])?;
+        let refused = usual.document(&address, 10).await.err();
+        assert_eq!(refused, Some(FetchError::Certificate));
+        let trusting = Wire::new(Duration::from_secs(2), Reach::Anywhere, &authority)?;
+        assert_eq!(trusting.document(&address, 2).await?.body, b"{}");
+        let refused = trusting.document(&address, 1).await.err();
+        assert_eq!(refused, Some(FetchError::TooLong));
+
+        let host = format!("localhost:{port}");
+        let host = host.parse().map_err(anyhow::Error::msg)?;
+        let listed = Wire::new(
+            Duration::from_secs(2),
+            Reach::Public(vec![host]),
+            &authority,
+        )?;
+        for address in [&address, "https://localhost/", "https://127.0.0.1/"] {
+            let refused = listed.document(address, 10).await.err();
+            assert_eq!(refused, Some(FetchError::PrivateAddress), "{address}");
+        }
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let gone = format!("https://localhost:{}/", closed.local_addr()?.port());
+        drop(closed);
+        let refused = usual.document(&gone, 10).await.err();
+        assert_eq!(refused, Some(FetchError::Unreachable));
         Ok(())
     }
 

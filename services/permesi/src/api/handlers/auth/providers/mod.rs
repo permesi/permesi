@@ -28,8 +28,15 @@ pub(crate) mod admin;
 mod catalog;
 pub(crate) mod connect;
 mod custom;
+// Nothing calls it yet: the routes for operators do.
+#[cfg(test)]
+mod discovery;
 pub(crate) mod entry;
 mod exchange;
+#[cfg(test)]
+mod fake;
+#[cfg(test)]
+mod keys;
 pub(crate) mod login;
 mod oidc;
 pub(crate) mod rules;

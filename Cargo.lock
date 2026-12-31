@@ -4307,6 +4307,7 @@ dependencies = [
  "admission_token",
  "anyhow",
  "argon2",
+ "aws-lc-rs",
  "axum",
  "axum-server",
  "base32 1.0.0",

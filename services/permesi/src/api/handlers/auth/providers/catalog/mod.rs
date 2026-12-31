@@ -17,6 +17,8 @@
 //! 2. Read proof only from the selected source for that identity. A verified address may
 //!    support public signup. Only a host can also vouch for a listed address or company.
 
+use serde::Serialize;
+
 /// Declares the modules and collects their entries, in the order people see them.
 macro_rules! catalog {
     ($($module:ident),+ $(,)?) => {
@@ -130,9 +132,11 @@ pub(super) enum Identity {
 }
 
 /// How the client ID and secret travel to the token endpoint (RFC 6749, section 2.3.1).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(super) enum ClientAuthentication {
+    #[serde(rename = "post")]
     Form,
+    #[serde(rename = "basic")]
     Basic,
 }
 

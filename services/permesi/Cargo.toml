@@ -85,6 +85,8 @@ admission_token = { workspace = true }
 openbao_client = { workspace = true }
 argon2 = { workspace = true }
 anyhow = { workspace = true }
+# Checks the ID tokens of added sign-in servers. TLS has it in the build already.
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys"] }
 axum = { version = "0.8", features = ["macros", "tracing"] }
 axum-server = { workspace = true }
 base64 = { workspace = true }

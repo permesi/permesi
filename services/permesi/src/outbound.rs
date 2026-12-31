@@ -11,7 +11,6 @@
 //! Whoever runs the servers can name single hosts of their own network that operators may enter.
 //! Operators can't, so somebody who takes over the console can't open the network.
 
-use anyhow::{Result, ensure};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -169,14 +168,48 @@ impl Resolve for Checked {
     }
 }
 
-fn require_all(addresses: impl Iterator<Item = IpAddr>, allowed: fn(IpAddr) -> bool) -> Result<()> {
+/// Why a name was not used. The caller finds it in the error of the request with [`cause`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum NameRefused {
+    #[error("the name has no address")]
+    Unknown,
+    #[error("the name leads to a private address")]
+    Private,
+}
+
+fn require_all(
+    addresses: impl Iterator<Item = IpAddr>,
+    allowed: fn(IpAddr) -> bool,
+) -> Result<(), NameRefused> {
     let mut addresses = addresses.peekable();
-    ensure!(addresses.peek().is_some(), "the name has no address");
-    ensure!(
-        addresses.all(allowed),
-        "the name leads to a private address"
-    );
-    Ok(())
+    if addresses.peek().is_none() {
+        return Err(NameRefused::Unknown);
+    }
+    if addresses.all(allowed) {
+        Ok(())
+    } else {
+        Err(NameRefused::Private)
+    }
+}
+
+#[cfg(test)]
+/// The error of type `T` that made a request fail, however deep it is. An I/O error doesn't name
+/// the one inside of it as its source, so that one is looked at too.
+pub(crate) fn cause<'a, T: std::error::Error + 'static>(
+    error: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a T> {
+    let mut next = Some(error);
+    while let Some(error) = next {
+        if let Some(found) = error.downcast_ref() {
+            return Some(found);
+        }
+        let inside = error
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+            .map(|inside| -> &(dyn std::error::Error + 'static) { inside });
+        next = inside.or_else(|| error.source());
+    }
+    None
 }
 
 /// Whether an address belongs to a network that organizations number themselves: RFC 1918, the
@@ -233,6 +266,7 @@ fn is_public_v6(address: Ipv6Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Result;
 
     #[test]
     fn only_public_addresses_are_public() -> Result<()> {
