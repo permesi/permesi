@@ -2750,18 +2750,32 @@ $$;
 -- Ends what people still hold whom nothing lets in any more, and shortens the sessions of company
 -- accounts to the current limit. It runs after every change of the rules and with each cleanup.
 -- Nothing depends on it for safety: every session, sign-in and application asks the rules again.
-CREATE OR REPLACE FUNCTION end_lost_entry(OUT people BIGINT)
+--
+-- It looks at the next accounts after the ID in start, as many as portion says, or at all of them if
+-- that is NULL. The service commits after each portion and goes on after last, which is NULL once no
+-- account is left. It locks accounts first and by ID, so several of these wait for each other but
+-- never in a circle.
+CREATE OR REPLACE FUNCTION end_lost_entry(start UUID, portion BIGINT, OUT last UUID, OUT people BIGINT)
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
 DECLARE
+    accounts UUID[];
     candidates UUID[];
     lost UUID[];
 BEGIN
+    people := 0;
+    SELECT array_agg(user_id ORDER BY user_id) INTO accounts FROM (
+        SELECT user_id FROM user_origins WHERE user_id > start ORDER BY user_id LIMIT portion) AS next;
+    IF accounts IS NULL THEN
+        RETURN;
+    END IF;
+    last := accounts[cardinality(accounts)];
     SELECT array_agg(id) INTO candidates FROM (
         SELECT u.id FROM users u WHERE u.id IN (
             SELECT o.user_id FROM user_origins o
-            WHERE EXISTS (SELECT 1 FROM user_sessions s WHERE s.user_id = o.user_id
+            WHERE o.user_id = ANY (accounts) AND (
+                EXISTS (SELECT 1 FROM user_sessions s WHERE s.user_id = o.user_id
                     AND s.expires_at > company_deadline(o.user_id))
                 OR EXISTS (SELECT 1 FROM user_mfa_bootstrap_sessions s WHERE s.user_id = o.user_id
                     AND s.expires_at > company_deadline(o.user_id))
@@ -2770,19 +2784,22 @@ BEGIN
                 OR ((EXISTS (SELECT 1 FROM user_sessions s WHERE s.user_id = o.user_id)
                     OR EXISTS (SELECT 1 FROM user_mfa_bootstrap_sessions s WHERE s.user_id = o.user_id)
                     OR EXISTS (SELECT 1 FROM user_mfa_challenge_sessions s WHERE s.user_id = o.user_id))
-                    AND NOT entry_allowed(o.user_id)))
+                    AND NOT entry_allowed(o.user_id))))
         ORDER BY u.id FOR NO KEY UPDATE) held;
-    -- What applications may still do for people who lost only that application.
+    -- What applications may still do for people who lost only that application. The rules are asked for
+    -- every row that the other conditions leave, so these have to limit the table itself to the accounts:
+    -- a condition on a joined table may be applied only afterwards.
     UPDATE oauth_refresh_families SET revoked_at = clock_timestamp(), revocation_reason = 'authority'
-    WHERE id IN (SELECT f.id FROM oauth_refresh_families f JOIN user_origins o USING (user_id)
-        WHERE f.revoked_at IS NULL AND NOT application_permits(f.application_id, f.user_id)
-        ORDER BY f.id FOR UPDATE OF f);
+    WHERE id IN (SELECT f.id FROM oauth_refresh_families f
+        WHERE f.user_id = ANY (accounts) AND f.revoked_at IS NULL
+            AND NOT application_permits(f.application_id, f.user_id)
+        ORDER BY f.id FOR UPDATE);
     UPDATE oauth_grants SET revoked_at = clock_timestamp()
-    WHERE id IN (SELECT g.id FROM oauth_grants g JOIN user_origins o USING (user_id)
-        WHERE g.revoked_at IS NULL AND NOT application_permits(g.application_id, g.user_id)
-        ORDER BY g.id FOR UPDATE OF g);
+    WHERE id IN (SELECT g.id FROM oauth_grants g
+        WHERE g.user_id = ANY (accounts) AND g.revoked_at IS NULL
+            AND NOT application_permits(g.application_id, g.user_id)
+        ORDER BY g.id FOR UPDATE);
     IF candidates IS NULL THEN
-        people := 0;
         RETURN;
     END IF;
     -- Somebody may have been let in again while the rows were being locked.
@@ -2806,6 +2823,14 @@ BEGIN
     DELETE FROM user_mfa_challenge_sessions WHERE user_id = ANY (lost)
         OR (user_id = ANY (candidates) AND expires_at > company_deadline(user_id));
 END;
+$$;
+
+-- All accounts in one transaction, for the cleanup.
+CREATE OR REPLACE FUNCTION end_lost_entry(OUT people BIGINT)
+LANGUAGE sql
+SET search_path = public, pg_temp
+AS $$
+    SELECT people FROM end_lost_entry('00000000-0000-0000-0000-000000000000', NULL);
 $$;
 
 -- Runtime privilege policy. Reapplication removes every other table and column grant.
@@ -2929,11 +2954,11 @@ BEGIN
         GRANT EXECUTE ON FUNCTION cleanup_expired_tokens() TO permesi_runtime;
         REVOKE ALL ON FUNCTION application_access_allowed(UUID,UUID),application_permits(UUID,UUID),
             entry_rule_matches(UUID,UUID),instance_admits(UUID),entry_allowed(UUID),own_sign_in_allowed(UUID),
-            session_allowed(UUID),company_deadline(UUID),end_lost_entry() FROM PUBLIC;
+            session_allowed(UUID),company_deadline(UUID),end_lost_entry(),end_lost_entry(UUID,BIGINT) FROM PUBLIC;
         REVOKE ALL ON FUNCTION protect_identity_provider(),limit_company_session(),refuse_company_password(),refuse_company_with_password() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION application_access_allowed(UUID,UUID),application_permits(UUID,UUID),
             entry_rule_matches(UUID,UUID),instance_admits(UUID),entry_allowed(UUID),own_sign_in_allowed(UUID),
-            session_allowed(UUID),company_deadline(UUID),end_lost_entry() TO permesi_runtime;
+            session_allowed(UUID),company_deadline(UUID),end_lost_entry(),end_lost_entry(UUID,BIGINT) TO permesi_runtime;
         REVOKE ALL ON FUNCTION oauth_access_token_live(UUID) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION oauth_access_token_live(UUID) TO permesi_runtime;
         GRANT EXECUTE ON FUNCTION oauth_scope_ids_valid(UUID[]),oauth_scope_names_valid(TEXT[]) TO permesi_runtime;

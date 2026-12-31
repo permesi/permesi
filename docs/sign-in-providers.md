@@ -299,7 +299,7 @@ providers that let new people in; the sign-in page offers every enabled one.
 The rules are checked at every sign-in, in any way, and at every request of a session. So removing an entry ends at once
 what it gave. Signing the people out and telling the applications follows right after, for up to 1,000 accounts at a time.
 With tens of thousands of people that can take a minute. What is done stays done: if the database fails with the same accounts
-three times in a row, only they and the ones after them wait for the nightly cleanup.
+three times in a row, or Permesi restarts in the middle, the nightly cleanup does the rest.
 Changes are recorded in `entry_rule_audit_log`, and those of an application in its history too.
 
 ### Personal and company accounts

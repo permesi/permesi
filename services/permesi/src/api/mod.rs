@@ -484,7 +484,7 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
                 AND attname='human' AND NOT attisdropped)
             AND COALESCE(has_table_privilege(to_regclass('public.user_origins'),'INSERT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.entry_rules'),'INSERT'),false)
-            AND COALESCE(has_function_privilege(to_regprocedure('public.end_lost_entry()'),'EXECUTE'),false)",
+            AND COALESCE(has_function_privilege(to_regprocedure('public.end_lost_entry(uuid,bigint)'),'EXECUTE'),false)",
     )
     .fetch_one(pool)
     .await?;

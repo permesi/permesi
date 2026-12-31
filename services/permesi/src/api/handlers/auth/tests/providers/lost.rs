@@ -1,5 +1,5 @@
 //! Many people who lose their access at once: every portion counts for itself, and together they do
-//! what the function of the schema does in one transaction.
+//! what the cleanup does in one transaction.
 
 use super::super::opaque_exchange::wait_for_lock;
 use super::*;
@@ -9,8 +9,8 @@ use crate::api::handlers::auth::providers::{
 };
 use sqlx::AssertSqlSafe;
 
-/// Part of the statement that locks the accounts of one portion.
-pub(super) const HELD: &str = "FROM user_origins o%FOR NO KEY UPDATE";
+/// The statement of the service, which first waits for the accounts of its portion.
+pub(super) const HELD: &str = "FROM end_lost_entry($1,$2)";
 
 /// More than two portions.
 const CROWD: i64 = 2 * lost::PEOPLE + 100;
@@ -75,9 +75,9 @@ async fn state(connection: &mut PgConnection) -> Result<Vec<String>> {
     .await?)
 }
 
-/// The nightly cleanup uses the function and the service its own statements. They must not drift apart.
+/// The nightly cleanup does everything at once and the service one portion after the other.
 #[tokio::test]
-async fn portions_end_what_the_function_of_the_schema_ends() -> Result<()> {
+async fn portions_end_what_the_nightly_cleanup_ends() -> Result<()> {
     let db = TestDb::new().await?.context("PostgreSQL")?;
     // Seven kinds of people, more than fit into one portion. The triggers would not let sessions and
     // consents exist that a later change of the rules leaves behind.
@@ -207,5 +207,48 @@ async fn failing_portion_is_tried_again_but_not_for_ever() -> Result<()> {
         let tries = "SELECT last_value FROM tries";
         assert_eq!(count(&db.pool, tries).await?, 3);
     }
+    Ok(())
+}
+
+/// The first portion after a restore or a large import runs before PostgreSQL has statistics. It must
+/// still ask the rules only about its own people.
+#[tokio::test]
+async fn portion_asks_the_rules_only_about_its_own_people() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL")?;
+    sqlx::raw_sql(
+        "ALTER TABLE user_origins SET (autovacuum_enabled=false);
+         ALTER TABLE oauth_grants SET (autovacuum_enabled=false);
+         ALTER TABLE oauth_refresh_families SET (autovacuum_enabled=false)",
+    )
+    .execute(&db.pool)
+    .await?;
+    crowd(&db.pool, CROWD).await?;
+    // The triggers would not let anybody have these.
+    sqlx::raw_sql(
+        "BEGIN; SET LOCAL session_replication_role=replica;
+         INSERT INTO oauth_grants (user_id,client_id,application_id,audience)
+             SELECT u.id,o.id,a.id,a.audience FROM users u,oauth_clients o JOIN applications a ON a.id=o.application_id;
+         INSERT INTO oauth_refresh_families (source_code_hash,client_id,application_id,user_id,grant_id,
+                 authorization_revision,scope_ids,scope_names,issuer,audience,auth_time,issued_at,expires_at,idle_ttl_seconds)
+             SELECT sha256(uuid_send(id)),client_id,application_id,user_id,id,uuidv4(),ARRAY[uuidv4(),uuidv4()],
+                 ARRAY['openid','offline_access'],'https://issuer.test',audience,NOW(),NOW(),NOW()+INTERVAL '1 day',60
+             FROM oauth_grants;
+         COMMIT",
+    )
+    .execute(&db.pool)
+    .await?;
+    let mut tx = db.pool.begin().await?;
+    sqlx::query("SET LOCAL track_functions='all'")
+        .execute(&mut *tx)
+        .await?;
+    let portion = lost::end_next(&mut tx, Uuid::nil()).await?;
+    assert!(portion.is_some_and(|portion| portion.people == lost::PEOPLE.unsigned_abs()));
+    let asked: i64 = sqlx::query_scalar(
+        "SELECT pg_stat_get_xact_function_calls('application_permits(uuid,uuid)'::regprocedure)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    // Two applications, each with a consent and a family.
+    assert_eq!(asked, 4 * lost::PEOPLE);
     Ok(())
 }

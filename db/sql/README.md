@@ -133,6 +133,8 @@ Sign-in providers add `identity_providers` with the encrypted client secret, the
 Revision 10 lets a confidential client ask for `openid` without a `nonce`. The trigger
 `require_oauth_nonce` on `oauth_authorization_requests` and `oauth_authorization_codes` still refuses
 that for public clients. `openid` alone decides whether a code leads to an ID token.
+It also adds `end_lost_entry(start, portion)`, which ends what a limited number of accounts lost. The
+service calls it for one portion after the other, and `end_lost_entry()` for the cleanup does all at once.
 
 Revision 9 prepares `identity_providers` for servers that operators add; the service can't add one
 yet. Their `provider` starts with `oidc_`, and they need every new column except `userinfo_endpoint`.

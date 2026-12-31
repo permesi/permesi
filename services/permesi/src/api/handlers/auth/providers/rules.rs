@@ -421,8 +421,8 @@ const CLEANUP_WAIT: Duration = Duration::from_secs(1);
 /// Access is over before this runs: every session and every application asks the rules again. This
 /// removes what is left, tells applications, and records it. The caller waits for it only briefly, and
 /// it goes on without them: a change that is stored must not look like a failure. A portion that fails is
-/// tried again, and what earlier ones ended stays ended. If one fails three times in a row, the nightly
-/// cleanup of the database does the rest.
+/// tried again, and what earlier ones ended stays ended. If one fails three times in a row, or the service
+/// stops in the middle, the nightly cleanup of the database does the rest.
 pub(crate) async fn end_lost_entry(pool: &PgPool) {
     let pool = pool.clone();
     let ending = tokio::spawn(async move {
