@@ -174,8 +174,9 @@ async fn newcomers_need_an_operator_who_lets_them_in() -> Result<()> {
         .await
 }
 
-/// Runs one sign-in and returns the line that says why it was refused.
-async fn logged_refusal(lab: &Lab, subject: &str, about: &Value) -> Result<String> {
+/// Runs one sign-in and returns the line that says why it was refused. Another thread, where nobody
+/// reads the log, refuses the same sign-in first, as other tests do at any time.
+async fn logged_refusal(lab: &Arc<Lab>, subject: &str, about: &Value) -> Result<String> {
     use std::{io, sync::Mutex};
     use tracing::instrument::WithSubscriber as _;
     #[derive(Clone, Default)]
@@ -192,15 +193,23 @@ async fn logged_refusal(lab: &Lab, subject: &str, about: &Value) -> Result<Strin
     }
     let log = Log::default();
     let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
+    // While only one subscriber exists, tracing asks the thread that logs an event first whether anybody
+    // wants it, and remembers the answer for all threads. With a second one it asks both of them.
+    let [subscriber, _second] = [writer.clone(), writer].map(|writer| {
+        tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
+        )
+    });
     let expected = if about.get("email").is_none() {
         "no_new_people"
     } else {
         "not_connected"
     };
+    let (elsewhere, who, said) = (Arc::clone(lab), subject.to_owned(), about.clone());
+    tokio::spawn(async move { elsewhere.refused_entry(&who, &said, expected).await }).await??;
     lab.refused_entry(subject, about, expected)
         .with_subscriber(subscriber)
         .await?;
@@ -216,9 +225,9 @@ async fn logged_refusal(lab: &Lab, subject: &str, about: &Value) -> Result<Strin
 }
 
 /// The page never says why somebody can't sign in, so the log has to, and without naming them.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn refused_people_leave_a_reason_in_the_log() -> Result<()> {
-    let lab = Lab::new().await?;
+    let lab = Arc::new(Lab::new().await?);
     let alice = gmail("alice@gmail.com");
     // Google isn't asked for an address yet, so it sends none.
     let reason = logged_refusal(&lab, ALICE, &json!({})).await?;
