@@ -53,6 +53,8 @@ pub enum RateLimitAction {
     TokenExchange,
     /// Token requests of machines from one network.
     MachineToken,
+    /// Token requests of one machine, counted after it proved itself.
+    MachineTokenClient,
     TokenRevocation,
     Introspection,
     IntrospectionProof,
@@ -101,6 +103,7 @@ impl RateLimitAction {
             Self::Authorize => "authorize",
             Self::TokenExchange => "token_exchange",
             Self::MachineToken => "machine_token",
+            Self::MachineTokenClient => "machine_token_client",
             Self::TokenRevocation => "token_revocation",
             Self::Introspection => "introspection",
             Self::IntrospectionProof => "introspection_proof",

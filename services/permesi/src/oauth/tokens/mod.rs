@@ -46,6 +46,9 @@ pub struct TokenConfig {
     pub(crate) client_ip_attempts: i64,
     pub(crate) introspection_attempts: i64,
     pub(crate) machine_ip_attempts: i64,
+    pub(crate) machine_attempts: i64,
+    /// The longest a token of a machine lives; each one is up to a fifth shorter.
+    pub(crate) machine_ttl: i64,
     pub(crate) access_ttl: i64,
     pub(crate) id_ttl: i64,
     pub(crate) refresh_absolute_ttl: i64,
@@ -73,6 +76,12 @@ impl TokenConfig {
             machine_ip_attempts: *matches
                 .get_one::<i64>("oauth-machine-token-rate-ip-attempts")
                 .context("missing machine token IP budget")?,
+            machine_attempts: *matches
+                .get_one::<i64>("oauth-machine-token-rate-attempts")
+                .context("missing machine token budget")?,
+            machine_ttl: *matches
+                .get_one::<i64>("oauth-machine-token-ttl-seconds")
+                .context("missing machine token lifetime")?,
             access_ttl: *matches
                 .get_one::<i64>("oauth-access-token-ttl-seconds")
                 .context("missing access TTL")?,
@@ -100,6 +109,8 @@ impl TokenConfig {
                 && (1..=100_000).contains(&policy.client_ip_attempts)
                 && (1..=1_000_000).contains(&policy.introspection_attempts)
                 && (1..=1_000_000).contains(&policy.machine_ip_attempts)
+                && (1..=100_000).contains(&policy.machine_attempts)
+                && (60..=900).contains(&policy.machine_ttl)
                 && (1..=3600).contains(&policy.access_ttl)
                 && (1..=3600).contains(&policy.id_ttl)
                 && (1..=7_776_000).contains(&policy.refresh_absolute_ttl)
@@ -120,6 +131,8 @@ impl TokenConfig {
             client_ip_attempts: 30,
             introspection_attempts: 6000,
             machine_ip_attempts: 1200,
+            machine_attempts: 60,
+            machine_ttl: 300,
             access_ttl: 300,
             id_ttl: 300,
             refresh_absolute_ttl: 2_592_000,
@@ -139,6 +152,10 @@ pub(crate) enum TokenError {
     InvalidScope,
     UnsupportedGrant,
     UnsupportedTokenType,
+    /// Not a client that may use this grant, whatever its secret is.
+    UnauthorizedClient,
+    /// The right secret of a machine, but it was ended. The caller sees [`Self::InvalidClient`].
+    RevokedSecret,
     Unavailable,
     /// Over a budget, with the seconds until the next try.
     Limited(i64),
@@ -151,7 +168,8 @@ impl TokenError {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::InvalidRequest => "invalid_request",
-            Self::InvalidClient => "invalid_client",
+            Self::InvalidClient | Self::RevokedSecret => "invalid_client",
+            Self::UnauthorizedClient => "unauthorized_client",
             Self::InvalidGrant => "invalid_grant",
             Self::InvalidScope => "invalid_scope",
             Self::UnsupportedGrant => "unsupported_grant_type",

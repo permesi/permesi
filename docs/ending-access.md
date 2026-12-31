@@ -88,7 +88,10 @@ A token of a machine has a check of its own, `application_machine_token_live`. I
 
 `/revoke` can't end it and answers `400 unsupported_token_type` until the token expires, also when it already
 stopped counting: the answer doesn't tell what happened to the machine. Stop the machine or end its secret
-instead.
+instead. An API or gateway that checks only signatures accepts the last token until it ends, and Envoy for 60 seconds
+more. Count on six minutes with the default settings.
+
+"Sign everybody out" is about people and leaves machines alone. Pause the application to stop them all.
 
 Signing out of Permesi in one browser is not in this list. It ends that browser session, and the
 applications keep their access. **Sign out everywhere** under **Security** (`DELETE /v1/me/sessions`) ends

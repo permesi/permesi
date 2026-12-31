@@ -25,7 +25,7 @@ def promtool(folder, *command):
 def reported():
     """The names in the source, without the service."""
     names = set()
-    for folder in ("crates/service_utils/src", "services/permesi/src/api"):
+    for folder in ("crates/service_utils/src", "services/permesi/src"):
         for path in (ROOT / folder).rglob("*.rs"):
             text = path.read_text()
             names.update(re.findall(r'Series::(?:counter|gauge)\(\s*"(\w+)"', text))

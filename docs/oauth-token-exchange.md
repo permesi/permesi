@@ -3,9 +3,8 @@
 `POST /token` exchanges an issued authorization code for an OpenBao-signed RS256 access
 token and, when `openid` was granted, an OIDC ID token. It also implements
 `grant_type=refresh_token` with [hashed rotating families](oauth-refresh-tokens.md) after
-explicit offline consent. UserInfo, revocation and [introspection](ending-access.md) are implemented; the
-client-credentials machine grant remains a separate milestone. This implementation does
-not claim OIDC certification.
+explicit offline consent. UserInfo, revocation and [introspection](ending-access.md) are implemented, and
+[machines](#machines) get tokens for themselves. This implementation does not claim OIDC certification.
 
 Send `application/x-www-form-urlencoded` with `grant_type`, `code`, the exact original
 `redirect_uri` and `code_verifier`. Public clients also send their public `client_id`.
@@ -132,8 +131,68 @@ above the general limit, one that arrives too slowly and one that finds no free 
 before, without a charge. Token budgets
 are independently configured, preserving login policy. A known client ID cannot exhaust
 all users' allowance across other IPs. Missing IPs share a sentinel; the existing trusted
-proxy boundary must sanitize forwarding headers. Storage failures fail closed. No automatic exchange
+proxy boundary must sanitize forwarding headers. Storage failures fail closed. Every 429 has `Retry-After`. No automatic exchange
 retry is performed.
+
+## Machines
+
+A [machine](applications.md#machines) asks for a token for itself with the client credentials grant of
+[RFC 6749, 4.4](https://www.rfc-editor.org/rfc/rfc6749.html#section-4.4). Its ID is the client ID:
+
+```sh
+curl -u "$MACHINE_ID:$MACHINE_SECRET" -d grant_type=client_credentials \
+  --data-urlencode "scope=metrics:write" https://auth.example.com/token
+```
+
+```json
+{"access_token": "…", "token_type": "Bearer", "expires_in": 274, "scope": "metrics:write"}
+```
+
+There is no refresh token and no ID token: the program asks again before the end. Each token lives up to a
+fifth shorter than the setting, so that programs which started together don't come back together. The
+claims are those of an access token with these differences:
+
+| Claim | Value |
+| --- | --- |
+| `sub` | `machine_` and the ID of the machine. No person has such an ID |
+| `client_id` | The ID of the machine |
+| `principal_kind` | `machine` |
+| `grant_id` | Missing, because nobody consented |
+
+`scope` is required. A machine gets exactly the scopes that it asks for, or `invalid_scope` when one of
+them isn't assigned to it.
+
+| Answer | When |
+| --- | --- |
+| `401 invalid_client` | Unknown machine, a wrong, ended or expired secret, a stopped machine, a paused application. The answer doesn't say which; the log names the machine and the reason |
+| `400 unauthorized_client` | A client of people asks for this grant |
+| `400 invalid_scope` | No scope, one that isn't assigned, or a protocol scope such as `openid` |
+| `400 invalid_request` | An input of another grant, or two ways to authenticate |
+| `400 invalid_client` | The secret is in the form. Only the `Authorization` header is accepted |
+| `429 temporarily_unavailable` | A budget is used up; `Retry-After` has the seconds |
+| `503 temporarily_unavailable` | PostgreSQL or OpenBao doesn't answer |
+
+Each step protects the next:
+
+1. The form is read, and its grant chooses the budgets. A secret in the form is refused from memory, up to
+   128 a second for each replica and an eighth of that for one network.
+2. The network has 1,200 requests a minute, apart from those of people behind the same address. Each replica
+   answers four machines at a time and at most 128 a second.
+3. The ID of the secret finds its record, and its SHA-256 is compared in constant time. The secret has 256
+   random bits, so a slow hash would protect nothing.
+4. Only then the machine's own budget is charged, 60 a minute, so a stranger can't use it up.
+5. The token is signed without holding a database connection.
+6. One short transaction locks the application, the machine, the secret and the scopes, checks all of them
+   again and stores a receipt with the hash of the token. After its commit the token leaves the server.
+
+The budget of step 2 belongs to an address and the one of a replica to all machines. Somebody at the same address
+can use up the first without a secret, and many addresses together the second. People keep their own shares. A
+limit in front of Permesi, such as one for each address in the proxy, helps against both.
+
+Therefore no token is issued after the answer to stopping a machine, ending a secret, taking a scope away or
+pausing the application. The network that used the secret is noted afterwards, for operators.
+
+## Settings
 
 Runtime settings are clap-defined and revalidated at dispatch:
 
@@ -144,6 +203,8 @@ Runtime settings are clap-defined and revalidated at dispatch:
 | `PERMESI_OAUTH_TOKEN_RATE_CLIENT_IP_ATTEMPTS` / `--oauth-token-rate-client-ip-attempts` | 30 | 1–100000 |
 | `PERMESI_OAUTH_INTROSPECTION_RATE_ATTEMPTS` / `--oauth-introspection-rate-attempts` | 6000 | 1–1000000 |
 | `PERMESI_OAUTH_MACHINE_TOKEN_RATE_IP_ATTEMPTS` / `--oauth-machine-token-rate-ip-attempts` | 1200 | 1–1000000 |
+| `PERMESI_OAUTH_MACHINE_TOKEN_RATE_ATTEMPTS` / `--oauth-machine-token-rate-attempts` | 60 | 1–100000 |
+| `PERMESI_OAUTH_MACHINE_TOKEN_TTL_SECONDS` / `--oauth-machine-token-ttl-seconds` | 300 s | 60–900 s |
 | `PERMESI_OAUTH_ACCESS_TOKEN_TTL_SECONDS` / `--oauth-access-token-ttl-seconds` | 300 s | 1–3600 s |
 | `PERMESI_OIDC_ID_TOKEN_TTL_SECONDS` / `--oidc-id-token-ttl-seconds` | 300 s | 1–3600 s |
 | `PERMESI_OAUTH_TOKEN_TIMEOUT_MS` / `--oauth-token-timeout-ms` | 5000 ms | 1–30000 ms |

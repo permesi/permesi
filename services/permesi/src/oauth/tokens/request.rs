@@ -9,19 +9,39 @@ use http::{
     HeaderMap,
     header::{AUTHORIZATION, CONTENT_TYPE},
 };
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use service_utils::counters::Series;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use super::TokenError;
-use crate::oauth::client::AuthMethod;
+use crate::oauth::{
+    client::AuthMethod,
+    scope::{MAX_SCOPE_TEXT_BYTES, OAuthScope},
+};
 
 /// Disjoint supported grants; bearer values deliberately cannot be formatted or serialized.
 #[derive(Clone)]
 pub(crate) enum TokenRequest {
     Code(CodeRequest),
     Refresh(RefreshRequest),
+}
+
+/// One request to `/token` with who asks. People and machines never share a path behind it.
+#[derive(Clone)]
+pub(crate) enum Grant {
+    Person(TokenRequest, ClientAuthentication),
+    Machine(MachineRequest),
+}
+
+/// A machine asks for a token for itself. Its secret may still be of any form but a client's.
+#[derive(Clone)]
+pub(crate) struct MachineRequest {
+    pub machine: Uuid,
+    pub secret: SecretString,
+    /// Refused only after the secret was checked, so that a machine without a right to anything
+    /// always gets the same answer.
+    pub scopes: Result<Vec<OAuthScope>, TokenError>,
 }
 
 /// Exact code/redirect/S256 inputs, independent of refresh-family authority.
@@ -36,7 +56,7 @@ pub(crate) struct CodeRequest {
 #[derive(Clone)]
 pub(crate) struct RefreshRequest {
     pub token: SecretString,
-    pub scopes: Option<Vec<crate::oauth::scope::OAuthScope>>,
+    pub scopes: Option<Vec<OAuthScope>>,
 }
 
 /// A revocation request carries only the presented bearer; the hint grants no authority.
@@ -68,6 +88,9 @@ impl ClientAuthentication {
     }
 }
 
+/// Starts the secret of every confidential client.
+const CLIENT_SECRET_PREFIX: &str = "pcs.";
+
 /// The grant with which a program asks for a token for itself.
 const MACHINE_GRANT: &str = "client_credentials";
 
@@ -81,7 +104,7 @@ pub(crate) struct ParsedToken {
     pub machine: bool,
     /// Has a secret or an assertion in the form, so it is refused whatever the value is.
     pub secret_in_form: bool,
-    pub result: Result<(TokenRequest, ClientAuthentication), TokenError>,
+    pub result: Result<Grant, TokenError>,
 }
 
 /// Parses one bounded form and authentication mechanism, ignoring unrecognized extensions.
@@ -104,8 +127,47 @@ pub(crate) fn parse(headers: &HeaderMap, body: &[u8]) -> ParsedToken {
         secret_in_form: in_form(&fields).contains(&true),
         result: take(&mut fields, "grant_type").and_then(|grant| {
             let auth = authentication(headers, &mut fields)?;
-            Ok((grant_request(&mut fields, &grant)?, auth))
+            if grant == MACHINE_GRANT {
+                return machine_request(&mut fields, auth).map(Grant::Machine);
+            }
+            Ok(Grant::Person(grant_request(&mut fields, &grant)?, auth))
         }),
+    }
+}
+
+/// Accepts only a machine by the form of its secret. A client of people can't use this grant, and
+/// that needs no lookup.
+fn machine_request(
+    fields: &mut BTreeMap<String, String>,
+    auth: ClientAuthentication,
+) -> Result<MachineRequest, TokenError> {
+    let foreign = [
+        "code",
+        "redirect_uri",
+        "code_verifier",
+        "refresh_token",
+        "device_code",
+    ];
+    if foreign
+        .iter()
+        .any(|name| fields.get(*name).is_some_and(|value| !value.is_empty()))
+    {
+        return Err(TokenError::InvalidRequest);
+    }
+    match auth {
+        ClientAuthentication::Basic { client, secret }
+            if !secret.expose_secret().starts_with(CLIENT_SECRET_PREFIX) =>
+        {
+            Ok(MachineRequest {
+                machine: client,
+                secret,
+                scopes: fields
+                    .remove("scope")
+                    .ok_or(TokenError::InvalidScope)
+                    .and_then(|text| scope_list(&text)),
+            })
+        }
+        _ => Err(TokenError::UnauthorizedClient),
     }
 }
 
@@ -198,19 +260,7 @@ fn grant_request(
             }
             let scopes = fields
                 .remove("scope")
-                .map(|s| {
-                    if s.is_empty() || s.len() > crate::oauth::scope::MAX_SCOPE_TEXT_BYTES {
-                        return Err(TokenError::InvalidScope);
-                    }
-                    let scopes = crate::oauth::scope::OAuthScope::validate_list(
-                        s.split(' ').map(str::to_owned).collect(),
-                    )
-                    .map_err(|_| TokenError::InvalidScope)?;
-                    if scopes.len() > 64 {
-                        return Err(TokenError::InvalidScope);
-                    }
-                    Ok(scopes)
-                })
+                .map(|text| scope_list(&text))
                 .transpose()?;
             Ok(TokenRequest::Refresh(RefreshRequest {
                 token: take(fields, "refresh_token")?.into(),
@@ -219,6 +269,17 @@ fn grant_request(
         }
         _ => Err(TokenError::UnsupportedGrant),
     }
+}
+
+/// At most 64 different scopes with single spaces between them.
+fn scope_list(text: &str) -> Result<Vec<OAuthScope>, TokenError> {
+    if text.is_empty() || text.len() > MAX_SCOPE_TEXT_BYTES {
+        return Err(TokenError::InvalidScope);
+    }
+    OAuthScope::validate_list(text.split(' ').map(str::to_owned).collect())
+        .ok()
+        .filter(|scopes| scopes.len() <= 64)
+        .ok_or(TokenError::InvalidScope)
 }
 
 /// Requires a nonempty, single form value; no implicit defaults widen authority.
@@ -336,13 +397,15 @@ fn valid_encoding(input: &str) -> Result<(), TokenError> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
     use super::*;
-    use secrecy::ExposeSecret as _;
 
     fn parse(
         headers: &HeaderMap,
         body: &[u8],
     ) -> Result<(TokenRequest, ClientAuthentication), TokenError> {
-        super::parse(headers, body).result
+        match super::parse(headers, body).result? {
+            Grant::Person(request, auth) => Ok((request, auth)),
+            Grant::Machine(_) => Err(TokenError::UnsupportedGrant),
+        }
     }
 
     /// Supplies the exact form content type used by token clients.

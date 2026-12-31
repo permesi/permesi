@@ -58,6 +58,7 @@ The names start with `permesi_` or `genesis_`.
 | `permesi_provider_failures_total` | `provider` | Sign-ins and new connections of an account that ended because the provider gave no usable answer. All servers that operators added share the name `custom`; the log names them. A refused ID token is only in the log |
 | `permesi_provider_key_refreshes_total` | `result` | Requests for the signing keys of added servers: `ok` or `failed` |
 | `permesi_banned_requests_total` | | Requests refused because their network is banned |
+| `permesi_machine_tokens_total` | `result` | Token requests of [machines](applications.md#machines): `issued`; `invalid_client`, for everything that is no working secret, but not for a secret in the form, which only the next counter has; `revoked_secret`, for the right secret of a machine after it was ended; `wrong_method`, for a client of people; `invalid_scope`; `limited`; `unavailable` |
 | `permesi_client_secrets_in_form_total` | | Secrets that programs sent in the form of `/token`, `/revoke` or `/introspect` instead of the `Authorization` header. They are refused whatever they are |
 | `permesi_task_last_success_timestamp_seconds` | `task` | When each background task last worked, or when it started if it has not worked yet |
 
@@ -88,7 +89,7 @@ histogram_quantile(0.95, sum by (le) (rate(genesis_http_request_seconds_bucket{r
 - [`contrib/grafana/permesi.json`](../contrib/grafana/permesi.json) is a dashboard: import it in Grafana and choose the
   Prometheus data source.
 - [`contrib/prometheus/alerts.yml`](../contrib/prometheus/alerts.yml) has the alerts: failing requests, passwords that
-  lead to no sign-in, a failing provider, waiting for database connections, OpenBao credentials that end soon, a
+  lead to no sign-in, a failing provider, a machine secret that is used after it was ended, waiting for database connections, OpenBao credentials that end soon, a
   background task that stopped, and mail that waits. Name it under `rule_files` in Prometheus, or put its `groups` into a
   `PrometheusRule` for the Prometheus Operator.
 

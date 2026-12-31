@@ -9,7 +9,8 @@
 //!    secret once. Protocol scopes such as `openid` are about people and can't be given.
 //! 2) A new secret leaves the old one valid for a while, so a program can change without a gap.
 //!    Two are valid at most.
-//! 3) Stopping, deleting, ending a secret and taking a permission away work at once and need no
+//! 3) The program sends its secret to `/token` and gets a token for a few minutes; see [`grant`].
+//! 4) Stopping, deleting, ending a secret and taking a permission away work at once and need no
 //!    recent sign-in. A stopped machine has no secret that comes back when it starts again.
 //!
 //! Adding a machine first takes an advisory lock of the application, so that the limit holds.
@@ -20,6 +21,7 @@
 //! enough. They never use the storage or the checks of client secrets, which are slow on purpose,
 //! and this module imports nothing from there.
 
+pub(crate) mod grant;
 pub(crate) mod manage;
 mod secret;
 

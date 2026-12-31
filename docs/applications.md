@@ -67,7 +67,10 @@ A machine is a program that acts for itself and never for a person, for example 
 metrics. It belongs to one application and has its own ID, permissions and secret. It is no client and
 no account, so it is never in the lists of clients, people or connected apps.
 
-This version stores machines but does not give them tokens yet.
+The program sends its secret to `/token` and gets a token for up to five minutes; see
+[client credentials](oauth-token-exchange.md#machines). Permesi issues no token once the answer to a change below was
+sent, and [`/introspect`](ending-access.md#what-ends-a-token) stops counting the earlier ones. An API that
+checks only the signature accepts those until they expire.
 
 - **Permissions** are scopes that the application defines itself. `openid` and the other protocol
   scopes are about people and are refused. When a client of the application has a scope too, people can

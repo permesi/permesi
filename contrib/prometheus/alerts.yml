@@ -31,6 +31,14 @@ groups:
         annotations:
           summary: "Signing in with {{ $labels.provider }} fails"
           description: The provider gives no usable answer. The log has the reason; often its client secret expired.
+      - alert: PermesiEndedMachineSecret
+        # A program that was refused comes back within a minute, so a single try raises nothing.
+        expr: sum without (instance, pod) (increase(permesi_machine_tokens_total{result="revoked_secret"}[5m])) > 0
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: Somebody keeps using a machine secret that was ended
+          description: A program did not get its new secret, or the old one was stolen. The log names the machine, whose page shows the networks.
       - alert: PermesiDatabaseConnections
         expr: |
           {__name__=~"(permesi|genesis)_db_connection_wait_seconds"} > 1

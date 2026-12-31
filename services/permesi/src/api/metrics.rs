@@ -17,7 +17,10 @@ use super::{
         providers::{ADDED_LABEL, KEY_REFRESHES, Provider, login::PROVIDER_FAILURES},
     },
 };
-use crate::oauth::tokens::request::SECRETS_IN_FORM;
+use crate::oauth::{
+    machines::grant::{MACHINE_TOKENS, RESULTS},
+    tokens::request::SECRETS_IN_FORM,
+};
 use service_utils::{
     counters, database,
     http_metrics::HttpMetrics,
@@ -98,6 +101,9 @@ impl<'a> Listener<'a> {
     async fn run(&self, addr: MetricsAddr, stop: &CancellationToken) {
         BANNED_REQUESTS.expect([]);
         SECRETS_IN_FORM.expect([]);
+        for result in RESULTS {
+            MACHINE_TOKENS.expect([result]);
+        }
         for result in ["started", "success", "second_factor_required"] {
             SIGN_INS.expect(["password", result]);
         }
@@ -134,6 +140,7 @@ impl<'a> Listener<'a> {
             KEY_REFRESHES.render(out, "permesi")?;
             BANNED_REQUESTS.render(out, "permesi")?;
             SECRETS_IN_FORM.render(out, "permesi")?;
+            MACHINE_TOKENS.render(out, "permesi")?;
             email.render(out)
         })
     }

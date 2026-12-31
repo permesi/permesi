@@ -10,9 +10,9 @@ rule, OAuth registration management, Authorization Code + S256 PKCE, and [transa
 token exchange](oauth-token-exchange.md) with signed access/OIDC ID tokens. An application owns
 multiple clients, each with an immutable public/confidential classification.
 For example one Crono application can own crono-web, crono-cli, and
-crono-worker with independent configuration. Classification alone enables no flow;
-a confidential worker still needs a separately defined client-credentials policy
-before it can obtain machine-grant tokens.
+crono-worker with independent configuration. Classification alone enables no flow.
+A program that acts for itself is no client but a [machine](applications.md#machines); no client can use
+the client credentials grant.
 
 The Rust `oauth` module owns applications, client types, scope tokens, redirect validation, grant
 context, and transactional persistence. HTTP adapters require a full session of an enabled
@@ -590,11 +590,12 @@ See the [controlled beta tracker](https://github.com/permesi/permesi/issues/22) 
 - **Client & scope management:** Application-owned public and confidential clients, exact redirect URI allow-lists, `<resource>:<action>` API scopes, immutable OIDC system scopes, and confidential-client secret creation/rotation/revocation.
 - **Authorization Code + S256 PKCE:** Durable PostgreSQL authorization requests across login/MFA, binding to one application and its audience, minimal consent and saved grants, hashed single-use codes, RFC 9207 `iss` callback parameters, and Connected apps user self-service grant review/revocation (`/v1/me/oauth/grants`).
 - **Token exchange & OIDC:** Transactional `POST /token` with OpenBao-signed RS256 access tokens (`at+jwt`) and OIDC ID tokens, `/.well-known/jwks.json` (alias `/jwks.json`) with single-flight caching and forced refresh, accurate OIDC and RFC 8414 discovery, [rotating refresh-token families](oauth-refresh-tokens.md), `POST /revoke` for access tokens and refresh families, [`POST /introspect`](ending-access.md) for applications that must know at once, and header-only `GET`/`POST /userinfo`.
+- **Machines:** programs with an identity of their own that get short tokens with [client credentials](oauth-token-exchange.md#machines), separate from people, consents and clients.
 - **Shared multi-replica state & governance:** AEAD-sealed PostgreSQL [OPAQUE](opaque-exchanges.md) and [WebAuthn](webauthn-exchanges.md) ceremonies, [MFA lifecycle](mfa-lifecycle.md), [shared admission quotas](authentication-operations.md), [applications with an access rule](applications.md) and [bounded mutation deadlines](mutation-deadlines.md), [database least privilege](database-hardening.md), [account containment](account-containment.md), and the [isolated multi-replica OAuth scenario suite](oauth-scenarios.md) (including `openidconnect-rs` and Better Auth fixtures).
 
 ### Planned
 
-- **Additional grant types:** `client_credentials` (M2M, requiring explicit service-principal and resource policy) and Device Authorization flow.
+- **Additional grant types:** the Device Authorization flow, and `private_key_jwt` as a second way for machines and clients to authenticate.
 - **Broader governance & UX:** Administrator grant/family management views and consent history without widening consent.
 - **Operations & conformance:** Formal OIDC certification/conformance testing, Firefox/Safari browser coverage, multi-host load/fault testing (including PostgreSQL MultiXact churn under shared application locks and fair writer coordination).
 

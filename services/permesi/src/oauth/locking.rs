@@ -11,6 +11,9 @@ use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
+/// Key domain of machines, for tokens and for changes.
+const MACHINE: &[u8] = b"permesi/oauth/machine-authority/v1\0";
+
 /// Bounds each lock attempt and entire statement, without changing session-wide policy.
 pub(crate) async fn deadline(
     tx: &mut Transaction<'_, Postgres>,
@@ -50,9 +53,18 @@ pub(crate) async fn lock_owned_machine(
     let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM application_machines WHERE application_id=$1 AND id=$2 AND deleted_at IS NULL)")
         .bind(application).bind(id).fetch_one(&mut **tx).await?;
     if owned {
-        advisory(tx, b"permesi/oauth/machine-authority/v1\0", id, true).await?;
+        advisory(tx, MACHINE, id, true).await?;
     }
     Ok(owned)
+}
+
+/// Keeps every change of a machine out until the caller's transaction ends. Tokens of the same machine
+/// share it. Like [`client`], it grants nothing; the state has to be read after it.
+pub(crate) async fn machine(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> Result<(), sqlx::Error> {
+    advisory(tx, MACHINE, id, false).await
 }
 
 /// Makes transactions that add a machine to one application wait for each other until they end, so

@@ -449,7 +449,7 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
             AND COALESCE(has_table_privilege(to_regclass('public.user_deletion_audit_log'),'INSERT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.user_profile_audit_log'),'INSERT'),false)
             AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.auth_rate_limits')
-                AND contype='c' AND pg_get_constraintdef(oid) LIKE '%machine_token%')
+                AND contype='c' AND pg_get_constraintdef(oid) LIKE '%machine_token_client%')
             AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.platform_operator_audit_log')
                 AND contype='c' AND pg_get_constraintdef(oid) LIKE '%untrust_passkey%')
             AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.email_outbox')
@@ -757,6 +757,7 @@ async fn limit_public_work(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
+    use crate::oauth::{machines::grant, tokens::TokenError};
     use axum::response::IntoResponse;
     let path = request
         .extensions()
@@ -810,6 +811,9 @@ async fn limit_public_work(
     };
     let Some(_permit) = permit else {
         tracing::debug!(route = path, "public work rejected");
+        if machine.is_some() {
+            grant::count(Err(TokenError::Limited(1)));
+        }
         if handlers::token::answers_in_oauth_format(path) {
             return handlers::token::limited_response();
         }

@@ -837,14 +837,31 @@ fn oauth_request_args(command: Command) -> Command {
 
 /// Tokens that machines ask for themselves.
 fn oauth_machine_args(command: Command) -> Command {
-    command.arg(
-        Arg::new("oauth-machine-token-rate-ip-attempts")
-            .long("oauth-machine-token-rate-ip-attempts")
-            .env("PERMESI_OAUTH_MACHINE_TOKEN_RATE_IP_ATTEMPTS")
-            .default_value("1200")
-            .value_parser(clap::value_parser!(i64).range(1..=1_000_000))
-            .help("Token requests of machines per IP per shared window"),
-    )
+    command
+        .arg(
+            Arg::new("oauth-machine-token-rate-ip-attempts")
+                .long("oauth-machine-token-rate-ip-attempts")
+                .env("PERMESI_OAUTH_MACHINE_TOKEN_RATE_IP_ATTEMPTS")
+                .default_value("1200")
+                .value_parser(clap::value_parser!(i64).range(1..=1_000_000))
+                .help("Token requests of machines per IP per shared window"),
+        )
+        .arg(
+            Arg::new("oauth-machine-token-rate-attempts")
+                .long("oauth-machine-token-rate-attempts")
+                .env("PERMESI_OAUTH_MACHINE_TOKEN_RATE_ATTEMPTS")
+                .default_value("60")
+                .value_parser(clap::value_parser!(i64).range(1..=100_000))
+                .help("Token requests of one machine per shared window, after it proved itself"),
+        )
+        .arg(
+            Arg::new("oauth-machine-token-ttl-seconds")
+                .long("oauth-machine-token-ttl-seconds")
+                .env("PERMESI_OAUTH_MACHINE_TOKEN_TTL_SECONDS")
+                .default_value("300")
+                .value_parser(clap::value_parser!(i64).range(60..=900))
+                .help("Longest life of a machine token (60-900 seconds), each up to a fifth less"),
+        )
 }
 
 /// Client secret hashing and the published signing keys.

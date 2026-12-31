@@ -47,6 +47,8 @@ pub struct OAuthState {
     transit_mount: String,
     cache: Arc<Mutex<Option<CachedJwks>>>,
     exchange_slots: Arc<OnceLock<Semaphore>>,
+    #[cfg(test)]
+    pub(crate) machine_stops: Arc<super::machines::grant::Stops>,
 }
 
 /// Public response cache, never an authoritative signing version or authorization state.
@@ -66,6 +68,8 @@ impl OAuthState {
             transit_mount: globals.openbao_transit_mount.clone(),
             cache: Arc::new(Mutex::new(None)),
             exchange_slots: Arc::new(OnceLock::new()),
+            #[cfg(test)]
+            machine_stops: Arc::default(),
         }
     }
 

@@ -77,7 +77,20 @@ tool such as pgBackRest, which copies the whole cluster and therefore also the r
 
 A restore turns back time. Check what changed since the backup, above all if the restore follows an
 attack: [deleted accounts](account-deletion.md) are back, and changed passwords, removed passkeys, disabled accounts, withdrawn application access, deleted
-OAuth clients, rotated client secrets and bans are as they were before. If OpenBao rotated the owner's database password between the two
+OAuth clients, rotated client secrets and bans are as they were before. So are stopped [machines](applications.md#machines)
+and their ended secrets. Look for some that should not work any more:
+
+```sql
+SELECT a.name AS application, m.name AS machine, m.id, s.id AS secret, s.created_at, s.expires_at
+FROM application_machines m
+JOIN applications a ON a.id = m.application_id
+JOIN application_machine_secrets s ON s.machine_id = m.id
+WHERE a.deleted_at IS NULL AND a.disabled_at IS NULL AND m.deleted_at IS NULL AND m.disabled_at IS NULL
+  AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > now())
+ORDER BY a.name, m.name;
+```
+
+ If OpenBao rotated the owner's database password between the two
 backups, its login fails; set the password in PostgreSQL and in `database/config/permesi` again.
 
 ## What to watch

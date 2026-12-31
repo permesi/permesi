@@ -6,6 +6,7 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use secrecy::SecretString;
 use sha2::{Digest as _, Sha256};
+use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
 
 use super::Error;
@@ -34,6 +35,38 @@ pub(super) fn generate() -> Result<Generated, Error> {
         text: text.into(),
         digest,
     })
+}
+
+/// A presented secret in its only valid spelling. It proves nothing before [`Self::matches`].
+pub(super) struct MachineSecret {
+    id: Uuid,
+    digest: [u8; 32],
+}
+
+impl MachineSecret {
+    /// Reads `pms.<ID>.<43 characters>`, exactly as this server writes it.
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        let (id, random) = text.strip_prefix(PREFIX)?.split_once('.')?;
+        let known = Uuid::parse_str(id).ok()?;
+        let bytes = URL_SAFE_NO_PAD.decode(random).ok()?;
+        let canonical = known.to_string() == id
+            && bytes.len() == 32
+            && URL_SAFE_NO_PAD.encode(&bytes) == random;
+        canonical.then(|| Self {
+            id: known,
+            digest: Sha256::digest(text.as_bytes()).into(),
+        })
+    }
+
+    /// Names the record to compare with. Anyone may send any ID.
+    pub(super) const fn id(&self) -> Uuid {
+        self.id
+    }
+
+    /// Compares with the stored digest in constant time.
+    pub(super) fn matches(&self, stored: &[u8]) -> bool {
+        self.digest.ct_eq(stored).into()
+    }
 }
 
 /// Whether somebody pasted a secret, or most of one, where only its ID belongs.
@@ -67,6 +100,36 @@ mod tests {
         );
         let expected: [u8; 32] = Sha256::digest(first.text.expose_secret().as_bytes()).into();
         assert_eq!(first.digest, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn machine_secret_has_one_spelling_and_matches_only_its_digest() -> Result<()> {
+        let (secret, other) = (made()?, made()?);
+        let text = secret.text.expose_secret();
+        let parsed = MachineSecret::parse(text).ok_or_else(|| anyhow::anyhow!("refused"))?;
+        assert_eq!(parsed.id(), secret.id);
+        assert!(parsed.matches(&secret.digest));
+        assert!(!parsed.matches(&other.digest) && !parsed.matches(&[]));
+        assert!(!parsed.matches(secret.digest.get(..31).unwrap_or_default()));
+        let random = text.rsplit('.').next().unwrap_or_default();
+        for wrong in [
+            String::new(),
+            format!("pcs.{}.{random}", secret.id),
+            format!("PMS.{}.{random}", secret.id),
+            format!("pms.{}.{random}", secret.id.simple()),
+            format!("pms.{}.{random}", secret.id.to_string().to_uppercase()),
+            format!("pms.{}.{random}=", secret.id),
+            format!("pms.{}.{random}A", secret.id),
+            format!("pms.{}.{}", secret.id, &random[1..]),
+            format!("pms.{}.{}_", secret.id, &random[..42]),
+            format!("pms.{}", secret.id),
+            format!("pms.{}.", secret.id),
+            format!("{text}.x"),
+            format!(" {text}"),
+        ] {
+            assert!(MachineSecret::parse(&wrong).is_none(), "{wrong}");
+        }
         Ok(())
     }
 

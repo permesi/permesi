@@ -2,7 +2,8 @@
 
 Any software that supports OpenID Connect can let people sign in with Permesi. You create an
 application in the console and copy three or four values into your software. You need to be a
-[platform operator](operator-designation.md). For Grafana there is a [guide of its own](grafana.md).
+[platform operator](operator-designation.md). For Grafana there is a [guide of its own](grafana.md). A program that needs your API without a person is a
+[machine](oauth-token-exchange.md#machines) and needs no client.
 
 ## 1. Find the return address
 

@@ -9,6 +9,9 @@ tests:
       - {series: 'permesi_http_requests_total{job="p",instance="a",route="/x",method="GET",status="5xx"}', values: '0+1x240'}
       - {series: 'permesi_sign_ins_total{job="p",instance="a",method="password",result="started"}', values: '0+2x240'}
       - {series: 'permesi_sign_ins_total{job="p",instance="b",method="password",result="success"}', values: '0+1x240'}
+      # Tried a few times and given up, and secrets that were never right.
+      - {series: 'permesi_machine_tokens_total{job="p",instance="a",result="revoked_secret"}', values: '0x20 4x220'}
+      - {series: 'permesi_machine_tokens_total{job="p",instance="a",result="invalid_client"}', values: '0+1x240'}
       - {series: 'permesi_db_connections_in_use{job="p",instance="a"}', values: '3x240'}
       - {series: 'permesi_db_connections_max{job="p",instance="a"}', values: '10x240'}
       - {series: 'permesi_db_connection_wait_seconds{job="p",instance="a"}', values: '0x240'}
@@ -26,6 +29,7 @@ tests:
       - {series: 'genesis_http_requests_total{job="g",instance="b",route="/token",method="GET",status="5xx"}', values: '0+1x240'}
       - {series: 'permesi_sign_ins_total{job="p",instance="a",method="password",result="started"}', values: '0+5x240'}
       - {series: 'permesi_provider_failures_total{job="p",instance="a",provider="google"}', values: '0+1x240'}
+      - {series: 'permesi_machine_tokens_total{job="p",instance="a",result="revoked_secret"}', values: '0+1x240'}
       - {series: 'permesi_db_connections_in_use{job="p",instance="a"}', values: '10x240'}
       - {series: 'permesi_db_connections_max{job="p",instance="a"}', values: '10x240'}
       - {series: 'genesis_openbao_credential_expiry_timestamp_seconds{job="g",instance="a",credential="database_login"}', values: '7200x240'}
@@ -40,6 +44,7 @@ tests:
         eval_time: 110m
         exp_samples:
           - {labels: '{alertname="PermesiDatabaseConnections", job="p"}', value: 1}
+          - {labels: '{alertname="PermesiEndedMachineSecret", job="p"}', value: 1}
           - {labels: '{alertname="PermesiErrors", job="g"}', value: 1}
           - {labels: '{alertname="PermesiMailWaits", job="p"}', value: 1}
           - {labels: '{alertname="PermesiOpenBaoCredentials", job="g"}', value: 1}

@@ -888,10 +888,10 @@
         "tags": [
           "oauth"
         ],
-        "summary": "Exchanges S256 codes or single-use refresh tokens; failures before commit roll back the owned transaction.",
+        "summary": "Exchanges S256 codes or single-use refresh tokens, and gives machines tokens for themselves; failures\nbefore commit roll back the owned transaction.",
         "operationId": "token",
         "requestBody": {
-          "description": "grant_type=authorization_code with code, redirect_uri, code_verifier; or grant_type=refresh_token with refresh_token and optional narrowing scope. Public clients supply client_id; confidential clients use HTTP Basic",
+          "description": "grant_type=authorization_code with code, redirect_uri, code_verifier; or grant_type=refresh_token with refresh_token and optional narrowing scope; or grant_type=client_credentials with scope, for machines. Public clients supply client_id; confidential clients and machines use HTTP Basic",
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
@@ -903,7 +903,7 @@
         },
         "responses": {
           "200": {
-            "description": "Committed RS256 access token, optional initial OIDC ID token and rotating refresh token after explicit offline consent",
+            "description": "Committed RS256 access token, optional initial OIDC ID token and rotating refresh token after explicit offline consent. A machine gets only the access token",
             "content": {
               "application/json": {
                 "schema": {
@@ -933,7 +933,7 @@
             }
           },
           "429": {
-            "description": "Shared token exchange budget exhausted",
+            "description": "A shared budget is used up; Retry-After has the seconds",
             "content": {
               "application/json": {
                 "schema": {

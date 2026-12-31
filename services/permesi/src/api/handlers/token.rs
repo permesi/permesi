@@ -14,11 +14,12 @@ use super::auth::{
 use crate::oauth::{
     client::require_method,
     credentials::{CredentialError, ReaderProof},
+    machines::grant,
     oidc::OAuthState,
     tokens::{
         self, TokenError, TokenResponse,
         introspection::{Introspection, introspect as introspect_token},
-        request::{self, ClientAuthentication, ParsedToken},
+        request::{self, ClientAuthentication, Grant, MachineRequest, ParsedToken},
     },
 };
 use axum::{
@@ -77,8 +78,9 @@ struct TokenFailure {
     error: &'static str,
 }
 
-#[utoipa::path(post,path="/token",request_body(content=String,content_type="application/x-www-form-urlencoded",description="grant_type=authorization_code with code, redirect_uri, code_verifier; or grant_type=refresh_token with refresh_token and optional narrowing scope. Public clients supply client_id; confidential clients use HTTP Basic"),responses((status=200,description="Committed RS256 access token, optional initial OIDC ID token and rotating refresh token after explicit offline consent",body=TokenResponse),(status=400,description="Invalid request, client, grant, scope or unsupported grant type",body=TokenFailure),(status=401,description="Invalid HTTP Basic client authentication",body=TokenFailure),(status=429,description="Shared token exchange budget exhausted",body=TokenFailure),(status=503,description="Issuer or exchange dependency unavailable",body=TokenFailure)),tag="oauth")]
-/// Exchanges S256 codes or single-use refresh tokens; failures before commit roll back the owned transaction.
+#[utoipa::path(post,path="/token",request_body(content=String,content_type="application/x-www-form-urlencoded",description="grant_type=authorization_code with code, redirect_uri, code_verifier; or grant_type=refresh_token with refresh_token and optional narrowing scope; or grant_type=client_credentials with scope, for machines. Public clients supply client_id; confidential clients and machines use HTTP Basic"),responses((status=200,description="Committed RS256 access token, optional initial OIDC ID token and rotating refresh token after explicit offline consent. A machine gets only the access token",body=TokenResponse),(status=400,description="Invalid request, client, grant, scope or unsupported grant type",body=TokenFailure),(status=401,description="Invalid HTTP Basic client authentication",body=TokenFailure),(status=429,description="A shared budget is used up; Retry-After has the seconds",body=TokenFailure),(status=503,description="Issuer or exchange dependency unavailable",body=TokenFailure)),tag="oauth")]
+/// Exchanges S256 codes or single-use refresh tokens, and gives machines tokens for themselves; failures
+/// before commit roll back the owned transaction.
 pub(crate) async fn token(
     State(pool): State<PgPool>,
     State(oauth): State<Arc<OAuthState>>,
@@ -88,6 +90,11 @@ pub(crate) async fn token(
     let supplied_auth = request
         .headers()
         .contains_key(axum::http::header::AUTHORIZATION);
+    let machine = request
+        .extensions()
+        .get::<TokenForm>()
+        .is_some_and(TokenForm::is_machine);
+    let address = extract_client_ip(request.headers());
     let result = tokio::time::timeout(
         Duration::from_millis(oauth.config.tokens.timeout_ms),
         handle(&pool, &oauth, &auth, request),
@@ -100,9 +107,19 @@ pub(crate) async fn token(
     // Outside the deadline: a commit that was sent can succeed after we stop waiting, and then the
     // token is spent while the application was told to try again.
     let result = match result {
-        Ok(pending) => pending.commit().await,
+        Ok(Pending::Person(pending)) => pending.commit().await,
+        Ok(Pending::Machine(pending)) => match pending.commit().await {
+            Ok((response, used)) => {
+                used.note(&pool, address.as_deref()).await;
+                Ok(response)
+            }
+            Err(error) => Err(error),
+        },
         Err(error) => Err(error),
     };
+    if machine {
+        grant::count(result.as_ref().map(|_| ()).map_err(|error| *error));
+    }
     match result {
         Ok(response) => no_cache(Json(response).into_response()),
         Err(error) => failure(error, supplied_auth),
@@ -282,6 +299,12 @@ async fn handle_revocation(
     tokens::revoke_token(pool, oauth, request, authentication).await
 }
 
+/// A token that nobody has yet, because its receipt is not committed.
+enum Pending<'a> {
+    Person(tokens::PendingIssuance<'a>),
+    Machine(grant::Pending<'a>),
+}
+
 /// Throttles before Argon2 or signing; uses no browser authority. A request that could not be read
 /// is charged to its network like every other one. Machines have a budget of their own, so that many
 /// agents behind one address don't lock out the people there.
@@ -290,7 +313,7 @@ async fn handle<'a>(
     oauth: &'a OAuthState,
     auth: &AuthState,
     request: Request,
-) -> Result<tokens::PendingIssuance<'a>, TokenError> {
+) -> Result<Pending<'a>, TokenError> {
     let (mut parts, body) = request.into_parts();
     let ip = extract_client_ip(&parts.headers);
     let policy = &oauth.config.tokens;
@@ -326,7 +349,14 @@ async fn handle<'a>(
                 .await,
         )?;
     }
-    let (request, authentication) = form.0.result?;
+    let (request, authentication) = match form.0.result? {
+        Grant::Person(request, authentication) => (request, authentication),
+        Grant::Machine(request) => {
+            return machine_token(pool, oauth, auth, request)
+                .await
+                .map(Pending::Machine);
+        }
+    };
     allowed(
         limiter
             .check_email(
@@ -339,7 +369,38 @@ async fn handle<'a>(
             )
             .await,
     )?;
-    tokens::exchange(pool, oauth, request, authentication).await
+    tokens::exchange(pool, oauth, request, authentication)
+        .await
+        .map(Pending::Person)
+}
+
+/// Issues a token to a machine. Its own budget comes after the proof, so a stranger who knows the
+/// ID of a machine can't use it up.
+async fn machine_token<'a>(
+    pool: &'a PgPool,
+    oauth: &OAuthState,
+    auth: &AuthState,
+    request: MachineRequest,
+) -> Result<grant::Pending<'a>, TokenError> {
+    let policy = &oauth.config.tokens;
+    let proof = grant::prove(pool, request.machine, &request.secret).await?;
+    allowed(
+        auth.rate_limiter()
+            .configured(RateLimitConfig::new(
+                policy.rate_window,
+                policy.machine_attempts,
+                policy.machine_attempts,
+            ))
+            .check_email(
+                &format!("machine/{}", proof.machine()),
+                RateLimitAction::MachineTokenClient,
+            )
+            .await,
+    )?;
+    grant::sign(pool, oauth, proof, request.scopes?)
+        .await?
+        .record(pool, oauth)
+        .await
 }
 
 /// Preserve token protocol and cache headers for rejection at the router boundary.
@@ -364,7 +425,9 @@ pub(crate) fn body_refused(status: StatusCode) -> Response {
 /// Uses RFC 6749 status/challenge semantics without revealing registration or credential state.
 fn failure(error: TokenError, supplied_auth: bool) -> Response {
     let status = match error {
-        TokenError::InvalidClient if supplied_auth => StatusCode::UNAUTHORIZED,
+        TokenError::InvalidClient | TokenError::RevokedSecret if supplied_auth => {
+            StatusCode::UNAUTHORIZED
+        }
         TokenError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         TokenError::Limited(_) => StatusCode::TOO_MANY_REQUESTS,
         TokenError::Denied => StatusCode::FORBIDDEN,
