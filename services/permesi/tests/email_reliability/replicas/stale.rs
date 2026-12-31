@@ -36,6 +36,9 @@ async fn reject_one(fixture: &Fixture, reply: PreviousReply) -> Result<()> {
     let options = ServeOptions {
         send_seconds: 45,
         lease_seconds: 60,
+        // The fence below also stops the idle senders of the other purposes when they look for
+        // mail. Each keeps its connection then, and the stale completion needs one of its own.
+        max_connections: Some(4),
         ..profile()
     };
     let app = fixture.serve_with(primary.local_addr()?, options).await?;

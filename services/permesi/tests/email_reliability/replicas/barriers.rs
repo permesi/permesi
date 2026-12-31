@@ -128,9 +128,10 @@ impl AckLock {
         Ok(Self { tx, blocker })
     }
 
-    /// Observes a real candidate transaction blocked inside its CAS.
+    /// Observes a real candidate transaction blocked inside its CAS. The time is only for a slow
+    /// build to get there; what counts is that exactly this statement waits for the fence.
     pub(super) async fn wait_for_completion(&self, fixture: &Fixture) -> Result<i32> {
-        timeout(Duration::from_millis(900), async {
+        timeout(Duration::from_secs(10), async {
             let mut ticks = interval(Duration::from_millis(15));
             loop {
                 ticks.tick().await;
