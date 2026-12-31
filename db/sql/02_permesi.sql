@@ -30,14 +30,14 @@ END $$;
 
 -- Which schema a database has. The first schema change after a release raises the revision here,
 -- in upgrade_permesi.sql and in the service (SCHEMA_REVISION). 0.7.0 is revision 3, 0.7.1 is 4,
--- 0.7.2 is 5, 0.7.3 is 6, 0.7.4 is 7, 0.7.5 is 8, the version after it is 9.
+-- 0.7.2 is 5, 0.7.3 is 6, 0.7.4 is 7, 0.7.5 is 8, 0.7.6 is 9, the version after it is 10.
 CREATE TABLE IF NOT EXISTS schema_revisions (
     revision INTEGER PRIMARY KEY CHECK (revision > 0),
     applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 9) THEN
+    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 10) THEN
         RAISE EXCEPTION 'The database schema is newer than this file: use the SQL of the installed release';
     END IF;
 END $$;
@@ -916,7 +916,7 @@ CREATE TABLE IF NOT EXISTS oauth_authorization_requests (
     completed_at TIMESTAMPTZ CHECK (completed_at >= created_at),
     CHECK ((user_id IS NULL) = (session_hash IS NULL)),
     CHECK (csrf_hash IS NULL OR user_id IS NOT NULL),
-    CHECK (('openid' = ANY(scope_names)) = (nonce IS NOT NULL)),
+    CONSTRAINT oauth_authorization_requests_check5 CHECK (nonce IS NULL OR 'openid' = ANY(scope_names)),
     FOREIGN KEY (client_id, application_id) REFERENCES oauth_clients(id, application_id) ON DELETE CASCADE,
     FOREIGN KEY (application_id, audience) REFERENCES applications(id, audience) ON DELETE CASCADE,
     FOREIGN KEY (client_id, redirect_uri) REFERENCES oauth_client_redirect_uris(client_id, redirect_uri) ON DELETE CASCADE
@@ -966,11 +966,38 @@ CREATE TABLE IF NOT EXISTS oauth_authorization_codes (
     consumed_at TIMESTAMPTZ CHECK (consumed_at >= created_at AND consumed_at < expires_at),
     -- The account's credentials at issuance, written by the trigger below.
     authorization_revision UUID NOT NULL,
-    CHECK (('openid' = ANY(scope_names)) = (nonce IS NOT NULL)),
+    CONSTRAINT oauth_authorization_codes_check3 CHECK (nonce IS NULL OR 'openid' = ANY(scope_names)),
     FOREIGN KEY (grant_id, client_id, application_id, user_id, audience)
         REFERENCES oauth_grants(id, client_id, application_id, user_id, audience) ON DELETE CASCADE,
     FOREIGN KEY (client_id, redirect_uri) REFERENCES oauth_client_redirect_uris(client_id, redirect_uri) ON DELETE CASCADE
 );
+-- Up to 0.7.6 every request for openid needed a nonce.
+ALTER TABLE oauth_authorization_requests
+    DROP CONSTRAINT IF EXISTS oauth_authorization_requests_check5,
+    ADD CONSTRAINT oauth_authorization_requests_check5 CHECK (nonce IS NULL OR 'openid' = ANY(scope_names));
+ALTER TABLE oauth_authorization_codes
+    DROP CONSTRAINT IF EXISTS oauth_authorization_codes_check3,
+    ADD CONSTRAINT oauth_authorization_codes_check3 CHECK (nonce IS NULL OR 'openid' = ANY(scope_names));
+
+-- Only a client with a secret may ask for openid without a nonce. The registration decides which
+-- kind a client is, and anything unknown counts as public. Neither row can change its nonce, scopes
+-- or client later.
+CREATE OR REPLACE FUNCTION require_oauth_nonce() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+    IF NEW.nonce IS NULL AND 'openid' = ANY(NEW.scope_names)
+        AND NOT EXISTS (SELECT 1 FROM oauth_clients WHERE id = NEW.client_id AND client_type = 'confidential') THEN
+        RAISE EXCEPTION 'A public client needs a nonce' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION require_oauth_nonce() FROM PUBLIC;
+DROP TRIGGER IF EXISTS require_oauth_nonce ON oauth_authorization_requests;
+CREATE TRIGGER require_oauth_nonce BEFORE INSERT ON oauth_authorization_requests
+    FOR EACH ROW EXECUTE FUNCTION require_oauth_nonce();
+DROP TRIGGER IF EXISTS require_oauth_nonce ON oauth_authorization_codes;
+CREATE TRIGGER require_oauth_nonce BEFORE INSERT ON oauth_authorization_codes
+    FOR EACH ROW EXECUTE FUNCTION require_oauth_nonce();
 CREATE INDEX IF NOT EXISTS oauth_authorization_codes_expiry_idx ON oauth_authorization_codes(expires_at);
 CREATE INDEX IF NOT EXISTS oauth_authorization_codes_grant_idx ON oauth_authorization_codes(grant_id);
 CREATE INDEX IF NOT EXISTS oauth_authorization_codes_redirect_idx
@@ -1189,7 +1216,8 @@ BEGIN
             IS NOT DISTINCT FROM (NEW.grant_id,NEW.client_id,NEW.application_id,NEW.user_id,NEW.issuer,NEW.audience)
             AND c.scope_names=NEW.scope_names
             AND c.authorization_revision=NEW.authorization_revision
-            AND (c.nonce IS NOT NULL)=(NEW.id_token_hash IS NOT NULL) FOR SHARE;
+            -- openid decides whether there is an ID token. A nonce may be missing.
+            AND ('openid'=ANY(c.scope_names))=(NEW.id_token_hash IS NOT NULL) FOR SHARE;
     ELSE
         PERFORM 1 FROM oauth_refresh_tokens t JOIN oauth_refresh_families f ON f.id=t.family_id
             WHERE t.token_hash=NEW.refresh_hash AND t.consumed_at IS NOT NULL AND f.revoked_at IS NULL
@@ -2920,4 +2948,4 @@ $policy$, 'permesi_runtime', prefix||'permesi_runtime');
 END $$;
 
 -- Last, so that it is recorded only when everything above succeeded.
-INSERT INTO schema_revisions (revision) VALUES (9) ON CONFLICT DO NOTHING;
+INSERT INTO schema_revisions (revision) VALUES (10) ON CONFLICT DO NOTHING;

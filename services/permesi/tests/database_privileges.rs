@@ -663,3 +663,38 @@ async fn runtime_removes_only_an_added_server_that_nobody_uses() -> Result<()> {
     );
     Ok(())
 }
+
+/// The kind of the client decides about the nonce, and the service cannot change that kind.
+#[tokio::test]
+async fn runtime_cannot_leave_out_the_nonce_of_a_public_client() -> Result<()> {
+    let (_postgres, mut admin) = database().await?;
+    receipt_fixture(&mut admin).await?;
+    let ask = "INSERT INTO oauth_authorization_requests(client_id,application_id,audience,redirect_uri,
+            scope_ids,scope_names,code_challenge,prompt,issuer,browser_hash,expires_at)
+        SELECT client_id,application_id,audience,redirect_uri,scope_ids,scope_names,code_challenge,prompt,
+            issuer,browser_hash,statement_timestamp()+INTERVAL '5 minutes'
+        FROM oauth_authorization_requests WHERE nonce IS NOT NULL";
+    for (kind, stored) in [("public", false), ("confidential", true)] {
+        sqlx::query("UPDATE oauth_clients SET client_type=$1")
+            .bind(kind)
+            .execute(&mut admin)
+            .await?;
+        sqlx::query("SET ROLE permesi_runtime")
+            .execute(&mut admin)
+            .await?;
+        rejected(
+            sqlx::query("UPDATE oauth_clients SET client_type='confidential'")
+                .execute(&mut admin)
+                .await,
+            "42501",
+        )?;
+        let asked = sqlx::query(ask).execute(&mut admin).await;
+        if stored {
+            ensure!(asked?.rows_affected() == 1);
+        } else {
+            rejected(asked, "23514")?;
+        }
+        sqlx::query("RESET ROLE").execute(&mut admin).await?;
+    }
+    Ok(())
+}

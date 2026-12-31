@@ -164,7 +164,7 @@ repetitions and parallel isolation with
 | `ha.replica_outage` | Abruptly stop the last backend; issuer returns 503 and direct exchange fails without consuming a code; surviving code/refresh races commit once and recovered replicas reject replay |
 | `authorization.login_resume` | Anonymous durable request on A, actual Web login, resume/consent on B |
 | `authorization.cancel_saved` | Cancellation without code, fresh saved-consent code/nonce/bindings, exact saved scopes, forced consent and added browser scope-field rejection |
-| `authorization.validation` | Unknown/disabled/deleted clients; modified/prefix/foreign redirects; response type; unknown/disallowed/duplicate/internal scopes; missing/malformed/plain PKCE and missing nonce |
+| `authorization.validation` | Unknown/disabled/deleted clients; modified/prefix/foreign redirects; response type; unknown/disallowed/duplicate/internal scopes; missing/malformed/plain PKCE and missing nonce of a public client |
 | `authorization.application_access` | Management refused without operator rights, also for unknown applications; `assigned` refuses everyone, the operator included, until a person is allowed, and refuses again after a block |
 | `redemption.bindings` | Independent pool, another registered public client, second registered redirect, wrong client/verifier, rollback and committed replay |
 | `redemption.expiration_race` | Barrier-synchronized transactions, one committed winner; pre-expiry rollback validation and real-issued code expiration |
@@ -181,7 +181,7 @@ repetitions and parallel isolation with
 | `refresh.replica_race` | Concurrent refresh on every configured replica, one committed issuance and losing-reuse revocation of the winning successor |
 | `refresh.lifecycle` | Scope removal/restoration through management APIs cannot revive the old refresh family |
 | `token.public_claims` | Browser code on A, runtime-role HTTP exchange on B, ignored extensions cannot replace saved nonce, independently verified signatures/issuer/audiences/nonce/auth_time/at_hash/application/scopes, committed hashes and internal-session rejection |
-| `token.confidential_credentials` | HTTP Basic current/retiring credentials, missing/wrong/revoked secrets, mandatory S256 and valid retry controls |
+| `token.confidential_credentials` | HTTP Basic current/retiring credentials, missing/wrong/revoked secrets, mandatory S256, valid retry controls, and an ID token without the `nonce` claim when none was sent |
 | `token.validation` | Wrong verifier/redirect/client, duplicate and authority fields, valid retry in which unknown application/audience fields change nothing, no ID token without openid |
 | `token.replica_replay_race` | HTTP race on every configured private socket, exactly one committed receipt, replay rejection and independently verified winner |
 | `token.signing_rollback_rotation` | Deny signing in owned OpenBao policy, code remains unconsumed/unexpired, restore and exchange; rotate actual shared key, forced B JWKS refresh verifies old/new tokens |

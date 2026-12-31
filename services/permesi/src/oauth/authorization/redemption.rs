@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::{
     crypto::{CodeVerifier, PkceChallenge, SecretValue},
+    request::lacks_required_nonce,
     storage::{
         access_allowed, current_scopes, grant_covers, lock_client, registered_redirect,
         set_lock_timeout,
@@ -37,6 +38,7 @@ pub struct RedeemedCode {
     pub application_id: Uuid,
     pub grant_id: Uuid,
     pub scopes: Vec<OAuthScope>,
+    /// As the client sent it. Only a confidential client may have sent none with `openid`.
     pub nonce: Option<String>,
     pub issuer: String,
     pub audience: String,
@@ -122,6 +124,15 @@ async fn redeem(
     if !grant_covers(tx, grant_id, &ids).await? {
         return Err(invalid());
     }
+    let nonce: Option<String> = row.try_get("nonce")?;
+    // The kind of the client may differ from the one that the request was accepted for.
+    if lacks_required_nonce(
+        context.client_type,
+        names.iter().any(|name| name == "openid"),
+        nonce.as_deref(),
+    ) {
+        return Err(invalid());
+    }
     let scopes = names
         .into_iter()
         .map(OAuthScope::parse)
@@ -138,7 +149,7 @@ async fn redeem(
         application_id: context.application_id,
         grant_id,
         scopes,
-        nonce: row.try_get("nonce")?,
+        nonce,
         issuer: row.try_get("issuer")?,
         audience: row.try_get("audience")?,
         auth_time: row.try_get("auth_time")?,

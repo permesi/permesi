@@ -1,8 +1,8 @@
 # Refresh-token families
 
 `POST /token` supports `grant_type=refresh_token` alongside authorization-code
-exchange. Initial issuance requires `openid offline_access`, a valid nonce and
-`prompt=consent` at `/authorize`, plus the ordinary client allow-list, access rule
+exchange. Initial issuance requires `openid offline_access` and `prompt=consent` at `/authorize`, for a
+public client also a nonce, plus the ordinary client allow-list, access rule
 and explicit saved-grant checks. The consent page explains continued offline access.
 Even previously saved consent cannot bypass this explicit prompt. Other code exchanges
 return no refresh token. This is a deliberately strict subset of the

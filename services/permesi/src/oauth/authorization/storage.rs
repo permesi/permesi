@@ -17,7 +17,7 @@ use super::{
     Error, ProtocolError,
     crypto::SecretValue,
     provider_hint::{self, RequestHint},
-    request::{AuthorizationInput, RequestedScope, ValidatedRequest},
+    request::{AuthorizationInput, RequestedScope, ValidatedRequest, lacks_required_nonce},
 };
 use crate::api::handlers::auth::activity;
 use crate::oauth::{client::ClientType, config::OAuthConfig, redirect_uri::RedirectUri};
@@ -197,6 +197,11 @@ impl AuthorizationService<'_> {
         if request.client_id != context.id
             || request.application_id != context.application_id
             || request.audience != context.audience
+            || lacks_required_nonce(
+                context.client_type,
+                request.scope_names.iter().any(|name| name == "openid"),
+                request.nonce.as_deref(),
+            )
             || !registered_redirect(tx, &context, redirect.as_str()).await?
         {
             return Err(Error::protocol(ProtocolError::InvalidRequest));

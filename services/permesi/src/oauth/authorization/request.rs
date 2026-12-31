@@ -4,6 +4,10 @@
 //! then parse response/scopes/S256/nonce/context. Errors carry a redirect only after
 //! that boundary succeeds. Scope IDs and names are snapshotted together so deleting
 //! and recreating a registry token cannot revive a pending authorization.
+//!
+//! Every client needs S256. A public client also needs a nonce with `openid`; a client with a secret
+//! may leave it out, because PKCE binds the code to its request and many programs send none. The stored
+//! registration says which kind a client is, never the request.
 
 use serde::Deserialize;
 use sqlx::{Postgres, Row, Transaction};
@@ -14,7 +18,7 @@ use uuid::Uuid;
 use super::{Error, ProtocolError, crypto::PkceChallenge, storage::ClientContext};
 use crate::{
     api::handlers::auth::providers::Provider,
-    oauth::{redirect_uri::RedirectUri, scope::OAuthScope},
+    oauth::{client::ClientType, redirect_uri::RedirectUri, scope::OAuthScope},
 };
 
 /// Decoded authorization parameters. Duplicate known parameters fail in Axum's parser;
@@ -35,6 +39,8 @@ pub(crate) struct AuthorizationInput {
     pub code_challenge: Option<String>,
     #[param(required = true)]
     pub code_challenge_method: Option<String>,
+    /// Returned in the ID token. Public clients have to send it with `openid`. For confidential clients
+    /// it is recommended. Refused when empty, longer than 2048 bytes or sent without `openid`.
     pub nonce: Option<String>,
     pub prompt: Option<String>,
     /// Optional sign-in provider from the instance catalog. Ignored for prompt=none.
@@ -67,6 +73,17 @@ pub(crate) struct RequestedScope {
     pub id: Uuid,
     pub name: String,
     pub description: String,
+}
+
+/// Whether a public client asked for `openid` without a nonce. The client type must come from the
+/// locked registration. Checked again on resume and redemption, because the stored row outlives the
+/// check at `/authorize`.
+pub(super) fn lacks_required_nonce(
+    client_type: ClientType,
+    openid: bool,
+    nonce: Option<&str>,
+) -> bool {
+    openid && nonce.is_none() && client_type == ClientType::Public
 }
 
 impl AuthorizationInput {
@@ -170,11 +187,16 @@ impl AuthorizationInput {
         {
             return Err(Error::protocol(ProtocolError::InvalidScope));
         }
-        let nonce_valid = self
-            .nonce
-            .as_ref()
-            .is_some_and(|n| !n.is_empty() && n.len() <= 2048 && !n.chars().any(char::is_control));
-        if openid != nonce_valid || (!openid && self.nonce.is_some()) {
+        let nonce_valid = match self.nonce.as_deref() {
+            Some(nonce) => {
+                openid
+                    && !nonce.is_empty()
+                    && nonce.len() <= 2048
+                    && !nonce.chars().any(char::is_control)
+            }
+            None => !lacks_required_nonce(context.client_type, openid, None),
+        };
+        if !nonce_valid {
             return Err(Error::protocol(ProtocolError::InvalidRequest));
         }
         let provider = if prompt == "none" {

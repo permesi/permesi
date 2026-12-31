@@ -1373,6 +1373,106 @@ BEGIN
     END;
 END $$;
 
+-- Only a confidential client may ask for openid without a nonce, and a nonce always needs openid.
+DO $$
+DECLARE
+    account UUID;
+    app UUID;
+    audience_name TEXT;
+    openid_scope UUID;
+    profile_scope UUID;
+    kind TEXT;
+    client UUID;
+    consent UUID;
+    pending UUID;
+    code BYTEA;
+BEGIN
+    INSERT INTO users (email, opaque_registration_record, status)
+        VALUES ('nonce-'||uuidv4()::text||'@test.invalid', decode('01','hex'), 'active')
+        RETURNING id INTO account;
+    INSERT INTO applications (name, access, issuer, created_by)
+        VALUES ('Nonce check', 'everyone', 'https://issuer.test', account)
+        RETURNING id, audience INTO app, audience_name;
+    SELECT id INTO STRICT openid_scope FROM oauth_scopes WHERE name='openid' AND application_id=app;
+    SELECT id INTO STRICT profile_scope FROM oauth_scopes WHERE name='profile' AND application_id=app;
+    FOREACH kind IN ARRAY ARRAY['public','confidential'] LOOP
+        INSERT INTO oauth_clients (application_id, client_id, name, client_type)
+            VALUES (app, uuidv4(), 'Nonce check '||kind, kind) RETURNING id INTO client;
+        INSERT INTO oauth_client_redirect_uris (client_id, redirect_uri)
+            VALUES (client, 'https://client.test/callback');
+        INSERT INTO oauth_client_scopes (client_id, application_id, scope_id) VALUES (client, app, openid_scope);
+        INSERT INTO oauth_grants (user_id, client_id, application_id, audience)
+            VALUES (account, client, app, audience_name) RETURNING id INTO consent;
+        INSERT INTO oauth_grant_scopes (grant_id, client_id, application_id, scope_id)
+            VALUES (consent, client, app, openid_scope);
+        pending := NULL;
+        BEGIN
+            INSERT INTO oauth_authorization_requests (client_id, application_id, redirect_uri, scope_ids,
+                scope_names, code_challenge, prompt, issuer, audience, browser_hash, expires_at)
+                VALUES (client, app, 'https://client.test/callback', ARRAY[openid_scope], ARRAY['openid'],
+                    repeat('A',43), 'default', 'https://issuer.test', audience_name,
+                    sha256('test browser'), now()+interval '5 minutes')
+                RETURNING id INTO pending;
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+        IF (pending IS NOT NULL) <> (kind = 'confidential') THEN
+            RAISE EXCEPTION 'request for openid without a nonce, % client: %', kind, pending;
+        END IF;
+        BEGIN
+            INSERT INTO oauth_authorization_requests (client_id, application_id, redirect_uri, scope_ids,
+                scope_names, code_challenge, nonce, prompt, issuer, audience, browser_hash, expires_at)
+                VALUES (client, app, 'https://client.test/callback', ARRAY[profile_scope], ARRAY['profile'],
+                    repeat('A',43), 'nonce', 'default', 'https://issuer.test', audience_name,
+                    sha256('test browser'), now()+interval '5 minutes');
+            RAISE EXCEPTION 'nonce without openid was stored';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+        IF pending IS NULL THEN
+            INSERT INTO oauth_authorization_requests (client_id, application_id, redirect_uri, scope_ids,
+                scope_names, code_challenge, nonce, prompt, issuer, audience, browser_hash, expires_at)
+                VALUES (client, app, 'https://client.test/callback', ARRAY[openid_scope], ARRAY['openid'],
+                    repeat('A',43), 'nonce', 'default', 'https://issuer.test', audience_name,
+                    sha256('test browser'), now()+interval '5 minutes')
+                RETURNING id INTO pending;
+        END IF;
+        UPDATE oauth_authorization_requests SET user_id = account, session_hash = sha256('session')
+            WHERE id = pending;
+        code := sha256(uuid_send(pending));
+        BEGIN
+            INSERT INTO oauth_authorization_codes (code_hash, request_id, grant_id, client_id, application_id,
+                audience, user_id, redirect_uri, scope_ids, scope_names, code_challenge, issuer, auth_time, expires_at)
+                VALUES (code, pending, consent, client, app, audience_name, account,
+                    'https://client.test/callback', ARRAY[openid_scope], ARRAY['openid'], repeat('A',43),
+                    'https://issuer.test', now(), statement_timestamp()+interval '2 minutes');
+            IF kind = 'public' THEN
+                RAISE EXCEPTION 'a public client got a code for openid without a nonce';
+            END IF;
+        EXCEPTION WHEN check_violation THEN
+            IF kind = 'confidential' OR SQLERRM <> 'A public client needs a nonce' THEN RAISE; END IF;
+            CONTINUE;
+        END;
+        UPDATE oauth_authorization_codes SET consumed_at = clock_timestamp() WHERE code_hash = code;
+        -- openid decides about the ID token, with a nonce or without one.
+        BEGIN
+            INSERT INTO oauth_token_issuances (access_jti, code_hash, access_token_hash, grant_id, client_id,
+                application_id, audience, user_id, issuer, issued_at, access_expires_at, scope_names,
+                authorization_revision)
+                SELECT uuidv4(), code, sha256('access'), consent, client, app, audience_name, account,
+                    'https://issuer.test', clock_timestamp(), clock_timestamp()+interval '5 minutes',
+                    ARRAY['openid'], authorization_revision FROM users WHERE id = account;
+            RAISE EXCEPTION 'openid without an ID token was recorded';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+        INSERT INTO oauth_token_issuances (access_jti, code_hash, access_token_hash, id_token_hash, grant_id,
+            client_id, application_id, audience, user_id, issuer, issued_at, access_expires_at, id_expires_at,
+            scope_names, authorization_revision)
+            SELECT uuidv4(), code, sha256('access'), sha256('id'), consent, client, app, audience_name, account,
+                'https://issuer.test', clock_timestamp(), clock_timestamp()+interval '5 minutes',
+                clock_timestamp()+interval '5 minutes', ARRAY['openid'], authorization_revision
+                FROM users WHERE id = account;
+    END LOOP;
+END $$;
+
 ROLLBACK TO SAVEPOINT verification;
 \if :{?verify_inside}
 \else

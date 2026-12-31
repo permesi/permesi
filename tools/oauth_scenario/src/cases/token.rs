@@ -585,7 +585,50 @@ pub(super) async fn confidential(context: &mut Context<'_>, fixture: &Fixture) -
         StatusCode::OK,
     )
     .await?;
-    Ok(())
+    without_nonce(context, fixture, &client, &redirect, &basic).await
+}
+
+/// Many programs with a secret send no nonce. Their ID token has no such claim, not a null one.
+async fn without_nonce(
+    context: &mut Context<'_>,
+    fixture: &Fixture,
+    client: &str,
+    redirect: &str,
+    basic: &str,
+) -> Result<()> {
+    let mut request = confidential_request(context, fixture, client, redirect)?;
+    request.scopes.insert(0, "openid".to_owned());
+    request
+        .labels
+        .insert(0, "Sign in and identify your account".to_owned());
+    request.url = request.changed("scope", Some(&request.scopes.join(" ")));
+    let _: Vec<String> = context
+        .manager
+        .json(
+            Method::PUT,
+            &format!("{}/clients/{client}/scopes", fixture.app()?.path),
+            Some(json!({"scopes":request.scopes})),
+            StatusCode::OK,
+        )
+        .await?;
+    let code = issue_for(context, &request, redirect).await?;
+    let body = response(
+        context
+            .api
+            .token(
+                &fields(&code, client, redirect, &request.verifier),
+                Some(basic),
+            )
+            .await?,
+        StatusCode::OK,
+    )
+    .await?;
+    let keys = verification_keys(context.api, &text_field(&body, "access_token")?).await?;
+    let (_, identity) = verify(&text_field(&body, "id_token")?, &keys, "JWT")?;
+    check(
+        value(&identity, "aud") == client && identity.get("nonce").is_none(),
+        "ID token without a nonce is for another client or has the claim.",
+    )
 }
 
 /// A confidential client cannot authenticate with none or a malformed/wrong Basic secret.

@@ -14,7 +14,7 @@ resource: Resource Server
 client -> permesi: "GET /.well-known/openid-configuration & jwks_uri"
 permesi -> client: "Issuer metadata & RS256 public keys (cached)"
 
-browser -> permesi: "GET /authorize (response_type=code, S256 PKCE, exact redirect_uri, nonce iff openid)"
+browser -> permesi: "GET /authorize (response_type=code, S256 PKCE, exact redirect_uri, nonce with openid)"
 permesi -> postgres: "Validate active client, application, redirect & scope allow-list; save request + __Host cookie"
 permesi -> browser: "Login / MFA via Web Console if needed -> /authorize/resume"
 

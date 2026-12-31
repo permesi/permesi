@@ -208,6 +208,7 @@ pub(super) async fn validation(context: &mut Context<'_>, fixture: &Fixture) -> 
             "invalid_request",
         ),
         ("code_challenge_method", None, "invalid_request"),
+        // Only a client with a secret may leave it out.
         ("nonce", None, "invalid_request"),
     ] {
         protocol_error(

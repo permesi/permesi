@@ -812,3 +812,31 @@ async fn provider_hint_continue_keeps_consent_and_dismiss_only_retires_the_wish(
     );
     Ok(())
 }
+
+/// Signing in with a provider first changes nothing about who has to send a nonce.
+#[tokio::test]
+async fn provider_hint_needs_a_nonce_only_from_public_clients() -> Result<()> {
+    let lab = Lab::new().await?;
+    lab.connect().await?;
+    let app = App::new(&lab).await?;
+    let hint = ("provider", "google");
+    let without = app.url(&[hint]).replace("&nonce=original-nonce", "");
+    let ask = || async {
+        let request = Request::get(&without).body(Body::empty())?;
+        anyhow::Ok(app.router.clone().oneshot(request).await?)
+    };
+    let refused = ask().await?;
+    assert_eq!(parameter(location(&refused)?, "error")?, "invalid_request");
+    sqlx::query("UPDATE oauth_clients SET client_type='confidential' WHERE client_id=$1")
+        .bind(app.client)
+        .execute(lab.pool())
+        .await?;
+    let accepted = ask().await?;
+    assert_eq!(parameter(location(&accepted)?, "oauth_provider")?, "1");
+    let stored: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT nonce FROM oauth_authorization_requests")
+            .fetch_all(lab.pool())
+            .await?;
+    assert_eq!(stored, vec![None]);
+    Ok(())
+}

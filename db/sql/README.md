@@ -130,6 +130,10 @@ Sign-in providers add `identity_providers` with the encrypted client secret, the
 `provider_exchanges`. The runtime role can't move a connection to another account. See
 [sign-in providers](../../docs/sign-in-providers.md).
 
+Revision 10 lets a confidential client ask for `openid` without a `nonce`. The trigger
+`require_oauth_nonce` on `oauth_authorization_requests` and `oauth_authorization_codes` still refuses
+that for public clients. `openid` alone decides whether a code leads to an ID token.
+
 Revision 9 prepares `identity_providers` for servers that operators add; the service can't add one
 yet. Their `provider` starts with `oidc_`, and they need every new column except `userinfo_endpoint`.
 All other rows have none of them. `address` is the exact issuer, which only one added server can have.

@@ -43,7 +43,7 @@ If your software asks for more:
 | Scopes | `openid`, plus `profile` and `email` if you chose them in step 2 |
 | Response type | `code` |
 | PKCE | on, method `S256`. Permesi requires it, also for a website with a secret |
-| Nonce | on; Permesi requires it with `openid` |
+| Nonce | on. Required without a client secret; with one it is recommended, but works without |
 | Client authentication | `client_secret_basic`; `none` without a secret |
 | Name and e-mail address | from the UserInfo endpoint. The ID token does not contain them |
 
@@ -64,7 +64,8 @@ added has one such as `oidc_acme`. For example
 https://auth.example.com/authorize?client_id=…&response_type=code&scope=openid&redirect_uri=…&state=…&nonce=…&code_challenge=…&code_challenge_method=S256&provider=google
 ```
 
-Generate the state, nonce and PKCE verifier for each request as usual. Keep a
+Generate the state, nonce and PKCE verifier for each request as usual. Only a client with a secret may
+leave the nonce out. Keep a
 regular Sign in button that omits `provider`. If the provider is unavailable or
 the person cancels, the regular sign-in page lets them choose another method.
 People must first connect their provider account in Permesi when that provider
@@ -82,7 +83,8 @@ Before a payment, a deletion or a change of rights, ask Permesi whether the toke
 
 | What you see | Usual cause |
 | --- | --- |
-| An error page of Permesi instead of the sign-in | Wrong client ID, a return address that differs in one character, no PKCE, or a disabled client or paused application |
+| An error page of Permesi instead of the sign-in | Wrong client ID, a return address that differs in one character, or a disabled client or paused application |
+| Your app reports `invalid_request` | No PKCE with `S256`, or no nonce from a client without a secret |
 | Your app reports `access_denied` | The person declined, or is not allowed to sign in to this application |
 | Your app reports `invalid_scope` | It asks for a scope that the client is not allowed to use |
 | Your app reports `invalid_client` | Wrong secret, or the secret is sent in the form instead of `client_secret_basic` |

@@ -233,9 +233,9 @@ about to install.
 
 | Permesi schema found | Result |
 | --- | --- |
-| revision 8, which 0.7.5 creates | upgraded to revision 9 without data loss |
-| revision 9, which this version creates | applied again without data loss |
-| revisions 3 to 7, from 0.7.0 through 0.7.4 | refused, unchanged. Upgrade through the intervening releases. |
+| revision 9, which 0.7.6 creates | upgraded to revision 10 without data loss |
+| revision 10, which this version creates | applied again without data loss |
+| revisions 3 to 8, from 0.7.0 through 0.7.5 | refused, unchanged. Upgrade through the intervening releases. |
 | 0.6 or older, newer, or not Permesi | refused, unchanged |
 
 0.7.0 starts on an empty database. A database of 0.6 cannot be upgraded.

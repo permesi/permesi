@@ -95,7 +95,9 @@ struct IdClaims<'a> {
     iat: i64,
     exp: i64,
     auth_time: i64,
-    nonce: &'a str,
+    /// Left out when the client sent none, never null or empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nonce: Option<&'a str>,
     at_hash: String,
 }
 
@@ -150,7 +152,6 @@ pub(super) async fn issue(
     }
     let (id_token, id_expires_at) =
         if include_id && code.scopes.iter().any(|s| s.as_str() == "openid") {
-            let nonce = code.nonce.as_deref().ok_or(TokenError::InvalidGrant)?;
             let expires = issued_at
                 .to_jiff()
                 .checked_add(SignedDuration::from_secs(oauth.config.tokens.id_ttl))
@@ -167,7 +168,7 @@ pub(super) async fn issue(
                         iat: issued_at.to_jiff().as_second(),
                         exp: expires.as_second(),
                         auth_time: code.auth_time.to_jiff().as_second(),
-                        nonce,
+                        nonce: code.nonce.as_deref(),
                         at_hash: URL_SAFE_NO_PAD
                             .encode(digest.get(..16).ok_or(TokenError::Unavailable)?),
                     },

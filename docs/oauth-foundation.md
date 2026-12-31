@@ -33,7 +33,8 @@ security configuration are excluded from error logs.
    The local default is `https://auth.permesi.localhost`, with the same port
    override as the local stack. Load the issuer's OpenID discovery document.
 4. Start a browser sign-in through the library with authorization code, S256
-   PKCE, state, and a nonce. After consent, have the library check the callback
+   PKCE, state, and a nonce. A public client must send the nonce; for a client with a
+   secret it is recommended. After consent, have the library check the callback
    and exchange the code once using the original redirect URI and PKCE verifier.
    Use its OIDC validation for the returned ID token before opening a session.
 
@@ -215,8 +216,10 @@ The helper alone does not authorize claims, issue tokens, or validate consent.
 registered redirect before it trusts any redirect destination. It supports `response_type=code`
 and query responses. Scopes are explicit, space-delimited, case-sensitive registry
 names; empty tokens and duplicates fail. Each requested token must be in the client's
-allow-list. OIDC claim scopes require `openid`; this phase requires a nonempty nonce
-with `openid` and rejects a nonce without it. `offline_access` requires `openid` and
+allow-list. OIDC claim scopes require `openid`. With `openid` a public client must send a
+`nonce`. A confidential client may leave it out, and its ID token then has no `nonce` claim; send one if
+your program can. The registered client type decides this, not the request. An empty, repeated or
+over 2048 bytes long nonce, or one without `openid`, fails for every client. `offline_access` requires `openid` and
 explicit `prompt=consent`, even when saved consent exists; it enables a hashed refresh family. S256 is mandatory for both public
 and confidential clients, with canonical 43-character base64url SHA-256 challenges.
 There is no plain fallback or omitted-method downgrade. Verifiers must have 43–128
@@ -437,7 +440,7 @@ The document advertises only implemented behavior:
   scope names but release no claims, so they are not advertised.
 - UserInfo needs a token with `openid`. Another valid token gets 403 `insufficient_scope`, and a
   request without a token gets a plain `Bearer` challenge.
-- Claims: `sub`, `iss`, `aud`, `exp`, `iat`, `auth_time`, `nonce`, `at_hash`, `name`,
+- Claims: `sub`, `iss`, `aud`, `exp`, `iat`, `auth_time`, `nonce` if the client sent one, `at_hash`, `name`,
   `profile`, `picture`, `website`, `email` and `email_verified`.
 - `request`, `request_uri` and `claims` parameters are explicitly unsupported; the first two are
   refused with `request_not_supported` and `request_uri_not_supported`. There is
@@ -597,7 +600,7 @@ See the [controlled beta tracker](https://github.com/permesi/permesi/issues/22) 
 
 ## Operational & Security Trade-Offs
 
-- **Mandatory OIDC nonce:** Permesi requires a non-empty `nonce` whenever `openid` is requested in the Authorization Code flow (stricter than OIDC Core) to enforce explicit ID-token replay binding.
+- **Nonce:** [OpenID Connect](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest) leaves `nonce` optional in the code flow. Permesi requires it with `openid` from public clients. Confidential clients may omit it, because some programs send none and have no setting for it. For them the client secret and the mandatory S256 PKCE protect the code. What they lose is the second link between the ID token and the browser session that started the sign-in, and Permesi doesn't notice if a program forgot it. Send a fresh random nonce for every sign-in if your program can. A fixed one protects nothing.
 - **Per-request rate-limit keying:** The authorization request budget keys on both the opaque request ID and the browser-binding digest before HMAC hashing, preventing a leaked locator from exhausting another browser's budget. NAT-heavy deployments should size IP quotas for multi-step start/resume/consent traffic.
 - **Reverse-proxy log hygiene:** Consent's `Referrer-Policy: same-origin` preserves incoming query parameters on same-origin POSTs (without carrying authorization codes); configure reverse-proxy access logs to strip query strings and `Referer` headers.
 - **Ambiguous commit acknowledgements:** If a connection drops during a credential-issuance or token-exchange `COMMIT`, the server may have committed without delivering the response. Clients must not blindly retry issuance; refresh credential metadata (or start a fresh authorization flow) to reconcile state.

@@ -45,7 +45,7 @@ pub(crate) const BROWSER_COOKIE: &str = "__Host-permesi_oauth";
 /// Canonical public JWKS location advertised as `jwks_uri`; `/jwks.json` stays an alias.
 pub(crate) const JWKS_PATH: &str = "/.well-known/jwks.json";
 
-#[utoipa::path(get, path="/.well-known/openid-configuration", responses((status=200, description="OpenID Connect Discovery 1.0 metadata for the implemented authorization-code, token and signing capabilities", body=Discovery),(status=429,description="Shared protocol work budget exhausted; retry after the Retry-After delay",headers(("Retry-After"=String,description="Seconds to wait")))), tag="oauth")]
+#[utoipa::path(get, path="/.well-known/openid-configuration", responses((status=200, description="OpenID Connect Discovery 1.0 metadata for the implemented authorization-code, token and signing capabilities. The nonce claim is in an ID token only if the client sent a nonce, which public clients must do", body=Discovery),(status=429,description="Shared protocol work budget exhausted; retry after the Retry-After delay",headers(("Retry-After"=String,description="Seconds to wait")))), tag="oauth")]
 /// Returns static public issuer metadata without database budgets or header-derived identity.
 pub(crate) async fn discovery(State(oauth): State<Arc<OAuthState>>) -> Response {
     issuer_metadata(&oauth)
@@ -162,7 +162,7 @@ fn requests_jwks_refresh(headers: &HeaderMap) -> bool {
         })
 }
 
-#[utoipa::path(get,path="/authorize",params(AuthorizationInput),responses((status=200,description="Minimal consent page",body=String,content_type="text/html"),(status=303,description="Validated client redirect or existing Web login",headers(("Location"=String,description="Exact registered redirect with code/state or protocol error, or configured login"))),(status=400,description="Invalid request without a trusted redirect"),(status=429,description="Shared authorization request rate limit exceeded"),(status=503,description="The database did not answer in time")),tag="oauth")]
+#[utoipa::path(get,path="/authorize",description="Every client needs PKCE with S256. With openid, a public client must also send a nonce; for a confidential client it is recommended. The registered client type decides.",params(AuthorizationInput),responses((status=200,description="Minimal consent page",body=String,content_type="text/html"),(status=303,description="Validated client redirect or existing Web login",headers(("Location"=String,description="Exact registered redirect with code/state or protocol error, or configured login"))),(status=400,description="Invalid request without a trusted redirect"),(status=429,description="Shared authorization request rate limit exceeded"),(status=503,description="The database did not answer in time")),tag="oauth")]
 /// Persists validated requests before login; raw code plaintext exists only in a client redirect.
 pub(crate) async fn authorize(
     State(pool): State<PgPool>,

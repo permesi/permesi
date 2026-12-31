@@ -63,7 +63,7 @@ context and required delegated scopes. These JWTs never authenticate internal Pe
 management APIs. They contain pseudonymous identifiers, not profile/email attributes.
 
 ID tokens use `typ=JWT`, the public client ID as audience, bound user/issuer, original
-session `auth_time`, issued/expiration times, exact nonce and the RS256 `at_hash` of the
+session `auth_time`, issued/expiration times, the exact nonce if the client sent one, and the RS256 `at_hash` of the
 returned access token, following [OIDC Core](https://openid.net/specs/openid-connect-core-1_0.html).
 They are absent when `openid` was not granted. `GET` or `POST /userinfo` accepts a
 header-carried access token whose exact SHA-256 hash matches a committed issuance

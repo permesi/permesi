@@ -103,7 +103,7 @@
         "operationId": "discovery",
         "responses": {
           "200": {
-            "description": "OpenID Connect Discovery 1.0 metadata for the implemented authorization-code, token and signing capabilities",
+            "description": "OpenID Connect Discovery 1.0 metadata for the implemented authorization-code, token and signing capabilities. The nonce claim is in an ID token only if the client sent a nonce, which public clients must do",
             "content": {
               "application/json": {
                 "schema": {
@@ -293,6 +293,7 @@
           "oauth"
         ],
         "summary": "Persists validated requests before login; raw code plaintext exists only in a client redirect.",
+        "description": "Every client needs PKCE with S256. With openid, a public client must also send a nonce; for a confidential client it is recommended. The registered client type decides.",
         "operationId": "authorize",
         "parameters": [
           {
@@ -354,6 +355,7 @@
           {
             "name": "nonce",
             "in": "query",
+            "description": "Returned in the ID token. Public clients have to send it with `openid`. For confidential clients\nit is recommended. Refused when empty, longer than 2048 bytes or sent without `openid`.",
             "required": false,
             "schema": {
               "type": "string"

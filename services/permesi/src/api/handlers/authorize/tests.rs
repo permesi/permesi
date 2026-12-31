@@ -513,6 +513,10 @@ async fn authorize_scope_pkce_and_oidc_policy_fail_closed() -> Result<()> {
         &f.start(&[("code_challenge", None)]).await?,
         "invalid_request",
     )?;
+    sqlx::query("UPDATE oauth_clients SET client_type='public' WHERE id=$1")
+        .bind(f.client_internal)
+        .execute(&f.pool)
+        .await?;
     for extra in [
         "response_mode",
         "resource",
