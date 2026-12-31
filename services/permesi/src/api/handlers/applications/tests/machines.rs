@@ -733,3 +733,78 @@ async fn machine_renames_from_an_old_session_do_not_fill_the_history() -> Result
     );
     Ok(())
 }
+
+/// The framework quotes what it can't read. A secret must not come back that way.
+#[tokio::test]
+async fn machine_answers_never_quote_a_secret_from_the_wrong_place() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    let made = f.machine("collector", &[]).await?;
+    let mut field = serde_json::Map::new();
+    field.insert(made.text.clone(), json!(1));
+    let secret = &made.text;
+    let random = secret.rsplit('.').next().context("random part")?;
+    for (method, path, body) in [
+        ("GET", format!("/machines/{secret}"), None),
+        // Written or encoded in other ways, and the random part alone.
+        (
+            "GET",
+            format!("/machines/{}", secret.replace("pms.", "PMS.")),
+            None,
+        ),
+        ("GET", format!("/machines/{random}"), None),
+        (
+            "GET",
+            format!("/machines/{}", secret.replace("pms.", "pms.%20")),
+            None,
+        ),
+        (
+            "GET",
+            format!("/machines/{}", secret.replace('.', "%252E")),
+            None,
+        ),
+        ("DELETE", format!("{}/secrets/{secret}", made.path), None),
+        ("GET", format!("/machines?after={secret}"), None),
+        ("PATCH", made.path.clone(), Some(Value::Object(field))),
+        ("PATCH", made.path.clone(), Some(json!({"disabled":secret}))),
+        (
+            "POST",
+            format!("{}/secrets", made.path),
+            Some(json!({"expected_current":secret})),
+        ),
+        (
+            "PUT",
+            format!("{}/scopes", made.path),
+            Some(json!({"scopes":[secret]})),
+        ),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("{}{path}", f.base))
+            .header(COOKIE, format!("__Host-permesi_session={}", f.token))
+            .header("origin", "https://permesi.dev")
+            .header("content-type", "application/json")
+            .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))?;
+        let response = f.router.clone().oneshot(request).await?;
+        assert!(response.status().is_client_error(), "{method} {path}");
+        assert_eq!(
+            response.headers().get("cache-control"),
+            Some(&"no-store".parse()?)
+        );
+        let text = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
+        assert!(
+            !text.is_empty() && !text.to_lowercase().contains("pms.") && !text.contains(random),
+            "{method}: {text}"
+        );
+    }
+    // An ordinary mistake is still explained, also with an ID in it.
+    let id = Uuid::new_v4();
+    let request = Request::builder()
+        .uri(format!("{}/machines/{id}x", f.base))
+        .header(COOKIE, format!("__Host-permesi_session={}", f.token))
+        .body(Body::empty())?;
+    let response = f.router.clone().oneshot(request).await?;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let text = to_bytes(response.into_body(), usize::MAX).await?;
+    assert!(String::from_utf8(text.to_vec())?.contains(&id.to_string()));
+    Ok(())
+}

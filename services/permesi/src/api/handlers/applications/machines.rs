@@ -30,8 +30,9 @@ use crate::{
 };
 use axum::{
     Json,
+    body::to_bytes,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
 };
 use service_utils::api_error::ApiError;
@@ -69,9 +70,34 @@ impl IntoResponse for Error {
     }
 }
 
-/// Keeps every answer out of caches, also those of the extractors.
-pub(crate) async fn prevent_cache(response: Response) -> Response {
-    secured(response)
+/// Keeps every answer out of caches, also those of the extractors. Those are plain text and quote a
+/// value that they can't read, so one that may hold a secret, sent in the wrong place, is replaced.
+/// Our own refusals are JSON with a fixed code and stay as they are.
+pub(crate) async fn finish_response(response: Response) -> Response {
+    let status = response.status();
+    let text = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .is_some_and(|kind| kind.as_bytes().starts_with(b"text/plain"));
+    if !(status.is_client_error() && text) {
+        return secured(response);
+    }
+    let (parts, body) = response.into_parts();
+    let quoted = match to_bytes(body, 64 * 1024).await {
+        Ok(body) if !may_hold_secret(&body) => Some(body),
+        _ => None,
+    };
+    secured(match quoted {
+        Some(body) => Response::from_parts(parts, body.into()),
+        None => (status, "The request has a value that can't be read.").into_response(),
+    })
+}
+
+/// The random part of a secret is a run of 43 characters, however the rest of it was written or
+/// encoded. An ID has 36.
+fn may_hold_secret(text: &[u8]) -> bool {
+    text.split(|byte| !(byte.is_ascii_alphanumeric() || b"_-".contains(byte)))
+        .any(|run| run.len() >= 43)
 }
 
 /// Counts changes of the secrets of one machine by one operator, as for clients. The machine has

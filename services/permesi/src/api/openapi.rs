@@ -527,7 +527,7 @@ fn application_routes() -> OpenApiRouter<AppState> {
                 .routes(routes!(applications::machines::create_machine_secret))
                 .routes(routes!(applications::machines::end_machine_secret))
                 .layer(axum::middleware::map_response(
-                    applications::machines::prevent_cache,
+                    applications::machines::finish_response,
                 )),
         )
 }
