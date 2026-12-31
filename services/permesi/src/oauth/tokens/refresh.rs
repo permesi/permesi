@@ -348,7 +348,7 @@ pub(super) async fn revoke_presented(
         return match issued {
             Some((jti, true)) => end_access_token(tx, jti).await,
             Some((_, false)) => Err(TokenError::UnsupportedTokenType),
-            None => Ok(()),
+            None => refuse_machine_token(tx, application, raw).await,
         };
     };
     let identity: Option<(Uuid, Uuid)> = sqlx::query_as(
@@ -378,6 +378,29 @@ pub(super) async fn revoke_presented(
             .await?;
     if locked.is_some() {
         revoke(tx, family, "client").await?;
+    }
+    Ok(())
+}
+
+/// Success would say that the token ended, but no client can end a token of a machine: an operator
+/// stops the machine or ends its secret. Tokens of other applications look like unknown ones, and
+/// expired ones need no revocation (RFC 7009, 2.2). One that stopped counting before its end gets the
+/// same answer as a good one, because a public client must not learn what happened to a machine.
+async fn refuse_machine_token(
+    tx: &mut Transaction<'_, Postgres>,
+    application: Uuid,
+    token: &str,
+) -> Result<(), TokenError> {
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM application_machine_tokens WHERE token_hash=$1 AND application_id=$2
+             AND expires_at>clock_timestamp())",
+    )
+    .bind(Sha256::digest(token.as_bytes()).to_vec())
+    .bind(application)
+    .fetch_one(&mut **tx)
+    .await?;
+    if known {
+        return Err(TokenError::UnsupportedTokenType);
     }
     Ok(())
 }

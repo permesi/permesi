@@ -68,6 +68,8 @@ pub(super) struct Issued {
 
 /// `principal_kind` of a token issued to a person.
 pub(crate) const PRINCIPAL_USER: &str = "user";
+/// `principal_kind` of a token issued to a machine, which acts for no person.
+pub(crate) const PRINCIPAL_MACHINE: &str = "machine";
 
 /// RFC 9068 access token with an explicit single application/grant boundary.
 #[derive(Serialize)]
@@ -80,7 +82,7 @@ struct AccessClaims<'a> {
     jti: Uuid,
     client_id: Uuid,
     scope: &'a str,
-    /// Who acts. Only people today; a later kind must not be mistaken for one.
+    /// Who acts. A machine has claims and a signer of its own.
     principal_kind: &'a str,
     application_id: Uuid,
     grant_id: Uuid,

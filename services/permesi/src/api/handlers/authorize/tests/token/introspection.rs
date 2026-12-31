@@ -42,7 +42,7 @@ impl Api {
         })
     }
 
-    async fn ask(&self, router: &Router, token: &str) -> Result<Value> {
+    pub(super) async fn ask(&self, router: &Router, token: &str) -> Result<Value> {
         let (status, answer) = post(
             router,
             "/introspect",

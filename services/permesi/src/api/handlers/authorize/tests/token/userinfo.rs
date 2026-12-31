@@ -77,14 +77,22 @@ async fn userinfo_discloses_only_issued_oidc_scopes() -> Result<()> {
     assert!(
         t.f.state
             .oauth
-            .verify_access_token(access, &t.f.audience, issued_at.to_jiff().as_second())
+            .verify_access_token::<crate::oauth::oidc::AccessClaims>(
+                access,
+                &t.f.audience,
+                issued_at.to_jiff().as_second()
+            )
             .await
             .is_ok()
     );
     assert!(
         t.f.state
             .oauth
-            .verify_access_token(access, &t.f.audience, issued_at.to_jiff().as_second() - 1)
+            .verify_access_token::<crate::oauth::oidc::AccessClaims>(
+                access,
+                &t.f.audience,
+                issued_at.to_jiff().as_second() - 1
+            )
             .await
             .is_err()
     );
@@ -98,7 +106,11 @@ async fn userinfo_discloses_only_issued_oidc_scopes() -> Result<()> {
     assert!(
         t.f.state
             .oauth
-            .verify_access_token(&downgraded, &t.f.audience, issued_at.to_jiff().as_second())
+            .verify_access_token::<crate::oauth::oidc::AccessClaims>(
+                &downgraded,
+                &t.f.audience,
+                issued_at.to_jiff().as_second()
+            )
             .await
             .is_err()
     );

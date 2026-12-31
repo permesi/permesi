@@ -1619,6 +1619,35 @@ BEGIN
         audience, scope_names, issued_at, expires_at)
         VALUES (receipt, sha256('token'), machine, app, new_secret, 'https://issuer.test', app_audience,
             ARRAY['metrics:write'], NOW(), NOW()+INTERVAL '5 minutes');
+    INSERT INTO application_machine_tokens (access_jti, token_hash, machine_id, application_id, secret_id, issuer,
+        audience, scope_names, issued_at, expires_at)
+        VALUES (uuidv4(), sha256('old'), machine, app, new_secret, 'https://issuer.test', app_audience,
+            ARRAY['metrics:write'], NOW()-INTERVAL '10 minutes', NOW()-INTERVAL '5 minutes');
+    IF (SELECT count(*) FILTER (WHERE application_machine_token_live(access_jti)) FROM application_machine_tokens
+            WHERE machine_id = machine) <> 1 OR NOT application_machine_token_live(receipt) THEN
+        RAISE EXCEPTION 'not exactly the token whose time has not run out counts';
+    END IF;
+    FOREACH broken IN ARRAY ARRAY[
+        'UPDATE application_machines SET disabled_at=NOW() WHERE id=$1',
+        'UPDATE application_machines SET disabled_at=NOW(),deleted_at=NOW() WHERE id=$1',
+        'UPDATE application_machine_secrets SET revoked_at=NOW() WHERE machine_id=$1 AND revoked_at IS NULL',
+        'DELETE FROM application_machine_scopes WHERE machine_id=$1',
+        'DELETE FROM oauth_scopes WHERE application_id=$2 AND name=''metrics:write''',
+        'UPDATE applications SET disabled_at=NOW() WHERE id=$2',
+        'UPDATE applications SET disabled_at=NOW(),deleted_at=NOW() WHERE id=$2'] LOOP
+        BEGIN
+            EXECUTE broken||' AND $1 IS NOT NULL AND $2 IS NOT NULL' USING machine, app;
+            IF application_machine_token_live(receipt) THEN
+                RAISE EXCEPTION 'a token of a machine still counts after %', broken;
+            END IF;
+            RAISE EXCEPTION USING ERRCODE = 'PT001', MESSAGE = 'undo';
+        EXCEPTION WHEN SQLSTATE 'PT001' THEN NULL; END;
+    END LOOP;
+    -- When the time of a secret runs out, the tokens made with it live to their own end.
+    UPDATE application_machine_secrets SET expires_at = clock_timestamp() WHERE id = new_secret;
+    IF NOT application_machine_token_live(receipt) THEN
+        RAISE EXCEPTION 'a token ended with the time of its secret';
+    END IF;
 
     FOR address IN 1..60 LOOP
         PERFORM record_application_machine_use(machine, new_secret, ('192.0.2.'||address)::cidr);
@@ -1675,8 +1704,9 @@ BEGIN
             'application_machines.disabled_at application_machines.name' THEN
         RAISE EXCEPTION 'the runtime role may change other columns of a machine';
     END IF;
-    IF NOT has_function_privilege(runtime, 'record_application_machine_use(uuid,uuid,cidr)', 'EXECUTE') THEN
-        RAISE EXCEPTION 'the runtime role cannot note where a machine was seen';
+    IF NOT has_function_privilege(runtime, 'record_application_machine_use(uuid,uuid,cidr)', 'EXECUTE')
+        OR NOT has_function_privilege(runtime, 'application_machine_token_live(uuid)', 'EXECUTE') THEN
+        RAISE EXCEPTION 'the runtime role cannot use the functions for machines';
     END IF;
 END $$;
 

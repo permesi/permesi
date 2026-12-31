@@ -17,9 +17,9 @@ Permesi therefore answers a second question: does this token still count now?
 
 If Permesi does not answer, refuse the request. An error never means that the token counts.
 
-`principal_kind` says who acts, in the token and in the answer of `/introspect`. For a person it is `user`.
-An API for people accepts only `user` and refuses a token with another kind or without one, so that a kind
-added later is never taken for a person.
+`principal_kind` says who acts, in the token and in the answer of `/introspect`: `user` for a person,
+`machine` for a [machine](applications.md#machines) that acts for itself. An API for people accepts only
+`user` and refuses a token with another kind or without one.
 
 ## Ask about a token
 
@@ -52,14 +52,17 @@ That is also the answer for refresh and ID tokens and for tokens of another appl
 learn anything about them. Check the `scope` and `principal_kind` yourself: `active` does not mean that this
 request is allowed, or that a person made it.
 
+For a machine `principal_kind` is `machine`, `sub` is `machine_` with the ID of the machine, and
+`client_id` is that ID. There is no person in the answer, and `/userinfo` refuses such a token.
+
 The endpoint follows [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662.html) and is listed as
 `introspection_endpoint` in the discovery document. Do not keep an answer. If you must, keep it for a few
 seconds and never past `exp`; for that long an ended access goes on.
 
 ## What ends a token
 
-`/introspect` and `/userinfo` use the same check, `oauth_access_token_live` in the database. A token stops
-counting as soon as one of these changes is committed:
+`/introspect` and `/userinfo` use the same check, `oauth_access_token_live` in the database. A token of a
+person stops counting as soon as one of these changes is committed:
 
 | Change | Ends |
 | --- | --- |
@@ -75,6 +78,17 @@ counting as soon as one of these changes is committed:
 | `/revoke` with the access token | That token |
 | `/revoke` with the refresh token | The refresh tokens of that sign-in and the access tokens that came from them |
 | A refresh token or a code is used twice | The same, because two parties hold it |
+
+A token of a machine has a check of its own, `application_machine_token_live`. It stops counting when
+
+- the machine is stopped or deleted,
+- the secret with which it was issued is ended. A secret whose time merely runs out ends no token,
+- a scope that it carries is deleted or taken from the machine,
+- the application is paused or deleted.
+
+`/revoke` can't end it and answers `400 unsupported_token_type` until the token expires, also when it already
+stopped counting: the answer doesn't tell what happened to the machine. Stop the machine or end its secret
+instead.
 
 Signing out of Permesi in one browser is not in this list. It ends that browser session, and the
 applications keep their access. **Sign out everywhere** under **Security** (`DELETE /v1/me/sessions`) ends

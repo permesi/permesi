@@ -34,6 +34,11 @@ use super::{ValidationError, service};
 /// application ends all of them in one transaction, which has to stay short.
 pub(crate) const MAX_MACHINES: i64 = 5_000;
 
+/// The subject of a machine in its tokens, which no account can have.
+pub(crate) fn subject(machine: Uuid) -> String {
+    format!("machine_{machine}")
+}
+
 /// A machine without anything secret.
 #[derive(Debug)]
 pub(crate) struct Machine {

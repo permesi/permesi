@@ -109,7 +109,7 @@ pub(crate) async fn token(
     }
 }
 
-#[utoipa::path(post,path="/revoke",request_body(content=String,content_type="application/x-www-form-urlencoded",description="RFC 7009 token plus optional token_type_hint; public clients send client_id and confidential clients use HTTP Basic"),responses((status=200,description="The token no longer counts, or this client never had it"),(status=400,description="Malformed request or an ID token, which cannot be revoked",body=TokenFailure),(status=401,description="Invalid HTTP Basic client authentication",body=TokenFailure),(status=429,description="Shared revocation budget exhausted",body=TokenFailure),(status=503,description="Revocation dependency unavailable",body=TokenFailure)),tag="oauth")]
+#[utoipa::path(post,path="/revoke",request_body(content=String,content_type="application/x-www-form-urlencoded",description="RFC 7009 token plus optional token_type_hint; public clients send client_id and confidential clients use HTTP Basic"),responses((status=200,description="The token no longer counts, or this client never had it"),(status=400,description="Malformed request, or an ID token or the token of a machine, which cannot be revoked here",body=TokenFailure),(status=401,description="Invalid HTTP Basic client authentication",body=TokenFailure),(status=429,description="Shared revocation budget exhausted",body=TokenFailure),(status=503,description="Revocation dependency unavailable",body=TokenFailure)),tag="oauth")]
 /// Ends an access token, or a refresh token with its whole family, after current client
 /// authentication.
 /// Unknown, rotated, expired and already revoked tokens never disclose their status.

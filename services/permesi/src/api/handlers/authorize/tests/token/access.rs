@@ -59,10 +59,15 @@ async fn tokens_of_one_application_are_refused_by_another() -> Result<()> {
         (&second, &audience, &first_audience),
     ] {
         let access = text(tokens, "access_token")?;
-        assert!(oauth.verify_access_token(access, own, now).await.is_ok());
         assert!(
             oauth
-                .verify_access_token(access, foreign, now)
+                .verify_access_token::<crate::oauth::oidc::AccessClaims>(access, own, now)
+                .await
+                .is_ok()
+        );
+        assert!(
+            oauth
+                .verify_access_token::<crate::oauth::oidc::AccessClaims>(access, foreign, now)
                 .await
                 .is_err()
         );

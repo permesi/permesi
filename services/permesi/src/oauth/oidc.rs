@@ -32,7 +32,9 @@ use super::config::OAuthConfig;
 mod signing;
 mod verify;
 pub(super) use signing::SigningKey;
-pub(crate) use verify::{AccessClaims, AccessVerifyError, MAX_ACCESS_JWT_BYTES};
+pub(crate) use verify::{
+    AccessClaims, AccessTokenClaims, AccessVerifyError, MAX_ACCESS_JWT_BYTES, MachineClaims,
+};
 
 /// Immutable policy plus shared OpenBao connectivity; contains no locally generated keys.
 #[derive(Clone)]

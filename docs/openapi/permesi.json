@@ -841,7 +841,7 @@
             "description": "The token no longer counts, or this client never had it"
           },
           "400": {
-            "description": "Malformed request or an ID token, which cannot be revoked",
+            "description": "Malformed request, or an ID token or the token of a machine, which cannot be revoked here",
             "content": {
               "application/json": {
                 "schema": {
@@ -15815,14 +15815,14 @@
                   },
                   "principal_kind": {
                     "type": "string",
-                    "description": "Who acts. Only `user` today."
+                    "description": "Who acts: `user` or `machine`."
                   },
                   "scope": {
                     "type": "string"
                   },
                   "sub": {
                     "type": "string",
-                    "format": "uuid"
+                    "description": "The ID of a person, or `machine_` and the ID of a machine."
                   },
                   "token_type": {
                     "type": "string"

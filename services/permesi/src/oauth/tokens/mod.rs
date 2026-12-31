@@ -35,7 +35,7 @@ use super::{
     credentials::CredentialError,
     oidc::OAuthState,
 };
-pub(crate) use claims::{PRINCIPAL_USER, TokenResponse};
+pub(crate) use claims::{PRINCIPAL_MACHINE, PRINCIPAL_USER, TokenResponse};
 use request::{ClientAuthentication, CodeRequest, RevocationRequest, TokenRequest};
 
 /// Dispatch-validated token lifetimes and complete-request resource limits.

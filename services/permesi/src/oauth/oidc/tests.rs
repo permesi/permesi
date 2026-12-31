@@ -233,7 +233,11 @@ async fn oidc_verifier_accepts_only_the_type_of_access_tokens() -> Result<()> {
     ] {
         let token = state.sign_jwt(&key, typ, &claims).await?;
         let verified = state
-            .verify_access_token(token.expose_secret(), "https://issuer.test/apps/jobs", 1100)
+            .verify_access_token::<super::AccessClaims>(
+                token.expose_secret(),
+                "https://issuer.test/apps/jobs",
+                1100,
+            )
             .await;
         match verified {
             Ok(verified) => assert!(accepted && verified.sub == id, "{typ}"),

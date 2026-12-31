@@ -19,6 +19,7 @@ mod containment;
 mod form;
 mod introspection;
 mod logout;
+mod machines;
 mod methods;
 mod nonce;
 mod refresh;

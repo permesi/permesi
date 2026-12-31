@@ -1519,6 +1519,29 @@ BEGIN
 END;
 $$;
 
+-- Whether a token of a machine still counts. A secret that was ended takes its tokens along; one whose
+-- time ran out does not, because the program has the next secret by then.
+CREATE OR REPLACE FUNCTION application_machine_token_live(jti UUID)
+RETURNS BOOLEAN
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM application_machine_tokens t
+        JOIN application_machines m ON m.id = t.machine_id AND m.application_id = t.application_id
+            AND m.disabled_at IS NULL AND m.deleted_at IS NULL
+        JOIN applications a ON a.id = t.application_id AND a.audience = t.audience
+            AND a.disabled_at IS NULL AND a.deleted_at IS NULL
+        JOIN application_machine_secrets s ON s.id = t.secret_id AND s.revoked_at IS NULL
+        WHERE t.access_jti = jti
+            AND t.issued_at <= clock_timestamp() AND t.expires_at > clock_timestamp()
+            AND NOT EXISTS (SELECT 1 FROM unnest(t.scope_names) AS held(name)
+                WHERE NOT EXISTS (SELECT 1 FROM application_machine_scopes ms
+                    JOIN oauth_scopes o ON o.id = ms.scope_id
+                    WHERE ms.machine_id = t.machine_id AND o.name = held.name))
+    );
+$$;
+
 CREATE OR REPLACE FUNCTION update_updated_at_column()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -3175,8 +3198,9 @@ BEGIN
         GRANT UPDATE (scope_id) ON TABLE application_machine_scopes TO permesi_runtime;
         REVOKE ALL ON FUNCTION protect_application_machine(),forbid_application_machine_scope_rewrite(),
             initialize_application_machine_secret(),protect_application_machine_secret(),
-            record_application_machine_use(UUID,UUID,CIDR) FROM PUBLIC;
+            record_application_machine_use(UUID,UUID,CIDR),application_machine_token_live(UUID) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION record_application_machine_use(UUID,UUID,CIDR) TO permesi_runtime;
+        GRANT EXECUTE ON FUNCTION application_machine_token_live(UUID) TO permesi_runtime;
         GRANT UPDATE (is_failure) ON TABLE admin_attempts TO permesi_runtime;
         -- SELECT FOR SHARE needs an UPDATE privilege; identities/history remain immutable.
         GRANT UPDATE (enabled,token_revision) ON TABLE platform_operators TO permesi_runtime;
