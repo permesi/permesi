@@ -91,7 +91,7 @@ async fn discovery_contains_required_members_and_only_implemented_capabilities()
     assert_eq!(metadata["response_modes_supported"], json!(["query"]));
     assert_eq!(
         metadata["grant_types_supported"],
-        json!(["authorization_code", "refresh_token"])
+        json!(["authorization_code", "refresh_token", "client_credentials"])
     );
     assert_eq!(
         metadata["code_challenge_methods_supported"],

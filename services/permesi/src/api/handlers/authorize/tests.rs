@@ -1174,7 +1174,7 @@ async fn authorization_discovery_advertises_only_implemented_token_methods() -> 
     );
     assert_eq!(
         metadata["grant_types_supported"],
-        json!(["authorization_code", "refresh_token"])
+        json!(["authorization_code", "refresh_token", "client_credentials"])
     );
     assert_eq!(
         metadata["token_endpoint_auth_methods_supported"],

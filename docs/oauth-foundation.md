@@ -428,8 +428,8 @@ The document advertises only implemented behavior:
 - Endpoints: `authorization_endpoint`, `token_endpoint`, `revocation_endpoint`,
   `introspection_endpoint`, `userinfo_endpoint`, and `jwks_uri` at `<issuer>/.well-known/jwks.json`.
 - Flows: response type `code`, response mode `query`, PKCE `S256`, and the
-  `authorization_code` and `refresh_token` grants. Implicit, hybrid and machine grants
-  are not advertised.
+  `authorization_code`, `refresh_token` and `client_credentials` grants. The last one is for
+  [machines](oauth-token-exchange.md#machines) only. Implicit and hybrid flows are not implemented.
 - Signing and subjects: RS256 ID tokens and `public` subjects.
 - Client authentication: `client_secret_basic` and `none` (public clients), for both the
   token and revocation endpoints. Introspection takes `client_secret_basic` only.
