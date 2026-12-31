@@ -141,7 +141,8 @@ with `RS256`, `PS256` or `ES256`.
 1. Under **Sign-in Providers** choose **Add a server**. Enter the name that people see on the button, an identifier such as
    `oidc_acme`, and the issuer: the address before `/.well-known/openid-configuration`, with its path. The identifier is part
    of the return address, `<issuer of this server>/v1/auth/provider/oidc_acme/callback`. It and the issuer never change after
-   saving. The name can't be the one of another provider, hold a link or mix Latin letters with Cyrillic or Greek ones.
+   saving. The name can't be the one of another provider, contain `/`, `\` or `:`, or mix Latin letters with Cyrillic or Greek
+   ones.
 2. Choose **Check server**. Permesi reads the document and shows every address it would use. Look at the hosts that differ
    from the one you entered, and confirm them: people type their password at one, and the token address receives the client
    secret. If you restrict outgoing connections, allow all of these hosts. Nothing is stored yet.
@@ -151,13 +152,15 @@ with `RS256`, `PS256` or `ES256`.
    server confirms it: `email_verified` has to be `true` in the ID token. Domains where everybody can get an address, such
    as `gmail.com`, are refused.
 5. Choose who may come in, and save. **Only addresses and companies I list** suits staff, because a listed company gets
-   company accounts. **Anyone** creates personal accounts that stay when somebody leaves the company.
+   company accounts. **Anyone** creates [personal accounts](#personal-and-company-accounts): somebody who left the company
+   can still sign in with a passkey or password of their own.
 
 **The operators of that server can claim any address in these domains.** Enter only those that belong to them. With
 domains you can choose **Only addresses and companies I list** as with Google. A company such as `@acme.example` is here
 every confirmed address in that domain.
 
-Removing a domain also deletes its rules and signs out at once whom nothing else lets in. Permesi uses the stored
+Removing a domain also deletes its rules and ends at once the access of everybody whom nothing else lets in. That includes
+people who came in through a rule for their address and set a password later. Permesi uses the stored
 addresses and never takes over new ones by itself. If the server moves one, use **Check again** and confirm them. The
 issuer never changes: for another one, add another server. To remove a server, turn it off first; that is
 refused while anybody is connected to it or rules name it.
@@ -292,7 +295,8 @@ providers that let new people in; the sign-in page offers every enabled one.
    in advance and share the account later.
 
 The rules are checked at every sign-in, in any way, and at every request of a session. So removing an entry ends at once
-what it gave. Signing the people out and telling the applications follows right after, and with many people takes a few seconds.
+what it gave. Signing the people out and telling the applications follows right after, and with many people takes a few seconds. With
+tens of thousands, applications may hear about it only after the nightly cleanup.
 Changes are recorded in `entry_rule_audit_log`, and those of an application in its history too.
 
 ### Personal and company accounts
